@@ -24,7 +24,8 @@ import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
 import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import {
@@ -1614,35 +1615,6 @@ function sessionQueryClientId() {
     fail("DURE_CLIENT_ID has an invalid format.");
   }
   return configured ? `client:${configured}` : `app-channel:${APP_CHANNEL}`;
-}
-
-async function backendProfileQueryContext(opts) {
-  try {
-    const { selectBackendProfileForRequest } = await import(
-      "./lib/local-backend.mjs"
-    );
-    const { resolveBackendSshReferencesFromEnvironment } = await import(
-      "./lib/backend-ssh-references.mjs"
-    );
-    const selection = await selectBackendProfileForRequest({
-      cliScriptPath: CLI_SCRIPT_PATH,
-      explicitId: opts.backendSpecified ? opts.backend : undefined,
-    });
-    return {
-      profile: selection.profile,
-      transportOptions: {
-        resolveSshReferences: (references) =>
-          resolveBackendSshReferencesFromEnvironment(references),
-      },
-    };
-  } catch (error) {
-    return { error };
-  }
-}
-
-/** The backend the app on this computer publishes to. */
-function appBackendContext() {
-  return backendProfileQueryContext({ backendSpecified: true, backend: APP_BACKEND_ID });
 }
 
 async function sessionQueryContext(opts, loadSessionClientProjection) {
@@ -4375,30 +4347,6 @@ async function cmdBackendSetup(command, opts) {
   return await commands[command](opts, context);
 }
 
-/** `dure profiles messages`: the person's consent to messages from agents on
- * a remote backend to this computer's agents (#1799). */
-async function cmdProfileMessages(rest, loadBackendProfiles) {
-  const { runProfileMessages } = await import("./lib/profile-messages-command.mjs");
-  const readLine = async (question) => {
-    const { createInterface } = await import("node:readline/promises");
-    const terminal = createInterface({ input: process.stdin, output: process.stdout });
-    try {
-      return await terminal.question(question);
-    } finally {
-      terminal.close();
-    }
-  };
-  try {
-    process.exitCode = await runProfileMessages(rest, {
-      backend: await appBackendContext(),
-      profiles: loadBackendProfiles().profiles,
-      readLine,
-    });
-  } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
-  }
-}
-
 /** backend profile 조회 — 앱 레지스트리나 app daemon이 없어도 동작한다. */
 async function cmdProfiles(opts) {
   const {
@@ -4421,7 +4369,11 @@ async function cmdProfiles(opts) {
     return;
   }
   if (action === "add") return await cmdBackendSetup("runProfilesAddCommand", opts);
-  if (action === "messages") return await cmdProfileMessages(opts.rest.slice(1), loadBackendProfiles);
+  if (action === "messages") {
+    const { runProfileMessagesCommand } = await import("./lib/profile-messages-command.mjs");
+    process.exitCode = await runProfileMessagesCommand(opts.rest.slice(1), { fail });
+    return;
+  }
   if (!new Set(["list", "show", "resolve", "test"]).has(action)) {
     fail(`Usage: ${PROFILES_USAGE}`);
   }
