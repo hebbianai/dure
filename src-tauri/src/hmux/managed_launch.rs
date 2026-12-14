@@ -29,6 +29,7 @@ pub(super) fn prepare_managed_create_request(
         provider_id,
         conversation_id,
         account_moved,
+        launch_features,
         initial_prompt,
         permission_mode,
         credential_id,
@@ -69,6 +70,7 @@ pub(super) fn prepare_managed_create_request(
         cwd: &cwd,
         path_supplement: path_supplement.as_deref(),
         account_moved,
+        launch_features: &launch_features,
     };
     let launch_command =
         crate::managed_hooks::prepare_managed_exec(&provider_id, &command, &exec_context)?;
@@ -353,6 +355,7 @@ mod tests {
         let prepared = prepare_managed_create_request(ManagedCreateLaunch {
             replace_current: true,
             account_moved: false,
+            launch_features: Default::default(),
             idempotency_key: "resume-create".to_string(),
             session_id: "resume-session".to_string(),
             workspace_id: "resume-workspace".to_string(),

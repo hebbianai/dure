@@ -60,6 +60,8 @@ mod hmux_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
 mod conversation_account;
+mod launch_answers;
+mod launch_features;
 #[cfg(test)]
 mod disposable_launch_home;
 mod launch_environment;
@@ -676,6 +678,7 @@ fn prepare_local_managed_create_launch(
         provider_id,
         conversation_id,
         account_moved: false,
+        launch_features: Default::default(),
         permission_mode,
         credential_id,
         credential_generation,
@@ -707,6 +710,8 @@ async fn hmux_managed_create_advance_v1<R: tauri::Runtime>(
     timing.mark("command.entry");
     let hmux = Arc::clone(&state.hmux);
     let mut launch = prepare_local_managed_create_launch(request)?;
+    let launch_features =
+        launch_features::turned_on(&app, &launch.idempotency_key, &launch.provider_id);
     launch.account_moved = conversation_account::moved(
         &app,
         &launch.idempotency_key,
@@ -714,6 +719,7 @@ async fn hmux_managed_create_advance_v1<R: tauri::Runtime>(
         launch.conversation_id.as_deref(),
     )
     .await;
+    launch.launch_features = launch_features.await;
     timing.mark("profile.ready");
     let (result, mut timing) = tauri::async_runtime::spawn_blocking(move || {
         timing.mark("worker.entry");
@@ -895,6 +901,7 @@ async fn hmux_convert_session(
     request: hmux::SessionConversionRequest,
 ) -> Result<hmux::SessionConversionReceipt, String> {
     let hmux = Arc::clone(&state.hmux);
+    let request = request.asking_launch_features(&app).await;
     tauri::async_runtime::spawn_blocking(move || hmux.convert_session(&app, request))
         .await
         .map_err(|error| format!("convert Hmux session task failed: {error}"))?

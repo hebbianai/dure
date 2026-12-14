@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use crate::disposable_launch_home;
 
 #[test]
-fn refresh_carries_a_moved_conversations_answer() {
+fn refresh_carries_the_backends_answers() {
     disposable_launch_home::run("conversation_account::launch_tests::refresh_command_process");
 }
 
@@ -28,8 +28,15 @@ fn refresh_command_process() {
         .unwrap();
     // The disposable home has no Hmux runtime, so the command stops after it
     // has composed the launch.
-    let refresh = |launch: &str, moved: bool| {
+    let refresh = |launch: &str, moved: bool, features: &[&str]| {
         super::remember(launch, moved);
+        crate::launch_features::remember(
+            launch,
+            features
+                .iter()
+                .map(|name| dure_app::ProviderLaunchFeatureIdV1::new(*name).unwrap())
+                .collect(),
+        );
         let refused = tauri::test::get_ipc_response(
             &window,
             tauri::webview::InvokeRequest {
@@ -64,11 +71,19 @@ fn refresh_command_process() {
             refused.to_string().contains(disposable_launch_home::NO_RUNTIME),
             "{refused}"
         );
-        disposable_launch_home::composed_claude_environments(&home)
+        let mut environments = disposable_launch_home::composed_claude_environments(&home);
+        environments.sort_by_key(Value::to_string);
+        environments
     };
-    assert_eq!(refresh("refresh-own", false), Vec::<Value>::new());
+    assert_eq!(refresh("refresh-own", false, &[]), Vec::<Value>::new());
+    let moved = json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" });
     assert_eq!(
-        refresh("refresh-moved", true),
-        [json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" })]
+        refresh("refresh-moved", true, &[]),
+        std::slice::from_ref(&moved)
+    );
+    assert_eq!(
+        refresh("refresh-code-mode", false, &["experimental_code_mode"]),
+        [moved, json!({ "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1" })],
+        "Code Mode turned on in Settings joins the launch's settings"
     );
 }
