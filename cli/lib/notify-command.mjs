@@ -44,7 +44,7 @@ function noticeTextProblem(text) {
 }
 
 /** Characters nobody sees or that reorder text: the set of
- *  `invisible_format_character` in `src-tauri/src/agent_notice.rs`. */
+ *  `is_unseen_character` in `crates/dure-hub-protocol/src/notice.rs`. */
 const UNSEEN_CHARACTERS = [
   [0x00ad, 0x00ad], [0x034f, 0x034f], [0x061c, 0x061c], [0x115f, 0x1160], [0x17b4, 0x17b5],
   [0x180b, 0x180f], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0x2800, 0x2800],
