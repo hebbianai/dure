@@ -43,7 +43,7 @@
   border-radius: 8px;
   background: var(--surface-sunken);
   color: var(--foreground);
-  font: 400 calc(12 * var(--type))/1.333 var(--font-mono);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

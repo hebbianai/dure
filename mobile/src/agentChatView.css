@@ -153,6 +153,6 @@
 .agent-chat-screen__machine {
   margin: 0;
   color: var(--muted-foreground);
-  font: 400 calc(12 * var(--type))/1.333 var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
   text-align: center;
 }

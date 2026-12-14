@@ -112,7 +112,7 @@
   color: var(--foreground);
   font-family: var(--font-mono);
   font-size: calc(12 * var(--type));
-  line-height: 1.333;
+  line-height: 1.3334;
   resize: vertical;
   appearance: none;
 }

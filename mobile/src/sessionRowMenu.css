@@ -50,7 +50,7 @@
   margin: 0;
   overflow: hidden;
   color: var(--muted-foreground);
-  font: 400 calc(12 * var(--type))/1.333 var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -67,6 +67,15 @@
   border-radius: 12px;
   background: var(--glass-tray-surface);
   box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.6);
+}
+
+/* At the accessibility sizes (AX1 and up, `textSize.ts`) the card takes the
+   width its labels need, up to the screen less the 12px held off either edge
+   (`MENU_INSET`); `placeRowMenu` places it by its measured width (#1749). */
+html[data-text-size="accessibility"] .row-menu__card {
+  width: max-content;
+  min-width: 262px;
+  max-width: calc(100% - 2 * 12px);
 }
 
 .row-menu__item {
@@ -101,12 +110,12 @@
   color: var(--destructive);
 }
 
+/* A label is the only name its action has, so it wraps rather than being
+   cut (#1749). */
 .row-menu__label {
   min-width: 0;
   flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 /* A switch's check, the home view menu's 12px glyph at the right. The box

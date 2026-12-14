@@ -183,8 +183,7 @@
   margin: 0;
   padding: 0 2px;
   color: var(--muted-foreground);
-  /* A key cap, as the iOS keyboard's: the default size at every Text Size. */
-  font: 500 11px/18px var(--font-ui);
+  font: 500 calc(11 * var(--type-chrome))/1.637 var(--font-ui);
 }
 
 /* auto-fill rather than a fixed six: 기호 needs five rows and 수정자 needs one,

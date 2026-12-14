@@ -26,7 +26,7 @@
   flex: none;
   margin-left: auto;
   color: var(--muted-foreground);
-  font: 400 calc(11 * var(--type))/1.364 var(--font-ui);
+  font: 400 calc(11 * var(--type-chrome))/1.364 var(--font-ui);
   white-space: nowrap;
 }
 

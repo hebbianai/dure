@@ -40,7 +40,7 @@
 .account-sheet__heading {
   margin: 8px 4px 2px;
   color: var(--muted-foreground);
-  font: 500 calc(12 * var(--type))/1.333 var(--font-ui);
+  font: 500 calc(12 * var(--type))/1.3334 var(--font-ui);
 }
 
 .account-sheet__row {
@@ -85,7 +85,7 @@ button.account-sheet__row:disabled {
 
 .account-sheet__detail {
   color: var(--muted-foreground);
-  font: 400 calc(12 * var(--type))/1.333 var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
   overflow-wrap: anywhere;
 }
 
