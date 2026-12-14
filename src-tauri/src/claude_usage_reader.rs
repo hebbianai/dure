@@ -7,13 +7,16 @@
 //!
 //! Claude Code stays the only writer of that login: an access token past its
 //! expiry is a failed check that Claude Code fixes the next time the account
-//! is used, never a refresh here. The token goes only into the request's
-//! bearer header; no error, log or reading carries it.
+//! is used, never a refresh here. For an account nobody uses, the collector
+//! asks Claude Code itself to renew it (`renew`), as a command that starts no
+//! model turn. The token goes only into the request's bearer header; no
+//! error, log or reading carries it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hmux_client::{ProviderStateEnvironment, TerminalEnvironment};
 use serde_json::Value;
 
 use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
@@ -31,6 +34,20 @@ const USAGE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// The stored access token is past its expiry.
+const LOGIN_EXPIRED: &str = "claude_usage_login_expired";
+/// What a renewal runs. Claude Code renews an expired access token as any
+/// of its commands starts, and leaves a valid one alone. Listing plugins
+/// reads local state only: no model turn, no MCP server, no session.
+const RENEWAL_COMMAND: [&str; 2] = ["plugin", "list"];
+/// One token request, then the listing.
+const RENEWAL_TIMEOUT: Duration = Duration::from_secs(30);
+const RENEWAL_OUTPUT_BYTES: usize = 64 * 1024;
+/// Keep a renewal to the login: no update check, no optional requests.
+const RENEWAL_SETTINGS: [(&str, &str); 2] = [
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ("DISABLE_AUTOUPDATER", "1"),
+];
 
 pub(crate) struct ClaudeUsage;
 
@@ -68,6 +85,20 @@ impl AccountUsageReader for ClaudeUsage {
         tauri::async_runtime::spawn_blocking(move || stored_login_stamp(&directory, scoped))
             .await
             .unwrap_or_else(|_| vec![StoredLoginStamp::Unknown])
+    }
+
+    const RENEWABLE: Option<&'static str> = Some(LOGIN_EXPIRED);
+
+    /// Claude Code renews the login itself, as one more Claude Code process
+    /// on it; Dure never handles its tokens. A renewal that fails leaves the
+    /// check failing as before.
+    async fn renew<'a>(
+        _client: &'a Self::Context,
+        home: &'a Path,
+        account: &'a UsageAccount,
+        directory: &'a Path,
+    ) {
+        let _ = renew_login(home, account, directory).await;
     }
 
     async fn read<'a>(
@@ -136,6 +167,104 @@ fn keychain_root(directory: &Path, scoped: bool) -> Result<Option<&str>, &'stati
         .ok_or("claude_usage_credential_unavailable")
 }
 
+/// Runs `claude plugin list` as a launch on this account would run Claude
+/// Code: the login shell's environment with the account's login selected.
+async fn renew_login(
+    home: &Path,
+    account: &UsageAccount,
+    directory: &Path,
+) -> Result<(), &'static str> {
+    let shell_home = home.to_path_buf();
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
+        crate::provider_preflight::resolve_login_command_environment(
+            "claude",
+            &shell_home,
+            TerminalEnvironment::default(),
+        )
+    })
+    .await
+    .map_err(|_| "claude_usage_renewal_environment_failed")?
+    .map_err(|_| "claude_usage_renewal_claude_unavailable")?;
+    let home_text = home.to_str().ok_or("claude_usage_renewal_home_invalid")?;
+    let directory_text = directory
+        .to_str()
+        .ok_or("claude_usage_renewal_directory_invalid")?;
+    let selection = dure_provider_profile::managed_provider_state_environment(
+        ClaudeUsage::PROVIDER,
+        home_text,
+        account.credential_id.as_deref(),
+        account.credential_id.as_ref().map(|_| directory_text),
+    )
+    .map_err(|_| "claude_usage_renewal_profile_invalid")?;
+    let environment = renewal_environment(home, resolved.environment, &selection)?;
+    run_renewal(
+        &resolved.executable,
+        environment,
+        directory,
+        RENEWAL_TIMEOUT,
+    )
+    .await
+}
+
+/// The environment of a renewal: the shell's, with the account's login
+/// selected as a managed launch selects it, and without the variables that
+/// would sign Claude Code in some other way.
+fn renewal_environment(
+    home: &Path,
+    shell: BTreeMap<String, String>,
+    selection: &ProviderStateEnvironment,
+) -> Result<BTreeMap<String, String>, &'static str> {
+    let policy = dure_app::provider_credential_environment_policy_v1(ClaudeUsage::PROVIDER)
+        .ok_or("claude_usage_renewal_profile_invalid")?;
+    let mut environment: BTreeMap<String, String> = shell
+        .into_iter()
+        .filter(|(name, _)| {
+            !selection.removals().contains(name)
+                && !policy
+                    .selected_environment_removals()
+                    .contains(&name.as_str())
+                && !policy.state_roots().contains(&name.as_str())
+        })
+        .collect();
+    environment.extend(selection.values().clone());
+    environment.insert(
+        "HOME".into(),
+        home.to_str()
+            .ok_or("claude_usage_renewal_home_invalid")?
+            .into(),
+    );
+    environment.extend(
+        RENEWAL_SETTINGS
+            .iter()
+            .map(|(name, value)| ((*name).into(), (*value).into())),
+    );
+    Ok(environment)
+}
+
+/// Runs the renewal through the shared bounded-process owner, which ends
+/// its whole process tree at the deadline. Its output is captured up to a
+/// bound, so the listing never writes into a closed pipe, and not read.
+async fn run_renewal(
+    executable: &Path,
+    environment: BTreeMap<String, String>,
+    directory: &Path,
+    timeout: Duration,
+) -> Result<(), &'static str> {
+    let mut command = hebbian_bounded_process::CommandSpec::new(executable);
+    command
+        .args(RENEWAL_COMMAND)
+        .current_dir(directory)
+        .clear_env()
+        .on_output_limit(hebbian_bounded_process::OutputLimitAction::CloseStream);
+    for (name, value) in environment {
+        command.env(name, value);
+    }
+    hebbian_bounded_process::run_async(&command, timeout, RENEWAL_OUTPUT_BYTES, tokio::time::sleep)
+        .await
+        .map(|_| ())
+        .map_err(|_| "claude_usage_renewal_failed")
+}
+
 /// The stored login's OAuth access token while it is still valid.
 fn access_token(credential: &[u8], now_ms: u64) -> Result<String, &'static str> {
     let login = claude_oauth_login(credential)
@@ -145,7 +274,7 @@ fn access_token(credential: &[u8], now_ms: u64) -> Result<String, &'static str> 
         .expires_at_ms
         .is_some_and(|expires_at| expires_at <= now_ms)
     {
-        return Err("claude_usage_login_expired");
+        return Err(LOGIN_EXPIRED);
     }
     Ok(login.access_token)
 }
@@ -543,6 +672,116 @@ mod tests {
             access_token(b"not json", 1_000),
             Err("claude_usage_credential_unreadable")
         );
+    }
+
+    /// A renewal runs with the account's login selected as a managed launch
+    /// selects it, and with nothing that would sign Claude Code in another
+    /// way: no API key or token, no other config directory.
+    #[test]
+    fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
+        let shell = BTreeMap::from(
+            [
+                ("PATH", "/opt/claude/bin:/usr/bin"),
+                ("HOME", "/shell/home"),
+                ("LANG", "en_US.UTF-8"),
+                ("ANTHROPIC_API_KEY", "fixture-key"),
+                ("CLAUDE_CODE_OAUTH_TOKEN", "fixture-token"),
+                ("CLAUDE_CONFIG_DIR", "/elsewhere"),
+                ("ANTHROPIC_CONFIG_DIR", "/elsewhere"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned())),
+        );
+        let home = Path::new("/home/qa");
+        let profile = "/home/qa/.dure/accounts/claude-work";
+        let registered = ProviderStateEnvironment::from_mutations(
+            BTreeMap::from([
+                ("CLAUDE_CONFIG_DIR".to_owned(), profile.to_owned()),
+                ("ANTHROPIC_CONFIG_DIR".to_owned(), profile.to_owned()),
+            ]),
+            Default::default(),
+        )
+        .unwrap();
+        let environment = renewal_environment(home, shell.clone(), &registered).unwrap();
+        let value =
+            |environment: &BTreeMap<String, String>, name: &str| environment.get(name).cloned();
+        assert_eq!(
+            value(&environment, "CLAUDE_CONFIG_DIR").as_deref(),
+            Some(profile)
+        );
+        assert_eq!(value(&environment, "HOME").as_deref(), Some("/home/qa"));
+        assert_eq!(
+            value(&environment, "PATH").as_deref(),
+            Some("/opt/claude/bin:/usr/bin")
+        );
+        assert_eq!(
+            value(&environment, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            value(&environment, "DISABLE_AUTOUPDATER").as_deref(),
+            Some("1")
+        );
+        for name in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            assert_eq!(value(&environment, name), None, "{name}");
+        }
+        // The default login is Claude Code's own config directory.
+        let default = dure_provider_profile::provider_default_state_environment("claude").unwrap();
+        let environment = renewal_environment(home, shell, &default).unwrap();
+        for name in [
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_CONFIG_DIR",
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ] {
+            assert_eq!(value(&environment, name), None, "{name}");
+        }
+    }
+
+    /// The renewal is `claude plugin list` in the account's directory, with
+    /// exactly the environment given, ended at its deadline.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_renewal_lists_plugins_in_the_accounts_directory_within_its_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("claude-work");
+        std::fs::create_dir(&directory).unwrap();
+        let script = |name: &str, body: &str| {
+            let path = root.path().join(name);
+            // Written and closed before it runs: Linux refuses to run a
+            // file still open for writing.
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let claude = script(
+            "claude",
+            r#"printf '%s|%s|%s|%s' "$*" "$(pwd -P)" "$CLAUDE_CONFIG_DIR" "${ANTHROPIC_API_KEY-unset}" > ran"#,
+        );
+        let environment = BTreeMap::from([(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            directory.to_string_lossy().into_owned(),
+        )]);
+        run_renewal(&claude, environment, &directory, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(directory.join("ran")).unwrap(),
+            format!(
+                "plugin list|{}|{}|unset",
+                directory.canonicalize().unwrap().to_string_lossy(),
+                directory.to_string_lossy()
+            )
+        );
+
+        let stuck = script("stuck", "sleep 30");
+        let path = BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            run_renewal(&stuck, path, &directory, Duration::from_millis(200)).await,
+            Err("claude_usage_renewal_failed")
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     /// One local HTTP exchange: returns the request head it received.

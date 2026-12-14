@@ -51,6 +51,10 @@ pub struct AccountUsageSnapshot<R> {
     pub captured_at: Option<u64>,
     pub attempted_at: Option<u64>,
     pub error: Option<String>,
+    /// When the provider's own program was last asked to renew the login,
+    /// after a check it could not make until the login was renewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal_requested_at: Option<u64>,
     #[serde(flatten)]
     pub reading: R,
 }
