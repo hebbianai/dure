@@ -23,12 +23,12 @@ pub fn report_rejected_keys_to(report: RejectedKeyReport) {
     let _ = REPORT.set(report);
 }
 
-/// Whether the refused key `fingerprint` may be printed: it was kept, or this
-/// process keeps none.
+/// Whether the refused key `fingerprint` may be printed: it was kept. A
+/// process that set nothing to keep it prints none.
 pub(crate) fn keep_rejected(accepted_keys: &Path, name: &str, fingerprint: &str) -> bool {
     REPORT
         .get()
-        .is_none_or(|report| report(accepted_keys, name, fingerprint))
+        .is_some_and(|report| report(accepted_keys, name, fingerprint))
 }
 
 /// The key a server showed, as far as the client read it.

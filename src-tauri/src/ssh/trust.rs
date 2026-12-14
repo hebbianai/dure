@@ -204,7 +204,8 @@ pub(crate) enum GivenOutcome {
     AlreadyTrusted,
     /// The server showed another key.
     Mismatch,
-    /// Dure printed that fingerprint for the name before it was given.
+    /// Dure had seen the name, or printed that fingerprint, before it was
+    /// given.
     ShownBefore,
     /// A key was trusted or reported changed for the name before.
     Replaced,
@@ -337,7 +338,9 @@ impl Local {
         let name = seen.name();
         let mut record = locked.record()?;
         let before = record.of(name);
-        let printed = record.printed(given);
+        // Never checked, connected to, refused or printed on this install, and
+        // the fingerprint never printed for any name.
+        let new_to_dure = !record.seen(name) && !record.printed(given);
         let shown = &seen.key.fingerprint;
         if let Some(said) = check.said() {
             locked.keep(&mut record, name, said)?;
@@ -349,7 +352,7 @@ impl Local {
             KeyCheck::Known { fingerprint, .. } if fingerprint == given => GivenOutcome::AlreadyTrusted,
             _ if shown != given => GivenOutcome::Mismatch,
             KeyCheck::Unknown { .. } if before.replaces() => GivenOutcome::Replaced,
-            KeyCheck::Unknown { .. } if printed => GivenOutcome::ShownBefore,
+            KeyCheck::Unknown { .. } if !new_to_dure => GivenOutcome::ShownBefore,
             KeyCheck::Unknown { .. } => GivenOutcome::Accepted,
             _ => GivenOutcome::NotUnknown,
         };
@@ -645,8 +648,9 @@ fn given_answer(
              taken."
         ),
         GivenOutcome::ShownBefore => format!(
-            "Dure printed that fingerprint before it was given, so it can't stand for one a \
-             person checked, and nothing was trusted for {name}. A person checks and accepts the \
+            "Dure had seen {name} or that fingerprint before it was given, so it can't stand for \
+             one a person checked, and nothing was trusted. A fingerprint is taken only for a \
+             host Dure has never checked, connected to or shown. A person checks and accepts the \
              key."
         ),
         GivenOutcome::Replaced => format!(

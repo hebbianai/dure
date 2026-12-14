@@ -268,10 +268,10 @@ or `unchecked`), with its fingerprint and, for an unknown key, the person's one-
 command to check and accept it. A changed key comes with no command.
 `dure client host key APP_SSH_HOST_ID` checks a registered host's key again.
 With `--fingerprint SHA256:...` either command trusts the server's key if it is
-exactly that one and is the first key for that host: nothing is on file for it,
-none was trusted or reported changed there before, and Dure has not printed that
-fingerprint before it was given. Hosts already registered when Dure first kept
-that record take no fingerprint. The key is kept in Dure's own known_hosts,
+exactly that one and the host is new to Dure: nothing is on file for it, and
+Dure has never checked, connected to or shown it on this computer, nor printed
+that fingerprint. Hosts already registered when Dure first kept that record
+count as checked. The key is kept in Dure's own known_hosts,
 never in `~/.ssh`, and Dure's connections and backend profiles trust it only
 while the person's known_hosts files hold no key for the host; pairing a phone
 doesn't read it yet. `trust.given` says what became of the fingerprint; anything

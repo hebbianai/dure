@@ -43,11 +43,12 @@ registration.trust says whether the server's host key is trusted: known, unknown
 unchecked, with the fingerprint it showed to a handshake that logs in to nothing. Its advice is
 for the person, with their one-time command for an unknown key. Host key checks a registered
 host the same way and prints trust.
---fingerprint SHA256:... trusts the server's key if it is exactly that one and nothing is on file
-for it. Pass one the person or the server's provider gave, on the first host add: a fingerprint
-Dure has printed for that host is refused, and so is any new key where another was trusted or
-reported changed before. trust.given says what became of it; any outcome but accepted or
-alreadyTrusted exits 1. The key is kept in Dure's own known_hosts, never in ~/.ssh.
+--fingerprint SHA256:... trusts the server's key if it is exactly that one, nothing is on file
+for it, and Dure has never checked, connected to or shown that host on this computer. Pass one
+the person or the server's provider gave, on the first host add: afterwards, and for a
+fingerprint Dure printed, a person accepts the key. trust.given says what became of it; any
+outcome but accepted or alreadyTrusted exits 1. The key is kept in Dure's own known_hosts,
+never in ~/.ssh.
 Registration creates no session. The first terminal open installs Hmux if it is missing.`;
 
 const KEY_CHECK_STATES = new Set(["known", "unknown", "changed", "unchecked"]);

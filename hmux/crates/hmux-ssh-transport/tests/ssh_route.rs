@@ -550,8 +550,9 @@ fn a_rejected_key_comes_with_the_command_that_enrols_another() {
     for policy in [
         stranger
             .clone()
+            .naming_refused_keys()
             .enrolled_with(OpenSsh::new("/no/ssh", "/no/config")),
-        stranger,
+        stranger.naming_refused_keys(),
     ] {
         let refused = run(policy);
         assert!(
@@ -611,7 +612,9 @@ fn a_rejected_key_is_reported_in_time_when_openssh_hangs() {
             ("127.0.0.1", lab.port, &current_username()),
             SshRoute::Direct,
             Duration::from_secs(4),
-            HostKeyPolicy::pinned(["SHA256:another-key".to_string()]).enrolled_with(stalled),
+            HostKeyPolicy::pinned(["SHA256:another-key".to_string()])
+                .naming_refused_keys()
+                .enrolled_with(stalled),
         )
         .unwrap_err();
     assert!(
@@ -666,7 +669,7 @@ fn a_host_pinned_by_its_rsa_key_is_asked_for_that_key_first() {
     };
     let pinned = HostKeyPolicy::pinned([lab.fingerprint("host_rsa")]);
     // Asked in the usual order, the server shows its ed25519 key.
-    let stranger = run(pinned.clone()).unwrap_err();
+    let stranger = run(pinned.clone().naming_refused_keys()).unwrap_err();
     assert!(
         stranger.contains(&lab.fingerprint("host_key")) && stranger.contains("127.0.0.1:"),
         "{stranger}"

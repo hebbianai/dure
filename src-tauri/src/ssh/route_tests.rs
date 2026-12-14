@@ -283,6 +283,23 @@ impl Lab {
         self.home().join(".dure").join("ssh")
     }
 
+    /// What the app does at start, before a window can register a Host.
+    fn start_app(&self) {
+        let openssh = OpenSsh::new("ssh", self.home().join(".ssh").join("config"));
+        self.dure_keys().make_record_at_start(Some(&openssh)).unwrap();
+    }
+
+    /// The app's registry of SSH Hosts, holding the lab's server as `name`.
+    fn register(&self, name: &str) {
+        std::fs::create_dir_all(self.home().join(".dure")).unwrap();
+        let registry = json!({ "version": 3, "sshHosts": [{
+            "id": "host-1", "name": name, "sshConfigAlias": null, "knownHostsName": null,
+            "host": "127.0.0.1", "port": self.port, "user": current_username(), "auth": "key",
+            "keyPath": null,
+        }] });
+        std::fs::write(self.home().join(".dure").join("agents.json"), registry.to_string()).unwrap();
+    }
+
     /// Dure's own SSH trust folder, in the lab's home.
     fn dure_keys(&self) -> DureKeys {
         DureKeys::at(self.home().join(".dure").join("ssh"))
@@ -1474,6 +1491,8 @@ fn a_fingerprint_given_first_is_trusted_by_every_connection() {
     let lab = Lab::start();
     let name = format!("[127.0.0.1]:{}", lab.port);
     let opts = lab.direct();
+    // A fresh install: nothing registered when the app starts.
+    lab.start_app();
     let before = persons_files(&lab);
 
     let accepted = given(&lab, &opts, &lab.pin("host_key"));
@@ -1733,39 +1752,43 @@ fn a_key_a_connection_refused_is_never_taken_from_a_fingerprint() {
 }
 
 /// A Host registered before Dure kept a record: earlier releases printed its
-/// fingerprints without keeping any, so none is taken for it.
+/// fingerprints without keeping any, so none is taken for its name. A name
+/// first seen after the app started takes one.
 #[test]
 fn a_host_registered_before_the_record_takes_no_fingerprint() {
     let lab = Lab::start();
     let name = format!("[127.0.0.1]:{}", lab.port);
-    // As an earlier release left it: the Host in the app's registry, and no
-    // record and no Dure file.
-    std::fs::create_dir_all(lab.home().join(".dure")).unwrap();
-    let registry = json!({ "version": 3, "sshHosts": [{
-        "id": "host-1", "name": "lab", "sshConfigAlias": null, "knownHostsName": null,
-        "host": "127.0.0.1", "port": lab.port, "user": current_username(), "auth": "key",
-        "keyPath": null,
-    }] });
-    std::fs::write(lab.home().join(".dure").join("agents.json"), registry.to_string()).unwrap();
+    // As an earlier release left it: the Host in the app's registry, a key it
+    // printed, and no record.
+    lab.register("lab");
     lab.trust(&[(&name, "other_key")]);
     let printed = serde_json::to_value(lab.local_before_the_record().check_key(&question(&lab.direct()))).unwrap();
     assert_eq!((&printed["state"], &printed["fingerprint"]), (&json!("changed"), &json!(lab.pin("host_key"))), "{printed}");
     assert!(!lab.dure_dir().exists());
+    lab.start_app();
 
     let removed = Command::new("ssh-keygen").args(["-R", &name, "-f"]).arg(lab.known_hosts()).output().unwrap();
     assert!(removed.status.success(), "{removed:?}");
     let refused = given(&lab, &lab.direct(), &lab.pin("host_key"));
-    assert_eq!(refused["given"]["outcome"], "replaced", "{refused}");
+    assert_eq!(refused["given"]["outcome"], "shownBefore", "{refused}");
     assert!(!lab.dure_known_hosts().exists());
+
+    // Another name, new to this install, with a key nobody printed here (the
+    // server's RSA key: the refusal above printed its Ed25519 one).
+    let new_name = lab.options("localhost", lab.port, &current_username(), None);
+    let accepted = given(&lab, &new_name, &lab.pin("host_rsa"));
+    assert_eq!(accepted["given"]["outcome"], "accepted", "{accepted}");
 }
 
-/// Deleting the record, or Dure's whole SSH folder, takes no fingerprint more:
-/// what comes back is full.
+/// A record deleted while the anchor beside its folder stays is made again
+/// from the Hosts registered then, so their names stay seen.
 #[test]
-fn a_deleted_record_takes_no_fingerprint() {
+fn a_deleted_record_is_made_again_from_the_registered_hosts() {
     for gone in ["record", "folder"] {
         let lab = Lab::start();
         let name = format!("[127.0.0.1]:{}", lab.port);
+        lab.register("lab");
+        lab.start_app();
         lab.trust(&[(&name, "other_key")]);
         let changed = serde_json::to_value(lab.local().check_key(&question(&lab.direct()))).unwrap();
         assert_eq!(changed["state"], "changed", "{changed}");
@@ -1776,7 +1799,7 @@ fn a_deleted_record_takes_no_fingerprint() {
             _ => std::fs::remove_dir_all(lab.dure_dir()).unwrap(),
         }
         let refused = given(&lab, &lab.direct(), &lab.pin("host_key"));
-        assert_eq!(refused["given"]["outcome"], "replaced", "{gone}: {refused}");
+        assert_eq!(refused["given"]["outcome"], "shownBefore", "{gone}: {refused}");
     }
 }
 

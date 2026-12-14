@@ -836,11 +836,12 @@ server with several host keys shows one of its choosing; a fingerprint of
 another of its keys is asked for by its type. Otherwise nothing is trusted, the command exits 1, and the outcome
 says why:
 - `mismatch`: the server showed another key;
-- `shownBefore`: Dure printed that fingerprint before it was given, so never
-  pass back one from a receipt;
+- `shownBefore`: Dure had already checked, connected to or shown that host on
+  this computer, or printed that fingerprint, before it was given (every host
+  registered before this Dure first kept its record counts as checked). Pass a
+  fingerprint on the first `host add`, and never one from a receipt;
 - `replaced`: another key was trusted or reported changed for that host
-  before, and only a person accepts its replacement. Every host already
-  registered when this Dure first kept its record counts as such;
+  before, and only a person accepts its replacement;
 - `notUnknown`: the key is not unknown, for example changed, behind an
   untrusted jump host, or unreachable;
 - `refused`: Dure could not keep it.
