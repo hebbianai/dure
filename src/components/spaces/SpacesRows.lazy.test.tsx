@@ -130,7 +130,6 @@ const agent: Agent = {
 function unopenedRow(rowAgent: Agent = agent) {
 	return (
 		<UnopenedAgentRow
-			remote={false}
 			agent={rowAgent}
 			displayState="waiting"
 			unread={false}
