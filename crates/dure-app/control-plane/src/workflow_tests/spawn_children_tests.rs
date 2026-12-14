@@ -368,3 +368,109 @@ async fn a_chat_child_whose_session_ended_reads_exited_until_it_starts_again() {
         .await;
     assert_eq!(settlement(&state).await["state"], "exited");
 }
+
+/// A parent that waits on a chat child across the child's resume (#1992).
+/// The child's session ends inside a turn, and the resume replaces its
+/// runtime, which closes that turn as `runtime_replaced`. Once the relaunched
+/// provider is up, the child settles on the turn it finished before: the
+/// outcome the parent already read. So the parent reads no finished turn for
+/// the lost one, and nothing holds the child in error. The lost message stays
+/// in the conversation, beside the row that says why its turn failed.
+#[tokio::test]
+async fn a_parent_reads_no_new_outcome_for_the_turn_a_chat_child_lost_to_its_resume() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let binding = move_child_to_chat(&state, &child.plan.agent_id).await;
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    chat.commit(
+        &state,
+        vec![
+            chat.lifecycle("ready-1", AgentTimelineLifecycleStateV1::SessionReady),
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.message("answer-1", AgentTimelineMessageRoleV1::Assistant, "Fixed"),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    let finished = settlement(&state).await;
+    assert_eq!(finished["state"], "turn_completed");
+    let answered = outcome_id(&state).await.unwrap();
+
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-2", AgentTimelineMessageRoleV1::User, "And #13"),
+            chat.lifecycle("started-2", AgentTimelineLifecycleStateV1::TurnStarted),
+        ],
+    )
+    .await;
+    let status = json!({ "reason": "sdk_stream_failed:tool_result_without_start" });
+    chat.commit(&state, vec![chat.session_ended("exited-1", status)])
+        .await;
+    let sequence = finished["turnCompletedSequence"].clone();
+    let ended = json!({ "state": "exited", "turnCompletedSequence": sequence });
+    assert_eq!(settlement(&state).await, ended);
+    let exited = outcome_id(&state).await.unwrap();
+
+    // The resume replaces the runtime. Until the relaunched provider is up,
+    // the child still reads as ended, the outcome the parent already read.
+    let replaced = state
+        .agent_conversations
+        .service()
+        .replace_runtime(&dure_app::AgentRuntimeReplacementV1 {
+            schema_version: 1,
+            interaction_session_id: chat.binding.interaction_session_id.clone(),
+            expected_binding_revision: chat.binding.binding_revision,
+            source: chat.binding.runtime.clone(),
+            source_execution_profile: chat.binding.execution_profile.clone(),
+            target: dure_app::AgentProviderRuntimeFenceV1 {
+                runtime_generation: "child-chat-runtime-2".into(),
+                provider_epoch: "child-chat-provider-2".into(),
+            },
+            target_execution_profile: chat.binding.execution_profile.clone(),
+            provider_conversation_ref: chat.binding.provider_conversation_ref.clone(),
+            replaced_at_ms: chat.at_ms() + 1,
+        })
+        .await
+        .unwrap();
+    chat = ChatConversation {
+        binding: replaced,
+        sequence: 0,
+    };
+    assert_eq!(settlement(&state).await, ended);
+    assert_eq!(outcome_id(&state).await.unwrap(), exited);
+
+    chat.commit(
+        &state,
+        vec![chat.lifecycle("ready-2", AgentTimelineLifecycleStateV1::SessionReady)],
+    )
+    .await;
+    assert_eq!(settlement(&state).await, finished);
+    assert_eq!(outcome_id(&state).await.unwrap(), answered);
+    let activity = crate::agent_conversation_activity::observe(&state.store, &child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((activity.activity, activity.attention), ("waiting", "none"));
+
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &chat.binding, 64)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.latest_failure, None);
+    let lost = page
+        .rows
+        .iter()
+        .position(|row| row.item.item_id.as_str() == "user-2")
+        .expect("the lost message stays");
+    assert!(page.rows[lost..].iter().any(|row| row.item.body
+        == dure_app::AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some("runtime_replaced".into()),
+        }));
+}
