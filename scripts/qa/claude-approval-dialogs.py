@@ -2,10 +2,11 @@
 
 Dure answers an approval from a card only while the terminal shows the dialog
 its adapter describes (dure-provider-hooks, native_approval.rs), so a reworded
-dialog has to be answered in the terminal until the adapter knows it. This
-records the dialogs of the Claude Code on PATH, and what it draws while one
-does not have the keys, and replays them through the Host's terminal and the
-adapter (hmux-runtime, tests/claude_approval_dialogs.rs).
+dialog has to be answered in the terminal until the adapter knows it, and shows
+a question only while the program names the dialog as the adapter does
+(native_question.rs). This records the dialogs of the Claude Code on PATH, and
+what it draws while one does not have the keys, and replays them through the
+Host's terminal and the adapter (hmux-runtime, tests/claude_approval_dialogs.rs).
 
     python3 scripts/qa/claude-approval-dialogs.py            record and check
     python3 scripts/qa/claude-approval-dialogs.py --update   keep the recordings
@@ -52,6 +53,19 @@ def bash(command):
     return 'Bash', {'command': command, 'description': 'A release check'}
 
 
+def ask(*questions):
+    return 'AskUserQuestion', {'questions': list(questions)}
+
+
+DATABASE = {'question': 'Which database should the service use?', 'header': 'Database', 'multiSelect': False,
+            'options': [{'label': 'PostgreSQL', 'description': "Relational, with the team's tooling"},
+                        {'label': 'SQLite', 'description': 'One file, no server to run'}]}
+CHECKS = {'question': 'Which checks should run before the release?', 'header': 'Checks', 'multiSelect': True,
+          'options': [{'label': 'Lint', 'description': 'Style and static checks'},
+                      {'label': 'Unit  tests', 'description': 'The fast suite'},
+                      {'label': 'End to end', 'description': 'The browser suite'}]}
+
+
 def in_project(name, **fields):
     return lambda project: {'file_path': str(project / name), **fields}
 
@@ -78,6 +92,10 @@ CASES = {
     'transcript': (bash('npm run build'), 100, {'before': [b'\x0f'], 'takes': False}),
     'amended': (bash('npm run build'), 100, {'after': [b'\t'], 'takes': False}),
     'taller-than-the-screen': (bash('\n'.join(f'echo {n}' for n in range(40))), 100, {'takes': False}),
+    # Its own questions, which a card shows while the program names their dialog,
+    # by the first question also once the person moved on to the next.
+    'question': (ask(DATABASE), 100, {'takes': False}),
+    'questions': (ask(CHECKS, DATABASE), 60, {'takes': False, 'after': [b'\x1b[C']}),
 }
 
 
@@ -274,7 +292,8 @@ def record_in(root, case, executable, version):
             claude.read(1)
             claude.press(rest['before'])
             api.agent_may_ask.set()
-        claude.wait(lambda: len(claude.asked_for()) >= max(1, len(agents)) and b'kind=permission' in claude.status(),
+        claude.wait(lambda: len(claude.asked_for()) >= max(1, len(agents))
+                    and re.search(rb'kind=(permission|question)', claude.status()),
                     f'{case}: Claude did not ask')
         claude.read(1)
         claude.press(rest.get('after', []))

@@ -45,6 +45,7 @@ use super::reading::{
     ShownEvent,
 };
 use super::record::{Kept, Organizations, RecordError};
+use super::switch::Switch;
 use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 use super::went_back::{
     Back, CannotWhy, LostAction, LostKind, Named, OwnAgain, OwnChange, OwnKind, Restored, SendBack,
@@ -641,6 +642,14 @@ pub struct TeamError {
 }
 
 impl TeamError {
+    /// This computer did not do what its own hub was asked, and why.
+    pub(crate) fn hosting(because: &'static str) -> Self {
+        Self {
+            because: Some(because),
+            ..Self::code(HOSTING_FAILED)
+        }
+    }
+
     /// The host, or this computer's hub, could not be reached.
     pub(crate) fn unreachable() -> Self {
         Self::code(UNREACHABLE)
@@ -857,6 +866,8 @@ pub struct TeamState {
     root: Root,
     /// Asks the person in a native dialog where the system can't.
     native: presence::Native,
+    /// Whether anything here may reach a host.
+    switch: Switch,
     device: Mutex<Option<Arc<Device>>>,
     /// One per organization, by its id: the host ends the older of two. Its
     /// news goes to every page that asked for it.
@@ -940,6 +951,7 @@ impl TeamState {
         Self {
             root,
             native,
+            switch: Switch::default(),
             device: Mutex::default(),
             watches: Mutex::default(),
             in_flight: Mutex::default(),
@@ -1013,7 +1025,8 @@ impl TeamState {
         let keystore = Keystore::for_app_root(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
         let organizations = Organizations::new(&root, keystore);
         let made = Arc::new(Device {
-            client: DeviceClient::new(organizations.clone()).with_native(self.native.clone()),
+            client: DeviceClient::switched(organizations.clone(), self.switch.clone())
+                .with_native(self.native.clone()),
             organizations,
         });
         *device = Some(Arc::clone(&made));
@@ -2220,6 +2233,8 @@ pub(crate) fn hosting_failed(code: &str) -> TeamError {
         "team_storage_failed" | "phone_hub_storage_failed" | "team_organization_unavailable" => {
             "storage"
         }
+        // Turned off from elsewhere since the window last heard.
+        "team_link_off" | "team_link_not_offered" => "off",
         "team_organization_unknown" => "unknown",
         // A backend from before the operation, or one that reads it otherwise.
         "phone_hub_operation_unknown" | "phone_hub_request_invalid" | "phone_hub_unsupported" => {
@@ -2227,10 +2242,7 @@ pub(crate) fn hosting_failed(code: &str) -> TeamError {
         }
         _ => return TeamError::code(UNREACHABLE),
     };
-    TeamError {
-        because: Some(because),
-        ..TeamError::code(HOSTING_FAILED)
-    }
+    TeamError::hosting(because)
 }
 
 /// Sends the change kept unsent to the person's message `message` (its
@@ -2961,6 +2973,44 @@ fn page_generation(_page: &str) -> Option<u64> {
     None
 }
 
+/// The backend said whether team chat is on for this computer. Turned off,
+/// every watch ends and nothing here reaches a host any more; a call under
+/// way ends within its own deadline. Turned on, what waited for a host goes
+/// on: joins, and leaves that had no answer. Said again, it changes nothing.
+pub(crate) fn turned<R: Runtime>(app: &AppHandle<R>, on: bool) {
+    let Some(state) = app.try_state::<TeamState>() else {
+        return;
+    };
+    if !state.switch.turn(on) {
+        return;
+    }
+    if !on {
+        state.stop_all();
+        // A wait for the next look at a join ends, and finds it off.
+        state.joins.wake();
+        return;
+    }
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("team-on".into())
+        .spawn(move || {
+            let Ok(device) = app.state::<TeamState>().device() else {
+                return;
+            };
+            // Joins that waited when the app last ran, or it was turned off.
+            if device
+                .organizations
+                .joinings()
+                .is_ok_and(|joins| !joins.is_empty())
+            {
+                joiner_commands::run_joins(&app);
+            }
+            // A leave the host took, or did not answer, before a stop is
+            // finished, or sent again as it went.
+            device.client.settle_leaves();
+        });
+}
+
 /// The plugin, with its state and the end of a window's watches, over the
 /// records in the app's home.
 pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
@@ -3007,23 +3057,14 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
                 Arc::new(move |asked: &presence::NativeConfirm| native_confirm(&dialogs, asked));
             app.manage(TeamState::new(root, native));
             // What a drop cut short left goes now, off the launch's way.
+            // What waits for a host goes on once team chat is known to be on
+            // ([`turned`]).
             let app = app.clone();
             let _ = std::thread::Builder::new()
                 .name("team-tidy".into())
                 .spawn(move || {
                     if let Ok(device) = app.state::<TeamState>().device() {
                         let _ = device.organizations.tidy_at_start();
-                        // Joins that waited when the app last ran go on.
-                        if device
-                            .organizations
-                            .joinings()
-                            .is_ok_and(|joins| !joins.is_empty())
-                        {
-                            joiner_commands::run_joins(&app);
-                        }
-                        // A leave the host took, or did not answer, before a
-                        // stop is finished, or sent again as it went.
-                        device.client.settle_leaves();
                     }
                 });
             Ok(())

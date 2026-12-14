@@ -13,6 +13,7 @@ import {
   planBetaMetadataUpdate,
 } from "./lib/beta-release-metadata.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { draftReleaseNotes } from "./lib/release-notes.mjs";
 import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
 import {
   RELEASE_CANDIDATE_FILES,
@@ -29,14 +30,19 @@ import {
   LINUX_SIGNING_JOB,
   RELEASE_REPOSITORY,
   assembleReleaseFiles,
+  draftRecovery,
   environmentReleaseAdmission,
   expectedVersionFiles,
   inspectReleaseFiles,
   isReleaseRunJob,
+  listReleases,
   missingReleaseAssets,
+  readVerifyReceipt,
   releaseProvenance,
+  releaseReceipt,
   releaseSelectionRecord,
   releaseVersion,
+  verifiedReleaseAssets,
 } from "./lib/public-release-contract.mjs";
 import {
   VERSION_FILES,
@@ -133,25 +139,17 @@ function release(tag) {
   if (published) return published;
   // The tag endpoint returns published releases. Authenticated listing also
   // returns drafts; an absent public tag must never create a duplicate draft.
-  const matches = [];
-  for (let page = 1; page <= 100; page++) {
-    const entries = api(`repos/${RELEASE_REPOSITORY}/releases?per_page=100&page=${page}`);
-    assert(Array.isArray(entries), "release_listing_invalid");
-    matches.push(...entries.filter((entry) => entry.tag_name === tag));
-    assert(matches.length <= 1, "release_draft_ambiguous");
-    if (entries.length < 100) {
-      const match = matches[0];
-      if (!match) return null;
-      assert(Number.isSafeInteger(match.id) && match.id > 0, "release_draft_id_invalid");
-      // Draft listings can omit uploaded assets. Validate the current inventory
-      // from the detail endpoint after uniquely identifying the release.
-      const detail = api(`repos/${RELEASE_REPOSITORY}/releases/${match.id}`);
-      assert(detail?.id === match.id && detail.tag_name === tag,
-        "release_draft_identity_mismatch");
-      return detail;
-    }
-  }
-  throw new Error("release_listing_incomplete");
+  const matches = listReleases(api).filter((entry) => entry.tag_name === tag);
+  assert(matches.length <= 1, "release_draft_ambiguous");
+  const match = matches[0];
+  if (!match) return null;
+  assert(Number.isSafeInteger(match.id) && match.id > 0, "release_draft_id_invalid");
+  // Draft listings can omit uploaded assets. Validate the current inventory
+  // from the detail endpoint after uniquely identifying the release.
+  const detail = api(`repos/${RELEASE_REPOSITORY}/releases/${match.id}`);
+  assert(detail?.id === match.id && detail.tag_name === tag,
+    "release_draft_identity_mismatch");
+  return detail;
 }
 const output = (values) => {
   console.log(JSON.stringify(values));
@@ -530,19 +528,9 @@ function completeDraft(tag, directory, assets, proof, current) {
   return current;
 }
 
-function draftRecovery(released) {
-  const matches = [...released.body.matchAll(/<!-- dure-draft-recovery-v1 (\{[^\n]+\}) -->/g)];
-  assert(matches.length <= 1, "release_recovery_ambiguous");
-  if (matches.length === 0) return null;
-  const value = JSON.parse(matches[0][1]);
-  assert.deepEqual(Object.keys(value).sort(), ["assets", "operator", "releaseId", "runId", "schemaVersion", "toolingSha"]);
-  assert.equal(value.schemaVersion, 1);
-  assert.equal(value.releaseId, released.id);
-  assert.equal(value.runId, releaseProvenance(released).runId);
-  assert(typeof value.operator === "string" && /^[a-z\d-]+$/i.test(value.operator));
-  normalizeFullCommitSha(value.toolingSha);
-  return value;
-}
+/** The release tooling checkout's commit while its tracked files are unchanged, otherwise null. */
+const cleanToolingSha = () => git("status", "--porcelain", "--untracked-files=no") === ""
+  ? normalizeFullCommitSha(git("rev-parse", "HEAD")) : null;
 
 function reviewedRecoveryTooling(sha, operator) {
   assert.equal(api(`repos/${RELEASE_REPOSITORY}/collaborators/${operator}/permission`).permission,
@@ -591,20 +579,10 @@ function stage() {
       })
     : macosDirectory;
   const { assets, linux } = inspectReleaseFiles(directory, tag, publicKey);
-  const notice =
-    verification === "full"
-      ? "Full release regression completed."
-      : "Full regression is DEFERRED for this emergency 0.2.x beta; no full-suite success is claimed. Focused and packaged checks do not certify every provider, platform or previously reported incident.";
-  const platforms = linux
-    ? "macOS Apple Silicon and Linux (x86_64, arm64)"
-    : "macOS Apple Silicon";
-  const signing = linux
-    ? "The macOS app is Developer ID signed, notarized and stapled. The Linux AppImage and Debian packages carry the same updater signature as the macOS archive; they are not signed by a Linux distribution."
-    : "Developer ID signed; the app is notarized and stapled.";
-  const notes = `Dure ${tag} Public Beta for ${platforms}.\n\nBasic and Beta interfaces. ${signing} Installation and restart require your explicit action.\n\n${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
-  releaseProvenance({ body: notes, tag_name: tag });
   let current = release(tag);
   if (!current) {
+    const notes = draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification, linux, read: api, env: environment });
+    releaseProvenance({ body: notes, tag_name: tag });
     try {
       gh(
         "release",
@@ -705,9 +683,55 @@ function updateMetadata(tag, files) {
   }
 }
 
+// A promotion's copies of the release files, by folder in its evidence
+// directory. All go once its receipt records each asset's size and digest.
+const COPIES = Object.freeze({
+  macos: "original", linux: "original-linux", assembled: "assembled",
+  draft: "downloaded", anonymous: "anonymous",
+});
+
+/** The run's signed build assets, compared byte for byte with a fresh
+ * download of the draft. A recovery first uploads what the draft is missing. */
+function comparedDraft({ tag, proof, current, linux, recovery, recovering, publicKey, work }) {
+  const copy = (name) => path.join(work, COPIES[name]);
+  const artifact = (name, directory) => download(
+    `${name} artifact`,
+    () => gh("run", "download", proof.runId, "--repo", RELEASE_REPOSITORY, "--name", name, "--dir", directory),
+    { reset: emptyDirectory(directory) },
+  );
+  artifact(`release-assets-${tag}`, copy("macos"));
+  let original = copy("macos");
+  if (linux) {
+    artifact(`release-linux-assets-${tag}`, copy("linux"));
+    original = assembleReleaseFiles({
+      tag, macos: original, linux: copy("linux"), output: copy("assembled"),
+    });
+  }
+  const expected = inspectReleaseFiles(original, tag, publicKey);
+  assert.equal(expected.linux, linux, "release_linux_assets_mismatch");
+  if (recovery) assert.deepEqual(recovery.assets, expected.assets, "release_recovery_asset_mismatch");
+  if (recovering) current = completeDraft(tag, original, expected.assets, proof, current);
+  else missingReleaseAssets(expected.assets, current.assets, { complete: true });
+  download(
+    `${tag} release assets`,
+    () => gh("release", "download", tag, "--repo", RELEASE_REPOSITORY, "--dir", copy("draft")),
+    { reset: emptyDirectory(copy("draft")) },
+  );
+  assert.deepEqual(
+    inspectReleaseFiles(copy("draft"), tag, publicKey).assets,
+    expected.assets,
+    "release_build_asset_mismatch",
+  );
+  return { assets: expected.assets, current };
+}
+
 function promote() {
-  assert.equal(args.length, 1, `${command} requires TAG`);
-  const [tag] = args;
+  // Only publish takes a receipt: that of a verify of this draft, to reuse.
+  assert(args.length === 1 || (command === "publish" && args.length === 2),
+    `${command} requires TAG${command === "publish" ? " [VERIFY_RECEIPT]" : ""}`);
+  const [tag, receiptPath] = args;
+  const verified = receiptPath === undefined ? undefined : readVerifyReceipt(receiptPath);
+  const toolingSha = cleanToolingSha();
   releaseVersion(tag);
   let current = release(tag);
   assert(current, "release_draft_missing");
@@ -762,13 +786,12 @@ function promote() {
       [], "release_recovery_unexpected_job");
     if (recovery) reviewedRecoveryTooling(recovery.toolingSha, recovery.operator);
   }
-  let recoveryOperator, recoveryToolingSha;
+  let recoveryOperator;
   if (recovering) {
     recoveryOperator = api("user").login;
     assert(typeof recoveryOperator === "string" && /^[a-z\d-]+$/i.test(recoveryOperator));
-    recoveryToolingSha = normalizeFullCommitSha(git("rev-parse", "HEAD"));
-    assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "release_recovery_tooling_dirty");
-    reviewedRecoveryTooling(recoveryToolingSha, recoveryOperator);
+    assert(toolingSha, "release_recovery_tooling_dirty");
+    reviewedRecoveryTooling(toolingSha, recoveryOperator);
   }
   // A run whose Linux jobs were switched off skips them; only a successful
   // signing job contributes Linux packages to the draft.
@@ -822,68 +845,23 @@ function promote() {
     releaseSelectionRecord(proof, tag, proof.runId),
     "release_selection_mismatch",
   );
-  const macosOriginal = path.join(work, "original"),
-    linuxOriginal = path.join(work, "original-linux"),
-    downloaded = path.join(work, "downloaded"),
-    publicDirectory = path.join(work, "anonymous");
-  const artifact = (name, directory) => download(
-    `${name} artifact`,
-    () => gh(
-      "run",
-      "download",
-      proof.runId,
-      "--repo",
-      RELEASE_REPOSITORY,
-      "--name",
-      name,
-      "--dir",
-      directory,
-    ),
-    { reset: emptyDirectory(directory) },
-  );
-  artifact(`release-assets-${tag}`, macosOriginal);
-  let original = macosOriginal;
-  if (linux) {
-    artifact(`release-linux-assets-${tag}`, linuxOriginal);
-    original = assembleReleaseFiles({
-      tag, macos: macosOriginal, linux: linuxOriginal, output: path.join(work, "assembled"),
-    });
-  }
-  const expected = inspectReleaseFiles(original, tag, publicKey);
-  assert.equal(expected.linux, linux, "release_linux_assets_mismatch");
-  if (recovery) assert.deepEqual(recovery.assets, expected.assets, "release_recovery_asset_mismatch");
-  if (recovering) current = completeDraft(tag, original, expected.assets, proof, current);
-  else missingReleaseAssets(expected.assets, current.assets, { complete: true });
-  download(
-    `${tag} release assets`,
-    () => gh(
-      "release",
-      "download",
-      tag,
-      "--repo",
-      RELEASE_REPOSITORY,
-      "--dir",
-      downloaded,
-    ),
-    { reset: emptyDirectory(downloaded) },
-  );
-  const files = inspectReleaseFiles(downloaded, tag, publicKey);
-  assert.deepEqual(
-    files.assets,
-    expected.assets,
-    "release_build_asset_mismatch",
-  );
+  const reused = verified === undefined ? {}
+    : verifiedReleaseAssets(verified.receipt, { tag, proof, release: current, linux, recovery, toolingSha });
+  if (reused.mismatch) console.warn(`The verify receipt ${verified.path} does not match this draft (${reused.mismatch}); downloading and comparing it again.`);
+  if (reused.assets) console.log(`The draft still holds the assets verified in ${verified.path}; the run artifacts and the draft are not downloaded again.`);
+  let { assets } = reused;
+  if (!assets) ({ assets, current } = comparedDraft({ tag, proof, current, linux, recovery, recovering, publicKey, work }));
   if (recovering && !recovery) {
     recovery = {
       schemaVersion: 1,
       releaseId: current.id,
       runId: proof.runId,
       operator: recoveryOperator,
-      toolingSha: recoveryToolingSha,
-      assets: expected.assets,
+      toolingSha,
+      assets,
     };
     const notes = path.join(work, "recovered-notes.md");
-    fs.writeFileSync(notes, `${current.body}\n\nDraft upload was recovered by a repository administrator from the original successful signed build artifact. The linked build workflow retains its failed draft-job result; no rebuild or asset replacement was used. Recovery tooling: https://github.com/${RELEASE_REPOSITORY}/tree/${recoveryToolingSha}\n\n<!-- dure-draft-recovery-v1 ${JSON.stringify(recovery)} -->\n`,
+    fs.writeFileSync(notes, `${current.body}\n\nDraft upload was recovered by a repository administrator from the original successful signed build artifact. The linked build workflow retains its failed draft-job result; no rebuild or asset replacement was used. Recovery tooling: https://github.com/${RELEASE_REPOSITORY}/tree/${toolingSha}\n\n<!-- dure-draft-recovery-v1 ${JSON.stringify(recovery)} -->\n`,
       { flag: "wx", mode: 0o600 });
     try {
       gh("release", "edit", tag, "--repo", RELEASE_REPOSITORY, "--notes-file", notes);
@@ -894,9 +872,15 @@ function promote() {
     checkDraftIdentity(current, tag, proof);
     assert.equal(current.draft, true);
     assert.deepEqual(draftRecovery(current), recovery, "release_recovery_readback_mismatch");
-    missingReleaseAssets(expected.assets, current.assets, { complete: true });
+    missingReleaseAssets(assets, current.assets, { complete: true });
   }
   if (command === "publish") {
+    // Flip only the same draft, still holding exactly the checked assets.
+    const latest = release(tag);
+    assert.equal(latest?.id, current.id, "release_draft_replaced");
+    checkDraftIdentity(latest, tag, proof);
+    assert.equal(latest.draft, true, "release_already_public: use metadata-only");
+    missingReleaseAssets(assets, latest.assets, { complete: true });
     try {
       gh(
         "release",
@@ -916,9 +900,10 @@ function promote() {
   }
   if (current.draft === false) {
     checkDraftIdentity(current, tag, proof);
-    missingReleaseAssets(expected.assets, current.assets, { complete: true });
+    missingReleaseAssets(assets, current.assets, { complete: true });
+    const publicDirectory = path.join(work, COPIES.anonymous);
     fs.mkdirSync(publicDirectory);
-    for (const asset of expected.assets) {
+    for (const asset of assets) {
       const file = path.join(publicDirectory, asset.name);
       download(
         `anonymous ${asset.name}`,
@@ -929,24 +914,14 @@ function promote() {
         { reset: () => fs.rmSync(file, { force: true }), curl: true },
       );
     }
-    assert.deepEqual(
-      inspectReleaseFiles(publicDirectory, tag, publicKey).assets,
-      expected.assets,
-    );
-    if (command !== "verify") updateMetadata(tag, files);
+    const served = inspectReleaseFiles(publicDirectory, tag, publicKey);
+    assert.deepEqual(served.assets, assets);
+    if (command !== "verify") updateMetadata(tag, served);
   }
-  const receipt = {
-    tag,
-    proof,
-    releaseId: current.id,
-    draft: current.draft,
-    assets: files.assets,
-    command,
-    metadataUpdated: command !== "verify" && current.draft === false,
-    ...(recovery ? { draftRecovery: recovery, originalRunConclusion: buildRun.conclusion } : {}),
-    nativeAcceptance:
-      "Operator prerequisite; not inferred from these integrity checks",
-  };
+  const receipt = releaseReceipt({
+    command, tag, proof, release: current, assets, recovery,
+    runConclusion: buildRun.conclusion, toolingSha, verifyReceipt: reused.assets && verified,
+  });
   fs.writeFileSync(
     path.join(work, "receipt.json"),
     JSON.stringify(receipt, null, 2),
@@ -955,7 +930,7 @@ function promote() {
   // Each copy matched and the receipt keeps every asset's size and digest, so
   // drop the roughly 1 GB of downloads. Any failure above has already thrown
   // and left them in place.
-  for (const copy of [macosOriginal, linuxOriginal, original, downloaded, publicDirectory]) {
+  for (const copy of Object.values(COPIES).map((name) => path.join(work, name))) {
     try {
       fs.rmSync(copy, { recursive: true, force: true });
     } catch (error) {
@@ -972,7 +947,7 @@ try {
   else if (["verify", "publish", "metadata-only", "recover-draft"].includes(command)) promote();
   else
     throw new Error(
-      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|publish|metadata-only|recover-draft TAG",
+      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|metadata-only|recover-draft TAG | publish TAG [VERIFY_RECEIPT]",
     );
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

@@ -683,6 +683,75 @@ describe("structured terminal record carrier", () => {
 		]);
 	});
 
+	it("carries what a question asks only beside the question it waits on", async () => {
+		const questionRequest = {
+			questions: [
+				{
+					header: "Database",
+					question: "Which database?",
+					options: [{ label: "SQLite", description: "One file" }],
+					otherAnswer: true,
+				},
+			],
+		};
+		const runtimeState = (revision: string, fields: Record<string, unknown>) =>
+			new TextEncoder().encode(
+				JSON.stringify({
+					kind: "agent_runtime_state",
+					state: {
+						terminalEpoch: "terminal-1",
+						revision,
+						observedThroughOutputSeq: "1",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "input_required",
+						attentionId: `attention-${revision}`,
+						source: "provider_event",
+						turnCompletedCount: "0",
+						questionRequest,
+						...fields,
+					},
+				}),
+			);
+		mocks.attachLocal.mockImplementation(
+			(request: { onRecord(record: ArrayBuffer): void }) => {
+				for (const record of [
+					runtimeState("7", {}),
+					runtimeState("8", { attention: "approval_required" }),
+					runtimeState("9", { startupGate: "login" }),
+					runtimeState("10", { questionRequest: { questions: "Which?" } }),
+				]) {
+					request.onRecord(record.buffer as ArrayBuffer);
+				}
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 4 });
+			},
+		);
+
+		const attached = await attachStructuredTerminalRecords({
+			observerId: "observer-a",
+			surfaceId: "surface-a",
+			binding: hmuxStandaloneBinding("session-a", "workspace-a"),
+			sshHosts: [],
+		});
+
+		const states = attached
+			.startDelivery()
+			.map((delivered) =>
+				delivered.kind === "adapter" &&
+				delivered.record.kind === "agent_runtime_state"
+					? delivered.record.state
+					: undefined,
+			);
+		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9", "10"]);
+		expect(states.map((state) => state?.questionRequest)).toEqual([
+			questionRequest,
+			undefined,
+			undefined,
+			// A malformed one is a plain question, answered in the terminal.
+			undefined,
+		]);
+	});
+
 	it("carries generic agent identity transitions in the ordered pull stream", async () => {
 		mocks.attachLocal.mockImplementation(
 			(request: { onRecord(record: ArrayBuffer): void }) => {

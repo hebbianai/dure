@@ -3,6 +3,7 @@ import {
 	useCallback,
 	useEffect,
 	useMemo,
+	useRef,
 	useSyncExternalStore,
 } from "react";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -48,17 +49,20 @@ export function TeamClientSource({
 	attach?: (store: TeamClientStore) => () => void;
 	children: ReactNode;
 }) {
-	const store = useMemo(
-		() =>
-			client
-				? createTeamClientStore(client, {
-						// What a people answer no longer tells is forgotten here.
-						onPeople: (organization, restored) =>
-							useRestoreNoticeMemory.getState().told(organization, restoreIds(restored)),
-					})
-				: undefined,
-		[client],
-	);
+	// Turning team chat on or off makes another client. It is the same
+	// device's list all along, so no workspace leaves its place meanwhile.
+	const last = useRef<TeamClientStore | undefined>(undefined);
+	const store = useMemo(() => {
+		last.current =
+			client &&
+			createTeamClientStore(client, {
+				before: last.current?.getState(),
+				// What a people answer no longer tells is forgotten here.
+				onPeople: (organization, restored) =>
+					useRestoreNoticeMemory.getState().told(organization, restoreIds(restored)),
+			});
+		return last.current;
+	}, [client]);
 	useEffect(() => {
 		if (!store) return;
 		void store.start();

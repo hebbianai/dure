@@ -1134,6 +1134,48 @@ describe("read marks through the store", () => {
 		expect(marksSent(command)).toEqual([3]);
 	});
 
+describe("a store that comes after another", () => {
+	it("begins with its workspaces in their place and nothing in them, and keeps a name only the host gave", async () => {
+		const host = createFakeTeamHost(seed());
+		const { client } = host;
+		const listed = await client.workspaces();
+		// This device's record of one names none: the host's hello does.
+		const nameless: TeamClient = {
+			...client,
+			workspaces: async () => listed.map(({ name: _name, ...workspace }) => workspace),
+			hello: async (organization) => ({ name: listed.find((each) => each.id === organization)?.name ?? "" }),
+		};
+		const first = createTeamClientStore(nameless);
+		await first.start();
+		await vi.waitFor(() => expect(first.getState().workspaces.get("org-studio")?.workspace.name).toBeTruthy());
+		const names = [...first.getState().workspaces.values()].map(({ workspace }) => workspace.name);
+		// The host refused what was kept while it was away: these words are
+		// nowhere else.
+		const long = "x".repeat(20_000);
+		host.away("org-studio", true);
+		await first.send("org-studio", { do: "post", conversation: "cnv-design", body: long, mentions: [], clientId: "c-long" });
+		host.away("org-studio", false);
+		await first.tryAgain("org-studio", "c-long");
+		first.stop();
+
+		// As the one that comes while team chat is off: it asks no host.
+		const off: TeamClient = { ...nameless, hello: async () => ({ refused: { reason: "hosting.off" } }) };
+		const next = createTeamClientStore(off, { before: first.getState() });
+		const held = () => [...next.getState().workspaces.values()];
+		expect(next.getState().read).toBe(true);
+		expect(held().map(({ workspace }) => workspace.name)).toEqual(names);
+		expect(held().every(({ people, listed: all, timelines }) => people.size + all.size + timelines.size === 0)).toBe(true);
+		const started = next.start();
+		await vi.waitFor(() => expect(held().map(({ workspace }) => workspace.name)).toEqual(names));
+		const words = () => next.getState().workspaces.get("org-studio")?.refused.map(({ body }) => body);
+		expect(words()).toEqual([long]);
+		await started;
+		expect(held().map(({ workspace }) => workspace.name)).toEqual(names);
+		expect(words()).toEqual([long]);
+		next.stop();
+	});
+});
+
 describe("a workspace's name and record", () => {
 	it("names a workspace its record does not name, from the host's hello", async () => {
 		const host = createFakeTeamHost(seed());

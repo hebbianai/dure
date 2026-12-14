@@ -4,6 +4,7 @@
 // signs from its own bytes and checks everything a host sends; nothing here
 // is trusted beyond being read.
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { pageGeneration } from "@/lib/ipc/conversations";
 import {
 	readAgain,
@@ -19,6 +20,8 @@ import {
 } from "@/lib/team/client/contract";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
+import type { TeamOutcome } from "@/lib/team/teamModel";
+import type { TeamSpaceStatus } from "@/lib/team/teamSpaceSource";
 
 /** The least time between a watch that ended and the next (the device
  * client keeps the same floor), doubling up to the longest while one does
@@ -183,14 +186,13 @@ export function createTauriTeamClient(): TeamClient {
  * could not answer. */
 export const HUB_TEAM_SPACE_ANSWER_MS = 30_000;
 
-/** What the team space reads of this computer's phone hub: whether the team
- * link may start, and how many organizations the backend hosts. The hub's
+/** What the team space reads of this computer's phone hub: whether the
+ * switch is offered here, whether the team link may start, and how many
+ * organizations the backend hosts. The hub's
  * operations are the app's native side's only (`hub_team_space`).
  * `undefined` when the hub could not say, or did not answer within
  * `HUB_TEAM_SPACE_ANSWER_MS`. */
-export async function hubTeamSpace(): Promise<
-	{ link: boolean; hosted: number; hosting?: string } | undefined
-> {
+export async function hubTeamSpace(): Promise<TeamSpaceStatus | undefined> {
 	try {
 		const read = await settleWithin(
 			invoke<unknown>("hub_team_space"),
@@ -200,6 +202,7 @@ export async function hubTeamSpace(): Promise<
 		const doc = record(read);
 		return doc && typeof doc.link === "boolean" && typeof doc.hosted === "number"
 			? {
+					offered: doc.offered === true,
 					link: doc.link,
 					hosted: doc.hosted,
 					...(typeof doc.hosting === "string" && doc.hosting ? { hosting: doc.hosting } : {}),
@@ -209,3 +212,15 @@ export async function hubTeamSpace(): Promise<
 		return undefined;
 	}
 }
+
+/** Turns team chat on or off for this computer. Taken, the backend keeps it,
+ * and every window hears of it. */
+export async function turnTeamChat(on: boolean): Promise<TeamOutcome> {
+	const answered = await settled(invoke<unknown>("hub_team_link", { on }), () => ({ reply: "done" as const }));
+	return "refused" in answered ? { taken: false, notice: answered.refused } : { taken: true };
+}
+
+/** Each time team chat's switch was turned, or its offer changed: in this
+ * window, another one or from the CLI. */
+export const onTeamChatTurned = (changed: (news: { off: boolean }) => void): Promise<() => void> =>
+	listen<unknown>("hub://team-switch", ({ payload }) => changed({ off: record(payload)?.on === false }));

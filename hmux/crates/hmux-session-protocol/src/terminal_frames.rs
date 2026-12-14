@@ -498,6 +498,14 @@ pub struct AgentRuntimeStateProjection {
     /// presentation-only, so older decoders ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_request: Option<Box<AgentApprovalRequest>>,
+    /// What the pending question asks, when its provider adapter reported
+    /// it, while the program shows its dialog. Only beside a running
+    /// `input_required` without a startup gate, and kept for exactly that
+    /// question: a new question is a new `attention_id`. Additive and
+    /// presentation-only, so older decoders ignore it and older Hosts never
+    /// send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_request: Option<Box<super::AgentQuestionRequest>>,
     /// Agent prompts the person's unsent input holds back: prompts to the
     /// running conversation, such as inbox messages, that the Host refused
     /// because that input still stands at the prompt. Present only while it
@@ -767,6 +775,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("program_status", &self.program_status)
             .field("background_work", &self.background_work)
             .field("approval_request", &self.approval_request)
+            .field("question_request", &self.question_request)
             .field("held_prompts", &self.held_prompts)
             .field("turn_failure", &self.turn_failure)
             .field("startup_gate", &self.startup_gate)
@@ -1308,6 +1317,11 @@ pub struct AgentStateReport {
     /// report without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_request: Option<AgentApprovalRequest>,
+    /// What the provider asks the person with a question of its own. Only
+    /// beside `waiting` with `input_required` and no startup gate.
+    /// Capability-gated: older Hosts receive the report without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_request: Option<super::AgentQuestionRequest>,
     /// Why the provider's turn ended on an API error. Only beside `waiting`
     /// with `error`. Capability-gated: older Hosts receive the report
     /// without it.

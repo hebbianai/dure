@@ -8,6 +8,10 @@ import {
 	useState,
 } from "react";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
+import {
+	PendingQuestionHeading,
+	PendingQuestionSummary,
+} from "@/components/agents/chat/PendingQuestionSummary";
 import { ActivityDot } from "@/components/agents/StatusBits";
 import { CodeBlock } from "@/components/common/CodeBlock";
 import { Button } from "@/components/ui/button";
@@ -20,6 +24,7 @@ import {
 	parsePendingPlanApproval,
 	parsePendingQuestions,
 	permissionSaysMore,
+	questionSaysMore,
 } from "@/lib/agents/chat/agentPendingPresentation";
 import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -126,14 +131,7 @@ function PendingQuestionForm({
 				return (
 					<fieldset key={question.id} className="space-y-2">
 						<legend className="text-[13px] leading-5 font-medium text-foreground">
-							{question.header && (
-								<span className="mb-0.5 block text-[10px] tracking-wide text-muted-foreground uppercase">
-									{question.header}
-								</span>
-							)}
-							<span lang={messageLang(question.question)} className="block">
-								{question.question}
-							</span>
+							<PendingQuestionHeading question={question} />
 						</legend>
 						{/* A pointer's press begun during the hold was not meant for them. */}
 						{question.options.length > 0 && (
@@ -296,6 +294,9 @@ interface AgentPendingRequestCardProps {
 	/** The answers a permission request offers; Allow and Deny by default. With
 	 * none, `notice` says where the request is answered instead. */
 	permissionDecisions?: readonly PendingPermissionDecision[];
+	/** The request is answered elsewhere, such as in the agent's terminal: the
+	 * card shows what it asks without its answers, and `notice` says where. */
+	answersElsewhere?: boolean;
 	/** Shown above the answers, such as why the last answer did not land. */
 	notice?: ReactNode;
 	/** One quiet line beside a permission request's answers, such as what the
@@ -349,6 +350,7 @@ function RequestCard({
 	busy,
 	onAnswer: give,
 	permissionDecisions = DEFAULT_PERMISSION_DECISIONS,
+	answersElsewhere = false,
 	notice,
 	aside,
 	stack,
@@ -394,13 +396,14 @@ function RequestCard({
 	// Only what the card does not say already.
 	const hasDetails = useMemo(
 		() =>
-			pending.request.kind !== "permission" ||
-			planApproval !== undefined ||
-			permissionSaysMore(pending.request.payload, permission.title, [
-				permission.description,
-				permission.blockedPath,
-				permission.decisionReason,
-			]),
+			pending.request.kind === "question"
+				? questionSaysMore(pending.request.payload)
+				: planApproval !== undefined ||
+					permissionSaysMore(pending.request.payload, permission.title, [
+						permission.description,
+						permission.blockedPath,
+						permission.decisionReason,
+					]),
 		[pending.request.kind, pending.request.payload, permission, planApproval],
 	);
 	return (
@@ -492,7 +495,10 @@ function RequestCard({
 				</code>
 			)}
 
-			{pending.request.kind === "question" && (
+			{pending.request.kind === "question" && answersElsewhere && questions && (
+				<PendingQuestionSummary questions={questions} labelledBy={headingId} />
+			)}
+			{pending.request.kind === "question" && !answersElsewhere && (
 				<PendingQuestionForm
 					questions={questions}
 					requestId={pending.request.requestId}
@@ -525,6 +531,7 @@ function RequestCard({
 			{notice && <div className="mt-3">{notice}</div>}
 
 			{pending.request.kind === "permission" &&
+				!answersElsewhere &&
 				permissionDecisions.length > 0 && (
 					<PermissionAnswers aside={aside}>
 						{permissionDecisions.includes("deny") && (

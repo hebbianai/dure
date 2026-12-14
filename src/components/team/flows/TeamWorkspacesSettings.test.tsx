@@ -13,7 +13,7 @@ import { PhoneConnectionNotice } from "@/components/settings/PhoneConnectionNoti
 import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
 import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import type {
 	TeamFlowsActions,
 	TeamFlowsSnapshot,
@@ -23,12 +23,20 @@ import type {
 
 vi.mock("@/lib/ipc", () => ({ hubHostAct: vi.fn(async () => {}) }));
 
+const space = vi.hoisted(() => ({
+	says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
+	turn: vi.fn(async (_on: boolean): Promise<unknown> => ({ taken: true })),
+}));
+vi.mock("@/components/team/TeamSpaceRoot", () => ({ useTeamSpace: () => space.says }));
+vi.mock("@/lib/team/teamSpace", () => ({ teamSpace: { turn: space.turn } }));
+
 const onClose = vi.fn();
 
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
 	useTeamFlowsView.setState({ dialog: null, held: null });
+	space.says = undefined;
 });
 
 const TAKEN = { taken: true } as const;
@@ -523,5 +531,109 @@ describe("Settings → Mobile's Start over", () => {
 			screen.getByText(t("settings.mobile.connection.startOverDescription")),
 		).toBeTruthy();
 		expect(screen.queryByText(/Harbor/)).toBeNull();
+	});
+});
+
+describe("team chat's switch", () => {
+	const on = { offered: true, link: true, hosted: 1 };
+	const off = { offered: true, link: false, hosted: 1 };
+	const toggle = () => screen.getByRole("switch", { name: t("team.space.title") });
+	const nobody = (extra: Partial<TeamFlowsSnapshot> = {}) => snapshot({ workspaces: [], hosted: [], ...extra });
+
+	it("is not there where this computer is not offered it", () => {
+		space.says = { offered: false, link: true, hosted: 1 };
+		show();
+		expect(screen.queryByRole("switch")).toBeNull();
+		expect(section("Harbor")).toBeTruthy();
+	});
+
+	it("turns on with one press, and offers no way in before", async () => {
+		space.says = { ...off, hosted: 0 };
+		show(nobody());
+		expect(toggle().getAttribute("aria-checked")).toBe("false");
+		expect(screen.getByText(t("team.space.descriptionNone"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("team.flows.start.create") })).toBeNull();
+		await act(async () => {
+			fireEvent.click(toggle());
+		});
+		expect(space.turn).toHaveBeenCalledWith(true);
+	});
+
+	it("shows the switch before the workspaces are listed", () => {
+		space.says = off;
+		render(
+			<TeamFlowsProvider source={null}>
+				<TeamWorkspacesSettings onClose={onClose} />
+			</TeamFlowsProvider>,
+		);
+		expect(toggle()).toBeTruthy();
+	});
+
+	it("asks before turning off only where members would lose their way in", async () => {
+		space.says = { ...on, hosted: 0 };
+		show(nobody());
+		await act(async () => {
+			fireEvent.click(toggle());
+		});
+		expect(space.turn).toHaveBeenCalledWith(false);
+		cleanup();
+		space.turn.mockClear();
+
+		space.says = on;
+		show(
+			snapshot({
+				hosted: [
+					{ id: "o-harbor", name: "Harbor", state: "active", created: true },
+					{ id: "o-pier", name: "Pier", state: "frozen", created: true },
+					// Nobody reaches one the hub can't open now.
+					{ id: "o-dock", name: "Dock", state: "unavailable", created: true },
+				],
+			}),
+		);
+		// With a workspace, the first sentence is enough.
+		expect(screen.getByText(t("team.space.description"))).toBeTruthy();
+		const question = t("team.space.offQuestion", { names: listOf(["Harbor", "Pier"]) });
+		fireEvent.click(toggle());
+		expect(space.turn).not.toHaveBeenCalled();
+		const asked = screen.getByRole("alertdialog", { name: question });
+		// The row stays, and asks where it described itself.
+		expect(within(asked).getByText(t("team.space.title"))).toBeTruthy();
+		expect(within(asked).getByText(question)).toBeTruthy();
+		expect(screen.queryByText(t("team.space.description"))).toBeNull();
+		const turnOff = () => screen.getByRole("button", { name: t("team.space.turnOff") });
+		expect(document.activeElement).toBe(turnOff());
+		fireEvent.keyDown(asked, { key: "Escape" });
+		expect(document.activeElement).toBe(toggle());
+		expect(space.turn).not.toHaveBeenCalled();
+		fireEvent.click(toggle());
+		await act(async () => {
+			fireEvent.click(turnOff());
+		});
+		expect(space.turn).toHaveBeenCalledWith(false);
+	});
+
+	it("says why it was not turned, and stays where it was", async () => {
+		space.says = { ...off, hosted: 0 };
+		space.turn.mockResolvedValueOnce({ taken: false, notice: { reason: "unavailable" } });
+		show(nobody());
+		await act(async () => {
+			fireEvent.click(toggle());
+		});
+		expect(screen.getByRole("status").textContent).toContain(t("team.notice.unavailable"));
+		expect(toggle().getAttribute("aria-checked")).toBe("false");
+	});
+
+	it("keeps paused workspaces listed, with only what needs no host", () => {
+		space.says = off;
+		// As the paused client gives them: nobody's people or role is read.
+		show(snapshot({ workspaces: [{ ...HARBOR, role: "member", members: [] }] }));
+		const harbor = within(section("Harbor"));
+		expect(harbor.getByText(new RegExp(`^${t("team.space.paused")}`))).toBeTruthy();
+		expect(harbor.queryByText(new RegExp(t("team.flows.role.member")))).toBeNull();
+		expect(harbor.queryByRole("list")).toBeNull();
+		expect(harbor.getAllByRole("button").map((button) => button.textContent)).toEqual([
+			t("team.flows.settings.freeze"),
+			t("team.flows.settings.delete"),
+		]);
 	});
 });

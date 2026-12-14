@@ -21,14 +21,6 @@ export type AgentChatDeliverySubmission = AgentChatSubmission & {
 	kind: "start" | "enqueue";
 };
 
-/** Who keeps a message's text until the conversation has taken it. The
- * composer hands it to the session ("session"), which retains a send it
- * cannot confirm, offered as Retry or Edit, and holds new sends back until
- * that one is settled. A sender outside the pane, such as `dure send`, keeps
- * its own text and is told the outcome ("sender"): nothing is retained for
- * it, and a send the session retains does not hold it back. */
-export type AgentChatInputKeeper = "session" | "sender";
-
 export function agentChatSubmissionKey(value: AgentChatSubmission): string {
 	const route = value.routeAuthority;
 	const key = [

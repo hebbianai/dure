@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   LINUX_UPDATER_PACKAGES,
   planBetaMetadataUpdate,
@@ -109,6 +111,19 @@ export function releaseAdmission({
   };
 }
 
+/** Every release the authenticated listing returns, drafts included.
+ * `read(route)` answers a GitHub API route. */
+export function listReleases(read) {
+  const releases = [];
+  for (let page = 1; page <= 100; page++) {
+    const entries = read(`repos/${RELEASE_REPOSITORY}/releases?per_page=100&page=${page}`);
+    assert(Array.isArray(entries), "release_listing_invalid");
+    releases.push(...entries);
+    if (entries.length < 100) return releases;
+  }
+  throw new Error("release_listing_incomplete");
+}
+
 /** The provenance the release tooling writes into a release's notes. */
 export function releaseProvenance(released) {
   const match = released.body?.match(/<!-- dure-release-v2 (\{[^\n]+\}) -->/);
@@ -133,6 +148,21 @@ export function releaseProvenance(released) {
   assert(["full", "emergency-0.2"].includes(value.verification));
   if (value.verification === "emergency-0.2")
     assert(/^v0\.2\.\d+$/.test(released.tag_name));
+  return value;
+}
+
+/** The draft-recovery record `recover-draft` writes into a draft's notes, or null. */
+export function draftRecovery(released) {
+  const matches = [...released.body.matchAll(/<!-- dure-draft-recovery-v1 (\{[^\n]+\}) -->/g)];
+  assert(matches.length <= 1, "release_recovery_ambiguous");
+  if (matches.length === 0) return null;
+  const value = JSON.parse(matches[0][1]);
+  assert.deepEqual(Object.keys(value).sort(), ["assets", "operator", "releaseId", "runId", "schemaVersion", "toolingSha"]);
+  assert.equal(value.schemaVersion, 1);
+  assert.equal(value.releaseId, released.id);
+  assert.equal(value.runId, releaseProvenance(released).runId);
+  assert(typeof value.operator === "string" && /^[a-z\d-]+$/i.test(value.operator));
+  normalizeFullCommitSha(value.toolingSha);
   return value;
 }
 
@@ -385,4 +415,78 @@ export function missingReleaseAssets(
   );
   if (complete && missing.length) throw new Error("release_assets_incomplete");
   return missing;
+}
+
+/** What `verify`, `publish`, `metadata-only` and `recover-draft` record once
+ * every comparison passed. `assets` holds the size and SHA-256 of the bytes
+ * they compared; `toolingSha` is the clean tooling checkout's commit, or null;
+ * `verifyReceipt` is the verify receipt a publish reused, as `readVerifyReceipt` read it. */
+export function releaseReceipt({
+  command, tag, proof, release, assets, recovery, runConclusion, toolingSha, verifyReceipt,
+}) {
+  return {
+    tag,
+    proof,
+    releaseId: release.id,
+    draft: release.draft,
+    assets,
+    command,
+    toolingSha,
+    metadataUpdated: command !== "verify" && release.draft === false,
+    ...(recovery ? { draftRecovery: recovery, originalRunConclusion: runConclusion } : {}),
+    ...(verifyReceipt ? { verifyReceipt } : {}),
+    nativeAcceptance: "Operator prerequisite; not inferred from these integrity checks",
+  };
+}
+
+/** The receipt.json a `verify` wrote, as `{ path, sha256, receipt }`: a regular
+ * file of this user with mode 0600, in its own evidence folder (mode 0700)
+ * directly under the temporary folder. Anything else is refused. */
+export function readVerifyReceipt(file, root = os.tmpdir()) {
+  const folder = fs.realpathSync(path.dirname(path.resolve(file)));
+  if (path.basename(file) !== "receipt.json" || path.dirname(folder) !== fs.realpathSync(root) ||
+    !path.basename(folder).startsWith("dure-public-release-"))
+    throw new Error("release_verify_receipt_location: name the receipt.json in the Release evidence folder verify printed");
+  const owned = (stat, mode) => stat.uid === process.getuid() && (stat.mode & 0o777) === mode;
+  const receiptPath = path.join(folder, "receipt.json");
+  const fd = fs.openSync(receiptPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || !owned(stat, 0o600) || !owned(fs.statSync(folder), 0o700))
+      throw new Error("release_verify_receipt_unsafe: verify writes it as this user, mode 0600, in a 0700 folder");
+    const bytes = fs.readFileSync(fd);
+    return { path: receiptPath, sha256: createHash("sha256").update(bytes).digest("hex"), receipt: JSON.parse(bytes) };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+const isAssetRecord = (asset) =>
+  isDeepStrictEqual(Object.keys(asset ?? {}).sort(), ["digest", "name", "size"]) &&
+  Number.isSafeInteger(asset.size) && asset.size > 0 && /^sha256:[\da-f]{64}$/.test(asset.digest);
+
+/** The assets a `verify` receipt compared byte for byte with the run's signed
+ * build, while `release` is that same draft and still holds exactly those
+ * assets by name, size and digest, and the same clean tooling commit runs:
+ * `{ assets }`. A publish then needs neither download again. Otherwise
+ * `{ mismatch }` names the first difference. */
+export function verifiedReleaseAssets(receipt, { tag, proof, release, linux, recovery, toolingSha }) {
+  if (!toolingSha) return { mismatch: "tooling (uncommitted changes)" };
+  const difference = [
+    ["command", receipt?.command, "verify"],
+    ["tooling", receipt?.toolingSha, toolingSha],
+    ["tag", receipt?.tag, tag],
+    ["proof", receipt?.proof, proof],
+    ["draft", [receipt?.releaseId, receipt?.draft], [release.id, true]],
+    ["draft recovery", receipt?.draftRecovery ?? null, recovery ?? null],
+    ["assets", Array.isArray(receipt?.assets) && receipt.assets.every(isAssetRecord) &&
+      receipt.assets.map((asset) => asset.name), releaseAssetNames(tag, { linux })],
+  ].find(([, actual, expected]) => !isDeepStrictEqual(actual, expected));
+  if (difference) return { mismatch: difference[0] };
+  try {
+    missingReleaseAssets(receipt.assets, release.assets, { complete: true });
+  } catch (error) {
+    return { mismatch: error.message };
+  }
+  return { assets: receipt.assets };
 }
