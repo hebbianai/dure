@@ -54,8 +54,11 @@ in now. A Chat agent, also named by the Session its chat runtime runs in, takes 
 conversation through its backend, never in that runtime's terminal, and the receipt reports
 sent, steered or queued only when the backend confirms it; --no-enter and --window-label
 need the app, and --track refuses a Chat agent found by Run name, Agent ID or operation
-ID, since its conversation has no inbox. A repeated send with the same --idempotency-key
-is not delivered twice.
+ID, since its conversation has no inbox. Such a Chat agent whose runtime is dormant, as
+after idle hibernation, is woken through its backend's runtime wake first; if the backend
+does not wake it, nothing is sent and the error names why and the command that wakes it.
+A stopped Agent is refused. A repeated send with the same --idempotency-key is not
+delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent.
@@ -291,7 +294,8 @@ export function formatDelivery(agent, input, opts) {
     return `Message accepted: ${input.receipt.interactionId}\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
-    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}\n`;
+    const woke = input.receipt.woke ? " after waking it" : "";
+    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}${woke}\n`;
   }
   const recordId = input?.receipt?.submit?.recordId ?? input?.receipt?.text?.recordId;
   const receipt = recordId ? ` · receipt ${recordId}` : "";

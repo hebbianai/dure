@@ -215,7 +215,9 @@ older backends refuse the opt-in before a schedule is changed. Git-specific
 `--base-commit`, `--branch` and `--setup-command` options cannot accompany it.
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle. Its
-conversation is kept and `dure runtime wake` resumes it. `dure runtime idle disable`
+conversation is kept and `dure runtime wake` resumes it. A `dure send` that reaches
+a hibernated chat-runtime agent through its backend, as where no app runs, wakes it
+that way first. `dure runtime idle disable`
 covers agents a person started, not scheduled ones. Once a scheduled agent has
 stopped, its `automation-*` worktree is removed only when it has no uncommitted or
 untracked changes and every commit on it is already on the repository's default

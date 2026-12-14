@@ -3,7 +3,7 @@ import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { findUnlistedTarget, sendToUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
-import { SHOW, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
+import { SHOW, SLEEP, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -35,6 +35,11 @@ async function unlisted(target, args = [], f = headless(), environment = {}) {
 }
 
 const termWrite = ["session-term", "hello", expect.objectContaining({ workspace: "workspace-term" })];
+
+/** `chatty` (agent-chat), a Chat agent whose runtime hibernated at SLEEP. */
+const dormantChat = () => ({ interactionProfile: "structured_protocol", state: "dormant" });
+const WAKE = "agent_runtime.wake";
+const wakeChatty = "dure runtime wake agent-chat --operation-id sleep-1 --expected-revision 2";
 
 describe("dure send to an Agent that only its backend names", () => {
   it.each([["its Run name", "worker"], ["its Agent ID", "agent-term"], ["its Run operation ID", "op-agent-term"]])(
@@ -75,6 +80,95 @@ describe("dure send to an Agent that only its backend names", () => {
     const { refusal: refused, sendExactSession, f } = await unlisted("worker", [], headless({ agents: { "agent-term": runtime } }));
     expect(refused).toBe(`worker has no running chat or terminal on this backend (${state}). Nothing was sent. ` +
       "See it with dure runs show agent-term.");
+    expect(sendExactSession).not.toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+});
+
+describe("dure send to a Chat agent whose runtime is dormant", () => {
+  it.each([["its Run name", "chatty"], ["its Agent ID", "agent-chat"]])(
+    "wakes one named by %s through its backend's runtime wake, then sends once", async (_case, target) => {
+      const f = headless({ agents: { "agent-chat": dormantChat() } });
+      const { agent, input, sendExactSession } = await unlisted(target, [], f);
+      expect(agent).toEqual({ id: "agent-chat", name: "chatty", chat: true,
+        dormant: { operationId: SLEEP.operationId, expectedJournalRevision: SLEEP.journalRevision } });
+      expect(input.receipt).toEqual({ kind: "structured_chat", delivery: "sent", woke: true });
+      const wakes = f.requests.filter((request) => request.operation === WAKE);
+      expect(wakes).toMatchObject([{ requiredCapabilities: [WAKE], body: { schemaVersion: 1, agentId: "agent-chat",
+        operationId: SLEEP.operationId, expectedJournalRevision: SLEEP.journalRevision } }]);
+      // The conversation is read and written only once the backend has woken it.
+      const operations = f.operations();
+      expect(operations.indexOf(WAKE)).toBeLessThan(operations.findIndex((op) => op.startsWith("agent_conversation.")));
+      expect(f.writes()).toMatchObject([{ operation: "agent_conversation.start_turn", body: { input: "hello" } }]);
+      expect(sendExactSession).not.toHaveBeenCalled();
+    });
+
+  it("wakes nothing again and delivers nothing twice for a repeated send with the same key", async () => {
+    const f = headless({ agents: { "agent-chat": dormantChat() } });
+    await unlisted("chatty", ["--idempotency-key", "key-1"], f);
+    const again = await unlisted("chatty", ["--idempotency-key", "key-1"], f);
+    expect(again.input.receipt).toEqual({ kind: "structured_chat", delivery: "sent" });
+    expect(f.operations().filter((op) => op === WAKE)).toHaveLength(1);
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("sends once when another sender woke it first, which refused this wake", async () => {
+    const sleeper = dormantChat();
+    const f = headless({ agents: { "agent-chat": sleeper }, answers: { [WAKE]: () => {
+      sleeper.state = undefined;
+      return refusal("agent_runtime_transition_conflict");
+    } } });
+    const { input, refusal: refused } = await unlisted("chatty", [], f);
+    expect(refused).toBeUndefined();
+    expect(input.receipt.delivery).toBe("sent");
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("sends nothing when its backend refuses the wake, and names why and the command that wakes it", async () => {
+    const f = headless({ agents: { "agent-chat": dormantChat() },
+      answers: { [WAKE]: refusal("agent_runtime_target_start_failed") } });
+    const { refusal: refused } = await unlisted("chatty", [], f);
+    expect(refused).toBe("chatty is dormant, and its backend did not wake it (agent_runtime_target_start_failed). " +
+      `Nothing was sent. Wake it with ${wakeChatty}, then send again.`);
+    expect(f.writes()).toEqual([]);
+  });
+
+  it("sends nothing when the runtime the wake answers with is not running yet, and says what it is doing", async () => {
+    const starting = { ...runtimeOf("agent-chat", dormantChat()), stage: "target_starting",
+      deferredTarget: { state: "requested" }, journalRevision: 3 };
+    let woken = false;
+    const f = headless({ agents: { "agent-chat": dormantChat() }, answers: {
+      [WAKE]: () => { woken = true; return starting; },
+      "agent_runtime.projection.inspect": (request) => (woken && request.body.agentId === "agent-chat" ? starting
+        : runtimeOf(request.body.agentId, request.body.agentId === "agent-chat" ? dormantChat() : undefined)),
+    } });
+    const { refusal: refused } = await unlisted("agent-chat", [], f);
+    expect(refused).toBe("chatty is dormant, and its backend did not wake it (transitioning:target_starting). " +
+      "Nothing was sent. A runtime transition is in progress (operation sleep-1, stage target_starting). " +
+      "Inspect it with dure runtime get agent-chat before another action.");
+    expect(f.writes()).toEqual([]);
+  });
+
+  it.each([["--no-enter"], ["--window-label", "main"]])("wakes nothing for %s, which it refuses", async (...flag) => {
+    const f = headless({ agents: { "agent-chat": dormantChat() } });
+    const { refusal: refused } = await unlisted("chatty", flag, f);
+    expect(refused).toContain("Nothing was sent.");
+    expect(f.operations()).not.toContain(WAKE);
+  });
+
+  it.each([
+    ["a stopped Chat agent", "chatty", { "agent-chat": { state: "closed" } },
+      "chatty has no running chat or terminal on this backend (closed:stopped). Nothing was sent. " +
+      "See it with dure runs show agent-chat."],
+    ["a dormant terminal Agent, naming the command that wakes it", "worker",
+      { "agent-term": { ...terminal("term"), state: "dormant" } },
+      "worker has no running chat or terminal on this backend (transitioning:source_stopped). Nothing was sent. " +
+      "Wake it with dure runtime wake agent-term --operation-id sleep-1 --expected-revision 2, then send again."],
+  ])("still refuses %s and wakes nothing", async (_case, target, agents, message) => {
+    const f = headless({ agents });
+    const { refusal: refused, sendExactSession } = await unlisted(target, [], f);
+    expect(refused).toBe(message);
+    expect(f.operations()).not.toContain(WAKE);
     expect(sendExactSession).not.toHaveBeenCalled();
     expect(f.writes()).toEqual([]);
   });
@@ -274,6 +368,17 @@ describe("dure send to an Agent its backend found", () => {
       receipt: { atomic: true } });
   });
 
+  it("says it woke a dormant Chat agent", async () => {
+    const c = await command(["chatty", "hello"], { f: headless({ agents: { "agent-chat": dormantChat() } }) });
+    expect(c.failures).toEqual([]);
+    expect(c.printed).toContain("chatty chat · sent after waking it\n");
+  });
+
+  it("reports that it woke a dormant Chat agent as JSON", async () => {
+    const c = await command(["chatty", "--json", "hello"], { f: headless({ agents: { "agent-chat": dormantChat() } }) });
+    expect(JSON.parse(c.printed).receipt).toEqual({ kind: "structured_chat", delivery: "sent", woke: true });
+  });
+
   it("reports a Chat agent's conversation receipt as JSON", async () => {
     const c = await command(["agent-chat", "--json", "hello"], { f: sendBackend() });
     expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
@@ -310,6 +415,12 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.failures).toEqual([noInbox(flag)]);
     expect(c.sendTracked).not.toHaveBeenCalled();
     expect(c.f.writes()).toEqual([]);
+  });
+
+  it("refuses --track to a dormant Chat agent as to one that runs, and wakes nothing", async () => {
+    const c = await command(["chatty", "--track", "hello"], { f: headless({ agents: { "agent-chat": dormantChat() } }) });
+    expect(c.failures).toEqual([noInbox("--track")]);
+    expect(c.f.operations()).not.toContain(WAKE);
   });
 
   it("refuses a Chat agent whose Run chose inbox delivery, which it has no inbox for now", async () => {
