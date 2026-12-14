@@ -110,13 +110,13 @@ describe("BackendsPage", () => {
 		);
 		expect(row("gpu-box")?.textContent).toContain("Dure 0.2.117 is out.");
 		expect(row("staging")?.textContent).toContain(
-			"If it was updated from another computer, re-pin it on this one.",
+			"If it was updated from another computer, pin it again on this one.",
 		);
 		expect(
 			Array.from(row("staging")?.querySelectorAll("button") ?? [], (button) =>
 				button.textContent?.trim(),
 			),
-		).toEqual(["How to re-pin it"]);
+		).toEqual(["How to pin it again"]);
 		expect(row("lab")?.textContent).toContain(
 			"A new backend runs on its host now",
 		);
@@ -155,7 +155,7 @@ describe("BackendsPage", () => {
 		expect(screen.getByRole("button", { name: "Re-pinning…" })).toBeTruthy();
 		await act(async () => finish());
 		expect(row("lab")?.textContent).toContain(
-			"Re-pinned to the backend running on its host.",
+			"Pinned again to the backend running on its host.",
 		);
 		expect(row("lab")?.querySelector("[aria-busy]")).toBeNull();
 	});
