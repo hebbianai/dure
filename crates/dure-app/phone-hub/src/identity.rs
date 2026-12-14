@@ -376,10 +376,16 @@ impl DeviceToken {
     }
 
     /// What Settings says of this phone's alerts at `now` (Unix seconds).
-    /// None while it takes none, or keeps a record this build cannot read.
+    /// None for a record this build cannot read.
     #[must_use]
     pub fn alert_state(&self, now: u64) -> Option<AlertState> {
-        let preference = self.push.as_ref()?.preference;
+        if matches!(self.push_api, Some(PushApi::Unknown(_))) {
+            return None;
+        }
+        let Some(push) = &self.push else {
+            return Some(AlertState::Off);
+        };
+        let preference = push.preference;
         Some(match &self.push_api {
             None if self.registered => AlertState::On {
                 preference,

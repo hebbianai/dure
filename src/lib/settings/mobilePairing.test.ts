@@ -230,47 +230,63 @@ describe("pushServiceLine", () => {
 
 describe("deviceAlertLine", () => {
 	const date = (unixSeconds: number) => `day ${unixSeconds}`;
+	const DAY = 24 * 60 * 60;
+	const now = 1_800_000_000;
 
-	it("says what alerts reach a phone, and for one on V2 when they renew by", () => {
+	it("says only what alerts reach a phone while its grant has days to go", () => {
 		expect(
-			deviceAlertLine({ state: "on", preference: "all", renews_by: 42 }, date),
-		).toEqual({
-			parts: [
-				{ id: "settings.mobile.devices.alerts.all" },
-				{ id: "settings.mobile.devices.alerts.renews", values: { date: "day 42" } },
-			],
-			attention: false,
-		});
-		expect(deviceAlertLine({ state: "on", preference: "approvals" }, date)).toEqual({
+			deviceAlertLine({ state: "on", preference: "all", renews_by: now + 3 * DAY + 1 }, now, date),
+		).toEqual({ parts: [{ id: "settings.mobile.devices.alerts.all" }], attention: false });
+		expect(deviceAlertLine({ state: "on", preference: "approvals" }, now, date)).toEqual({
 			parts: [{ id: "settings.mobile.devices.alerts.approvals" }],
 			attention: false,
 		});
 	});
 
+	it("in a grant's last three days says by when to open Dure on the phone", () => {
+		expect(
+			deviceAlertLine({ state: "on", preference: "approvals", renews_by: now + 3 * DAY }, now, date),
+		).toEqual({
+			parts: [
+				{ id: "settings.mobile.devices.alerts.approvals" },
+				{
+					id: "settings.mobile.devices.alerts.renewSoon",
+					values: { date: `day ${now + 3 * DAY}` },
+				},
+			],
+			attention: false,
+		});
+	});
+
 	it("asks for something on the phone when alerts do not reach it", () => {
-		expect(deviceAlertLine({ state: "paused" }, date)).toEqual({
+		expect(deviceAlertLine({ state: "paused" }, now, date)).toEqual({
 			parts: [{ id: "settings.mobile.devices.alerts.paused" }],
 			attention: true,
 		});
-		expect(deviceAlertLine({ state: "update_phone" }, date)).toEqual({
+		expect(deviceAlertLine({ state: "update_phone" }, now, date)).toEqual({
 			parts: [{ id: "settings.mobile.devices.alerts.updatePhone" }],
 			attention: true,
 		});
 	});
 
-	it("says nothing of a phone that takes no alerts, or a state it does not know", () => {
-		expect(deviceAlertLine(undefined, date)).toBeUndefined();
-		expect(deviceAlertLine({ state: "unknown" }, date)).toBeUndefined();
+	it("says alerts are off, and nothing when the computer does not say", () => {
+		expect(deviceAlertLine({ state: "off" }, now, date)).toEqual({
+			parts: [{ id: "settings.mobile.devices.alerts.off" }],
+			attention: false,
+		});
+		expect(deviceAlertLine(undefined, now, date)).toBeUndefined();
+		expect(deviceAlertLine({ state: "unknown" }, now, date)).toBeUndefined();
 	});
 
 	it("names only IDs the catalog has", () => {
 		for (const alerts of [
-			{ state: "on", preference: "all", renews_by: 1 },
+			{ state: "on", preference: "all", renews_by: now },
 			{ state: "on", preference: "approvals" },
 			{ state: "paused" },
 			{ state: "update_phone" },
+			{ state: "off" },
 		] as const) {
-			for (const part of deviceAlertLine(alerts, date)?.parts ?? []) {
+			for (const part of deviceAlertLine(alerts, now, date)?.parts ?? []) {
 				expect(en[part.id], part.id).toBeTypeOf("string");
 			}
 		}

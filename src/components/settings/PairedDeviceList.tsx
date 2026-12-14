@@ -28,10 +28,14 @@ function RedeemedAt({ redeemed }: { redeemed: NonNullable<PairedDevice["redeemed
 }
 
 const RENEWAL_DATE: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+const HOUR_MS = 60 * 60 * 1000;
 
 /** Whether a phone gets alerts, and what to do on it when it does not. */
 function DeviceAlerts({ alerts }: { alerts: PairedDevice["alerts"] }) {
-	const line = deviceAlertLine(alerts, (unixSeconds) =>
+	// The hour is fine enough for a window of days, and re-renders the row
+	// once an hour at most.
+	const hour = useClockValue((nowMs) => Math.floor(nowMs / HOUR_MS));
+	const line = deviceAlertLine(alerts, (hour * HOUR_MS) / 1000, (unixSeconds) =>
 		formatMoment("renewal", RENEWAL_DATE, unixSeconds * 1000),
 	);
 	if (!line) return null;

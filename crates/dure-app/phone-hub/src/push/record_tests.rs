@@ -258,8 +258,8 @@ fn a_device_in_a_log_shows_no_token() {
 
 /// What Settings says of each phone: on, of every kind or approvals only and
 /// until when; paused for a V2 phone the service does not take or whose
-/// grant ended; a phone from before V2 to update; nothing while it takes no
-/// alerts, or keeps a record this build cannot read.
+/// grant ended; a phone from before V2 to update; off while it takes no
+/// alerts; nothing for a record this build cannot read.
 #[test]
 fn each_phone_s_alerts_read_as_one_state() {
     use crate::identity::DeviceToken;
@@ -286,7 +286,12 @@ fn each_phone_s_alerts_read_as_one_state() {
         })
     };
     for (device, now, state) in [
-        (phone(None, false, None), 150, None),
+        (phone(None, false, None), 150, Some(AlertState::Off)),
+        (
+            phone(None, false, v2(None, false)),
+            150,
+            Some(AlertState::Off),
+        ),
         (
             phone(Some(&all), true, None),
             150,

@@ -55,9 +55,10 @@ list keeps how each phone registers (`push_api` in `hub-devices.json`,
   `service_outdated`. A `/v2/send` never falls back:
   its `404` ends the registration until the phone's next sync.
 - Settings → Mobile shows each phone's state from the device list
-  (`DeviceToken::alert_state`, `phone_hub.devices`' `alerts`): on, with the
-  date a V2 phone's grant renews by; paused until Dure opens on the phone;
-  or a phone from before V2 to update. No token or grant reaches the app.
+  (`DeviceToken::alert_state`, `phone_hub.devices`' `alerts`): on, and in a
+  V2 grant's last three days the date to open Dure on the phone by; paused
+  until Dure opens on the phone; a phone from before V2 to update; or off.
+  No token or grant reaches the app.
 - Grants move with the hub. A takeover moves `hub-devices.json`, written
   owner-only and atomically, with each phone's grant and `push_api`. Start
   over sets the whole `phone-hub/` folder aside, so grants issued to the old

@@ -121,6 +121,8 @@ pub enum AlertState {
     /// A phone from before V2 the service does not take: a newer Dure on the
     /// phone would.
     UpdatePhone,
+    /// The phone takes no alerts from this computer.
+    Off,
     /// A state a later computer names.
     #[serde(other)]
     Unknown,

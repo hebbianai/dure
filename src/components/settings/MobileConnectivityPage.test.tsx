@@ -567,11 +567,16 @@ describe("Settings → Mobile: each phone's alerts", () => {
 			{
 				device_id: "phone-1",
 				label: "Registered",
-				alerts: { state: "on", preference: "approvals", renews_by: 1_800_000_000 },
+				alerts: {
+					state: "on",
+					preference: "approvals",
+					renews_by: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+				},
 			},
 			{ device_id: "phone-2", label: "Paused", alerts: { state: "paused" } },
 			{ device_id: "phone-3", label: "Older", alerts: { state: "update_phone" } },
-			{ device_id: "phone-4", label: "Off" },
+			{ device_id: "phone-4", label: "Off", alerts: { state: "off" } },
+			{ device_id: "phone-5", label: "Older computer" },
 		]);
 		render(<MobileConnectivityPage />);
 		expect(await screen.findByText("Registered")).toBeTruthy();
@@ -585,7 +590,9 @@ describe("Settings → Mobile: each phone's alerts", () => {
 		expect(
 			within(row("Older")).getByText(t("settings.mobile.devices.alerts.updatePhone")),
 		).toBeTruthy();
-		expect(row("Off").textContent).not.toContain(t("settings.mobile.devices.alerts.all"));
-		expect(row("Off").textContent).not.toContain(t("settings.mobile.devices.alerts.paused"));
+		const off = within(row("Off")).getByText(t("settings.mobile.devices.alerts.off"));
+		expect(off.className).toContain("text-muted-foreground");
+		// A computer that does not say: no line at all.
+		expect(row("Older computer").querySelectorAll("span.text-xs")).toHaveLength(0);
 	});
 });
