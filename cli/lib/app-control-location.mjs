@@ -346,8 +346,8 @@ function windowsRoot(root, found, options) {
   const owner = windowsRootOwner(root, options);
   // A link to nothing holds nothing yet; writing through it fails on its own.
   if (owner === "missing") return "linked";
-  if (link && !statSync(root).isDirectory()) throw appRootError("dure_root_not_a_folder", root);
   if (owner === "another-account") throw appRootError("dure_root_foreign_owner", root);
+  if (link && !statSync(root).isDirectory()) throw appRootError("dure_root_not_a_folder", root);
   return link ? "linked" : "kept";
 }
 
@@ -435,8 +435,9 @@ const privateAcl = ({ user, protected: isProtected, rules }) =>
 /**
  * This account's SID, the owner's of `folder`, whether its ACL is protected,
  * and its entries: read with PowerShell, or undefined when they cannot be
- * read. The path reaches PowerShell in an environment variable, never in the
- * command.
+ * read. The read uses .NET alone, no cmdlet: Windows PowerShell started from
+ * PowerShell 7 inherits a module path it cannot load. The path reaches
+ * PowerShell in an environment variable, never in the command.
  */
 function readWindowsSecurity(folder, { run, systemRoot }) {
   const powershell = win32.join(
@@ -449,10 +450,10 @@ function readWindowsSecurity(folder, { run, systemRoot }) {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "$sid = [System.Security.Principal.SecurityIdentifier]",
-    "$security = Get-Acl -LiteralPath $env:DURE_OWNER_PATH",
-    "$rules = @($security.GetAccessRules($true, $true, $sid) | ForEach-Object { @{ sid = $_.IdentityReference.Value; allow = ($_.AccessControlType -eq 'Allow'); rights = [int]$_.FileSystemRights } })",
-    "$read = @{ user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; owner = $security.GetOwner($sid).Value; protected = $security.AreAccessRulesProtected; rules = $rules }",
-    "[Console]::Out.Write((ConvertTo-Json -InputObject $read -Compress -Depth 4))",
+    "$security = [System.IO.Directory]::GetAccessControl($env:DURE_OWNER_PATH)",
+    "$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+    "[Console]::Out.Write($user + ' ' + $security.GetOwner($sid).Value + ' ' + $security.AreAccessRulesProtected)",
+    "foreach ($rule in $security.GetAccessRules($true, $true, $sid)) { [Console]::Out.Write([Environment]::NewLine + $rule.IdentityReference.Value + ' ' + $rule.AccessControlType + ' ' + [int]$rule.FileSystemRights) }",
   ].join("; ");
   const read = run(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
     encoding: "utf8",
@@ -460,22 +461,16 @@ function readWindowsSecurity(folder, { run, systemRoot }) {
     timeout: 30_000,
     env: { ...process.env, DURE_OWNER_PATH: folder },
   });
-  let parsed;
-  try {
-    parsed = JSON.parse(String(read.stdout ?? "").trim());
-  } catch {
-    return undefined;
-  }
-  const sid = (value) => typeof value === "string" && /^S-1-[0-9-]+$/.test(value);
-  if (read.status !== 0 || !sid(parsed?.user) || !sid(parsed?.owner)) return undefined;
-  if (typeof parsed.protected !== "boolean") return undefined;
-  const rules = [].concat(parsed.rules ?? []);
-  if (!rules.every((rule) => sid(rule?.sid) && typeof rule.allow === "boolean")) return undefined;
+  if (read.status !== 0) return undefined;
+  const [head = "", ...lines] = String(read.stdout ?? "").trim().split(/\r?\n/);
+  const top = /^(S-1-[0-9-]+) (S-1-[0-9-]+) (True|False)$/.exec(head);
+  const rules = lines.map((line) => /^(S-1-[0-9-]+) (Allow|Deny) (-?[0-9]+)$/.exec(line));
+  if (!top || rules.some((rule) => !rule)) return undefined;
   return {
-    user: parsed.user,
-    owner: parsed.owner,
-    protected: parsed.protected,
-    rules: rules.map((rule) => ({ sid: rule.sid, allow: rule.allow, rights: Number(rule.rights) | 0 })),
+    user: top[1],
+    owner: top[2],
+    protected: top[3] === "True",
+    rules: rules.map(([, sid, type, rights]) => ({ sid, allow: type === "Allow", rights: Number(rights) | 0 })),
   };
 }
 

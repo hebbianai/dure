@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   APP_ROOT_REFUSALS,
@@ -168,10 +168,13 @@ describe("ensureAppRoot on Windows", () => {
     { sid: person, allow: true, rights: full },
     { sid: system, allow: true, rights: full },
   ];
-  /** What the PowerShell read prints. */
+  /** What the PowerShell read prints: a line for the folder, then one per entry. */
   const security = ({ owner = person, isProtected = true, rules = privateRules } = {}) => ({
     status: 0,
-    stdout: JSON.stringify({ user: person, owner, protected: isProtected, rules }),
+    stdout: [
+      `${person} ${owner} ${isProtected ? "True" : "False"}`,
+      ...rules.map(({ sid, allow, rights }) => `${sid} ${allow ? "Allow" : "Deny"} ${rights | 0}`),
+    ].join("\r\n"),
   });
   // A read is kept for the process, so each test's folders are new.
   let shared = 0;
@@ -181,7 +184,9 @@ describe("ensureAppRoot on Windows", () => {
     if (path === profile) return profile;
     for (const [given, real] of paths) {
       if (path === given) return real;
-      if (path.startsWith(`${given}/`)) return `${real}\\${path.slice(given.length + 1).replaceAll("/", "\\")}`;
+      if (path.startsWith(`${given}${sep}`)) {
+        return `${real}\\${path.slice(given.length + 1).replaceAll(sep, "\\")}`;
+      }
     }
     throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
   };
