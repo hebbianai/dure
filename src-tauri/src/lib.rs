@@ -120,7 +120,7 @@ mod standalone_create_request;
 mod server;
 mod share;
 mod shell_corner;
-mod shell_words;
+use dure_app::shell_words;
 // A team member device: its keys, where they are kept and what it records of
 // each organization (#1422). The device client and the team commands are its
 // callers; until they land, this surface is the library's.
@@ -192,6 +192,8 @@ const APP_FEATURES: &[&str] = &[
     // ProxyCommand route.
     "ssh.config-alias-route-v1",
     "ssh.host-refusal-v1",
+    // Whether a Host's key is trusted, and what its server shows (#1787).
+    "ssh.host-trust-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1795,6 +1797,7 @@ mod tests {
         assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v2"));
         assert!(caps.features.contains(&"ssh.config-alias-route-v1"));
         assert!(caps.features.contains(&"ssh.host-refusal-v1"));
+        assert!(caps.features.contains(&"ssh.host-trust-v1"));
     }
 
     #[test]
@@ -2318,6 +2321,8 @@ pub fn run() {
             sshconfig::ssh_config_hosts,
             ssh::route::ssh_config_alias_route,
             ssh::refusal::ssh_host_refusal,
+            ssh::trust::ssh_host_trusted_keys,
+            ssh::trust::ssh_host_key_check,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
