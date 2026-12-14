@@ -1,5 +1,6 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { claimCliRequest } from "@/lib/cli/cliRequestBroker";
+import { presenterAgentIdForSession } from "@/lib/files/filePresentation";
 import { sshConfigHosts } from "@/lib/ipc";
 import {
 	sshConfigHostDraft,
@@ -14,9 +15,23 @@ import {
 	sshHostKeyCheckOf,
 	sshHostTrustedKeysOf,
 } from "@/lib/ssh/sshHostTrust";
+import { noteSshKeyAsker } from "@/lib/ssh/sshKeyCardState";
 import { canonicalSshNetworkHost } from "@/lib/ssh/sshNetworkHost";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
+
+/** Notes the Agent that runs in the Session `sessionId` as the one that asked
+ *  about the key a check found waiting on a card. */
+export function noteAsker(
+	host: SshHostConfig,
+	trust: Awaited<ReturnType<typeof sshHostKeyCheckOf>>,
+	sessionId: string | undefined,
+): void {
+	if (!sessionId || trust?.state !== "unknown" || trust.ask?.state !== "waiting") return;
+	if (typeof trust.fingerprint !== "string") return;
+	const agentId = presenterAgentIdForSession(useStore.getState().agents, sessionId);
+	if (agentId) noteSshKeyAsker(host.id, trust.fingerprint, agentId);
+}
 
 const dependencies = {
 	isMainWindow: () => getCurrentWebviewWindow().label === "main",
@@ -25,6 +40,7 @@ const dependencies = {
 	registerConfig: registerSshConfigHostDurably,
 	create: createSshHostDurably,
 	checkKey: sshHostKeyCheckOf,
+	noteAsker,
 };
 
 export type CliHostRegistrationDependencies = typeof dependencies;
@@ -43,6 +59,7 @@ const keyDependencies = {
 	claim: dependencies.claim,
 	hosts: lookupDependencies.hosts,
 	checkKey: sshHostKeyCheckOf,
+	noteAsker,
 };
 
 export type CliHostKeyDependencies = typeof keyDependencies;
@@ -60,6 +77,12 @@ function givenFingerprint(value: unknown): string | undefined {
 			"fingerprint must be a SHA256 fingerprint as ssh-keygen -l prints it",
 		);
 	return value;
+}
+
+/** The Session the CLI ran in, which names the Agent that asked about a
+ *  key on the card; the CLI's word, never an identity Dure checked. */
+function askerSession(value: unknown): string | undefined {
+	return value === undefined ? undefined : text(value, "askerSessionId");
 }
 
 /** The registered Host `params.hostId` names. */
@@ -151,11 +174,14 @@ export async function handleCliHostKey(
 ) {
 	if (!deps.isMainWindow() || !(await deps.claim(reqId))) return null;
 	try {
-		if (Object.keys(params).some((key) => key !== "hostId" && key !== "fingerprint"))
+		const fields = new Set(["hostId", "fingerprint", "askerSessionId"]);
+		if (Object.keys(params).some((key) => !fields.has(key)))
 			invalid("Unsupported SSH host field");
 		const fingerprint = givenFingerprint(params.fingerprint);
+		const asker = askerSession(params.askerSessionId);
 		const host = registeredHost(params, deps.hosts());
 		const trust = await deps.checkKey(host, fingerprint);
+		deps.noteAsker(host, trust, asker);
 		return { ok: true, host: publicHost(host), ...(trust && { trust }) };
 	} catch (error) {
 		return { ok: false, error: failureDetail(error, "ssh_host_key_failed") };
@@ -180,10 +206,12 @@ export async function handleCliHostRegistration(
 			"keyPath",
 			"name",
 			"fingerprint",
+			"askerSessionId",
 		]);
 		if (Object.keys(params).some((key) => !fields.has(key)))
 			invalid("Unsupported SSH host field");
 		const fingerprint = givenFingerprint(params.fingerprint);
+		const asker = askerSession(params.askerSessionId);
 		const name =
 			params.name === undefined ? undefined : text(params.name, "name");
 		let registration: SshHostRegistrationResult;
@@ -250,6 +278,7 @@ export async function handleCliHostRegistration(
 			});
 		}
 		const trust = await deps.checkKey(registration.host, fingerprint);
+		deps.noteAsker(registration.host, trust, asker);
 		return {
 			ok: true,
 			registration: {

@@ -1,6 +1,7 @@
 import { KeyRound, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
+import { useSshKeyAskerName } from "@/components/ssh/useSshKeyAskState";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -45,6 +46,8 @@ export function SshKeyAskCard({
 		if (confirming) confirmRef.current?.focus();
 	}, [confirming]);
 	const warns = keyAskWarns(ask);
+	// The CLI's word for which Agent asked: shown, never checked.
+	const asker = useSshKeyAskerName(ask.hostId, ask.fingerprint);
 	const address = dialledAddress(host);
 	// The Host's name, which its caller chose, then its SSH config alias.
 	const known = [
@@ -91,6 +94,11 @@ export function SshKeyAskCard({
 					{known && (
 						<p className="truncate text-meta text-muted-foreground">
 							{known}
+						</p>
+					)}
+					{asker && (
+						<p className="truncate text-meta text-muted-foreground">
+							{t("ssh.keyAsk.askedBy", { name: asker })}
 						</p>
 					)}
 				</div>

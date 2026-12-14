@@ -5,8 +5,10 @@ import {
 	filedElsewhere,
 	hostKeyMarkState,
 	keyAsksByHost,
+	hostsFiledUnder,
 	keyAskWarns,
 	waitingKeyAsks,
+	withCardInFront,
 } from "@/lib/ssh/sshKeyAsks";
 
 const ask = (overrides: Partial<SshKeyAsk>): SshKeyAsk => ({
@@ -76,5 +78,31 @@ describe("the card's address", () => {
 		expect(filedElsewhere("db.example", { host: "db.example", port: 22 })).toBe(false);
 		expect(filedElsewhere("[DB.example]:2222", { host: "db.example", port: 2222 })).toBe(false);
 		expect(filedElsewhere("db-key-alias", { host: "db.example", port: 22 })).toBe(true);
+	});
+});
+
+describe("the card in front and the Host a refusal names", () => {
+	it("puts the card the person brought forward first, and keeps the rest in order", () => {
+		const [one, two, three] = ["host-1", "host-2", "host-3"].map((hostId) => ask({ hostId }));
+		const waiting = [one, two, three];
+		expect(withCardInFront(waiting, "host-3")).toEqual([three, one, two]);
+		expect(withCardInFront(waiting, "host-1")).toBe(waiting);
+		// A Host with no waiting card leaves the order as it was.
+		expect(withCardInFront(waiting, "host-gone")).toBe(waiting);
+		expect(withCardInFront(waiting, undefined)).toBe(waiting);
+	});
+
+	it("finds a Host by the name its alias saved or by its address, whatever the case", () => {
+		const hosts = [
+			{ id: "plain", host: "db.example", port: 22 },
+			{ id: "port", host: "db.example", port: 2222 },
+			{ id: "alias", host: "10.0.0.5", port: 22, knownHostsName: "build-key" },
+		];
+		const ids = (name: string) => hostsFiledUnder(hosts, name).map((host) => host.id);
+		expect(ids("DB.example")).toEqual(["plain"]);
+		expect(ids("[db.example]:2222")).toEqual(["port"]);
+		expect(ids("build-key")).toEqual(["alias"]);
+		expect(ids("10.0.0.5")).toEqual(["alias"]);
+		expect(ids("[db.example]:22")).toEqual([]);
 	});
 });

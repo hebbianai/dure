@@ -74,6 +74,26 @@ describe("the card that asks about a server's key", () => {
 		expect(described?.textContent).toBe(t("ssh.keyAsk.effect"));
 	});
 
+	it("names the Agent that asked, once the CLI said so and the app lists it", async () => {
+		const { useStore } = await import("@/store");
+		const { forgetSshKeyCardState, noteSshKeyAsker } = await import("@/lib/ssh/sshKeyCardState");
+		const agents = useStore.getState().agents;
+		const asker = { ...(agents[0] ?? {}), id: "agent-asker", name: "builder", sessionId: "session-asker" };
+		useStore.setState({ agents: [...agents, asker as (typeof agents)[number]] });
+		render(<SshKeyAskCard ask={ask()} host={host} more={0} />);
+		const said = t("ssh.keyAsk.askedBy", { name: "builder" });
+		expect(screen.queryByText(said)).toBeNull();
+		// The asker can come after the card: the check answers after it asks.
+		act(() => noteSshKeyAsker("host-1", ask().fingerprint, "agent-asker"));
+		expect(screen.getByText(said)).toBeTruthy();
+		// Another key of the Host, or an Agent the app no longer lists, names
+		// nobody.
+		act(() => noteSshKeyAsker("host-1", `SHA256:${"b".repeat(43)}`, "agent-asker"));
+		act(() => useStore.setState({ agents }));
+		expect(screen.queryByText(said)).toBeNull();
+		act(() => forgetSshKeyCardState());
+	});
+
 	it("answers nothing for a press that began in its first moments", async () => {
 		render(<SshKeyAskCard ask={ask()} host={host} more={0} />);
 		press(accept());

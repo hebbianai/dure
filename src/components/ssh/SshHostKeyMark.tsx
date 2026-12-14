@@ -13,6 +13,7 @@ import {
 } from "@/lib/ipc";
 import { errorMessage } from "@/lib/payloadGuards";
 import { acceptedOn, acceptedViaKey } from "@/lib/ssh/dureAcceptedKeys";
+import { bringSshKeyCardForward } from "@/lib/ssh/sshKeyCardState";
 import type { SshHostKeyState } from "@/lib/ssh/sshKeyAsks";
 import { MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -22,22 +23,29 @@ const MARK =
 
 /** The one key mark on a Host's row, in the state its key is in: accepted in
  *  Dure (it opens the key and Stop trusting), waiting for the person (amber;
- *  the corner's card answers it), or declined (crossed out; it opens the key
- *  and Ask again, the only way a card comes back for it). */
+ *  it brings the corner's card for it to the front, which answers it), or
+ *  declined (crossed out; it opens the key and Ask again, the only way a card
+ *  comes back for it). */
 export function SshHostKeyMark({ state }: { state: SshHostKeyState }) {
 	if (state.kind === "waiting") {
-		const title = t("ssh.keyAsk.waitingMark");
+		const hostId = state.ask.hostId;
 		return (
-			<Titled title={title}>
-				<span
-					role="img"
+			<Titled title={t("ssh.keyAsk.showCard")}>
+				<button
+					type="button"
 					data-slot="ssh-key-mark"
 					data-key-state="waiting"
-					aria-label={title}
+					aria-label={t("ssh.keyAsk.waitingMark")}
 					className={cn(MARK, "text-status-warn")}
+					// The row opens a terminal on click and Enter.
+					onClick={(event) => {
+						event.stopPropagation();
+						bringSshKeyCardForward(hostId);
+					}}
+					onKeyDown={(event) => event.stopPropagation()}
 				>
 					<KeyRound className="size-3" aria-hidden />
-				</span>
+				</button>
 			</Titled>
 		);
 	}
