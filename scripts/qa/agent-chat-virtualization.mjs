@@ -101,7 +101,7 @@ function Fixture() {
       setLoadingOlder(false); },
     retryConnection: noop, send: async () => {}, retryTurn: async () => {}, editRetryableTurn: noop,
     answerPending: async () => {}, interrupt: async () => {}, dismissActionError: noop,
-    queueMessage: noop, steerOrQueue: async () => "queued", dequeueMessage: noop };
+    dequeueMessage: noop };
   return <div id="pane" style={{height: 600, width: 720, display: new URLSearchParams(location.search).has("hidden") ? "none" : undefined}}><AgentChatSurface session={session} renderPending={pending => <AgentPendingRequestCard pending={pending} busy={false} onAnswer={noop} />} /></div>;
 }
 createRoot(document.getElementById("root")).render(<Fixture />);

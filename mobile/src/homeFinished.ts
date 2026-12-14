@@ -1,36 +1,54 @@
 /**
- * Home's Has a result section: the newest agents with a result from the last
- * day, under Needs you and above the list, each with the first line of its
- * last answer, so a result is read without opening every agent. Dure knows a
- * turn finished, not that the work is done, so it never says "done".
+ * Home's Has a result section: the newest results for the person from the
+ * last day, under Needs you and above the list, each with the first line of
+ * its agent's last answer, so a result is read without opening every agent.
+ * Dure knows a turn finished, not that the work is done, so it never says
+ * "done".
  *
- * Which agents count is `homeProjection.recentlyFinished`; their answers are
- * read by `finalResponses.ts`. This file only draws the cards that have one:
- * an agent whose turn left no answer, or whose answer has not arrived yet,
- * stays in the list below only.
+ * Which results count is `homeProjection.recentlyFinished`; their answers
+ * are read by `finalResponses.ts`. This file only draws the cards that have
+ * one: an agent whose turn left no answer, or whose answer has not arrived
+ * yet, stays in the list below only.
+ *
+ * Each card is dismissed by the close glyph after its time or by swiping it
+ * left (`swipeDismiss.ts`). There is no undo: dismissing hides a summary, and
+ * the agent stays in the list. The last card takes the section with it.
  */
 
-import { element } from "./dom";
+import iconX from "./assets/icon-x.svg";
+import { element, glyph } from "./dom";
 import { homeCardHead, homeCardSection } from "./homeCard";
 import type { FinishedCard } from "./homeProjection";
 import { t } from "./i18n";
 import { relativeTime } from "./relativeTime";
 import type { UnifiedSource } from "./allSessions";
+import { bindSwipeDismiss, leaveCard } from "./swipeDismiss";
 import "./homeFinished.css";
 
-/** The section, or nothing when no finished agent has an answer to show. */
+/** The section, or nothing when no finished agent has an answer to show.
+ * Without `dismissFinished` the cards only open. */
 export function renderRecentlyFinished(
 	cards: readonly FinishedCard[],
 	answers: Readonly<Record<string, string>>,
 	now: number,
-	actions: { readonly open: (source: UnifiedSource) => void },
+	actions: {
+		readonly open: (source: UnifiedSource) => void;
+		readonly dismissFinished?: (card: FinishedCard) => void;
+	},
 ): HTMLElement | undefined {
-	const shown = cards.flatMap((card) => {
-		const answer = answers[card.key];
-		return answer ? [renderCard(card, answer, now, actions.open)] : [];
-	});
+	const shown = cards.filter((card) => answers[card.key]);
 	if (shown.length === 0) return undefined;
-	return homeCardSection("finished", t("home.finished.title"), shown);
+	const items = shown.map((card) => renderCard(card, answers[card.key], now, actions.open));
+	const section = homeCardSection("finished", t("home.finished.title"), items);
+	const dismiss = actions.dismissFinished;
+	if (dismiss)
+		shown.forEach((card, index) => {
+			const item = items[index];
+			const swipe = { key: card.key, dismiss: () => dismiss(card), group: ".finished" };
+			bindSwipeDismiss(item, swipe);
+			item.append(dismissButton(card, () => leaveCard(item, swipe)));
+		});
+	return section;
 }
 
 function renderCard(
@@ -53,4 +71,15 @@ function renderCard(
 	button.addEventListener("click", () => open(card.source));
 	item.append(button);
 	return item;
+}
+
+/** The muted close glyph at the end of the card's head line. It draws at the
+ * head's icon size and takes a full tap target from the card's padding. */
+function dismissButton(card: FinishedCard, leave: () => void): HTMLElement {
+	const button = element("button", "finished__dismiss");
+	button.type = "button";
+	button.setAttribute("aria-label", t("home.finished.dismiss", { agent: card.view.row.title }));
+	button.append(glyph(iconX, 16));
+	button.addEventListener("click", leave);
+	return button;
 }

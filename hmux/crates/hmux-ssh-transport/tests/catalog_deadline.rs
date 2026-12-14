@@ -107,3 +107,24 @@ fn shorter_catalog_deadline_does_not_wait_for_another_callers_handshake() {
         "catalog waited for another caller: {elapsed:?}"
     );
 }
+
+/// A handshake that ran out of its own caller's time is not the box's answer:
+/// a caller queued behind it with more time makes its own attempt.
+#[test]
+fn longer_deadline_is_not_failed_by_another_callers_shorter_one() {
+    let peer = SilentPeer::bind();
+    let config = peer.config("longer-deadline-fixture");
+    let short = config.clone();
+    let other = thread::spawn(move || list_sessions_over_ssh(short, CATALOG_BUDGET * 3));
+    // Once its connection is here, the shorter caller's handshake is under way.
+    let _first = peer.accept_within(HANDSHAKE_TIMEOUT);
+    let waiter = thread::spawn(move || list_sessions_over_ssh(config, HANDSHAKE_TIMEOUT));
+    // The waiter's own connection, after the shorter handshake gave up.
+    let second = peer.accept_within(HANDSHAKE_TIMEOUT);
+    drop(second);
+    assert_eq!(
+        other.join().unwrap().unwrap_err().code(),
+        "hmux_ssh_timed_out"
+    );
+    assert!(waiter.join().unwrap().is_err());
+}

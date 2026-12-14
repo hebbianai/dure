@@ -23,6 +23,10 @@ import {
   installSshBackend,
   updateSshBackend,
 } from "../cli/lib/backend-install.mjs";
+import {
+  formatBackendProfileRepinReport,
+  repinSshBackendProfile,
+} from "../cli/lib/backend-profile-add.mjs";
 import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { backendSetupProgress } from "../cli/lib/backend-setup-command.mjs";
 import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
@@ -389,6 +393,7 @@ function linuxHost({
   facts = factsOutput(),
   install = () => success(installOutput()),
   readiness = () => success(readinessOutput()),
+  backendId = "dure-local",
 } = {}) {
   const calls = [];
   const streamed = [];
@@ -421,7 +426,7 @@ function linuxHost({
         return named[2]();
       }
       calls.push("descriptor");
-      return success(json({ backendId: "dure-local", generation: GENERATION, socketPath: SOCKET_PATH }));
+      return success(json({ backendId, generation: GENERATION, socketPath: SOCKET_PATH }));
     }
     calls.push("ping");
     const request = JSON.parse(input.toString("utf8"));
@@ -432,7 +437,7 @@ function linuxHost({
         kind: "dure.backend.response",
         requestId: request.requestId,
         backend: {
-          id: "dure-local",
+          id: backendId,
           generation: GENERATION,
           protocol: { major: 1, minor: 0 },
           capabilities: CAPABILITIES,
@@ -724,60 +729,70 @@ describe("progress with --json", () => {
   });
 });
 
+const OLD_GENERATION = "local-v1-ffffffffffffffffffffffffffffffff";
+const PINNED_KEY = "[vm.example.test]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n";
+
+/** A computer with profile vm-1, pinned to the backend the host ran before,
+ * with its own known_hosts file. */
+function computer({ profile = {} } = {}) {
+  const root = scratch("dure-backend-update-");
+  const material = join(root, "backend-ssh");
+  mkdirSync(material, { mode: 0o700 });
+  const knownHostsPath = join(material, "vm-1.known_hosts");
+  writeFileSync(knownHostsPath, PINNED_KEY, { mode: 0o600 });
+  writeFileSync(
+    join(root, "backend-ssh-references.json"),
+    `${json({
+      schemaVersion: 1,
+      kind: "dure.backend_ssh_references",
+      references: [{ reference: "known-hosts-profile:vm-1", kind: "known_hosts_file", path: knownHostsPath }],
+    })}\n`,
+    { mode: 0o600 },
+  );
+  const pinned = {
+    ...sshBackendProfile({
+      id: "vm-1",
+      host: "vm.example.test",
+      backendId: "dure-local",
+      generation: OLD_GENERATION,
+      capabilities: ["backend.transport.ssh_gateway", "projects.list"],
+    }),
+    ...profile,
+  };
+  writeFileSync(
+    join(root, "backend-profiles.json"),
+    `${json({
+      schemaVersion: 1,
+      kind: BACKEND_PROFILES_KIND,
+      profiles: [sshBackendProfile({ id: "other", defaultProfile: true }), pinned],
+    })}\n`,
+    { mode: 0o600 },
+  );
+  const environment = { DURE_HOME: root };
+  return {
+    environment,
+    knownHostsPath,
+    profile: (id = "vm-1") =>
+      loadBackendProfiles({ environment }).profiles.find((candidate) => candidate.id === id),
+  };
+}
+
 describe("dure backend update", () => {
   const data = Buffer.from("the package's data.tar.gz");
   const bytes = debPackage(data);
-  const OLD_GENERATION = "local-v1-ffffffffffffffffffffffffffffffff";
-  const PINNED_KEY = "[vm.example.test]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n";
 
-  /** A computer with profile vm-1, pinned to the backend the host ran before,
-   * with its own known_hosts file. */
-  function computer(host, { profile = {} } = {}) {
-    const root = scratch("dure-backend-update-");
-    const material = join(root, "backend-ssh");
-    mkdirSync(material, { mode: 0o700 });
-    const knownHostsPath = join(material, "vm-1.known_hosts");
-    writeFileSync(knownHostsPath, PINNED_KEY, { mode: 0o600 });
-    writeFileSync(
-      join(root, "backend-ssh-references.json"),
-      `${json({
-        schemaVersion: 1,
-        kind: "dure.backend_ssh_references",
-        references: [{ reference: "known-hosts-profile:vm-1", kind: "known_hosts_file", path: knownHostsPath }],
-      })}\n`,
-      { mode: 0o600 },
-    );
-    const pinned = {
-      ...sshBackendProfile({
-        id: "vm-1",
-        host: "vm.example.test",
-        backendId: "dure-local",
-        generation: OLD_GENERATION,
-        capabilities: ["backend.transport.ssh_gateway", "projects.list"],
-      }),
-      ...profile,
-    };
-    writeFileSync(
-      join(root, "backend-profiles.json"),
-      `${json({
-        schemaVersion: 1,
-        kind: BACKEND_PROFILES_KIND,
-        profiles: [sshBackendProfile({ id: "other", defaultProfile: true }), pinned],
-      })}\n`,
-      { mode: 0o600 },
-    );
+  /** `computer()`, with `run` updating the host a profile reaches. */
+  function updater(host, options) {
+    const machine = computer(options);
     const { key, signFor } = releaseKey();
     const server = releaseServer({ bytes, signature: signFor(bytes, DEB) });
-    const environment = { DURE_HOME: root };
     return {
-      knownHostsPath,
-      profile: (id = "vm-1") =>
-        loadBackendProfiles({ environment }).profiles.find((candidate) => candidate.id === id),
+      ...machine,
       run: (profileId = "vm-1") =>
         updateSshBackend(
           { profileId },
           {
-            environment,
+            environment: machine.environment,
             sshExchange: host.sshExchange,
             packageVersion: VERSION,
             fetchImpl: server.fetchImpl,
@@ -792,7 +807,7 @@ describe("dure backend update", () => {
     const host = linuxHost({
       facts: factsOutput({ running: `${INSTALL_ROOT}/versions/0.2.80+0123456789abcdef/bin/dure-control-plane` }),
     });
-    const { run, profile, knownHostsPath } = computer(host);
+    const { run, profile, knownHostsPath } = updater(host);
 
     const report = await run();
 
@@ -818,7 +833,7 @@ describe("dure backend update", () => {
 
   it("reads a profile written by hand without the optional fields", async () => {
     const host = linuxHost();
-    const { run, profile } = computer(host, {
+    const { run, profile } = updater(host, {
       profile: {
         deadlineMs: undefined,
         transport: { kind: "ssh", host: "vm.example.test", port: 22, user: "dure", endpoint: { kind: "tcp", host: "127.0.0.1", port: 6767 } },
@@ -834,7 +849,7 @@ describe("dure backend update", () => {
     const host = linuxHost({
       facts: factsOutput({ running: `${INSTALL_ROOT}/versions/0.2.90+0123456789abcdef/bin/dure-control-plane` }),
     });
-    const { run, profile } = computer(host);
+    const { run, profile } = updater(host);
 
     const error = await refusal(run());
 
@@ -850,7 +865,7 @@ describe("dure backend update", () => {
     const host = linuxHost({
       install: () => ({ kind: "nonzero", code: 75, stdout: Buffer.from(`${STEP} lock\n`) }),
     });
-    const { run } = computer(host);
+    const { run } = updater(host);
 
     const error = await refusal(run());
 
@@ -866,7 +881,7 @@ describe("dure backend update", () => {
         stdout: Buffer.from(`${STEP} lock\nflock: 9: Bad file descriptor\n`),
       }),
     });
-    const { run } = computer(host);
+    const { run } = updater(host);
 
     const error = await refusal(run());
 
@@ -878,7 +893,7 @@ describe("dure backend update", () => {
   it("pins the backend that runs after a failed activation, not the one that stopped", async () => {
     const other = `${INSTALL_ROOT}/versions/0.2.90+0123456789abcdef/bin/dure-control-plane`;
     const host = linuxHost({ install: () => success(installOutput({ running: other })) });
-    const { run, profile } = computer(host);
+    const { run, profile } = updater(host);
 
     const error = await refusal(run());
 
@@ -893,7 +908,7 @@ describe("dure backend update", () => {
       const exchange = await host.sshExchange(argv, input);
       return host.calls.at(-1) === "descriptor" ? { kind: "timeout", stdout: Buffer.alloc(0) } : exchange;
     } };
-    const { run, profile } = computer(unreachable);
+    const { run, profile } = updater(unreachable);
 
     const error = await refusal(run());
 
@@ -903,9 +918,99 @@ describe("dure backend update", () => {
 
   it("updates only a profile that reaches its backend over SSH", async () => {
     const host = linuxHost();
-    const { run } = computer(host);
+    const { run } = updater(host);
 
     expect((await refusal(run("missing"))).code).toBe("backend_profiles_selection_not_found");
+    expect(host.calls).toEqual([]);
+  });
+});
+
+describe("dure backend repin", () => {
+  const repin = (host, machine, profileId = "vm-1") =>
+    repinSshBackendProfile(
+      { profileId },
+      { environment: machine.environment, sshExchange: host.sshExchange },
+    );
+
+  it("pins the backend now running there with only the profile's own known_hosts file, and installs nothing", async () => {
+    const host = linuxHost();
+    const machine = computer();
+
+    const report = await repin(host, machine);
+
+    expect(host.calls).toEqual(["descriptor", "ping"]);
+    expect(host.knownHosts).toEqual([PINNED_KEY, PINNED_KEY]);
+    expect(readFileSync(machine.knownHostsPath, "utf8")).toBe(PINNED_KEY);
+    expect(report).toMatchObject({
+      kind: "dure.backend_profiles.repin",
+      destination: "dure@vm.example.test:22",
+      previousGeneration: OLD_GENERATION,
+      profile: { id: "vm-1", expected: { backendId: "dure-local", generation: GENERATION } },
+    });
+    expect(machine.profile().expected).toMatchObject({ generation: GENERATION, capabilities: CAPABILITIES });
+    expect(machine.profile().transport.endpoint).toEqual({ kind: "unix_socket", path: SOCKET_PATH });
+    expect(machine.profile("other").expected.generation).not.toBe(GENERATION);
+    expect(formatBackendProfileRepinReport(report)).toBe(
+      [
+        "Pinned backend profile vm-1 to the backend now running on dure@vm.example.test:22",
+        `  backend: dure-local@${GENERATION}`,
+        `  capabilities: ${CAPABILITIES.length}`,
+        "Use it with --backend vm-1, for example: dure runs list --backend vm-1",
+      ].join("\n"),
+    );
+  });
+
+  it("says when the profile already pins the backend running there", async () => {
+    const host = linuxHost();
+    const machine = computer();
+    await repin(host, machine);
+
+    const report = await repin(host, machine);
+
+    expect(formatBackendProfileRepinReport(report).split("\n")[0]).toBe(
+      "Backend profile vm-1 already pins the backend running on dure@vm.example.test:22",
+    );
+  });
+
+  it("refuses a host that now runs another backend, and writes nothing", async () => {
+    const host = linuxHost({ backendId: "other-backend" });
+    const machine = computer();
+
+    const error = await refusal(repin(host, machine));
+
+    expect(error.code).toBe("backend_profiles_repin_other_backend");
+    expect(error.message).toBe(
+      "that host now runs another backend than the one this profile pins: it runs other-backend, " +
+        "not dure-local, and nothing was written. If you trust it, add this profile again with " +
+        "`dure profiles add` with the same ID and --host",
+    );
+    expect(machine.profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
+  it("keeps the profile as it was when its host can't be reached", async () => {
+    const host = { sshExchange: async () => ({ kind: "timeout", stdout: Buffer.alloc(0) }) };
+    const machine = computer();
+
+    const error = await refusal(repin(host, machine));
+
+    expect(error.code).toBe("backend_profiles_add_ssh_failed");
+    expect(machine.profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
+  it("repins only a profile that reaches its backend over SSH", async () => {
+    const host = linuxHost();
+    const machine = computer({
+      profile: {
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: SOCKET_PATH } },
+        auth: { kind: "peer" },
+        trust: { kind: "local_peer" },
+      },
+    });
+
+    expect((await refusal(repin(host, machine))).code).toBe("backend_profiles_update_not_ssh");
+    expect((await refusal(repin(host, machine, "missing"))).code).toBe(
+      "backend_profiles_selection_not_found",
+    );
     expect(host.calls).toEqual([]);
   });
 });

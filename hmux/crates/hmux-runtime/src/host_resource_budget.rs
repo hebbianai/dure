@@ -391,7 +391,12 @@ mod tests {
                 snapshot.rejected_pending_connections,
                 attempts - expected_admitted
             );
-            assert!(p95 < Duration::from_millis(50));
+            // With 1 or 10 attempts the 95th percentile is the slowest
+            // attempt, so one pause of this thread on a busy CI runner
+            // fails it. From 100 up it sets the slowest 5 in 100 aside.
+            if attempts >= 100 {
+                assert!(p95 < Duration::from_millis(50));
+            }
             assert!(started.elapsed() < Duration::from_secs(1));
             drop(admitted);
             assert_eq!(budget.snapshot().pending_connections, 0);

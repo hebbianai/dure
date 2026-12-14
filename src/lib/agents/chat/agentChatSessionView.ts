@@ -65,9 +65,14 @@ interface AgentChatSessionActions {
 		before: number,
 		after?: number,
 	): Promise<ProviderConversationActivity | null>;
-	send(input: string): Promise<void>;
-	queueMessage(input: string): Promise<void>;
-	steerOrQueue(input: string): Promise<"steered" | "queued">;
+	/** Into the running turn while one runs, a new turn otherwise, and the
+	 * conversation's queue at a turn boundary. A send the session cannot
+	 * confirm is retained, offered as Retry or Edit; input it neither
+	 * delivered nor retained goes back through `restore` with the error. */
+	send(
+		input: string,
+		restore?: (input: string, error: unknown) => void,
+	): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

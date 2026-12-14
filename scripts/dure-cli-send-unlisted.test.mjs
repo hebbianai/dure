@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
@@ -469,6 +470,19 @@ describe("dure send to a Session that the app's Agent list does not name", () =>
       .toEqual({ schemaVersion: 1, sessionId: "claude-chat-relay", workspaceId: "workspace-chat" });
   });
 
+  it("queues the text in the conversation while its backend has not attached the Chat runtime yet", async () => {
+    // Right after a backend starts, its row names the relay's Agent from the
+    // runtime's launch record before recovery attaches it (#1893): the turn
+    // waits for a provider, so the conversation queues the text.
+    const { agent, input, sendExactSession, f } = await unlisted("claude-chat-relay", [], headless({ answers: {
+      "agent_conversation.start_turn": refusal("agent_conversation_runtime_unavailable") } }));
+    expect(agent).toEqual({ id: "agent-chat", name: "agent-chat", chat: true });
+    expect(input.receipt).toMatchObject({ kind: "structured_chat", delivery: "queued" });
+    expect(f.writes().map((request) => request.operation))
+      .toEqual(["agent_conversation.start_turn", "agent_conversation.enqueue_turn"]);
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["a Session no Chat runtime runs in", "session-plain", undefined],
     ["a Session on a backend that predates the Chat runtime row field", "claude-chat-relay",
@@ -493,7 +507,7 @@ describe("dure send to a Session that the app's Agent list does not name", () =>
       .rejects.toBe(exit);
   });
 
-  it("asks nothing of a backend it cannot use", async () => {
+  it("takes the target as an exact Session on a machine without a backend, asking nothing", async () => {
     const f = headless();
     const found = await findUnlistedTarget("worker", parseOpts(["hello"]), {
       backend: { error: { code: "backend_profiles_config_missing" } }, requestBackend: f.requestBackend,
@@ -513,6 +527,21 @@ describe("what dure send refuses before anything is written", () => {
       [operation]: new BackendTransportError("backend_transport_unavailable") } }));
     expect(refused).toBe(`Could not ask the backend what ${target} is (backend_transport_unavailable). Nothing was sent.`);
     expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["is switching to another generation", "recovering"],
+    ["changed while it was read, as when it restarts", "local_backend_descriptor_changed"],
+  ])("sends nothing by a Session while its backend %s, and says to retry", async (_case, code) => {
+    // Until the backend answers, nothing says whether the Session is a Chat
+    // runtime's relay, whose terminal never feeds its conversation (#1893).
+    const error = new LocalBackendError(code);
+    const { refusal: refused, sendExactSession, f } = await unlisted("claude-chat-relay", [],
+      { ...headless(), backend: { error } });
+    expect(refused).toBe(`The backend cannot be used (${code}): ${error.message}. Nothing was sent.`);
+    expect(refused).toContain("retry this operation");
+    expect(sendExactSession).not.toHaveBeenCalled();
+    expect(f.requests).toEqual([]);
   });
 
   it.each([["--no-enter"], ["--window-label", "main"]])("refuses %s, which only the app has, for a Chat agent", async (...flag) => {

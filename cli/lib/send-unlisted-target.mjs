@@ -15,7 +15,7 @@ import {
   resolveRunAgent, runtimeStateLabel,
 } from "./run-agent-selection.mjs";
 import { refusalLabel } from "./runtime-source-busy.mjs";
-import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
+import { hasNoSendBackend, isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 
 // `dure send` to a target the app's Agent list does not name: any target on a
@@ -125,18 +125,22 @@ function inputTarget({ agentId, observation, ...named }, backend) {
  * send` reaches it, or the target itself as an exact Session; or
  * `{ refusal }` when nothing may be sent. A Chat agent is `chat: true` and
  * takes text, tracked or not, through its conversation, however it was named;
- * a terminal Agent has the `runtimeBinding` Session it runs in. Without a
- * usable backend there is no Agent to find, so the target is an exact Session
- * as before.
+ * a terminal Agent has the `runtimeBinding` Session it runs in. On a machine
+ * without a backend there is no Agent to find, so the target is an exact
+ * Session as before. A backend that cannot be used now, such as one still
+ * starting, cannot say whether the target is the Session a Chat agent's
+ * runtime runs in, whose terminal never feeds its conversation: nothing is
+ * sent, and the refusal says to retry (#1893).
  */
 export async function findUnlistedTarget(target, { workspace, backendSpecified }, {
   backend, requestBackend = performBackendProfileRequest, environment = process.env,
 }) {
-  if (!backend?.profile || backend.error || !(isDureDomainIdV1(target) || projectQualifiedName(target))) {
+  if (hasNoSendBackend(backend) || !(isDureDomainIdV1(target) || projectQualifiedName(target))) {
     return { agent: target };
   }
   const scope = { backend, requestBackend };
   try {
+    requireSendBackend(backend);
     // A send that named its backend names it again in what it suggests.
     const retry = (agentId) => ["send", ...(backendSpecified ? ["--backend", backend.profile.id] : []), agentId];
     const named = await namedAgent(target, scope, environment, retry);
@@ -144,7 +148,7 @@ export async function findUnlistedTarget(target, { workspace, backendSpecified }
     const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
     return { agent: chatAgentId ? { id: chatAgentId, name: chatAgentId, chat: true } : target };
   } catch (error) {
-    if (error instanceof TargetRefusal) return { refusal: error.message };
+    if (error instanceof TargetRefusal || isSendBackendUnavailable(error)) return { refusal: error.message };
     throw error;
   }
 }

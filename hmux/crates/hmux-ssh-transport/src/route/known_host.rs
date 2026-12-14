@@ -85,7 +85,7 @@ pub(super) fn entry_of(resolution: &Resolution) -> String {
 }
 
 /// The name OpenSSH files the key of an address under, in lower case.
-pub(super) fn name_of(host: &str, port: u16) -> String {
+pub(crate) fn name_of(host: &str, port: u16) -> String {
     let host = host.to_ascii_lowercase();
     match port {
         22 => host,

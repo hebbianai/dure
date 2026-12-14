@@ -123,4 +123,8 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
             async move { Ok(ManagedStructuredRuntimeManager::hosted_binding(self, session).await) },
         )
     }
+
+    fn recorded_relay_session(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
+        ManagedStructuredRuntimeManager::recorded_relay_session(self, binding)
+    }
 }

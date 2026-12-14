@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { performComputerInput } from "../cli/lib/computer-input.mjs";
+import { isDureAppBundle, performComputerInput } from "../cli/lib/computer-input.mjs";
 import { runMacComputerInput } from "../cli/lib/macos-computer-input.mjs";
 
-const target = { pid: 42, generation: "process-one" };
+const target = { pid: 42, generation: "process-one", bundle: "io.example.qa", ownerBundle: "io.example.qa", policy: 0 };
 function desktop(overrides = {}) {
   let clock = 0;
   const calls = [];
@@ -20,6 +20,69 @@ function desktop(overrides = {}) {
 const input = { sub: "type", app: "QA", text: "hello 한글", foreground: true };
 
 describe("computer input transaction", () => {
+  it.each(["io.hebbian.ade", "io.hebbian.ade.dev.a1b2c3", "io.hebbian.ade.release.d4e5"])(
+    "sends nothing to Dure's own windows (%s), in either focus mode",
+    (bundle) => {
+      for (const request of [input, { ...input, foreground: false }, { sub: "activate", app: "Dure" }, { sub: "key", pid: 42, key: "return" }]) {
+        const adapter = desktop({
+          resolve: () => [{ ...target, bundle }],
+          observe: () => ({ ...target, bundle, frontmostPid: 42 }),
+        });
+        expect(performComputerInput(request, adapter)).toMatchObject({
+          ok: false, error: { code: "computer_target_refused", inputMayHaveBeenSent: false },
+        });
+        expect(adapter.calls).toEqual([]);
+      }
+    },
+  );
+
+  it.each([
+    // WebKit helpers are never an app to type into, whoever's they are.
+    ["com.apple.WebKit.WebContent", "io.hebbian.ade", 2, "computer_target_refused"],
+    ["com.apple.WebKit.WebContent", "com.apple.Safari", 2, "computer_target_refused"],
+    // Not an app of its own, drawing for Dure.
+    ["", "io.hebbian.ade.dev.abc", 2, "computer_target_refused"],
+    ["com.apple.ViewBridgeAuxiliary", "io.hebbian.ade", 1, "computer_target_refused"],
+    // An app a Dure terminal started, bundled or not.
+    ["io.example.qa", "io.hebbian.ade", 0, null],
+    ["", "io.hebbian.ade", 0, null],
+    ["", "com.apple.Terminal", 2, null],
+    ["io.example.qa", "com.apple.Terminal", 0, null],
+    // Only a read answer counts.
+    ["com.apple.Notes", null, 0, "computer_identity_unavailable"],
+    ["com.apple.Notes", undefined, 0, "computer_identity_unavailable"],
+    [undefined, "com.apple.Notes", 0, "computer_identity_unavailable"],
+  ])("judges a %j process by the app responsible for it (%j, policy %j)", (bundle, ownerBundle, policy, code) => {
+    const app = { ...target, bundle, ownerBundle, policy };
+    const adapter = desktop({ resolve: () => [app], observe: () => ({ ...app, frontmostPid: 42 }) });
+    const result = performComputerInput(input, adapter);
+    if (code) {
+      expect(result).toMatchObject({ ok: false, error: { code, inputMayHaveBeenSent: false } });
+      expect(adapter.calls).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ ok: true });
+    }
+  });
+
+  it("judges the process again on every observation, as one that became Dure", () => {
+    let observed = 0;
+    const adapter = desktop({ observe: () => ({ ...target, frontmostPid: 42, bundle: ++observed > 1 ? "io.hebbian.ade" : target.bundle }) });
+    expect(performComputerInput(input, adapter)).toMatchObject({
+      ok: false, error: { code: "computer_target_refused", inputMayHaveBeenSent: false },
+    });
+    expect(adapter.calls.some(([kind]) => kind === "send")).toBe(false);
+  });
+
+  it("tells a Dure app's bundle from another app's", () => {
+    expect(isDureAppBundle("io.hebbian.ade")).toBe(true);
+    expect(isDureAppBundle("io.hebbian.ade.dev.abc")).toBe(true);
+    for (const other of ["io.hebbian.adelaide", "com.apple.Notes", "", null, undefined]) {
+      expect(isDureAppBundle(other)).toBe(false);
+    }
+    const adapter = desktop({ resolve: () => [{ ...target, bundle: "io.hebbian.adelaide" }] });
+    expect(performComputerInput(input, adapter)).toMatchObject({ ok: true });
+  });
+
   it("sends to the pinned background process without activation or focus waiting", () => {
     const request = { sub: "type", pid: 42, text: "hello 한글" };
     const adapter = desktop({ observe: () => ({ ...target, frontmostPid: 7 }) });

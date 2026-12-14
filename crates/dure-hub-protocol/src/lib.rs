@@ -41,6 +41,7 @@ pub mod frame;
 pub mod git_status;
 pub mod hello;
 pub mod launch_offer;
+pub mod notice;
 pub mod offer;
 pub mod prompt_image;
 pub mod push;

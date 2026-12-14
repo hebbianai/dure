@@ -115,6 +115,47 @@ const finishedAnswers = {
 	[queueKey("qa", "this-laptop", "qa", "qa-1")]:
 		"The flaky test was a timing race in the census loop, now fixed and covered by a regression test that waits for the second catalog read.",
 };
+
+/**
+ * Whose results the finished agents are, for the design captures (#1958):
+ * the two answered agents above (`few`), or the founder's case, where the
+ * second is a worker a lead manages ("dure lead" › "roadmap-1804") beside
+ * two of the person's own agents with an answer.
+ */
+export type FinishedScenario = "few" | "founder";
+
+function withFinished(
+	sessions: HubProbeSession[],
+	scenario: FinishedScenario,
+): { sessions: HubProbeSession[]; answers: Record<string, string> } {
+	if (scenario === "few") return { sessions, answers: finishedAnswers };
+	const rows = [...sessions];
+	const at = (index: number, patch: Partial<HubProbeSession>) => {
+		rows[index] = {
+			...rows[index],
+			...patch,
+			presentation: { ...rows[index].presentation, ...patch.presentation },
+		};
+	};
+	at(13, {
+		session_name: "dure lead",
+		presentation: { agentId: "qa-dure-lead", displayState: "working" },
+	});
+	at(1, {
+		session_name: "roadmap-1804",
+		presentation: { agentId: "qa-roadmap-1804", managerAgentId: "qa-dure-lead" },
+	});
+	return {
+		sessions: rows,
+		answers: {
+			...finishedAnswers,
+			[queueKey("qa", "this-laptop", "qa", "qa-1")]:
+				"Slice done: dure send reaches a Chat agent with no app open; PR #1897 merged.",
+			[queueKey("qa", "this-laptop", "qa", "qa-2")]:
+				"Matched the Figma frame: cards, spacing and the empty state are in.",
+		},
+	};
+}
 /**
  * How many agents ended, for the design captures: none, the few above, or
  * many, every agent in the first Space past the ones that wait, have a result
@@ -254,8 +295,12 @@ export function createHomeFixture(
 	idle: IdleScenario = "none",
 	held: HeldScenario = "none",
 	recovery: RecoveryScenario = "none",
+	finished: FinishedScenario = "few",
 ): CensusModel {
-	const sessions = withRecovery(withHeld(withIdle(withEnded(scenario), idle), held), recovery);
+	const { sessions, answers } = withFinished(
+		withRecovery(withHeld(withIdle(withEnded(scenario), idle), held), recovery),
+		finished,
+	);
 	return {
 		census: [],
 		hubs: [{ hubId: "qa", hubLabel: "QA Mac", reachable: true, sessions }],
@@ -277,7 +322,7 @@ export function createHomeFixture(
 			),
 		},
 		viewOptions: loadHomeViewOptions(),
-		finishedAnswers,
+		finishedAnswers: answers,
 	};
 }
 
