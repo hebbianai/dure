@@ -7,8 +7,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { hostedByAnApp, startLocalRelay } from "./phone-hub-harness.mjs";
 import { button, buttonContaining, containing, field, inPlans, quoted } from "./team-two-app-selectors.mjs";
+import { teamChatAlerts } from "./team-two-app-alerts.mjs";
 import { teamChatSwitch } from "./team-two-app-switch.mjs";
 
 const [appTree, relayBinary, evidence] = process.argv.slice(2);
@@ -17,6 +19,10 @@ if (!appTree || !relayBinary || !evidence) {
 }
 const application = path.resolve(appTree, "bin/dure-desktop");
 const STEP_MS = Number(process.env.DURE_QA_STEP_MS || 90_000);
+// #1631: with DURE_QA_ALERTS=1 the run also checks Zoe's chat alerts
+// (team-two-app-alerts.mjs) between the chat and the switch.
+const ALERTS = process.env.DURE_QA_ALERTS === "1";
+const QA_LIB = path.dirname(fileURLToPath(import.meta.url));
 // Under the evidence directory. A run that fails keeps it, so the apps' and
 // backends' own logs stay; the keys in it are test files of this run and
 // nothing else. A run that passes removes it: the two apps' data is over a
@@ -91,17 +97,24 @@ async function listening(port, deadline) {
 
 /** One app's window, over its own tauri-driver. */
 class Window {
-  constructor(who) {
+  /** `notify`: the app's Notify calls are logged, and drawn on the display. */
+  constructor(who, { notify = false } = {}) {
     this.who = who;
+    if (notify) {
+      this.notify = path.join(runRoot, `${who.name}-notify`);
+      fs.mkdirSync(this.notify, { recursive: true });
+    }
   }
 
   async start() {
     this.port = await freePort();
     const nativePort = await freePort();
+    const driver = ["tauri-driver", "--port", String(this.port), "--native-port", String(nativePort)];
     // Its own session bus, so the two apps never take each other for an
     // instance already running.
-    this.driver = spawn("dbus-run-session", ["--", "tauri-driver", "--port", String(this.port),
-      "--native-port", String(nativePort)], {
+    this.driver = spawn("dbus-run-session", ["--", ...(this.notify
+      ? ["sh", path.join(QA_LIB, "team-two-app-notify-session.sh"), this.notify, path.join(QA_LIB, "team-two-app-dunstrc")]
+      : []), ...driver], {
       env: this.who.env,
       detached: true,
       stdio: ["ignore", fs.openSync(path.join(evidence, `${this.who.name}-driver.log`), "a"),
@@ -478,7 +491,8 @@ async function both(name, windows) {
   for (const window of windows) await window.shot(label).catch((error) => log(`shot failed: ${error.message}`));
 }
 
-const { openSettings, start, offAndOnAgain } = teamChatSwitch({ log, both, backendOf, stopBackend, stepMs: STEP_MS });
+const switches = teamChatSwitch({ log, both, backendOf, stopBackend, stepMs: STEP_MS });
+const { openSettings, start, offAndOnAgain } = switches;
 
 const relay = await startLocalRelay({ relayBinary });
 log(`relay on ${relay.endpoint}`);
@@ -488,8 +502,11 @@ const zoe = person("zoe");
 // starts, and its backend founds workspaces on that route.
 hostedByAnApp(path.join(ada.env.XDG_DATA_HOME, "io.hebbian.ade"), { relay: relay.endpoint });
 const owner = new Window(ada);
-const joiner = new Window(zoe);
+const joiner = new Window(zoe, { notify: ALERTS });
 const windows = [owner, joiner];
+const alerts = ALERTS
+  ? teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backendOf, stopBackend, relay, relayBinary, switches })
+  : undefined;
 let failed;
 const unfinished = [];
 try {
@@ -587,6 +604,8 @@ try {
     await window.waitFor(containing("hello from Zoe"), "Zoe's message");
   }
   await both("chat", windows);
+
+  if (alerts) await alerts.run();
 
   await offAndOnAgain(owner, joiner);
 
@@ -735,6 +754,7 @@ try {
   for (const window of windows) await window.close();
   for (const who of [ada, zoe]) await stopBackend(who).catch((error) => log(`${who.name}: ${error.message}`));
   relay.stop();
+  alerts?.stop();
   // Anything still running may still write there, so its root stays too.
   if (stopLeftovers() > 0 || failed) {
     log(`kept this run's root: ${runRoot}`);
