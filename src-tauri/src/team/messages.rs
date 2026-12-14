@@ -652,6 +652,16 @@ impl DeviceClient {
             Command::Post { .. } | Command::Edit { .. } | Command::Delete { .. } => {
                 return Err(unsignable())
             }
+            // Not in a direct conversation this app has no ground for either,
+            // nor in another two people's (D0 8.3).
+            Command::React { conversation, .. } | Command::MarkRead { conversation, .. } => {
+                self.conversation(kept, conversation)?;
+                return Ok(Found {
+                    command,
+                    said: None,
+                    posted_by: None,
+                });
+            }
             _ => {
                 return Ok(Found {
                     command,
@@ -671,11 +681,6 @@ impl DeviceClient {
         // does not hold: the person would sign under a place the app knows
         // is not so.
         if self.place_is_held_otherwise(kept, &conversation)? {
-            return Err(unsignable());
-        }
-        // Nor in a direct conversation this app has no ground for: it would
-        // write to someone on the host's word alone (D0 8.3).
-        if conversation.kind == ConversationKind::Dm && !self.has_ground(kept, &conversation)? {
             return Err(unsignable());
         }
         let root = match root {

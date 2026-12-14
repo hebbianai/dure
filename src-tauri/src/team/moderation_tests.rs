@@ -134,12 +134,16 @@ fn a_message_other_than_the_one_the_window_shows_is_not_taken_down() {
 
 #[test]
 fn a_direct_conversation_s_message_is_not_taken_down() {
-    // Listed as holding no message: listing it reads nothing back.
+    // Listed as holding no message: listing it reads nothing back. Its
+    // message verified, so it is one the app may write in.
     let direct = Conversation {
         last_seq: 0,
         ..conversation(ConversationKind::Dm)
     };
-    let (organization, host, client, _) = ready(&direct);
+    let (organization, host, client, message) = ready(&direct);
+    client
+        .check_messages(&organization.member.kept, &direct, vec![message], None)
+        .unwrap();
     let failed = client
         .take_down(
             &organization.member.kept,

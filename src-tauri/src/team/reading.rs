@@ -22,6 +22,7 @@ use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::held::{Asked, Page, Span};
 use super::lock;
 use super::messages::{is_for, numbers, Checked, Shown};
+use super::pending::{bearing, Refused};
 use super::record::Kept;
 use super::watch::WatchStop;
 
@@ -377,23 +378,27 @@ impl DeviceClient {
                             said = heard(said, Some(looked.key_use));
                             looked.document
                         }
-                        // The host did not answer: it is not answering now,
-                        // and a later listing reads this one and the rest.
-                        Err(Failed {
-                            error: ClientError::Hub(_),
-                            key_use,
-                        }) => {
-                            said = heard(said, key_use);
-                            asks = 0;
-                            grounded.unasked += 1;
-                            continue;
-                        }
-                        // What it served can't be read: it holds something
-                        // this app can't check.
-                        Err(failed) => {
-                            said = heard(said, failed.key_use);
-                            true
-                        }
+                        Err(failed) => match says_nothing_of_it(&failed.error) {
+                            // The host did not answer, or says only that it
+                            // can't now: a later listing reads this one and
+                            // the rest.
+                            Some(true) => {
+                                said = heard(said, failed.key_use);
+                                asks = 0;
+                                grounded.unasked += 1;
+                                continue;
+                            }
+                            // What it answered of it can't be read, or it
+                            // refused it: it holds something this app can't
+                            // check.
+                            Some(false) => {
+                                said = heard(said, failed.key_use);
+                                true
+                            }
+                            // Anything else is the listing's, as from any
+                            // other call: the person's removal too.
+                            None => return Err(told_after(failed, said)),
+                        },
                     };
                     if self
                         .has_ground(kept, conversation)
@@ -606,16 +611,23 @@ impl DeviceClient {
         Ok(read)
     }
 
-    /// The conversation `id`, as the host listed it to this app. The app does
-    /// not search the host's list for one it was not shown: a window lists
-    /// the conversations, page by page, first.
+    /// The conversation `id`, as the host listed it to this app, to be read
+    /// or written in. The app does not search the host's list for one it was
+    /// not shown: a window lists the conversations, page by page, first. A
+    /// direct conversation it has no ground for is not one it was shown
+    /// (D0 8.3), another two people's neither.
     pub(super) fn conversation(
         &self,
         kept: &Kept,
         id: &ResourceId,
     ) -> Result<Conversation, Failed> {
-        self.kept_conversation(kept, id)
-            .ok_or_else(|| ClientError::UnknownConversation.into())
+        let conversation = self
+            .kept_conversation(kept, id)
+            .ok_or(ClientError::UnknownConversation)?;
+        if conversation.kind == ConversationKind::Dm && !self.has_ground(kept, &conversation)? {
+            return Err(ClientError::UnknownConversation.into());
+        }
+        Ok(conversation)
     }
 
     /// Message `seq` of `conversation`, when it begins a thread there. With
@@ -684,6 +696,7 @@ impl DeviceClient {
         stop: &WatchStop,
         gap: bool,
     ) -> Result<EventsShown, Failed> {
+        let person = &kept.joined().principal;
         let told_of = || {
             events.iter().filter_map(|event| match event {
                 Event::Conversation(conversation) => Some(conversation),
@@ -733,7 +746,12 @@ impl DeviceClient {
                     continue;
                 }
                 other => {
-                    slots.push(Some(ShownEvent::Other(other)));
+                    // Of another two people's conversation, nothing reaches a
+                    // window.
+                    let theirs = told_in(&other)
+                        .and_then(|id| self.kept_conversation(kept, id))
+                        .is_some_and(|conversation| !is_for(&conversation, person));
+                    slots.push((!theirs).then_some(ShownEvent::Other(other)));
                     continue;
                 }
             };
@@ -915,18 +933,27 @@ impl DeviceClient {
         // A conversation event awaiting a ground goes to the window once this
         // page gave one.
         let mut announced: Vec<ResourceId> = Vec::new();
+        // Events told before the one at each index: a direct conversation
+        // this page gave a ground, ahead of its first message.
+        let mut before: Vec<(usize, ShownEvent)> = Vec::new();
         for (at, conversation) in awaiting {
             if self
                 .has_ground(kept, &conversation)
                 .map_err(|failed| told(failed, shown.key_use))?
             {
                 announced.push(conversation.id.clone());
-                slots[at] = Some(ShownEvent::Other(Event::Conversation(conversation)));
+                let first = held_in
+                    .iter()
+                    .filter(|(held, ..)| held.id == conversation.id)
+                    .flat_map(|(_, _, places, ..)| places.iter().map(|(at, _)| *at))
+                    .min();
+                let event = ShownEvent::Other(Event::Conversation(conversation));
+                match first {
+                    Some(first) if first < at => before.push((first, event)),
+                    _ => slots[at] = Some(event),
+                }
             }
         }
-        // Events told before the one at each index: a direct conversation
-        // this page gave a ground, ahead of its first message.
-        let mut before: Vec<(usize, ShownEvent)> = Vec::new();
         let mut remembered = remembered.pages.into_iter();
         for (conversation, thread, places, root, checked_root) in held_in {
             let root_verdict = if checked_root {
@@ -948,7 +975,9 @@ impl DeviceClient {
                     .has_ground(kept, &conversation)
                     .map_err(|failed| told(failed, shown.key_use))?
                 {
-                    shown.dropped += places.len();
+                    if is_for(&conversation, person) {
+                        shown.dropped += places.len();
+                    }
                     continue;
                 }
                 let first = places.iter().map(|(at, _)| *at).min();
@@ -1305,6 +1334,36 @@ pub(super) fn told_too(failed: Failed, said: Use) -> Failed {
     Failed {
         key_use: Some(most_telling(said, failed.key_use)),
         ..failed
+    }
+}
+
+/// The conversation an event other than a message's or a conversation's
+/// tells of.
+fn told_in(event: &Event) -> Option<&ResourceId> {
+    match event {
+        Event::Reacted { conversation, .. }
+        | Event::Purged { conversation, .. }
+        | Event::Entered { conversation, .. }
+        | Event::Left { conversation, .. } => Some(conversation),
+        _ => None,
+    }
+}
+
+/// How a read back's failure bears on its conversation: `Some(true)` when
+/// it says nothing of it (no answer, or a host busy, limited, frozen or low
+/// on disk), `Some(false)` when the host answered of it what can't be read or
+/// refused it, and `None` for what is not the conversation's: this app's own
+/// faults, and the person's being gone.
+fn says_nothing_of_it(error: &ClientError) -> Option<bool> {
+    match error {
+        ClientError::Hub(_) => Some(true),
+        ClientError::Refused(document) => match bearing(document) {
+            Refused::Unjudged => Some(true),
+            Refused::Judged => Some(false),
+            Refused::Revoked => None,
+        },
+        ClientError::Frame => Some(false),
+        _ => None,
     }
 }
 

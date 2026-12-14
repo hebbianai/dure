@@ -18,7 +18,7 @@ use dure_team::identity::{
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{json, Value};
 
-use super::client::{quit, ClientError, DeviceClient};
+use super::client::{quit, ClientError, DeviceClient, Failed};
 use super::core_host::{Asked, CoreHost};
 use super::keystore::test_file_store;
 use super::lock;
@@ -375,7 +375,7 @@ fn a_channel_the_host_calls_a_direct_conversation_is_not_listed_nor_written_in()
             signed: None,
         };
         let wrote = zoe.send_change(&harbor.zoes(), command, None, None, now_ms());
-        assert_eq!(wrote.unwrap_err().error, ClientError::Unsignable);
+        assert_eq!(wrote.unwrap_err().error, ClientError::UnknownConversation);
     }
     post(zoe, &harbor.zoes(), &garden, "hello, garden");
     assert_eq!(
@@ -827,27 +827,43 @@ fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_s
     let events = vec![
         Event::Conversation(listed.conversation.clone()),
         Event::Posted(words.clone()),
+        Event::Reacted {
+            conversation: theirs.clone(),
+            seq: words.seq,
+            reactions: Vec::new(),
+        },
     ];
     let shown = zoe
         .check_events(&kept, events, &super::watch::WatchStop::default())
         .unwrap();
     assert!(shown.events.is_empty(), "{:?}", shown.events);
+    assert_eq!(shown.dropped, 0, "nor counted as messages not shown");
 
-    let read = zoe
-        .timeline(&kept, &theirs, Range::Latest, 50)
-        .unwrap()
-        .document;
-    assert!(read.checked.shown.is_empty(), "{:?}", read.checked.shown);
-    let read = zoe
-        .thread(&kept, &theirs, words.seq, Range::Latest, 50)
-        .unwrap()
-        .document;
-    assert!(read.checked.shown.is_empty(), "{:?}", read.checked.shown);
-    assert!(
-        !matches!(read.root, Some(super::reading::RootShown::Checked(_))),
-        "{:?}",
-        read.root
-    );
+    // Read there, nothing is asked of the host and nothing is shown: as a
+    // timeline, a thread or who is in it.
+    let unknown = |failed: Failed| failed.error == ClientError::UnknownConversation;
+    let timeline = zoe.timeline(&kept, &theirs, Range::Latest, 50);
+    assert_eq!(timeline.map(|_| ()).map_err(unknown), Err(true));
+    let thread = zoe.thread(&kept, &theirs, words.seq, Range::Latest, 50);
+    assert_eq!(thread.map(|_| ()).map_err(unknown), Err(true));
+    let members = zoe.channel_members(&kept, &theirs, None, 50);
+    assert_eq!(members.map(|_| ()).map_err(unknown), Err(true));
+    // Nor is a reaction or a read mark sent there.
+    for command in [
+        Command::React {
+            conversation: theirs.clone(),
+            seq: words.seq,
+            emoji: "👍".into(),
+            on: true,
+        },
+        Command::MarkRead {
+            conversation: theirs.clone(),
+            seq: words.seq,
+        },
+    ] {
+        let sent = zoe.send_change(&kept, command, None, None, now_ms());
+        assert_eq!(sent.unwrap_err().error, ClientError::UnknownConversation);
+    }
 
     let command = Command::Post {
         conversation: theirs.clone(),
@@ -859,6 +875,6 @@ fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_s
         signed: None,
     };
     let wrote = zoe.send_change(&kept, command, None, None, now_ms());
-    assert_eq!(wrote.unwrap_err().error, ClientError::Unsignable);
+    assert_eq!(wrote.unwrap_err().error, ClientError::UnknownConversation);
     assert_eq!(*lock(&posted), 0, "nothing was sent");
 }

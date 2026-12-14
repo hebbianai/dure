@@ -96,6 +96,14 @@ impl<'h> Script<'h> {
         self.host.then(opens(self.uses, ended));
     }
 
+    /// The host refuses the next call as `refused`.
+    fn refuses(&mut self, refused: &str) {
+        self.uses += 1;
+        let frame = json!({ "frame": "refused", "document": { "refused": refused } });
+        self.host
+            .then(super::super::test_host::refused(self.uses, frame));
+    }
+
     /// The host takes the next call, then it ends with no answer.
     fn ends_unanswered(&mut self) {
         self.uses += 1;
@@ -128,8 +136,10 @@ fn a_direct_conversation_nothing_in_verifies_is_not_listed_nor_written_in() {
     // nobody is led to write there on that word alone.
     assert!(client.kept_conversation(kept, &ada.id).is_some());
     let wrote = client.send_change(kept, said(&ada, "c-1"), None, None, 99);
-    assert_eq!(wrote.unwrap_err().error, ClientError::Unsignable);
-    assert_eq!(host.seen().len(), 4, "nothing was sent");
+    assert_eq!(wrote.unwrap_err().error, ClientError::UnknownConversation);
+    let read = client.timeline(kept, &ada.id, Range::Latest, 50);
+    assert_eq!(read.unwrap_err().error, ClientError::UnknownConversation);
+    assert_eq!(host.seen().len(), 4, "nothing was sent or read");
 }
 
 #[test]
@@ -376,6 +386,17 @@ fn a_watch_tells_of_a_direct_conversation_once_a_message_in_it_verifies() {
         seen_on_watch(&shown),
         ["conversation dm-kai", "dm-kai signed 1"]
     );
+
+    // Told of after it, it is still told of first.
+    let zed = direct("dm-zed", 10);
+    let shown = watch(vec![
+        Event::Posted(theirs(&zed, 5)),
+        Event::Conversation(zed.clone()),
+    ]);
+    assert_eq!(
+        seen_on_watch(&shown),
+        ["conversation dm-zed", "dm-zed signed 5"]
+    );
 }
 
 #[test]
@@ -418,6 +439,13 @@ fn a_read_back_the_host_does_not_answer_waits_and_one_it_answers_wrongly_counts(
     assert!(read.unchecked.is_empty());
     assert_eq!(read.unasked, 2);
     assert_eq!(read_back(&host).len(), 1);
+
+    // A host that says only that it is busy says nothing of it either.
+    script.then(listing(&[&one, &two]));
+    script.refuses("busy");
+    let read = client.conversations(kept, None, 50).unwrap().document;
+    assert!(read.unchecked.is_empty());
+    assert_eq!(read.unasked, 2);
 
     // An answer of another kind can't be read: that one holds something the
     // app can't check, and the next is read all the same.
