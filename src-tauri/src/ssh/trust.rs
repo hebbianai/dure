@@ -390,7 +390,8 @@ impl Local {
             };
             return Ok(given_answer(now, given, outcome, None, Some(name)));
         }
-        let at = crate::telemetry::sender::rfc3339_utc(std::time::SystemTime::now());
+        let at = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let line = match AcceptedLine::new(
             name,
             &seen.key.key_type,
