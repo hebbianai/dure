@@ -55,19 +55,25 @@ fn rerun_if_sources_change() {
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
+    // Cargo reruns a build script, and rebuilds its crate, on every build while a
+    // watched file is missing, and a checkout made by fetching, as CI's is, has no
+    // packed-refs. With the files ref backend a missing packed-refs holds no ref:
+    // a branch kept only in packed-refs has no loose file, and that missing file
+    // is still watched below. Other backends keep every ref elsewhere, so their
+    // missing packed-refs stays watched.
+    let files_ref_backend =
+        git_output(&["rev-parse", "--show-ref-format"]).as_deref() == Some("files");
     for git_path in ["HEAD", "index", "packed-refs"] {
         if let Some(path) = git_output(&["rev-parse", "--git-path", git_path]) {
-            // Cargo reruns a build script, and rebuilds its crate, on every build
-            // while a watched file is missing. A checkout made by fetching, as CI's
-            // is, has no packed-refs; git writes one only to pack refs, which moves
-            // no commit.
-            if git_path != "packed-refs"
-                || std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            if git_path == "packed-refs"
+                && files_ref_backend
+                && !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join(&path)
                     .exists()
             {
-                println!("cargo:rerun-if-changed={path}");
+                continue;
             }
+            println!("cargo:rerun-if-changed={path}");
         }
     }
     if let Some(reference) = git_output(&["symbolic-ref", "-q", "HEAD"]) {
@@ -91,7 +97,9 @@ pub fn emit_build_id() {
         let revision = git_output(&["rev-parse", "--short=12", "HEAD"])
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "unknown".to_string());
+        // Without optional locks, status leaves the watched index as it was.
         let dirty = git_output(&[
+            "--no-optional-locks",
             "status",
             "--porcelain",
             "--untracked-files=normal",

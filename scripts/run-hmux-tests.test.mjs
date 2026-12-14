@@ -674,9 +674,13 @@ describe("Hmux test guardian", () => {
       expect(targets(command), command).not.toEqual([]);
       for (const target of targets(command)) expect(targets(commands[prebuild]), command).toContain(target);
       // hmux-host's run names the runtime binary too. Without it no target in the
-      // run uses anyhow as a normal dependency, so cargo builds anyhow with its
-      // build-script settings and then rebuilds prost-derive, prost and hmux-host.
-      if (command.includes("--lib")) expect(command).toContain(`${selection} --bin hmux-runtime --lib`);
+      // run uses anyhow as a normal dependency, only the prost-derive proc macro
+      // does, so cargo builds anyhow with the build-override profile and rebuilds
+      // prost-derive, prost, terminal-state-protocol and hmux-host.
+      if (command.includes("--lib")) {
+        expect(command).toContain(selection);
+        expect(targets(command), command).toContain("--bin hmux-runtime");
+      }
     }
   });
 
