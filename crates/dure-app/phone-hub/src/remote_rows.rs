@@ -20,6 +20,7 @@ use super::host::{RemoteBoxes, RemoteGateway};
 use super::layout::RemoteHost;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -52,15 +53,24 @@ pub struct RemoteRows {
 struct Known {
     boxes: Mutex<HashMap<String, Remembered>>,
     answered: Condvar,
+    /// Names each refresh, so a late answer from one that was given up on,
+    /// or that asked a box since reached another way, is told apart.
+    refreshes: AtomicU64,
 }
 
 struct Remembered {
     /// The box as it was last asked: one reached another way is a new box.
     host: RemoteHost,
     last: Option<Answer>,
-    refreshing: bool,
+    refreshing: Option<Refresh>,
     /// Refreshes finished, so a waiter can tell that its own one answered.
     answers: u64,
+}
+
+/// The refresh out for a box.
+struct Refresh {
+    name: u64,
+    since: Instant,
 }
 
 struct Answer {
@@ -84,7 +94,7 @@ impl RemoteRows {
 
     /// Asks `host` on a thread of its own, within the refresh budget, and
     /// keeps what it says for the catalogs that follow.
-    fn refresh(&self, host: RemoteHost) -> std::io::Result<()> {
+    fn refresh(&self, host: RemoteHost, name: u64) -> std::io::Result<()> {
         let boxes = Arc::clone(&self.boxes);
         let known = Arc::clone(&self.known);
         let budget = self.timing.refresh_budget;
@@ -93,9 +103,18 @@ impl RemoteRows {
             .spawn(move || {
                 let rows = catch_unwind(AssertUnwindSafe(|| boxes.catalog(&host, budget)))
                     .unwrap_or_else(|_| Err("remote catalog task stopped".to_string()));
-                known.answer(&host, rows);
+                known.answer(&host.id, name, rows);
             })
             .map(drop)
+    }
+
+    /// Whether `remembered` needs a refresh started: none is out, or the one
+    /// out has run past twice its budget and is given up on.
+    fn due(&self, remembered: &Remembered) -> bool {
+        remembered
+            .refreshing
+            .as_ref()
+            .is_none_or(|refresh| refresh.since.elapsed() > self.timing.refresh_budget * 2)
     }
 }
 
@@ -104,10 +123,16 @@ impl Known {
         self.boxes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps a refresh's answer, unless the box is now reached another way.
-    fn answer(&self, host: &RemoteHost, rows: Result<Vec<HubCatalogEntry>, String>) {
+    /// Keeps a refresh's answer, if it is still the one out for that box.
+    fn answer(&self, id: &str, name: u64, rows: Result<Vec<HubCatalogEntry>, String>) {
         let mut boxes = self.lock();
-        if let Some(remembered) = boxes.get_mut(&host.id).filter(|known| known.host == *host) {
+        let current = |remembered: &&mut Remembered| {
+            remembered
+                .refreshing
+                .as_ref()
+                .is_some_and(|refresh| refresh.name == name)
+        };
+        if let Some(remembered) = boxes.get_mut(id).filter(current) {
             remembered.answered(rows);
         }
         self.answered.notify_all();
@@ -136,13 +161,17 @@ impl RemoteBoxes for RemoteRows {
             Some(Answer { rows: Ok(_), .. }) => self.timing.answer_wait.min(within),
             None => within,
         };
-        if !remembered.refreshing {
-            remembered.refreshing = true;
-            if let Err(error) = self.refresh(host.clone()) {
+        let waiting_for = remembered.answers;
+        if self.due(remembered) {
+            let name = self.known.refreshes.fetch_add(1, Ordering::Relaxed);
+            remembered.refreshing = Some(Refresh {
+                name,
+                since: Instant::now(),
+            });
+            if let Err(error) = self.refresh(host.clone(), name) {
                 remembered.answered(Err(error.to_string()));
             }
         }
-        let waiting_for = remembered.answers;
         let until = Instant::now() + wait;
         loop {
             let remembered = &boxes[&host.id];
@@ -151,11 +180,7 @@ impl RemoteBoxes for RemoteRows {
             if answered || left.is_zero() {
                 return match &remembered.last {
                     Some(answer) => answer.rows.clone(),
-                    None => Err(format!(
-                        "{} did not answer within {} s",
-                        host.name,
-                        within.as_secs()
-                    )),
+                    None => Err(format!("{} did not answer in time", host.name)),
                 };
             }
             boxes = self
@@ -177,7 +202,7 @@ impl Remembered {
         Self {
             host: host.clone(),
             last: None,
-            refreshing: false,
+            refreshing: None,
             answers: 0,
         }
     }
@@ -187,7 +212,7 @@ impl Remembered {
             rows,
             at: Instant::now(),
         });
-        self.refreshing = false;
+        self.refreshing = None;
         self.answers += 1;
     }
 }

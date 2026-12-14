@@ -173,13 +173,21 @@ fn catalogs_at_once_share_one_ask() {
     let remote = Arc::new(Scripted::default());
     let remote_rows = Arc::new(remembering(&remote, TIMING));
     let release = remote.answers_when_released(rows("first"));
+    let started = Arc::new(std::sync::Barrier::new(4));
     let waiters = (0..3)
         .map(|_| {
             let remote_rows = Arc::clone(&remote_rows);
-            std::thread::spawn(move || remote_rows.catalog(&host(), PATIENCE))
+            let started = Arc::clone(&started);
+            std::thread::spawn(move || {
+                started.wait();
+                remote_rows.catalog(&host(), PATIENCE)
+            })
         })
         .collect::<Vec<_>>();
-    std::thread::sleep(TIMING.answer_wait);
+    // A box never asked is waited on for all of `PATIENCE`, so a catalog that
+    // reaches it before this release joins the one ask.
+    started.wait();
+    std::thread::sleep(Duration::from_secs(1));
     release.send(()).unwrap();
 
     for waiter in waiters {
@@ -258,4 +266,31 @@ fn a_box_reached_another_way_is_asked_again() {
         ["moved"]
     );
     assert_eq!(remote.asks(), 2);
+}
+
+/// A refresh out past twice its budget is given up on, and the next catalog
+/// asks the box again instead of joining it.
+#[test]
+fn a_refresh_that_never_returns_is_given_up_on() {
+    let remote = Arc::new(Scripted::default());
+    let budget = Duration::from_millis(50);
+    let remote_rows = remembering(
+        &remote,
+        Timing {
+            refresh_budget: budget,
+            ..TIMING
+        },
+    );
+    let hung = remote.answers_when_released(rows("late"));
+    assert!(remote_rows.catalog(&host(), budget).is_err());
+    remote.asked(1);
+    std::thread::sleep(budget * 3);
+
+    remote.answers(rows("again"));
+    assert_eq!(
+        rows_named(&remote_rows.catalog(&host(), PATIENCE)),
+        ["again"]
+    );
+    remote.asked(2);
+    hung.send(()).unwrap();
 }
