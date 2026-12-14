@@ -34,10 +34,12 @@
  * # Pictures
  *
  * A prompt may carry pictures (#1749): up to five, kept with its text through
- * every step above — queued, added to, sent, given back. The text is stored;
- * the pictures are held for as long as the app runs, and storage keeps how
- * many there were. An app opened again finds them gone and gives the text
- * back saying so (`pictures_lost`).
+ * every step above — queued, added to, sent, given back. The text is stored
+ * here, with how many pictures there were. The pictures are held in memory
+ * while the app runs, and kept in a picture store (`keepPicturesIn`,
+ * keptPictures.ts) that outlives it. An app opened again finds them there; a
+ * set the store did not keep is gone, and the text comes back saying so
+ * (`pictures_lost`).
  */
 
 import { isCommandError } from "./commandError";
@@ -390,6 +392,59 @@ type QueueStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
  */
 const held = new WeakMap<QueueStorage, Map<string, readonly PromptPicture[]>>();
 
+/** Where the pictures of stored entries outlive the app (keptPictures.ts). */
+export interface PictureStore {
+  readAll(): Promise<ReadonlyMap<string, readonly PromptPicture[]>>;
+  put(key: string, pictures: readonly PromptPicture[]): Promise<void>;
+  remove(key: string): Promise<void>;
+}
+
+/** Each storage's picture store, and the last write to it: writes go in order. */
+const mirrors = new WeakMap<QueueStorage, { readonly store: PictureStore; written: Promise<void> }>();
+
+/** Write `key`'s pictures (none: remove them) to the storage's picture store. */
+function mirror(storage: QueueStorage, key: string, pictures: readonly PromptPicture[] | undefined): void {
+  const kept = mirrors.get(storage);
+  if (!kept) return;
+  kept.written = kept.written
+    .then(() => (pictures ? kept.store.put(key, pictures) : kept.store.remove(key)))
+    // A set the store could not keep is held for this run only.
+    .catch(() => undefined);
+}
+
+/**
+ * Take back the pictures `store` kept for `storage`'s entries from an earlier
+ * run, then keep each later change there. A kept set no stored entry counts
+ * is removed. With `abandoned` past its deadline, nothing is taken back: the
+ * app opened without them. Never rejects.
+ */
+export async function keepPicturesIn(
+  storage: QueueStorage,
+  store: PictureStore,
+  abandoned: () => boolean = () => false,
+): Promise<void> {
+  let kept: ReadonlyMap<string, readonly PromptPicture[]>;
+  try {
+    kept = await store.readAll();
+  } catch {
+    kept = new Map();
+  }
+  mirrors.set(storage, { store, written: Promise.resolve() });
+  if (abandoned()) return;
+  const prompts = readStored(storage).prompts;
+  const pictures = heldIn(storage);
+  for (const [key, set] of kept) {
+    if (pictures.has(key)) continue;
+    if (prompts[key]?.pictures === set.length) pictures.set(key, set);
+    else mirror(storage, key, undefined);
+  }
+}
+
+/** The phone forgets: no picture is held for `storage` any more. */
+export function forgetHeldPictures(storage: QueueStorage): void {
+  held.delete(storage);
+}
+
 function heldIn(storage: QueueStorage): Map<string, readonly PromptPicture[]> {
   let pictures = held.get(storage);
   if (!pictures) {
@@ -470,8 +525,12 @@ function writeEntry(
   const prompts = { ...readStored(storage).prompts };
   if (entry) prompts[key] = pictures.length > 0 ? { ...entry, pictures: pictures.length } : entry;
   else delete prompts[key];
-  if (entry && pictures.length > 0) heldIn(storage).set(key, pictures);
+  const before = heldIn(storage).get(key);
+  const after = entry && pictures.length > 0 ? pictures : undefined;
+  if (after) heldIn(storage).set(key, after);
   else heldIn(storage).delete(key);
+  // A save that only marks a delivery keeps the same pictures: nothing to write.
+  if (after !== before) mirror(storage, key, after);
   try {
     if (Object.keys(prompts).length === 0) storage.removeItem(CHAT_QUEUE_STORAGE_KEY);
     else storage.setItem(CHAT_QUEUE_STORAGE_KEY, JSON.stringify({ version: 1, prompts }));
