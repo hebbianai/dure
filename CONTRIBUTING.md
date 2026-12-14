@@ -61,7 +61,9 @@ Then follow the [development installation](#development-installation) and
 
 ## Development installation
 
-Start with Git, the exact Node version in [.node-version](.node-version), and
+Start with Git, Node 24 (24.15.0 or a later 24 release installs the
+dependencies and runs the checks; the development app, CI and app packaging use
+exactly the version in [.node-version](.node-version)), and
 [rustup](https://rustup.rs/). Use the host prerequisites in the
 [platform sections below](#platforms) before launching a native app.
 [package.json](package.json) pins pnpm; Corepack selects that version.
@@ -76,14 +78,19 @@ git clone https://github.com/hebbianai/dure.git
 cd dure
 corepack enable
 pnpm install --frozen-lockfile
-pnpm hooks:install
+git config worktree.useRelativePaths true
 rustup show active-toolchain
 ```
+
+`worktree.useRelativePaths` (Git 2.48 or later) links the worktrees of this
+checkout, such as those under `.worktrees/`, with relative paths, so they keep
+working when the checkout moves or is mounted at another path. The repository
+installs no Git hooks; run the [checks](#checks-and-review) yourself.
 
 If `corepack` is unavailable, install it with `npm install --global corepack`,
 then retry `corepack enable`; see the
 [Corepack installation guide](https://github.com/nodejs/corepack#how-to-install).
-Check `node --version` against `.node-version` and `pnpm --version` against
+Check `node --version` against `engines` and `pnpm --version` against
 `packageManager` in `package.json`. Run Rust commands inside this checkout so
 rustup uses its pinned toolchain.
 
@@ -253,7 +260,8 @@ xcode-select --install
 Use the [official Node macOS binary](https://nodejs.org/download/release/)
 matching `.node-version` for app packaging; the bundled executable must depend
 only on macOS system libraries (on Linux, the official Node Linux binary, which
-links only the C and C++ runtime). Complete the [shared setup](#development-installation).
+links only the C and C++ runtime). `pnpm build:app` checks the Node it runs
+with before it builds and says which download to use. Complete the [shared setup](#development-installation).
 Install and sign in to a supported coding-agent CLI to use agents in the app;
 provider accounts and subscriptions are your own.
 
