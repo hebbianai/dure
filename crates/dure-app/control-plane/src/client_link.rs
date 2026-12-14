@@ -1257,6 +1257,7 @@ mod tests {
             host: "h".repeat(253),
             port: 65_535,
             user: "u".repeat(64),
+            ..destination()
         };
         assert!(dure_backend_client::valid_ssh_host(&longest.host));
         assert!(dure_backend_client::valid_ssh_user(&longest.user));
