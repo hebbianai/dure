@@ -34,6 +34,7 @@ function compileStartupFixture(root) {
     ["fn required_channel_cli(", "\nfn install_failure_message("],
     ["fn channel_install_root(", "\npub(crate) fn resolve_channel_dure_command("],
     ["pub(crate) fn validate_executable_file(", "\nfn installation_state("],
+    ["fn use_app_catalog(", "\nfn backend_reconcile_command("],
     ["fn backend_reconcile_command(", "\nfn validate_backend_reconcile_receipt("],
     ["fn valid_token(", "\nfn valid_digest("],
   ].map(([start, end]) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))));
@@ -81,7 +82,7 @@ fn main() {
   let resources = PathBuf::from(std::env::args_os().nth(1).unwrap());
   if std::env::args().nth(2).as_deref() == Some("backend-command") {
     let profile = std::env::args().nth(3);
-    match backend_reconcile_command(Path::new("/fixture/dure"), "stable", profile.as_deref()) {
+    match backend_reconcile_command(Path::new("/fixture/dure"), "stable", Path::new("/fixture/.dure"), profile.as_deref()) {
       Ok(command) => for arg in command.arguments() { println!("{}", arg.to_str().unwrap()); },
       Err(error) => { eprintln!("{}", error.code); std::process::exit(2); }
     }
