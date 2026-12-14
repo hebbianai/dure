@@ -25,6 +25,7 @@ import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
 import { agentDisplayName, agentPlacement, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
@@ -1611,35 +1612,6 @@ function sessionQueryClientId() {
     fail("DURE_CLIENT_ID has an invalid format.");
   }
   return configured ? `client:${configured}` : `app-channel:${APP_CHANNEL}`;
-}
-
-async function backendProfileQueryContext(opts) {
-  try {
-    const { selectBackendProfileForRequest } = await import(
-      "./lib/local-backend.mjs"
-    );
-    const { resolveBackendSshReferencesFromEnvironment } = await import(
-      "./lib/backend-ssh-references.mjs"
-    );
-    const selection = await selectBackendProfileForRequest({
-      cliScriptPath: CLI_SCRIPT_PATH,
-      explicitId: opts.backendSpecified ? opts.backend : undefined,
-    });
-    return {
-      profile: selection.profile,
-      transportOptions: {
-        resolveSshReferences: (references) =>
-          resolveBackendSshReferencesFromEnvironment(references),
-      },
-    };
-  } catch (error) {
-    return { error };
-  }
-}
-
-/** The backend the app on this computer publishes to. */
-function appBackendContext() {
-  return backendProfileQueryContext({ backendSpecified: true, backend: APP_BACKEND_ID });
 }
 
 async function sessionQueryContext(opts, loadSessionClientProjection) {
@@ -4313,7 +4285,7 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n${APP_SSH_HOST_ID_SOURCE}`;
+const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n       dure profiles messages <ID> [on [--scope any] | off]\n${APP_SSH_HOST_ID_SOURCE}`;
 
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
@@ -4344,6 +4316,11 @@ async function cmdProfiles(opts) {
     return;
   }
   if (action === "add") return await cmdBackendSetup("runProfilesAddCommand", opts);
+  if (action === "messages") {
+    const { runProfileMessagesCommand } = await import("./lib/profile-messages-command.mjs");
+    process.exitCode = await runProfileMessagesCommand(opts.rest.slice(1), { fail });
+    return;
+  }
   if (!new Set(["list", "show", "resolve", "test"]).has(action)) {
     fail(`Usage: ${PROFILES_USAGE}`);
   }

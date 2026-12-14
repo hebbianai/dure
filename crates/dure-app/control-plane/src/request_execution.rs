@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout;
 
-use crate::{agent_conversation_api, client_outbox, storage_api};
+use crate::{agent_conversation_api, client_link, client_outbox, storage_api};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ResponseDeadlineAction {
@@ -49,7 +49,12 @@ pub(super) fn policy_for(
             action: ResponseDeadlineAction::CancelOperation,
         },
         // A computer's outbox read may wait for a first entry before it
-        // answers, so it has that much longer than an ordinary request.
+        // answers, and a consent's ask waits for the person at the system's
+        // prompt, so each has that much longer than an ordinary request.
+        client_link::CONSENT_WAIT => RequestExecutionPolicy {
+            response_deadline: request_deadline.saturating_add(client_link::PROMPT_WAIT),
+            action: ResponseDeadlineAction::CancelOperation,
+        },
         client_outbox::READ => RequestExecutionPolicy {
             response_deadline: request_deadline.saturating_add(client_outbox::READ_WAIT),
             action: ResponseDeadlineAction::CancelOperation,
@@ -150,6 +155,22 @@ mod tests {
             policy_for(client_outbox::SEND, request, workflow).response_deadline,
             request
         );
+    }
+
+    #[test]
+    fn waiting_for_consent_has_the_prompts_wait_beyond_an_ordinary_deadline() {
+        let request = Duration::from_secs(20);
+        let workflow = Duration::from_secs(180);
+        let wait = policy_for(client_link::CONSENT_WAIT, request, workflow);
+        assert_eq!(wait.response_deadline, Duration::from_secs(140));
+        assert_eq!(wait.action, ResponseDeadlineAction::CancelOperation);
+        assert!(wait.response_deadline <= longest_response_deadline(request, workflow));
+        for quick in [client_link::CONSENT_ASK, client_link::CONSENT_PUT] {
+            assert_eq!(
+                policy_for(quick, request, workflow).response_deadline,
+                request
+            );
+        }
     }
 
     #[test]

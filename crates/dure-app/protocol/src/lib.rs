@@ -19,9 +19,11 @@ const _: () = assert!(
     "a build must accept every capability list it may advertise",
 );
 
+mod backend_profile;
 mod domain_id;
 mod git_checkout;
 
+pub use backend_profile::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
 pub use domain_id::{DomainIdErrorV1, OperationIdV1, validate_domain_id};
 pub use git_checkout::{
     GIT_CHECKOUT_SCHEMA_VERSION_V1, GIT_CHECKOUT_USE_SCHEMA_VERSION_V1,

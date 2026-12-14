@@ -122,6 +122,8 @@ mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod caller_agent_claim;
+mod capability_wire;
+mod client_link;
 mod client_outbox;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -715,6 +717,13 @@ struct ServiceState {
     canonical_descriptor_path: PathBuf,
     hmux_identity: HmuxToolchainIdentity,
     projects_catalog_path: PathBuf,
+    /// The Dure home this backend serves: its backend profile catalog and
+    /// SSH references (`dure-backend-client`).
+    home: PathBuf,
+    /// How this backend asks the person for consent to a remote backend,
+    /// fixed by the platform: the system's prompt on macOS, a typed host on
+    /// Linux and Windows.
+    consent_asking: client_link::ConsentAsking,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -3942,6 +3951,13 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_conversation_history::read(state, &request.body))
                 .await
                 .map_err(agent_conversation_api_error)
+        }
+        client_link::CONSENT_ASK
+        | client_link::CONSENT_WAIT
+        | client_link::CONSENT_PUT
+        | client_link::CONSENT_REMOVE
+        | client_link::CONSENTS => {
+            boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
         client_outbox::SEND
         | client_outbox::STATUS

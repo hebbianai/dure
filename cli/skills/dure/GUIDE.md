@@ -1256,10 +1256,11 @@ When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
 
 An agent the app does not list, such as one on a backend without the app, is
-found in its backend's records: `dure send <name>` or `dure send <agent-id>`.
+found in its backend's records: `dure send <name>`, `dure send <project>/<name>`
+(the project's name in `dure projects list`) or `dure send <agent-id>`.
 Of agents that share a name, only those that exist now count, and the one in
 your own project is selected; otherwise nothing is sent and each candidate is
-listed with its `dure send <agent-id>`. A terminal agent gets the text in the Session it runs
+listed with the `dure send <project>/<name>` (or `<agent-id>`) that selects it. A terminal agent gets the text in the Session it runs
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.
@@ -1374,7 +1375,8 @@ waiting on. Do not notify:
 A message is 1 to 280 characters. Line breaks are kept; other control
 characters, invisible characters and characters that reorder text are refused
 with exit 2. Each sender may send 3 at once, then 1 every 20 seconds, and at
-most 30 an hour; a rate-limited message is not shown and its receipt carries
+most 30 an hour; while 256 senders have each sent within the hour, a new sender
+waits. A rate-limited message is not shown and its receipt carries
 `retryAfterMs`. The command exits 0 only when the message was shown, and 1 when
 nothing was (notifications off, the person muted you, rate limited, failed, or
 no running app). A muted agent's messages are not shown: its receipt says

@@ -11,6 +11,7 @@ import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-
 import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest, currentRunPresentationPlan,
   presentAgentRuntime } from "../cli/lib/run-presentation.mjs";
 import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 
@@ -224,7 +225,10 @@ describe("durable Run commands", () => {
     if (kind === "ambiguous") f.page.runs.push({ ...f.entry, agentId: "other", operationId: `${f.entry.operationId}z` });
     else f.page.nextCursor = "untrusted";
     expect(await collectRunsCommand(f)).toMatchObject({ ok: false });
-    expect(f.requestBackend).toHaveBeenCalledOnce();
+    // A refused name then reads only the backend's project names, to name
+    // its candidates; this backend gives none, so no runtime is read.
+    expect(f.requestBackend.mock.calls.map((c) => c[1].operation))
+      .toEqual(kind === "ambiguous" ? ["agent_spawn.list", "projects.list"] : ["agent_spawn.list"]);
   });
   it("refuses a missing selection the backend does not manage after one read-only Agent inspection", async () => {
     const f = fixture();
@@ -1577,7 +1581,7 @@ describe("Run selector ambiguity", () => {
     ] } });
     // The failed launch's Agent has a runtime, so it is still a target.
     expect(f.requestBackend.mock.calls.map((c) => [c[1].operation, c[1].body.agentId])).toEqual([
-      ["agent_spawn.list", undefined], ["agent_runtime.projection.inspect", "agent-other"]]);
+      ["agent_spawn.list", undefined], ["agent_runtime.projection.inspect", "agent-other"], ["projects.list", undefined]]);
     expect(formatRunsCommand(report)).toContain("dure runs resume agent-other --backend local");
   });
 
@@ -1653,6 +1657,52 @@ describe("Run selector ambiguity", () => {
     const report = await collectRunsCommand(f);
     expect(report).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
     expect(f.inspected()).toEqual([]);
+  });
+});
+
+describe("project/name on a backend without the app", () => {
+  /** `worker` in projects qa and web, which the backend's project records
+   * name "checks" and "site"; no app lists either. */
+  function twoProjects() {
+    const terminal = (name, projectId) => ({ interactionProfile: "native_cli", projectId,
+      sessionId: `session-${name}`, workspaceId: `workspace-${name}` });
+    const f = sendBackend({
+      agents: { "agent-qa": terminal("qa", "qa"), "agent-web": terminal("web", "web") },
+      runs: [runOf({ agentId: "agent-qa", name: "worker", projectId: "qa", workspaceId: "workspace-qa" }),
+        runOf({ agentId: "agent-web", name: "worker", projectId: "web", workspaceId: "workspace-web" })],
+      projects: { qa: "checks", web: "site" },
+    });
+    const collect = (args) => collectRunsCommand({ opts: parseRunsOptions(args), resolveBackend: async () => f.backend,
+      requestBackend: f.requestBackend });
+    return { ...f, collect };
+  }
+
+  it("selects the Run whose Agent is in the project of that name, and names it so", async () => {
+    const f = twoProjects();
+    const shown = await f.collect(["show", "site/worker"]);
+    expect(shown).toMatchObject({ ok: true, run: { agentId: "agent-web", selector: "site/worker" } });
+    const text = formatRunsCommand(shown);
+    expect(text.split("\n")[0]).toBe("site/worker: stable runtime selection");
+    expect(text).toContain("Recover: dure runs resume site/worker");
+  });
+
+  it("lists a name both projects use with the project/name that selects each", async () => {
+    const refused = await twoProjects().collect(["show", "worker"]);
+    expect(refused).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous", candidates: [
+      { agentId: "agent-qa", project: "checks", selector: "checks/worker" },
+      { agentId: "agent-web", project: "site", selector: "site/worker" },
+    ] } });
+    expect(formatRunsCommand(refused).split("\n")).toEqual([
+      "run_selector_ambiguous: 2 Runs match worker. Retry with one of them:",
+      "  worker\tchecks\tsucceeded", "    dure runs show checks/worker --backend local",
+      "  worker\tsite\tsucceeded", "    dure runs show site/worker --backend local",
+    ]);
+  });
+
+  it("refuses a project the backend does not name", async () => {
+    const refused = await twoProjects().collect(["show", "ops/worker"]);
+    expect(refused).toMatchObject({ ok: false, error: { code: "run_not_found",
+      message: "No project on backend local is named ops. List them with dure projects list --backend local." } });
   });
 });
 
