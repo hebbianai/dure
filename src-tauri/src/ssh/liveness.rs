@@ -175,15 +175,23 @@ mod room_tests {
     fn a_keepalive_waits_while_the_send_buffer_is_full() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        // Accepted and never read, so what this end writes fills its buffers.
         let _peer = listener.accept().unwrap();
         assert!(has_room_to_send(&stream));
 
+        // The peer never reads. Data in flight can still free room as it is
+        // acknowledged, so write until the peer's window is closed too and
+        // the socket stays without room.
         stream.set_nonblocking(true).unwrap();
         let chunk = [0_u8; 64 * 1024];
-        while stream.write(&chunk).is_ok() {}
+        let full = (0..1_000).any(|_| {
+            while stream.write(&chunk).is_ok() {}
+            !has_room_to_send(&stream) && {
+                std::thread::sleep(Duration::from_millis(20));
+                !has_room_to_send(&stream)
+            }
+        });
 
-        assert!(!has_room_to_send(&stream));
+        assert!(full, "a full send buffer still reported room");
     }
 }
 
