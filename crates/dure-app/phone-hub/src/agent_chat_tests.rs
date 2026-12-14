@@ -414,6 +414,7 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
                 text: "Fix the build".to_string(),
                 truncated: false,
                 held: false,
+                client_message_id: None,
             },
             AgentChatItem::Tool {
                 sequence: 6,
@@ -426,6 +427,7 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
                 text: "Done.".to_string(),
                 truncated: false,
                 held: false,
+                client_message_id: None,
             },
             AgentChatItem::Status {
                 sequence: 11,
@@ -620,6 +622,83 @@ fn a_message_the_agent_has_not_taken_up_crosses_as_held() {
         vec![(4, false), (5, false), (6, false)]
     );
     assert!(!timeline.turn.expect("a turn").held);
+}
+
+/// A compaction crosses as its own row, as the desktop chat draws it. It and
+/// the person's messages name their prompt, so the phone draws a typed
+/// `/compact` as that row across every page it holds. Evidence that does not
+/// read as a summary stays on the desktop.
+#[test]
+fn a_compaction_crosses_as_its_summary_row_naming_its_prompt() {
+    let summary = |value: Value| {
+        json!({"type": "provider_evidence", "namespace": "provider.claude",
+            "kind": "conversation_summary", "value": value})
+    };
+    let mut typed = of_prompt(
+        8,
+        "compact-c",
+        summary(json!({"markdown": "Summary:\n1. Fix the menu",
+            "trigger": "manual", "command": "/compact keep the tests"})),
+    );
+    typed["item"]["createdAtMs"] = json!(1_765_000_000_000_i64);
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(vec![
+            of_prompt(7, "compact-c", said("user", "/compact keep the tests")),
+            typed,
+            row(9, summary(json!({"markdown": "", "trigger": "auto"}))),
+            row(10, summary(json!({"markdown": "Summary", "hook": true}))),
+            row(11, summary(json!({"markdown": "Summary", "command": null}))),
+            of_prompt(12, "steer-d", said("assistant", "Compacted.")),
+        ])),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(
+        timeline.items[3..],
+        [
+            AgentChatItem::Message {
+                sequence: 7,
+                role: AgentChatRole::User,
+                text: "/compact keep the tests".to_string(),
+                truncated: false,
+                held: false,
+                client_message_id: Some("compact-c".to_string()),
+            },
+            AgentChatItem::ConversationSummary {
+                sequence: 8,
+                text: "Summary:\n1. Fix the menu".to_string(),
+                truncated: false,
+                automatic: false,
+                command: Some("/compact keep the tests".to_string()),
+                client_message_id: Some("compact-c".to_string()),
+                at_ms: Some(1_765_000_000_000),
+            },
+            AgentChatItem::ConversationSummary {
+                sequence: 9,
+                text: String::new(),
+                truncated: false,
+                automatic: true,
+                command: None,
+                client_message_id: None,
+                at_ms: Some(1),
+            },
+            // The agent's own words name no prompt.
+            AgentChatItem::Message {
+                sequence: 12,
+                role: AgentChatRole::Agent,
+                text: "Compacted.".to_string(),
+                truncated: false,
+                held: false,
+                client_message_id: None,
+            },
+        ]
+    );
+    // The turn's earlier rows name their prompt too.
+    assert!(matches!(
+        &timeline.items[0],
+        AgentChatItem::Message { client_message_id: Some(id), .. } if id == "message-a"
+    ));
 }
 
 #[test]
