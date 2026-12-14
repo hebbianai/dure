@@ -24,7 +24,7 @@ export function validSpawnParentAgent(value) {
 /** The agent on a computer that started a Run over its backend profile
  * (`client_outbox.v1`, #1799): that computer's outbox ID and its own Agent
  * ID. A backend records it; nothing reads it yet. */
-export function validSpawnParentClient(value) {
+function validSpawnParentClient(value) {
   return exactKeys(value, ["clientId", "agentId"]) &&
     typeof value.clientId === "string" && /^[a-z0-9-]{16,64}$/.test(value.clientId) &&
     isDureDomainIdV1(value.agentId);
