@@ -439,6 +439,43 @@ fn a_server_the_laptop_failed_on_is_reported_rather_than_dropped() {
     );
 }
 
+/// Through a paired computer, a loopback address names that computer, such as
+/// a port forward there: a phone can never reach it, so it is not kept, and it
+/// is no failure to report. A direct pairing keeps it.
+#[test]
+fn a_loopback_server_is_not_kept_through_a_computer() {
+    let hosts: Vec<HostAnswer> = [
+        "127.0.0.1",
+        "127.8.0.1",
+        "::1",
+        "[::1]",
+        "localhost",
+        "LOCALHOST",
+        "192.168.1.20",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, address)| HostAnswer {
+        id: format!("h{index}"),
+        host: address.to_string(),
+        ..host_answer(true)
+    })
+    .collect();
+    let raw = proven_answer(b"nonce-bytes-here", &hosts);
+
+    let answer = read_current_answer(&raw, b"nonce-bytes-here", TOKEN).expect("a proven answer");
+
+    assert_eq!(
+        answer
+            .adopted(true)
+            .map(|host| host.host.as_str())
+            .collect::<Vec<_>>(),
+        ["192.168.1.20"]
+    );
+    assert_eq!(answer.adopted(false).count(), 7);
+    assert!(answer.hosts.iter().all(|host| host.refusal().is_none()));
+}
+
 /// The subtle one. The laptop installed the key and published no host key for
 /// that machine (`installer::apply_locally` sends `None` in as many words). This
 /// client has no accept-anything mode, so the row is a server it can never dial

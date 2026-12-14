@@ -13,9 +13,11 @@
 //! a correct one. The user sees that the agent they left running last night is
 //! not there and concludes it died. So:
 //!
-//! - every server in the list produces exactly one [`ServerReport`], always,
-//!   including the ones that never answered and the ones that were never
-//!   reached at all;
+//! - every server the census asks produces exactly one [`ServerReport`],
+//!   always, including the ones that never answered and the ones that were
+//!   never reached at all. The only servers it does not ask are those a paired
+//!   computer is already listing for this phone ([`HubCoverage`]), whose rows
+//!   come from that computer;
 //! - a server that runs out of budget is [`ProbeOutcome::TimedOut`], not
 //!   absent;
 //! - a server the scheduler never got to before the overall deadline is
@@ -79,6 +81,9 @@ pub const RECALL_FIRST: Duration = Duration::from_secs(30);
 /// The longest a server is answered from memory, and how long after a wait
 /// ends a new miss still counts as the same run of them.
 pub const RECALL_CAP: Duration = Duration::from_secs(300);
+
+/// How long a paired computer's answer counts for which boxes it lists.
+pub const COVERAGE_FRESH: Duration = Duration::from_secs(30);
 
 /// What happened when this device asked one server.
 #[derive(Clone, Debug, Serialize)]
@@ -396,6 +401,65 @@ impl CensusMemory {
         // A poisoned lock only means a census thread panicked mid-update; the
         // memory is advisory, so carry on with what it holds.
         self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The boxes each paired computer listed in its last answer, so the census
+/// does not dial a server that computer is already listing for this phone.
+///
+/// A computer lists a box among its sessions or as out of its reach; either
+/// way the phone's list carries that box from the computer. A server counts as
+/// covered only by a computer that granted it (`ServerEntry::granted_by`): the
+/// box ids a computer lists are its own sidebar's server ids, which are the ids
+/// it gave this phone. A computer that failed, or has not answered for
+/// [`COVERAGE_FRESH`], covers nothing, so the phone dials its servers itself.
+#[derive(Default)]
+pub struct HubCoverage {
+    by_computer: Mutex<HashMap<String, Covered>>,
+}
+
+struct Covered {
+    at: Instant,
+    boxes: Vec<String>,
+}
+
+impl HubCoverage {
+    /// `computer` answered, listing `boxes`.
+    pub fn answered(&self, computer: &str, boxes: Vec<String>) {
+        self.lock().insert(
+            computer.to_string(),
+            Covered {
+                at: Instant::now(),
+                boxes,
+            },
+        );
+    }
+
+    /// `computer` did not answer: it covers nothing until it does.
+    pub fn failed(&self, computer: &str) {
+        self.lock().remove(computer);
+    }
+
+    /// Whether a computer that granted the server `server_id` lists its box.
+    pub fn covers(&self, server_id: &str, granted_by: &[String]) -> bool {
+        self.covers_at(server_id, granted_by, Instant::now())
+    }
+
+    fn covers_at(&self, server_id: &str, granted_by: &[String], now: Instant) -> bool {
+        let by_computer = self.lock();
+        granted_by
+            .iter()
+            .filter_map(|computer| by_computer.get(computer))
+            .any(|covered| {
+                now.saturating_duration_since(covered.at) < COVERAGE_FRESH
+                    && covered.boxes.iter().any(|id| id == server_id)
+            })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Covered>> {
+        self.by_computer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -797,5 +861,43 @@ mod tests {
 
         assert!(outcome.sessions().is_empty());
         assert!(!outcome.answered());
+    }
+
+    fn granted(computers: &[&str]) -> Vec<String> {
+        computers
+            .iter()
+            .map(|computer| computer.to_string())
+            .collect()
+    }
+
+    /// A server is left to its computer only while that computer granted it,
+    /// lists its box, and answered recently.
+    #[test]
+    fn a_server_is_covered_only_by_a_computer_that_granted_it_and_lists_it() {
+        let coverage = HubCoverage::default();
+        let now = Instant::now();
+        coverage.answered("laptop", vec!["box-a".to_string(), "box-b".to_string()]);
+
+        assert!(coverage.covers_at("box-a", &granted(&["laptop"]), now));
+        assert!(!coverage.covers_at("box-c", &granted(&["laptop"]), now));
+        assert!(!coverage.covers_at("box-a", &granted(&["desk"]), now));
+        assert!(!coverage.covers_at("box-a", &granted(&[]), now));
+        assert!(coverage.covers_at("box-a", &granted(&["desk", "laptop"]), now));
+        assert!(!coverage.covers_at(
+            "box-a",
+            &granted(&["laptop"]),
+            now + COVERAGE_FRESH + Duration::from_secs(1)
+        ));
+    }
+
+    /// A computer that did not answer covers nothing, and the phone dials its
+    /// servers itself.
+    #[test]
+    fn a_computer_that_failed_covers_nothing() {
+        let coverage = HubCoverage::default();
+        coverage.answered("laptop", vec!["box-a".to_string()]);
+        coverage.failed("laptop");
+
+        assert!(!coverage.covers("box-a", &granted(&["laptop"])));
     }
 }
