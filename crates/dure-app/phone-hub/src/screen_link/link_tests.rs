@@ -413,6 +413,7 @@ fn each_attachment_that_takes_the_alert_rules_is_told_them() {
     };
     let on = AlertRules {
         managed_agent_done: true,
+        ..AlertRules::default()
     };
 
     let first = attach(true);

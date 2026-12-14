@@ -73,6 +73,38 @@ describe("backendNotices", () => {
 		});
 	});
 
+	it("says a replaced backend must be pinned again, and that comes first", () => {
+		setLang("en");
+		const replaced: BackendStatus = {
+			profileId: "lab",
+			remote,
+			kind: "replaced",
+		};
+		expect(backendNotices(compatibility("current"), [replaced])).toEqual([
+			{
+				id: "backend-release",
+				label: "Backend replaced",
+				detail: ["lab was replaced on its host. Pin it again to use it here."],
+				tone: "warning",
+				action: {
+					settingsPage: "backends",
+					hint: "Click to see your backends.",
+				},
+			},
+		]);
+
+		const [both] = backendNotices(compatibility("current"), [
+			outdated("build-vm", "features", "0.2.63"),
+			replaced,
+		]);
+		expect(both?.label).toBe("Backend replaced");
+		expect(both?.detail).toEqual([
+			"lab was replaced on its host. Pin it again to use it here.",
+			"This app runs Dure 0.2.86.",
+			"build-vm lacks features this app uses.",
+		]);
+	});
+
 	it("keeps the app's own skew next to an outdated backend", () => {
 		const notices = backendNotices(compatibility("version-skew"), [
 			outdated("vm", "features"),

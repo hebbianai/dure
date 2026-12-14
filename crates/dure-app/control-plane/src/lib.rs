@@ -123,6 +123,8 @@ mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod caller_agent_claim;
+mod capability_wire;
+mod client_link;
 mod client_outbox;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -174,10 +176,9 @@ use dure_app::{
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
     DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1, DelegateOnceRequestV1,
     DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1, DispatchIdV1,
-    DomainStore, DomainStoreErrorV1, PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, ProjectIdV1,
-    ProviderIdV1, ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionOverrideV1,
-    ProviderPermissionModeV1, RuntimeAdapterRegistry, RuntimeKindIdV1,
-    RuntimeSessionProbeReceiptV1, TaskIdV1, WorkflowDispatchStateV1,
+    DomainStore, DomainStoreErrorV1, ProjectIdV1, ProviderIdV1, ProviderLaunchDefaultsPutRequestV1,
+    ProviderLaunchPermissionOverrideV1, ProviderPermissionModeV1, RuntimeAdapterRegistry,
+    RuntimeKindIdV1, RuntimeSessionProbeReceiptV1, TaskIdV1, WorkflowDispatchStateV1,
     WorkflowEffectiveLaunchRepairRequestV1, WorkflowPromptActivityObservationRequestV1,
     WorkflowPromptActivityObserver, WorkflowPromptActivityReceiptV1, WorkflowPromptActivityStateV1,
     WorkflowPromptDeliverer, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryOutcomeV1,
@@ -333,6 +334,19 @@ pub enum ControlPlaneError {
     Io(io::Error),
     Invalid(&'static str),
     Message(String),
+    /// The gateway was sent to a backend generation that no longer runs
+    /// there: another generation of that backend replaced it.
+    BackendReplaced,
+}
+
+impl ControlPlaneError {
+    /// The status a command that failed with this error exits with.
+    pub fn exit_status(&self) -> i32 {
+        match self {
+            Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
+            Self::Io(_) | Self::Invalid(_) | Self::Message(_) => 1,
+        }
+    }
 }
 
 impl std::fmt::Display for ControlPlaneError {
@@ -341,6 +355,9 @@ impl std::fmt::Display for ControlPlaneError {
             Self::Io(error) => error.fmt(formatter),
             Self::Invalid(message) => formatter.write_str(message),
             Self::Message(message) => formatter.write_str(message),
+            Self::BackendReplaced => {
+                formatter.write_str("gateway backend generation does not match")
+            }
         }
     }
 }
@@ -378,7 +395,7 @@ struct ExpectedBackend {
     required_capabilities: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BackendRequest {
     schema_version: u16,
@@ -390,6 +407,23 @@ struct BackendRequest {
     body: Value,
     #[serde(default)]
     connection: Option<BackendConnection>,
+}
+
+/// Its `Debug` leaves the body out: a body may hold what a person wrote, such
+/// as a notice's text.
+impl std::fmt::Debug for BackendRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackendRequest")
+            .field("schema_version", &self.schema_version)
+            .field("api_version", &self.api_version)
+            .field("kind", &self.kind)
+            .field("request_id", &self.request_id)
+            .field("operation", &self.operation)
+            .field("expected", &self.expected)
+            .field("connection", &self.connection)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -716,6 +750,15 @@ struct ServiceState {
     canonical_descriptor_path: PathBuf,
     hmux_identity: HmuxToolchainIdentity,
     projects_catalog_path: PathBuf,
+    /// The Dure home this backend serves: its backend profile catalog and
+    /// SSH references (`dure-backend-client`).
+    home: PathBuf,
+    /// How this backend asks the person for consent to a remote backend,
+    /// fixed by the platform: the system's prompt on macOS, a typed host on
+    /// Linux and Windows.
+    consent_asking: client_link::ConsentAsking,
+    /// Where this backend keeps the key it seals each consent with.
+    consent_keys: client_link::ConsentKeys,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -925,6 +968,11 @@ impl BackendDispatchError {
 
     fn with_disposition(mut self, disposition: BackendFailureDispositionV1) -> Self {
         self.disposition = disposition;
+        self
+    }
+
+    fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
         self
     }
 
@@ -1636,11 +1684,14 @@ where
     let descriptor_path = backend_root.durable().join("control-plane.json");
     let descriptor = read_descriptor(&descriptor_path)?
         .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
-    if descriptor.socket_path != options.socket_path
-        || descriptor.generation != options.expected_generation
-    {
+    // Another generation running at this root replaced the one the caller
+    // pinned, so the caller can pin the new one. Its own status says so.
+    if descriptor.generation != options.expected_generation {
+        return Err(ControlPlaneError::BackendReplaced);
+    }
+    if descriptor.socket_path != options.socket_path {
         return Err(ControlPlaneError::Invalid(
-            "gateway backend generation does not match",
+            "gateway backend socket does not match",
         ));
     }
     assert_owner_socket(&options.socket_path)?;
@@ -1652,6 +1703,10 @@ where
     }
     let observed = read_descriptor(&descriptor_path)?
         .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
+    // Replaced while the gateway connected: the same answer as before it did.
+    if observed.generation != options.expected_generation {
+        return Err(ControlPlaneError::BackendReplaced);
+    }
     if observed != descriptor {
         return Err(ControlPlaneError::Invalid(
             "control-plane descriptor changed before gateway relay",
@@ -2268,6 +2323,13 @@ async fn apply_agent_spawn(
                 {
                     return Err("agent_spawn_runtime_unavailable".into());
                 }
+                // The features the plan resolved, as its permission mode, so
+                // every retry of this apply asks Hmux for the same launch.
+                let launch_features = state
+                    .store
+                    .agent_spawn_launch_features(&receipt.plan.operation_id)
+                    .await
+                    .map_err(provider_launch_defaults_error)?;
                 let provider = state
                     .agent_providers
                     .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
@@ -2283,6 +2345,7 @@ async fn apply_agent_spawn(
                         conversation_placeholder:
                             hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                         account_moved: receipt.plan.request.resumes_on_chosen_account(),
+                        launch_features: &launch_features,
                     })
                     .map_err(|error| {
                         state.provider_preflight_failure(
@@ -2533,6 +2596,7 @@ async fn workflow_launch_request(
             provider_conversation_ref: None,
             conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: provider_defaults.launch_features(&request.provider_id),
         })
         .map_err(|error| {
             state
@@ -3121,7 +3185,7 @@ async fn run_authority_error(
     }
     if state
         .structured_runtimes
-        .hosted_binding(session)
+        .hosted_binding(&state.store, session)
         .await
         .is_some()
     {
@@ -3907,6 +3971,12 @@ async fn dispatch_authorized(
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }
+    if phone_hub::notices::OPERATIONS.contains(&request.operation.as_str()) {
+        return boxed_operation(|| {
+            phone_hub::notices::dispatch(state, &request.operation, &request.body)
+        })
+        .await;
+    }
     if phone_hub::OPERATIONS.contains(&request.operation.as_str()) {
         return boxed_operation(|| state.phone_hub.dispatch(&request.operation, &request.body))
             .await;
@@ -3943,6 +4013,13 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_conversation_history::read(state, &request.body))
                 .await
                 .map_err(agent_conversation_api_error)
+        }
+        client_link::CONSENT_ASK
+        | client_link::CONSENT_WAIT
+        | client_link::CONSENT_PUT
+        | client_link::CONSENT_REMOVE
+        | client_link::CONSENTS => {
+            boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
         client_outbox::SEND
         | client_outbox::STATUS
@@ -4545,6 +4622,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_manager::SUBSCRIBE_OPERATION {
             return agent_manager::handle_subscription(state, reader, request).await;
+        }
+        // Off, it is an operation this backend does not know.
+        if request.operation == phone_hub::notices::SUBSCRIBE_OPERATION
+            && state.phone_hub.notices.on()
+        {
+            return phone_hub::notices::handle_subscription(state, reader, request).await;
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();

@@ -12,6 +12,8 @@ use crate::local_protocol::{
 };
 use base64::Engine as _;
 
+mod kept;
+mod offered;
 mod question;
 
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";

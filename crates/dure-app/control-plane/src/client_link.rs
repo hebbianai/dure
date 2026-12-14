@@ -1,0 +1,1134 @@
+//! Consent for a remote backend to reach this computer's agents
+//! (`client_link.v1`, #1799).
+//!
+//! - `client_link.consent.ask` and `client_link.consent.wait` (macOS):
+//!   consent for one SSH backend profile at the system's prompt. `ask`
+//!   shows the prompt, with a code this backend chose for it, and answers
+//!   with that code once the prompt is showing; `wait` gives the answer.
+//! - `client_link.consent.put` (Linux and Windows): consent for one SSH
+//!   backend profile, with the host a person typed.
+//! - `client_link.consent.remove`: withdraws it, from anywhere.
+//!
+//! Either way this backend reads where the profile points and which host
+//! key it pins itself, and keeps both with the consent, sealed with its
+//! consent key ([`ConsentKeys`]). Every change to the consents seals the
+//! ones left under a new key, so a row written into the store by hand, or
+//! one saved from before a change and written back, doesn't hold. Where the
+//! key is a file (every build but a release-signed one on macOS), any
+//! program running as the person can read it, so there the seal only stops
+//! a row written without reading it.
+//! - `client_link.consents`: how this backend asks, every consent, and
+//!   whether it honours each now.
+//!
+//! This backend asks the person itself, so who sent the request doesn't
+//! matter, and how it asks is fixed by the platform it runs on
+//! ([`ConsentAsking`]), so nothing a caller or an agent does can move it to
+//! a weaker way:
+//! - On macOS it always shows the system's prompt (Touch ID or the account
+//!   password), with fixed words naming the server from its own catalog
+//!   (host, port and user), which agents it opens up, and a code it chose
+//!   for that one prompt, which the asking command shows the person. Nobody
+//!   but the person can answer it, whoever asked, and only consent given
+//!   that way is honoured. With nobody at the screen no prompt can be
+//!   shown, so no consent is given. After every prompt no other is shown
+//!   for a while, longer with each refusal in a row. The store counts a
+//!   prompt as refused before it is shown, so neither stopping the backend
+//!   mid-prompt nor a second process on the store lifts the pause.
+//! - On Linux and Windows the request carries the profile's host, typed by
+//!   a person. The CLI asks for it only at an interactive terminal outside
+//!   any agent, but an agent that talks to this backend itself can send it
+//!   too: that way slows a hijacked local agent down, and doesn't stop one.
+//!
+//! On macOS consent stops an agent from turning this on through Dure's API
+//! and CLI. Neither way stops code running as the same user that rewrites
+//! Dure's own files, reads its key file, or deletes its keychain item and
+//! plants another; nothing inside Dure can.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
+
+use dure_app::{
+    CLIENT_LINK_SCHEMA_VERSION_V1, ClientLinkConsentAskV1, ClientLinkConsentPutV1,
+    ClientLinkConsentV1, ClientLinkConsentWaitV1, ClientLinkDestinationV1, ClientLinkGrantedViaV1,
+    ClientLinkPromptPauseV1, ClientLinkScopeV1,
+};
+use dure_backend_client::{ProfileTransport, RuntimeConfig, read_catalog, selected_profile};
+use dure_presence::{Languages, Phrases, PresenceError, fill};
+use hmac::{Hmac, Mac as _};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::Sha256;
+use tokio::sync::watch;
+
+use crate::capability_wire::{CapabilityWire, clock, random_id};
+use crate::{BackendDispatchError, ServiceState, SqliteDomainStore};
+
+mod consent_key;
+pub(crate) use consent_key::ConsentKeys;
+use consent_key::{Key, KeyError, SwapError};
+
+pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
+pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
+pub(crate) const CONSENT_PUT: &str = "client_link.consent.put";
+pub(crate) const CONSENT_REMOVE: &str = "client_link.consent.remove";
+pub(crate) const CONSENTS: &str = "client_link.consents";
+
+/// How long the system's prompt waits for the person before it closes as
+/// cancelled. `consent.wait` has that much longer than an ordinary request.
+pub(crate) const PROMPT_WAIT: Duration = Duration::from_secs(120);
+
+/// The longest a prompt can be open: its wait, and the time the system has
+/// to close it.
+const PROMPT_OPEN_AT_MOST: Duration =
+    Duration::from_secs(PROMPT_WAIT.as_secs() + dure_presence::CLOSE_WAIT.as_secs());
+
+/// How long `consent.ask` gives the system to answer at once, as it does
+/// when it can't show a prompt, before it says the prompt is showing.
+const SHOWING_AFTER: Duration = Duration::from_millis(300);
+
+/// Which came first for a prompt: `ask` handing out its code, or the prompt
+/// ending as one that couldn't be shown. Whichever wins decides how an
+/// ending that isn't a pass is counted.
+const UNDECIDED: u8 = 0;
+const CODE_HANDED_OUT: u8 = 1;
+const ENDED_UNSHOWN: u8 = 2;
+
+const WIRE: CapabilityWire = CapabilityWire {
+    schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
+    request_invalid: "client_link_request_invalid",
+    store_failed: "client_link_store_failed",
+    receipt_invalid: "client_link_receipt_invalid",
+};
+
+/// How this backend asks the person for consent.
+#[derive(Clone)]
+pub(crate) enum ConsentAsking {
+    /// The system's presence prompt, shown by this backend itself.
+    Presence(Arc<Prompt>),
+    /// A person at a terminal who types the profile's host.
+    Terminal,
+}
+
+/// The system's prompt as this backend shows it.
+pub(crate) struct Prompt {
+    asker: Arc<dyn AskPresence>,
+    /// Held while a prompt is open: one at a time in this process.
+    open: Arc<tokio::sync::Mutex<()>>,
+    /// The latest ask, whose answer `consent.wait` gives.
+    latest: Mutex<Option<Ask>>,
+}
+
+#[derive(Clone)]
+struct Ask {
+    id: String,
+    answer: watch::Receiver<Option<Answer>>,
+}
+
+/// What became of an ask: the consent the person gave, and whether keeping
+/// it dropped the others, or why there is none.
+type Answer = Result<Recorded, Unanswered>;
+
+/// A consent kept, and whether keeping it ended a retired key's
+/// retirement, which dropped every other consent.
+#[derive(Clone, Debug)]
+struct Recorded {
+    consent: ClientLinkConsentV1,
+    others_dropped: bool,
+}
+
+impl Recorded {
+    fn encode(&self) -> Value {
+        json!({
+            "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+            "consent": self.consent,
+            "othersDropped": self.others_dropped,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Unanswered {
+    Prompt(PresenceError),
+    /// The person passed, and the consent couldn't be sealed: its key, kept
+    /// in that place, can't be used now.
+    KeyUnavailable(&'static str),
+    /// The person passed, and the old key was retired, but the consents
+    /// couldn't be kept under the new one: none holds now.
+    Dropped,
+    /// The person passed, and the consent couldn't be recorded.
+    NotRecorded,
+}
+
+impl Unanswered {
+    fn error(self) -> BackendDispatchError {
+        match self {
+            Self::Prompt(error) => refused(error),
+            Self::KeyUnavailable(place) => key_unavailable(place),
+            Self::Dropped => consents_dropped(),
+            Self::NotRecorded => BackendDispatchError::terminal("client_link_store_failed")
+                .with_message("the person passed the prompt, and the consent couldn't be recorded"),
+        }
+    }
+}
+
+/// The system's presence prompt, behind a seam so that tests never show it.
+pub(crate) trait AskPresence: Send + Sync {
+    /// The languages of this computer and account.
+    fn languages(&self) -> Languages;
+    /// Shows `words` after this program's name and returns once the person
+    /// passed, or `limit` has gone by. Blocks.
+    fn ask(&self, words: &str, limit: Duration) -> Result<(), PresenceError>;
+}
+
+struct SystemPresence;
+
+impl AskPresence for SystemPresence {
+    fn languages(&self) -> Languages {
+        dure_presence::languages()
+    }
+
+    fn ask(&self, words: &str, limit: Duration) -> Result<(), PresenceError> {
+        dure_presence::ask(words, Some(limit))
+    }
+}
+
+impl ConsentAsking {
+    /// The system's prompt on macOS, whoever is at the screen and however
+    /// this backend was started; a terminal on every other platform.
+    pub(crate) fn of_this_platform() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::presence(Arc::new(SystemPresence))
+        } else {
+            Self::Terminal
+        }
+    }
+
+    pub(crate) fn presence(asker: Arc<dyn AskPresence>) -> Self {
+        Self::Presence(Arc::new(Prompt {
+            asker,
+            open: Arc::new(tokio::sync::Mutex::new(())),
+            latest: Mutex::new(None),
+        }))
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Presence(_) => "presence",
+            Self::Terminal => "terminal",
+        }
+    }
+}
+
+impl Prompt {
+    /// Shows the prompt for `request`, one at a time: claims it in the
+    /// store, unless the pause still holds, chooses its code, and answers
+    /// with the code and the ask's ID once the prompt is showing. A task of
+    /// its own waits for the person, records what the prompt ended as, and
+    /// records the consent when the person passed, whether or not anyone
+    /// waits for it. Nothing here falls back to another way of asking.
+    async fn ask(
+        &self,
+        state: &ServiceState,
+        request: ClientLinkConsentAskV1,
+    ) -> Result<Value, BackendDispatchError> {
+        request
+            .validate()
+            .map_err(|error| WIRE.store_error(error))?;
+        let (destination, host_key_pin) = profile_now(state, &request.profile_id)?;
+        // A consent that can't be sealed isn't asked for: the person's pass
+        // and the pause it costs would be spent for nothing.
+        on_the_key(
+            &state.consent_keys,
+            ConsentKeys::stored,
+            Err(KeyError::Unavailable),
+        )
+        .await
+        .map_err(|_| key_unavailable(state.consent_keys.place()))?;
+        let Ok(open) = Arc::clone(&self.open).try_lock_owned() else {
+            return Err(refused(PresenceError::Busy));
+        };
+        let now = clock()?;
+        let claim = claim_prompt(&state.store, now).await?;
+        let code = random_code()?;
+        let ask_id = random_id()?;
+        let words = prompt_words(&destination, request.scope, &code, &self.asker.languages());
+        let (tell, answer) = watch::channel(None);
+        let shown = Arc::new(AtomicU8::new(UNDECIDED));
+        let decided = Arc::clone(&shown);
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ask {
+            id: ask_id.clone(),
+            answer: answer.clone(),
+        });
+        let asker = Arc::clone(&self.asker);
+        let store = Arc::clone(&state.store);
+        let home = state.home.clone();
+        let keys = state.consent_keys.clone();
+        let consent = ClientLinkConsentV1 {
+            schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
+            consent_id: random_id()?,
+            profile_id: request.profile_id,
+            destination,
+            host_key_pin,
+            scope: request.scope,
+            granted_via: ClientLinkGrantedViaV1::Presence,
+            granted_at_ms: now,
+            mac: String::new(),
+        };
+        tokio::spawn(async move {
+            let _open = open;
+            let said = tokio::task::spawn_blocking(move || asker.ask(&words, PROMPT_WAIT))
+                .await
+                .unwrap_or(Err(PresenceError::Unavailable));
+            let ended_at = clock().unwrap_or(now);
+            // An ending that isn't a pass counts as a refusal, unless the
+            // system said it couldn't show the prompt before `ask` handed
+            // out its code. After that, the prompt was on the screen, however
+            // it ended.
+            let unshown = matches!(said, Err(PresenceError::Busy | PresenceError::Unavailable))
+                && decided
+                    .compare_exchange(
+                        UNDECIDED,
+                        ENDED_UNSHOWN,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok();
+            let ended = match said {
+                Ok(()) => ClientLinkPromptPauseV1::passed(ended_at),
+                Err(_) if unshown => claim.not_shown(ended_at),
+                Err(_) => claim.refused(ended_at),
+            };
+            // Should this fail, the claim stays: a longer pause, never a
+            // shorter one.
+            let _ = store
+                .replace_client_link_prompt_pause(Some(claim), ended)
+                .await;
+            let answer = match said {
+                Ok(()) => record(
+                    &store,
+                    &home,
+                    &keys,
+                    ClientLinkConsentV1 {
+                        granted_at_ms: ended_at,
+                        ..consent
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    Changed::KeyUnavailable => Unanswered::KeyUnavailable(keys.place()),
+                    Changed::Dropped => Unanswered::Dropped,
+                    Changed::Failed(_) => Unanswered::NotRecorded,
+                }),
+                Err(error) => Err(Unanswered::Prompt(error)),
+            };
+            let _ = tell.send(Some(answer));
+        });
+        let mut early = answer;
+        if tokio::time::timeout(SHOWING_AFTER, early.wait_for(Option::is_some))
+            .await
+            .is_ok()
+        {
+            let answered = early.borrow().clone();
+            if let Some(Err(unanswered)) = answered {
+                return Err(unanswered.error());
+            }
+        }
+        if shown
+            .compare_exchange(
+                UNDECIDED,
+                CODE_HANDED_OUT,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            // The system said it couldn't show the prompt just now; its
+            // answer follows.
+            let answered = early
+                .wait_for(Option::is_some)
+                .await
+                .map(|answered| answered.clone())
+                .ok()
+                .flatten();
+            return Err(match answered {
+                Some(Err(unanswered)) => unanswered.error(),
+                _ => refused(PresenceError::Unavailable),
+            });
+        }
+        Ok(json!({
+            "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+            "askId": ask_id,
+            "code": code,
+        }))
+    }
+
+    /// The answer to the ask `request` names, once the person gave it.
+    async fn wait(&self, request: ClientLinkConsentWaitV1) -> Result<Value, BackendDispatchError> {
+        request
+            .validate()
+            .map_err(|error| WIRE.store_error(error))?;
+        let ask = self
+            .latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|ask| ask.id == request.ask_id)
+            .ok_or_else(|| {
+                BackendDispatchError::terminal("client_link_ask_unknown")
+                    .with_message("this backend has no such ask: a later one replaced it")
+            })?;
+        let mut answer = ask.answer;
+        let answered = answer
+            .wait_for(Option::is_some)
+            .await
+            .map(|answered| answered.clone())
+            .ok()
+            .flatten()
+            .unwrap_or(Err(Unanswered::Prompt(PresenceError::Unavailable)));
+        match answered {
+            Ok(recorded) => Ok(recorded.encode()),
+            Err(unanswered) => Err(unanswered.error()),
+        }
+    }
+}
+
+/// Counts a prompt as refused before it is shown, unless the pause still
+/// holds: one conditional replacement in the store, so that neither a
+/// backend stopped mid-prompt and started again nor a second process on the
+/// same store shows another before the pause is over. A pause stamped
+/// further ahead than any prompt could have set, after the clock moved
+/// back, is first brought within one pause of now.
+async fn claim_prompt(
+    store: &SqliteDomainStore,
+    now: i64,
+) -> Result<ClientLinkPromptPauseV1, BackendDispatchError> {
+    let open_ms = i64::try_from(PROMPT_OPEN_AT_MOST.as_millis()).unwrap_or(i64::MAX);
+    let paused = || {
+        BackendDispatchError::terminal("client_link_consent_paused").with_message(
+            "this Mac's prompt was shown too recently; each refusal in a row doubles the wait, up \
+             to 10 minutes",
+        )
+    };
+    let mut seen = store
+        .client_link_prompt_pause()
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
+    if let Some(found) = seen {
+        let trusted = found.clamped(now, open_ms);
+        if trusted != found {
+            if !store
+                .replace_client_link_prompt_pause(Some(found), trusted)
+                .await
+                .map_err(|error| WIRE.store_error(error))?
+            {
+                return Err(refused(PresenceError::Busy));
+            }
+            seen = Some(trusted);
+        }
+        if trusted.holds_at(now) {
+            return Err(paused());
+        }
+    }
+    let claim = ClientLinkPromptPauseV1::claimed(seen, now.saturating_add(open_ms));
+    if !store
+        .replace_client_link_prompt_pause(seen, claim)
+        .await
+        .map_err(|error| WIRE.store_error(error))?
+    {
+        return Err(refused(PresenceError::Busy));
+    }
+    Ok(claim)
+}
+
+/// Four random digits, chosen by this backend for one prompt.
+fn random_code() -> Result<String, BackendDispatchError> {
+    let mut bytes = [0_u8; 4];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| BackendDispatchError::from("backend_entropy_unavailable"))?;
+    Ok(format!("{:04}", u32::from_le_bytes(bytes) % 10_000))
+}
+
+/// The words of the system's prompt, after this program's name ("… is
+/// trying to …"): the server as this backend's catalog names it, which
+/// agents it opens up, and the asking command's code, in the computer's
+/// language and again in the account's if that is another.
+pub(crate) fn prompt_words(
+    destination: &ClientLinkDestinationV1,
+    scope: ClientLinkScopeV1,
+    code: &str,
+    languages: &Languages,
+) -> String {
+    static PHRASES: LazyLock<Phrases> =
+        LazyLock::new(|| Phrases::parse(include_str!("client_link_prompt.json")));
+    // The catalog admits only letters, digits and `.:-` in a host, and
+    // letters, digits, `_` and `-` in a user, and a code is four digits, so
+    // none can end the phrase or pose as another.
+    let values = [
+        ("host", destination.host.clone()),
+        ("port", destination.port.to_string()),
+        ("user", destination.user.clone()),
+        ("code", code.to_owned()),
+    ];
+    let phrase = match scope {
+        ClientLinkScopeV1::Introduced => "allow_introduced",
+        ClientLinkScopeV1::Any => "allow_any",
+    };
+    // Within what the system shows whole: both languages while they fit,
+    // otherwise the computer's alone.
+    PHRASES
+        .words_within(languages, |copy| Ok::<_, ()>(fill(&copy[phrase], &values)))
+        .unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BareBodyV1 {
+    schema_version: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveBodyV1 {
+    schema_version: u16,
+    profile_id: String,
+}
+
+pub(crate) async fn invoke(
+    state: &ServiceState,
+    operation: &str,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    match operation {
+        CONSENT_ASK => match &state.consent_asking {
+            ConsentAsking::Presence(prompt) => prompt.ask(state, WIRE.parse(body)?).await,
+            ConsentAsking::Terminal => Err(WIRE.request_invalid()),
+        },
+        CONSENT_WAIT => match &state.consent_asking {
+            ConsentAsking::Presence(prompt) => prompt.wait(WIRE.parse(body)?).await,
+            ConsentAsking::Terminal => Err(WIRE.request_invalid()),
+        },
+        CONSENT_PUT => put(state, WIRE.parse(body)?).await,
+        CONSENT_REMOVE => {
+            let request: RemoveBodyV1 = WIRE.parse(body)?;
+            WIRE.schema(request.schema_version)?;
+            let withdrawn = withdraw(state, &request.profile_id).await?;
+            Ok(json!({
+                "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+                "removed": withdrawn.removed,
+                "othersStopped": withdrawn.others_stopped,
+            }))
+        }
+        CONSENTS => {
+            let request: BareBodyV1 = WIRE.parse(body)?;
+            WIRE.schema(request.schema_version)?;
+            let (consents, key) = consents(state).await?;
+            let key_usable = key.is_some();
+            let consents = consents
+                .into_iter()
+                .map(|consent| {
+                    let holds = honours(state, key.as_ref(), &consent);
+                    json!({ "consent": consent, "holds": holds })
+                })
+                .collect::<Vec<_>>();
+            Ok(json!({
+                "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+                "asks": state.consent_asking.name(),
+                // Whether consents can hold now at all: not while the key
+                // is retired, missing or can't be read.
+                "keyUsable": key_usable,
+                "consents": consents,
+            }))
+        }
+        _ => Err("backend_operation_unsupported".into()),
+    }
+}
+
+/// Whether this backend honours `consent` now: it is sealed under this
+/// backend's consent key, `key`, it was given in a way this backend takes,
+/// and the profile still points where it did and pins what it did. The
+/// link that will read remote outboxes reads only under consent this
+/// backend honours.
+/// A backend that shows the prompt, on macOS, honours only consent given at
+/// its prompt: a terminal's can have come from an agent that sent the host
+/// itself.
+pub(crate) fn honours(
+    state: &ServiceState,
+    key: Option<&Key>,
+    consent: &ClientLinkConsentV1,
+) -> bool {
+    let taken = match state.consent_asking {
+        ConsentAsking::Presence(_) => consent.granted_via == ClientLinkGrantedViaV1::Presence,
+        ConsentAsking::Terminal => true,
+    };
+    key.is_some_and(|key| sealed_under(key, consent))
+        && taken
+        && profile_now(state, &consent.profile_id)
+            .is_ok_and(|(destination, pin)| consent.holds_for(&destination, &pin))
+}
+
+/// Consent at a terminal, on Linux and Windows: the host the person typed
+/// must be the profile's. A Mac takes consent only at its prompt.
+async fn put(
+    state: &ServiceState,
+    request: ClientLinkConsentPutV1,
+) -> Result<Value, BackendDispatchError> {
+    request
+        .validate()
+        .map_err(|error| WIRE.store_error(error))?;
+    if !matches!(state.consent_asking, ConsentAsking::Terminal) {
+        return Err(WIRE.request_invalid());
+    }
+    let (destination, host_key_pin) = profile_now(state, &request.profile_id)?;
+    if request.typed_host.as_deref() != Some(destination.host.as_str()) {
+        return Err(
+            BackendDispatchError::terminal("client_link_consent_host_mismatch")
+                .with_message("the host typed is not the one the profile points at"),
+        );
+    }
+    let consent = ClientLinkConsentV1 {
+        schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
+        consent_id: random_id()?,
+        profile_id: request.profile_id,
+        destination,
+        host_key_pin,
+        scope: request.scope,
+        granted_via: ClientLinkGrantedViaV1::Terminal,
+        granted_at_ms: clock()?,
+        mac: String::new(),
+    };
+    let consent = record(&state.store, &state.home, &state.consent_keys, consent)
+        .await
+        .map_err(|error| error.into_error(&state.consent_keys))?;
+    Ok(consent.encode())
+}
+
+/// Changes to the consents in this process, one at a time: each reads the
+/// key, seals the result under a new one and puts that in place.
+static CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Why a change to the consents wasn't made.
+enum Changed {
+    /// The key can't be read or replaced now; nothing changed.
+    KeyUnavailable,
+    /// The old key was retired, and the consents couldn't be kept under the
+    /// new one: none holds now.
+    Dropped,
+    Failed(BackendDispatchError),
+}
+
+impl Changed {
+    fn into_error(self, keys: &ConsentKeys) -> BackendDispatchError {
+        match self {
+            Self::KeyUnavailable => key_unavailable(keys.place()),
+            Self::Dropped => consents_dropped(),
+            Self::Failed(error) => error,
+        }
+    }
+}
+
+fn key_unavailable(place: &str) -> BackendDispatchError {
+    BackendDispatchError::terminal("client_link_key_unavailable").with_message(&format!(
+        "this backend can't read or keep the key it seals consent with, in {place}; nothing \
+         changed"
+    ))
+}
+
+fn consents_dropped() -> BackendDispatchError {
+    BackendDispatchError::terminal("client_link_consents_dropped").with_message(
+        "this backend retired its consent key and couldn't keep the consents under a new one: \
+         none holds now, and each must be given again",
+    )
+}
+
+/// Runs a blocking call on the key away from the request threads.
+async fn on_the_key<T: Send + 'static>(
+    keys: &ConsentKeys,
+    call: impl FnOnce(&ConsentKeys) -> T + Send + 'static,
+    failed: T,
+) -> T {
+    let keys = keys.clone();
+    tokio::task::spawn_blocking(move || call(&keys))
+        .await
+        .unwrap_or(failed)
+}
+
+/// The key consents are sealed under now: `None` when none was made, it was
+/// taken away, or it is retired.
+async fn read_key(keys: &ConsentKeys) -> Result<Option<Key>, BackendDispatchError> {
+    on_the_key(keys, ConsentKeys::usable, Err(KeyError::Unavailable))
+        .await
+        .map_err(|_| key_unavailable(keys.place()))
+}
+
+/// Changes the consents, and returns them with the key they are sealed
+/// under. It keeps the consents sealed under the key now, of profiles the
+/// catalog still has, applies `change`, and seals the result under a new
+/// key. The new key takes the old one's place first, only if the old one is
+/// still the one read; then the rows are kept, and a retired key is
+/// reinstated. An interruption anywhere leaves nothing holding: the old key
+/// never verifies anything again, so a row saved from before the change and
+/// written back never holds.
+async fn change_consents(
+    store: &SqliteDomainStore,
+    home: &Path,
+    keys: &ConsentKeys,
+    change: impl FnOnce(&mut Vec<ClientLinkConsentV1>),
+) -> Result<Change, Changed> {
+    let _one = CHANGES.lock().await;
+    let stored = on_the_key(keys, ConsentKeys::stored, Err(KeyError::Unavailable))
+        .await
+        .map_err(|_| Changed::KeyUnavailable)?;
+    let retired = keys.is_retired();
+    let mut consents = match stored.filter(|_| !retired) {
+        Some(key) => store
+            .client_link_consents()
+            .await
+            .map_err(|error| Changed::Failed(WIRE.store_error(error)))?
+            .into_iter()
+            .filter(|consent| sealed_under(&key, consent))
+            .collect(),
+        None => Vec::new(),
+    };
+    if let Ok(catalog) = read_catalog(home) {
+        consents.retain(|consent| {
+            catalog
+                .profiles
+                .iter()
+                .any(|profile| profile.id == consent.profile_id)
+        });
+    }
+    change(&mut consents);
+    let mut next = [0_u8; consent_key::KEY_BYTES];
+    getrandom::fill(&mut next)
+        .map_err(|_| Changed::Failed(BackendDispatchError::from("backend_entropy_unavailable")))?;
+    let sealed: Vec<_> = consents
+        .into_iter()
+        .map(|consent| ClientLinkConsentV1 {
+            mac: seal(&next, &consent),
+            ..consent
+        })
+        .collect();
+    let swapped = on_the_key(
+        keys,
+        move |keys| keys.swap(stored.as_ref(), &next),
+        Err(SwapError::Untouched),
+    )
+    .await;
+    let kept = match swapped {
+        Err(SwapError::Untouched) => return Err(Changed::KeyUnavailable),
+        Err(SwapError::Gone) => false,
+        Ok(()) => store.replace_client_link_consents(&sealed).await.is_ok(),
+    };
+    if !kept {
+        // The old key may be gone, or may come back if the swap didn't
+        // reach the disk: retire it, so nothing from before holds either way.
+        on_the_key(keys, ConsentKeys::retire, Err(KeyError::Unavailable))
+            .await
+            .ok();
+        return Err(Changed::Dropped);
+    }
+    if retired {
+        on_the_key(keys, ConsentKeys::reinstate, Err(KeyError::Unavailable))
+            .await
+            .map_err(|_| Changed::Dropped)?;
+    }
+    Ok(Change {
+        consents: sealed,
+        key: next,
+        ended_retirement: retired,
+    })
+}
+
+/// A change made: the consents now, the key they are sealed under, and
+/// whether it ended a retirement, which dropped every consent from before.
+struct Change {
+    consents: Vec<ClientLinkConsentV1>,
+    key: Key,
+    ended_retirement: bool,
+}
+
+/// Keeps `consent` in place of any earlier one for its profile.
+async fn record(
+    store: &SqliteDomainStore,
+    home: &Path,
+    keys: &ConsentKeys,
+    consent: ClientLinkConsentV1,
+) -> Result<Recorded, Changed> {
+    let profile_id = consent.profile_id.clone();
+    let change = change_consents(store, home, keys, |consents| {
+        consents.retain(|kept| kept.profile_id != profile_id);
+        consents.push(consent);
+    })
+    .await?;
+    let others_dropped = change.ended_retirement;
+    change
+        .consents
+        .into_iter()
+        .find(|kept| kept.profile_id == profile_id)
+        .map(|consent| Recorded {
+            consent,
+            others_dropped,
+        })
+        .ok_or_else(|| {
+            // The profile was removed while the person answered.
+            Changed::Failed(
+                BackendDispatchError::terminal("client_link_profile_unavailable")
+                    .with_message("this computer has no usable backend profile with that ID"),
+            )
+        })
+}
+
+/// What a withdrawal did: whether there was a consent, and whether the
+/// others stopped holding with it.
+struct Withdrawn {
+    removed: bool,
+    others_stopped: bool,
+}
+
+/// Withdraws the consent for `profile_id`, from anywhere. Without a usable
+/// key, the key is retired first, so that no consent holds until the next
+/// change replaces it and a saved copy of this one can't come back. Once it
+/// is retired the withdrawal holds, and every other consent has stopped,
+/// whatever becomes of the row, which is taken out on its own.
+async fn withdraw(
+    state: &ServiceState,
+    profile_id: &str,
+) -> Result<Withdrawn, BackendDispatchError> {
+    let had = state
+        .store
+        .client_link_consents()
+        .await
+        .map_err(|error| WIRE.store_error(error))?
+        .iter()
+        .any(|consent| consent.profile_id == profile_id);
+    let keys = &state.consent_keys;
+    let stopped = Withdrawn {
+        removed: had,
+        others_stopped: true,
+    };
+    match change_consents(&state.store, &state.home, keys, |consents| {
+        consents.retain(|consent| consent.profile_id != profile_id);
+    })
+    .await
+    {
+        Ok(change) => Ok(Withdrawn {
+            removed: had,
+            others_stopped: change.ended_retirement,
+        }),
+        Err(Changed::Dropped) => {
+            let _ = state.store.remove_client_link_consent(profile_id).await;
+            Ok(stopped)
+        }
+        Err(Changed::KeyUnavailable) => {
+            let _one = CHANGES.lock().await;
+            let retired = on_the_key(keys, ConsentKeys::retire, Err(KeyError::Unavailable))
+                .await
+                .is_ok()
+                || keys.is_retired();
+            if !retired {
+                return Err(key_unavailable(keys.place()));
+            }
+            let _ = state.store.remove_client_link_consent(profile_id).await;
+            Ok(stopped)
+        }
+        Err(Changed::Failed(error)) => Err(error),
+    }
+}
+
+/// The MAC of `consent`'s fields under `key`, in hex.
+fn seal(key: &Key, consent: &ClientLinkConsentV1) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(&consent.sealed_fields());
+    let mut sealed = String::with_capacity(64);
+    for byte in mac.finalize().into_bytes() {
+        let _ = write!(sealed, "{byte:02x}");
+    }
+    sealed
+}
+
+/// Whether `consent` carries the MAC of its fields under `key`, compared in
+/// constant time.
+fn sealed_under(key: &Key, consent: &ClientLinkConsentV1) -> bool {
+    let Some(given) = hex_bytes(&consent.mac) else {
+        return false;
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(&consent.sealed_fields());
+    mac.verify_slice(&given).is_ok()
+}
+
+fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+/// Why the prompt gave no consent.
+fn refused(error: PresenceError) -> BackendDispatchError {
+    match error {
+        PresenceError::Cancelled | PresenceError::Failed => {
+            BackendDispatchError::terminal("client_link_consent_declined")
+                .with_message("the person didn't confirm on this Mac's prompt")
+        }
+        PresenceError::Busy => BackendDispatchError::terminal("client_link_consent_busy")
+            .with_message("this Mac's prompt is already open for a request this one didn't make"),
+        PresenceError::Unavailable => {
+            BackendDispatchError::terminal("client_link_consent_unavailable").with_message(
+                "this Mac can't show its confirmation prompt now: nobody may be logged in at its \
+                 screen, or it has no password set",
+            )
+        }
+    }
+}
+
+/// Every consent, after forgetting those of removed profiles, which takes a
+/// change, with the key to check them under: what every reader of consents
+/// reads.
+async fn consents(
+    state: &ServiceState,
+) -> Result<(Vec<ClientLinkConsentV1>, Option<Key>), BackendDispatchError> {
+    let key = read_key(&state.consent_keys).await.ok().flatten();
+    let rows = state
+        .store
+        .client_link_consents()
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
+    let Ok(catalog) = read_catalog(&state.home) else {
+        return Ok((rows, key));
+    };
+    let removed = |consent: &ClientLinkConsentV1| {
+        !catalog
+            .profiles
+            .iter()
+            .any(|profile| profile.id == consent.profile_id)
+    };
+    if key.is_none() || !rows.iter().any(removed) {
+        return Ok((rows, key));
+    }
+    let change = change_consents(&state.store, &state.home, &state.consent_keys, |_| {})
+        .await
+        .map_err(|error| error.into_error(&state.consent_keys))?;
+    Ok((change.consents, Some(change.key)))
+}
+
+/// Where an SSH profile points now and the digest of the host-key material
+/// it pins, as this backend reads them from its own profile catalog.
+fn profile_now(
+    state: &ServiceState,
+    profile_id: &str,
+) -> Result<(ClientLinkDestinationV1, String), BackendDispatchError> {
+    let unavailable = |_| {
+        BackendDispatchError::terminal("client_link_profile_unavailable")
+            .with_message("this computer has no usable backend profile with that ID")
+    };
+    let selected = selected_profile(&state.home, &RuntimeConfig::default(), Some(profile_id))
+        .map_err(unavailable)?;
+    let (
+        ProfileTransport::Ssh {
+            host, port, user, ..
+        },
+        Some(references),
+    ) = (&selected.profile.transport, &selected.ssh_references)
+    else {
+        return Err(
+            BackendDispatchError::terminal("client_link_profile_not_remote")
+                .with_message("consent is for a remote backend reached over SSH"),
+        );
+    };
+    let mut pin = String::with_capacity(64);
+    for byte in references.known_hosts_file.digest {
+        let _ = write!(pin, "{byte:02x}");
+    }
+    Ok((
+        ClientLinkDestinationV1 {
+            host: host.clone(),
+            port: *port,
+            user: user.clone(),
+        },
+        pin,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    fn destination() -> ClientLinkDestinationV1 {
+        ClientLinkDestinationV1 {
+            host: "build.example.test".into(),
+            port: 2222,
+            user: "runner".into(),
+        }
+    }
+
+    /// A seal verifies under its own key only, and only for the fields it
+    /// was made over.
+    #[test]
+    fn a_seal_holds_under_its_key_for_its_fields() {
+        let consent = ClientLinkConsentV1 {
+            schema_version: 1,
+            consent_id: "0".repeat(32),
+            profile_id: "build-box".into(),
+            destination: destination(),
+            host_key_pin: "a".repeat(64),
+            scope: ClientLinkScopeV1::Introduced,
+            granted_via: ClientLinkGrantedViaV1::Presence,
+            granted_at_ms: 1,
+            mac: String::new(),
+        };
+        let key = [7_u8; 32];
+        let sealed = ClientLinkConsentV1 {
+            mac: seal(&key, &consent),
+            ..consent.clone()
+        };
+        sealed.validate().unwrap();
+        assert!(sealed_under(&key, &sealed));
+        assert!(!sealed_under(&[8_u8; 32], &sealed));
+        assert!(!sealed_under(&key, &consent));
+        let widened = ClientLinkConsentV1 {
+            scope: ClientLinkScopeV1::Any,
+            ..sealed.clone()
+        };
+        assert!(!sealed_under(&key, &widened));
+        for broken in ["zz".repeat(32), "0".repeat(63), sealed.mac[..62].to_owned()] {
+            let broken = ClientLinkConsentV1 {
+                mac: broken,
+                ..sealed.clone()
+            };
+            assert!(!sealed_under(&key, &broken));
+        }
+    }
+
+    /// The words exactly as the person reads them after "… is trying to":
+    /// in the computer's language, then once more in the account's.
+    #[test]
+    fn the_prompt_names_the_server_in_fixed_words() {
+        assert_eq!(
+            prompt_words(
+                &destination(),
+                ClientLinkScopeV1::Introduced,
+                "4821",
+                &Languages::default()
+            ),
+            "allow messages from agents on the server build.example.test (port 2222, user runner) to reach the agents this Mac introduced to that server (code 4821)"
+        );
+        let both = Languages {
+            computer: Some("en-US".into()),
+            account: Some("ko-KR".into()),
+        };
+        assert_eq!(
+            prompt_words(&destination(), ClientLinkScopeV1::Any, "0377", &both),
+            "allow messages from agents on the server build.example.test (port 2222, user runner) to reach any agent on this Mac (code 0377)\n\n\
+             서버 build.example.test(포트 2222, 사용자 runner)의 에이전트가 이 Mac의 모든 에이전트에게 메시지를 보내도록 허용하기 (코드 0377)"
+        );
+    }
+
+    /// Every language names the host, the port, the user and the code once
+    /// in each scope's phrase, in the seven languages the app's own prompt
+    /// has, and the two scopes read differently: a wider consent never looks
+    /// like a narrower one.
+    #[test]
+    fn every_language_names_the_server_and_the_scope() {
+        let phrases: serde_json::Map<String, Value> =
+            serde_json::from_str(include_str!("client_link_prompt.json")).unwrap();
+        let mut languages: Vec<_> = phrases.keys().cloned().collect();
+        languages.sort();
+        assert_eq!(languages, ["en", "es", "fr", "ja", "ko", "pt", "zh"]);
+        for (language, copy) in &phrases {
+            let mut keys: Vec<_> = copy.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            assert_eq!(keys, ["allow_any", "allow_introduced"], "{language}");
+            let mut shown = Vec::new();
+            for (scope, key) in [
+                (ClientLinkScopeV1::Introduced, "allow_introduced"),
+                (ClientLinkScopeV1::Any, "allow_any"),
+            ] {
+                let phrase = copy[key].as_str().unwrap();
+                for place in ["{host}", "{port}", "{user}", "{code}"] {
+                    assert_eq!(phrase.matches(place).count(), 1, "{language} {key} {place}");
+                }
+                let words = prompt_words(
+                    &destination(),
+                    scope,
+                    "4821",
+                    &Languages {
+                        computer: Some(language.clone()),
+                        account: None,
+                    },
+                );
+                assert!(words.starts_with(&fill(
+                    phrase,
+                    &[
+                        ("host", "build.example.test".into()),
+                        ("port", "2222".into()),
+                        ("user", "runner".into()),
+                        ("code", "4821".into()),
+                    ]
+                )));
+                shown.push(words);
+            }
+            assert_ne!(shown[0], shown[1], "{language}");
+        }
+    }
+
+    /// The system cuts a prompt's reason at 512 UTF-16 units: in every pair
+    /// of the seven languages, for either scope, with the longest host, user,
+    /// port and code the catalog admits, the words stay within 500. They
+    /// keep both languages while both fit, and otherwise the computer's,
+    /// which names the server and the code in full.
+    #[test]
+    fn the_words_fit_the_prompt_in_every_pair_of_languages() {
+        let longest = ClientLinkDestinationV1 {
+            host: "h".repeat(253),
+            port: 65_535,
+            user: "u".repeat(64),
+        };
+        assert!(dure_backend_client::valid_ssh_host(&longest.host));
+        assert!(dure_backend_client::valid_ssh_user(&longest.user));
+        let names = ["en", "es", "fr", "ja", "ko", "pt", "zh"];
+        let mut longest_units = 0;
+        for computer in names {
+            for account in names {
+                let languages = Languages {
+                    computer: Some(computer.into()),
+                    account: Some(account.into()),
+                };
+                for scope in [ClientLinkScopeV1::Introduced, ClientLinkScopeV1::Any] {
+                    let words = prompt_words(&longest, scope, "9999", &languages);
+                    let units = words.encode_utf16().count();
+                    longest_units = longest_units.max(units);
+                    assert!(
+                        units <= dure_presence::MAX_WORDS_UTF16,
+                        "{computer}/{account}: {units}"
+                    );
+                    let alone = prompt_words(
+                        &longest,
+                        scope,
+                        "9999",
+                        &Languages {
+                            computer: Some(computer.into()),
+                            account: None,
+                        },
+                    );
+                    assert!(words.starts_with(&alone), "{computer}/{account}");
+                    assert!(alone.contains(&longest.host) && alone.contains("9999"));
+                    // An everyday server keeps both languages.
+                    let short = prompt_words(&destination(), scope, "9999", &languages);
+                    if computer != account {
+                        assert!(short.contains("\n\n"), "{computer}/{account}");
+                    }
+                }
+            }
+        }
+        assert!(longest_units > 400, "{longest_units}");
+    }
+}

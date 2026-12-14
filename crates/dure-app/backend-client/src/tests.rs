@@ -784,6 +784,95 @@ async fn ssh_child_failure_is_typed_as_auth_or_transport_failure() {
     connection.close().await;
 }
 
+/// What one request over an SSH child that exits with `status` fails with.
+async fn ended_ssh_code(endpoint: ProfileEndpoint, status: &str) -> String {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-persistent-ssh-ended-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake_ssh = root.join("ssh-exit");
+    write_owner_file(
+        &fake_ssh,
+        format!("#!/bin/sh\nexit {status}\n").as_bytes(),
+        true,
+    );
+    let known_hosts = root.join("known-hosts");
+    write_owner_file(&known_hosts, b"fixture-host key\n", false);
+    let mut selected = ssh_selected(endpoint);
+    selected.ssh_references.as_mut().unwrap().known_hosts_file =
+        ssh_references::material_identity_with_hook(known_hosts, || {}).unwrap();
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+        .await
+        .unwrap();
+    let error = connection.exchange(b"{}\n", deadline).await.unwrap_err();
+    connection.close().await;
+    error.code
+}
+
+#[tokio::test]
+async fn the_gateway_status_for_a_replaced_backend_names_it() {
+    let gateway = || ProfileEndpoint::UnixSocket {
+        path: "/srv/dure/backend/control-plane.sock".into(),
+    };
+    let replaced = dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1.to_string();
+    assert_eq!(
+        ended_ssh_code(gateway(), &replaced).await,
+        BACKEND_REPLACED_CODE
+    );
+    // Any other gateway refusal, and that status over a forwarded TCP
+    // endpoint, where no gateway runs, stay a failed SSH connection.
+    assert_eq!(
+        ended_ssh_code(gateway(), "1").await,
+        "backend_transport_ssh_failed"
+    );
+    let forwarded = ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    };
+    assert_eq!(
+        ended_ssh_code(forwarded, &replaced).await,
+        "backend_transport_ssh_failed"
+    );
+}
+
+#[test]
+fn the_same_backend_at_another_generation_was_replaced() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-persistent-replaced-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_catalog(root, local_profile(&root.join("backend.sock")));
+    let config = RuntimeConfig {
+        profile_selector_override: Some("local".into()),
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root, &config, None).unwrap();
+    let answer = |backend_id: &str, generation: &str| {
+        let source = response_for(&json!({ "requestId": "request-1" }), backend_id, generation);
+        parse_response(&source, "request-1", &selected, &[PERSISTENT_CAPABILITY])
+            .unwrap_err()
+            .code
+    };
+    let other_generation = "local-v1-22222222222222222222222222222222";
+    assert_eq!(
+        answer("dure-local", other_generation),
+        BACKEND_REPLACED_CODE
+    );
+    assert_eq!(
+        answer("other-backend", other_generation),
+        "backend_transport_handshake_mismatch"
+    );
+}
+
 #[tokio::test]
 async fn malformed_ssh_handshake_retains_material_until_the_child_is_reaped() {
     let temporary = tempfile::Builder::new()
@@ -913,17 +1002,21 @@ fn strict_ssh_arguments_keep_forwarding_non_interactive() {
             .map(|identity| identity.path.as_path()),
     )
     .unwrap();
-    assert!(arguments.windows(2).any(|pair| pair == ["-F", "/dev/null"]));
-    assert!(arguments.contains(&"BatchMode=yes".into()));
-    assert!(arguments.contains(&"StrictHostKeyChecking=yes".into()));
-    assert!(arguments.contains(&"PasswordAuthentication=no".into()));
-    assert!(arguments.contains(&"GlobalKnownHostsFile=/dev/null".into()));
-    for pinned_only in ["VerifyHostKeyDNS=no", "CheckHostIP=no", "UpdateHostKeys=no"] {
-        assert!(arguments.contains(&pinned_only.into()), "{pinned_only}");
-    }
-    assert!(arguments.contains(&"PreferredAuthentications=publickey".into()));
-    assert!(arguments.contains(&"GSSAPIAuthentication=no".into()));
-    assert!(arguments.contains(&"HostbasedAuthentication=no".into()));
+    // The CLI's backend-ssh-options.mjs is held to the same options.
+    let shared: Value =
+        serde_json::from_str(include_str!("../testdata/profile-ssh-options.json")).unwrap();
+    let shared: Vec<String> = serde_json::from_value(shared["options"].clone()).unwrap();
+    assert_eq!(PROFILE_SSH_OPTIONS, shared);
+    let fixed: Vec<String> = ["-F", "/dev/null", "-T"]
+        .into_iter()
+        .map(String::from)
+        .chain(
+            shared
+                .iter()
+                .flat_map(|option| ["-o".into(), option.clone()]),
+        )
+        .collect();
+    assert_eq!(arguments[..fixed.len()], fixed);
     assert!(arguments.contains(&"IdentityFile=none".into()));
     assert!(arguments.contains(&"IdentitiesOnly=no".into()));
     assert!(arguments.contains(&"127.0.0.1:4681".into()));

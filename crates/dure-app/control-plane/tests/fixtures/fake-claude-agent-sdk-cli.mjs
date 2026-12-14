@@ -322,25 +322,16 @@ for await (const line of lines) {
 			requestPermission(value, "question");
 		} else if (text === "interrupt-through-sdk") {
 			pendingTurn = { kind: "interrupt", message: value };
-		} else if (text === "stray-result-after-turn") {
-			// After its turn, Claude writes a result that neither a prompt nor
-			// an origin of its own accounts for. Dure's driver fails closed on
-			// it and ends the session itself (#802, #1081).
+		} else if (text === "invalid-message-after-turn") {
+			// After its turn, Claude writes a message Dure's driver cannot
+			// follow. The driver fails closed on it and ends the session
+			// itself (#1081).
 			completeTurn(value);
 			write({
-				duration_api_ms: 1,
-				duration_ms: 1,
-				is_error: false,
-				modelUsage: {},
-				num_turns: 1,
-				permission_denials: [],
-				result: "",
+				message: { content: "not a list of blocks", id: "message-invalid", role: "assistant" },
+				parent_tool_use_id: null,
 				session_id: SESSION_ID,
-				stop_reason: "end_turn",
-				subtype: "success",
-				total_cost_usd: 0,
-				type: "result",
-				usage: { input_tokens: 1, output_tokens: 1 },
+				type: "assistant",
 				uuid: "40000000-0000-4000-8000-000000000002",
 			});
 		} else if (text === "exit-after-turn") {

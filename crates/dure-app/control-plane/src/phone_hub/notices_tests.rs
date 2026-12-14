@@ -1,0 +1,410 @@
+use super::*;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+
+const CANARY: &str = "canary-6f1b";
+
+/// Noon on 2026-12-14, UTC.
+fn noon() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_249_600)
+}
+
+fn admission(home: &Path, wall: SystemTime) -> Admission {
+    Admission {
+        senders: SenderBudgets::default(),
+        hub: SenderBudgets::new(HUB_PACE),
+        day: Day::open(home.join(DAY_FILE), wall),
+    }
+}
+
+fn day_file(home: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(home.join(DAY_FILE)).unwrap()).unwrap()
+}
+
+fn put_day_file(home: &Path, bytes: &[u8]) {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(home.join(DAY_FILE))
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+}
+
+#[test]
+fn utc_dates_and_the_wait_for_midnight() {
+    assert_eq!(utc_date(noon()), "2026-12-14");
+    assert_eq!(until_tomorrow(noon()), Duration::from_secs(12 * 60 * 60));
+}
+
+/// A restart refills the buckets, not the day: the count is a number and a
+/// date on disk, written before a notice is admitted.
+#[test]
+fn the_days_count_survives_a_restart_and_holds_only_a_number_and_a_date() {
+    let home = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let mut first = admission(home.path(), noon());
+    for _ in 0..3 {
+        assert_eq!(first.admit("agent-a", now, noon()), Ok(()));
+    }
+    assert_eq!(
+        day_file(home.path()),
+        json!({ "version": 1, "date": "2026-12-14", "count": 3 })
+    );
+    let mut restarted = admission(home.path(), noon());
+    assert_eq!(restarted.day.count, 3);
+
+    put_day_file(
+        home.path(),
+        br#"{"version":1,"date":"2026-12-14","count":99}"#,
+    );
+    let mut nearly_full = admission(home.path(), noon());
+    assert_eq!(nearly_full.admit("agent-b", now, noon()), Ok(()));
+    assert_eq!(
+        nearly_full.admit("agent-c", now, noon()),
+        Err(Refused::RateLimited(Duration::from_secs(12 * 60 * 60)))
+    );
+    // Another process of this home that counted meanwhile is heard too.
+    assert_eq!(
+        restarted.admit("agent-d", now, noon()),
+        Err(Refused::RateLimited(Duration::from_secs(12 * 60 * 60)))
+    );
+    let tomorrow = noon() + Duration::from_secs(12 * 60 * 60);
+    assert_eq!(nearly_full.admit("agent-c", now, tomorrow), Ok(()));
+    assert_eq!(
+        day_file(home.path()),
+        json!({ "version": 1, "date": "2026-12-15", "count": 1 })
+    );
+}
+
+/// A count that cannot be read is a full day, and the next UTC day writes a
+/// new one by itself.
+#[test]
+fn an_unreadable_count_is_a_full_day_and_the_next_day_starts_anew() {
+    for unreadable in [
+        &b"not json"[..],
+        br#"{"version":2,"date":"2026-12-14","count":0}"#,
+        br#"{"version":1,"date":"2026-12-14","count":0,"text":"x"}"#,
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        put_day_file(home.path(), unreadable);
+        let now = Instant::now();
+        let mut admission = admission(home.path(), noon());
+        assert_eq!(
+            admission.admit("agent-a", now, noon()),
+            Err(Refused::RateLimited(Duration::from_secs(12 * 60 * 60))),
+            "{}",
+            String::from_utf8_lossy(unreadable)
+        );
+        let tomorrow = noon() + Duration::from_secs(12 * 60 * 60 + 1);
+        assert_eq!(admission.admit("agent-a", now, tomorrow), Ok(()));
+        assert_eq!(
+            day_file(home.path()),
+            json!({ "version": 1, "date": "2026-12-15", "count": 1 })
+        );
+    }
+}
+
+/// The hub's pace bounds every sender together, and a notice it refuses is
+/// charged to no budget: a sender refused now still has all of its own.
+#[test]
+fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let mut admission = admission(home.path(), noon());
+    let admitted = (0..20)
+        .filter(|sender| {
+            admission
+                .admit(&format!("agent-{sender}"), start, noon())
+                .is_ok()
+        })
+        .count();
+    assert_eq!(admitted, 6);
+    assert_eq!(day_file(home.path())["count"], 6);
+    // The senders the hub refused were charged nothing: they have no budget.
+    let table = format!("{:?}", admission.senders);
+    assert!(table.contains("\"agent-5\""), "{table}");
+    assert!(!table.contains("\"agent-6\""), "{table}");
+
+    // A notice its sender's budget refuses charges the hub nothing either:
+    // the hub's other three go to three other senders.
+    let mut fresh = self::admission(home.path(), noon());
+    for _ in 0..3 {
+        assert_eq!(fresh.admit("agent-a", start, noon()), Ok(()));
+    }
+    assert!(matches!(
+        fresh.admit("agent-a", start, noon()),
+        Err(Refused::RateLimited(_))
+    ));
+    for sender in ["agent-b", "agent-c", "agent-d"] {
+        assert_eq!(fresh.admit(sender, start, noon()), Ok(()), "{sender}");
+    }
+    assert!(matches!(
+        fresh.admit("agent-e", start, noon()),
+        Err(Refused::RateLimited(_))
+    ));
+}
+
+#[test]
+fn a_count_that_cannot_be_written_admits_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let mut admission = Admission {
+        senders: SenderBudgets::default(),
+        hub: SenderBudgets::new(HUB_PACE),
+        day: Day::open(home.path().join("missing").join(DAY_FILE), noon()),
+    };
+    let now = Instant::now();
+    assert_eq!(
+        admission.admit("agent-a", now, noon()),
+        Err(Refused::Unavailable)
+    );
+    // Nothing was charged: once the count can be kept, the sender still has
+    // its three and the hub its six.
+    std::fs::create_dir(home.path().join("missing")).unwrap();
+    for _ in 0..3 {
+        assert_eq!(admission.admit("agent-a", now, noon()), Ok(()));
+    }
+    for sender in ["agent-b", "agent-c", "agent-d"] {
+        assert_eq!(admission.admit(sender, now, noon()), Ok(()), "{sender}");
+    }
+    assert!(matches!(
+        admission.admit("agent-e", now, noon()),
+        Err(Refused::RateLimited(_))
+    ));
+}
+
+#[test]
+fn an_apps_receipt_is_read_in_a_closed_set() {
+    let receipt = |status: &str, reason: Option<&str>| DesktopReceipt {
+        status: status.into(),
+        reason: reason.map(str::to_string),
+    };
+    let failed = receipt("failed", Some("dispatch-failed"));
+    for kept in [
+        receipt("shown", None),
+        receipt("disabled", None),
+        receipt("not_sent", Some("muted")),
+        receipt("permission_denied", Some("permission-denied")),
+        receipt("failed", Some("dispatch-failed")),
+    ] {
+        assert_eq!(kept.clone().closed(), kept);
+    }
+    for unknown in [
+        receipt("shown", Some(CANARY)),
+        receipt("failed", Some(CANARY)),
+        receipt("not_sent", None),
+        receipt(CANARY, None),
+    ] {
+        assert_eq!(unknown.closed(), failed);
+    }
+}
+
+fn notices(home: &Path) -> Notices {
+    Notices::new(home, true)
+}
+
+fn event(id: &str) -> FeedEvent {
+    FeedEvent {
+        id: id.into(),
+        text: CANARY.into(),
+        sender: None,
+    }
+}
+
+fn answered(notices: &Notices, notice: &str, subscriber: &str, status: &str, reason: Option<&str>) {
+    notices.receipt(ReceiptRequest {
+        schema_version: 1,
+        notice: notice.into(),
+        subscriber: subscriber.into(),
+        desktop: DesktopReceipt {
+            status: status.into(),
+            reason: reason.map(str::to_string),
+        },
+    });
+}
+
+/// Each app is told once and waited for until it answers or leaves; the
+/// answer that showed the notice wins.
+#[tokio::test]
+async fn every_app_is_told_once_and_the_one_that_showed_it_is_the_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    assert_eq!(
+        notices.desktop(notices.tell(&event("n.0"))).await,
+        DesktopReceipt::not_sent("no_app"),
+        "nobody to tell, and no wait"
+    );
+    let (first, mut first_events) = notices.join().unwrap();
+    let (second, mut second_events) = notices.join().unwrap();
+    let told = notices.tell(&event("n.1"));
+    assert_eq!(first_events.recv().await.unwrap().id, "n.1");
+    assert_eq!(second_events.recv().await.unwrap().id, "n.1");
+    assert!(first_events.try_recv().is_err());
+    answered(&notices, "n.1", &first, "not_sent", Some("visible"));
+    // A late or repeated answer, or one for another notice, changes nothing.
+    answered(&notices, "n.1", &first, "shown", None);
+    answered(&notices, "n.unknown", &second, "shown", None);
+    answered(&notices, "n.1", &second, "shown", None);
+    assert_eq!(
+        notices.desktop(told).await,
+        DesktopReceipt {
+            status: "shown".into(),
+            reason: None
+        }
+    );
+
+    let told = notices.tell(&event("n.2"));
+    notices.leave(&second);
+    answered(&notices, "n.2", &first, "disabled", None);
+    let started = Instant::now();
+    assert_eq!(
+        notices.desktop(told).await.status,
+        "disabled",
+        "the app that left is not waited for"
+    );
+    assert!(started.elapsed() < RECEIPT_WAIT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_never_answers_costs_three_seconds_and_is_named_so() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let (_silent, _events) = notices.join().unwrap();
+    let started = tokio::time::Instant::now();
+    let told = notices.tell(&event("n.1"));
+    assert_eq!(
+        notices.desktop(told).await,
+        DesktopReceipt::not_sent("no_answer")
+    );
+    assert_eq!(started.elapsed(), RECEIPT_WAIT);
+}
+
+/// The notify request never waits on an app's socket: one that does not read
+/// its queue is sent nothing more, and nothing waits for it.
+#[tokio::test]
+async fn an_app_that_does_not_read_is_sent_nothing_more_and_not_waited_for() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let (stalled, _unread) = notices.join().unwrap();
+    for id in 0..QUEUE {
+        let told = notices.tell(&event(&format!("n.{id}")));
+        assert!(told.is_some());
+        answered(&notices, &format!("n.{id}"), &stalled, "shown", None);
+        notices.desktop(told).await;
+    }
+    assert!(notices.tell(&event("n.full")).is_none());
+    assert!(notices.feed().waits.is_empty());
+}
+
+#[test]
+fn no_more_than_eight_apps_read_the_notices() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let joined: Vec<_> = (0..MAX_SUBSCRIBERS)
+        .map(|_| notices.join().unwrap())
+        .collect();
+    assert_eq!(
+        notices.join().unwrap_err().code,
+        "backend_subscription_capacity"
+    );
+    notices.leave(&joined[0].0);
+    assert!(notices.join().is_ok());
+}
+
+/// What holds a notice's text prints none of it.
+#[test]
+fn nothing_that_holds_a_notice_prints_its_text() {
+    let request: BackendRequest = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "apiVersion": "dure.backend.v1",
+        "kind": "dure.backend.request",
+        "requestId": "request-1",
+        "operation": NOTIFY,
+        "expected": {
+            "backendId": "backend-1",
+            "generation": "generation-1",
+            "protocol": {
+                "minimum": { "major": 1, "minor": 0 },
+                "maximum": { "major": 1, "minor": 0 }
+            },
+            "requiredCapabilities": ["phone_hub.v1"]
+        },
+        "body": { "schemaVersion": 1, "text": CANARY },
+    }))
+    .unwrap();
+    let notify: NotifyRequest = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "text": CANARY,
+        "origin": { "server": CANARY, "notice": "n.1" },
+    }))
+    .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    notices
+        .store
+        .keep("n.1", CANARY, Some(CANARY), Instant::now());
+    for printed in [
+        format!("{request:?}"),
+        format!("{notify:?}"),
+        format!("{:?}", event("n.1")),
+        format!("{:?}", notices.store),
+        format!("{:?}", invalid("format_character")),
+    ] {
+        assert!(!printed.contains(CANARY), "{printed}");
+    }
+}
+
+/// A subscriber whose feed closed without leaving, such as one whose
+/// subscription never opened, does not keep the next one out.
+#[test]
+fn a_feed_that_closed_without_leaving_counts_no_longer() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    for _ in 0..MAX_SUBSCRIBERS * 2 {
+        let (_subscriber, events) = notices.join().unwrap();
+        drop(events);
+    }
+    let kept: Vec<_> = (0..MAX_SUBSCRIBERS)
+        .map(|_| notices.join().unwrap())
+        .collect();
+    assert!(notices.join().is_err());
+    drop(kept);
+}
+
+/// A request that ends while it waits for its receipts leaves no wait behind.
+#[tokio::test]
+async fn a_wait_is_forgotten_however_the_request_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let (_subscriber, _events) = notices.join().unwrap();
+    let told = notices.tell(&event("n.1"));
+    assert_eq!(notices.feed().waits.len(), 1);
+    let waiting = notices.desktop(told);
+    // Cancelled before any receipt, as a request past its deadline is.
+    let _ = tokio::time::timeout(Duration::from_millis(10), waiting).await;
+    assert!(notices.feed().waits.is_empty());
+}
+
+/// A copy of a relayed notice that is being sent now is told to try again,
+/// and charged nothing; one whose request ended without an answer is
+/// forgotten, so a retry sends it.
+#[test]
+fn a_relayed_notice_is_sent_once_also_when_its_copies_overlap() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let now = Instant::now();
+    let first = notices.claim_relayed("box", "n.r1", now).unwrap();
+    let copy = notices.claim_relayed("box", "n.r1", now).err().unwrap();
+    assert_eq!(copy["status"], "rate_limited");
+    assert_eq!(copy["retryAfterMs"], 1000);
+    drop(first);
+    let again = notices.claim_relayed("box", "n.r1", now).unwrap();
+    again.answered(&json!({ "status": "delivered" }));
+    assert_eq!(
+        notices.claim_relayed("box", "n.r1", now).err().unwrap(),
+        json!({ "status": "delivered" })
+    );
+    assert!(notices.claim_relayed("other box", "n.r1", now).is_ok());
+}

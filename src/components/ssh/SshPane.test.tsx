@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SshConfigScan, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
+  backendSupports: vi.fn(async (feature: string) => feature === "ssh.host-accepted-keys-v1"),
+  sshDureAcceptedKeys: vi.fn(async (): Promise<import("@/lib/ipc").SshAcceptedKey[]> => []),
+  sshHostKeysForget: vi.fn(async () => 0),
+  sshHostKeyWithdraw: vi.fn(async () => 1),
   sshCredentialClaimActivate: vi.fn(),
   sshCredentialClaimRetire: vi.fn(),
   sshCredentialClaimStage: vi.fn(),
@@ -27,6 +31,10 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   sshCredentialClaimRetire: mocks.sshCredentialClaimRetire,
   sshCredentialClaimStage: mocks.sshCredentialClaimStage,
   sshConfigHosts: mocks.sshConfigHosts,
+  backendSupports: mocks.backendSupports,
+  sshDureAcceptedKeys: mocks.sshDureAcceptedKeys,
+  sshHostKeysForget: mocks.sshHostKeysForget,
+  sshHostKeyWithdraw: mocks.sshHostKeyWithdraw,
   sshSecretCopy: mocks.sshSecretCopy,
   sshSecretSet: mocks.sshSecretSet,
 }));
@@ -211,6 +219,111 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     );
     expect(useStore.getState().sshHosts).toEqual([host]);
     expect(mocks.sshCredentialClaimStage).not.toHaveBeenCalled();
+  });
+
+  it("marks a Host whose key was accepted in Dure, and stops trusting it only after a confirm", async () => {
+    const accepted: SshHostConfig = {
+      id: "db-host",
+      name: "Database",
+      host: "db.example.com",
+      port: 2222,
+      user: "me",
+      auth: "auto",
+    };
+    const other: SshHostConfig = { ...accepted, id: "web-host", name: "Web", host: "web.example.com" };
+    useStore.setState({ sshHosts: [accepted, other] });
+    mocks.sshDureAcceptedKeys.mockResolvedValue([
+      {
+        name: "[db.example.com]:2222",
+        keyType: "ssh-ed25519",
+        fingerprint: "SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE",
+        via: "fingerprint",
+        at: "2026-12-14T10:00:00Z",
+        hostId: accepted.id,
+        pinnedByProfiles: ["db-backend"],
+      },
+    ]);
+    render(<SshPane />);
+
+    const row = (address: string) =>
+      document.querySelector<HTMLElement>(`[data-ssh-host="${address}"]`)!;
+    const mark = await within(row("me@db.example.com:2222")).findByRole("button", {
+      name: "Dure에서 수락한 키",
+    });
+    expect(
+      within(row("me@web.example.com:2222")).queryByRole("button", { name: "Dure에서 수락한 키" }),
+    ).toBeNull();
+
+    fireEvent.click(mark);
+    const facts = await screen.findByRole("dialog", { name: "Dure에서 수락한 키" });
+    fireEvent.click(within(facts).getByText("SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE", { exact: false }));
+    expect(facts.textContent).toContain("SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE");
+    expect(facts.textContent).toContain("ssh-ed25519");
+    expect(facts.textContent).toContain("CLI에서 수락");
+    expect(facts.textContent).toContain("db-backend");
+    // The mark opens the key, not a terminal.
+    expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
+
+    fireEvent.click(within(facts).getByRole("button", { name: "신뢰 중단" }));
+    expect(mocks.sshHostKeyWithdraw).not.toHaveBeenCalled();
+    // The sentence is the question: no second label beside the answers.
+    const confirm = within(facts).getByRole("alertdialog", {
+      name: "이 키를 더 이상 신뢰하지 않을까요?",
+    });
+    expect(confirm.textContent).toContain("열린 연결은 닫힐 때까지 유지됩니다");
+    expect(facts.textContent).not.toContain("이 키를 더 이상 신뢰하지 않을까요?");
+    const stop = within(confirm).getByRole("button", { name: "신뢰 중단" });
+    expect(document.activeElement).toBe(stop);
+    fireEvent.click(stop);
+    await waitFor(() =>
+      expect(mocks.sshHostKeyWithdraw).toHaveBeenCalledWith(
+        accepted.id,
+        "SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE",
+      ),
+    );
+    // Nothing pressed inside the popover reached the row behind it.
+    expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
+  });
+
+  it("asks to remove a Host and stop trusting its key in one question, without a cleanup line of zeros", async () => {
+    const accepted: SshHostConfig = {
+      id: "db-host",
+      name: "Database",
+      host: "db.example.com",
+      port: 2222,
+      user: "me",
+      auth: "auto",
+    };
+    const plain: SshHostConfig = { ...accepted, id: "web-host", name: "Web", host: "web.example.com" };
+    useStore.setState({ sshHosts: [accepted, plain] });
+    mocks.sshDureAcceptedKeys.mockResolvedValue([
+      {
+        name: "[db.example.com]:2222",
+        keyType: "ssh-ed25519",
+        fingerprint: "SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE",
+        via: "fingerprint",
+        at: "2026-12-14T10:00:00Z",
+        hostId: accepted.id,
+        pinnedByProfiles: [],
+      },
+    ]);
+    render(<SshPane />);
+    const row = (address: string) =>
+      document.querySelector<HTMLElement>(`[data-ssh-host="${address}"]`)!;
+    await within(row("me@db.example.com:2222")).findByRole("button", { name: "Dure에서 수락한 키" });
+
+    const removal = async (address: string) => {
+      fireEvent.contextMenu(row(address));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
+      return screen.getByRole("alertdialog").getAttribute("aria-label");
+    };
+    expect(await removal("me@db.example.com:2222")).toBe(
+      "'Database'를 제거하고 키 신뢰도 중단할까요? 원격 폴더와 워크트리는 삭제하지 않습니다.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "취소" }));
+    expect(await removal("me@web.example.com:2222")).toBe(
+      "'Web' 호스트를 제거할까요? 원격 폴더와 워크트리는 삭제하지 않습니다.",
+    );
   });
 
   /** 구획은 기본 펼침이다 — 시안이 펼친 상태를 보여준다. 접는 캐럿은 평소

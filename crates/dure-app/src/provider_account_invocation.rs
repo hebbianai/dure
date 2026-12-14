@@ -259,7 +259,10 @@ impl ProviderAccountInvocationV1 {
     /// Refuses `account` when another user could read its login, or a login
     /// file is not a private file of the account's owner. An account without
     /// a login passes: the provider then asks to sign in.
-    pub fn require_private_login(&self, account: &Path) -> Result<(), ProviderAccountLoginRefusalV1> {
+    pub fn require_private_login(
+        &self,
+        account: &Path,
+    ) -> Result<(), ProviderAccountLoginRefusalV1> {
         use std::os::unix::fs::PermissionsExt;
         let owner = owner_of(account)?;
         for directory in self.login_directories(account) {
@@ -300,7 +303,11 @@ fn require_owned(
 ) -> Result<(), ProviderAccountLoginRefusalV1> {
     use std::os::unix::fs::MetadataExt;
     let kind = metadata.file_type();
-    let expected = if directory { kind.is_dir() } else { kind.is_file() };
+    let expected = if directory {
+        kind.is_dir()
+    } else {
+        kind.is_file()
+    };
     if !expected || metadata.uid() != owner {
         return Err(ProviderAccountLoginRefusalV1::Untrusted);
     }
@@ -322,7 +329,10 @@ impl ScratchDir {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
         Self(path)
     }
 
@@ -371,7 +381,11 @@ mod tests {
     }
 
     fn mode(path: &Path) -> u32 {
-        std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
     }
 
     #[test]
@@ -410,7 +424,10 @@ mod tests {
         values.insert("DURE_ANTIGRAVITY_CONFIG_DIR".to_string(), String::new());
         assert_eq!(antigravity().selected_account(&values), None);
         values.insert("DURE_ANTIGRAVITY_CONFIG_DIR".to_string(), "/a".to_string());
-        assert_eq!(antigravity().selected_account(&values), Some(Path::new("/a")));
+        assert_eq!(
+            antigravity().selected_account(&values),
+            Some(Path::new("/a"))
+        );
     }
 
     #[test]
@@ -452,7 +469,10 @@ mod tests {
         assert_eq!(mode(&account.path().join(".gemini")), 0o700);
         assert_eq!(mode(&login), 0o700);
         assert_eq!(mode(&login.join("antigravity-oauth-token-unified")), 0o600);
-        assert_eq!(mode(&login.join("antigravity-oauth-token-unified-session")), 0o600);
+        assert_eq!(
+            mode(&login.join("antigravity-oauth-token-unified-session")),
+            0o600
+        );
         assert_eq!(mode(&login.join("settings.json")), 0o644);
         antigravity().require_private_login(account.path()).unwrap();
     }
@@ -506,7 +526,11 @@ mod tests {
         let empty = ScratchDir::new();
         assert!(!antigravity().holds_login(empty.path()).unwrap());
         std::fs::create_dir_all(empty.path().join(".gemini/antigravity-cli")).unwrap();
-        std::fs::write(empty.path().join(".gemini/antigravity-cli/settings.json"), b"{}").unwrap();
+        std::fs::write(
+            empty.path().join(".gemini/antigravity-cli/settings.json"),
+            b"{}",
+        )
+        .unwrap();
         assert!(!antigravity().holds_login(empty.path()).unwrap());
     }
 

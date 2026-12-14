@@ -13,7 +13,7 @@ Coordene Claude Code, Codex e Pi entre projetos e hosts SSH, com worktrees dedic
 
 **[Baixar para macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Site](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentação (inglês)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
-<sub>Apple Silicon · Use suas CLIs de agentes de programação e suas contas de sempre</sub>
+<sub>Apple Silicon · Linux beta · Use suas CLIs de agentes de programação e suas contas de sempre</sub>
 
 [English](../../README.md) · [한국어](README.ko.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Español](README.es.md) · [Français](README.fr.md) · **Português**
 
@@ -95,7 +95,7 @@ Claude Code, Codex, OpenCode e Pi têm integrações de chat estruturado quando 
 | --- | --- |
 | macOS · Apple Silicon | [Download oficial](https://www.dureai.dev/download/mac/) |
 | Windows | Código disponível; validação nativa de desktop e instalador público pendentes. |
-| Linux · x86_64, arm64 | O fluxo de publicação gera pacotes AppImage e Debian; a primeira versão pública está pendente. Os painéis de terminal funcionam; a CLI do Dure e o backend de agentes ainda não estão incluídos. |
+| Linux · x86_64, arm64 | Beta pública: [baixe](https://www.dureai.dev/download/#linux) o pacote AppImage ou Debian, atualizado pelo aplicativo. [Instalar no Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limites](https://docs.dureai.dev/en/install#linux-beta-limits) |
 | iOS | Código disponível; validação em dispositivos e distribuição oficial pendentes. |
 | Android · ARM64 | [Baixar APK de prévia](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 ou posterior. Testado em emulador; validação em dispositivos físicos pendente. |
 
@@ -130,7 +130,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-Esses comandos preparam o ambiente de execução e a CLI e iniciam o aplicativo de desenvolvimento. A primeira compilação nativa pode demorar. Consulte o [guia de instalação para desenvolvimento](../../CONTRIBUTING.md#development-installation) para instalar a `.app` local, configurar as ferramentas e trabalhar no Windows/Linux/iOS/Android.
+Esses comandos preparam o ambiente de execução e a CLI e iniciam o aplicativo de desenvolvimento. A primeira compilação nativa pode demorar. Para ver o que você pode compilar e testar no seu sistema operacional, comece pelo [guia de contribuição](../../CONTRIBUTING.md#start-here). Consulte o [guia de instalação para desenvolvimento](../../CONTRIBUTING.md#development-installation) para instalar a `.app` local, configurar as ferramentas e trabalhar no Windows/Linux/iOS/Android.
 
 ## Escopo do código aberto
 

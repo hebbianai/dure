@@ -14,6 +14,8 @@ beforeAll(() => {
 const usageRecentMock = vi.fn();
 const usageStatsMock = vi.fn();
 const collectorStatusMock = vi.fn();
+const checkBehindMock = vi.fn();
+const usageRefreshMock = vi.fn();
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({
@@ -22,6 +24,8 @@ vi.mock("@/lib/ipc", () => ({
   claudeCollectorStatus: () => collectorStatusMock(),
   claudeCollectorInstall: () => Promise.resolve("installed"),
   accountUsageProfilesSync: () => Promise.resolve(),
+  accountUsageCheckBehind: (provider: string) => checkBehindMock(provider),
+  usageRefresh: (provider: string) => usageRefreshMock(provider),
   accountLoginIdentity: () => Promise.resolve({ email: null, plan: null }),
 }));
 
@@ -59,6 +63,7 @@ const EMPTY_STATS = {
 };
 
 beforeEach(() => {
+  checkBehindMock.mockResolvedValue(false);
   collectorStatusMock.mockResolvedValue("installed");
   usageStatsMock.mockResolvedValue({ claude: EMPTY_STATS, codex: EMPTY_STATS });
   usageRecentMock.mockResolvedValue({
@@ -127,6 +132,27 @@ describe("StatsPage", () => {
     expect(await screen.findByText("42%")).toBeTruthy();
     expect(usageRecentMock).toHaveBeenCalledWith(5);
     expect(usageRecentMock).toHaveBeenCalledWith(24);
+  });
+
+  it("checks a provider's account readings again when its detail shows them behind schedule", async () => {
+    const fresh = {
+      claude: providerUsage({ usedPercent: 57, total: 1_000 }),
+      codex: providerUsage(),
+      claudeAccounts: [],
+      codexAccounts: [],
+    };
+    usageRefreshMock.mockResolvedValue({ fiveHours: fresh, twentyFourHours: fresh });
+    checkBehindMock.mockResolvedValue(true);
+    render(<StatsPage />);
+    await waitFor(() => expect(usageRecentMock).toHaveBeenCalled());
+    // The overview shows no account readings.
+    expect(checkBehindMock).not.toHaveBeenCalled();
+
+    await selectScope("Claude");
+
+    expect(await screen.findByText("57%")).toBeTruthy();
+    expect(checkBehindMock.mock.calls).toEqual([["claude"]]);
+    expect(usageRefreshMock.mock.calls).toEqual([["claude"]]);
   });
 
   it("says the same single source sentence as the badge popover", async () => {

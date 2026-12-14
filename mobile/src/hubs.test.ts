@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { hubReach, hubTitle, placeLine, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
-import type { HubRow } from "./ipc";
+import { hubListing, hubReach, hubTitle, placeLine, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
+import type { HubProbe, HubRow } from "./ipc";
 
 function hub(overrides: Partial<HubRow> = {}): HubRow {
   return {
@@ -105,5 +105,34 @@ describe("placeLine", () => {
     expect(placeLine("192.168.0.12:47821", "다시 페어링하세요")).toBe(
       "192.168.0.12:47821 · 다시 페어링하세요",
     );
+  });
+});
+
+describe("hubListing", () => {
+  const probe = (overrides: Partial<HubProbe> = {}): HubProbe => ({
+    id: "SHA256:aaa",
+    box_label: "맥북",
+    device_label: "내 폰",
+    relay_offered: true,
+    sessions: [],
+    layout: null,
+    layout_note: null,
+    direct_pairing: null,
+    direct_pairing_error: null,
+    unreachable: [],
+    ...overrides,
+  });
+
+  it("keeps what home lists of a computer that answered, under the name the person paired", () => {
+    expect(hubListing(hub({ box_label: "  " }), probe())).toEqual({
+      hubId: "SHA256:aaa",
+      hubLabel: "192.168.0.12:47821",
+      reachable: true,
+      sessions: [],
+    });
+  });
+
+  it("keeps the newest phone feature the computer serves when this phone shows less", () => {
+    expect(hubListing(hub(), probe({ newer_phone_feature: 2 })).newerPhoneFeature).toBe(2);
   });
 });

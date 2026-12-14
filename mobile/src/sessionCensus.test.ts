@@ -63,24 +63,76 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("publishes direct SSH before pending Hubs and merges each later Hub's sessions and layout", async () => {
+it("ends the refresh when every Hub has answered, and merges the direct census whenever it lands", async () => {
+  const ssh = deferred<ServerReport[]>();
   const slow = deferred<HubProbe>();
+  native.takeSessionCensus.mockReturnValueOnce(ssh.promise);
   native.hubOpen.mockImplementation((id) => id === "slow" ? slow.promise : Promise.resolve(probe));
-  const flight = census.refresh();
+  let ended = false;
+  void census.refresh().then(() => { ended = true; });
+  await settle();
+  expect(Object.keys(state.hubSessions)).toEqual(["fast"]);
+  expect(state.censusBusy).toBe(true);
+  slow.resolve(probe);
+  await settle();
+  expect(ended).toBe(true);
+  expect(state.censusBusy).toBe(false);
+  expect(Object.keys(state.hubSessions)).toEqual(["fast", "slow"]);
+  expect(state.hubLayouts).toEqual({ fast: probe.layout, slow: probe.layout });
+  expect(state.reports).toBeUndefined();
+
+  // A pull while the direct census still asks joins it and reads the Hubs again.
+  await census.refresh();
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
+  expect(native.hubOpen).toHaveBeenCalledTimes(4);
+  expect(state.censusBusy).toBe(false);
+  ssh.resolve(reports);
   await settle();
   expect(state.reports).toEqual(reports);
   expect(state.hostChecks.ssh.reachable).toBe(true);
   expect(state.serverListings.ssh.sessions).toEqual([session]);
-  expect(Object.keys(state.hubSessions)).toEqual(["fast"]);
-  expect(state.censusBusy).toBe(true);
-  expect(census.refresh()).toBe(flight);
-  slow.resolve(probe);
-  await flight;
   expect(Object.keys(state.hubSessions)).toEqual(["fast", "slow"]);
-  expect(state.hubLayouts).toEqual({ fast: probe.layout, slow: probe.layout });
+  expect(state.censusBusy).toBe(false);
+});
+
+it("follows the direct census on a phone without a Hub", async () => {
+  state = { ...state, hubs: [] };
+  const ssh = deferred<ServerReport[]>();
+  native.takeSessionCensus.mockReturnValueOnce(ssh.promise);
+  let ended = false;
+  void census.refresh().then(() => { ended = true; });
+  await settle();
+  expect(state.censusBusy).toBe(true);
+  expect(ended).toBe(false);
+  ssh.resolve(reports);
+  await settle();
+  expect(ended).toBe(true);
   expect(state.reports).toEqual(reports);
   expect(state.censusBusy).toBe(false);
-  expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
+  expect(native.hubOpen).not.toHaveBeenCalled();
+});
+
+it("reads only the Hubs for a Hub's own flow, joining a read already asking them", async () => {
+  const slow = deferred<HubProbe>();
+  native.hubOpen.mockImplementation((id) => id === "slow" ? slow.promise : Promise.resolve(probe));
+  let read = false;
+  void census.hubs().then(() => { read = true; });
+  const joined = census.hubs();
+  await settle();
+  expect(state.censusBusy).toBe(true);
+  expect(read).toBe(false);
+  slow.resolve(probe);
+  await joined;
+  expect(read).toBe(true);
+  expect(Object.keys(state.hubSessions)).toEqual(["fast", "slow"]);
+  expect(state.censusBusy).toBe(false);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  expect(native.takeSessionCensus).not.toHaveBeenCalled();
+
+  state = { ...state, hubs: [] };
+  const count = publish.mock.calls.length;
+  await census.hubs();
+  expect(publish).toHaveBeenCalledTimes(count);
 });
 
 it.each(["reset", "dispose", "detach"])("fences every remaining source after %s during a partially published flight", async (action) => {
@@ -110,16 +162,17 @@ it("coalesces a new epoch's refresh behind all old sources without publishing th
   const slow = deferred<HubProbe>();
   native.takeSessionCensus.mockReturnValueOnce(ssh.promise);
   native.hubOpen.mockImplementationOnce(() => Promise.resolve(probe)).mockReturnValueOnce(slow.promise);
-  const flight = census.refresh();
+  void census.refresh();
   await settle();
   epoch += 1;
   state = { ...state, hubSessions: {}, hubLayouts: {}, censusBusy: false };
   const count = publish.mock.calls.length;
-  expect(census.refresh()).toBe(flight);
-  expect(census.refresh()).toBe(flight);
+  void census.refresh();
+  const flight = census.refresh();
   slow.resolve({ ...probe, sessions: [{ ...session, session_id: "retired" }] });
   ssh.resolve([]);
   await flight;
+  await settle();
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
   expect(native.hubOpen).toHaveBeenCalledTimes(4);
   expect(JSON.stringify(publish.mock.calls.slice(count))).not.toContain("retired");
@@ -127,38 +180,149 @@ it("coalesces a new epoch's refresh behind all old sources without publishing th
   expect(state.censusBusy).toBe(false);
 });
 
-it("reconciles a revoked pairing after all sources so late catalogs cannot restore cleared sessions", async () => {
+it("reconciles a revoked pairing after every Hub so late catalogs cannot restore cleared sessions", async () => {
   const ssh = deferred<ServerReport[]>();
   const slow = deferred<HubProbe>();
+  const reconciled = deferred<void>();
   native.takeSessionCensus.mockReturnValueOnce(ssh.promise);
   native.hubOpen.mockRejectedValueOnce({ code: "hub_refused" }).mockReturnValueOnce(slow.promise);
-  reconcile.mockImplementation(async (accept) => { accept({ hubs: [hubs[1]], hubLayouts: {} }); });
+  reconcile.mockImplementation(async (accept) => {
+    await reconciled.promise;
+    accept({ hubs: [hubs[1]], hubLayouts: {} });
+  });
   const flight = census.refresh();
   await settle();
+  expect(reconcile).not.toHaveBeenCalled();
   slow.resolve(probe);
   await settle();
+  expect(reconcile).toHaveBeenCalledTimes(1);
   expect(state.hubSessions.slow.sessions).toEqual([session]);
   expect(state.censusBusy).toBe(true);
-  ssh.resolve(reports);
+  reconciled.resolve();
   await flight;
-  expect(reconcile).toHaveBeenCalledTimes(1);
   expect(state.hubs).toEqual([hubs[1]]);
   expect(state.hubSessions).toEqual({});
   expect(state.hubLayouts).toEqual({});
   expect(state.banner).toBeTruthy();
   expect(state.censusBusy).toBe(false);
+  ssh.resolve(reports);
+  await settle();
+  expect(state.reports).toEqual(reports);
+  expect(state.hubSessions).toEqual({});
 });
 
-it("keeps a completed Hub visible when direct SSH fails and finishes the busy state", async () => {
+it("keeps a completed Hub visible when the direct census fails after the refresh ended", async () => {
   const ssh = deferred<ServerReport[]>();
   native.takeSessionCensus.mockReturnValueOnce(ssh.promise);
-  const flight = census.refresh();
-  await settle();
+  await census.refresh();
   expect(state.hubSessions.fast.reachable).toBe(true);
-  expect(state.censusBusy).toBe(true);
+  expect(state.censusBusy).toBe(false);
   ssh.reject(new Error("SSH catalog failed"));
-  await flight;
+  await settle();
   expect(state.hubSessions.fast.reachable).toBe(true);
   expect(state.banner).toContain("SSH catalog failed");
   expect(state.censusBusy).toBe(false);
+});
+
+it("keeps the spinner until the last explicit read ends, when a computer is paired during a direct census", async () => {
+  state = { ...state, hubs: [] };
+  const ssh = deferred<ServerReport[]>();
+  const slow = deferred<HubProbe>();
+  native.takeSessionCensus.mockReturnValueOnce(ssh.promise);
+  void census.refresh();
+  await settle();
+  state = { ...state, hubs: [hubs[1]] };
+  native.hubOpen.mockReturnValueOnce(slow.promise);
+  void census.refresh();
+  await settle();
+  ssh.resolve(reports);
+  await settle();
+  expect(state.reports).toEqual(reports);
+  expect(state.censusBusy).toBe(true);
+  slow.resolve(probe);
+  await settle();
+  expect(state.censusBusy).toBe(false);
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
+});
+
+it("arms the background poll two seconds after an explicit read ends, not when it begins", async () => {
+  // As on Home, where every publish redraws and syncs the poll.
+  publish.mockImplementation((patch) => { state = { ...state, ...patch }; census.sync(); });
+  const slow = deferred<HubProbe>();
+  native.hubOpen.mockImplementation((id) => id === "slow" ? slow.promise : Promise.resolve(probe));
+  void census.refresh();
+  await vi.advanceTimersByTimeAsync(1_900);
+  slow.resolve(probe);
+  await settle();
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(native.hubOpen).toHaveBeenCalledTimes(4);
+});
+
+it("reconciles a refusal an older ask brings back after a newer answer was shown", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  const older = deferred<HubProbe>();
+  native.hubOpen.mockReturnValueOnce(older.promise).mockResolvedValueOnce(probe);
+  void census.refresh();
+  await settle();
+  await vi.advanceTimersByTimeAsync(1_500);
+  await census.refresh();
+  expect(state.hubSessions.fast.sessions).toEqual([session]);
+  older.reject({ code: "hub_refused" });
+  await settle();
+  expect(reconcile).toHaveBeenCalledTimes(1);
+  expect(state.banner).toBeTruthy();
+});
+
+it("ends a read that joined the poll's refused ask only once the poll's reconcile has", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  await census.refresh();
+  const refused = deferred<HubProbe>();
+  const reconciled = deferred<void>();
+  native.hubOpen.mockReturnValueOnce(refused.promise);
+  reconcile.mockImplementation(async (accept) => {
+    await reconciled.promise;
+    accept({ hubs: [] });
+  });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  let joined = false;
+  void census.hubs().then(() => { joined = true; });
+  await settle();
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  refused.reject({ code: "hub_refused" });
+  await settle();
+  expect(reconcile).toHaveBeenCalledTimes(1);
+  expect(joined).toBe(false);
+  reconciled.resolve();
+  await settle();
+  expect(joined).toBe(true);
+  expect(state.hubs).toEqual([]);
+});
+
+it("orders a Hub's answers by when they were asked for, not by the clock", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  await census.refresh();
+  vi.setSystemTime(Date.now() - 3_600_000);
+  native.hubOpen.mockResolvedValueOnce({ ...probe, sessions: [{ ...session, session_id: "later" }] });
+  await census.refresh();
+  expect(state.hubSessions.fast.sessions.map((row) => row.session_id)).toEqual(["later"]);
+});
+
+it("asks the Hubs again for a read after this phone changed something, joining no earlier ask", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  const before = deferred<HubProbe>();
+  native.hubOpen
+    .mockReturnValueOnce(before.promise)
+    .mockResolvedValueOnce({ ...probe, sessions: [{ ...session, session_id: "changed" }] });
+  void census.refresh();
+  await settle();
+  await census.hubs({ fresh: true });
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  expect(state.hubSessions.fast.sessions.map((row) => row.session_id)).toEqual(["changed"]);
+  before.resolve(probe);
+  await settle();
+  expect(state.hubSessions.fast.sessions.map((row) => row.session_id)).toEqual(["changed"]);
 });

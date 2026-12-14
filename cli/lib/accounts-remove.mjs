@@ -5,7 +5,7 @@ import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { SIGN_IN_CAPABILITY, wordList } from "./recovery-accounts.mjs";
 
-export const REMOVE_OPERATION = "provider_credential_profile.remove";
+const REMOVE_OPERATION = "provider_credential_profile.remove";
 /** The provider signs the account out before the folder goes, which the
  * backend gives 30 s; the request outlasts that. */
 const REMOVE_DEADLINE_MS = 60_000;

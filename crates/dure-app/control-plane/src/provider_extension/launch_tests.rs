@@ -2,6 +2,7 @@ use super::*;
 use crate::fixture_executable::write_fixture_executable;
 use dure_app::AgentProviderSessionLaunchRequestV1;
 use hmux_client::{MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, ManagedRehostRecipe};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000000001";
@@ -65,6 +66,7 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
                     provider_conversation_ref: conversation,
                     conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                     account_moved: false,
+                    launch_features: &BTreeSet::new(),
                 })
                 .unwrap()
                 .unwrap();
@@ -127,6 +129,7 @@ fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() 
             provider_conversation_ref: None,
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: &BTreeSet::new(),
         })
     };
     assert_eq!(
@@ -150,6 +153,7 @@ fn pi_native_settings_launch_installs_the_reporter_and_keeps_the_exact_selection
             provider_conversation_ref: Some(CONVERSATION),
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: &BTreeSet::new(),
         })
         .unwrap()
         .unwrap();
@@ -209,6 +213,7 @@ fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
                     provider_conversation_ref: conversation,
                     conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                     account_moved: false,
+                    launch_features: &BTreeSet::new(),
                 })
                 .unwrap()
                 .unwrap();
@@ -266,6 +271,7 @@ fn openclaude_launches_carry_its_activity_reporter_when_published() {
                 provider_conversation_ref: conversation,
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved: false,
+                launch_features: &BTreeSet::new(),
             })
             .unwrap()
             .unwrap();
@@ -402,6 +408,7 @@ fn native_wrapper_preserves_pinned_executable_and_exact_resume_recipe() {
             provider_conversation_ref: None,
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: &BTreeSet::new(),
         })
         .unwrap();
     assert_eq!(plan.launch.executable, "/fixture/channel/native-codex.sh");
@@ -462,6 +469,7 @@ fn session_launch_reads_the_runtime_integration_once_for_both_commands() {
             provider_conversation_ref: None,
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: &BTreeSet::new(),
         })
         .unwrap();
     assert_eq!(integration.0.load(Ordering::SeqCst), 1);
@@ -523,6 +531,7 @@ fn launch_only_provider_does_not_inherit_a_recipe_from_its_id() {
             provider_conversation_ref: None,
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: &BTreeSet::new(),
         })
         .unwrap()
         .unwrap();
@@ -898,6 +907,7 @@ fn ultracode_claude_launch_passes_one_settings_document_that_keeps_the_managed_h
                 provider_conversation_ref: None,
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved: false,
+                launch_features: &BTreeSet::new(),
             })
             .unwrap();
         let launch = provider
@@ -955,6 +965,69 @@ fn only_a_moved_claude_conversation_launches_without_the_account_question() {
                 provider_conversation_ref: Some(CONVERSATION),
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved,
+                launch_features: &BTreeSet::new(),
+            })
+            .unwrap();
+        for arguments in [
+            &session.launch.arguments,
+            session.resume_arguments.as_ref().unwrap(),
+        ] {
+            assert_eq!(
+                claude_settings_documents(arguments),
+                std::slice::from_ref(&expected)
+            );
+        }
+    }
+}
+
+/// A launch feature joins the launch's one settings document beside the
+/// managed hooks and a moved conversation's answer, in the launch and in the
+/// recipe that restarts it. With it off nothing is added.
+#[test]
+fn claude_code_mode_joins_the_one_settings_document_of_launch_and_resume() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, _, hooks) = claude_with_managed_hooks(root.path());
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let code_mode =
+        BTreeSet::from([
+            dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
+        ]);
+    for (features, account_moved, expected) in [
+        (
+            &code_mode,
+            false,
+            serde_json::json!({
+                "hooks": hooks,
+                "env": { "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1" },
+            }),
+        ),
+        (
+            &code_mode,
+            true,
+            serde_json::json!({
+                "hooks": hooks,
+                "env": {
+                    "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1",
+                    "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1",
+                },
+            }),
+        ),
+        (
+            &BTreeSet::new(),
+            false,
+            serde_json::json!({ "hooks": hooks }),
+        ),
+    ] {
+        let session = provider
+            .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+                provider_id: &claude,
+                permission_mode: &ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                provider_conversation_ref: Some(CONVERSATION),
+                conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                account_moved,
+                launch_features: features,
             })
             .unwrap();
         for arguments in [
@@ -1018,6 +1091,7 @@ fn a_provider_missing_under_its_launcher_is_refused_before_admission() {
             provider_conversation_ref: None,
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: &BTreeSet::new(),
         });
         if refused {
             assert_eq!(

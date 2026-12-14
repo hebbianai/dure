@@ -2605,8 +2605,12 @@ command = "/unchanged/server"
         // A link in the account root is refused, and what it names is kept.
         std::os::unix::fs::symlink(&outside, dure.join("accounts/antigravity-linked")).unwrap();
         assert!(
-            remove_account_profile_directory_at_app_root("antigravity", &dure, "antigravity-linked")
-                .is_err()
+            remove_account_profile_directory_at_app_root(
+                "antigravity",
+                &dure,
+                "antigravity-linked"
+            )
+            .is_err()
         );
         assert!(outside.join("keep").exists());
     }

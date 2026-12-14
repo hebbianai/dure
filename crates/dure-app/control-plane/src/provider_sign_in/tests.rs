@@ -306,7 +306,14 @@ async fn antigravity_signs_in_on_the_account_s_folder_and_leaves_its_login_owner
     let sign_ins = ProviderSignIns::default();
     let executable = antigravity_fixture(root.path());
 
-    let started = start(&sign_ins, "antigravity", "antigravity-work", executable, &account).await;
+    let started = start(
+        &sign_ins,
+        "antigravity",
+        "antigravity-work",
+        executable,
+        &account,
+    )
+    .await;
     let (provider_id, sign_in_id) = id(&started);
     let waiting = read_until(&sign_ins, &started, |state| state.asks_for_code).await;
     assert!(
@@ -317,7 +324,10 @@ async fn antigravity_signs_in_on_the_account_s_folder_and_leaves_its_login_owner
     );
     assert_eq!(
         fs::read_to_string(root.path().join("arguments")).unwrap(),
-        format!("--gemini_dir\n{}/.gemini\nlogin\n--no-browser\n", account.display())
+        format!(
+            "--gemini_dir\n{}/.gemini\nlogin\n--no-browser\n",
+            account.display()
+        )
     );
     assert_eq!(
         fs::read_to_string(root.path().join("file-storage")).unwrap(),

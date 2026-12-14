@@ -224,4 +224,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "backend-release-chip.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "backend-release-chip.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: the title bar warns only about an outdated SSH backend, Settings → Backends shows each one's status, and an unreachable one says so, in light and dark", { imageDir });
+console.log("PASS: the title bar warns about an outdated SSH backend and not an unreachable one, Settings → Backends shows each one's status, and an unreachable one says so, in light and dark", { imageDir });

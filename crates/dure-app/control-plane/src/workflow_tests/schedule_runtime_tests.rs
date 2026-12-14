@@ -18,9 +18,9 @@ async fn schedule_permission_defaults_are_inherited_only_without_an_override() {
                     expected_revision: 0,
                     defaults: BTreeMap::from([(
                         ProviderIdV1::new("codex").unwrap(),
-                        ProviderLaunchDefaultV1 {
-                            permission_mode: ProviderLaunchPermissionModeV1::BypassApprovals,
-                        },
+                        ProviderLaunchDefaultV1::new(
+                            ProviderLaunchPermissionModeV1::BypassApprovals,
+                        ),
                     )]),
                 },
                 1,

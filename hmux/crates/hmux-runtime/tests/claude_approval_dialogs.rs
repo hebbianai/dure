@@ -102,6 +102,14 @@ fn host_after(recording: &Value, event: &Map<String, Value>) -> TerminalReplay {
     replay
         .apply_agent_state_report(reported(&report(event), 2))
         .unwrap();
+    // What other agents asked meanwhile, whose hooks ran before the dialog
+    // opened.
+    let others = recording["otherEvents"].as_array().into_iter().flatten();
+    for (sequence, other) in (3..).zip(others) {
+        replay
+            .apply_agent_state_report(reported(&report(other.as_object().unwrap()), sequence))
+            .unwrap();
+    }
     replay
 }
 
@@ -147,15 +155,24 @@ fn claudes_dialogs_take_an_answer_where_they_have_the_keys() {
                 continue;
             }
             let event = recording["event"].as_object().unwrap();
-            let keys = admitted_keys(&host_after(&recording, event));
-            let expected: &[&str] = if recording["takesKeys"].as_bool().unwrap() {
-                &["1", "Escape"]
-            } else {
-                &[]
-            };
+            let replay = host_after(&recording, event);
+            let keys = admitted_keys(&replay);
+            let takes = recording["takesKeys"].as_bool().unwrap();
+            let expected: &[&str] = if takes { &["1", "Escape"] } else { &[] };
             if keys != expected {
                 wrong.push(format!(
                     "{case} of Claude Code {}: {keys:?}, not {expected:?}",
+                    recording["claude"]
+                ));
+            }
+            // Surfaces offer the answers over the dialog the approval names,
+            // so it names one exactly where an answer is taken (#1664).
+            let named = replay
+                .agent_runtime_state()
+                .and_then(|state| state.approval_request.as_ref()?.dialog_name.clone());
+            if named.is_some() != takes {
+                wrong.push(format!(
+                    "{case} of Claude Code {}: names {named:?}, takes keys {takes}",
                     recording["claude"]
                 ));
             }

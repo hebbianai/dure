@@ -1,0 +1,489 @@
+//! The person's consent that a remote backend may reach this computer's
+//! agents (#1799). The computer's backend keeps one consent per backend
+//! profile. Nothing reads a remote backend's client outbox yet; the link
+//! that will (#1799) reads only while the consent holds.
+//!
+//! A consent names what it was given for: the profile, the host, port and
+//! user it points at, and the host key it pins. A profile that now points
+//! elsewhere, or pins another key, has no consent. It also says how the
+//! person gave it: at the system's prompt, which the backend showed itself,
+//! or at a terminal, on Linux and Windows.
+//!
+//! Each consent carries a MAC under the backend's consent key, replaced at
+//! every change, so a row written into the backend's store by hand, or saved
+//! from before a change and written back, doesn't hold. A release-signed
+//! backend on macOS keeps the key in the login keychain, which only that
+//! build reads without the system asking. Every other build keeps it in a
+//! file any program running as the person can read, so there the MAC only
+//! stops a row written without reading the key.
+//!
+//! At the prompt, consent stops an agent from turning this on through
+//! Dure's API and CLI; at a terminal it only slows one down. Neither stops
+//! code running as the same user that rewrites Dure's own files, reads its
+//! key file, or deletes its keychain item and plants another.
+
+use serde::{Deserialize, Serialize};
+
+use crate::DomainStoreErrorV1;
+use dure_app_protocol::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
+
+pub const CLIENT_LINK_SCHEMA_VERSION_V1: u16 = 1;
+/// The capability that admits every `client_link.*` operation.
+pub const CLIENT_LINK_CAPABILITY_V1: &str = "client_link.v1";
+
+const MAX_HOST_BYTES: usize = 253;
+/// How long prompts pause after one ends: after a pass, or after one
+/// refusal. Each further refusal in a row doubles it, up to the longest.
+pub const CLIENT_LINK_FIRST_PAUSE_MS: i64 = 30_000;
+pub const CLIENT_LINK_LONGEST_PAUSE_MS: i64 = 600_000;
+
+/// Which agents of this computer a remote backend may reach.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientLinkScopeV1 {
+    /// Agents this computer introduced to that backend: the agent that
+    /// started a Run there, or one that sent there.
+    Introduced,
+    /// Any agent of this computer.
+    Any,
+}
+
+/// How the person gave the consent.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientLinkGrantedViaV1 {
+    /// At the system's presence prompt (Touch ID or the account password),
+    /// which this computer's backend showed itself.
+    Presence,
+    /// At an interactive terminal, outside any agent, by typing the host.
+    /// Only on Linux and Windows; a Mac never honours it.
+    Terminal,
+}
+
+/// Where a profile points.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkDestinationV1 {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+}
+
+/// One consent, as this backend keeps it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkConsentV1 {
+    pub schema_version: u16,
+    /// 128 random bits in hex, new each time consent is given.
+    pub consent_id: String,
+    pub profile_id: String,
+    pub destination: ClientLinkDestinationV1,
+    /// The SHA-256 of the known-hosts material the profile pinned, in hex.
+    pub host_key_pin: String,
+    pub scope: ClientLinkScopeV1,
+    pub granted_via: ClientLinkGrantedViaV1,
+    pub granted_at_ms: i64,
+    /// HMAC-SHA256 of [`Self::sealed_fields`] under the backend's consent
+    /// key, in hex. A row without a valid one never holds.
+    #[serde(default)]
+    pub mac: String,
+}
+
+/// What a consent's MAC covers, in a fixed order with its own label, so
+/// that no other record's bytes can pass for it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SealedFieldsV1<'a> {
+    kind: &'static str,
+    consent_id: &'a str,
+    profile_id: &'a str,
+    destination: &'a ClientLinkDestinationV1,
+    host_key_pin: &'a str,
+    scope: ClientLinkScopeV1,
+    granted_via: ClientLinkGrantedViaV1,
+    granted_at_ms: i64,
+}
+
+impl ClientLinkConsentV1 {
+    /// The bytes its MAC covers: every field but the MAC itself.
+    #[must_use]
+    pub fn sealed_fields(&self) -> Vec<u8> {
+        serde_json::to_vec(&SealedFieldsV1 {
+            kind: "dure.client_link.consent.v1",
+            consent_id: &self.consent_id,
+            profile_id: &self.profile_id,
+            destination: &self.destination,
+            host_key_pin: &self.host_key_pin,
+            scope: self.scope,
+            granted_via: self.granted_via,
+            granted_at_ms: self.granted_at_ms,
+        })
+        .expect("a consent's fields serialize")
+    }
+
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        hex("consentId", &self.consent_id, 32)?;
+        profile_id(&self.profile_id)?;
+        self.destination.validate()?;
+        hex("hostKeyPin", &self.host_key_pin, 64)?;
+        if self.granted_at_ms < 0 {
+            return Err(invalid("grantedAtMs", "must be nonnegative"));
+        }
+        if !self.mac.is_empty() {
+            hex("mac", &self.mac, 64)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the consent still holds for a profile that now points at
+    /// `destination` and pins `host_key_pin`.
+    #[must_use]
+    pub fn holds_for(&self, destination: &ClientLinkDestinationV1, host_key_pin: &str) -> bool {
+        &self.destination == destination && self.host_key_pin == host_key_pin
+    }
+}
+
+impl ClientLinkDestinationV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if !valid_ssh_host(&self.host) || !valid_ssh_user(&self.user) || self.port == 0 {
+            return Err(invalid(
+                "destination",
+                "must name an SSH host, port and user",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `client_link.consent.put`: give consent for one SSH profile at a
+/// terminal, on Linux and Windows. The backend reads where the profile
+/// points and what it pins itself; the request only names the profile, the
+/// scope and the host the person typed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkConsentPutV1 {
+    pub schema_version: u16,
+    pub profile_id: String,
+    pub scope: ClientLinkScopeV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_host: Option<String>,
+}
+
+impl ClientLinkConsentPutV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        profile_id(&self.profile_id)?;
+        if self
+            .typed_host
+            .as_ref()
+            .is_some_and(|host| host.is_empty() || host.len() > MAX_HOST_BYTES)
+        {
+            return Err(invalid("typedHost", "must be a host name"));
+        }
+        Ok(())
+    }
+}
+
+/// `client_link.consent.ask`: on macOS, have the backend show the system's
+/// prompt for consent to one SSH profile. The backend chooses the prompt's
+/// code and answers with it and the ask's ID once the prompt is showing;
+/// `client_link.consent.wait` then gives the person's answer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkConsentAskV1 {
+    pub schema_version: u16,
+    pub profile_id: String,
+    pub scope: ClientLinkScopeV1,
+}
+
+impl ClientLinkConsentAskV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        profile_id(&self.profile_id)
+    }
+}
+
+/// `client_link.consent.wait`: the answer to one ask.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkConsentWaitV1 {
+    pub schema_version: u16,
+    pub ask_id: String,
+}
+
+impl ClientLinkConsentWaitV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        hex("askId", &self.ask_id, 32)
+    }
+}
+
+/// Until when no prompt for consent is shown, and how many prompts in a row
+/// the person declined or left. The backend keeps it in its store and
+/// counts a prompt before showing it, so neither a restart nor a second
+/// process on the same store lifts the pause.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClientLinkPromptPauseV1 {
+    pub in_a_row: u32,
+    pub paused_until_ms: i64,
+}
+
+impl ClientLinkPromptPauseV1 {
+    /// The pause after a prompt ends: [`CLIENT_LINK_FIRST_PAUSE_MS`] after a
+    /// pass or one refusal, doubling with each further refusal in a row, at
+    /// most [`CLIENT_LINK_LONGEST_PAUSE_MS`].
+    #[must_use]
+    pub fn pause_ms(in_a_row: u32) -> i64 {
+        let doublings = in_a_row.saturating_sub(1).min(16);
+        (CLIENT_LINK_FIRST_PAUSE_MS << doublings).min(CLIENT_LINK_LONGEST_PAUSE_MS)
+    }
+
+    /// The pause as `now_ms` can trust it: never later than the longest a
+    /// prompt can be open, `prompt_ms`, plus the longest pause, so a clock
+    /// set back costs at most one pause.
+    #[must_use]
+    pub fn clamped(self, now_ms: i64, prompt_ms: i64) -> Self {
+        let latest = now_ms
+            .saturating_add(prompt_ms)
+            .saturating_add(CLIENT_LINK_LONGEST_PAUSE_MS);
+        Self {
+            paused_until_ms: self.paused_until_ms.min(latest),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn holds_at(&self, now_ms: i64) -> bool {
+        now_ms < self.paused_until_ms
+    }
+
+    /// The claim made before a prompt is shown: one more in a row, paused
+    /// until the prompt can no longer be open, `ends_by_ms`, and the pause
+    /// after a refusal. A prompt still open when the backend stops counts as
+    /// refused.
+    #[must_use]
+    pub fn claimed(before: Option<Self>, ends_by_ms: i64) -> Self {
+        let in_a_row = before.map_or(0, |before| before.in_a_row).saturating_add(1);
+        Self {
+            in_a_row,
+            paused_until_ms: ends_by_ms.saturating_add(Self::pause_ms(in_a_row)),
+        }
+    }
+
+    /// The person passed the prompt at `at_ms`: the run of refusals ends,
+    /// and the next prompt still waits the first pause.
+    #[must_use]
+    pub fn passed(at_ms: i64) -> Self {
+        Self {
+            in_a_row: 0,
+            paused_until_ms: at_ms.saturating_add(CLIENT_LINK_FIRST_PAUSE_MS),
+        }
+    }
+
+    /// The person declined or left the claimed prompt, which ended at
+    /// `at_ms`.
+    #[must_use]
+    pub fn refused(self, at_ms: i64) -> Self {
+        Self {
+            paused_until_ms: at_ms.saturating_add(Self::pause_ms(self.in_a_row)),
+            ..self
+        }
+    }
+
+    /// The claimed prompt couldn't be shown: as before the claim, with no
+    /// pause left.
+    #[must_use]
+    pub fn not_shown(self, at_ms: i64) -> Self {
+        Self {
+            in_a_row: self.in_a_row.saturating_sub(1),
+            paused_until_ms: at_ms,
+        }
+    }
+}
+
+/// A profile ID, as the profile catalog spells it.
+fn profile_id(value: &str) -> Result<(), DomainStoreErrorV1> {
+    if valid_backend_profile_id(value) {
+        Ok(())
+    } else {
+        Err(invalid("profileId", "must be a backend profile ID"))
+    }
+}
+
+fn hex(field: &'static str, value: &str, length: usize) -> Result<(), DomainStoreErrorV1> {
+    if value.len() == length
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(())
+    } else {
+        Err(invalid(
+            field,
+            "must be lowercase hex of the expected length",
+        ))
+    }
+}
+
+fn invalid(field: &'static str, reason: &str) -> DomainStoreErrorV1 {
+    DomainStoreErrorV1::InvalidRecord {
+        field,
+        reason: reason.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn consent() -> ClientLinkConsentV1 {
+        ClientLinkConsentV1 {
+            schema_version: 1,
+            consent_id: "0".repeat(32),
+            profile_id: "build-box".into(),
+            destination: ClientLinkDestinationV1 {
+                host: "build.example.test".into(),
+                port: 22,
+                user: "runner".into(),
+            },
+            host_key_pin: "a".repeat(64),
+            scope: ClientLinkScopeV1::Introduced,
+            granted_via: ClientLinkGrantedViaV1::Terminal,
+            granted_at_ms: 1,
+            mac: String::new(),
+        }
+    }
+
+    /// Changing any field but the MAC changes what the MAC covers; a row
+    /// from before MACs reads with none.
+    #[test]
+    fn the_mac_covers_every_field() {
+        let sealed = consent().sealed_fields();
+        let changes: [fn(&mut ClientLinkConsentV1); 9] = [
+            |c| c.consent_id = "1".repeat(32),
+            |c| c.profile_id = "gpu-box".into(),
+            |c| c.destination.host = "other.example.test".into(),
+            |c| c.destination.port = 2222,
+            |c| c.destination.user = "someone".into(),
+            |c| c.host_key_pin = "b".repeat(64),
+            |c| c.scope = ClientLinkScopeV1::Any,
+            |c| c.granted_via = ClientLinkGrantedViaV1::Presence,
+            |c| c.granted_at_ms = 2,
+        ];
+        for change in changes {
+            let mut changed = consent();
+            change(&mut changed);
+            assert_ne!(changed.sealed_fields(), sealed);
+        }
+        let mut sealed_again = consent();
+        sealed_again.mac = "c".repeat(64);
+        sealed_again.validate().unwrap();
+        assert_eq!(sealed_again.sealed_fields(), sealed);
+        sealed_again.mac = "not hex".into();
+        assert!(sealed_again.validate().is_err());
+        let mut older = serde_json::to_value(consent()).unwrap();
+        older.as_object_mut().unwrap().remove("mac");
+        let older: ClientLinkConsentV1 = serde_json::from_value(older).unwrap();
+        assert!(older.mac.is_empty());
+    }
+
+    #[test]
+    fn a_consent_holds_only_for_where_it_was_given() {
+        let consent = consent();
+        consent.validate().unwrap();
+        assert!(consent.holds_for(&consent.destination, &"a".repeat(64)));
+        assert!(!consent.holds_for(&consent.destination, &"b".repeat(64)));
+        let mut elsewhere = consent.destination.clone();
+        elsewhere.port = 2222;
+        assert!(!consent.holds_for(&elsewhere, &"a".repeat(64)));
+        assert_eq!(
+            serde_json::to_value(&consent).unwrap()["grantedVia"],
+            "terminal"
+        );
+    }
+
+    #[test]
+    fn requests_name_the_profile_and_at_most_a_typed_host() {
+        let put = |typed: Option<&str>| ClientLinkConsentPutV1 {
+            schema_version: 1,
+            profile_id: "build-box".into(),
+            scope: ClientLinkScopeV1::Any,
+            typed_host: typed.map(String::from),
+        };
+        put(None).validate().unwrap();
+        put(Some("build.example.test")).validate().unwrap();
+        assert!(put(Some("")).validate().is_err());
+        assert!(put(Some(&"h".repeat(254))).validate().is_err());
+        let mut unnamed = put(None);
+        unnamed.profile_id = "Build Box".into();
+        assert!(unnamed.validate().is_err());
+        let mut bad = consent();
+        bad.destination.host = "host; rm -rf".into();
+        assert!(bad.validate().is_err());
+        let wait = |ask_id: &str| ClientLinkConsentWaitV1 {
+            schema_version: 1,
+            ask_id: ask_id.into(),
+        };
+        wait(&"a".repeat(32)).validate().unwrap();
+        assert!(wait("4821").validate().is_err());
+        let code: Result<ClientLinkConsentPutV1, _> = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "profileId": "build-box", "scope": "any", "code": "4821"
+        }));
+        assert!(code.is_err(), "a caller doesn't choose the prompt's code");
+    }
+
+    /// 30 s after a pass or one refusal, doubling with each further refusal
+    /// in a row, at most 10 minutes.
+    #[test]
+    fn the_pause_grows_with_refusals_in_a_row() {
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5, 6, 40, u32::MAX].map(ClientLinkPromptPauseV1::pause_ms),
+            [
+                30_000, 30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000, 600_000
+            ]
+        );
+    }
+
+    /// A prompt is counted as refused before it is shown, and what it ends
+    /// as replaces that; a clock set back costs at most one pause.
+    #[test]
+    fn a_prompt_is_counted_before_it_is_shown() {
+        let claim = ClientLinkPromptPauseV1::claimed(None, 125_000);
+        assert_eq!((claim.in_a_row, claim.paused_until_ms), (1, 155_000));
+        assert!(claim.holds_at(0));
+        let again = ClientLinkPromptPauseV1::claimed(Some(claim.refused(10_000)), 200_000);
+        assert_eq!((again.in_a_row, again.paused_until_ms), (2, 260_000));
+        assert_eq!(
+            ClientLinkPromptPauseV1::passed(10_000),
+            ClientLinkPromptPauseV1 {
+                in_a_row: 0,
+                paused_until_ms: 40_000
+            }
+        );
+        assert_eq!(
+            again.not_shown(5_000),
+            ClientLinkPromptPauseV1 {
+                in_a_row: 1,
+                paused_until_ms: 5_000
+            }
+        );
+        let ahead = ClientLinkPromptPauseV1 {
+            in_a_row: 3,
+            paused_until_ms: i64::MAX,
+        };
+        assert_eq!(
+            ahead.clamped(1_000, 125_000).paused_until_ms,
+            1_000 + 125_000 + CLIENT_LINK_LONGEST_PAUSE_MS
+        );
+        assert_eq!(claim.clamped(0, 125_000), claim);
+    }
+}

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,10 +8,12 @@ use dure_app::{
     AgentSpawnPlanIntentDraftV1, AgentSpawnPreviewIntentV1, AgentSpawnRuntimePlanV1,
     AgentSpawnWorktreePolicyV1, CURRENT_STORE_SCHEMA_VERSION, CapabilityIdV1, DomainStore,
     DomainStoreErrorV1, OperationEventIdV1, OperationIdV1,
-    PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, ProjectIdV1, ProviderIdV1, ProviderLaunchDefaultV1,
-    ProviderLaunchDefaultsPutDispositionV1, ProviderLaunchDefaultsPutRequestV1,
-    ProviderLaunchDefaultsV1, ProviderLaunchPermissionModeV1, RuntimeKindIdV1, WorkspaceIdV1,
+    PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+    ProjectIdV1, ProviderIdV1, ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutDispositionV1,
+    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1,
+    ProviderLaunchPermissionModeV1, RuntimeKindIdV1, WorkspaceIdV1,
 };
+use sqlx::Row;
 use tokio::sync::Barrier;
 
 use super::SqliteDomainStore;
@@ -22,7 +24,7 @@ fn defaults(
 ) -> BTreeMap<ProviderIdV1, ProviderLaunchDefaultV1> {
     BTreeMap::from([(
         ProviderIdV1::new("codex").unwrap(),
-        ProviderLaunchDefaultV1 { permission_mode },
+        ProviderLaunchDefaultV1::new(permission_mode),
     )])
 }
 
@@ -146,6 +148,211 @@ async fn cas_put_if_absent_converges_across_windows_and_survives_restart() {
     assert_eq!(
         reopened.provider_launch_defaults().await.unwrap(),
         receipts[0].document
+    );
+}
+
+#[tokio::test]
+async fn an_older_writer_keeps_the_launch_features_a_newer_one_turned_on() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("application-state.sqlite3");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let code_mode = ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap();
+    let featured = BTreeMap::from([(
+        codex.clone(),
+        ProviderLaunchDefaultV1 {
+            permission_mode: ProviderLaunchPermissionModeV1::RequireApprovals,
+            features: BTreeSet::from([code_mode.clone()]),
+        },
+    )]);
+    let turned_on = store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+                idempotency_key: "newer-window".into(),
+                expected_revision: 0,
+                defaults: featured.clone(),
+            },
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        turned_on.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2
+    );
+    assert_eq!(turned_on.document.defaults, featured);
+
+    // An older app or CLI writes the permission it knows, and reads back
+    // the document of its own version.
+    let older = put_request(
+        "older-window",
+        1,
+        ProviderLaunchPermissionModeV1::BypassApprovals,
+    );
+    let kept = store
+        .put_provider_launch_defaults(&older, 20)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1
+    );
+    assert_eq!(
+        kept.document.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1
+    );
+    assert_eq!(
+        kept.document.defaults,
+        defaults(ProviderLaunchPermissionModeV1::BypassApprovals)
+    );
+    assert_eq!(
+        store
+            .put_provider_launch_defaults(&older, 30)
+            .await
+            .unwrap(),
+        kept
+    );
+
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    let stored = reopened.provider_launch_defaults().await.unwrap();
+    assert_eq!(stored.revision, 2);
+    assert_eq!(
+        stored.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2
+    );
+    assert_eq!(stored.launch_features(&codex), &BTreeSet::from([code_mode]));
+    assert_eq!(
+        stored.defaults[&codex].permission_mode,
+        ProviderLaunchPermissionModeV1::BypassApprovals
+    );
+    assert_eq!(
+        stored
+            .for_reader(PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1)
+            .unwrap(),
+        kept.document
+    );
+
+    // What a build that predates launch features reads: version 1 columns,
+    // bound by their own fingerprint, with the feature kept beside them.
+    let row = sqlx::query(
+        "SELECT defaults_json, fingerprint, launch_features_json FROM provider_launch_defaults",
+    )
+    .fetch_one(&reopened.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(row.get::<String, _>("defaults_json").as_str())
+            .unwrap(),
+        serde_json::json!({ "codex": { "permissionMode": "bypass_approvals" } })
+    );
+    assert_eq!(
+        row.get::<String, _>("fingerprint"),
+        kept.document.fingerprint.as_str()
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            row.get::<String, _>("launch_features_json").as_str()
+        )
+        .unwrap(),
+        serde_json::json!({ "codex": ["experimental_code_mode"] })
+    );
+
+    // Turning the feature off again is a newer writer's exact write.
+    let turned_off = store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+                idempotency_key: "newer-window-off".into(),
+                expected_revision: 2,
+                defaults: defaults(ProviderLaunchPermissionModeV1::BypassApprovals),
+            },
+            40,
+        )
+        .await
+        .unwrap();
+    assert!(turned_off.document.launch_features(&codex).is_empty());
+    assert_eq!(
+        turned_off.document.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1
+    );
+}
+
+#[tokio::test]
+async fn schema_sixty_nine_keeps_its_defaults_and_gains_launch_features() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("application-state.sqlite3");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let before = store
+        .put_provider_launch_defaults(
+            &put_request(
+                "before-v70",
+                0,
+                ProviderLaunchPermissionModeV1::BypassApprovals,
+            ),
+            10,
+        )
+        .await
+        .unwrap();
+    // The step runs cleanly on a store that already has its columns, and on
+    // one that has neither.
+    let wind_back = |statements: &'static [&'static str]| {
+        let path = path.clone();
+        async move {
+            let store = SqliteDomainStore::open(&path).await.unwrap();
+            for statement in statements {
+                sqlx::query(*statement).execute(&store.pool).await.unwrap();
+            }
+            store.close().await;
+            SqliteDomainStore::open(&path).await.unwrap()
+        }
+    };
+    store.close().await;
+    let again = wind_back(&["UPDATE store_metadata SET schema_version = 69"]).await;
+    assert_eq!(
+        again.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    again.close().await;
+    let migrated = wind_back(&[
+        "ALTER TABLE provider_launch_defaults DROP COLUMN launch_features_json",
+        "ALTER TABLE agent_spawn_events DROP COLUMN launch_features_json",
+        "UPDATE store_metadata SET schema_version = 69",
+    ])
+    .await;
+    assert_eq!(
+        migrated.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(
+        migrated.provider_launch_defaults().await.unwrap(),
+        before.document
+    );
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let turned_on = migrated
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+                idempotency_key: "after-v70".into(),
+                expected_revision: 1,
+                defaults: BTreeMap::from([(
+                    codex.clone(),
+                    ProviderLaunchDefaultV1 {
+                        permission_mode: ProviderLaunchPermissionModeV1::BypassApprovals,
+                        features: BTreeSet::from([ProviderLaunchFeatureIdV1::new(
+                            "experimental_code_mode",
+                        )
+                        .unwrap()]),
+                    },
+                )]),
+            },
+            20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        migrated.provider_launch_defaults().await.unwrap(),
+        turned_on.document
     );
 }
 
@@ -287,6 +494,72 @@ async fn omitted_permission_is_resolved_and_frozen_in_the_atomic_spawn_plan() {
     assert_eq!(
         second.plan.provider_launch_defaults.unwrap().revision,
         bypass.document.revision + 1
+    );
+}
+
+/// A Run launches with the features its plan resolved, however often its
+/// apply retries and whatever a person turned on or off since.
+#[tokio::test]
+async fn launch_features_are_frozen_beside_the_spawn_plan() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let code_mode = ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap();
+    let with_features = |features: BTreeSet<ProviderLaunchFeatureIdV1>| {
+        BTreeMap::from([(
+            ProviderIdV1::new("codex").unwrap(),
+            ProviderLaunchDefaultV1 {
+                permission_mode: ProviderLaunchPermissionModeV1::RequireApprovals,
+                features,
+            },
+        )])
+    };
+    let put = |key: &str, revision: u64, features| ProviderLaunchDefaultsPutRequestV1 {
+        schema_version: PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+        idempotency_key: key.into(),
+        expected_revision: revision,
+        defaults: with_features(features),
+    };
+    let before = store
+        .append_agent_spawn_plan_resolving_provider_defaults(
+            spawn_draft("before-on"),
+            OperationEventIdV1::new("event-before-on").unwrap(),
+            9,
+            Ok,
+        )
+        .await
+        .unwrap();
+    store
+        .put_provider_launch_defaults(&put("turn-on", 0, BTreeSet::from([code_mode.clone()])), 10)
+        .await
+        .unwrap();
+    let planned = store
+        .append_agent_spawn_plan_resolving_provider_defaults(
+            spawn_draft("while-on"),
+            OperationEventIdV1::new("event-while-on").unwrap(),
+            11,
+            Ok,
+        )
+        .await
+        .unwrap();
+    store
+        .put_provider_launch_defaults(&put("turn-off", 1, BTreeSet::new()), 12)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .agent_spawn_launch_features(&planned.operation_id)
+            .await
+            .unwrap(),
+        BTreeSet::from([code_mode])
+    );
+    assert!(
+        store
+            .agent_spawn_launch_features(&before.operation_id)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }
 

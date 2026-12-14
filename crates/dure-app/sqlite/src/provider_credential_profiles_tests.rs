@@ -487,7 +487,10 @@ async fn unregistering_a_directory_forgets_it_with_its_aliases_and_nothing_else(
             .unwrap(),
         2
     );
-    let left = store.provider_credential_profiles(&provider_id).await.unwrap();
+    let left = store
+        .provider_credential_profiles(&provider_id)
+        .await
+        .unwrap();
     assert_eq!(left, vec![other.profile.clone()]);
     for reference in ["acc-profile-a", "acc-other-client", "claude-work"] {
         assert_eq!(

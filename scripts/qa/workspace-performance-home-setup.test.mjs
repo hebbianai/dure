@@ -3,13 +3,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 const script = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "workspace-performance-home-setup.mjs",
 );
 const roots = [];
+// The QA home sets up zsh login shells, and every fixture here starts one. CI
+// installs zsh for this file; a host without it skips them and says why.
+const ZSH = "/bin/zsh";
+
+beforeEach((context) => {
+  context.skip(!fs.existsSync(ZSH), `${ZSH} is not installed; these fixtures start the zsh login shells the QA home sets up`);
+});
 
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true });
@@ -35,7 +42,7 @@ describe("workspace performance isolated home setup", () => {
     for (const provider of ["claude", "codex"]) {
       const sessionId = `dure-perf-${provider}-d1-p1`;
       const input = fs.openSync(inputPath, "r");
-      const tui = spawnSync("/bin/zsh", ["-il"], { encoding: "utf8", stdio: [input, "pipe", "pipe"], timeout: 5000,
+      const tui = spawnSync(ZSH, ["-il"], { encoding: "utf8", stdio: [input, "pipe", "pipe"], timeout: 5000,
         env: { ...env, HMUX_SESSION_ID: sessionId } });
       fs.closeSync(input);
       expect(tui.status, tui.stderr).toBe(0);
@@ -58,7 +65,7 @@ describe("workspace performance isolated home setup", () => {
     fs.writeFileSync(inputPath, "");
     for (const provider of ["claude", "codex"]) {
       const input = fs.openSync(inputPath, "r");
-      const tui = spawnSync("/bin/zsh", ["-il"], { encoding: "utf8", stdio: [input, "pipe", "pipe"], timeout: 5000,
+      const tui = spawnSync(ZSH, ["-il"], { encoding: "utf8", stdio: [input, "pipe", "pipe"], timeout: 5000,
         env: { ...env, HMUX_SESSION_ID: `dure-perf-${provider}-d1-p1` } });
       fs.closeSync(input);
       expect(tui.status, tui.stderr).toBe(0);
@@ -86,7 +93,7 @@ describe("workspace performance isolated home setup", () => {
     // HOME's .zprofile and the .local/bin prepend never happens.
     const { ZDOTDIR: _bridgeZdotdir, ...ambientEnvironment } = process.env;
     const loginShell = spawnSync(
-      "/bin/zsh",
+      ZSH,
       ["-lc", "command -v claude; command -v codex"],
       { encoding: "utf8", env: { ...ambientEnvironment, HOME: home } },
     );

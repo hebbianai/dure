@@ -2202,6 +2202,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_ALL[4],
     crate::client_outbox::CREATE_ALL[5],
     crate::client_outbox::CREATE_ALL[6],
+    crate::client_link_consents::CREATE_CONSENTS,
+    crate::client_link_consents::CREATE_PROMPT_PAUSE,
+    crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
+    crate::agent_spawn::ADD_LAUNCH_FEATURES,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3422,6 +3426,55 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     68,
                     &crate::client_outbox::CREATE_ALL,
                     "migrate_v67_to_v68",
+                )
+                .await?;
+            }
+            68 => {
+                // A person's consent that a remote backend may reach this
+                // computer's agents (#1799), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    68,
+                    69,
+                    &[
+                        crate::client_link_consents::CREATE_CONSENTS,
+                        crate::client_link_consents::CREATE_PROMPT_PAUSE,
+                    ],
+                    "migrate_v68_to_v69",
+                )
+                .await?;
+            }
+            69 => {
+                // The provider features a launch turns on, such as Claude
+                // Code's Code Mode (#1901): beside the permission defaults an
+                // older host still reads, and on each Run's planned event the
+                // ones its plan resolved. Each column is added once, so a
+                // store this step already reached migrates again cleanly.
+                let mut statements = Vec::new();
+                for (table, statement) in [
+                    (
+                        "provider_launch_defaults",
+                        crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
+                    ),
+                    (
+                        "agent_spawn_events",
+                        crate::agent_spawn::ADD_LAUNCH_FEATURES,
+                    ),
+                ] {
+                    if !table_column_exists(pool, table, "launch_features_json").await? {
+                        statements.push(statement);
+                    }
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    69,
+                    70,
+                    &statements,
+                    "migrate_v69_to_v70",
                 )
                 .await?;
             }

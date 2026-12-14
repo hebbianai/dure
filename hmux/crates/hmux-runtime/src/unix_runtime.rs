@@ -185,9 +185,10 @@ use runtime_diagnostics::{
 use serde::{Deserialize, Serialize};
 use server::{
     AttachReply, ClientTransport, FIRST_OUTBOUND_FRAME_ID, ProviderProcessControl,
-    ProviderTermination, attach_reply, cleanup_unproven_provider_child,
-    expected_provider_identity_program, process_proof, provider_exit_status, resolve_command,
-    run_subscriber_outbound, send_body, wait_for_provider, write_error, write_error_before,
+    ProviderStopSender, ProviderTermination, ProviderWake, attach_reply,
+    cleanup_unproven_provider_child, expected_provider_identity_program, process_proof,
+    provider_exit_status, provider_stop_channel, resolve_command, run_subscriber_outbound,
+    send_body, wait_for_provider, write_error, write_error_before,
 };
 #[cfg(feature = "terminal-state-stream")]
 use server::{prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery};
@@ -2521,7 +2522,8 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         session_host.observe_direct_agent_launch(&fence)?;
     }
 
-    let (termination_tx, termination_rx) = mpsc::sync_channel(1);
+    let provider_wake = Arc::new(ProviderWake::default());
+    let (termination_tx, termination_rx) = provider_stop_channel(&provider_wake);
     let resources = HostResourceBudget::new(HostResourceLimits {
         max_pending_connections: HOST_MAX_PENDING_CONNECTIONS,
         max_active_connections: HOST_MAX_ACTIVE_CONNECTIONS,
@@ -2648,6 +2650,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         &state.termination_transition,
         &state.provider_exit_observed,
         &state.pty_master,
+        &provider_wake,
     );
     let completion = wait_for_provider(
         &mut child,
@@ -3032,7 +3035,7 @@ struct ServerState {
     provider_pid: u32,
     provider_start_time: Option<u64>,
     provider_program: PathBuf,
-    termination_tx: mpsc::SyncSender<ProviderTermination>,
+    termination_tx: ProviderStopSender,
     termination_transition: Mutex<()>,
     termination_barrier: Mutex<()>,
     termination_barrier_complete: AtomicBool,
