@@ -47,12 +47,16 @@ pub(super) enum Reason {
 }
 
 /// Where the old key is on file, and the command that removes it there, or none
-/// for a file the computer's administrator keeps.
+/// for a file the computer's administrator keeps, or for Dure's own file of
+/// keys a person accepted, which `kept_by` names.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct OldKey {
     file: String,
     lines: Vec<usize>,
     forget: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept_by: Option<&'static str>,
 }
 
 impl HostRefusal {
@@ -80,7 +84,12 @@ impl From<OtherHostKey> for HostRefusal {
             OtherHostKey::Changed { name, on_file, connect } => {
                 let on_file = on_file
                     .into_iter()
-                    .map(|OnFile { file, lines, forget }| OldKey { file, lines, forget })
+                    .map(|OnFile { file, lines, forget, kept_by_dure }| OldKey {
+                        file,
+                        lines,
+                        forget,
+                        kept_by: kept_by_dure.then_some("dure"),
+                    })
                     .collect();
                 (name, Reason::Changed { on_file, connect })
             }

@@ -6,6 +6,12 @@
 //! ones. The desktop pins every connection to these keys, and `hmux pair`
 //! takes a server's key only if it is one of them.
 //!
+//! A key a person accepted in Dure is kept in Dure's own file
+//! ([`KnownHost::accepted_in_dure`]). It only fills a gap: it counts while the
+//! person's files hold no key for the name once revoked keys are taken out,
+//! and their revoked keys hold for it too. Where their files hold another
+//! key, theirs are the keys, and the server showing Dure's reads as changed.
+//!
 //! `ssh-keygen -F` finds the lines, so hashed names and patterns match as they
 //! do for `ssh`. One thing `ssh` accepts is not: a host certificate, which
 //! neither SSH client here can check. A Host trusted only through its
@@ -148,7 +154,8 @@ impl Untrusted {
     }
 }
 
-/// The keys OpenSSH would accept for `known_host` without asking.
+/// The keys OpenSSH would accept for `known_host` without asking, or, where
+/// it would accept none, the ones a person accepted in Dure.
 fn accepted_keys(known_host: &KnownHost) -> Result<BTreeSet<HostKey>, Untrusted> {
     let mut entries = Entries::of(&known_host.entry, known_host)?;
     if entries.keys.is_empty() {
@@ -170,6 +177,9 @@ fn accepted_keys(known_host: &KnownHost) -> Result<BTreeSet<HostKey>, Untrusted>
     }
     let known = !keys.is_empty();
     keys.retain(|key| !revoked.contains(key));
+    if keys.is_empty() {
+        keys = accepted_in_dure(known_host, &revoked)?;
+    }
     if !keys.is_empty() {
         remember_types(&keys);
         return Ok(keys);
@@ -180,6 +190,28 @@ fn accepted_keys(known_host: &KnownHost) -> Result<BTreeSet<HostKey>, Untrusted>
         (.., true) => Untrusted::ByCommand,
         _ => Untrusted::Unknown,
     })
+}
+
+/// The keys a person accepted in Dure for `known_host`, filed under its exact
+/// name, less those its files or its list of revoked keys revoke.
+fn accepted_in_dure(
+    known_host: &KnownHost,
+    revoked: &BTreeSet<HostKey>,
+) -> Result<BTreeSet<HostKey>, Untrusted> {
+    let Some(file) = &known_host.accepted_in_dure else {
+        return Ok(BTreeSet::new());
+    };
+    let Entries {
+        mut keys,
+        revoked: revoked_there,
+        ..
+    } = Entries::in_files(&known_host.entry, [file])?;
+    if let Some(list) = &known_host.revoked_keys {
+        let listed = listed_as_revoked(&keys, list).map_err(Untrusted::Unreadable)?;
+        keys.retain(|key| !listed.contains(key));
+    }
+    keys.retain(|key| !revoked.contains(key) && !revoked_there.contains(key));
+    Ok(keys)
 }
 
 /// The keys filed under `name` in the files that are read for `now`, where
@@ -224,6 +256,8 @@ pub struct Filed {
     pub lines: Vec<usize>,
     /// One of the files the machine's administrator keeps.
     pub global: bool,
+    /// Dure's own file of keys a person accepted in Dure.
+    pub dure: bool,
 }
 
 /// Whether `shown` is marked as revoked for `known_host`, under its name with
@@ -254,18 +288,29 @@ pub(super) fn is_revoked(shown: &ShownKey, known_host: &KnownHost) -> Result<boo
 }
 
 /// Where the keys for `known_host` are filed under its name, as `ssh-keygen -F`
-/// says. Keys under the bare host name are not among them: they are the keys of
-/// the server on port 22. Nor are lines of a certificate authority or a revoked
-/// key.
+/// says, Dure's own file last. Keys under the bare host name are not among
+/// them: they are the keys of the server on port 22. Nor are lines of a
+/// certificate authority or a revoked key.
 pub(super) fn filed_at(known_host: &KnownHost) -> Result<Vec<Filed>, Untrusted> {
     let name = known_host.entry.as_str();
     let files = known_host
         .user_files
         .iter()
-        .map(|file| (file, false))
-        .chain(known_host.global_files.iter().map(|file| (file, true)));
+        .map(|file| (file, false, false))
+        .chain(
+            known_host
+                .global_files
+                .iter()
+                .map(|file| (file, true, false)),
+        )
+        .chain(
+            known_host
+                .accepted_in_dure
+                .iter()
+                .map(|file| (file, false, true)),
+        );
     let mut filed = Vec::new();
-    for (file, global) in files {
+    for (file, global, dure) in files {
         if !file.is_file() {
             continue;
         }
@@ -290,6 +335,7 @@ pub(super) fn filed_at(known_host: &KnownHost) -> Result<Vec<Filed>, Untrusted> 
                 name: name.to_owned(),
                 lines,
                 global,
+                dure,
             });
         }
     }
@@ -297,10 +343,22 @@ pub(super) fn filed_at(known_host: &KnownHost) -> Result<Vec<Filed>, Untrusted> 
 }
 
 impl Entries {
-    /// What every known_hosts file read for `known_host` says about `name`.
+    /// What every known_hosts file of the person's read for `known_host` says
+    /// about `name`.
     fn of(name: &str, known_host: &KnownHost) -> Result<Self, Untrusted> {
+        Self::in_files(
+            name,
+            known_host.user_files.iter().chain(&known_host.global_files),
+        )
+    }
+
+    /// What `files` say about `name`.
+    fn in_files<'a>(
+        name: &str,
+        files: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Result<Self, Untrusted> {
         let mut entries = Self::default();
-        for file in known_host.user_files.iter().chain(&known_host.global_files) {
+        for file in files {
             if file.is_file() {
                 let mut search = Command::new("ssh-keygen");
                 search.args(["-F", name, "-f"]).arg(file);

@@ -265,8 +265,15 @@ below. It needs the app running on this machine, which keeps the host list. It
 reads the key the server shows with a handshake that logs in to nothing, and
 `registration.trust` says whether that key is trusted (`known`, `unknown`, `changed`
 or `unchecked`), with its fingerprint and, for an unknown key, the person's one-time
-command to check and accept it. A changed key comes with no command. It never
-accepts a key itself.
+command to check and accept it. A changed key comes with no command.
+`dure client host key APP_SSH_HOST_ID` checks a registered host's key again.
+With `--fingerprint SHA256:...` either command trusts the server's key if it is
+exactly that one and is the first key for that host: nothing is on file for it,
+none was trusted or reported changed there before, and Dure has not printed that
+fingerprint before it was given. The key is kept in Dure's own known_hosts,
+never in `~/.ssh`, and counts only while the person's known_hosts files hold no
+key for the host. `trust.given` says what became of the fingerprint; anything
+but `accepted` or `alreadyTrusted` exits 1 and trusts nothing.
 
 To use a Dure backend already running on a registered SSH host from this machine,
 run the printed `dure profiles add ID --host APP_SSH_HOST_ID`. It connects with the

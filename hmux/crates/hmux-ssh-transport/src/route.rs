@@ -47,7 +47,7 @@ mod worded;
 
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use known_host::{ConnectCommand, KnownHost, OnFile, OtherHostKey};
@@ -183,6 +183,7 @@ impl SavedHost<'_> {
 pub struct OpenSsh {
     program: PathBuf,
     user_config: PathBuf,
+    accepted_keys: Option<PathBuf>,
 }
 
 impl OpenSsh {
@@ -198,7 +199,23 @@ impl OpenSsh {
         Self {
             program: program.into(),
             user_config: user_config.into(),
+            accepted_keys: None,
         }
+    }
+
+    /// The same client, also trusting the keys a person accepted in Dure,
+    /// which `file` keeps in known_hosts form, for the Hosts it reaches
+    /// itself ([`KnownHost::accepted_in_dure`]).
+    #[must_use]
+    pub fn with_accepted_keys(mut self, file: impl Into<PathBuf>) -> Self {
+        self.accepted_keys = Some(file.into());
+        self
+    }
+
+    /// Dure's file of keys a person accepted, where this client trusts them.
+    #[must_use]
+    pub fn accepted_keys(&self) -> Option<&Path> {
+        self.accepted_keys.as_deref()
     }
 
     /// Where `ssh <alias>` goes and where its key is trusted, as `ssh -G`

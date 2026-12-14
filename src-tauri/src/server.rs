@@ -129,8 +129,11 @@ const SERVER_CAPABILITY_FEATURES: CapabilityFeatures = CapabilityFeatures(&[
     (
         "ssh_hosts.add_v1",
         // The receipt carries `trust`: the key the Host's server showed and
-        // whether it is trusted (#1787).
-        &["key_check_v1"],
+        // whether it is trusted (#1787). With `given_fingerprint_v1` the
+        // request may carry `fingerprint`, and `trust.given` says what became
+        // of it. With `key_v1`, `/ssh/hosts/key` checks a registered Host's
+        // key again and takes a fingerprint the same way.
+        &["key_check_v1", "given_fingerprint_v1", "key_v1"],
     ),
 ]);
 
@@ -156,7 +159,7 @@ fn claimed_request_timeout(action: &str) -> Duration {
         "agent.input" | "hmux.input" => HMUX_INPUT_CLAIMED_REQUEST_TIMEOUT,
         "hmux.remote-shell" => HMUX_REMOTE_SHELL_CLAIMED_REQUEST_TIMEOUT,
         "project.add" => PROJECT_ADD_CLAIMED_REQUEST_TIMEOUT,
-        "ssh.host.add" | "ssh.host.get" => SSH_HOST_CLAIMED_REQUEST_TIMEOUT,
+        "ssh.host.add" | "ssh.host.get" | "ssh.host.key" => SSH_HOST_CLAIMED_REQUEST_TIMEOUT,
         "spawn" => SPAWN_CLAIMED_REQUEST_TIMEOUT,
         "agent.notify" => AGENT_NOTIFY_CLAIMED_REQUEST_TIMEOUT,
         "sessions.recent"
@@ -501,6 +504,14 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
         method: Method::Post,
         path: "/ssh/hosts/get",
         action: "ssh.host.get",
+        waits_for_receipt: true,
+        scope: RouteScope::Control,
+        destructive: false,
+    },
+    FrontendRoute {
+        method: Method::Post,
+        path: "/ssh/hosts/key",
+        action: "ssh.host.key",
         waits_for_receipt: true,
         scope: RouteScope::Control,
         destructive: false,
@@ -2104,6 +2115,41 @@ mod tests {
     }
 
     #[test]
+    fn ssh_host_key_is_an_authenticated_correlated_check() {
+        assert_eq!(
+            frontend_action(&Method::Post, "/ssh/hosts/key"),
+            Some(("ssh.host.key", true))
+        );
+        assert_eq!(
+            required_scope(&Method::Post, "/ssh/hosts/key"),
+            Some(RouteScope::Control)
+        );
+        assert_eq!(frontend_action(&Method::Get, "/ssh/hosts/key"), None);
+    }
+
+    /// A key is trusted from the CLI only by a fingerprint the server's key
+    /// matches, on the routes that check that key. No route answers a
+    /// person's question about a key: that answer is the app's alone.
+    #[test]
+    fn no_control_route_accepts_a_key_without_a_fingerprint() {
+        let key_routes = FRONTEND_ROUTES
+            .iter()
+            .filter(|route| route.path.starts_with("/ssh/"))
+            .map(|route| route.action)
+            .collect::<Vec<_>>();
+        assert_eq!(key_routes, ["ssh.host.add", "ssh.host.get", "ssh.host.key"]);
+        for route in FRONTEND_ROUTES {
+            let words = format!("{} {}", route.path, route.action);
+            assert!(
+                !["accept", "trust", "ask", "decide", "answer"]
+                    .iter()
+                    .any(|word| words.contains(word)),
+                "{words}"
+            );
+        }
+    }
+
+    #[test]
     fn project_add_uses_authenticated_correlated_app_control() {
         assert_eq!(
             frontend_action(&Method::Post, "/project/add"),
@@ -2126,7 +2172,7 @@ mod tests {
 
     #[test]
     fn a_claimed_ssh_host_request_outlasts_a_key_check_and_answers_before_the_cli_gives_up() {
-        for action in ["ssh.host.add", "ssh.host.get"] {
+        for action in ["ssh.host.add", "ssh.host.get", "ssh.host.key"] {
             let budget = claimed_request_timeout(action);
             // `ssh -G`, a 10 s connect and a 20 s key exchange.
             assert!(budget > Duration::from_secs(40), "{action}");
@@ -2173,7 +2219,7 @@ mod tests {
             serde_json::json!({
                 "agent.run_background_v1": ["worker_column_floor_v1"],
                 "ssh_hosts.get_v1": ["trusted_keys_v1"],
-                "ssh_hosts.add_v1": ["key_check_v1"],
+                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1"],
             })
         );
     }
@@ -2700,7 +2746,7 @@ mod tests {
             serde_json::json!({
                 "agent.run_background_v1": ["worker_column_floor_v1"],
                 "ssh_hosts.get_v1": ["trusted_keys_v1"],
-                "ssh_hosts.add_v1": ["key_check_v1"],
+                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1"],
             })
         );
         std::fs::remove_dir_all(directory).unwrap();

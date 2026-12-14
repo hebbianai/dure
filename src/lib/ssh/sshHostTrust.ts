@@ -1,10 +1,12 @@
 import {
 	BACKEND_FEATURES,
 	backendSupports,
+	type SshGivenKeyCheck,
 	type SshHostKeyQuestion,
 	type SshKeyCheck,
 	type SshTrustedKeys,
 	sshHostKeyCheck,
+	sshHostKeyGiven,
 	sshHostTrustedKeys,
 } from "@/lib/ipc";
 import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
@@ -19,6 +21,7 @@ function keyQuestion(host: SshHostConfig): SshHostKeyQuestion {
 		user: host.user,
 		auth: host.auth,
 		...sshConfigRoute(host),
+		hostId: host.id,
 	};
 }
 
@@ -37,18 +40,49 @@ export const sshHostTrustedKeysOf = (
 	host: SshHostConfig,
 ): Promise<SshTrustedKeys | undefined> => askBackend(sshHostTrustedKeys, host);
 
-/** The key `host`'s server shows now and whether it is trusted. A check that
- *  fails is reported as unchecked, with why. */
+/** The key `host`'s server shows now and whether it is trusted. With a
+ *  `fingerprint` given on the command line, the key is trusted from now on
+ *  where it matches as a first key for its name; an app that can't take one
+ *  says so rather than checking without it. A check that fails is reported
+ *  as unchecked, with why. */
 export async function sshHostKeyCheckOf(
 	host: SshHostConfig,
-): Promise<SshKeyCheck | undefined> {
+	fingerprint?: string,
+): Promise<SshKeyCheck | SshGivenKeyCheck | undefined> {
 	try {
-		return await askBackend(sshHostKeyCheck, host);
+		if (fingerprint === undefined) {
+			return await askBackend(sshHostKeyCheck, host);
+		}
+		if (!(await backendSupports(BACKEND_FEATURES.sshHostGivenKey))) {
+			throw Object.assign(
+				new Error("This Dure app can't take a host key fingerprint."),
+				{ code: "ssh_host_fingerprint_unsupported" },
+			);
+		}
+		return await sshHostKeyGiven(keyQuestion(host), fingerprint);
 	} catch (error) {
-		return {
-			state: "unchecked",
+		if (
+			error &&
+			typeof error === "object" &&
+			"code" in error &&
+			error.code === "ssh_host_fingerprint_unsupported"
+		)
+			throw error;
+		const detail = error instanceof Error ? error.message : String(error);
+		const unchecked = {
+			state: "unchecked" as const,
 			advice: "Dure could not check this Host's key.",
-			detail: error instanceof Error ? error.message : String(error),
+			detail,
 		};
+		return fingerprint === undefined
+			? unchecked
+			: {
+					...unchecked,
+					given: {
+						fingerprint,
+						outcome: "refused",
+						advice: "Dure could not check this Host's key, so nothing was trusted.",
+					},
+				};
 	}
 }

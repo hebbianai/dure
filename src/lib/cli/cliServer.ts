@@ -76,6 +76,7 @@ import { handleCliHmuxAttach } from "@/lib/cli/cliHmuxAttach";
 import { handleCliHmuxCreate } from "@/lib/cli/cliHmuxCreate";
 import { handleCliProjectRegistration } from "@/lib/cli/cliProjectRegistration";
 import {
+  handleCliHostKey,
   handleCliHostLookup,
   handleCliHostRegistration,
 } from "@/lib/cli/cliHostRegistration";
@@ -218,6 +219,9 @@ export async function startCliServer(
         if (result) await completeCliRequest(reqId, result, action);
       } else if (action === "ssh.host.get") {
         const result = await handleCliHostLookup(params, reqId);
+        if (result) await completeCliRequest(reqId, result, action);
+      } else if (action === "ssh.host.key") {
+        const result = await handleCliHostKey(params, reqId);
         if (result) await completeCliRequest(reqId, result, action);
       } else if (action === "project.add") {
         const result = await handleCliProjectRegistration(params, reqId);

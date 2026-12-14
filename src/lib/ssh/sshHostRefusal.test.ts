@@ -125,6 +125,19 @@ describe("sshRefusalView", () => {
 		expect(steps[2]?.text).toContain("/etc/ssh/ssh_known_hosts (line 1)");
 	});
 
+	it("names no step for a key the person accepted in Dure, which the new key replaces once accepted", () => {
+		const { steps } = sshRefusalView({
+			...host,
+			reason: "changed",
+			onFile: [
+				{ file: "/h/.dure/ssh/known_hosts", lines: [1], forget: null, keptBy: "dure" },
+			],
+			connect: CONNECT,
+		});
+		expect(steps.map((step) => step.command)).toEqual([undefined, CONNECT]);
+		expect(steps.map((step) => step.text).join(" ")).not.toContain(".dure");
+	});
+
 	it("says what else it can be only when a retry brought the refusal back", async () => {
 		const text =
 			"ssh host key rejected: db.corp:22 offered an SSH host key that is not trusted for it (SHA256:x). db.corp showed …";

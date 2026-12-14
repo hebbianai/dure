@@ -61,6 +61,7 @@ pub(super) fn route() -> (KeyRoute, Vec<HostKey>) {
         global_files: Vec::new(),
         revoked_keys: None,
         known_hosts_command: false,
+        accepted_in_dure: None,
         connect: ConnectCommand::to_alias("db-via-bastion"),
     };
     let route = KeyRoute {

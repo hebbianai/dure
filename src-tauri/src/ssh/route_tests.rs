@@ -5,6 +5,7 @@
 //! never the user's. Keys are enrolled by running the command a refusal
 //! suggests, so these tests also hold that the command works.
 
+use super::accepted::DureKeys;
 use super::refusal::ssh_host_refusal;
 use super::route::{saved_host, Local, SshConfigAliasHost};
 use super::target::SshTargetRequest;
@@ -264,9 +265,19 @@ impl Lab {
     }
 
     fn local(&self) -> Local {
-        Local {
-            openssh: OpenSsh::new("ssh", self.home().join(".ssh").join("config")),
-        }
+        Local::with(
+            OpenSsh::new("ssh", self.home().join(".ssh").join("config")),
+            Some(self.dure_keys()),
+        )
+    }
+
+    /// Dure's own SSH trust folder, in the lab's home.
+    fn dure_keys(&self) -> DureKeys {
+        DureKeys::at(self.home().join(".dure").join("ssh"))
+    }
+
+    fn dure_known_hosts(&self) -> PathBuf {
+        self.dure_keys().known_hosts()
     }
 
     fn options(&self, host: &str, port: u16, user: &str, alias: Option<&str>) -> SshOptions {
@@ -1429,4 +1440,196 @@ fn a_profile_pins_the_keys_a_connection_trusts_for_the_host() {
         }
     }
     assert_eq!(lab.logins(), 0);
+}
+
+/// What `dure client host add --fingerprint` answers for `opts`' Host.
+fn given(lab: &Lab, opts: &SshOptions, fingerprint: &str) -> serde_json::Value {
+    serde_json::to_value(lab.local().check_given_key(&question(opts), fingerprint)).unwrap()
+}
+
+/// The person's own files, which nothing here may change.
+fn persons_files(lab: &Lab) -> (Vec<u8>, bool) {
+    (
+        std::fs::read(lab.known_hosts()).unwrap(),
+        lab.path("global_hosts").exists(),
+    )
+}
+
+/// A fingerprint given before Dure showed the key: the key is kept in Dure's
+/// own known_hosts, and every connection and profile trusts it from then on.
+#[test]
+fn a_fingerprint_given_first_is_trusted_by_every_connection() {
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let opts = lab.direct();
+    let before = persons_files(&lab);
+
+    let accepted = given(&lab, &opts, &lab.pin("host_key"));
+    assert_eq!(
+        (&accepted["state"], &accepted["fingerprint"], &accepted["given"]["outcome"]),
+        (&json!("known"), &json!(lab.pin("host_key")), &json!("accepted")),
+        "{accepted}"
+    );
+    assert!(accepted["given"]["at"].is_string(), "{accepted}");
+    let kept = std::fs::read_to_string(lab.dure_known_hosts()).unwrap();
+    let blob = lab.key_line("host_key").split_whitespace().nth(1).unwrap().to_string();
+    assert!(
+        kept.starts_with(&format!("{name} ssh-ed25519 {blob} accepted-in-dure via=fingerprint at=")),
+        "{kept}"
+    );
+    assert_eq!(kept.lines().count(), 1, "{kept}");
+
+    // libssh2, remote Hmux and the profile's pins all take it.
+    assert_eq!(lab.run(&opts).unwrap(), "routed");
+    let endpoint = SshEndpoint {
+        host: "127.0.0.1".into(),
+        port: lab.port,
+    };
+    let user = current_username();
+    let pins = lab.local().host_fingerprints(saved_host(&endpoint, &user, None, None), None).unwrap();
+    assert_eq!(pins, [lab.pin("host_key")]);
+    assert_eq!(lab.run_russh(&opts, pins).unwrap(), "routed");
+    let keys = serde_json::to_value(lab.local().trusted_keys(&question(&opts))).unwrap();
+    assert_eq!(keys["keys"][0]["fingerprint"], lab.pin("host_key"), "{keys}");
+
+    // Given again, it is trusted already, and nothing is added.
+    let again = given(&lab, &opts, &lab.pin("host_key"));
+    assert_eq!(again["given"]["outcome"], "alreadyTrusted", "{again}");
+    assert_eq!(std::fs::read_to_string(lab.dure_known_hosts()).unwrap(), kept);
+    assert_eq!(persons_files(&lab), before);
+}
+
+/// A fingerprint counts only when it was given before Dure printed that key:
+/// one an agent copied from a receipt or a mismatch stands for nobody's check.
+#[test]
+fn a_fingerprint_dure_printed_is_never_taken() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    let shown = lab.pin("host_key");
+
+    let unknown = serde_json::to_value(lab.local().check_key(&question(&opts))).unwrap();
+    assert_eq!(unknown["fingerprint"], shown, "{unknown}");
+    let refused = given(&lab, &opts, &shown);
+    assert_eq!(
+        (&refused["state"], &refused["given"]["outcome"]),
+        (&json!("unknown"), &json!("shownBefore")),
+        "{refused}"
+    );
+    assert!(!lab.dure_known_hosts().exists());
+
+    // A mismatch prints the key the server showed, which is then refused too.
+    let fresh = Lab::start();
+    let opts = fresh.direct();
+    let mismatch = given(&fresh, &opts, &fresh.pin("other_key"));
+    assert_eq!(mismatch["given"]["outcome"], "mismatch", "{mismatch}");
+    assert_eq!(mismatch["fingerprint"], fresh.pin("host_key"));
+    let copied = given(&fresh, &opts, &fresh.pin("host_key"));
+    assert_eq!(copied["given"]["outcome"], "shownBefore", "{copied}");
+    assert!(!fresh.dure_known_hosts().exists());
+    for lab in [&lab, &fresh] {
+        assert_eq!(lab.logins(), 0, "a key check logged in");
+    }
+}
+
+/// A key that replaces one Dure trusted or reported for the name is never taken
+/// from a fingerprint, also after the old line was removed with `ssh-keygen -R`
+/// from either file: only a person accepts a replacement.
+#[test]
+fn a_replaced_key_is_never_taken_from_a_fingerprint() {
+    let forget = |name: &str, file: &Path| {
+        let removed = Command::new("ssh-keygen").args(["-R", name, "-f"]).arg(file).output().unwrap();
+        assert!(removed.status.success(), "{removed:?}");
+    };
+    // Kept in Dure's file, reported changed by `host add`.
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let opts = lab.direct();
+    std::fs::create_dir_all(lab.dure_known_hosts().parent().unwrap()).unwrap();
+    std::fs::write(lab.dure_known_hosts(), format!("{name} {}\n", lab.key_line("other_key"))).unwrap();
+    let changed = serde_json::to_value(lab.local().check_key(&question(&opts))).unwrap();
+    assert_eq!(changed["state"], "changed", "{changed}");
+    forget(&name, &lab.dure_known_hosts());
+    let unknown = serde_json::to_value(lab.local().check_key(&question(&opts))).unwrap();
+    assert_eq!(unknown["state"], "unknown", "{unknown}");
+    let refused = given(&lab, &opts, &lab.pin("host_key"));
+    assert_eq!(refused["given"]["outcome"], "replaced", "{refused}");
+    let advice = refused["given"]["advice"].as_str().unwrap();
+    assert!(!advice.contains("ssh-keygen") && !advice.contains('`'), "{advice}");
+    let server_blob = lab.key_line("host_key").split_whitespace().nth(1).unwrap().to_string();
+    assert!(!std::fs::read_to_string(lab.dure_known_hosts()).unwrap().contains(&server_blob));
+
+    // Kept in the person's file and seen only by a connection, which refused
+    // the server's key.
+    let lab = Lab::start();
+    let opts = lab.direct();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    lab.trust(&[(&name, "other_key")]);
+    assert!(lab.run(&opts).unwrap_err().contains("not trusted for it"));
+    forget(&name, &lab.known_hosts());
+    let refused = given(&lab, &opts, &lab.pin("host_key"));
+    assert_eq!(refused["given"]["outcome"], "replaced", "{refused}");
+    assert!(!lab.dure_known_hosts().exists());
+}
+
+/// Dure's key only fills a gap: where the person's files hold another key for
+/// the name, theirs is the key, and the server showing Dure's reads changed.
+#[test]
+fn a_key_accepted_in_dure_gives_way_to_the_persons_files() {
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let opts = lab.direct();
+    assert_eq!(given(&lab, &opts, &lab.pin("host_key"))["given"]["outcome"], "accepted");
+
+    lab.trust(&[(&name, "other_key")]);
+    let changed = serde_json::to_value(lab.local().check_key(&question(&opts))).unwrap();
+    assert_eq!((&changed["state"], &changed["reason"]), (&json!("changed"), &json!("changed")), "{changed}");
+    let refused = lab.run(&opts).unwrap_err();
+    let parts = serde_json::to_value(ssh_host_refusal(refused.clone())).unwrap();
+    let dure = lab.dure_known_hosts().display().to_string();
+    let kept_by_dure = parts["onFile"].as_array().unwrap().iter().find(|old| old["file"] == json!(dure));
+    assert_eq!(kept_by_dure.map(|old| (&old["keptBy"], &old["forget"])), Some((&json!("dure"), &json!(null))), "{parts}");
+    // The sentence an agent reads never names Dure's file.
+    assert!(!refused.contains(&dure) && !refused.contains(".dure"), "{refused}");
+
+    // The person's revocation holds for Dure's key too.
+    lab.trust(&[("@revoked *", "host_key")]);
+    let revoked = serde_json::to_value(lab.local().check_key(&question(&opts))).unwrap();
+    assert_eq!((&revoked["state"], &revoked["reason"]), (&json!("changed"), &json!("revoked")), "{revoked}");
+    assert!(lab.run(&opts).is_err());
+}
+
+/// A key accepted in Dure never covers a jump host, which `ssh` checks against
+/// the person's files, and a jump host's key is never taken from a fingerprint.
+#[test]
+fn a_jump_host_is_never_trusted_from_dures_file() {
+    let lab = Lab::start();
+    let alias = aliased(&lab, "db.lab");
+    lab.trust_only(&[]);
+    std::fs::create_dir_all(lab.dure_known_hosts().parent().unwrap()).unwrap();
+    std::fs::write(lab.dure_known_hosts(), format!("jump-trust {}\n", lab.key_line("host_key"))).unwrap();
+    let kept = std::fs::read_to_string(lab.dure_known_hosts()).unwrap();
+
+    let refused = given(&lab, &alias, &lab.pin("host_key"));
+    assert_eq!(refused["state"], "unknown", "{refused}");
+    assert_eq!(refused["refusal"]["jumpHost"], true, "{refused}");
+    assert_eq!(refused["given"]["outcome"], "notUnknown", "{refused}");
+    assert_eq!(std::fs::read_to_string(lab.dure_known_hosts()).unwrap(), kept);
+    assert_eq!(lab.logins(), 0);
+}
+
+/// A name whose line could trust more than that name is never written.
+#[test]
+fn a_name_with_a_comma_is_never_written() {
+    let lab = Lab::start();
+    lab.configure(&format!(
+        "Host comma.example\n HostName 127.0.0.1\n Port {}\n HostKeyAlias db,evil",
+        lab.port
+    ));
+    let opts = known_as(
+        lab.options("127.0.0.1", lab.port, &current_username(), Some("comma.example")),
+        "db,evil",
+    );
+    let refused = given(&lab, &opts, &lab.pin("host_key"));
+    assert_eq!(refused["given"]["outcome"], "refused", "{refused}");
+    assert!(!lab.dure_known_hosts().exists());
 }

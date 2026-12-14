@@ -7,6 +7,7 @@
 //! to the fingerprints the request carries, or, when it carries none, to the
 //! keys OpenSSH trusts for it (`super::known_hosts`).
 
+use super::accepted::{DureKeys, Said};
 use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
@@ -50,6 +51,9 @@ pub(crate) fn saved_host<'a>(
 /// The OpenSSH client a connection is resolved and pinned with.
 pub(crate) struct Local {
     pub(crate) openssh: OpenSsh,
+    /// Where keys a person accepted in Dure are kept, and what Dure said about
+    /// each name. The client above reads the keys.
+    pub(crate) dure_keys: Option<DureKeys>,
 }
 
 /// Where a Host goes now.
@@ -63,9 +67,16 @@ pub(super) struct Located {
 
 impl Local {
     pub(crate) fn of_user() -> Self {
-        Self {
-            openssh: OpenSsh::of_user(),
-        }
+        Self::with(OpenSsh::of_user(), DureKeys::of_user())
+    }
+
+    /// `openssh`, also trusting the keys `dure_keys` keeps.
+    pub(crate) fn with(openssh: OpenSsh, dure_keys: Option<DureKeys>) -> Self {
+        let openssh = match &dure_keys {
+            Some(keys) => openssh.with_accepted_keys(keys.known_hosts()),
+            None => openssh,
+        };
+        Self { openssh, dure_keys }
     }
 
     /// Where a Host goes, and where OpenSSH trusts its key. An alias that
@@ -140,10 +151,14 @@ impl Local {
         if let Some((jump_host, why)) = self.untrusted_jump_host(&located.destination)? {
             return Err(known_hosts::refusal(&jump_host, true, &why));
         }
-        match &located.same_machine {
-            Some(keys) => Ok(keys.clone()),
-            None => known_hosts::fingerprints(&located.known_host),
-        }
+        let pins = match &located.same_machine {
+            Some(keys) => keys.clone(),
+            None => known_hosts::fingerprints(&located.known_host)?,
+        };
+        // Once trusted for the name, a key that goes from there is never
+        // replaced by a fingerprint from the command line.
+        self.remember(&located.known_host.entry, Said::Trusted(&pins));
+        Ok(pins)
     }
 
     /// The keys a Host's endpoint must offer. The russh trust command and

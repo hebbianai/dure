@@ -194,6 +194,8 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-refusal-v1",
     // Whether a Host's key is trusted, and what its server shows (#1787).
     "ssh.host-trust-v1",
+    // A fingerprint given on the command line trusts a first key (#1787).
+    "ssh.host-given-key-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1798,6 +1800,7 @@ mod tests {
         assert!(caps.features.contains(&"ssh.config-alias-route-v1"));
         assert!(caps.features.contains(&"ssh.host-refusal-v1"));
         assert!(caps.features.contains(&"ssh.host-trust-v1"));
+        assert!(caps.features.contains(&"ssh.host-given-key-v1"));
     }
 
     #[test]
@@ -2323,6 +2326,7 @@ pub fn run() {
             ssh::refusal::ssh_host_refusal,
             ssh::trust::ssh_host_trusted_keys,
             ssh::trust::ssh_host_key_check,
+            ssh::trust::ssh_host_key_given,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
