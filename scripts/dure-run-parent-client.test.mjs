@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { spawnParentRequestFields } from "../cli/lib/contracts/spawn-parent.mjs";
 import { CLIENT_LINK_CAPABILITY } from "../cli/lib/profile-messages-command.mjs";
-import { introduceCaller, resolveRunParentAcrossBackends } from "../cli/lib/run-parent.mjs";
+import { collectAgentRun } from "../cli/lib/agent-run.mjs";
+import { identifyCaller, introduceCaller, resolveRunParentAcrossBackends } from "../cli/lib/run-parent.mjs";
+import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
 // A Run started on a remote backend by an agent of this computer records
 // that agent as its parent there, introduced through this computer's own
@@ -23,40 +25,80 @@ function backend({ kind = "ssh", capabilities = [CLIENT_OUTBOX_CAPABILITY] } = {
 }
 
 describe("a Run on a remote backend records the agent of this computer that started it", () => {
-  it("introduces the calling agent to that backend and records it as the parent there", async () => {
-    const introduce = vi.fn(async () => CLIENT);
-    await expect(resolveRunParentAcrossBackends({ environment: CALLER_ENV, backend: backend() }, { introduce }))
+  it("names the calling agent as this computer's backend knows it, recording nothing yet", async () => {
+    const identify = vi.fn(async () => CLIENT);
+    await expect(resolveRunParentAcrossBackends({ environment: CALLER_ENV, backend: backend() }, { identify }))
       .resolves.toEqual({ parent: CLIENT, source: "caller_client" });
-    expect(introduce).toHaveBeenCalledWith({ profileId: "remote-a", caller: { session: SESSION } });
+    expect(identify).toHaveBeenCalledWith({ caller: { session: SESSION } });
     expect(spawnParentRequestFields(CLIENT, true)).toEqual({ parentClient: CLIENT });
   });
 
-  it("introduces nobody outside an agent, with --no-parent or --parent, on the local backend, or to a backend without the outbox", async () => {
-    const introduce = vi.fn(async () => CLIENT);
+  it("names nobody outside an agent, with --no-parent, on the local backend, or for a backend without the outbox", async () => {
+    const identify = vi.fn(async () => CLIENT);
     for (const [options, expected] of [
       [{ environment: {}, backend: backend() }, { parent: undefined, source: "none" }],
       [{ environment: CALLER_ENV, noParent: true, backend: backend() }, { parent: undefined, source: "none" }],
       [{ environment: CALLER_ENV, backend: backend({ capabilities: [] }) }, { parent: undefined, source: "none" }],
     ]) {
-      await expect(resolveRunParentAcrossBackends(options, { introduce })).resolves.toEqual(expected);
+      await expect(resolveRunParentAcrossBackends(options, { identify })).resolves.toEqual(expected);
     }
     const local = await resolveRunParentAcrossBackends(
       { environment: CALLER_ENV, backend: backend({ kind: "local", capabilities: ["agent_spawn.parent_link.v1"] }) },
-      { introduce },
+      { identify },
     );
     expect(local).toEqual({ parent: { session: SESSION }, source: "caller_session" });
-    expect(introduce).not.toHaveBeenCalled();
+    expect(identify).not.toHaveBeenCalled();
   });
 
-  it("records no parent when this computer's backend can't introduce the agent", async () => {
+  it("records no parent when this computer's backend can't name the agent", async () => {
     await expect(resolveRunParentAcrossBackends(
       { environment: CALLER_ENV, backend: backend() },
-      { introduce: async () => undefined },
+      { identify: async () => undefined },
     )).resolves.toEqual({ parent: undefined, source: "none" });
   });
 });
 
-describe("introducing the calling agent through this computer's backend", () => {
+describe("dure run introduces the agent only once the backend started the Run", () => {
+  const PROMPT = "never serialize this prompt";
+
+  function spawnBackend({ applyFails = false } = {}) {
+    let preview;
+    return vi.fn(async (_profile, envelope) => {
+      if (envelope.operation === "agent_spawn.preview") preview = canonicalNativeReceipt(envelope.body);
+      if (envelope.operation === "agent_spawn.apply" && applyFails) {
+        throw Object.assign(new Error("refused"), { code: "backend_transport_remote_error" });
+      }
+      const completed = succeededNativeReceipt();
+      completed.plan = preview.plan;
+      return {
+        backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 },
+          capabilities: ["agent_spawn.preview.v2", "agent_spawn.apply"], observedAtMs: Date.now() },
+        result: { schemaVersion: 1, receipt: envelope.operation === "agent_spawn.preview" ? preview : completed },
+      };
+    });
+  }
+
+  const remote = { profile: { id: "remote-a", transport: { kind: "local" }, expected: { capabilities: [] } } };
+
+  it("after a Run the backend started", async () => {
+    const introduce = vi.fn(async () => CLIENT);
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
+      requestBackend: spawnBackend(), parent: CLIENT, introduce });
+    expect(report.receipt.state).toBe("succeeded");
+    expect(introduce).toHaveBeenCalledWith({ profileId: "remote-a", caller: { agentId: CLIENT.agentId } });
+  });
+
+  it("never for a Run the backend didn't start, or one with another parent", async () => {
+    const introduce = vi.fn(async () => CLIENT);
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
+      requestBackend: spawnBackend({ applyFails: true }), parent: CLIENT, introduce });
+    expect(report.receipt?.state).not.toBe("succeeded");
+    await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote, requestBackend: spawnBackend(), introduce });
+    expect(introduce).not.toHaveBeenCalled();
+  });
+});
+
+describe("naming and introducing the calling agent through this computer's backend", () => {
   const local = (capabilities = [CLIENT_LINK_CAPABILITY]) => async () => ({
     profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } },
     transportOptions: {},
@@ -66,11 +108,20 @@ describe("introducing the calling agent through this computer's backend", () => 
     const request = vi.fn(async () => ({ result: { schemaVersion: 1, ...CLIENT } }));
     await expect(introduceCaller({ profileId: "remote-a", caller: { agentId: CLIENT.agentId } }, { backend: local(), request }))
       .resolves.toEqual(CLIENT);
-    expect(request.mock.calls[0][1]).toEqual({
-      operation: "client_link.introduce",
-      requiredCapabilities: [CLIENT_LINK_CAPABILITY],
-      body: { schemaVersion: 1, profileId: "remote-a", agent: { agentId: CLIENT.agentId } },
-    });
+    await expect(identifyCaller({ caller: { agentId: CLIENT.agentId } }, { backend: local(), request }))
+      .resolves.toEqual(CLIENT);
+    expect(request.mock.calls.map((call) => call[1])).toEqual([
+      {
+        operation: "client_link.introduce",
+        requiredCapabilities: [CLIENT_LINK_CAPABILITY],
+        body: { schemaVersion: 1, profileId: "remote-a", agent: { agentId: CLIENT.agentId } },
+      },
+      {
+        operation: "client_link.client",
+        requiredCapabilities: [CLIENT_LINK_CAPABILITY],
+        body: { schemaVersion: 1, agent: { agentId: CLIENT.agentId } },
+      },
+    ]);
   });
 
   it("gives nothing when that backend can't, refuses, or answers what it shouldn't", async () => {

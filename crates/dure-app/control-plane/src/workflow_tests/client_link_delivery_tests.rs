@@ -12,6 +12,8 @@ use dure_app::{
     ClientLinkConsentV1, ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1,
     ClientOutboxRecipientV1, ClientOutboxSenderV1,
 };
+use std::collections::HashMap;
+
 use tokio::time::Instant;
 
 const EPOCH: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
@@ -28,8 +30,21 @@ async fn consented(
     Value,
     ClientLinkConsentV1,
 ) {
-    let (root, state, _launcher, prompt_deliverer) =
-        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed; 48]).await;
+    consented_waking(scope, vec![DeliveryOutcome::Succeed; 48]).await
+}
+
+/// `consented`, with each wake turning out as `wakes` says.
+async fn consented_waking(
+    scope: &str,
+    wakes: Vec<DeliveryOutcome>,
+) -> (
+    TempDir,
+    ServiceState,
+    FakePromptDeliverer,
+    Value,
+    ClientLinkConsentV1,
+) {
+    let (root, state, _launcher, prompt_deliverer) = fixture_with_delivery(Vec::new(), wakes).await;
     let (context, _) = prepare_exact_session_run(&state).await;
     state
         .store
@@ -104,9 +119,12 @@ async fn decided(
     held: &Held,
     budgets: &std::sync::Mutex<Budgets>,
 ) -> Decision {
+    let gate = state.client_links.gate(&consent.profile_id);
+    let generation = *gate.read().await;
     decide(
         state,
         consent,
+        (&gate, generation),
         &mut held.clone(),
         budgets,
         &std::collections::HashMap::new(),
@@ -594,4 +612,110 @@ async fn consent_given_again_doesnt_deliver_again() {
     assert_ne!(again.consent_id, consent.consent_id);
     assert_eq!(decided(&state, &again, &held, &budgets()).await, DELIVERED);
     assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+async fn withdraw(state: &ServiceState) {
+    link_request(
+        state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-a" }),
+    )
+    .await
+    .unwrap();
+}
+
+/// A terminal agent that was busy when a remote message came has its wake
+/// tried again while the consent holds; once it stops, the message waits in
+/// the inbox and no wake is ever written for it.
+#[tokio::test]
+async fn a_terminal_agents_wake_stops_when_its_consent_does() {
+    let busy = DeliveryOutcome::Fail("hmux_input_draft_pending", false);
+    let (_root, state, prompt_deliverer, _context, consent) =
+        consented_waking("any", vec![busy.clone(), busy.clone(), busy]).await;
+    let held = entry(1, to(&coordinator()), "hi");
+    assert_eq!(
+        decided(&state, &consent, &held, &budgets()).await,
+        DELIVERED
+    );
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+    let hour = 60 * 60 * 1000;
+    let later = crate::capability_wire::clock().unwrap() + hour;
+    crate::interaction_wake::retry_queued_wakes(&state, later, &mut HashMap::new()).await;
+    assert_eq!(prompt_deliverer.requests().len(), 2);
+    withdraw(&state).await;
+    crate::interaction_wake::retry_queued_wakes(&state, later + hour, &mut HashMap::new()).await;
+    assert_eq!(prompt_deliverer.requests().len(), 2);
+}
+
+/// A consent change is a barrier: an entry decided under the consent
+/// before it delivers nothing once the change returned.
+#[tokio::test]
+async fn nothing_is_delivered_under_a_consent_after_it_changed() {
+    let (_root, state, prompt_deliverer, _context, consent) = consented("any").await;
+    let gate = state.client_links.gate(&consent.profile_id);
+    let before = *gate.read().await;
+    withdraw(&state).await;
+    let mut held = entry(1, to(&coordinator()), "hi");
+    assert_eq!(
+        decide(
+            &state,
+            &consent,
+            (&gate, before),
+            &mut held,
+            &budgets(),
+            &HashMap::new(),
+            Instant::now(),
+        )
+        .await,
+        Decision::Stop
+    );
+    assert!(prompt_deliverer.requests().is_empty());
+}
+
+/// Whatever left a remote message queued after its consent stopped holding
+/// (a restart, a handover, a failed take-back), the keeper takes it back on
+/// its first pass, and keeps it as not delivered.
+#[tokio::test]
+async fn the_keeper_takes_back_what_a_stopped_consent_left_queued() {
+    let (_root, mut state, _deliverer, _context, consent) = consented("any").await;
+    make_fixture_mutation_authority(&mut state);
+    let (mut chat, _provider) = chat_coordinator(&state).await;
+    let agent = chat.binding.agent_id.clone();
+    busy_with_a_question(&state, &mut chat, "question-1").await;
+    let held = entry(1, to(&agent), "hi");
+    assert_eq!(
+        decided(&state, &consent, &held, &budgets()).await,
+        DELIVERED
+    );
+    // The consent is gone, as a restart finds it, with nothing taken back.
+    state
+        .store
+        .remove_client_link_consent("remote-a")
+        .await
+        .unwrap();
+    let state = Arc::new(state);
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    let input = input_id(&consent, &held, &agent);
+    for _ in 0..200 {
+        if queued_state(&state, &chat, &input).await == Some(AgentQueuedTurnStateV1::Canceled) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        queued_state(&state, &chat, &input).await,
+        Some(AgentQueuedTurnStateV1::Canceled)
+    );
+    let key = EntryKey::of(&consent.profile_id, EPOCH, &held.entry_id);
+    assert_eq!(
+        state
+            .store
+            .client_link_delivery(key.digest())
+            .await
+            .unwrap()
+            .unwrap()
+            .outcome,
+        dure_app::ClientLinkDeliveryOutcomeV1::NotDelivered
+    );
+    keeper.abort();
 }

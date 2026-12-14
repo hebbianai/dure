@@ -136,20 +136,54 @@ impl EntryKey {
     }
 }
 
+/// What every conversation input ID of a remote message starts with.
+pub(crate) const INPUTS_PREFIX: &str = "client-link-";
+
+/// What every interaction ID of a remote message starts with.
+const INTERACTIONS_PREFIX: &str = "message.client-link.";
+
 /// What the conversation input IDs of all of one profile's messages start
 /// with.
 pub(crate) fn profile_input_prefix(profile_id: &str) -> String {
-    format!("client-link-{}-", tag(profile_id.as_bytes()))
+    format!("{INPUTS_PREFIX}{}-", profile_tag(profile_id))
 }
 
-/// How the IDs of one profile's messages to one agent look, as `LIKE`
-/// patterns: its interaction IDs and its conversation input IDs.
-pub(crate) fn waiting_patterns(profile_id: &str, recipient: &AgentIdV1) -> (String, String) {
-    let profile = tag(profile_id.as_bytes());
+/// A profile's tag in its messages' IDs.
+pub(crate) fn profile_tag(profile_id: &str) -> String {
+    tag(profile_id.as_bytes())
+}
+
+/// The profile tag and the entry's digest a remote message's conversation
+/// input ID carries.
+pub(crate) fn input_parts(input_id: &str) -> Option<(&str, &str)> {
+    let rest = input_id.strip_prefix(INPUTS_PREFIX)?;
+    let (profile, rest) = rest.split_once('-')?;
+    let (digest, _recipient) = rest.split_once('-')?;
+    (profile.len() == 8 && digest.len() == 32).then_some((profile, digest))
+}
+
+/// The profile tag a remote message's interaction ID carries.
+pub(crate) fn interaction_profile_tag(interaction_id: &str) -> Option<&str> {
+    let rest = interaction_id.strip_prefix(INTERACTIONS_PREFIX)?;
+    let (profile, _) = rest.split_once('.')?;
+    (profile.len() == 8).then_some(profile)
+}
+
+/// How the IDs of one profile's messages to one agent look: its interaction
+/// IDs as a `LIKE` pattern, and what its conversation input IDs start and
+/// end with.
+pub(crate) fn waiting_patterns(
+    profile_id: &str,
+    recipient: &AgentIdV1,
+) -> (String, (String, String)) {
+    let profile = profile_tag(profile_id);
     let recipient = tag(recipient.as_str().as_bytes());
     (
-        format!("message.client-link.{profile}.%.{recipient}"),
-        format!("client-link-{profile}-%-{recipient}"),
+        format!("{INTERACTIONS_PREFIX}{profile}.%.{recipient}"),
+        (
+            format!("{INPUTS_PREFIX}{profile}-"),
+            format!("-{recipient}"),
+        ),
     )
 }
 
@@ -262,20 +296,34 @@ mod tests {
     #[test]
     fn the_waiting_patterns_match_one_profiles_ids_to_one_agent() {
         let one = AgentIdV1::new("agent-one").unwrap();
-        let ids = EntryKey::of("build-box", "e1", "x1").ids_for(&one);
-        let (interactions, inputs) = waiting_patterns("build-box", &one);
+        let key = EntryKey::of("build-box", "e1", "x1");
+        let ids = key.ids_for(&one);
+        let (interactions, (prefix, suffix)) = waiting_patterns("build-box", &one);
         let like = |pattern: &str, value: &str| {
             let (head, tail) = pattern.split_once('%').unwrap();
             value.starts_with(head) && value.ends_with(tail) && value.len() >= pattern.len() - 1
         };
         assert!(like(&interactions, &ids.interaction_id));
-        assert!(like(&inputs, &ids.input_id));
+        assert!(ids.input_id.starts_with(&prefix) && ids.input_id.ends_with(&suffix));
         let two = AgentIdV1::new("agent-two").unwrap();
-        let (other, _) = waiting_patterns("build-box", &two);
+        let (other, (_, other_suffix)) = waiting_patterns("build-box", &two);
         assert!(!like(&other, &ids.interaction_id));
-        let (elsewhere, _) = waiting_patterns("other-box", &one);
+        assert!(!ids.input_id.ends_with(&other_suffix));
+        let (elsewhere, (elsewhere_prefix, _)) = waiting_patterns("other-box", &one);
         assert!(!like(&elsewhere, &ids.interaction_id));
+        assert!(!ids.input_id.starts_with(&elsewhere_prefix));
         // No '_' or '%' that LIKE would read as a wildcard.
-        assert!(!interactions.contains('_') && !inputs.contains('_'));
+        assert!(!interactions.contains('_'));
+        // The IDs give their profile and entry back.
+        assert_eq!(
+            input_parts(&ids.input_id),
+            Some((profile_tag("build-box").as_str(), key.digest()))
+        );
+        assert_eq!(
+            interaction_profile_tag(&ids.interaction_id),
+            Some(profile_tag("build-box").as_str())
+        );
+        assert_eq!(input_parts("client-link-short"), None);
+        assert_eq!(interaction_profile_tag("message.child-result.0123"), None);
     }
 }

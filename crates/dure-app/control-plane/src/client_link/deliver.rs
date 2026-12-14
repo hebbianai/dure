@@ -18,13 +18,14 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_app::{
-    AgentIdV1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, ClientLinkConsentV1, ClientLinkDeliveryOutcomeV1,
-    ClientLinkDeliveryV1, ClientLinkScopeV1, ClientOutboxContentV1, ClientOutboxEntryV1,
-    ClientOutboxOutcomeV1, ClientOutboxRecipientV1, DomainStore,
+    AgentIdV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, ClientLinkConsentV1,
+    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkScopeV1, ClientOutboxContentV1,
+    ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxRecipientV1, DomainStore,
 };
 use tokio::time::Instant;
 
 use super::budget::Budgets;
+use super::link::Gate;
 use super::message::{EntryKey, frame, sender_label, waiting_patterns};
 use crate::ServiceState;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
@@ -108,6 +109,9 @@ pub(crate) enum Decision {
         recipient: Option<AgentIdV1>,
         until: Instant,
     },
+    /// The consent it was read under changed: nothing more is delivered
+    /// under it.
+    Stop,
 }
 
 /// Who an entry's recipient is here.
@@ -118,12 +122,13 @@ enum Recipient {
     NotHere,
 }
 
-/// Decides `held`, read under `consent`. An entry for a recipient in
-/// `waiting`, which an earlier entry already waits for, waits behind it
-/// until that one may go.
+/// Decides `held`, read under `consent` at its gate's `generation`. An
+/// entry for a recipient in `waiting`, which an earlier entry already waits
+/// for, waits behind it until that one may go.
 pub(crate) async fn decide(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
+    (gate, generation): (&Gate, u64),
     held: &mut Held,
     budgets: &Mutex<Budgets>,
     waiting: &HashMap<AgentIdV1, Instant>,
@@ -223,12 +228,13 @@ pub(crate) async fn decide(
     let Ok(now_ms) = clock() else {
         return retry(Some(recipient), RETRY);
     };
-    let (interactions, inputs) = waiting_patterns(&consent.profile_id, &recipient);
+    let (interactions, (input_prefix, input_suffix)) =
+        waiting_patterns(&consent.profile_id, &recipient);
     match state
         .store
         .client_link_waiting(
             &interactions,
-            &inputs,
+            (&input_prefix, &input_suffix),
             now_ms.saturating_sub(UNREAD_COUNTS_FOR_MS),
         )
         .await
@@ -240,6 +246,13 @@ pub(crate) async fn decide(
     }
     let ClientOutboxContentV1::Message { text } = &entry.content;
     let (title, markdown) = frame(&consent.profile_id, &entry.sender.agent_id, text);
+    // The barrier: a consent that changed since the link began, even while
+    // this entry was being decided, delivers nothing more, and a change
+    // waits for this delivery to end.
+    let open = gate.read().await;
+    if *open != generation {
+        return Decision::Stop;
+    }
     let given = inbox
         .deliver(
             state,
@@ -256,7 +269,9 @@ pub(crate) async fn decide(
         return retry(Some(recipient), RECHECK);
     }
     lock(budgets).spend_recipient(&recipient, now);
-    keep(state, consent, &key, ClientLinkDeliveryOutcomeV1::Delivered).await
+    let decided = keep(state, consent, &key, ClientLinkDeliveryOutcomeV1::Delivered).await;
+    drop(open);
+    decided
 }
 
 /// Reports `held` as not delivered without trying it: its recipient already
@@ -338,8 +353,13 @@ async fn resolve(
     {
         return Ok(Recipient::Agent(agent_id));
     }
+    let named = state.store.agents_named(named).await.map_err(|_| ())?;
+    // A full page: more may share the name, which names none of them.
+    if named.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
+        return Ok(Recipient::NotHere);
+    }
     let mut found = Vec::new();
-    for record in state.store.agents_named(named).await.map_err(|_| ())? {
+    for record in named {
         if let Recipient::Agent(agent_id) =
             reachable_in_scope(state, consent, record.agent_id).await?
         {

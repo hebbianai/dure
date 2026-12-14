@@ -3,18 +3,14 @@
 //! and what became of each entry it read.
 
 use dure_app::{
-    AgentIdV1, AgentRecordV1, CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1,
-    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkIntroductionV1,
-    DomainStoreErrorV1,
+    AgentIdV1, AgentRecordV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1,
+    CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1, ClientLinkDeliveryOutcomeV1,
+    ClientLinkDeliveryV1, ClientLinkIntroductionV1, DomainStoreErrorV1,
 };
 
 use crate::SqliteDomainStore;
 use crate::error::map_sqlx;
 use crate::records::agent_from_row;
-
-/// The most agents one name may find before those that can't be reached are
-/// set aside.
-const MAX_NAMED: i64 = 64;
 
 /// The first string after every string that starts with `prefix`, for a
 /// range that an index serves: `prefix` with its last byte one higher. Every
@@ -200,6 +196,26 @@ impl SqliteDomainStore {
             })
     }
 
+    /// A message delivered and then taken back before it started a turn:
+    /// what became of it is that it wasn't delivered. Only an outcome kept
+    /// is changed.
+    pub async fn withdraw_client_link_delivery(
+        &self,
+        digest: &str,
+        at_ms: i64,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query(
+            "UPDATE client_link_deliveries SET outcome = 'not_delivered', decided_at_ms = ?2 \
+             WHERE digest = ?1",
+        )
+        .bind(digest)
+        .bind(at_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("withdraw_client_link_delivery", error))?;
+        Ok(())
+    }
+
     /// Forgets what became of entries decided before `before_ms`.
     pub async fn forget_client_link_deliveries(
         &self,
@@ -242,13 +258,14 @@ impl SqliteDomainStore {
 
     /// What waits for an agent from one profile: inbox Messages opened since
     /// `since_ms` and not yet acknowledged whose interaction IDs match
-    /// `interactions`, and queued conversation input not yet started whose
-    /// IDs match `inputs` (`LIKE` patterns). Messages older than that, such
-    /// as ones left in a Session that ended, no longer hold the next back.
+    /// `interactions` (a `LIKE` pattern), and queued conversation input not
+    /// yet started whose IDs start with `input_prefix` and end with
+    /// `input_suffix`. Messages older than that, such as ones left in a
+    /// Session that ended, no longer hold the next back.
     pub async fn client_link_waiting(
         &self,
         interactions: &str,
-        inputs: &str,
+        (input_prefix, input_suffix): (&str, &str),
         since_ms: i64,
     ) -> Result<(u32, u32), DomainStoreErrorV1> {
         let unread = sqlx::query_scalar::<_, i64>(
@@ -270,9 +287,13 @@ impl SqliteDomainStore {
         .map_err(|error| map_sqlx("count_client_link_unread", error))?;
         let queued = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM agent_queued_turns \
-             WHERE state = 'queued' AND client_message_id LIKE ?1",
+             INDEXED BY agent_queued_turns_client_message_id \
+             WHERE client_message_id >= ?1 AND client_message_id < ?2 \
+               AND substr(client_message_id, -length(?3)) = ?3 AND state = 'queued'",
         )
-        .bind(inputs)
+        .bind(input_prefix)
+        .bind(after_all(input_prefix))
+        .bind(input_suffix)
         .fetch_one(&self.pool)
         .await
         .map_err(|error| map_sqlx("count_client_link_queued", error))?;
@@ -306,7 +327,7 @@ impl SqliteDomainStore {
              updated_at_ms FROM agents WHERE display_name = ?1 ORDER BY agent_id LIMIT ?2",
         )
         .bind(name)
-        .bind(MAX_NAMED)
+        .bind(i64::try_from(CLIENT_LINK_MAX_AGENTS_NAMED_V1).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await
         .map_err(|error| map_sqlx("read_agents_named", error))?;

@@ -79,7 +79,7 @@ pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
 #[cfg(test)]
 pub(crate) use deliver::{Decision, Held, decide};
-pub(crate) use introduce::INTRODUCE;
+pub(crate) use introduce::{CLIENT, INTRODUCE};
 #[cfg(test)]
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
@@ -323,6 +323,11 @@ impl Prompt {
             let _ = store
                 .replace_client_link_prompt_pause(Some(claim), ended)
                 .await;
+            if said.is_ok() {
+                // No message is delivered under the consent before once
+                // this one is recorded.
+                links.close_gates(None).await;
+            }
             let answer = match said {
                 Ok(()) => record(
                     &store,
@@ -528,13 +533,21 @@ pub(crate) async fn invoke(
         },
         CONSENT_PUT => put(state, WIRE.parse(body)?).await,
         INTRODUCE => introduce::introduce(state, WIRE.parse(body)?).await,
+        CLIENT => introduce::client(state, WIRE.parse(body)?).await,
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
             let withdrawn = withdraw(state, &request.profile_id).await;
             state.client_links.consents_changed();
             let withdrawn = withdrawn?;
-            withdraw_queued_inputs(state, &request.profile_id).await;
+            // Taken back now; the keeper takes back whatever this misses.
+            if let Ok(holding) = try_holding_consents(state).await {
+                let profiles: Vec<String> = holding
+                    .into_iter()
+                    .map(|consent| consent.profile_id)
+                    .collect();
+                withdraw_queued_inputs(state, &profiles).await;
+            }
             Ok(json!({
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "removed": withdrawn.removed,
@@ -567,27 +580,44 @@ pub(crate) async fn invoke(
     }
 }
 
-/// Takes back the messages from `profile_id`'s backend that wait as a Chat
-/// agent's queued input and haven't started a turn: once consent is
-/// withdrawn, nothing more from there reaches an agent. Messages in an
-/// inbox stay, as everything delivered does.
-async fn withdraw_queued_inputs(state: &ServiceState, profile_id: &str) {
+/// Takes back the messages that wait as a Chat agent's queued input and
+/// haven't started a turn, from every profile but those in `holding`, whose
+/// consent holds: once consent stops holding, nothing more from there
+/// reaches an agent. What was taken back was not delivered, as kept here.
+/// Messages in an inbox stay, as everything delivered does; their wakes stop
+/// ([`reaching_profile_tags`]). Returns whether it did all it found to do.
+pub(crate) async fn withdraw_queued_inputs(
+    state: &ServiceState,
+    holding: &[impl AsRef<str>],
+) -> bool {
+    let holding: std::collections::HashSet<String> = holding
+        .iter()
+        .map(|profile| message::profile_tag(profile.as_ref()))
+        .collect();
     let Ok(queued) = state
         .store
-        .client_link_queued_inputs(&message::profile_input_prefix(profile_id))
+        .client_link_queued_inputs(message::INPUTS_PREFIX)
         .await
     else {
-        return;
+        return false;
     };
+    let mut done = true;
     for (session, input) in queued {
+        let Some((profile, digest)) = message::input_parts(&input) else {
+            continue;
+        };
+        if holding.contains(profile) {
+            continue;
+        }
+        let digest = digest.to_owned();
         let (Ok(interaction_session_id), Ok(client_message_id)) = (
             dure_app::AgentInteractionSessionIdV1::new(session),
             dure_app::AgentClientMessageIdV1::new(input),
         ) else {
             continue;
         };
-        // One that started meanwhile has started.
-        let _ = state
+        // One that started meanwhile has started: it isn't listed again.
+        let canceled = state
             .agent_conversations
             .cancel_queued(&dure_app::AgentCancelQueuedTurnV1 {
                 schema_version: 1,
@@ -595,7 +625,38 @@ async fn withdraw_queued_inputs(state: &ServiceState, profile_id: &str) {
                 client_message_id,
             })
             .await;
+        let recorded = match (canceled, clock()) {
+            (Ok(()), Ok(at_ms)) => state
+                .store
+                .withdraw_client_link_delivery(&digest, at_ms)
+                .await
+                .is_ok(),
+            _ => false,
+        };
+        done &= recorded;
     }
+    done
+}
+
+/// The tags of the profiles whose consent holds now, which a remote
+/// message's IDs carry; `None` when that can't be read now, and then no
+/// remote message is acted on.
+pub(crate) async fn reaching_profile_tags(
+    state: &ServiceState,
+) -> Option<std::collections::HashSet<String>> {
+    let holding = try_holding_consents(state).await.ok()?;
+    Some(
+        holding
+            .iter()
+            .map(|consent| message::profile_tag(&consent.profile_id))
+            .collect(),
+    )
+}
+
+/// The profile tag a remote message's interaction ID carries, or `None` for
+/// any other Message.
+pub(crate) fn remote_message_profile_tag(interaction_id: &str) -> Option<&str> {
+    message::interaction_profile_tag(interaction_id)
 }
 
 /// Whether this backend honours `consent` now: it is sealed under this
@@ -650,6 +711,7 @@ async fn put(
         granted_at_ms: clock()?,
         mac: String::new(),
     };
+    state.client_links.close_gates(None).await;
     let consent = record(&state.store, &state.home, &state.consent_keys, consent).await;
     state.client_links.consents_changed();
     let consent = consent.map_err(|error| error.into_error(&state.consent_keys))?;
@@ -848,6 +910,9 @@ async fn withdraw(
     state: &ServiceState,
     profile_id: &str,
 ) -> Result<Withdrawn, BackendDispatchError> {
+    // Once this returns, nothing is being delivered under the consent, and
+    // nothing will be.
+    state.client_links.close_gates(Some(&[profile_id])).await;
     let had = state
         .store
         .client_link_consents()

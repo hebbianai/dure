@@ -13,6 +13,10 @@ use dure_app_protocol::valid_backend_profile_id;
 /// introduction is forgotten.
 pub const CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1: u32 = 256;
 
+/// The most agents one name finds: a full page means more may share it, and
+/// the name names none of them.
+pub const CLIENT_LINK_MAX_AGENTS_NAMED_V1: usize = 65;
+
 /// How long what became of an entry is kept: longer than a remote keeps an
 /// entry waiting (`CLIENT_OUTBOX_ENTRY_TTL_MS_V1`, 7 days).
 pub const CLIENT_LINK_DELIVERY_KEPT_MS_V1: i64 = 8 * 24 * 60 * 60 * 1000;

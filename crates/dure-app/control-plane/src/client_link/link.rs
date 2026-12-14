@@ -46,7 +46,7 @@ use dure_backend_client::{
 };
 use futures_util::FutureExt as _;
 use serde::Serialize;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, RwLock};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -197,7 +197,15 @@ pub(crate) struct Links {
     /// Each profile's budgets, whatever its consent and however its links
     /// end: kept for as long as this backend runs.
     budgets: Mutex<HashMap<String, Arc<Mutex<Budgets>>>>,
+    /// Each profile's gate: the generation of its consent. Delivering holds
+    /// it to read from the check to the delivery's end; a consent change
+    /// takes it to write, so it waits for a delivery in flight and none
+    /// begins after it under the consent before.
+    gates: Mutex<HashMap<String, Arc<RwLock<u64>>>>,
 }
+
+/// A profile's consent generation, held while one message is delivered.
+pub(crate) type Gate = Arc<RwLock<u64>>;
 
 impl Links {
     pub(crate) fn new(timing: LinkTiming, rates: Rates) -> Self {
@@ -208,6 +216,37 @@ impl Links {
             states: Mutex::new(BTreeMap::new()),
             slots: Mutex::new(HashMap::new()),
             budgets: Mutex::new(HashMap::new()),
+            gates: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// `profile_id`'s gate.
+    pub(crate) fn gate(&self, profile_id: &str) -> Gate {
+        Arc::clone(
+            self.gates
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(profile_id.to_owned())
+                .or_default(),
+        )
+    }
+
+    /// A consent of these profiles is changing: once this returns, no
+    /// message is being delivered under the consent before, and none will
+    /// be. All profiles when `profiles` is `None`.
+    pub(crate) async fn close_gates(&self, profiles: Option<&[&str]>) {
+        let gates: Vec<Gate> = match profiles {
+            Some(profiles) => profiles.iter().map(|profile| self.gate(profile)).collect(),
+            None => self
+                .gates
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .cloned()
+                .collect(),
+        };
+        for gate in gates {
+            *gate.write().await += 1;
         }
     }
 
@@ -434,13 +473,11 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
                 )
                 .await;
         }
-        let mut stopped = Vec::new();
         for key in running.keys().cloned().collect::<Vec<_>>() {
             if !wanted.contains_key(&key) {
                 if let Some(link) = running.remove(&key) {
                     link.stop().await;
                 }
-                stopped.push(key.0);
             } else if running
                 .get_mut(&key)
                 .is_some_and(|link| (&mut link.0).now_or_never().is_some())
@@ -448,14 +485,15 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
                 running.remove(&key);
             }
         }
-        // Its consent no longer holds: what still waits to start a turn is
-        // taken back, now that its link can't queue more. A backend that
-        // stopped being the authority changes nothing.
-        if authority {
-            for profile_id in stopped {
-                super::withdraw_queued_inputs(&state, &profile_id).await;
-            }
-        }
+        // What a profile without a holding consent still has waiting to
+        // start a turn is taken back, now that no link of it can queue more:
+        // on every pass, the first after a start too, and again soon after a
+        // pass that couldn't. A backend that isn't the authority changes
+        // nothing.
+        let reconciled = !authority || {
+            let profiles: Vec<&str> = wanted.keys().map(|(profile, _)| profile.as_str()).collect();
+            super::withdraw_queued_inputs(&state, &profiles).await
+        };
         let linked: Vec<String> = wanted
             .keys()
             .map(|(profile_id, _)| profile_id.clone())
@@ -481,12 +519,21 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
                 Running(tokio::spawn(link(Arc::clone(&state), consent))),
             );
         }
+        let next = if reconciled {
+            links.timing.sweep
+        } else {
+            RECONCILE_AGAIN
+        };
         fresh = tokio::select! {
             () = &mut changed => true,
-            () = tokio::time::sleep(links.timing.sweep) => false,
+            () = tokio::time::sleep(next) => false,
         };
     }
 }
+
+/// How soon the keeper looks again after it couldn't take back what a
+/// stopped consent left waiting.
+const RECONCILE_AGAIN: Duration = Duration::from_secs(5);
 
 /// Whether `consent`, this same consent, holds now and this backend may act
 /// on it: under the key, for where its profile points and what it pins.
@@ -514,13 +561,26 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
     };
     let mut retry = timing.first_retry;
     let mut slot = links.take_slot(profile_id, &consent.consent_id);
+    // The consent's generation as this link begins: a change after it stops
+    // the link, and the keeper begins it again.
+    let gate = links.gate(profile_id);
+    let generation = *gate.read().await;
     let end = loop {
         if !still_holds(&state, &consent).await {
             break LinkEnd::Stopped;
         }
         links.update(profile_id, |link| link.phase = LinkPhase::Linking);
         let failure = match state.remote_outboxes.open(&state.home, &consent).await {
-            Ok(remote) => match serve(&state, &consent, &client, &mut slot, remote).await {
+            Ok(remote) => match serve(
+                &state,
+                &consent,
+                (&gate, generation),
+                &client,
+                &mut slot,
+                remote,
+            )
+            .await
+            {
                 Ok(()) => break LinkEnd::Stopped,
                 Err((failure, proved)) => {
                     if proved {
@@ -554,6 +614,7 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
 async fn serve(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
+    generation: (&Gate, u64),
     client: &ClientOutboxClientV1,
     slot: &mut Slot,
     mut remote: Box<dyn RemoteOutbox>,
@@ -569,7 +630,7 @@ async fn serve(
         if !still_holds(state, consent).await {
             return Ok(());
         }
-        let next = drain(state, consent, slot, &budgets).await;
+        let (next, changed) = drain(state, consent, generation, slot, &budgets).await;
         // What was decided is reported before anything else; what a report
         // that failed carried is reported on the next connection.
         while !slot.to_settle.is_empty() {
@@ -584,6 +645,10 @@ async fn serve(
                 .await
                 .map_err(|failure| (failure, proved))?;
             slot.to_settle.drain(..count);
+        }
+        if changed {
+            // The consent changed: the keeper begins the link again.
+            return Ok(());
         }
         let now = Instant::now();
         // It reads no more while it holds enough, or while the profile's
@@ -719,9 +784,10 @@ fn reportable(entry_id: &str) -> bool {
 async fn drain(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
+    generation: (&Gate, u64),
     slot: &mut Slot,
     budgets: &Mutex<Budgets>,
-) -> Option<Instant> {
+) -> (Option<Instant>, bool) {
     let now = Instant::now();
     let now_ms = clock().ok();
     let mut next: Option<Instant> = None;
@@ -729,11 +795,19 @@ async fn drain(
     let mut held_for: HashMap<AgentIdV1, usize> = HashMap::new();
     let (mut delivered, mut not_delivered) = (0_u64, 0_u64);
     let mut kept = VecDeque::with_capacity(slot.held.len());
+    let mut changed = false;
     for mut held in std::mem::take(&mut slot.held) {
+        if changed {
+            kept.push_back(held);
+            continue;
+        }
         if now_ms.is_some_and(|now_ms| held.expired(now_ms)) {
             continue;
         }
-        let mut decision = decide(state, consent, &mut held, budgets, &waiting, now).await;
+        let mut decision = decide(
+            state, consent, generation, &mut held, budgets, &waiting, now,
+        )
+        .await;
         if let Decision::Wait {
             recipient: Some(recipient),
             ..
@@ -761,6 +835,10 @@ async fn drain(
                 }
                 kept.push_back(held);
             }
+            Decision::Stop => {
+                changed = true;
+                kept.push_back(held);
+            }
         }
     }
     slot.held = kept;
@@ -770,7 +848,7 @@ async fn drain(
         link.not_delivered = link.not_delivered.saturating_add(not_delivered);
         link.held = held;
     });
-    next
+    (next, changed)
 }
 
 /// A page as this computer reads one: an epoch shaped as one, no more

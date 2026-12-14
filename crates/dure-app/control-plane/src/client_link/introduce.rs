@@ -1,9 +1,10 @@
 //! `client_link.introduce` (#1799, slice 3c): an agent of this computer
-//! that starts a Run on the backend a profile reaches is introduced to it,
+//! that started a Run on the backend a profile reaches is introduced to it,
 //! so that a consent of the `introduced` scope lets that backend's agents
-//! message it. This computer's CLI records it as it starts the Run; the
-//! remote can't. The answer names this computer as the remote backends
-//! know it, which the Run records as its parent.
+//! message it. This computer's CLI records it once that backend started the
+//! Run; the remote can't. `client_link.client` names this computer as the
+//! remote backends know it, and the calling agent, which the Run records as
+//! its parent, and records nothing.
 
 use dure_app::{AgentIdV1, ClientLinkIntroductionV1, DomainStore};
 use serde::Deserialize;
@@ -15,6 +16,33 @@ use crate::capability_wire::clock;
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const INTRODUCE: &str = "client_link.introduce";
+pub(crate) const CLIENT: &str = "client_link.client";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ClientBodyV1 {
+    schema_version: u16,
+    /// The agent the calling process runs as.
+    agent: CallerAgentClaimV1,
+}
+
+/// This computer as the remote backends know it, and the agent the calling
+/// process runs as. Nothing is recorded.
+pub(super) async fn client(
+    state: &ServiceState,
+    body: ClientBodyV1,
+) -> Result<Value, BackendDispatchError> {
+    WIRE.schema(body.schema_version)?;
+    let agent_id = agent(state, &body.agent).await?;
+    let client = this_client(state)
+        .await
+        .map_err(|_| BackendDispatchError::from("client_link_store_failed"))?;
+    Ok(json!({
+        "schemaVersion": dure_app::CLIENT_LINK_SCHEMA_VERSION_V1,
+        "clientId": client.client_id,
+        "agentId": agent_id,
+    }))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
