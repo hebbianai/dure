@@ -1,5 +1,23 @@
 import { spawnSync } from "./program-launch.mjs";
-import { performComputerInput } from "./computer-input.mjs";
+import { isDureAppBundle, performComputerInput } from "./computer-input.mjs";
+
+/** `dure computer menu`: as activate, type and key, one process, picked by
+ * its unix ID, is judged and then clicked by that ID, and never a Dure app.
+ * `osa` runs AppleScript and answers its output; `fail` stops with a message. */
+export function clickMacMenu({ app, menu, item }, osa, fail) {
+  const quote = (text) => String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const ids = osa(`tell application "System Events" to get unix id of every process whose name is "${quote(app)}"`)
+    .split(/,\s*/).filter(Boolean).map(Number);
+  if (ids.length === 0) fail("computer_app_not_running: No running app matches the target. Open it first, then retry.");
+  if (ids.length !== 1 || !Number.isSafeInteger(ids[0]) || ids[0] <= 1) {
+    fail(`computer_app_ambiguous: Several running apps are named ${app}: ${ids.join(", ")}.`);
+  }
+  const target = `first process whose unix id is ${ids[0]}`;
+  if (isDureAppBundle(osa(`tell application "System Events" to get bundle identifier of ${target}`))) {
+    fail("computer_target_refused: dure computer sends no input to Dure's own windows; ask the person to answer them.");
+  }
+  osa(`tell application "System Events" to tell ${target} to click menu item "${quote(item)}" of menu "${quote(menu)}" of menu bar 1`);
+}
 
 // This adapter runs in JXA, not Node. No target is launched or resolved again by
 // name after selection. NSRunningApplication.launchDate can be nil, so use the

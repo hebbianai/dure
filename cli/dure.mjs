@@ -3867,22 +3867,7 @@ async function cmdComputer(opts) {
     }
     case "menu": {
       const { menu, item } = opts;
-      // As activate, type and key: one process, picked by its unix ID, is
-      // judged and then clicked by that ID, and never a Dure app.
-      const { isDureAppBundle } = await import("./lib/computer-input.mjs");
-      const ids = osa(`tell application "System Events" to get unix id of every process whose name is "${esc(app)}"`)
-        .split(/,\s*/).filter(Boolean).map(Number);
-      if (ids.length === 0) fail("computer_app_not_running: No running app matches the target. Open it first, then retry.");
-      if (ids.length !== 1 || !Number.isSafeInteger(ids[0]) || ids[0] <= 1) {
-        fail(`computer_app_ambiguous: Several running apps are named ${app}: ${ids.join(", ")}.`);
-      }
-      const target = `first process whose unix id is ${ids[0]}`;
-      if (isDureAppBundle(osa(`tell application "System Events" to get bundle identifier of ${target}`))) {
-        fail("computer_target_refused: dure computer sends no input to Dure's own windows; ask the person to answer them.");
-      }
-      osa(
-        `tell application "System Events" to tell ${target} to click menu item "${esc(item)}" of menu "${esc(menu)}" of menu bar 1`,
-      );
+      (await import("./lib/macos-computer-input.mjs")).clickMacMenu({ app, menu, item }, osa, fail);
       process.stdout.write(`\x1b[32m✓\x1b[0m ${app}: ${menu} > ${item}\n`);
       return;
     }
