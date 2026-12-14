@@ -29,6 +29,7 @@ import {
 } from "./homeFixture";
 import { applyQaLanguage } from "./language";
 import { applyQaStore } from "./store";
+import { watchTextSize } from "../src/textSize";
 
 // `?ended=none|few|many` picks how many agents ended, `&idle=none|few|many`
 // how many rest for over an hour (many is the founder's catchtype case) and
@@ -51,6 +52,7 @@ import { applyQaStore } from "./store";
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 await applyQaStore(query);
+watchTextSize();
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
 const served = asServed(

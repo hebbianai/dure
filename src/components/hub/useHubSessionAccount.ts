@@ -29,6 +29,7 @@ import { usageRecent } from "@/lib/ipc";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { hubSessionAccountResult } from "@/lib/ipc/system";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
+import { refreshWhenBehind } from "@/lib/usage/accountReadingsBehind";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
@@ -47,8 +48,13 @@ export function useHubSessionAccount(): void {
 				useStore.getState().agents.find((agent) => agent.id === agentId),
 			accounts: () => useStore.getState().accounts,
 			projects: () => useStore.getState().projects,
-			// The window the desktop selector reads when it opens.
-			usage: () => usageRecent(5),
+			// The window the desktop selector reads when it opens. Readings
+			// behind the check's schedule are checked again, as when the
+			// desktop selector opens; the phone's next reading shows them.
+			usage: (provider) => {
+				void refreshWhenBehind(provider).catch(() => {});
+				return usageRecent(5);
+			},
 			agentRan: async (backendProfileId, provider) =>
 				(await createAccountRecoveryClient(backendProfileId).get(provider))
 					.agentRan,

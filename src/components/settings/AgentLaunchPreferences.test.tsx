@@ -82,7 +82,7 @@ describe("AgentLaunchPreferences", () => {
 			{
 				route: { kind: "selected", profileId: "local" },
 				operation: "provider_launch_defaults.get",
-				body: { schemaVersion: 1 },
+				body: { schemaVersion: 2 },
 			},
 		);
 		await act(async () => {

@@ -11,7 +11,7 @@
   margin: 0 12px;
   padding: 4px 0 4px 8px;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 .phone-update__mark {
@@ -35,7 +35,7 @@
   border: 0;
   background: none;
   color: var(--foreground);
-  font: 500 13px/18px var(--font-ui);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
   -webkit-tap-highlight-color: transparent;
 }
 

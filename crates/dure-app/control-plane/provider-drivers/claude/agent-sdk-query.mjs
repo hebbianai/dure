@@ -572,27 +572,15 @@ function resultSummary(message, sdkUserMessageId, assistantError, usageLimitPref
 	});
 }
 
-/** Whether a result ends a turn Claude started itself and leaves the host's
- * turn unanswered. Claude runs such turns between the host's, chiefly when a
- * background task it started reports back; their result names that provenance
- * (`origin`, such as a task notification) and none of the host turn's prompts.
- * The host never stamps an origin on the prompts it sends. A host prompt that
- * reaches Claude during such a turn waits for a turn of its own unless a tool
- * boundary is still ahead; there Claude folds it into its own turn, whose
- * result then answers the host turn too. */
-function providerInitiatedResult(message, turn) {
-	const origin = message.origin;
-	if (
-		!origin ||
-		typeof origin !== "object" ||
-		Array.isArray(origin) ||
-		typeof origin.kind !== "string" ||
-		origin.kind === "human"
-	) {
-		return false;
-	}
-	if (!turn) return true;
-	return !turn.prompts.has(message.user_message_uuid) && turn.prompts.someWaiting();
+/** Whether a result ends a turn Claude ran on its own rather than the host's.
+ * Claude runs such turns between the host's: a background task it started
+ * reports back, or a wakeup it scheduled fires. Their result names none of
+ * the host's prompts, and one with no host turn open is always Claude's own.
+ * A host prompt that reaches Claude during such a turn waits for a turn of
+ * its own unless a tool boundary is still ahead; there Claude folds it into
+ * its own turn, whose result then answers the host turn too. */
+function ownTurnResult(message, turn) {
+	return !turn?.prompts.answeredBy(message.user_message_uuid);
 }
 
 function mainToolResultBlocks(message) {
@@ -607,6 +595,34 @@ function mainToolResultBlocks(message) {
 					block.type === "tool_result",
 			)
 		: [];
+}
+
+/** The results, in a main-thread user message, of the tool calls the turn
+ * started. A call Claude started in a turn of its own, before the host turn
+ * began, is not the turn's; its result stays provider evidence. */
+function turnToolResults(message, turn) {
+	const blocks = mainToolResultBlocks(message);
+	const results = blocks.flatMap((block) => {
+		const toolCallId = operationToken(block.tool_use_id, "tool_call_id_invalid");
+		const tool = turn.tools.get(toolCallId);
+		return tool ? [{ block, tool, toolCallId }] : [];
+	});
+	const resultOverride =
+		blocks.length === 1 && results.length === 1 && message.tool_use_result !== undefined
+			? jsonValue(message.tool_use_result, "tool_output_invalid")
+			: undefined;
+	return results.map(({ block, tool, toolCallId }) =>
+		fitToolEventPayload("tool_result", {
+			...tool,
+			isError: toolResultError(block.is_error),
+			output:
+				resultOverride === undefined
+					? jsonValue(block.content ?? null, "tool_output_invalid")
+					: resultOverride,
+			parentToolUseId: null,
+			toolCallId,
+		}),
+	);
 }
 
 function interruptMessageIds(value, reason) {
@@ -1125,28 +1141,9 @@ export function createClaudeAgentSdkQueryFactory({
 				return;
 			}
 			if (message.type === "user" && activeTurn) {
-				const resultBlocks = mainToolResultBlocks(message);
-				if (resultBlocks.length > 0) {
+				const completed = turnToolResults(message, activeTurn);
+				if (completed.length > 0) {
 					activeTurn.finalAssistantTextBlock = null;
-					const resultOverride =
-						resultBlocks.length === 1 && message.tool_use_result !== undefined
-							? jsonValue(message.tool_use_result, "tool_output_invalid")
-							: undefined;
-					const completed = resultBlocks.map((block) => {
-						const toolCallId = operationToken(block.tool_use_id, "tool_call_id_invalid");
-						const tool = activeTurn.tools.get(toolCallId);
-						if (!tool) throw adapterError("tool_result_without_start");
-						return fitToolEventPayload("tool_result", {
-							...tool,
-							isError: toolResultError(block.is_error),
-							output:
-								resultOverride === undefined
-									? jsonValue(block.content ?? null, "tool_output_invalid")
-									: resultOverride,
-							parentToolUseId: null,
-							toolCallId,
-						});
-					});
 					for (const result of completed) {
 						activeTurn.tools.delete(result.toolCallId);
 						emit("tool_result", result);
@@ -1173,13 +1170,12 @@ export function createClaudeAgentSdkQueryFactory({
 					);
 				}
 			}
-			if (message.type === "result" && providerInitiatedResult(message, activeTurn)) {
-				// Claude's own turn ended before it took up every host prompt; its
-				// result stays provider evidence. Claude answers a prompt still
-				// queued in a later turn, so the active turn stays open.
+			if (message.type === "result" && ownTurnResult(message, activeTurn)) {
+				// Claude's own turn ended; its result stays provider evidence.
+				// Claude answers a host prompt still queued in a later turn, so
+				// an active turn stays open for it.
 				if (activeTurn) awaitLaterAnswer(activeTurn);
 			} else if (message.type === "result") {
-				if (!activeTurn) throw adapterError("result_without_turn");
 				const turn = activeTurn;
 				if (
 					message.user_message_uuid !== undefined &&

@@ -1,6 +1,6 @@
 // The one rule for how a configured SSH backend stands against this app
-// (#1751). The title bar warns only about an outdated backend; Settings →
-// Backends shows every status.
+// (#1751). The title bar warns about a replaced or an outdated backend;
+// Settings → Backends shows every status.
 //
 // A backend is outdated when its profile lacks a capability this app can ask
 // a backend for, or a protocol this app speaks, or when it runs a release
@@ -8,7 +8,9 @@
 // none of that only has an update available. One on a newer release than the
 // app is never outdated: what it lacks then is the app's to catch up with,
 // and the app updates itself. One the app got no answer from can't be
-// reached, whatever its profile lacks.
+// reached, whatever its profile lacks. One that another generation replaced
+// on its host must be pinned again before anything else can be said of it
+// (#1932).
 
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
@@ -24,7 +26,7 @@ export const MINIMUM_BACKEND_RELEASE = "0.2.95";
 export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 	readonly profileId: string;
 } & (
-		| { readonly kind: "checking" | "unreachable" }
+		| { readonly kind: "checking" | "unreachable" | "replaced" }
 		| {
 				readonly kind: "outdated";
 				/** `features`: it lacks something this app asks for. `fix`: it runs
@@ -41,8 +43,8 @@ export function backendStatus(
 	appVersion: string,
 ): BackendStatus {
 	const base = { profileId: profile.id, remote };
-	if (observation.state === "unreachable")
-		return { ...base, kind: "unreachable" };
+	if (observation.state === "unreachable" || observation.state === "replaced")
+		return { ...base, kind: observation.state };
 	const version = observation.state === "reported" ? observation.version : null;
 	if (version !== null && !isNewerVersion(appVersion, version))
 		return { ...base, kind: "current", version };
@@ -58,10 +60,11 @@ export function backendStatus(
 /** Which statuses need the person first; "Checking…" settles by itself. */
 const ATTENTION_ORDER: Record<BackendStatus["kind"], number> = {
 	outdated: 0,
-	unreachable: 1,
-	behind: 2,
-	current: 3,
-	checking: 4,
+	replaced: 1,
+	unreachable: 2,
+	behind: 3,
+	current: 4,
+	checking: 5,
 };
 
 /** Backends in the order a person deals with them: by status, then by name,
@@ -119,6 +122,7 @@ function parseStatus(value: unknown): BackendStatus | undefined {
 	switch (entry.kind) {
 		case "checking":
 		case "unreachable":
+		case "replaced":
 			return { ...base, kind: entry.kind };
 		case "outdated":
 			return (entry.reason === "features" || entry.reason === "fix") &&

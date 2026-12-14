@@ -45,7 +45,6 @@
 				"mkfifo",
 				"flock",
 				"dpkg-deb",
-				"readelf",
 				"wmctrl",
 				"xdotool",
 				"import",

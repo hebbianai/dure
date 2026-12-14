@@ -17,6 +17,7 @@ on:
       - .github/workflows/linux-desktop.yml
       - .github/workflows/linux-desktop-build.yml
       - scripts/install-dure-cli.mjs
+      - scripts/lib/packaged-node.mjs
       - scripts/linux-desktop-supply.mjs
       - scripts/linux-release-packages.mjs
       - scripts/qa/linux-package-smoke.sh
