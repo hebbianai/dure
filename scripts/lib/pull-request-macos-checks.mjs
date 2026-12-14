@@ -31,6 +31,7 @@ export const MACOS_MODULE_FILES = Object.freeze([
   "src-tauri/src/remote_hmux_install/macos_ssh_smoke.rs",
   "src-tauri/src/share.rs",
   "src-tauri/src/shell_corner.rs",
+  "src-tauri/src/ssh/liveness.rs",
   "src-tauri/src/team/keystore.rs",
   "src-tauri/src/team/presence_macos.rs",
   "src-tauri/src/traffic_lights.rs",
