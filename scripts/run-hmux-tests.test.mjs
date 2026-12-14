@@ -665,11 +665,13 @@ describe("Hmux test guardian", () => {
       "-p hmux-runtime -p hmux-host --features hmux-runtime/terminal-state-stream,hmux-host/ghostty-core";
     expect(commands[prebuild]).toContain(selection);
     const targets = (command) => [...command.matchAll(/--(?:test|bin) \S+|--lib/g)].map(([target]) => target);
-    const later = commands
-      .slice(prebuild + 1)
-      .filter((command) => /--features (?:terminal-state-stream|\S*ghostty-core)/.test(command));
+    const usesFeatures = (command) => /--features (?:terminal-state-stream|\S*ghostty-core)/.test(command);
+    // No feature run comes before it, and every one after it names what it runs.
+    expect(commands.slice(0, prebuild).filter(usesFeatures)).toEqual([]);
+    const later = commands.slice(prebuild + 1).filter(usesFeatures);
     expect(later.length).toBeGreaterThan(0);
     for (const command of later) {
+      expect(targets(command), command).not.toEqual([]);
       for (const target of targets(command)) expect(targets(commands[prebuild]), command).toContain(target);
       if (command.includes("--lib")) expect(command).toContain(selection);
     }
