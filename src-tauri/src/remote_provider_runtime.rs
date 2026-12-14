@@ -162,7 +162,7 @@ fn claude_publication_plan(
         0o700,
         true,
     )?;
-    let mut document = managed_hook_rendering::claude_settings(hook.exact_path.as_str());
+    let mut document = dure_app::claude_managed_hook_settings_v1(hook.exact_path.as_str());
     let serde_json::Value::Object(managed) = &mut document else {
         return Err(
             "remote_provider_integration_invalid: managed settings are not an object".into(),

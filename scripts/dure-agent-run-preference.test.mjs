@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  agentRunExitCode, collectAgentRun, resolveAgentRunInteractionPreference, resolveAgentRunInterface,
+  agentRunExitCode, collectAgentRun, interactionFallbackNotice, resolveAgentRunInteractionPreference,
+  resolveAgentRunInterface,
 } from "../cli/lib/agent-run.mjs";
 import { AppControlClientError } from "../cli/lib/app-control-client.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
@@ -109,13 +110,10 @@ describe("Agent Run pane preference", () => {
 });
 
 describe("Agent Run interface selection", () => {
-  const terminalRefusal = () => new BackendTransportError("backend_transport_remote_error", {
-    details: {
-      code: "agent_spawn_provider_preflight_failed",
-      reasonCode: "provider_runtime_integration_unavailable",
-      disposition: "retry_same",
-    },
-  });
+  const terminalRefusal = (reasonCode = "provider_runtime_integration_unavailable") =>
+    new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "agent_spawn_provider_preflight_failed", reasonCode, disposition: "retry_same" },
+    });
 
   function structuredPreview(body) {
     const value = receipt(body);
@@ -127,12 +125,12 @@ describe("Agent Run interface selection", () => {
   }
 
   /** A backend whose host has no terminal integration but runs chat, like an SSH host without the app. */
-  function chatOnlyBackend({ chat = true } = {}) {
+  function chatOnlyBackend({ chat = true, refusal } = {}) {
     let preview;
     let previewBody;
     return vi.fn(async (_profile, envelope) => {
       if (envelope.operation === "agent_spawn.preview") {
-        if (envelope.body.interactionPreference === "native_cli") throw terminalRefusal();
+        if (envelope.body.interactionPreference === "native_cli") throw terminalRefusal(refusal);
         previewBody = envelope.body;
         preview = chat ? structuredPreview(previewBody) : canonicalNativeReceipt(previewBody);
       }
@@ -167,6 +165,32 @@ describe("Agent Run interface selection", () => {
     expect(result.previews[0][1].body.interactionPreference).toBe("native_cli");
     expect(result.previews[1][1].body).not.toHaveProperty("interactionPreference");
     expect(result.previews[1][1].body.idempotencyKey).toBe(result.previews[0][1].body.idempotencyKey);
+  });
+
+  // A host whose backend publishes Claude's integration but has no claude
+  // CLI on its PATH still runs the chat runtime, which brings its own.
+  it("starts a pane's Terminal default in chat when the host has no CLI for the terminal", async () => {
+    const result = await run({ descriptor, presenting: true }, chatOnlyBackend({ refusal: "provider_executable_unavailable" }));
+    expect(result.report.receipt.plan.launch.interactionProfile).toBe("structured_protocol");
+    expect(result.interactionFallback).toEqual({
+      from: "native_cli", to: "structured_protocol", reasonCode: "provider_executable_unavailable",
+    });
+  });
+
+  it.each([
+    ["provider_runtime_integration_unavailable", "has no Dure-managed terminal integration for claude"],
+    ["provider_executable_unavailable", "has no claude CLI for a terminal session"],
+  ])("says why a %s fallback started in chat", (reasonCode, missing) => {
+    const notice = interactionFallbackNotice({ from: "native_cli", to: "structured_protocol", reasonCode }, "claude");
+    expect(notice).toBe(`The execution host ${missing}, so this Run uses its chat runtime instead. ` +
+      "Pass --runtime terminal to require a terminal session.\n");
+  });
+
+  it("does not fall back to chat for a check chat would fail too", async () => {
+    const result = await run({ descriptor, presenting: true }, chatOnlyBackend({ refusal: "permission_mode_unsupported" }));
+    expect(result.previews).toHaveLength(1);
+    expect(result.interactionFallback).toBeUndefined();
+    expect(result.report.error).toMatchObject({ reasonCode: "permission_mode_unsupported" });
   });
 
   it("gives the same Run headless and inside a pane", async () => {
