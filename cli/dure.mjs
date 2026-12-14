@@ -4619,7 +4619,12 @@ async function main() {
   }
   if (cmd === "notify" || (cmd === "help" && rest[0] === "notify")) {
     const { runNotifyCommand } = await import("./lib/notify-command.mjs");
-    process.exitCode = await runNotifyCommand(cmd === "help" ? ["--help"] : rest, { loadDescriptor: loadServer });
+    process.exitCode = await runNotifyCommand(cmd === "help" ? ["--help"] : rest, {
+      loadDescriptor: loadServer,
+      // This host's own backend as its catalog records it, which takes
+      // notices once it lists them. Reading it never starts the service.
+      loadBackend: async () => (await import("./lib/session-query-collector.mjs")).recordedLocalBackend(),
+    });
     return;
   }
   if (cmd === "send" || (cmd === "help" && rest[0] === "send")) {

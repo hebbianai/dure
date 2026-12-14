@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { isUnseenCharacter } from "../cli/lib/notify-command.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport-error.mjs";
+import { isUnseenCharacter, runNotifyCommand } from "../cli/lib/notify-command.mjs";
 
 const cli = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const cleanups = [];
@@ -194,5 +195,117 @@ describe("dure notify", () => {
     expect(result.stderr).toContain("host that runs only the Dure backend");
     expect(result.stderr).toContain("your phone");
     expect(result.stderr).toContain(issue);
+  });
+});
+
+/** `dure notify` with this host's backend, as `runNotifyCommand` is given it:
+ * `answer` is the backend's, `app` the running app's descriptor and receipt. */
+function withBackend({ answer, app, capabilities = ["phone_hub.v1"] } = {}) {
+  const backendRequests = [];
+  const appRequests = [];
+  const output = { stdout: "", stderr: "" };
+  const run = (args, environment = {}) => runNotifyCommand(args, {
+    loadDescriptor: () => app?.descriptor ?? null,
+    loadBackend: async () => ({ profile: { id: "local", expected: { capabilities } }, transportOptions: {} }),
+    environment,
+    stdout: (text) => { output.stdout += text; },
+    stderr: (text) => { output.stderr += text; },
+    request: async (request) => {
+      appRequests.push(request);
+      return app.receipt;
+    },
+    requestBackend: async (_profile, request) => {
+      backendRequests.push(request);
+      return answer(request);
+    },
+  });
+  return { run, output, backendRequests, appRequests };
+}
+
+const refusedBy = (code) => () => {
+  throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
+};
+
+const APP = {
+  descriptor: { port: 1, token: "t", capabilities: ["agent.notify_v1"] },
+  receipt: { ...DELIVERED },
+};
+
+describe("dure notify through this host's backend", () => {
+  it("asks the backend first, as the agent this process runs as", async () => {
+    const queued = { schemaVersion: 1, status: "delivered", notice: "n.1", agent: { id: "agent-1", name: "Builder" },
+      desktop: { status: "shown" }, phone: { status: "queued" } };
+    const { run, output, backendRequests, appRequests } = withBackend({ answer: () => ({ result: queued }), app: APP });
+    expect(await run(["Build", "is", "green"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(backendRequests).toEqual([{
+      operation: "phone_hub.notify",
+      body: { schemaVersion: 1, text: "Build is green", sender: { agentId: "agent-1" } },
+      requiredCapabilities: ["phone_hub.v1"],
+    }]);
+    expect(appRequests).toEqual([]);
+    expect(output.stdout).toBe("Delivered from Builder: desktop shown, phone queued.\n");
+
+    const session = withBackend({ answer: () => ({ result: queued }) });
+    await session.run(["hi"], { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" });
+    expect(session.backendRequests[0].body.sender).toEqual({ session: { sessionId: "session-1", workspaceId: "workspace-1" } });
+    const command = withBackend({ answer: () => ({ result: queued }) });
+    await command.run(["hi"]);
+    expect(command.backendRequests[0].body).toEqual({ schemaVersion: 1, text: "hi" });
+  });
+
+  it("takes the app's path when the backend does not take notices, is busy or out of reach", async () => {
+    for (const answer of [
+      refusedBy("backend_operation_unsupported"),
+      refusedBy("recovering"),
+      refusedBy("backend_busy"),
+      () => { throw new BackendTransportError("backend_transport_unavailable"); },
+    ]) {
+      const { run, backendRequests, appRequests } = withBackend({ answer, app: APP });
+      expect(await run(["hi"])).toBe(0);
+      expect(backendRequests).toHaveLength(1);
+      expect(appRequests.map((request) => request.body)).toEqual([{ message: "hi" }]);
+    }
+    const older = withBackend({ answer: () => { throw new Error("not asked"); }, app: APP, capabilities: [] });
+    expect(await older.run(["hi"])).toBe(0);
+    expect(older.backendRequests).toEqual([]);
+  });
+
+  it("reports what the backend refused, and asks no app", async () => {
+    const invalid = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
+    expect(await invalid.run(["hi", "--json"])).toBe(2);
+    expect(JSON.parse(invalid.output.stderr).error.code).toBe("phone_hub_notice_invalid");
+    expect(invalid.appRequests).toEqual([]);
+    const unavailable = withBackend({ answer: refusedBy("phone_hub_notice_unavailable"), app: APP });
+    expect(await unavailable.run(["hi"])).toBe(1);
+    expect(unavailable.appRequests).toEqual([]);
+    const limited = withBackend({ answer: () => ({ result: { status: "rate_limited", retryAfterMs: 4_000,
+      agent: null, desktop: { status: "not_sent", reason: "rate_limited" },
+      phone: { status: "not_sent", reason: "rate_limited" } } }), app: APP });
+    expect(await limited.run(["hi"])).toBe(1);
+    expect(limited.output.stdout).toBe("Rate limited; nothing was shown. Try again in 4 s.\n");
+    expect(limited.appRequests).toEqual([]);
+  });
+
+  it("lets an app from before the notice feed show what the backend told no app", async () => {
+    const noApp = (phone) => () => ({ result: { status: phone.status === "queued" ? "delivered" : "not_delivered",
+      notice: "n.2", agent: null, desktop: { status: "not_sent", reason: "no_app" }, phone } });
+    const notSent = { status: "not_sent", reason: "no_push_service" };
+
+    const shown = withBackend({ answer: noApp(notSent), app: APP });
+    expect(await shown.run(["hi", "--json"])).toBe(0);
+    expect(shown.appRequests).toHaveLength(1);
+    expect(JSON.parse(shown.output.stdout)).toMatchObject({
+      status: "delivered", notice: "n.2", desktop: { status: "shown" }, phone: notSent,
+    });
+
+    const phoneOnly = withBackend({ answer: noApp({ status: "queued" }) });
+    expect(await phoneOnly.run(["hi"])).toBe(0);
+    expect(phoneOnly.output.stdout).toBe("Delivered from a command: desktop not sent (no_app), phone queued.\n");
+
+    const nobody = withBackend({ answer: noApp(notSent) });
+    expect(await nobody.run(["hi", "--json"])).toBe(1);
+    const refused = JSON.parse(nobody.output.stderr);
+    expect(refused.error.code).toBe("client_unavailable");
+    expect(refused.error.receipt.notice).toBe("n.2");
   });
 });
