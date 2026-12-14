@@ -19,7 +19,57 @@ interface CensusState {
   banner?: string | Notice;
 }
 
-/** One census owner for explicit full reads and foreground Home catalog reads. */
+/**
+ * One source's reads, one pass at a time.
+ *
+ * A request joins the running pass when that pass answers it: the pass began
+ * in the current epoch, and is explicit if the request is. Any other request
+ * is answered by a single pass queued behind it, which every such request
+ * shares. The promise settles once nothing is running or queued.
+ */
+function createFlight(options: {
+  epoch: () => number;
+  live: () => boolean;
+  run: (explicit: boolean) => Promise<void>;
+  settled?: () => void;
+}): { request: (explicit: boolean) => Promise<void>; busy: () => boolean } {
+  let done: Promise<void> | undefined;
+  let running = { epoch: 0, explicit: false };
+  let queued: boolean | undefined;
+  function request(explicit: boolean): Promise<void> {
+    if (done) {
+      if (running.epoch !== options.epoch() || (explicit && !running.explicit)) {
+        queued = queued === true || explicit;
+      }
+      return done;
+    }
+    queued = explicit;
+    done = (async () => {
+      while (queued !== undefined && options.live()) {
+        running = { epoch: options.epoch(), explicit: queued };
+        queued = undefined;
+        await options.run(running.explicit);
+      }
+    })().finally(() => {
+      done = undefined;
+      queued = undefined;
+      options.settled?.();
+    });
+    return done;
+  }
+  return { request, busy: () => done !== undefined };
+}
+
+/**
+ * One census owner for the phone's two sources of sessions: the paired
+ * computers' Hubs, and the phone's own direct SSH census of its stored servers.
+ *
+ * Each source is its own flight. An explicit read ends its spinner when the
+ * Hubs answer — the direct census can wait out every unroutable server's
+ * dial, and its reports are merged whenever they land. Only a phone without a
+ * Hub waits on the direct census. `hubs` is the read for flows that need only
+ * what the Hubs list: an agent just started, an alert's row, a setting's row.
+ */
 export function createSessionCensus(options: {
   root: HTMLElement;
   current: () => CensusState;
@@ -28,49 +78,57 @@ export function createSessionCensus(options: {
   detached: () => void;
   publish: (patch: Partial<CensusState>, background: boolean, visible: boolean) => void;
   reconcile: (publish: (patch: Partial<CensusState>) => void) => Promise<void>;
-}): { refresh: () => Promise<void>; sync: () => void; dispose: () => void } {
+}): { refresh: () => Promise<void>; hubs: () => Promise<void>; sync: () => void; dispose: () => void } {
   const page = options.root.ownerDocument;
   const viewport = window;
   let disposed = false;
   let suspended = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let inFlight: Promise<void> | undefined;
-  let fullInFlight = false;
-  let fullRequested = false;
-  let flightEpoch = 0;
 
   const active = () => !disposed && !suspended && options.root.isConnected &&
     page.visibilityState !== "hidden" && options.home();
+  const live = () => !disposed;
   const clearTimer = () => {
     clearTimeout(timer);
     timer = undefined;
   };
+  const hubFlight = createFlight({ epoch: options.epoch, live, run: readHubs, settled: sync });
+  const serverFlight = createFlight({ epoch: options.epoch, live, run: readServers });
+
   function sync(): void {
     if (!active()) {
       clearTimer();
       return;
     }
-    if (timer !== undefined || inFlight || options.current().hubs.length === 0) return;
+    if (timer !== undefined || hubFlight.busy() || options.current().hubs.length === 0) return;
     // ponytail: desktop-local and desktop-SSH sessions share the Hub catalog.
     // Read it 2s after completion while Home is visible. The Hub currently
     // offers snapshots, not a watch; keep one request in flight and leave
     // direct SSH (including failed auth) explicit-only.
     timer = setTimeout(() => {
       timer = undefined;
-      if (active()) void request(false);
+      if (active()) void hubFlight.request(false);
     }, 2_000);
   }
 
-  async function run(full: boolean): Promise<void> {
+  /**
+   * Publishing for one pass, fenced: nothing lands once the census is
+   * disposed or detached, or the epoch it began in has passed.
+   */
+  function fence(explicit: boolean) {
     const epoch = options.epoch();
     const startedVisible = active();
     const valid = () => !disposed && options.root.isConnected && epoch === options.epoch();
     const publish = (patch: Partial<CensusState>) => {
-      if (valid()) options.publish(patch, !full || (startedVisible && !active()), active());
+      if (valid()) options.publish(patch, !explicit || (startedVisible && !active()), active());
     };
-    const hubs = options.current().hubs;
+    return { valid, publish };
+  }
+
+  async function readHubs(explicit: boolean): Promise<void> {
+    const { valid, publish } = fence(explicit);
     let revoked = false;
-    const probes = hubs.map(async (hub) => {
+    await Promise.all(options.current().hubs.map(async (hub) => {
       let probe: HubProbe | undefined;
       let failure = "";
       try {
@@ -97,65 +155,48 @@ export function createSessionCensus(options: {
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: failure };
       const patch = { hubSessions: sessions, hubLayouts: layouts, hubErrors };
-      if (full || JSON.stringify(patch) !== JSON.stringify({
+      if (explicit || JSON.stringify(patch) !== JSON.stringify({
         hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
-    });
-    if (full) {
-      try {
-        const reports = await ipc.takeSessionCensus();
-        publish({
-          reports,
-          serverListings: rememberListings(options.current().serverListings, reports),
-          hostChecks: Object.fromEntries(reports.map((report) => [report.server_id,
-            { reachable: report.outcome.state === "listed", checkedAt: Date.now() }])),
-        });
-      } catch (error) {
-        publish({ banner: describeError(error) });
-      }
-    }
-    // Keep the flight (and explicit refresh indicator) until every source has
-    // settled. Pairing reconciliation runs last so no late answer can restore
-    // a catalog that the native authority has revoked.
-    await Promise.all(probes);
-    if (!valid()) return;
-    if (revoked) {
-      // The native refusal already revoked its paired records. Read that
-      // authority again; hand-entered SSH hosts and preferences stay intact.
-      await options.reconcile(publish);
-      publish({ hubSessions: {}, banner: t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다") });
-    }
-    if (full) publish({ censusBusy: false });
+    }));
+    if (!valid() || !revoked) return;
+    // Pairing reconciliation runs after every Hub has settled, so no late
+    // catalog can restore one the native authority has revoked. The native
+    // refusal already revoked its paired records; read that authority again.
+    // Hand-entered SSH hosts and preferences stay intact.
+    await options.reconcile(publish);
+    publish({ hubSessions: {}, banner: t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다") });
   }
 
-  function request(full: boolean): Promise<void> {
-    if (disposed) return Promise.resolve();
-    clearTimer();
-    if (inFlight) {
-      // An explicit full refresh must not be reduced to the Hub-only pass
-      // already running. Coalesce callers into one following full pass.
-      if (full && (!fullInFlight || flightEpoch !== options.epoch())) {
-        fullRequested = true;
-        options.publish({ censusBusy: true, banner: undefined }, false, active());
-      }
-      return inFlight;
+  async function readServers(): Promise<void> {
+    const { publish } = fence(true);
+    try {
+      const reports = await ipc.takeSessionCensus();
+      publish({
+        reports,
+        serverListings: rememberListings(options.current().serverListings, reports),
+        hostChecks: Object.fromEntries(reports.map((report) => [report.server_id,
+          { reachable: report.outcome.state === "listed", checkedAt: Date.now() }])),
+      });
+    } catch (error) {
+      publish({ banner: describeError(error) });
     }
-    fullInFlight = full;
-    flightEpoch = options.epoch();
-    if (full) options.publish({ censusBusy: true, banner: undefined }, false, active());
-    inFlight = (async () => {
-      do {
-        fullRequested = false;
-        await run(fullInFlight);
-        fullInFlight = true;
-        flightEpoch = options.epoch();
-      } while (fullRequested && !disposed);
-    })().finally(() => {
-      inFlight = undefined;
-      sync();
-    });
+  }
+
+  /**
+   * An explicit read: the Hubs, and with `direct` the direct census too. Its
+   * spinner, and the promise, end when the Hubs answer, or when the direct
+   * census does on a phone without a Hub. A direct census already asking
+   * is joined rather than asked twice.
+   */
+  function read(direct: boolean): Promise<void> {
+    const hubs = options.current().hubs.length > 0;
+    if (disposed || (!hubs && !direct)) return Promise.resolve();
     clearTimer();
-    return inFlight;
+    const { publish } = fence(true);
+    options.publish({ censusBusy: true, banner: undefined }, false, active());
+    const servers = direct ? serverFlight.request(true) : Promise.resolve();
+    return (hubs ? hubFlight.request(true) : servers).then(() => publish({ censusBusy: false }));
   }
 
   const hide = () => { suspended = true; sync(); };
@@ -179,5 +220,5 @@ export function createSessionCensus(options: {
     viewport.removeEventListener("pagehide", hide);
     viewport.removeEventListener("pageshow", show);
   }
-  return { refresh: () => request(true), sync, dispose };
+  return { refresh: () => read(true), hubs: () => read(false), sync, dispose };
 }

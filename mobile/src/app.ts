@@ -1105,7 +1105,10 @@ export function startApp(root: HTMLElement): () => void {
     publish: publishHome,
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); },
   });
+  /** Every source: the Hubs and the phone's direct SSH census. */
   const census = sessionCensus.refresh;
+  /** What the Hubs list, for flows about one of their agents. */
+  const readHubs = sessionCensus.hubs;
   /** The last answers of home's recently finished agents, read from their computers. */
   const finalResponses = createFinalResponseReader({
     read: (card, after) => {
@@ -2307,7 +2310,7 @@ export function startApp(root: HTMLElement): () => void {
         },
       }));
       // The row's account line comes from the catalog; ask for it again.
-      if (answer.outcome !== "refused") void census();
+      if (answer.outcome !== "refused") void readHubs();
     } catch (error) {
       updateAccountSheet(sessionId, (current) => ({
         ...current,
@@ -2333,12 +2336,12 @@ export function startApp(root: HTMLElement): () => void {
       refusal = describeError(error);
     }
     try {
-      await census();
+      await readHubs();
       // The computer answers just before it republishes its catalog; when
       // this read came first, the next one carries the change.
-      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await census();
+      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await readHubs();
     } finally {
-      // A full read clears the banner, its own place for a failure, so the
+      // A read clears the banner, its own place for a failure, so the
       // refusal is shown once the reads are done.
       if (refusal !== undefined) setState({ banner: refusal });
     }
@@ -2585,7 +2588,7 @@ export function startApp(root: HTMLElement): () => void {
 
   async function openStartedAgent(hubId: string, sessionId: string): Promise<void> {
     setState({ screen: { kind: "home" } });
-    await census();
+    await readHubs();
     const hub = state.hubSessions[hubId];
     const session = hub?.sessions.find((candidate) => candidate.session_id === sessionId);
     if (!hub || !session) {
@@ -2686,7 +2689,7 @@ export function startApp(root: HTMLElement): () => void {
       && screen.source.id === activation.hub && screen.session.session_id === activation.sessionId)) return;
     let row = activatedRow(listedRows(), activation);
     if (!row) {
-      await census();
+      await readHubs();
       if (disposed || state.screen !== screen) return;
       row = activatedRow(listedRows(), activation);
     }
@@ -2707,7 +2710,7 @@ export function startApp(root: HTMLElement): () => void {
     let card = activatedApproval(projectedHome().needsYou, activation);
     if (!card) {
       const screen = state.screen;
-      await census();
+      await readHubs();
       if (disposed || state.screen !== screen) return;
       card = activatedApproval(projectedHome().needsYou, activation);
     }
@@ -4256,7 +4259,7 @@ export function startApp(root: HTMLElement): () => void {
       },
       send: ipc.hubAgentApprovalAnswer,
     });
-    if (landed && !disposed) void census();
+    if (landed && !disposed) void readHubs();
   }
 
   /** Whose chat a session screen shows, or none for a terminal-only session. */
@@ -4892,7 +4895,10 @@ export function startApp(root: HTMLElement): () => void {
     if (disposed) return;
     await refresh();
     if (disposed) return;
-    if (state.servers.length > 0 || state.hubs.length > 0) await census();
+    if (state.servers.length > 0 || state.hubs.length > 0) void census();
+    // Alerts come from the Hubs, so only their first read is waited on; it
+    // joins the one just started, and the direct SSH census goes on.
+    await readHubs();
     if (disposed) return;
     void syncAlertActions();
     // After the first read, so a tap that launched the app finds its row.
