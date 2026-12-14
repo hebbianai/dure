@@ -84,6 +84,8 @@ export function createSessionCensus(options: {
   let disposed = false;
   let suspended = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Explicit reads not yet answered, in the epoch they began in. */
+  let reading = { epoch: 0, count: 0 };
 
   const active = () => !disposed && !suspended && options.root.isConnected &&
     page.visibilityState !== "hidden" && options.home();
@@ -185,18 +187,26 @@ export function createSessionCensus(options: {
 
   /**
    * An explicit read: the Hubs, and with `direct` the direct census too. Its
-   * spinner, and the promise, end when the Hubs answer, or when the direct
-   * census does on a phone without a Hub. A direct census already asking
-   * is joined rather than asked twice.
+   * promise ends when the Hubs answer, or when the direct census does on a
+   * phone without a Hub; the spinner ends with the epoch's last such read. A
+   * direct census already asking is joined rather than asked twice.
    */
   function read(direct: boolean): Promise<void> {
     const hubs = options.current().hubs.length > 0;
     if (disposed || (!hubs && !direct)) return Promise.resolve();
     clearTimer();
     const { publish } = fence(true);
-    options.publish({ censusBusy: true, banner: undefined }, false, active());
+    const epoch = options.epoch();
+    if (reading.epoch !== epoch) reading = { epoch, count: 0 };
+    reading.count += 1;
     const servers = direct ? serverFlight.request(true) : Promise.resolve();
-    return (hubs ? hubFlight.request(true) : servers).then(() => publish({ censusBusy: false }));
+    const answered = hubs ? hubFlight.request(true) : servers;
+    // After the flights start: this publish redraws, and a redraw with no
+    // Hub read running would arm the background poll's timer.
+    options.publish({ censusBusy: true, banner: undefined }, false, active());
+    return answered.then(() => {
+      if (reading.epoch === epoch && --reading.count === 0) publish({ censusBusy: false });
+    });
   }
 
   const hide = () => { suspended = true; sync(); };

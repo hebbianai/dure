@@ -223,3 +223,40 @@ it("keeps a completed Hub visible when the direct census fails after the refresh
   expect(state.banner).toContain("SSH catalog failed");
   expect(state.censusBusy).toBe(false);
 });
+
+it("keeps the spinner until the last explicit read ends, when a computer is paired during a direct census", async () => {
+  state = { ...state, hubs: [] };
+  const ssh = deferred<ServerReport[]>();
+  const slow = deferred<HubProbe>();
+  native.takeSessionCensus.mockReturnValueOnce(ssh.promise);
+  void census.refresh();
+  await settle();
+  state = { ...state, hubs: [hubs[1]] };
+  native.hubOpen.mockReturnValueOnce(slow.promise);
+  void census.refresh();
+  await settle();
+  ssh.resolve(reports);
+  await settle();
+  expect(state.reports).toEqual(reports);
+  expect(state.censusBusy).toBe(true);
+  slow.resolve(probe);
+  await settle();
+  expect(state.censusBusy).toBe(false);
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
+});
+
+it("arms the background poll two seconds after an explicit read ends, not when it begins", async () => {
+  // As on Home, where every publish redraws and syncs the poll.
+  publish.mockImplementation((patch) => { state = { ...state, ...patch }; census.sync(); });
+  const slow = deferred<HubProbe>();
+  native.hubOpen.mockImplementation((id) => id === "slow" ? slow.promise : Promise.resolve(probe));
+  void census.refresh();
+  await vi.advanceTimersByTimeAsync(1_900);
+  slow.resolve(probe);
+  await settle();
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(native.hubOpen).toHaveBeenCalledTimes(4);
+});
