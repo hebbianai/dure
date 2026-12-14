@@ -24,7 +24,7 @@ export function validSpawnParentAgent(value) {
 /** The agent on a computer that started a Run over its backend profile
  * (`client_outbox.v1`, #1799): that computer's outbox ID and its own Agent
  * ID. A backend records it; nothing reads it yet. */
-function validSpawnParentClient(value) {
+export function validSpawnParentClient(value) {
   return exactKeys(value, ["clientId", "agentId"]) &&
     typeof value.clientId === "string" && /^[a-z0-9-]{16,64}$/.test(value.clientId) &&
     isDureDomainIdV1(value.agentId);
@@ -40,6 +40,16 @@ const RECORDED_PARENTS = Object.freeze({
 export function validRecordedSpawnParents(value) {
   return Object.entries(RECORDED_PARENTS)
     .every(([key, valid]) => value[key] === undefined || valid(value[key]));
+}
+
+/** A Run's parent in the preview fields the backend reads: an agent on a
+ * computer that uses the backend as `parentClient`; a claim as itself where
+ * the backend records claims (`recordsClaims`), otherwise as the parent an
+ * older backend records it as. */
+export function spawnParentRequestFields(parent, recordsClaims) {
+  if (parent === undefined) return {};
+  if (validSpawnParentClient(parent)) return { parentClient: parent };
+  return recordsClaims ? { parentClaim: parent } : spawnParentFields(reportedSpawnParent(parent));
 }
 
 /** A Run's recorded parent — an exact Session or an Agent — in the request

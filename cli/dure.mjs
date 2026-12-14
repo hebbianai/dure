@@ -2145,9 +2145,9 @@ function invalidRunParentOptions(opts) {
  * it can't be resolved. `registry`, the app's Agent list, resolves
  * --parent AGENT. */
 async function resolveCliRunParent(opts, backend, registry, errorKind) {
-  const { resolveRunParent } = await import("./lib/run-parent.mjs");
+  const { resolveRunParentAcrossBackends } = await import("./lib/run-parent.mjs");
   try {
-    return resolveRunParent({
+    return await resolveRunParentAcrossBackends({
       selector: opts.parent,
       workspaceId: opts.parentWorkspace,
       noParent: opts.noParent === true,

@@ -160,7 +160,7 @@ Use `--backend` with a configured backend ID for SSH execution. The selected bac
 
 ## Follow an agent on a remote backend
 
-A Run started with `dure run --backend <ID>` doesn't record the agent that started it as its parent, so child result messages and `dure wait --children` don't follow it. Follow it from your computer by its Agent ID:
+Child result messages and `dure wait --children` don't follow a Run started with `dure run --backend <ID>` yet. Follow it from your computer by its Agent ID:
 
 ```sh
 dure wait <agent-id> --backend <ID>             # its next finished turn
@@ -168,7 +168,22 @@ dure runs response <agent-id> --backend <ID>    # its whole last answer
 dure transcript <agent-id> --backend <ID>       # a chat agent's conversation
 ```
 
-`dure send` reaches it once the app lists it. The other direction doesn't work yet: `dure send` on the remote backend reaches only that backend's own agents, so an agent there can't start a conversation with an agent on your computer. Have it put what you need in its answer.
+`dure send` reaches it once the app lists it. Agents there can message agents on your computer once you consent, as the next section describes.
+
+## Let agents on a remote backend message yours
+
+Agents on a remote backend can leave messages for agents on your computer once you consent, on your computer, for that backend's profile:
+
+```sh
+dure profiles messages <ID> on               # agents of yours that started a Run there
+dure profiles messages <ID> on --scope any   # any of your agents
+dure profiles messages <ID>                  # whether it holds, and what arrived
+dure profiles messages <ID> off              # withdraw it
+```
+
+On a Mac, your computer's backend asks at the system's prompt (Touch ID or your password) and names a code: confirm only a prompt with the code the command shows. On Linux and Windows, run the command in a terminal outside any agent and type the host. Consent holds only while the profile points at the same host, port and user and pins the same host key. An agent of yours that starts a Run with `dure run --backend <ID>` is introduced to that backend, which the default scope opens up.
+
+An agent there sends with `dure send --to-client <agent> <text>`, naming your agent by its Agent ID or name. Your computer reads the message over the profile and puts it in that agent's inbox as untrusted text from the remote agent: it answers and approves nothing, and none of it reaches a terminal. A terminal agent finds it in its inbox; a Chat agent gets it in a turn of its own, only once no question or approval waits for an answer. A message for an agent that isn't on your computer, or that your consent doesn't open up, is reported back as not delivered. That backend may deliver 20 messages at once, then one every 5 seconds and 500 a day; each of your agents gets at most 6 a minute and 30 an hour from it. Withdrawing consent takes back the messages that still wait to start a Chat agent's turn.
 
 ## Update a backend
 

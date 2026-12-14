@@ -122,9 +122,11 @@ since a backend that did not answer may still store the message; read its state 
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
 --to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
 on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
-backend until that computer reads it over the backend profile it holds and puts it in its
-agent's inbox. No computer reads these messages yet, so for now the send is refused and
-nothing is kept. The backend names the sending agent itself, from
+backend, up to 7 days, until that computer reads it over the backend profile it holds, which it
+does only while the person there consents (dure profiles messages on that computer). That
+computer puts it in its agent's inbox as untrusted text, which answers and approves nothing,
+or reports it not delivered. With no such computer the send is refused and nothing is kept.
+The backend names the sending agent itself, from
 the agent this command runs in, so it works only inside an agent of this backend. With
 several such computers, --client names one. Nothing is written to a terminal.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit

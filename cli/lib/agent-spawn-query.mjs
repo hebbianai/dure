@@ -7,12 +7,7 @@ import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from 
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
 import { validProjectPath } from "./project-contract.mjs";
-import {
-  reportedSpawnParent,
-  spawnParentFields,
-  validRecordedSpawnParents,
-  validSpawnParentClaim,
-} from "./contracts/spawn-parent.mjs";
+import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 import {
   checkoutRegistrationMatches,
@@ -202,15 +197,6 @@ export async function readRunConversation({
 
 function backendRecordsParentClaims(backend) {
   return backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_PARENT_CLAIM_CAPABILITY) === true;
-}
-
-/** A parent claim in the preview fields this backend reads: the claim
- * itself, or the parent an older backend records as reported. */
-function spawnParentClaimFields(claim, backend) {
-  if (claim === undefined) return {};
-  return backendRecordsParentClaims(backend)
-    ? { parentClaim: claim }
-    : spawnParentFields(reportedSpawnParent(claim));
 }
 
 /** Whether a Run's request holds the parent recorded for `claim`: the
@@ -1398,7 +1384,7 @@ export async function collectAgentSpawnQuery({
           executionProfile,
           interactionPreference,
           providerConversationRef,
-          parentFields: spawnParentClaimFields(parent, backend),
+          parentFields: spawnParentRequestFields(parent, backendRecordsParentClaims(backend)),
           sendDelivery,
           includePresentationProject: presentationProjectSupported,
           setupCommand,
