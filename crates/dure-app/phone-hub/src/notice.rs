@@ -1,0 +1,394 @@
+//! How many notices (`dure notify`) each sender may send, and the notices a
+//! hub keeps for its phones to read. The app admits its notices by the
+//! budget (`src-tauri/src/agent_notice.rs`), and so does the backend
+//! (`control-plane/src/phone_hub/notices.rs`). The text rules are the
+//! protocol's (`dure_hub_protocol::notice`), since the phone applies them too.
+//!
+//! A sender names itself within the same OS user, so a sender's budget is
+//! fairness between senders. The bound on all of them together is the hub's
+//! ([`HUB_PACE`], and its day, kept by the backend).
+
+use dure_hub_protocol::notice::HubNoticeAnswer;
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// How fast one sender may send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    /// Notices it may send at once before the refill paces it.
+    pub burst: u32,
+    /// One more notice is allowed this long after the last one was spent.
+    pub refill: Duration,
+    /// It never exceeds this many notices in any rolling hour.
+    pub hourly: usize,
+}
+
+/// Each sender's pace: 3 at once, then one every 20 seconds, at most 30 an
+/// hour.
+pub const SENDER_PACE: Pace = Pace {
+    burst: 3,
+    refill: Duration::from_secs(20),
+    hourly: 30,
+};
+
+/// The pace of every notice a hub admits together: 6 at once, then one a
+/// minute. In any hour that is at most 66, so the hour cap never binds; the
+/// day's bound is the backend's.
+pub const HUB_PACE: Pace = Pace {
+    burst: 6,
+    refill: Duration::from_secs(60),
+    hourly: 66,
+};
+
+/// How many notices a hub keeps for its phones to read.
+pub const MAX_KEPT: usize = 64;
+
+/// How long a hub keeps a notice: five minutes of tries to send its push, and
+/// the five minutes the push itself lives.
+pub const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// The most senders whose budgets are kept at once. A new sender is refused
+/// while the table is full, rather than a limit forgotten.
+pub const MAX_SENDERS: usize = 256;
+
+/// One sender's budget: a token bucket for bursts and a rolling hour cap.
+#[derive(Debug)]
+struct Budget {
+    tokens: u32,
+    /// The instant the next token is earned from.
+    refill_from: Instant,
+    /// When each notice in the last hour was spent, oldest first.
+    spent: VecDeque<Instant>,
+}
+
+impl Budget {
+    fn new(pace: Pace, now: Instant) -> Self {
+        Self {
+            tokens: pace.burst,
+            refill_from: now,
+            spent: VecDeque::new(),
+        }
+    }
+
+    fn settle(&mut self, pace: Pace, now: Instant) {
+        while self
+            .spent
+            .front()
+            .is_some_and(|&at| now.saturating_duration_since(at) >= HOUR)
+        {
+            self.spent.pop_front();
+        }
+        if self.tokens >= pace.burst {
+            self.refill_from = now;
+            return;
+        }
+        let elapsed = now.saturating_duration_since(self.refill_from);
+        let earned = elapsed.as_millis() / pace.refill.as_millis().max(1);
+        if earned == 0 {
+            return;
+        }
+        let earned = u32::try_from(earned).unwrap_or(u32::MAX);
+        let tokens = self.tokens.saturating_add(earned);
+        if tokens >= pace.burst {
+            self.tokens = pace.burst;
+            self.refill_from = now;
+        } else {
+            self.tokens = tokens;
+            self.refill_from += pace.refill * earned;
+        }
+    }
+
+    /// As full as a new budget, so forgetting it changes nothing.
+    fn is_fresh(&self, pace: Pace) -> bool {
+        self.tokens >= pace.burst && self.spent.is_empty()
+    }
+
+    /// How long until it is as full as a new one, after [`Self::settle`].
+    fn fresh_in(&self, pace: Pace, now: Instant) -> Duration {
+        let missing = pace.burst.saturating_sub(self.tokens);
+        let refilled = (self.refill_from + pace.refill * missing).saturating_duration_since(now);
+        let forgotten = self.spent.back().map_or(Duration::ZERO, |&last| {
+            (last + HOUR).saturating_duration_since(now)
+        });
+        refilled.max(forgotten)
+    }
+
+    /// How long until one notice is allowed, after [`Self::settle`]: zero
+    /// when it is now.
+    fn wait(&self, pace: Pace, now: Instant) -> Duration {
+        let token_wait = if self.tokens > 0 {
+            Duration::ZERO
+        } else {
+            (self.refill_from + pace.refill).saturating_duration_since(now)
+        };
+        let hour_wait = match self.spent.front() {
+            Some(&oldest) if self.spent.len() >= pace.hourly => {
+                (oldest + HOUR).saturating_duration_since(now)
+            }
+            _ => Duration::ZERO,
+        };
+        token_wait.max(hour_wait)
+    }
+
+    /// Spends one notice at `now`, which [`Self::wait`] allowed.
+    fn take(&mut self, now: Instant) {
+        self.tokens = self.tokens.saturating_sub(1);
+        self.spent.push_back(now);
+    }
+}
+
+/// Every sender's budget, at one pace.
+#[derive(Debug)]
+pub struct SenderBudgets {
+    pace: Pace,
+    senders: HashMap<String, Budget>,
+}
+
+impl Default for SenderBudgets {
+    fn default() -> Self {
+        Self::new(SENDER_PACE)
+    }
+}
+
+impl SenderBudgets {
+    #[must_use]
+    pub fn new(pace: Pace) -> Self {
+        Self {
+            pace,
+            senders: HashMap::new(),
+        }
+    }
+
+    /// Spends one of `sender`'s notices at `now`, or says how long until one
+    /// is allowed. While [`MAX_SENDERS`] others have budgets that are not yet
+    /// full again, a new sender waits until the first of them is.
+    pub fn spend(&mut self, sender: &str, now: Instant) -> Result<(), Duration> {
+        let wait = self.wait(sender, now);
+        if !wait.is_zero() {
+            return Err(wait);
+        }
+        let pace = self.pace;
+        self.senders
+            .entry(sender.to_string())
+            .or_insert_with(|| Budget::new(pace, now))
+            .take(now);
+        Ok(())
+    }
+
+    /// How long until `sender` may send one notice at `now`, spending
+    /// nothing: zero when it may now. So a notice charged to two budgets is
+    /// charged to both or to neither.
+    pub fn wait(&mut self, sender: &str, now: Instant) -> Duration {
+        let pace = self.pace;
+        // Budgets that have fully recovered are the same as new ones; dropping
+        // them keeps the table to the senders active in the last hour.
+        self.senders.retain(|_, budget| {
+            budget.settle(pace, now);
+            !budget.is_fresh(pace)
+        });
+        match self.senders.get(sender) {
+            Some(budget) => budget.wait(pace, now),
+            None if self.senders.len() >= MAX_SENDERS => self
+                .senders
+                .values()
+                .map(|budget| budget.fresh_in(pace, now))
+                .min()
+                .unwrap_or(Duration::ZERO)
+                .max(Duration::from_millis(1)),
+            None => Duration::ZERO,
+        }
+    }
+}
+
+/// One notice a phone may read, in memory only.
+struct Kept {
+    id: String,
+    text: String,
+    server: Option<String>,
+    at: Instant,
+}
+
+/// The notices a hub's phones may read by the id a `message` alert named. In
+/// memory only: never written, and not serializable. A restart forgets them,
+/// and a phone then reads that they are gone.
+#[derive(Default)]
+pub struct NoticeStore {
+    /// The oldest first.
+    kept: std::sync::Mutex<VecDeque<Kept>>,
+}
+
+/// Its `Debug` counts the notices: their texts stay out of logs.
+impl std::fmt::Debug for NoticeStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NoticeStore")
+            .field("kept", &self.kept().len())
+            .finish()
+    }
+}
+
+impl NoticeStore {
+    fn kept(&self) -> std::sync::MutexGuard<'_, VecDeque<Kept>> {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keep the notice `id` for its phones from `now`, dropping the oldest
+    /// past [`MAX_KEPT`].
+    pub fn keep(&self, id: &str, text: &str, server: Option<&str>, now: Instant) {
+        let mut kept = self.kept();
+        kept.push_back(Kept {
+            id: id.to_string(),
+            text: text.to_string(),
+            server: server.map(str::to_string),
+            at: now,
+        });
+        while kept.len() > MAX_KEPT {
+            kept.pop_front();
+        }
+    }
+
+    /// What a phone asking for `id` at `now` is told. One answer for every
+    /// miss.
+    pub fn answer(&self, id: &str, now: Instant) -> HubNoticeAnswer {
+        let mut kept = self.kept();
+        while kept
+            .front()
+            .is_some_and(|notice| now.saturating_duration_since(notice.at) >= KEPT_FOR)
+        {
+            kept.pop_front();
+        }
+        kept.iter()
+            .find(|notice| notice.id == id)
+            .map_or_else(HubNoticeAnswer::gone, |notice| {
+                HubNoticeAnswer::found(notice.text.clone(), notice.server.clone())
+            })
+    }
+
+    /// Forget every notice: the hub starts over.
+    pub fn clear(&self) {
+        self.kept().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_notice_is_read_for_ten_minutes_and_among_the_newest_sixty_four() {
+        let store = NoticeStore::default();
+        let start = Instant::now();
+        store.keep("n.1", "canary-1", Some("build box"), start);
+        assert_eq!(
+            store.answer("n.1", start + KEPT_FOR - Duration::from_millis(1)),
+            HubNoticeAnswer::found("canary-1".into(), Some("build box".into()))
+        );
+        assert_eq!(
+            store.answer("n.1", start + KEPT_FOR),
+            HubNoticeAnswer::gone()
+        );
+        assert_eq!(store.answer("n.unknown", start), HubNoticeAnswer::gone());
+
+        for id in 0..=MAX_KEPT {
+            store.keep(&format!("n.{id}"), "text", None, start + KEPT_FOR);
+        }
+        assert_eq!(
+            store.answer("n.0", start + KEPT_FOR),
+            HubNoticeAnswer::gone()
+        );
+        assert_eq!(
+            store.answer(&format!("n.{MAX_KEPT}"), start + KEPT_FOR),
+            HubNoticeAnswer::found("text".into(), None)
+        );
+        assert!(!format!("{store:?}").contains("text"));
+        store.clear();
+        assert_eq!(
+            store.answer(&format!("n.{MAX_KEPT}"), start + KEPT_FOR),
+            HubNoticeAnswer::gone()
+        );
+    }
+
+    #[test]
+    fn a_wait_spends_nothing() {
+        let mut budgets = SenderBudgets::default();
+        let now = Instant::now();
+        for _ in 0..10 {
+            assert_eq!(budgets.wait("seat-a", now), Duration::ZERO);
+        }
+        for _ in 0..3 {
+            assert_eq!(budgets.spend("seat-a", now), Ok(()));
+        }
+        assert_eq!(budgets.wait("seat-a", now), Duration::from_secs(20));
+    }
+
+    #[test]
+    fn the_hub_admits_six_at_once_then_one_a_minute() {
+        let mut hub = SenderBudgets::new(HUB_PACE);
+        let start = Instant::now();
+        for _ in 0..6 {
+            assert_eq!(hub.spend("hub", start), Ok(()));
+        }
+        assert_eq!(hub.spend("hub", start), Err(Duration::from_secs(60)));
+        let sent = (1..=120u32)
+            .filter(|minute| {
+                hub.spend("hub", start + Duration::from_secs(60) * *minute)
+                    .is_ok()
+            })
+            .count();
+        assert_eq!(sent, 120, "one a minute, and the hour cap never binds");
+    }
+
+    #[test]
+    fn a_full_table_refuses_a_new_sender_until_the_first_budget_is_whole_again() {
+        let mut budgets = SenderBudgets::default();
+        let start = Instant::now();
+        for sender in 0..MAX_SENDERS {
+            let at = start + Duration::from_secs(sender as u64);
+            assert_eq!(budgets.spend(&format!("seat-{sender}"), at), Ok(()));
+        }
+        let full = start + Duration::from_secs(600);
+        // The first sender's notice leaves its hour at `start + HOUR`.
+        assert_eq!(
+            budgets.spend("seat-new", full),
+            Err(HOUR - Duration::from_secs(600))
+        );
+        // A sender that has a budget keeps its own.
+        assert_eq!(budgets.spend("seat-3", full), Ok(()));
+        assert_eq!(budgets.spend("seat-new", start + HOUR), Ok(()));
+        assert_eq!(budgets.senders.len(), MAX_SENDERS);
+    }
+
+    #[test]
+    fn a_budget_whole_again_is_forgotten() {
+        let mut budgets = SenderBudgets::default();
+        let start = Instant::now();
+        assert_eq!(budgets.spend("seat-a", start), Ok(()));
+        assert_eq!(budgets.spend("seat-b", start + HOUR), Ok(()));
+        assert_eq!(budgets.senders.keys().collect::<Vec<_>>(), ["seat-b"]);
+    }
+
+    #[test]
+    fn a_new_sender_waits_until_a_budget_is_refilled_and_out_of_its_hour() {
+        let pace = Pace {
+            burst: 1,
+            refill: 2 * HOUR,
+            hourly: 100,
+        };
+        let mut budgets = SenderBudgets::new(pace);
+        let start = Instant::now();
+        for sender in 0..MAX_SENDERS {
+            assert_eq!(budgets.spend(&format!("seat-{sender}"), start), Ok(()));
+        }
+        // Each notice leaves its hour at `start + HOUR`, but its token comes
+        // back only at `start + 2 h`.
+        let later = start + Duration::from_secs(4);
+        assert_eq!(
+            budgets.spend("seat-new", later),
+            Err(2 * HOUR - Duration::from_secs(4))
+        );
+    }
+}

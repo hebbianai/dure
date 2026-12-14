@@ -11,14 +11,10 @@ import { AGENT_SPAWN_SEND_DELIVERIES, AGENT_SPAWN_SEND_DELIVERY_CAPABILITY } fro
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
-import { requireSendBackend } from "./send-backend-refusal.mjs";
+import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
 
 /** A selector names few Runs; more pages than this are not one Agent's. */
 const MAX_RUN_PAGES = 4;
-
-/** Profile selections that find no such backend on this machine, so no Run
- * there can have recorded a choice for the target. */
-const UNCONFIGURED_BACKEND = new Set(["backend_profiles_config_missing", "backend_profiles_selection_not_found"]);
 
 function unreadable(message, cause) {
   return Object.assign(new Error(message), { code: "dure_send_delivery_unreadable", cause });
@@ -54,7 +50,8 @@ export async function recordedSendDelivery({ agentIds, backend, requestBackend }
  * capability) has none; one that cannot be used refuses the send
  * (send-backend-refusal.mjs). */
 export async function sendTargetDelivery({ target, backend, requestBackend = performBackendProfileRequest }) {
-  if (UNCONFIGURED_BACKEND.has(backend?.error?.code)) return null;
+  // No Run on a backend this machine does not have recorded a choice.
+  if (hasNoSendBackend(backend)) return null;
   requireSendBackend(backend);
   if (!backend.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;
   try {

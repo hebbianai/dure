@@ -929,10 +929,11 @@ pub fn apply_provider_runtime_integration(
     plan: &mut AgentProviderLaunchPlanV1,
 ) -> Result<(), ExtensionFailureCodeV1> {
     match (provider_id.as_str(), integration) {
-        (
-            "codex" | "pi" | "gemini" | "qwen-code" | "openclaude" | "opencode" | "kilocode",
-            ProviderRuntimeIntegrationV1::CommandWrapper { path },
-        ) => {
+        // Codex and the providers whose hooks are scripts start through
+        // their integration's launcher.
+        (provider, ProviderRuntimeIntegrationV1::CommandWrapper { path })
+            if provider == "codex" || dure_app::MANAGED_HOOK_PROVIDERS_V1.contains(&provider) =>
+        {
             plan.arguments
                 .insert(0, std::mem::replace(&mut plan.executable, path.clone()));
         }

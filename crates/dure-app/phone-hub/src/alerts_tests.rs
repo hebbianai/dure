@@ -8,6 +8,10 @@ fn finished() -> Occasion {
     Occasion::TurnFinished { reply: None }
 }
 
+fn notice() -> Occasion {
+    Occasion::Notice("n.0123456789abcdef".to_string().try_into().unwrap())
+}
+
 /// The rules, row by row, as the desktop holds a push back today
 /// (`agentAttentionNotifier.ts`, `NOTIFICATION_POLICY`).
 #[test]
@@ -24,9 +28,13 @@ fn the_rules_hold_back_what_the_desktop_holds_back() {
         managed: true,
         ..AgentFacts::default()
     };
-    let off = AlertRules::default();
+    let off = AlertRules {
+        agent_messages: true,
+        ..AlertRules::default()
+    };
     let on = AlertRules {
         managed_agent_done: true,
+        agent_messages: true,
     };
     let rows = [
         (approval(), [Some(Held::Muted), None, None]),
@@ -35,6 +43,9 @@ fn the_rules_hold_back_what_the_desktop_holds_back() {
             [Some(Held::Muted), Some(Held::DispatchedWorker), None],
         ),
         (Occasion::SignIn, [Some(Held::Muted), None, None]),
+        // A worker's and a managed agent's notices reach the person, as on
+        // the desktop (`agentAttentionNotifier.ts`, `notify`).
+        (notice(), [Some(Held::Muted), None, None]),
         (
             finished(),
             [
@@ -72,6 +83,18 @@ fn the_rules_hold_back_what_the_desktop_holds_back() {
         Some(Held::Muted),
         "a mute holds whatever the rule"
     );
+    // Messages from agents off holds every agent's notice, and nothing else.
+    let messages_off = AlertRules::default();
+    assert_eq!(
+        held_by_rules(&notice(), AgentFacts::default(), messages_off),
+        Some(Held::MessagesOff)
+    );
+    for occasion in [approval(), Occasion::Question, Occasion::SignIn] {
+        assert_eq!(
+            held_by_rules(&occasion, AgentFacts::default(), messages_off),
+            None
+        );
+    }
 }
 
 /// What the desktop asks the hub to send goes out as it asked.
@@ -90,8 +113,31 @@ fn the_screens_event_is_sent_as_it_came() {
         serde_json::json!({ "kind": "done", "eventId": "chat:agent-1:e:turn:2" }),
     ] {
         let pushed: PushEvent = serde_json::from_value(event.clone()).unwrap();
-        let alert = Alert::from_screen(&pushed, Some("claude".into()));
+        let alert = Alert::from_screen(&pushed, Some("claude".into())).unwrap();
         assert_eq!(alert.provider(), event.get("sessionId").map(|_| "claude"));
         assert_eq!(serde_json::to_value(alert.push_event()).unwrap(), event);
     }
+}
+
+/// A notice goes out as kind `message`, naming the notice and nothing the
+/// phone could answer.
+#[test]
+fn a_notice_is_sent_as_a_message_that_names_it() {
+    let alert = Alert {
+        event_id: "notify:n.1".into(),
+        about: Some(Subject {
+            key: "managed_1".to_string().try_into().unwrap(),
+            provider: Some("claude".into()),
+        }),
+        occasion: notice(),
+    };
+    assert_eq!(
+        serde_json::to_value(alert.push_event()).unwrap(),
+        serde_json::json!({
+            "kind": "message",
+            "eventId": "notify:n.1",
+            "sessionId": "managed_1",
+            "notice": "n.0123456789abcdef",
+        })
+    );
 }
