@@ -492,11 +492,22 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         })
     }
 
+    /// Hibernation stops the provider: its commands leave the registry.
     fn stop_replacement_source<'a>(
         &'a self,
-        _transition: &'a AgentRuntimeTransitionRecordV1,
+        transition: &'a AgentRuntimeTransitionRecordV1,
     ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+        Box::pin(async move {
+            let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+                &transition.intent.source_authority
+            else {
+                return Err(CountingStructuredRuntime::unavailable());
+            };
+            self.registry
+                .retire(&binding.interaction_session_id, &binding.runtime)
+                .map(|_| ())
+                .map_err(|_| CountingStructuredRuntime::unavailable())
+        })
     }
 
     fn retire_replacement_source<'a>(
@@ -535,6 +546,9 @@ async fn headless_chat_fixture(
         .agent_conversation_runtimes
         .register(binding.clone(), runtime.commands.clone())
         .unwrap();
+    // Codex has a chat runtime here, so its Agents can hibernate and wake.
+    state.agent_providers =
+        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
     let state = Arc::new(state);
     let loops = spawn_conversation_loops(&state);
     // Startup recovery finds the provider live and keeps it.
@@ -709,6 +723,85 @@ async fn a_client_recover_starts_the_input_that_waited_for_the_runtime() {
     assert_eq!(
         *runtime.commands.inputs.lock().unwrap(),
         ["continue the work"]
+    );
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A Chat Agent that hibernated, as a schedule's does after 30 idle minutes,
+/// sleeps until input is given to it. Input then, as `dure send` through the
+/// app queues it, wakes the Agent where it stopped and starts there, in the
+/// same conversation, without anyone waking it by hand (#2071).
+#[tokio::test]
+async fn queued_input_wakes_a_hibernated_headless_chat() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let asleep = serde_json::to_value(
+        hibernate(
+            &state,
+            "idle-schedule",
+            HibernateBodyV1 {
+                schema_version: 1,
+                agent_id: binding.agent_id.clone(),
+                expected_source_revision: 1,
+                expected_idle: None,
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (&asleep["stage"], &asleep["deferredTarget"]["state"]),
+        (&json!("source_stopped"), &json!("waiting"))
+    );
+    let operation_id = OperationIdV1::new(asleep["operationId"].as_str().unwrap()).unwrap();
+    let dormant = async || {
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_dormant()
+    };
+
+    // Runtime recovery passes over it several times; nothing wakes it.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(dormant().await, "a hibernated Agent woke without input");
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+
+    queue_input(&state, &binding, "pick up where you left off").await;
+
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the queued input never woke the hibernated Agent");
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        ["pick up where you left off"]
+    );
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    let _woken = state.agent_operations.acquire(&binding.agent_id).await;
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AgentRuntimeTransitionStateV1::Committed
+    );
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        current.provider_conversation_ref,
+        binding.provider_conversation_ref
     );
     for task in loops {
         task.abort();

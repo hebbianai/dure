@@ -166,10 +166,19 @@ describe("durable Run commands", () => {
     expect(f.run).not.toHaveBeenCalled();
   });
 
+  it("confirmed resume wakes a hibernated Chat agent the same way (#2071)", async () => {
+    const f = dormantFixture();
+    f.asleep.targetInteractionProfile = "structured_protocol";
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: true, recovery: { state: "completed", backendExecution: "completed",
+      continuation: { kind: "runtime_wake", operationId: "sleep-operation", expectedJournalRevision: 3 } } });
+    expect(f.requestBackend.mock.calls.map((c) => c[1].operation)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect", "agent_runtime.wake"]);
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
   it.each([
     { deferredTarget: undefined }, { deferredTarget: { state: "future" } },
     { journalRevision: 0 }, { operationId: "" },
-    { targetInteractionProfile: "structured_protocol" },
   ])("refuses an incomplete or different stopped boundary: %j", async (change) => {
     const f = dormantFixture();
     Object.assign(f.asleep, change);
