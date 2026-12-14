@@ -374,10 +374,10 @@ type StoredEntry =
       queuedAtMs: number;
       /** Written just before a delivery starts and cleared when it settles. */
       sending?: true;
-      /** How many pictures it holds (`held`). */
-      pictures?: number;
+      /** The ids of the pictures it holds (`held`); an older build kept a count. */
+      pictures?: readonly string[] | number;
     }
-  | { kind: "returned"; text: string; reason: string; pictures?: number };
+  | { kind: "returned"; text: string; reason: string; pictures?: readonly string[] | number };
 
 interface StoredQueue {
   readonly version: 1;
@@ -388,7 +388,7 @@ type QueueStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 /**
  * The pictures of each stored entry, by storage and session, for as long as
- * the app runs. Pictures are too large for this storage; it keeps their count.
+ * the app runs. Pictures are too large for this storage; it keeps their ids.
  */
 const held = new WeakMap<QueueStorage, Map<string, readonly PromptPicture[]>>();
 
@@ -402,21 +402,29 @@ export interface PictureStore {
 /** Each storage's picture store, and the last write to it: writes go in order. */
 const mirrors = new WeakMap<QueueStorage, { readonly store: PictureStore; written: Promise<void> }>();
 
-/** Write `key`'s pictures (none: remove them) to the storage's picture store. */
+/**
+ * Write `key`'s pictures (none: remove them) to the storage's picture store,
+ * unless the phone forgot in the meantime.
+ */
 function mirror(storage: QueueStorage, key: string, pictures: readonly PromptPicture[] | undefined): void {
   const kept = mirrors.get(storage);
   if (!kept) return;
   kept.written = kept.written
-    .then(() => (pictures ? kept.store.put(key, pictures) : kept.store.remove(key)))
-    // A set the store could not keep is held for this run only.
+    .then(() => {
+      if (mirrors.get(storage) !== kept) return undefined;
+      return pictures ? kept.store.put(key, pictures) : kept.store.remove(key);
+    })
+    // A set the store could not keep is held for this run only; one it could
+    // not remove goes at the next start, where no stored entry names its ids.
     .catch(() => undefined);
 }
 
 /**
  * Take back the pictures `store` kept for `storage`'s entries from an earlier
- * run, then keep each later change there. A kept set no stored entry counts
- * is removed. With `abandoned` past its deadline, nothing is taken back: the
- * app opened without them. Never rejects.
+ * run, then keep each later change there. A kept set no stored entry names
+ * is removed, and a set this run holds already is written. With `abandoned`
+ * past its deadline, nothing is taken back: the app opened without them.
+ * Never rejects.
  */
 export async function keepPicturesIn(
   storage: QueueStorage,
@@ -430,19 +438,28 @@ export async function keepPicturesIn(
     kept = new Map();
   }
   mirrors.set(storage, { store, written: Promise.resolve() });
-  if (abandoned()) return;
+  const taking = !abandoned();
   const prompts = readStored(storage).prompts;
   const pictures = heldIn(storage);
   for (const [key, set] of kept) {
     if (pictures.has(key)) continue;
-    if (prompts[key]?.pictures === set.length) pictures.set(key, set);
-    else mirror(storage, key, undefined);
+    if (idsOf(set) !== storedIds(prompts[key])) mirror(storage, key, undefined);
+    else if (taking) pictures.set(key, set);
+  }
+  for (const [key, set] of pictures) {
+    if (idsOf(kept.get(key)) !== idsOf(set)) mirror(storage, key, set);
   }
 }
 
-/** The phone forgets: no picture is held for `storage` any more. */
+/** Whether any stored entry names pictures: only then is there a set to take back. */
+export function storedEntriesNamePictures(storage: QueueStorage): boolean {
+  return Object.values(readStored(storage).prompts).some((entry) => storedIds(entry) !== "");
+}
+
+/** The phone forgets: no picture is held for `storage`, or written for it, any more. */
 export function forgetHeldPictures(storage: QueueStorage): void {
   held.delete(storage);
+  mirrors.delete(storage);
 }
 
 function heldIn(storage: QueueStorage): Map<string, readonly PromptPicture[]> {
@@ -474,13 +491,29 @@ function readStored(storage: QueueStorage): StoredQueue {
   return { version: 1, prompts: {} };
 }
 
+/** A set's ids, one key to compare by: "" for no pictures. */
+function idsOf(pictures: readonly PromptPicture[] | undefined): string {
+  return JSON.stringify(pictures?.map((picture) => picture.id) ?? []).slice(1, -1);
+}
+
+/**
+ * The ids a stored entry names for its pictures, in the same form; an older
+ * build's count names pictures no set can match.
+ */
+function storedIds(value: unknown): string {
+  const named = typeof value === "object" && value !== null ? (value as { pictures?: unknown }).pictures : undefined;
+  if (typeof named === "number") return named > 0 ? "counted" : "";
+  if (!Array.isArray(named) || !named.every((id) => typeof id === "string")) return "";
+  return JSON.stringify(named).slice(1, -1);
+}
+
 function storedEntry(value: unknown, pictures: readonly PromptPicture[] | undefined): ChatEntry | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { kind, text, target, queuedAtMs, sending, reason, pictures: count } = value as Record<string, unknown>;
+  const { kind, text, target, queuedAtMs, sending, reason } = value as Record<string, unknown>;
   if (typeof text !== "string") return undefined;
-  const expected = typeof count === "number" && count > 0 ? count : 0;
-  const kept = pictures?.length === expected ? withPictures(pictures) : {};
-  const lost = expected > 0 && kept.pictures === undefined ? { picturesLost: true as const } : {};
+  const named = storedIds(value);
+  const kept = named !== "" && idsOf(pictures) === named ? withPictures(pictures) : {};
+  const lost = named !== "" && kept.pictures === undefined ? { picturesLost: true as const } : {};
   if (kind === "returned") {
     // A reason this build does not know still reads as "check first".
     return {
@@ -523,14 +556,14 @@ function writeEntry(
 ): void {
   if (!storage) return;
   const prompts = { ...readStored(storage).prompts };
-  if (entry) prompts[key] = pictures.length > 0 ? { ...entry, pictures: pictures.length } : entry;
-  else delete prompts[key];
-  const before = heldIn(storage).get(key);
+  const before = storedIds(prompts[key]);
   const after = entry && pictures.length > 0 ? pictures : undefined;
+  if (entry) prompts[key] = after ? { ...entry, pictures: after.map((picture) => picture.id) } : entry;
+  else delete prompts[key];
   if (after) heldIn(storage).set(key, after);
   else heldIn(storage).delete(key);
-  // A save that only marks a delivery keeps the same pictures: nothing to write.
-  if (after !== before) mirror(storage, key, after);
+  // A save with the same pictures (a delivery's mark, a draft put back) writes none.
+  if (idsOf(after) !== before) mirror(storage, key, after);
   try {
     if (Object.keys(prompts).length === 0) storage.removeItem(CHAT_QUEUE_STORAGE_KEY);
     else storage.setItem(CHAT_QUEUE_STORAGE_KEY, JSON.stringify({ version: 1, prompts }));

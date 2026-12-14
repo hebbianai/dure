@@ -330,7 +330,11 @@ describe("pictures with a prompt", () => {
     };
   }
 
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    // Each test starts as a fresh run: nothing held, no picture store.
+    forgetHeldPictures(localStorage);
+  });
 
   it("needs no words beside a picture", () => {
     expect(normalizePrompt("  ", true)).toEqual({ ok: true, text: "" });
@@ -395,7 +399,7 @@ describe("pictures with a prompt", () => {
   it("holds the pictures while the app runs, and says they are gone once it opened again", () => {
     const prompt: QueuedPrompt = { ...queued("look"), pictures: [picture("a"), picture("b")] };
     saveQueuedPrompt(localStorage, key, prompt);
-    expect(JSON.parse(localStorage.getItem(CHAT_QUEUE_STORAGE_KEY) ?? "{}").prompts[key].pictures).toBe(2);
+    expect(JSON.parse(localStorage.getItem(CHAT_QUEUE_STORAGE_KEY) ?? "{}").prompts[key].pictures).toEqual(["a", "b"]);
     expect(loadChatEntry(localStorage, key)).toEqual({ kind: "queued", prompt });
     expect(loadChatEntry(reopened(), key)).toEqual({ kind: "queued", prompt: queued("look"), picturesLost: true });
 
@@ -455,7 +459,7 @@ describe("pictures with a prompt", () => {
     expect(first.writes).toEqual(["put key 2", "put key 1", "remove key"]);
   });
 
-  it("removes a kept set no stored entry counts, and keeps what this run holds", async () => {
+  it("removes a kept set no stored entry counts, and writes what this run holds instead", async () => {
     saveQueuedPrompt(localStorage, key, { ...queued("look"), pictures: [picture("a")] });
     const other = queueKey("hub-1", "box-1", "workspace-1", "gone");
     const { writes, store } = memoryStore(
@@ -466,9 +470,9 @@ describe("pictures with a prompt", () => {
     );
     await keepPicturesIn(localStorage, store);
     await written();
-    // This run's set stays; the one nothing counts goes.
+    // This run's set stays and replaces the kept one; the one nothing counts goes.
     expect(loadChatEntry(localStorage, key)).toMatchObject({ prompt: { pictures: [picture("a")] } });
-    expect(writes).toEqual([`remove ${other}`]);
+    expect(writes).toEqual([`remove ${other}`, "put key 1"]);
 
     const storage = reopened();
     const counted = memoryStore(new Map([[key, [picture("x"), picture("y")]]]));
@@ -479,15 +483,111 @@ describe("pictures with a prompt", () => {
     expect(counted.writes).toEqual(["remove key"]);
   });
 
-  it("takes nothing back once the app opened without it, and keeps writing", async () => {
+  it("takes nothing back once the app opened without it, still sweeps, and keeps writing", async () => {
     saveQueuedPrompt(localStorage, key, { ...queued("look"), pictures: [picture("a")] });
     const storage = reopened();
-    const { writes, store } = memoryStore(new Map([[key, [picture("a")]]]));
+    const gone = queueKey("hub-1", "box-1", "workspace-1", "gone");
+    const { writes, store } = memoryStore(
+      new Map([
+        [key, [picture("a")]],
+        [gone, [picture("z")]],
+      ]),
+    );
     await keepPicturesIn(storage, store, () => true);
     expect(loadChatEntry(storage, key)).toMatchObject({ picturesLost: true });
     saveQueuedPrompt(storage, key, { ...queued("again"), pictures: [picture("b")] });
     await written();
-    expect(writes).toEqual(["put key 1"]);
+    expect(writes).toEqual([`remove ${gone}`, "put key 1"]);
+  });
+
+  it("takes back only the set whose ids its message names, never an older one", async () => {
+    // Kept for an earlier message: same count, other pictures.
+    const { writes, store } = memoryStore(new Map([[key, [picture("old-1"), picture("old-2")]]]));
+    saveQueuedPrompt(localStorage, key, { ...queued("look"), pictures: [picture("a"), picture("b")] });
+    forgetHeldPictures(localStorage);
+    await keepPicturesIn(reopened(), store);
+    await written();
+    expect(loadChatEntry(reopened(), key)).toMatchObject({ picturesLost: true });
+    expect(writes).toEqual(["remove key"]);
+    // A count an older build stored names no set.
+    const counted = memoryStore(new Map([[key, [picture("a")]]]));
+    localStorage.setItem(
+      CHAT_QUEUE_STORAGE_KEY,
+      JSON.stringify({ version: 1, prompts: { [key]: { kind: "returned", text: "", reason: "uncertain", pictures: 1 } } }),
+    );
+    await keepPicturesIn(reopened(), counted.store);
+    await written();
+    expect(counted.writes).toEqual(["remove key"]);
+  });
+
+  it("never shows pictures this run holds for a message storage now names others for", () => {
+    saveQueuedPrompt(localStorage, key, { ...queued("look"), pictures: [picture("b")] });
+    // Another view of the same storage saved this session's message since.
+    const stored = JSON.parse(localStorage.getItem(CHAT_QUEUE_STORAGE_KEY) ?? "{}");
+    stored.prompts[key].pictures = ["a"];
+    localStorage.setItem(CHAT_QUEUE_STORAGE_KEY, JSON.stringify(stored));
+    expect(loadChatEntry(localStorage, key)).toMatchObject({ picturesLost: true });
+    expect(loadChatEntry(localStorage, key)).not.toHaveProperty("prompt.pictures");
+  });
+
+  it("writes nothing when a message keeps the same pictures, and removes them once it has none", async () => {
+    saveQueuedPrompt(localStorage, key, { ...queued("look"), pictures: [picture("a")] });
+    const storage = reopened();
+    // An app that opened without its pictures still removes them with the message.
+    const { writes, store } = memoryStore(new Map([[key, [picture("a")]]]));
+    await keepPicturesIn(storage, store, () => true);
+    saveReturnedDraft(storage, key, "look", "uncertain", [{ ...picture("a") }]);
+    await written();
+    expect(writes).toEqual([]);
+    saveReturnedDraft(storage, key, "", "uncertain");
+    await written();
+    expect(writes).toEqual(["remove key"]);
+  });
+
+  it("removes a message's pictures from the store as soon as it is sent, cancelled or resolved", async () => {
+    const { kept, writes, store } = memoryStore();
+    await keepPicturesIn(localStorage, store);
+    // Sent, or cancelled from the queue: the stored prompt goes, and its pictures.
+    saveQueuedPrompt(localStorage, key, { ...queued("look"), pictures: [picture("a")] });
+    saveQueuedPrompt(localStorage, key, undefined);
+    // Given back with its pictures, then sent or cleared from the composer.
+    saveReturnedDraft(localStorage, key, "look", "identity_changed", [picture("a")]);
+    saveReturnedDraft(localStorage, key, "", "identity_changed");
+    await written();
+    expect(writes).toEqual(["put key 1", "remove key", "put key 1", "remove key"]);
+    expect(kept.size).toBe(0);
+  });
+
+  it("leaves nothing behind a removal that failed: the next start sweeps it", async () => {
+    const kept = new Map<string, readonly PromptPicture[]>();
+    const store: PictureStore = {
+      readAll: async () => new Map(kept),
+      put: async (name, pictures) => void kept.set(name, pictures),
+      remove: async () => {
+        throw new Error("blocked");
+      },
+    };
+    await keepPicturesIn(localStorage, store);
+    saveQueuedPrompt(localStorage, key, { ...queued("look"), pictures: [picture("a")] });
+    saveQueuedPrompt(localStorage, key, undefined);
+    await written();
+    expect(kept.has(key)).toBe(true);
+
+    const next = memoryStore(kept);
+    await keepPicturesIn(reopened(), next.store);
+    await written();
+    expect(next.writes).toEqual(["remove key"]);
+    expect(kept.size).toBe(0);
+  });
+
+  it("writes nothing once the phone forgot, even a write that was waiting", async () => {
+    const { kept, store } = memoryStore();
+    await keepPicturesIn(localStorage, store);
+    saveQueuedPrompt(localStorage, key, { ...queued("look"), pictures: [picture("a")] });
+    forgetHeldPictures(localStorage);
+    saveQueuedPrompt(localStorage, key, { ...queued("again"), pictures: [picture("b")] });
+    await written();
+    expect(kept.size).toBe(0);
   });
 
   it("holds a set for this run when the store fails, and writes the next", async () => {
