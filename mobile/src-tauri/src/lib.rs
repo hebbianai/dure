@@ -3216,8 +3216,7 @@ pub fn run() {
                 // nothing an earlier install of the app left in the Keychain.
                 let fresh = !root.exists() && !own.exists();
                 device_backup::keep_out_of_backups(&own, &root);
-                let marker = root.join(credential_store::CLEAR_PENDING_FILE);
-                if let Err(error) = credential_store::start_clear(&marker, fresh) {
+                if let Err(error) = credential_store::start_clear(&root, fresh) {
                     eprintln!("An earlier install's credentials are cleared later: {error}");
                 }
                 if let Err(error) = hub_store::move_tokens(&root.join(hub_store::HUB_STORE_FILE)) {

@@ -447,6 +447,16 @@ pub fn move_keys(root: &Path) -> Result<(), IdentityStoreError> {
     outcome
 }
 
+/// A private key from its first line to its last: a staged copy cut off
+/// part way is no key to keep.
+fn whole_private_key(text: &str) -> bool {
+    let trimmed = text.trim();
+    validate_private_key(trimmed).is_ok()
+        && trimmed.lines().last().is_some_and(|last| {
+            last.starts_with("-----END ") && last.ends_with(" PRIVATE KEY-----")
+        })
+}
+
 /// Settle the staging files (`*.key.new`) an older build left when it
 /// stopped between writing a key and putting it in place. Where a key is
 /// kept under that name already (a file, or in the store), the staged copy
@@ -481,7 +491,7 @@ fn settle_staged(root: &Path) -> Result<(), IdentityStoreError> {
 
 fn settle(staged: &Path, key_path: &Path) -> Result<(), IdentityStoreError> {
     if read_slot(key_path)?.is_none() {
-        if let Some(key) = read_key(staged)?.filter(|key| validate_private_key(key).is_ok()) {
+        if let Some(key) = read_key(staged)?.filter(|key| whole_private_key(key)) {
             return write_slot(key_path, key.trim_end().as_bytes());
         }
     }
@@ -532,6 +542,15 @@ pub fn pairing_identity(
         // rather than inside a handshake that will name the network instead.
         validate_private_key(&stored)?;
         return Ok(stored);
+    }
+    // Without a store this run, a key is minted into a file only while the
+    // store still says it is not there: one that answers again may hold the
+    // key this phone pairs with.
+    if key_store().is_none() && !credential_store::none_now(CredentialKind::SshKey) {
+        return Err(IdentityStoreError::Io {
+            operation: "read the SSH key",
+            source: io::Error::other("the keychain answers again; try once more after a restart"),
+        });
     }
     let minted = generate()?;
     validate_private_key(&minted)?;
@@ -1034,6 +1053,24 @@ mod tests {
             assert_eq!(kept(), Some(KEY.as_bytes().to_vec()));
         }
 
+        #[test]
+        fn mints_no_key_while_the_store_answers_again() {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let credentials = store();
+            *credentials.unavailable.lock().unwrap() = true;
+            let _platform = testing::use_store(credentials);
+            // Files only this run, decided at start.
+            assert!(!has_key(root, "server-1", KeyRole::Attach));
+            *credentials.unavailable.lock().unwrap() = false;
+            assert!(pairing_identity(root, || panic!("minted beside the store")).is_err());
+            assert_eq!(files(root), Vec::<String>::new());
+            // Still not there: files are all there is, and the key is minted.
+            *credentials.unavailable.lock().unwrap() = true;
+            assert_eq!(pairing_identity(root, || Ok(KEY.to_string())).unwrap(), KEY);
+            assert_eq!(files(root), [PAIRING_IDENTITY_FILE]);
+        }
+
         const OTHER: &str =
             "-----BEGIN OPENSSH PRIVATE KEY-----\nother\n-----END OPENSSH PRIVATE KEY-----";
 
@@ -1051,7 +1088,7 @@ mod tests {
                 // Staged alone: kept under its name.
                 fs::write(root.join("b.key.new"), OTHER).unwrap();
                 // Not a whole key: goes unkept.
-                fs::write(root.join("c.key.new"), b"-----BEGIN OPENSSH").unwrap();
+                fs::write(root.join("c.key.new"), &KEY[..KEY.len() - 20]).unwrap();
                 // Another file is not a staged key.
                 fs::write(root.join("notes.new"), b"words").unwrap();
 
