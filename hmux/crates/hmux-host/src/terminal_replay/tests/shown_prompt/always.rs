@@ -256,3 +256,50 @@ fn an_answer_saves_only_the_rule_that_had_settled_when_it_arrived() {
     };
     assert!(admitted(&replay, &fresh, written));
 }
+
+/// A rule that allows far more than the request is offered exactly as the
+/// dialog draws it, so the card says what a press would save.
+#[test]
+fn a_broad_rule_is_offered_as_it_is_drawn() {
+    for (drawn, saved) in [
+        ("*", "Bash(*)"),
+        ("/opt/tools/*", "Bash(/opt/tools/*)"),
+        ("cd /srv/app && *", "Bash(cd /srv/app && *)"),
+    ] {
+        let mut replay = asked_with(&saves(drawn));
+        let later = settled();
+        tick_at(&mut replay, later);
+        assert_eq!(offered_rule(&replay).as_deref(), Some(saved), "{drawn}");
+        assert!(replay.takes_answer("2", later), "{drawn}");
+    }
+}
+
+/// An answer goes to the dialog it was offered over: once the program shows
+/// another one, `2` is not typed, whatever that one's option says.
+#[test]
+fn an_answer_is_not_typed_into_another_dialog() {
+    let mut replay = asked_with(&saves("command *"));
+    let later = settled();
+    tick_at(&mut replay, later);
+    assert_eq!(offered_rule(&replay).as_deref(), Some("Bash(command *)"));
+    let answer = AttentionResponse {
+        expected_attention_id: replay
+            .agent_runtime_state()
+            .unwrap()
+            .attention_id
+            .clone()
+            .unwrap(),
+        key: Some("2".into()),
+        arrived_at: later,
+    };
+    // The program reports and draws another request's dialog, with the
+    // same rule, before any report of it reaches the Host.
+    replay
+        .ingest_output_at(&dialog_with(3, &saves("command *")), later)
+        .unwrap();
+    let written = later + 2 * ALWAYS_RULE_SETTLE;
+    tick_at(&mut replay, written);
+    assert_eq!(offered_rule(&replay), None);
+    assert!(!replay.takes_answer("2", written));
+    assert!(!replay.attention_response_admitted(&answer, ProgramStatusRead::Settled, written));
+}

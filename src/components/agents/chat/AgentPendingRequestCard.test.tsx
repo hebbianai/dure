@@ -802,6 +802,22 @@ describe("always allow", () => {
 		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow_always" });
 	});
 
+	it("shows a broad rule exactly as it is saved", () => {
+		for (const rule of ["Bash(*)", "Bash(/opt/tools/*)"]) {
+			render(
+				<AgentPendingRequestCard
+					pending={asked}
+					busy={false}
+					onAnswer={vi.fn()}
+					permissionDecisions={decisions}
+					alwaysRule={rule}
+				/>,
+			);
+			expect(screen.getByText(rule).textContent).toBe(rule);
+			cleanup();
+		}
+	});
+
 	it("holds the card again when it comes, as the answers move under the pointer", () => {
 		const onAnswer = vi.fn();
 		const card = (alwaysRule?: string) => (
@@ -847,6 +863,85 @@ describe("always allow", () => {
 			expect(screen.queryByText("Bash(npm run *)")).toBeNull();
 			cleanup();
 		}
+	});
+});
+
+describe("answers that do not fit on one row", () => {
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	it("stand in one full-width column with the main answer on top, and go back to a row once they fit", () => {
+		const resized: (() => void)[] = [];
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				constructor(measure: () => void) {
+					resized.push(measure);
+				}
+				observe() {}
+				disconnect() {}
+			},
+		);
+		const [deny, always, once] = [
+			t("agents.chat.deny"),
+			t("agents.chat.allowAlways"),
+			t("agents.chat.allow"),
+		];
+		// Each answer's width, and the row it stands on.
+		const laidOut = new Map([
+			[deny, { width: 60, row: 0 }],
+			[always, { width: 100, row: 0 }],
+			[once, { width: 90, row: 1 }],
+		]);
+		let cardWidth = 200;
+		const measured = (element: HTMLElement) =>
+			laidOut.get(element.textContent ?? "");
+		vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
+			function (this: HTMLElement) {
+				return measured(this)?.width ?? 0;
+			},
+		);
+		vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(
+			function (this: HTMLElement) {
+				return (measured(this)?.row ?? 0) * 40;
+			},
+		);
+		vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+			() => cardWidth,
+		);
+		render(
+			<AgentPendingRequestCard
+				pending={pending("permission", {
+					presentation: { title: "Allow Bash?", description: "npm run build" },
+					toolName: "Bash",
+				})}
+				busy={false}
+				onAnswer={vi.fn()}
+				permissionDecisions={["allow", "deny", "allow_always"]}
+				alwaysRule="Bash(npm run *)"
+			/>,
+		);
+		const answers = () =>
+			screen
+				.getAllByRole("button")
+				.map((button) => button.textContent)
+				.filter((name) => name && laidOut.has(name));
+		expect(answers()).toEqual([once, always, deny]);
+		const column = screen.getByRole("button", { name: once }).parentElement;
+		expect(column?.className).toContain("flex-col");
+
+		// Wide enough for all three side by side.
+		cardWidth = 300;
+		laidOut.set(once, { width: 90, row: 0 });
+		act(() => {
+			for (const measure of resized) measure();
+		});
+		expect(answers()).toEqual([deny, always, once]);
+		const row = screen.getByRole("button", { name: once }).parentElement;
+		expect(row?.className).not.toContain("flex-col");
 	});
 });
 

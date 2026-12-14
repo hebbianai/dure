@@ -395,14 +395,12 @@ fn agent_runtime_state_projection_carries_the_rule_always_allow_saves() {
         ..runtime_state(AgentRuntimeAttention::ApprovalRequired)
     });
     let projected = serde_json::to_value(projected).unwrap();
-    assert_eq!(
-        projected["approvalRequest"]["alwaysRule"],
-        "Bash(npm run *)"
-    );
-    assert_eq!(
-        projected["approvalRequest"]["choices"],
-        serde_json::json!(["approve", "deny"])
-    );
+    // The vector the chats' parser is tested with.
+    let vector: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../testdata/approval-request-always-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(projected["approvalRequest"], vector["approvalRequest"]);
 }
 
 #[test]

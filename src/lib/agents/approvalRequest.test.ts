@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import alwaysVector from "../../../src-tauri/testdata/approval-request-always-v1.json";
 import {
 	type AgentApprovalRequest,
 	approvalShown,
@@ -98,9 +99,18 @@ describe("parseAgentApprovalRequest", () => {
 			choices: ["approve", "deny"],
 			dialogName: "approve Bash: npm run build",
 		};
-		expect(
-			parseAgentApprovalRequest({ ...asked, alwaysRule: "Bash(npm run *)" }),
-		).toEqual({ ...asked, alwaysRule: "Bash(npm run *)" });
+		// Kept as it is, however much it allows.
+		for (const alwaysRule of [
+			"Bash(npm run *)",
+			"Bash(*)",
+			"Bash(/opt/tools/*)",
+			"Bash(cd /srv/app && *)",
+		]) {
+			expect(parseAgentApprovalRequest({ ...asked, alwaysRule })).toEqual({
+				...asked,
+				alwaysRule,
+			});
+		}
 		for (const alwaysRule of [
 			"",
 			" ",
@@ -120,6 +130,13 @@ describe("parseAgentApprovalRequest", () => {
 				alwaysRule: "Bash(npm run *)",
 			}),
 		).not.toHaveProperty("alwaysRule");
+	});
+
+	it("reads a newer Host's request with what Always allow saves, and its choices as before", () => {
+		const parsed = parseAgentApprovalRequest(alwaysVector.approvalRequest);
+		expect(parsed).toEqual(alwaysVector.approvalRequest);
+		// A desktop that predates the rule offers the choices alone.
+		expect(parsed?.choices).toEqual(["approve", "deny"]);
 	});
 
 	it("leaves anything malformed absent instead of failing the state", () => {
