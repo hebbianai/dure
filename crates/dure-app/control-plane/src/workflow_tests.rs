@@ -66,6 +66,7 @@ mod agent_recovery_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
+mod client_link_tests;
 mod client_outbox_tests;
 mod convergence;
 mod conversation_resume_tests;
@@ -1441,6 +1442,8 @@ async fn fixture_with_source_launch_authority(
         descriptor,
         canonical_descriptor_path,
         projects_catalog_path: root.path().join("backend-projects.json"),
+        home: root.path().to_path_buf(),
+        consent_asking: crate::client_link::ConsentAsking::Terminal,
         agent_providers: Arc::new(provider_extension::test_agent_provider_registry(
             provider.to_str().unwrap(),
         )),
@@ -1733,6 +1736,8 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         descriptor: state.descriptor.clone(),
         canonical_descriptor_path: state.canonical_descriptor_path.clone(),
         projects_catalog_path: state.projects_catalog_path.clone(),
+        home: state.home.clone(),
+        consent_asking: state.consent_asking.clone(),
         agent_providers: Arc::clone(&state.agent_providers),
         provider_runtime_integrations: Arc::clone(&state.provider_runtime_integrations),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(

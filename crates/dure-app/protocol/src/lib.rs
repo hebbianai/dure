@@ -33,9 +33,11 @@ const _: () = assert!(
      (64 and up), a Rust panic (101) and the shell's and ssh's own (126 and up)",
 );
 
+mod backend_profile;
 mod domain_id;
 mod git_checkout;
 
+pub use backend_profile::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
 pub use domain_id::{DomainIdErrorV1, OperationIdV1, validate_domain_id};
 pub use git_checkout::{
     GIT_CHECKOUT_SCHEMA_VERSION_V1, GIT_CHECKOUT_USE_SCHEMA_VERSION_V1,

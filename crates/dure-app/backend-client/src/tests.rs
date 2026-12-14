@@ -913,17 +913,21 @@ fn strict_ssh_arguments_keep_forwarding_non_interactive() {
             .map(|identity| identity.path.as_path()),
     )
     .unwrap();
-    assert!(arguments.windows(2).any(|pair| pair == ["-F", "/dev/null"]));
-    assert!(arguments.contains(&"BatchMode=yes".into()));
-    assert!(arguments.contains(&"StrictHostKeyChecking=yes".into()));
-    assert!(arguments.contains(&"PasswordAuthentication=no".into()));
-    assert!(arguments.contains(&"GlobalKnownHostsFile=/dev/null".into()));
-    for pinned_only in ["VerifyHostKeyDNS=no", "CheckHostIP=no", "UpdateHostKeys=no"] {
-        assert!(arguments.contains(&pinned_only.into()), "{pinned_only}");
-    }
-    assert!(arguments.contains(&"PreferredAuthentications=publickey".into()));
-    assert!(arguments.contains(&"GSSAPIAuthentication=no".into()));
-    assert!(arguments.contains(&"HostbasedAuthentication=no".into()));
+    // The CLI's backend-ssh-options.mjs is held to the same options.
+    let shared: Value =
+        serde_json::from_str(include_str!("../testdata/profile-ssh-options.json")).unwrap();
+    let shared: Vec<String> = serde_json::from_value(shared["options"].clone()).unwrap();
+    assert_eq!(PROFILE_SSH_OPTIONS, shared);
+    let fixed: Vec<String> = ["-F", "/dev/null", "-T"]
+        .into_iter()
+        .map(String::from)
+        .chain(
+            shared
+                .iter()
+                .flat_map(|option| ["-o".into(), option.clone()]),
+        )
+        .collect();
+    assert_eq!(arguments[..fixed.len()], fixed);
     assert!(arguments.contains(&"IdentityFile=none".into()));
     assert!(arguments.contains(&"IdentitiesOnly=no".into()));
     assert!(arguments.contains(&"127.0.0.1:4681".into()));
