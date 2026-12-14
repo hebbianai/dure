@@ -79,6 +79,38 @@ describe("providerInstallGuidanceForRun", () => {
 			),
 		).toBeUndefined();
 	});
+
+	it("guides an SSH start to the Host's POSIX installer only when the Host check names that CLI as missing", () => {
+		const onHost = {
+			code: "remote_provider_preflight_failed",
+			reason: "executable_not_found",
+			provider: "codex",
+		};
+		const ssh = { provider: "codex", source: "ssh" } as const;
+		// This computer's platform does not pick the Host's installer.
+		expect(providerInstallGuidanceForRun(onHost, ssh, "windows")).toEqual({
+			provider: "codex",
+			command: providerInstallCommand("codex", "linux"),
+		});
+		expect(providerInstallCommand("codex", "linux")).toBe(
+			providerInstallCommand("codex", "macos"),
+		);
+		for (const [cause, context] of [
+			[{ ...onHost, reason: "cwd_unavailable" }, ssh],
+			[{ ...onHost, reason: undefined }, ssh],
+			[{ ...onHost, provider: "claude" }, ssh],
+			[onHost, { ...ssh, source: "local" }],
+			[onHost, undefined],
+			[
+				{ ...onHost, provider: "opencode" },
+				{ provider: "opencode", source: "ssh" },
+			],
+		] as const) {
+			expect(
+				providerInstallGuidanceForRun(cause, context, "macos"),
+			).toBeUndefined();
+		}
+	});
 });
 
 describe("missingProviderInstallCommands", () => {
