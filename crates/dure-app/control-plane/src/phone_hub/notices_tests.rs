@@ -396,14 +396,14 @@ fn a_relayed_notice_is_sent_once_also_when_its_copies_overlap() {
     let notices = notices(home.path());
     let now = Instant::now();
     let first = notices.claim_relayed("box", "n.r1", now).unwrap();
-    let copy = notices.claim_relayed("box", "n.r1", now).unwrap_err();
+    let copy = notices.claim_relayed("box", "n.r1", now).err().unwrap();
     assert_eq!(copy["status"], "rate_limited");
     assert_eq!(copy["retryAfterMs"], 1000);
     drop(first);
     let again = notices.claim_relayed("box", "n.r1", now).unwrap();
     again.answered(&json!({ "status": "delivered" }));
     assert_eq!(
-        notices.claim_relayed("box", "n.r1", now).unwrap_err(),
+        notices.claim_relayed("box", "n.r1", now).err().unwrap(),
         json!({ "status": "delivered" })
     );
     assert!(notices.claim_relayed("other box", "n.r1", now).is_ok());
