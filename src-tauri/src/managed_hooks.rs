@@ -1,14 +1,14 @@
 mod claude;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod gemini;
 mod integrations;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod openclaude;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod opencode;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod pi;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod qwen;
 pub(crate) use integrations::{publish_native_runtimes, publish_provider_runtime_integrations};
 #[cfg(test)]

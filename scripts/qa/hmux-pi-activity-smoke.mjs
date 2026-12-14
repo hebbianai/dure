@@ -72,7 +72,7 @@ try {
     models: ["model-a", "model-b"].map((id) => ({ id, name: id, contextWindow: 8192, maxTokens: 1024 })),
   } } }));
   fs.writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "model-a" }));
-  const extension = path.join(repository, "src-tauri/resources/managed-pi-extension.mjs");
+  const extension = path.join(repository, "crates/dure-app/resources/managed-pi-extension.mjs");
   const extensionArguments = [];
   // Before the integration exists, exercise the current uninstrumented launch.
   // The RED observation must be actual wrong Host activity, never a load error.

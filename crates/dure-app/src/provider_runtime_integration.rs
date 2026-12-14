@@ -251,7 +251,9 @@ pub fn codex_native_launcher_v1(
     .into_bytes())
 }
 
-fn absolute_executable(path: &Path) -> Result<&str, ProviderRuntimeIntegrationContractErrorV1> {
+pub(crate) fn absolute_executable(
+    path: &Path,
+) -> Result<&str, ProviderRuntimeIntegrationContractErrorV1> {
     path.to_str()
         .filter(|path| valid_bounded_value(path) && Path::new(path).is_absolute())
         .ok_or(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
