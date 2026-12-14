@@ -112,10 +112,10 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
 /// input waits for it and no provider takes it, as when its provider process
 /// ended (hebbianai/dure#777). The relaunch goes through `attach_existing`,
 /// as a client's recover does, so input reaches an Agent no client watches;
-/// a runtime that hibernated is woken where it stopped instead
-/// (hebbianai/dure#2071). Its completion wakes the conversation loop to
-/// start the input. The ask is never dropped, since that wake is the input's
-/// only one (hebbianai/dure#670).
+/// a runtime that hibernated is woken where it stopped instead when its
+/// conversation holds queued input (hebbianai/dure#2071). Its completion
+/// wakes the conversation loop to start the input. The ask is never dropped,
+/// since that wake is the input's only one (hebbianai/dure#670).
 pub(crate) async fn request_stable(state: &ServiceState, agent_id: &AgentIdV1) {
     // An Agent without a conversation has no input waiting. A binding that
     // could not be read is asked for without a hold: the worker reads it.

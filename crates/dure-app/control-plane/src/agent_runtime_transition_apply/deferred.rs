@@ -234,26 +234,21 @@ pub(crate) async fn wake(
 /// A dormant Chat runtime whose conversation holds queued input is woken
 /// where it stopped, as `wake` does when a person asks, so that input starts
 /// once its provider runs again: whoever queued it, such as `dure send`
-/// through the app, the composer or a child's result (#2071). Any other
-/// transition is returned as it is; a dormant runtime nobody gave input to
-/// stays asleep.
+/// through the app, the composer or a Message the backend writes, like a
+/// child's result (#2071). Any other transition is returned as it is; a
+/// dormant runtime nobody gave input to stays asleep.
 pub(crate) async fn wake_for_queued_input(
     state: &ServiceState,
     transition: AgentRuntimeTransitionRecordV1,
 ) -> Result<AgentRuntimeTransitionRecordV1, String> {
-    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
-        &transition.intent.source_authority
-    else {
+    let Some(conversation) = transition.dormant_conversation() else {
         return Ok(transition);
     };
-    if !transition.is_dormant()
-        || transition.intent.target_interaction_profile
-            != AgentInteractionProfileV1::StructuredProtocol
-        || !state
-            .store
-            .has_queued_agent_turns(&binding.interaction_session_id)
-            .await
-            .map_err(store_error)?
+    if !state
+        .store
+        .has_queued_agent_turns(&conversation.interaction_session_id)
+        .await
+        .map_err(store_error)?
     {
         return Ok(transition);
     }

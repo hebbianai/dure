@@ -729,17 +729,19 @@ async fn a_client_recover_starts_the_input_that_waited_for_the_runtime() {
     }
 }
 
-/// A Chat Agent that hibernated, as a schedule's does after 30 idle minutes,
-/// sleeps until input is given to it. Input then, as `dure send` through the
-/// app queues it, wakes the Agent where it stopped and starts there, in the
-/// same conversation, without anyone waking it by hand (#2071).
-#[tokio::test]
-async fn queued_input_wakes_a_hibernated_headless_chat() {
+/// Hibernates the headless Chat Agent, as a schedule does after 30 idle
+/// minutes, and checks that it sleeps while nobody gives it input: runtime
+/// recovery passes over it several times and wakes nothing. Returns the
+/// hibernation's operation.
+async fn hibernate_and_stay_asleep(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    runtime: &RelaunchingRuntime,
+) -> OperationIdV1 {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
-    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let asleep = serde_json::to_value(
         hibernate(
-            &state,
+            state,
             "idle-schedule",
             HibernateBodyV1 {
                 schema_version: 1,
@@ -757,36 +759,40 @@ async fn queued_input_wakes_a_hibernated_headless_chat() {
         (&json!("source_stopped"), &json!("waiting"))
     );
     let operation_id = OperationIdV1::new(asleep["operationId"].as_str().unwrap()).unwrap();
-    let dormant = async || {
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
         state
             .store
             .agent_runtime_transition(&operation_id)
             .await
             .unwrap()
             .unwrap()
-            .is_dormant()
-    };
-
-    // Runtime recovery passes over it several times; nothing wakes it.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(dormant().await, "a hibernated Agent woke without input");
+            .is_dormant(),
+        "a hibernated Agent woke without input"
+    );
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    operation_id
+}
 
-    queue_input(&state, &binding, "pick up where you left off").await;
-
+/// The Agent woke where it stopped, on the same conversation, and `input`
+/// started there once.
+async fn assert_woken_for(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    runtime: &RelaunchingRuntime,
+    hibernation: &OperationIdV1,
+    input: &str,
+) {
     eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
         .await
-        .expect("the queued input never woke the hibernated Agent");
-    assert_eq!(
-        *runtime.commands.inputs.lock().unwrap(),
-        ["pick up where you left off"]
-    );
+        .expect("the input never woke the hibernated Agent");
+    assert_eq!(*runtime.commands.inputs.lock().unwrap(), [input]);
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
     let _woken = state.agent_operations.acquire(&binding.agent_id).await;
     assert_eq!(
         state
             .store
-            .agent_runtime_transition(&operation_id)
+            .agent_runtime_transition(hibernation)
             .await
             .unwrap()
             .unwrap()
@@ -803,6 +809,68 @@ async fn queued_input_wakes_a_hibernated_headless_chat() {
         current.provider_conversation_ref,
         binding.provider_conversation_ref
     );
+}
+
+/// Input queued for a hibernated Chat Agent, as `dure send` through the app
+/// queues it, wakes the Agent and starts there, without anyone waking it by
+/// hand (#2071).
+#[tokio::test]
+async fn queued_input_wakes_a_hibernated_headless_chat() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
+
+    queue_input(&state, &binding, "pick up where you left off").await;
+
+    assert_woken_for(
+        &state,
+        &binding,
+        &runtime,
+        &hibernation,
+        "pick up where you left off",
+    )
+    .await;
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A Message the backend writes for a hibernated Chat Agent, such as a
+/// child's result, reaches its conversation instead of waiting for the Agent
+/// to run again, and wakes it (#2071).
+#[tokio::test]
+async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
+
+    let parent = crate::child_result_delivery::ChildParent::Agent {
+        agent_id: binding.agent_id.clone(),
+        session: None,
+    };
+    let inbox = crate::agent_inbox::AgentInbox::of(&state, &parent)
+        .await
+        .unwrap()
+        .expect("the hibernated Chat Agent was given no inbox");
+    inbox
+        .deliver(
+            &state,
+            crate::agent_inbox::InboxMessageIds {
+                interaction_id: "message-child-done".into(),
+                input_id: "message-child-done".into(),
+            },
+            "Child finished".into(),
+            "The worker finished: PR opened.".into(),
+        )
+        .await
+        .unwrap();
+
+    assert_woken_for(
+        &state,
+        &binding,
+        &runtime,
+        &hibernation,
+        "The worker finished: PR opened.",
+    )
+    .await;
     for task in loops {
         task.abort();
     }
