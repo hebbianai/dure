@@ -29,11 +29,13 @@ import {
   LINUX_SIGNING_JOB,
   RELEASE_REPOSITORY,
   assembleReleaseFiles,
+  draftRecovery,
   environmentReleaseAdmission,
   expectedVersionFiles,
   inspectReleaseFiles,
   isReleaseRunJob,
   missingReleaseAssets,
+  readVerifyReceipt,
   releaseProvenance,
   releaseReceipt,
   releaseSelectionRecord,
@@ -532,19 +534,9 @@ function completeDraft(tag, directory, assets, proof, current) {
   return current;
 }
 
-function draftRecovery(released) {
-  const matches = [...released.body.matchAll(/<!-- dure-draft-recovery-v1 (\{[^\n]+\}) -->/g)];
-  assert(matches.length <= 1, "release_recovery_ambiguous");
-  if (matches.length === 0) return null;
-  const value = JSON.parse(matches[0][1]);
-  assert.deepEqual(Object.keys(value).sort(), ["assets", "operator", "releaseId", "runId", "schemaVersion", "toolingSha"]);
-  assert.equal(value.schemaVersion, 1);
-  assert.equal(value.releaseId, released.id);
-  assert.equal(value.runId, releaseProvenance(released).runId);
-  assert(typeof value.operator === "string" && /^[a-z\d-]+$/i.test(value.operator));
-  normalizeFullCommitSha(value.toolingSha);
-  return value;
-}
+/** The release tooling checkout's commit while its tracked files are unchanged, otherwise null. */
+const cleanToolingSha = () => git("status", "--porcelain", "--untracked-files=no") === ""
+  ? normalizeFullCommitSha(git("rev-parse", "HEAD")) : null;
 
 function reviewedRecoveryTooling(sha, operator) {
   assert.equal(api(`repos/${RELEASE_REPOSITORY}/collaborators/${operator}/permission`).permission,
@@ -754,8 +746,8 @@ function promote() {
   assert(args.length === 1 || (command === "publish" && args.length === 2),
     `${command} requires TAG${command === "publish" ? " [VERIFY_RECEIPT]" : ""}`);
   const [tag, receiptPath] = args;
-  const verifiedReceipt = receiptPath === undefined ? undefined
-    : JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+  const verified = receiptPath === undefined ? undefined : readVerifyReceipt(receiptPath);
+  const toolingSha = cleanToolingSha();
   releaseVersion(tag);
   let current = release(tag);
   assert(current, "release_draft_missing");
@@ -810,13 +802,12 @@ function promote() {
       [], "release_recovery_unexpected_job");
     if (recovery) reviewedRecoveryTooling(recovery.toolingSha, recovery.operator);
   }
-  let recoveryOperator, recoveryToolingSha;
+  let recoveryOperator;
   if (recovering) {
     recoveryOperator = api("user").login;
     assert(typeof recoveryOperator === "string" && /^[a-z\d-]+$/i.test(recoveryOperator));
-    recoveryToolingSha = normalizeFullCommitSha(git("rev-parse", "HEAD"));
-    assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "release_recovery_tooling_dirty");
-    reviewedRecoveryTooling(recoveryToolingSha, recoveryOperator);
+    assert(toolingSha, "release_recovery_tooling_dirty");
+    reviewedRecoveryTooling(toolingSha, recoveryOperator);
   }
   // A run whose Linux jobs were switched off skips them; only a successful
   // signing job contributes Linux packages to the draft.
@@ -870,10 +861,10 @@ function promote() {
     releaseSelectionRecord(proof, tag, proof.runId),
     "release_selection_mismatch",
   );
-  const reused = verifiedReceipt === undefined ? {}
-    : verifiedReleaseAssets(verifiedReceipt, { tag, proof, release: current, linux, recovery });
-  if (reused.mismatch) console.warn(`The verify receipt ${receiptPath} does not match this draft (${reused.mismatch}); downloading and comparing it again.`);
-  if (reused.assets) console.log(`The draft still holds the assets verified in ${receiptPath}; the run artifacts and the draft are not downloaded again.`);
+  const reused = verified === undefined ? {}
+    : verifiedReleaseAssets(verified.receipt, { tag, proof, release: current, linux, recovery, toolingSha });
+  if (reused.mismatch) console.warn(`The verify receipt ${verified.path} does not match this draft (${reused.mismatch}); downloading and comparing it again.`);
+  if (reused.assets) console.log(`The draft still holds the assets verified in ${verified.path}; the run artifacts and the draft are not downloaded again.`);
   let { assets } = reused;
   if (!assets) ({ assets, current } = comparedDraft({ tag, proof, current, linux, recovery, recovering, publicKey, work }));
   if (recovering && !recovery) {
@@ -882,11 +873,11 @@ function promote() {
       releaseId: current.id,
       runId: proof.runId,
       operator: recoveryOperator,
-      toolingSha: recoveryToolingSha,
+      toolingSha,
       assets,
     };
     const notes = path.join(work, "recovered-notes.md");
-    fs.writeFileSync(notes, `${current.body}\n\nDraft upload was recovered by a repository administrator from the original successful signed build artifact. The linked build workflow retains its failed draft-job result; no rebuild or asset replacement was used. Recovery tooling: https://github.com/${RELEASE_REPOSITORY}/tree/${recoveryToolingSha}\n\n<!-- dure-draft-recovery-v1 ${JSON.stringify(recovery)} -->\n`,
+    fs.writeFileSync(notes, `${current.body}\n\nDraft upload was recovered by a repository administrator from the original successful signed build artifact. The linked build workflow retains its failed draft-job result; no rebuild or asset replacement was used. Recovery tooling: https://github.com/${RELEASE_REPOSITORY}/tree/${toolingSha}\n\n<!-- dure-draft-recovery-v1 ${JSON.stringify(recovery)} -->\n`,
       { flag: "wx", mode: 0o600 });
     try {
       gh("release", "edit", tag, "--repo", RELEASE_REPOSITORY, "--notes-file", notes);
@@ -900,6 +891,12 @@ function promote() {
     missingReleaseAssets(assets, current.assets, { complete: true });
   }
   if (command === "publish") {
+    // Flip only the same draft, still holding exactly the checked assets.
+    const latest = release(tag);
+    assert.equal(latest?.id, current.id, "release_draft_replaced");
+    checkDraftIdentity(latest, tag, proof);
+    assert.equal(latest.draft, true, "release_already_public: use metadata-only");
+    missingReleaseAssets(assets, latest.assets, { complete: true });
     try {
       gh(
         "release",
@@ -939,8 +936,7 @@ function promote() {
   }
   const receipt = releaseReceipt({
     command, tag, proof, release: current, assets, recovery,
-    runConclusion: buildRun.conclusion,
-    verifyReceipt: reused.assets && path.resolve(receiptPath),
+    runConclusion: buildRun.conclusion, toolingSha, verifyReceipt: reused.assets && verified,
   });
   fs.writeFileSync(
     path.join(work, "receipt.json"),

@@ -460,10 +460,18 @@ node scripts/release-public.mjs publish v0.2.29 "$EVIDENCE/receipt.json"
 
 `$EVIDENCE` is the `Release evidence:` directory that `verify` printed. With
 that receipt, `publish` makes every other check again but doesn't download the
-run artifacts or the draft a second time. That needs a receipt of the same tag,
-build run and draft, and a draft that still holds exactly the assets it lists,
-by name, size and SHA-256 digest. When anything differs, `publish` says what and
-downloads and compares both, as it does without a receipt.
+run artifacts or the draft a second time.
+- It reads only a `receipt.json` that `verify` could have written: a regular
+  file of this user with mode 0600, in a `dure-public-release-*` folder with
+  mode 0700 directly in the temporary folder. Anything else stops it at once.
+- The receipt must name the same tag, build run, draft and tooling commit, and
+  `verify` and `publish` must both run from a clean checkout. The draft must
+  still hold exactly the receipt's assets, by name, size and SHA-256 digest.
+  When anything differs, `publish` says what and downloads and compares both,
+  as it does without a receipt.
+- Right before it makes the draft public, `publish` reads the draft again and
+  stops unless it is the same draft holding exactly the checked assets.
+- The publish receipt keeps the verify receipt, its path and its SHA-256.
 
 The command publishes a prerelease/nonlatest release, downloads every file
 anonymously, rechecks hashes/signatures, then conditionally updates the existing
@@ -547,8 +555,12 @@ macOS.
 run itself: when `linux-sign` succeeded they also download
 `release-linux-assets-vX.Y.Z`, rebuild the same `latest.json` from both
 artifacts and require all twelve files; otherwise they require exactly the four
-macOS files. Publication then writes that `latest.json` to the beta feed, which
-installed macOS clients read unchanged.
+macOS files. A `publish` that reuses a verify receipt downloads neither
+artifact and uses the detection only to require the receipt's file names.
+Publication writes the beta feed from the `latest.json` it downloads
+anonymously once the release is public, after every anonymous file matched the
+verified digests and signatures. Installed macOS clients read that feed
+unchanged.
 
 Before publishing a Linux release, accept the unchanged packages natively in a
 disposable home on each architecture: install the `.deb` and start the

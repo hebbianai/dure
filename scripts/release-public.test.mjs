@@ -1061,13 +1061,16 @@ const draftDownloads = (value) =>
 function verifiedDraft(value) {
   const verified = value.run(script, "verify", "v0.2.29");
   success(verified);
-  return path.join(evidence(verified), "receipt.json");
+  return fs.realpathSync(path.join(evidence(verified), "receipt.json"));
 }
+const feedWrites = (value) => writes(value).filter((args) => args.includes("PUT")).length;
 
 test("publish reuses an unchanged verify of the same draft and still checks every public file", () => {
   const value = fixture({ linux: true });
   success(stageWithLinux(value));
   const receipt = verifiedDraft(value);
+  const bytes = fs.readFileSync(receipt);
+  expect(JSON.parse(bytes).toolingSha).toBe(value.git("rev-parse", "HEAD"));
   const artifacts = runDownloads(value).length, drafts = draftDownloads(value);
   const published = value.run(script, "publish", "v0.2.29", receipt);
   success(published);
@@ -1083,9 +1086,55 @@ test("publish reuses an unchanged verify of the same draft and still checks ever
     command: "publish",
     draft: false,
     metadataUpdated: true,
-    verifyReceipt: receipt,
-    assets: JSON.parse(fs.readFileSync(receipt)).assets,
+    toolingSha: value.git("rev-parse", "HEAD"),
+    verifyReceipt: {
+      path: receipt,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      receipt: JSON.parse(bytes),
+    },
+    assets: JSON.parse(bytes).assets,
   });
+});
+
+test("with a receipt, an anonymous copy that differs from the verified bytes stops publish before the feed moves", () => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  const served = path.join(value.root, "served");
+  fs.cpSync(value.original, served, { recursive: true });
+  const image = path.join(served, "Dure_0.2.29_aarch64.dmg");
+  const bytes = fs.readFileSync(image);
+  bytes[0] ^= 1;
+  fs.writeFileSync(image, bytes);
+  const feed = value.state().previous;
+  value.change({ published: served });
+  const result = value.run(script, "publish", "v0.2.29", receipt);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain(`assets verified in ${receipt}`);
+  expect(value.state().previous).toEqual(feed);
+  expect(feedWrites(value)).toBe(0);
+  expect(fs.readdirSync(evidence(result))).not.toContain("receipt.json");
+});
+
+test("publish reads the draft again right before the flip and refuses one that changed meanwhile", () => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  const { release } = value.state();
+  const changed = structuredClone(release);
+  changed.assets.find((asset) => asset.name === "Dure.app.tar.gz").digest = `sha256:${"0".repeat(64)}`;
+  for (const [extra, replacement, code] of [
+    [[receipt], changed, "release_asset_mismatch: Dure.app.tar.gz"],
+    [[], { ...release, id: 92 }, "release_draft_replaced"],
+  ]) {
+    value.change({ release, afterSelection: { release: replacement } });
+    const before = writes(value).length;
+    const result = value.run(script, "publish", "v0.2.29", ...extra);
+    expect(result.stderr).toContain(code);
+    expect(result.status).toBe(1);
+    expect(writes(value)).toHaveLength(before);
+    expect(value.state().release.draft).toBe(true);
+  }
 });
 
 const editReceipt = (receipt, edit) =>
@@ -1093,6 +1142,7 @@ const editReceipt = (receipt, edit) =>
 test.each([
   ["another build run", "proof", (verified) => ({ ...verified, proof: { ...verified.proof, runId: "240" } })],
   ["a receipt that publish wrote", "command", (verified) => ({ ...verified, command: "publish" })],
+  ["other tooling", "tooling", (verified) => ({ ...verified, toolingSha: "e".repeat(40) })],
 ])("publish downloads and compares again when the receipt is from %s", (_, field, edit) => {
   const value = fixture();
   success(stage(value));
@@ -1125,14 +1175,22 @@ test("a draft asset replaced after verify is refused before any write, with its 
   expect(value.state().release.draft).toBe(true);
 });
 
-test("only publish takes a receipt, and an unreadable one stops it before any download", () => {
+test("only publish takes a receipt, and only one verify wrote, read before any download", () => {
   const value = fixture();
   success(stage(value));
   const receipt = verifiedDraft(value);
   expect(value.run(script, "verify", "v0.2.29", receipt).stderr).toContain("verify requires TAG\n");
+  const copy = path.join(value.root, "receipt.json");
+  fs.copyFileSync(receipt, copy);
   const downloads = runDownloads(value).length;
-  for (const missing of ["", path.join(value.root, "missing.json")])
-    expect(value.run(script, "publish", "v0.2.29", missing).stderr).toContain("ENOENT");
+  for (const [given, code] of [
+    ["", "release_verify_receipt_location"],
+    [copy, "release_verify_receipt_location"],
+    [path.join(path.dirname(receipt), "missing", "receipt.json"), "ENOENT"],
+  ])
+    expect(value.run(script, "publish", "v0.2.29", given).stderr).toContain(code);
+  fs.chmodSync(receipt, 0o644);
+  expect(value.run(script, "publish", "v0.2.29", receipt).stderr).toContain("release_verify_receipt_unsafe");
   expect(runDownloads(value)).toHaveLength(downloads);
   expect(value.state().release.draft).toBe(true);
 });
