@@ -323,7 +323,11 @@ export function NotificationsPage() {
 					<SwitchRow
 						className="border-t border-border py-6"
 						title={t("settings.notifications.appIconBadge.title")}
-						desc={t("settings.notifications.appIconBadge.desc")}
+						desc={t(
+							teamShown
+								? "settings.notifications.appIconBadge.descWithTeam"
+								: "settings.notifications.appIconBadge.desc",
+						)}
 						checked={np.appIconBadge}
 						onCheckedChange={(v) => set({ appIconBadge: v })}
 					/>
