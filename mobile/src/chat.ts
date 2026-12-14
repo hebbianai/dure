@@ -451,18 +451,28 @@ export interface ChatRow {
 export interface ChatFile {
   readonly path: string;
   readonly name: string;
+  /** The picture of it the computer shows when asked, where its answer named one (#1749). */
+  readonly picture?: ConversationImage;
 }
 
 /**
  * The computer numbers a message's files in order (`<index>-<name>`); the
- * number is not part of their name, so it never reaches the screen.
+ * number is not part of their name, so it never reaches the screen. A file
+ * the computer names as a picture (`named`, by its line's place) carries it.
  */
-function attachedFiles(attachments: readonly { readonly path: string; readonly fileName: string }[]): ChatFile[] {
+function attachedFiles(
+  attachments: readonly { readonly path: string; readonly fileName: string }[],
+  named: readonly Pick<ConversationImage, "record" | "index">[] = [],
+): ChatFile[] {
   const numbered = attachments.every(({ fileName }, index) => fileName.startsWith(`${index}-`));
-  return attachments.map(({ path, fileName }, index) => ({
-    path,
-    name: numbered ? fileName.slice(`${index}-`.length) : fileName,
-  }));
+  return attachments.map(({ path, fileName }, index) => {
+    const record = named.find((picture) => picture.index === index)?.record;
+    return {
+      path,
+      name: numbered ? fileName.slice(`${index}-`.length) : fileName,
+      ...(record === undefined ? {} : { picture: { record, index, attached: true } }),
+    };
+  });
 }
 
 /**
@@ -489,10 +499,10 @@ export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): 
 /**
  * Entries become rows one for one; empty messages are left out. A person's
  * message shows the images it names in place of their `[Image #N]` tokens
- * (`presentImages`), and names the files a computer's composer attached by
- * path, whose reference lines leave its text (`splitPromptAttachments`, the
- * computer's own rule). The phone cannot read those files, so each one,
- * image or not, shows by name.
+ * (`presentImages`), and lists the files a composer attached by path, whose
+ * reference lines leave its text (`splitPromptAttachments`, the computer's
+ * own rule). A file the computer names as a picture it shows carries it;
+ * any other shows by name.
  */
 export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
   return entries
@@ -501,7 +511,7 @@ export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
       if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
       const { body, attachments } = splitPromptAttachments(entry.text);
       const { text, images } = presentImages(body, entry.images);
-      return { role: "user", text, truncated, images, files: attachedFiles(attachments) };
+      return { role: "user", text, truncated, images, files: attachedFiles(attachments, entry.attachments) };
     })
     .filter((row) => row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
 }

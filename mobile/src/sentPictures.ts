@@ -6,6 +6,7 @@
  */
 
 import type { ChatFile } from "./chat";
+import type { ConversationImage } from "./ipc";
 import type { PromptPicture } from "./promptPictures";
 
 /** The most held, in base64 characters: the last few messages' worth, however large each is. */
@@ -36,17 +37,26 @@ export function holdSentPictures(
   }
 }
 
-/** A message's files: the pictures this phone holds, and the rest by name. */
-export function heldPictures(files: readonly ChatFile[]): {
+/** A message's files as its bubble shows them. */
+export interface HeldFiles {
+  /** The pictures this phone holds, shown from memory. */
   readonly pictures: readonly PromptPicture[];
+  /** The pictures the computer shows when asked. */
+  readonly asked: readonly ConversationImage[];
+  /** The rest, by name. */
   readonly names: readonly string[];
-} {
+}
+
+/** A message's files: the pictures this phone holds, those the computer shows, and the rest by name. */
+export function heldPictures(files: readonly ChatFile[]): HeldFiles {
   const pictures: PromptPicture[] = [];
+  const asked: ConversationImage[] = [];
   const names: string[] = [];
   for (const file of files) {
     const picture = held.get(file.path);
     if (picture) pictures.push(picture);
+    else if (file.picture) asked.push(file.picture);
     else names.push(file.name);
   }
-  return { pictures, names };
+  return { pictures, asked, names };
 }

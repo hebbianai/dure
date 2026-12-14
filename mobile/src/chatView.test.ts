@@ -186,6 +186,37 @@ describe("images in the person's messages", () => {
     expect(readImage).toHaveBeenCalledTimes(2);
   });
 
+  it("shows the pictures a message attached as files, read when asked, and the other files by name", async () => {
+    const text = buildPromptWithAttachments("which chart?", [
+      "/home/a/.dure/chat-attachments/native-1/0-before.png",
+      "/home/a/.dure/chat-attachments/native-1/1-build.log",
+      "/home/a/.dure/chat-attachments/native-1/2-after.png",
+    ]);
+    const readImage = vi.fn(async () => PNG);
+    const answer: ConversationTranscriptAnswer = {
+      ...TRANSCRIPT,
+      entries: [
+        {
+          role: "user",
+          text,
+          attachments: [
+            { record: 8_192, index: 0 },
+            { record: 8_192, index: 2 },
+          ],
+        },
+        TRANSCRIPT.entries[1],
+      ],
+    };
+    const { bubble } = await shown(answer, readImage);
+    const thumbs = bubble.querySelectorAll<HTMLButtonElement>(".chat__image");
+    expect(thumbs).toHaveLength(2);
+    expect(thumbs[1].querySelector("img")?.alt).toBe(t("chat.pictures.picture", { n: 3 }));
+    expect(readImage).toHaveBeenCalledWith("conversation-1", { record: 8_192, index: 0, attached: true });
+    expect(readImage).toHaveBeenCalledWith("conversation-1", { record: 8_192, index: 2, attached: true });
+    expect([...bubble.querySelectorAll(".chat__files li")].map((item) => item.textContent)).toEqual(["build.log"]);
+    expect(bubble.querySelector(".chat__p")?.textContent).toBe("which chart?");
+  });
+
   it("shows a message of only images without the bubble's fill", async () => {
     const { bubble } = await shown(withImages("[Image #1]", [pasted(0)]), vi.fn(async () => PNG));
     expect(bubble.classList.contains("chat__bubble--pictures")).toBe(true);

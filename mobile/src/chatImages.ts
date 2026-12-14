@@ -41,6 +41,9 @@ export function presentImages(
  * of these is unavailable without a question.
  */
 export function askable(image: ConversationImage): boolean {
+  // A picture attached as a file is the computer's to judge: its answer
+  // named no size or type.
+  if (image.attached) return true;
   const size = image.byte_size ?? 0;
   return size > 0 && size <= MAX_CHAT_IMAGE_BYTES && SHOWN_TYPES.has(image.media_type ?? "");
 }
@@ -157,7 +160,7 @@ export function createImageReads(
   let disposed = false;
 
   const keyOf = (conversationId: string, image: ConversationImage) =>
-    JSON.stringify([conversationId, image.record, image.index]);
+    JSON.stringify([conversationId, image.record, image.index, image.attached === true]);
   const sizeOf = (read: ImageRead) => (read.kind === "image" ? read.url.length : 0);
 
   const keep = (key: string, read: ImageRead) => {
