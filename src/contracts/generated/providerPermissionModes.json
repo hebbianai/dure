@@ -3,7 +3,10 @@
     "default"
   ],
   "antigravity": [
-    "default"
+    "default",
+    "auto_edit",
+    "plan",
+    "skip_permissions"
   ],
   "auggie": [
     "default"

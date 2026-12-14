@@ -10,7 +10,7 @@ use tokio::time::{Duration, Instant, timeout_at};
 
 use crate::{
     DureBackendTransportError, MAX_RESPONSE_BYTES, ProfileEndpoint, ProfileTransport,
-    RuntimeConfig, SelectedProfile, ssh_arguments, ssh_references,
+    RuntimeConfig, SelectedProfile, ssh_arguments, ssh_references, ssh_route,
 };
 
 pub enum PersistentConnection {
@@ -123,11 +123,14 @@ impl PersistentConnection {
                         "the backend SSH references are unavailable",
                     )
                 })?;
+                let destination =
+                    ssh_route::resolve_destination(selected, &config.ssh_command, deadline).await?;
                 let materials = ssh_references::pin_with_hook(references, after_material_open)?;
                 let mut command = Command::new(&config.ssh_command);
                 command
                     .args(ssh_arguments(
                         selected,
+                        &destination,
                         materials.known_hosts_file(),
                         materials.identity_file(),
                     )?)

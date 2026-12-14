@@ -661,7 +661,9 @@ dure schedule create --project operations --backend local --no-worktree \
 ```
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
-keeping its conversation for `dure runtime wake`. `dure runtime idle disable` does
+keeping its conversation for `dure runtime wake`. A `dure send` that reaches a
+hibernated chat-runtime agent through its backend, as where no app runs, wakes it
+that way first. `dure runtime idle disable` does
 not cover scheduled agents. Once a scheduled agent has stopped, its `automation-*`
 worktree is removed only when it has no uncommitted or untracked changes and every
 commit on it is on the default branch; ignored files go with it. Otherwise it is
@@ -854,7 +856,15 @@ hold none for that host, never covers a jump host, and their revoked keys hold
 for it too.
 `profiles add` and `backend install` pin exactly the keys the app trusts for
 the Host, looked up as its connections look them up, and stop with the same
-advice when there are none.
+advice when there are none. A profile for a Host that follows its SSH config
+alias follows it too: each connection takes only the `HostName` and `Port` that
+`ssh -G <alias>` gives now, still logs in as the saved user with no other SSH
+config, and accepts only the pinned keys. So when the alias moves to another
+address of the same server, the profile keeps working, and a server with
+another key there is refused. A profile added before this follows nothing until
+`profiles add` runs again with the same ID and `--host`. A failed connection
+names the `user@host:port` it dialled, the alias it came from and how ssh
+exited.
 
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and

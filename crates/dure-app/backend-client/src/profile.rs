@@ -177,6 +177,9 @@ pub struct FileIdentity {
 pub struct SshReferences {
     pub known_hosts_file: FileIdentity,
     pub identity_file: Option<FileIdentity>,
+    /// The SSH config alias the profile follows when it dials
+    /// ([`crate::ssh_route`]), recorded beside the reference catalog.
+    pub ssh_config_alias: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

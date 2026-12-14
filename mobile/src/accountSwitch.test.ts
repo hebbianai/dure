@@ -107,7 +107,10 @@ describe("account wording", () => {
     expect(separateLimitText({ name: "Spark", used_percent: 30, window: "five_hour" })).toBe(
       "30% of the Spark 5-hour limit used",
     );
-    expect(separateLimitText({ name: " ", used_percent: 7 })).toBe("7% of the separate model limit used");
+    expect(separateLimitText({ name: " ", used_percent: 7 })).toBe("7% of another limit used");
+    expect(separateLimitText({ used_percent: 7, window: "weekly", resets_in: "2d" })).toBe(
+      "7% of another limit used · resets in 2d",
+    );
     expect(limitReached({ used_percent: 100 })).toBe(true);
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
     expect(

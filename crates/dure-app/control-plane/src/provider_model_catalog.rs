@@ -19,10 +19,70 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
 use crate::{BackendDispatchError, resolve_provider_executable};
 
+mod antigravity;
 mod claude;
 mod opencode;
 
 const MAX_OUTPUT: u64 = 1024 * 1024;
+
+/// How a provider's installed CLI answers a catalog read. Every source starts
+/// no conversation, prompt, tool or workspace hook.
+#[derive(Clone, Copy)]
+enum CatalogSource {
+    /// Claude's stream-json control protocol answers `initialize` with its models.
+    ClaudeControl,
+    /// Codex's app server answers `model/list` after `initialize`, in pages.
+    CodexAppServer,
+    /// A command that prints the whole catalog and exits successfully.
+    Listing {
+        arguments: &'static [&'static str],
+        parse: fn(&[u8]) -> Result<Vec<Value>, &'static str>,
+    },
+}
+
+impl CatalogSource {
+    fn of(provider: &str) -> Option<Self> {
+        Some(match provider {
+            "claude" => Self::ClaudeControl,
+            "codex" => Self::CodexAppServer,
+            "opencode" => Self::Listing {
+                arguments: &["models", "--verbose"],
+                parse: opencode::parse,
+            },
+            "antigravity" => Self::Listing {
+                arguments: &["models"],
+                parse: antigravity::parse,
+            },
+            _ => return None,
+        })
+    }
+
+    fn arguments(self) -> &'static [&'static str] {
+        match self {
+            // A catalog read is short-lived; plugins would start a marketplace
+            // upgrade that the read's exit interrupts and leaves staged in
+            // CODEX_HOME. Codex ignores the override if it lacks the feature.
+            Self::CodexAppServer => &["app-server", "-c", "features.plugins=false"],
+            Self::ClaudeControl => &[
+                "--print",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--no-session-persistence",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--mcp-config",
+                "{\"mcpServers\":{}}",
+                "--settings",
+                "{\"disableAllHooks\":true}",
+            ],
+            Self::Listing { arguments, .. } => arguments,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,19 +119,16 @@ pub(crate) async fn read(
     if request.schema_version != 1 {
         return Err("provider_catalog_request_invalid".into());
     }
-    if !matches!(
-        request.provider_id.as_str(),
-        "claude" | "codex" | "opencode"
-    ) {
+    let Some(source) = CatalogSource::of(&request.provider_id) else {
         return Ok(json!({"schemaVersion": 1, "models": []}));
-    }
+    };
+    let provider = dure_app::ProviderIdV1::new(&request.provider_id)
+        .map_err(|_| "provider_catalog_request_invalid")?;
     let home = std::env::var("HOME").map_err(|_| "provider_catalog_home_unavailable")?;
     let directory = request
         .credential_profile
         .as_ref()
         .map(|profile| {
-            let provider = dure_app::ProviderIdV1::new(&request.provider_id)
-                .map_err(|_| "provider_catalog_request_invalid")?;
             dure_app::ProviderCredentialProfileDirectoryNameV1::new(
                 &provider,
                 profile.profile_directory_name.clone(),
@@ -95,7 +152,11 @@ pub(crate) async fn read(
         directory.as_ref().and_then(|path| path.to_str()),
     )
     .map_err(|_| "provider_catalog_credential_invalid")?;
-    let executable = resolve_provider_executable(&request.provider_id)?;
+    // The adapter table names each provider's program; Antigravity's is `agy`.
+    let program = dure_provider_adapter::native_provider_preflight_plan(&provider)
+        .ok_or("provider_catalog_request_invalid")?
+        .executable;
+    let executable = resolve_provider_executable(&program)?;
     let workspace = tempfile::tempdir().map_err(|_| "provider_catalog_workspace_unavailable")?;
     let mut command = Command::new(executable);
     command
@@ -106,31 +167,7 @@ pub(crate) async fn read(
         .kill_on_drop(true)
         .process_group(0);
     crate::provider_executable::apply_provider_environment(&mut command, &environment);
-    if request.provider_id == "codex" {
-        // A catalog read is short-lived; plugins would start a marketplace
-        // upgrade that the read's exit interrupts and leaves staged in
-        // CODEX_HOME. Codex ignores the override if it lacks the feature.
-        command.args(["app-server", "-c", "features.plugins=false"]);
-    } else if request.provider_id == "opencode" {
-        command.args(["models", "--verbose"]);
-    } else {
-        command.args([
-            "--print",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--no-session-persistence",
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--mcp-config",
-            "{\"mcpServers\":{}}",
-            "--settings",
-            "{\"disableAllHooks\":true}",
-        ]);
-    }
+    command.args(source.arguments());
     launch_umask::restore(command.as_std_mut());
     let mut process = CatalogProcess(
         command
@@ -148,8 +185,8 @@ pub(crate) async fn read(
         .take()
         .ok_or("provider_catalog_pipe_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(15), async {
-        let models = discover(&request.provider_id, stdin, stdout).await?;
-        if request.provider_id == "opencode"
+        let models = discover(source, stdin, stdout).await?;
+        if matches!(source, CatalogSource::Listing { .. })
             && !process
                 .0
                 .wait()
@@ -169,10 +206,10 @@ pub(crate) async fn read(
         unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
     }
     let _ = process.0.wait().await;
-    let chat_runtime_version = dure_app::ProviderIdV1::new(&request.provider_id)
-        .ok()
-        .and_then(|provider| chat_runtimes.runtime_version(&provider));
-    Ok(catalog_response(result?, chat_runtime_version))
+    Ok(catalog_response(
+        result?,
+        chat_runtimes.runtime_version(&provider),
+    ))
 }
 
 fn catalog_response(models: Vec<Value>, chat_runtime_version: Option<String>) -> Value {
@@ -203,11 +240,11 @@ async fn send(stdin: &mut ChildStdin, value: Value) -> Result<(), &'static str> 
 }
 
 async fn discover(
-    provider: &str,
+    source: CatalogSource,
     mut stdin: ChildStdin,
     stdout: ChildStdout,
 ) -> Result<Vec<Value>, &'static str> {
-    if provider == "opencode" {
+    if let CatalogSource::Listing { parse, .. } = source {
         drop(stdin);
         let mut bytes = Vec::new();
         stdout
@@ -218,13 +255,13 @@ async fn discover(
         if bytes.len() as u64 > MAX_OUTPUT {
             return Err("provider_catalog_output_limit");
         }
-        return opencode::parse(&bytes);
+        return parse(&bytes);
     }
     let mut reader = BufReader::new(stdout.take(MAX_OUTPUT + 1));
     let mut remaining = MAX_OUTPUT;
     let mut models = Vec::new();
     let mut cursors = std::collections::BTreeSet::new();
-    if provider == "codex" {
+    if matches!(source, CatalogSource::CodexAppServer) {
         send(
             &mut stdin,
             json!({"id": 1, "method": "initialize", "params": {
@@ -250,7 +287,7 @@ async fn discover(
             .ok_or("provider_catalog_output_limit")?;
         let response: Value =
             serde_json::from_slice(&line).map_err(|_| "provider_catalog_protocol_invalid")?;
-        if provider == "claude" {
+        if matches!(source, CatalogSource::ClaudeControl) {
             if response["type"] != "control_response"
                 || response["response"]["request_id"] != "catalog"
             {
@@ -309,7 +346,7 @@ mod tests {
         let result = tokio::time::timeout(
             Duration::from_secs(3),
             discover(
-                provider,
+                CatalogSource::of(provider).unwrap(),
                 child.stdin.take().unwrap(),
                 child.stdout.take().unwrap(),
             ),

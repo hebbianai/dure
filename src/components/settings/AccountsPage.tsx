@@ -112,7 +112,7 @@ function AccountUsageSummary({
 		meter &&
 		accountLimitLines(
 			meter,
-			t("usage.limit.separateModel"),
+			t("usage.limit.another"),
 			nowSec,
 			currentLang(),
 		);

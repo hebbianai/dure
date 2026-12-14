@@ -27,3 +27,14 @@ export const PROFILE_SSH_OPTIONS = Object.freeze([
   "PermitLocalCommand=no",
   "LogLevel=ERROR",
 ]);
+
+/**
+ * The known_hosts name a profile's pinned keys are filed under: the address
+ * it was saved with, bracketed with its port unless that is 22. A profile
+ * that follows an SSH config alias dials another address and points
+ * `HostKeyAlias` at this name, so the same pins still decide.
+ */
+export function profileKnownHostsName(host, port) {
+  const name = host.toLowerCase();
+  return port === 22 ? name : `[${name}]:${port}`;
+}

@@ -4,10 +4,11 @@ use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
 use serde_json::Value;
 
-use dure_app::{ProviderIdV1, ProviderPermissionModeV1};
+use dure_app::{ProviderIdV1, ProviderPermissionModeV1, shell_words};
 use dure_provider_adapter::{
     NativeProviderConversationReference, native_provider_accepts_input_while_working,
-    native_provider_launch_plan, reviewed_native_provider_ids,
+    native_provider_launch_plan, native_provider_permission_arguments,
+    reviewed_native_provider_ids,
 };
 
 /// One generated file under `src/contracts/generated` and its content.
@@ -24,6 +25,10 @@ const PROJECTIONS: &[Projection] = &[
     Projection {
         file: "providerInputWhileWorking.json",
         value: input_while_working,
+    },
+    Projection {
+        file: "providerDefaultLaunchArguments.json",
+        value: default_launch_arguments,
     },
 ];
 
@@ -67,6 +72,26 @@ fn permission_modes() -> Value {
         })
         .collect::<BTreeMap<_, _>>();
     serde_json::to_value(providers).expect("serialize permission modes")
+}
+
+/// What a Default launch adds after the program, as the shell words the
+/// app's command line carries, for the providers that add anything.
+fn default_launch_arguments() -> Value {
+    let providers = reviewed_providers()
+        .filter_map(|(id, provider)| {
+            let arguments =
+                native_provider_permission_arguments(&provider, &ProviderPermissionModeV1::Default)
+                    .expect("every reviewed provider has a Default launch");
+            (!arguments.is_empty()).then(|| {
+                let words = arguments
+                    .iter()
+                    .map(|argument| shell_words::word(argument))
+                    .collect::<Vec<_>>();
+                (id, words.join(" "))
+            })
+        })
+        .collect::<BTreeMap<_, _>>();
+    serde_json::to_value(providers).expect("serialize default launch arguments")
 }
 
 /// The providers whose prompt takes typed input while a turn runs, and the

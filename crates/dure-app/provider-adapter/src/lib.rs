@@ -160,6 +160,9 @@ struct NativeProviderAdapter {
     executable: &'static str,
     startup_arguments: &'static [&'static str],
     prompt_delivery: PromptDelivery,
+    /// What a launch in the Default mode passes so the provider asks before
+    /// it acts, where its own default approves on its own.
+    default_arguments: &'static [&'static str],
     auto_edit_arguments: Option<&'static [&'static str]>,
     plan_arguments: Option<&'static [&'static str]>,
     skip_permissions_argument: Option<&'static str>,
@@ -179,6 +182,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "claude",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
+        default_arguments: &[],
         auto_edit_arguments: Some(&["--permission-mode", "acceptEdits"]),
         plan_arguments: Some(&["--permission-mode", "plan"]),
         skip_permissions_argument: Some("--dangerously-skip-permissions"),
@@ -193,6 +197,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "codex",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
+        default_arguments: &[],
         auto_edit_arguments: Some(&[
             "--sandbox",
             "workspace-write",
@@ -212,6 +217,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "kimi",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::ProviderEvent,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: Some("--yolo"),
@@ -226,6 +232,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "gemini",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
+        default_arguments: &[],
         auto_edit_arguments: Some(&["--approval-mode=auto_edit"]),
         plan_arguments: None,
         skip_permissions_argument: Some("--approval-mode=yolo"),
@@ -240,6 +247,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "cursor-agent",
         startup_arguments: &["agent"],
         prompt_delivery: PromptDelivery::Positional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: Some("--force"),
@@ -254,6 +262,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "copilot",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--interactive")),
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: Some("--allow-all"),
@@ -268,6 +277,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "opencode",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt")),
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: Some("--auto"),
@@ -282,6 +292,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "grok",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: Some("--always-approve"),
@@ -296,6 +307,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "pi",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::ProviderEvent,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -310,6 +322,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "amp",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Stdin,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -324,6 +337,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "droid",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -338,6 +352,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "auggie",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--instruction")),
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -352,6 +367,8 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "qwen",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
+        // Qwen 0.24 defaults to auto mode.
+        default_arguments: &["--approval-mode=default"],
         auto_edit_arguments: Some(&["--approval-mode=auto-edit"]),
         plan_arguments: None,
         skip_permissions_argument: Some("--approval-mode=yolo"),
@@ -366,6 +383,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "cline",
         startup_arguments: &["--tui"],
         prompt_delivery: PromptDelivery::FramedPositional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -380,6 +398,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "cn",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -394,6 +413,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "codebuff",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -408,6 +428,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "kilo",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt")),
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -422,6 +443,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "vibe",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -436,11 +458,15 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "agy",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
-        auto_edit_arguments: None,
-        plan_arguments: None,
-        skip_permissions_argument: None,
+        // agy 1.5.30 starts in Auto mode, which approves edits and the commands it
+        // deems safe. `--mode` has no value for the mode that asks first; the
+        // session-only `agentMode` setting selects it with an empty value.
+        default_arguments: &["--settings", "{\"agentMode\":\"\"}"],
+        auto_edit_arguments: Some(&["--mode", "accept-edits"]),
+        plan_arguments: Some(&["--mode", "plan"]),
+        skip_permissions_argument: Some("--dangerously-skip-permissions"),
         model_argument: Some(LaunchFlag::Always("--model")),
-        effort_argument: None,
+        effort_argument: Some(EffortArgument::Flag("--effort", &[])),
         resume: ResumeArgument::Adjacent(&["--conversation"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
@@ -450,6 +476,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "openclaude",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -464,6 +491,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "omp",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -478,6 +506,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "cmd",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FreshFramedPositional,
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -492,6 +521,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "goose",
         startup_arguments: &["run", "--interactive", "--text="],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--text")),
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -506,6 +536,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         executable: "hermes",
         startup_arguments: &["chat", "--tui"],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("-q")),
+        default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
@@ -610,10 +641,12 @@ pub fn native_provider_permission_arguments(
     let mut arguments = Vec::new();
     match permission_mode {
         ProviderPermissionModeV1::Default => {
-            // Qwen 0.24 defaults to auto mode; require the selected approval posture.
-            if provider_id.as_str() == "qwen-code" {
-                arguments.push("--approval-mode=default".to_string());
-            }
+            arguments.extend(
+                adapter
+                    .default_arguments
+                    .iter()
+                    .map(|value| (*value).to_string()),
+            );
         }
         ProviderPermissionModeV1::AutoEdit => {
             let values = adapter

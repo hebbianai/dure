@@ -37,13 +37,14 @@ fn plan_with_initial_prompt(
     .ok()?
 }
 
+/// The plan as the command line a shell runs (`$SHELL -lc "exec …"`) and the
+/// app's own command is compared with: each argument one shell word.
 fn command(plan: &AgentProviderLaunchPlanV1) -> String {
-    let mut command = plan.executable.clone();
-    for argument in &plan.arguments {
-        command.push(' ');
-        command.push_str(argument);
-    }
-    command
+    std::iter::once(plan.executable.as_str())
+        .chain(plan.arguments.iter().map(String::as_str))
+        .map(crate::shell_words::word)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The executable every reviewed launch of this provider starts.
@@ -240,6 +241,28 @@ mod tests {
         let uuid_identity = "019c10d2-8d16-7cc0-a44e-55847c4eb786";
         assert!(exact_command("cursor", PermissionMode::Default, uuid_identity).is_some());
         assert!(exact_command("cursor", PermissionMode::Default, "not-a-full-uuid").is_none());
+    }
+
+    /// A shell runs the command line, so an argument it would change is one
+    /// quoted word; the app's own command for the same launch is the same text.
+    #[test]
+    fn an_argument_a_shell_would_change_is_one_quoted_word() {
+        assert_eq!(
+            exact_command("antigravity", PermissionMode::Default, "conversation-1").as_deref(),
+            Some(r#"agy --settings '{"agentMode":""}' --conversation conversation-1"#)
+        );
+        assert_eq!(
+            fresh_command("qwen-code", PermissionMode::Default).as_deref(),
+            Some("qwen --approval-mode=default")
+        );
+        let plan = reviewed_plan_matching_command(
+            "antigravity",
+            PermissionMode::Default,
+            None,
+            r#"agy --settings '{"agentMode":""}'"#,
+        )
+        .expect("the app's quoted command recovers the typed plan");
+        assert_eq!(plan.arguments, ["--settings", r#"{"agentMode":""}"#]);
     }
 
     #[test]

@@ -10,7 +10,9 @@
 //! failed check never erases it: the error describes only that attempt. A
 //! result is recorded only while the account still holds the login it was
 //! read under, so a request in flight when the person signs in again never
-//! lands on the new login.
+//! lands on the new login. A check that fails until the provider renews the
+//! login asks the provider's own program to renew it, at most once every
+//! few hours per account, and reads the account again.
 //!
 //! Each provider checks its accounts on its own schedule. Rounds back off
 //! while no provider reads any account, so a broken setup is not retried
@@ -33,7 +35,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::claude_usage_reader::ClaudeUsage;
 use crate::codex_usage_collector::CodexUsage;
-use crate::usage::{AccountUsageSnapshot, UsageReport};
+use crate::usage::{AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome, UsageReport};
 use crate::usage_recent_runtime::UsageRefreshProvider;
 
 const CACHE_SCHEMA_VERSION: u32 = 1;
@@ -50,6 +52,10 @@ const UNREACHABLE_RETRIES: u32 = 60;
 const INACTIVE_PROBE_STAGGER: Duration = Duration::from_secs(2);
 /// One read, and one more when the login changed under the first.
 const READS_PER_CHECK: usize = 2;
+/// How often one account's login may be renewed while its check keeps
+/// failing for want of a renewal. A renewal starts the provider's program,
+/// so an account nobody uses costs one start every few hours.
+const RENEWAL_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROFILES: usize = 64;
 const DEFAULT_CREDENTIAL_KEY: &str = "default";
@@ -67,7 +73,7 @@ pub(crate) trait AccountUsageReader: Send + Sync + 'static {
     const CREDENTIAL_UNAVAILABLE: &'static str;
     /// The failure codes that mean the provider's service could not be
     /// reached, as when the network is down. They clear when it comes back.
-    const UNREACHABLE: &'static [&'static str];
+    const UNREACHABLE: &'static [&'static str] = &[];
     /// What one successful check observes.
     type Reading: Clone
         + Debug
@@ -101,6 +107,54 @@ pub(crate) trait AccountUsageReader: Send + Sync + 'static {
         account: &'a UsageAccount,
         directory: &'a Path,
     ) -> impl Future<Output = Result<Self::Reading, &'static str>> + Send + 'a;
+
+    /// The check failure that lasts until the provider renews the account's
+    /// login, for a provider whose own program renews it on request.
+    const RENEWABLE: Option<&'static str> = None;
+
+    /// Whether any of the provider's programs uses the account's login now,
+    /// or might: a renewal beside it could race it for the login. Unknown
+    /// counts as in use.
+    fn login_in_use<'a>(
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        _directory: &'a Path,
+    ) -> impl Future<Output = bool> + Send + 'a {
+        std::future::ready(true)
+    }
+
+    /// What one renewal of an account's login runs, once prepared.
+    type Renewal: Send;
+
+    /// Everything a renewal needs before its program starts, such as the
+    /// program and its environment; why not, when it cannot run.
+    fn prepare_renewal<'a>(
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        _directory: &'a Path,
+    ) -> impl Future<Output = Result<Self::Renewal, &'static str>> + Send + 'a {
+        std::future::ready(Err("account_usage_renewal_unsupported"))
+    }
+
+    /// Asks the provider's own program to renew the account's login, without
+    /// starting a model turn. The collector calls it only after a
+    /// `RENEWABLE` failure, while no program uses the login, at most once
+    /// per `RENEWAL_INTERVAL` per account.
+    fn renew<'a>(
+        _context: &'a Self::Context,
+        _renewal: Self::Renewal,
+        _directory: &'a Path,
+    ) -> impl Future<Output = RenewalRun> + Send + 'a {
+        std::future::ready(RenewalRun::default())
+    }
+}
+
+/// How the provider's program ran for one renewal: its exit code, when it
+/// exited, and why it could not run or finish, if it did not.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RenewalRun {
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) error: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -380,12 +434,12 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         Round::of::<R>(&checks)
     }
 
-    /// Read one account and record the result while the account still holds
-    /// the login the read was made under. A person who signs in again, signs
-    /// out or switches accounts during the read leaves a result about a login
-    /// the account no longer holds, so the account is read again under its
-    /// current one; if that changes too, the snapshot stays as it was.
-    /// Returns the result recorded, without its reading.
+    /// Read one account and record the result. A failure that lasts until
+    /// the provider renews the login asks the provider to renew it, when no
+    /// renewal was asked for within `RENEWAL_INTERVAL` and no program uses
+    /// the login now (otherwise a later pass tries again), and reads again;
+    /// the renewal and how it went are kept with the account's snapshot.
+    /// Returns the latest result recorded, without its reading.
     async fn check(
         &self,
         context: &R::Context,
@@ -396,17 +450,109 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             self.record_result(account, now_secs(), Err(R::CREDENTIAL_UNAVAILABLE));
             return Some(Err(R::CREDENTIAL_UNAVAILABLE));
         };
+        let read = self
+            .read_and_record(context, home, account, directory)
+            .await;
+        let renewable = matches!(read, Some(Err(code)) if R::RENEWABLE == Some(code));
+        if !renewable
+            || !self.renewal_due(account)
+            || R::login_in_use(home, account, directory).await
+        {
+            return read;
+        }
+        let requested_at = now_secs();
+        let renewal = match R::prepare_renewal(home, account, directory).await {
+            Ok(renewal) => renewal,
+            Err(error) => {
+                let failed = RenewalRun {
+                    exit_code: None,
+                    error: Some(error),
+                };
+                self.record_renewal(account, renewal_outcome::<R>(requested_at, failed, read));
+                return read;
+            }
+        };
+        // Preparing can take seconds (a login shell starts): a program that
+        // started on the login meanwhile would race the renewal.
+        if R::login_in_use(home, account, directory).await {
+            return read;
+        }
+        let started = LoginRenewal {
+            requested_at,
+            outcome: LoginRenewalOutcome::Started,
+            exit_code: None,
+            error: None,
+        };
+        if !self.record_renewal(account, started) {
+            return read;
+        }
+        let run = R::renew(context, renewal, directory).await;
+        let read = self
+            .read_and_record(context, home, account, directory)
+            .await;
+        self.record_renewal(account, renewal_outcome::<R>(requested_at, run, read));
+        read
+    }
+
+    /// Read one account and record the result while the account still holds
+    /// the login the read was made under. A person who signs in again, signs
+    /// out or switches accounts during the read leaves a result about a login
+    /// the account no longer holds, so the account is read again under its
+    /// current one; if that changes too, the snapshot stays as it was and
+    /// this returns `None`.
+    async fn read_and_record(
+        &self,
+        context: &R::Context,
+        home: &Path,
+        account: &UsageAccount,
+        directory: &Path,
+    ) -> Option<Result<(), &'static str>> {
         for _ in 0..READS_PER_CHECK {
             let attempted_at = now_secs();
             let login = R::login(account, directory).await;
             let result = R::read(context, home, account, directory).await;
             if R::login(account, directory).await == login {
-                let recorded = result.as_ref().map(|_| ()).map_err(|code| *code);
+                let outcome = result.as_ref().map(|_| ()).map_err(|code| *code);
                 self.record_result(account, attempted_at, result);
-                return Some(recorded);
+                return Some(outcome);
             }
         }
         None
+    }
+
+    /// Whether no renewal of the account's login was asked for within
+    /// `RENEWAL_INTERVAL`. The time is kept with the account's snapshot, so a
+    /// restart does not renew it again early.
+    fn renewal_due(&self, account: &UsageAccount) -> bool {
+        let now = now_secs();
+        let key = credential_key(account.credential_id.as_deref());
+        let mut inner = self.inner.lock().unwrap();
+        self.load_if_needed(&mut inner);
+        inner.snapshots.get(&key).is_some_and(|snapshot| {
+            snapshot.renewal.as_ref().is_none_or(|renewal| {
+                now.saturating_sub(renewal.requested_at) >= RENEWAL_INTERVAL.as_secs()
+            })
+        })
+    }
+
+    /// Keeps one renewal of the account's login with its snapshot. Returns
+    /// false when the catalog no longer holds the account in that directory.
+    fn record_renewal(&self, account: &UsageAccount, renewal: LoginRenewal) -> bool {
+        let key = credential_key(account.credential_id.as_deref());
+        let mut inner = self.inner.lock().unwrap();
+        if inner
+            .accounts
+            .get(&key)
+            .is_none_or(|current| current.directory != account.directory)
+        {
+            return false;
+        }
+        let Some(snapshot) = inner.snapshots.get_mut(&key) else {
+            return false;
+        };
+        snapshot.renewal = Some(renewal);
+        let _ = self.persist(&inner.snapshots);
+        true
     }
 
     fn record_all_failures(&self, accounts: &[UsageAccount], code: &'static str) -> Round {
@@ -454,6 +600,34 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                 snapshots: snapshots.values().cloned().collect(),
             },
         )
+    }
+}
+
+/// How a renewal went: the check right after it read the account, found the
+/// login still expired, or could not tell, because the program did not run
+/// or finish or the check failed for another reason.
+fn renewal_outcome<R: AccountUsageReader>(
+    requested_at: u64,
+    run: RenewalRun,
+    read: Option<Result<(), &'static str>>,
+) -> LoginRenewal {
+    let (outcome, error) = match (run.error, read) {
+        (Some(error), _) => (LoginRenewalOutcome::Failed, Some(error)),
+        (None, Some(Ok(()))) => (LoginRenewalOutcome::Renewed, None),
+        (None, Some(Err(code))) if R::RENEWABLE == Some(code) => {
+            (LoginRenewalOutcome::StillExpired, None)
+        }
+        (None, Some(Err(code))) => (LoginRenewalOutcome::Failed, Some(code)),
+        (None, None) => (
+            LoginRenewalOutcome::Failed,
+            Some("account_usage_login_changed"),
+        ),
+    };
+    LoginRenewal {
+        requested_at,
+        outcome,
+        exit_code: run.exit_code,
+        error: error.map(str::to_owned),
     }
 }
 
@@ -999,6 +1173,7 @@ mod tests {
             captured_at: Some(100),
             attempted_at: Some(100),
             error: None,
+            renewal: None,
             reading: reading(30.0),
         };
         apply_check(&mut snapshot, 200, Err("claude_usage_unavailable"));
@@ -1040,10 +1215,10 @@ mod tests {
         const CACHE_FILE_NAME: &'static str = "gated-usage-snapshots.json";
         const HOME_UNAVAILABLE: &'static str = "gated_usage_home_unavailable";
         const CREDENTIAL_UNAVAILABLE: &'static str = "gated_usage_credential_unavailable";
-        const UNREACHABLE: &'static [&'static str] = &[];
         type Reading = GatedReading;
         type Context = Gate;
         type Login = Option<String>;
+        type Renewal = ();
 
         fn default_directory(home: &Path) -> PathBuf {
             home.join(".gated")
@@ -1085,6 +1260,7 @@ mod tests {
         type Reading = GatedReading;
         type Context = ();
         type Login = ();
+        type Renewal = ();
 
         fn default_directory(home: &Path) -> PathBuf {
             home.join(".offline")
@@ -1249,6 +1425,284 @@ mod tests {
             assert_eq!(snapshot.error, None, "{old_login:?}");
             assert!(snapshot.captured_at > Some(100), "{old_login:?}");
         }
+    }
+
+    /// A reader whose login is expired while `expired` is in the account's
+    /// directory, signed out while `signed-out` is, and in use by one of its
+    /// programs while `in-use` is. Its renewal clears `expired` unless
+    /// `stays-expired` is there too, and fails when `cannot-run` is.
+    struct RenewingUsage;
+
+    #[derive(Default)]
+    struct Renewals(std::sync::atomic::AtomicUsize);
+
+    impl Renewals {
+        fn count(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    const RENEWING_EXPIRED: &str = "renewing_usage_login_expired";
+
+    impl AccountUsageReader for RenewingUsage {
+        const PROVIDER: &'static str = "renewing";
+        const CACHE_FILE_NAME: &'static str = "renewing-usage-snapshots.json";
+        const HOME_UNAVAILABLE: &'static str = "renewing_usage_home_unavailable";
+        const CREDENTIAL_UNAVAILABLE: &'static str = "renewing_usage_credential_unavailable";
+        const RENEWABLE: Option<&'static str> = Some(RENEWING_EXPIRED);
+        type Reading = GatedReading;
+        type Context = Renewals;
+        type Login = ();
+        type Renewal = PathBuf;
+
+        fn default_directory(home: &Path) -> PathBuf {
+            home.join(".renewing")
+        }
+
+        async fn prepare(_home: &Path) -> Result<Renewals, &'static str> {
+            Ok(Renewals::default())
+        }
+
+        async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+
+        async fn read<'a>(
+            _renewals: &'a Renewals,
+            _home: &'a Path,
+            _account: &'a UsageAccount,
+            directory: &'a Path,
+        ) -> Result<GatedReading, &'static str> {
+            if directory.join("signed-out").exists() {
+                return Err("renewing_usage_not_signed_in");
+            }
+            if directory.join("expired").exists() {
+                return Err(RENEWING_EXPIRED);
+            }
+            Ok(GatedReading {
+                login: "renewed".into(),
+            })
+        }
+
+        async fn login_in_use<'a>(
+            _home: &'a Path,
+            _account: &'a UsageAccount,
+            directory: &'a Path,
+        ) -> bool {
+            directory.join("in-use").exists()
+        }
+
+        async fn prepare_renewal<'a>(
+            _home: &'a Path,
+            _account: &'a UsageAccount,
+            directory: &'a Path,
+        ) -> Result<PathBuf, &'static str> {
+            if directory.join("cannot-run").exists() {
+                return Err("renewing_usage_renewal_unavailable");
+            }
+            // A program that starts on the login while this one prepares.
+            if directory.join("starts-in-use").exists() {
+                std::fs::rename(directory.join("starts-in-use"), directory.join("in-use")).unwrap();
+            }
+            Ok(directory.to_path_buf())
+        }
+
+        async fn renew<'a>(
+            renewals: &'a Renewals,
+            prepared: PathBuf,
+            _directory: &'a Path,
+        ) -> RenewalRun {
+            let directory = prepared;
+            renewals.0.fetch_add(1, Ordering::SeqCst);
+            if !directory.join("stays-expired").exists() {
+                let _ = std::fs::remove_file(directory.join("expired"));
+            }
+            RenewalRun {
+                exit_code: Some(0),
+                error: None,
+            }
+        }
+    }
+
+    /// An expired login is renewed through the provider's own program and
+    /// read again at once, at most once per `RENEWAL_INTERVAL` per account,
+    /// a restart included, never while a program uses the login; any other
+    /// failure is never renewed. Each renewal and how it went is kept with
+    /// the account's snapshot.
+    #[tokio::test]
+    async fn an_expired_login_is_renewed_at_most_once_per_interval_and_read_again() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("renewing-a");
+        std::fs::create_dir(&directory).unwrap();
+        let cache = root.path().join("renewing-usage-snapshots.json");
+        let account = UsageAccount {
+            credential_id: Some("acc-a".into()),
+            directory: Some(directory.clone()),
+        };
+        let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account.clone())]);
+        let accounts = ProviderAccounts::<RenewingUsage>::with_cache_path(cache.clone());
+        accounts.sync(catalog.clone()).1.unwrap();
+        let renewals = Renewals::default();
+        let expire = || std::fs::write(directory.join("expired"), "").unwrap();
+        let snapshot =
+            |accounts: &ProviderAccounts<RenewingUsage>| accounts.snapshots().pop().unwrap();
+
+        let outcome = |accounts: &ProviderAccounts<RenewingUsage>| {
+            let renewal = snapshot(accounts).renewal.unwrap();
+            (renewal.outcome, renewal.exit_code, renewal.error)
+        };
+
+        // While one of the provider's programs uses the login, no renewal
+        // runs and none is used up: the next pass tries again.
+        expire();
+        let in_use = directory.join("in-use");
+        std::fs::write(&in_use, "").unwrap();
+        assert_ne!(
+            accounts.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 0);
+        assert_eq!(snapshot(&accounts).renewal, None);
+        std::fs::remove_file(&in_use).unwrap();
+
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 1);
+        let renewed = snapshot(&accounts);
+        assert_eq!(renewed.error, None);
+        assert_eq!(renewed.reading.login, "renewed");
+        assert_eq!(
+            outcome(&accounts),
+            (LoginRenewalOutcome::Renewed, Some(0), None)
+        );
+        let requested = renewed.renewal.unwrap().requested_at;
+
+        // Expired again within the interval: the failure stands, no renewal.
+        expire();
+        assert_ne!(
+            accounts.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 1);
+        assert_eq!(snapshot(&accounts).error.as_deref(), Some(RENEWING_EXPIRED));
+
+        // The time is kept with the snapshot across a restart.
+        let restarted = ProviderAccounts::<RenewingUsage>::with_cache_path(cache);
+        restarted.sync(catalog).1.unwrap();
+        assert_eq!(
+            snapshot(&restarted)
+                .renewal
+                .map(|renewal| renewal.requested_at),
+            Some(requested)
+        );
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 1);
+
+        let age_renewal = |accounts: &ProviderAccounts<RenewingUsage>| {
+            let mut inner = accounts.inner.lock().unwrap();
+            let snapshot = inner
+                .snapshots
+                .get_mut(&credential_key(Some("acc-a")))
+                .unwrap();
+            if let Some(renewal) = snapshot.renewal.as_mut() {
+                renewal.requested_at = requested - RENEWAL_INTERVAL.as_secs();
+            }
+        };
+        // Past the interval it is renewed again.
+        age_renewal(&restarted);
+        assert_eq!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 2);
+
+        // A renewal that leaves the login expired leaves the failure.
+        expire();
+        std::fs::write(directory.join("stays-expired"), "").unwrap();
+        age_renewal(&restarted);
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 3);
+        assert_eq!(
+            snapshot(&restarted).error.as_deref(),
+            Some(RENEWING_EXPIRED)
+        );
+        assert_eq!(
+            outcome(&restarted),
+            (LoginRenewalOutcome::StillExpired, Some(0), None)
+        );
+
+        // A program that starts on the login while the renewal prepares
+        // leaves it to a later pass, as if it had been running already.
+        let before = snapshot(&restarted).renewal;
+        age_renewal(&restarted);
+        let aged = snapshot(&restarted).renewal;
+        std::fs::write(directory.join("starts-in-use"), "").unwrap();
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 3);
+        assert_eq!(snapshot(&restarted).renewal, aged);
+        assert_ne!(aged, before);
+        std::fs::remove_file(directory.join("in-use")).unwrap();
+
+        // A program that cannot run is a failed renewal, with why.
+        std::fs::write(directory.join("cannot-run"), "").unwrap();
+        age_renewal(&restarted);
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 3);
+        assert_eq!(
+            outcome(&restarted),
+            (
+                LoginRenewalOutcome::Failed,
+                None,
+                Some("renewing_usage_renewal_unavailable".into())
+            )
+        );
+        let stored: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.path().join("renewing-usage-snapshots.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["snapshots"][0]["renewal"]["outcome"], "failed");
+        assert_eq!(
+            stored["snapshots"][0]["renewal"]["error"],
+            "renewing_usage_renewal_unavailable"
+        );
+
+        // Another failure is never renewed.
+        std::fs::write(directory.join("signed-out"), "").unwrap();
+        age_renewal(&restarted);
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 3);
+    }
+
+    /// A renewal outcome a newer app records reads as `Other`, and the rest
+    /// of the snapshot still loads.
+    #[test]
+    fn a_renewal_outcome_from_a_newer_app_still_loads() {
+        let snapshot: AccountUsageSnapshot<GatedReading> = serde_json::from_value(
+            serde_json::json!({"credentialId": "acc-a", "capturedAt": 1, "attemptedAt": 2,
+                "error": null, "login": "a",
+                "renewal": {"requestedAt": 3, "outcome": "deferred", "exitCode": 1}}),
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot.renewal.map(|renewal| renewal.outcome),
+            Some(LoginRenewalOutcome::Other)
+        );
+        assert_eq!(snapshot.captured_at, Some(1));
     }
 
     /// A login that changes under every read leaves the snapshot as it was:
