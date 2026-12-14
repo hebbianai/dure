@@ -26,6 +26,7 @@ mod child_result_policy;
 mod client_outbox;
 mod client_view_state;
 mod codegen;
+mod codex_notify;
 mod compatibility;
 mod contract;
 mod domain_store;
@@ -140,6 +141,7 @@ pub use client_view_state::{
     TenantIdV1, UserIdV1,
 };
 pub use codegen::typescript_contracts;
+pub use codex_notify::{codex_notify_chain_v1, effective_codex_config_root_v1};
 pub use compatibility::{
     CompatibilityOutcomeV1, ExtensionAvailabilityV1, HostCompatibilityV1,
     MissingRequiredCapabilitiesV1, UnavailableReasonV1, evaluate_compatibility,
@@ -335,10 +337,12 @@ pub use provider_launch_defaults::{
 };
 pub use provider_recovery::*;
 pub use provider_runtime_integration::{
+    CODEX_NOTIFY_SCRIPT_FILE_V1, CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1,
     PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
-    codex_lifecycle_hook_arguments_v1, is_app_channel_name_v1,
+    codex_lifecycle_hook_arguments_v1, codex_native_launcher_v1, codex_user_notify_wrapper_v1,
+    is_app_channel_name_v1,
 };
 pub use pull_request::*;
 pub use registry::{

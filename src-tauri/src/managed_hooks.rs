@@ -46,14 +46,13 @@ use dure_app::{ProviderIdV1, ProviderRuntimeIntegrationV1};
 use hmux_client::ProviderStateEnvironment;
 #[cfg(test)]
 use serde_json::json;
-use sha2::{Digest, Sha256};
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-const CODEX_NOTIFY_SCRIPT_FILE: &str = "managed-codex-notify.sh";
+use dure_app::CODEX_NOTIFY_SCRIPT_FILE_V1 as CODEX_NOTIFY_SCRIPT_FILE;
 const CODEX_USER_NOTIFY_WRAPPER_PREFIX: &str = "managed-codex-user-notify-";
 
 /// Publication state for the owner-only Codex lifecycle channel handoff. A
@@ -227,73 +226,19 @@ pub(crate) fn codex_notify_command() -> Option<String> {
     Some(published.script_path.to_string_lossy().into_owned())
 }
 
-fn codex_notify_chain(config_root: &Path) -> Result<Vec<String>, String> {
-    let path = config_root.join("config.toml");
-    let current = match std::fs::read_to_string(&path) {
-        Ok(current) => current,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(format!(
-                "managed_codex_notify_config_unavailable: read {}: {error}",
-                path.display()
-            ));
-        }
-    };
-    let document: toml::Table = toml::from_str(&current).map_err(|error| {
-        format!(
-            "managed_codex_notify_config_invalid: parse {}: {error}",
-            path.display()
-        )
-    })?;
-    match document.get("notify") {
-        None => Ok(Vec::new()),
-        Some(toml::Value::Array(items)) => items
-            .iter()
-            .map(|item| {
-                item.as_str().map(str::to_string).ok_or_else(|| {
-                    "managed_codex_notify_config_invalid: notify must be a string array"
-                        .to_string()
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(|chain| {
-                chain
-                    .into_iter()
-                    .filter(|entry| !entry.ends_with(CODEX_NOTIFY_SCRIPT_FILE))
-                    .collect()
-            }),
-        Some(_) => Err(
-            "managed_codex_notify_config_invalid: notify must be a string array".to_string(),
-        ),
-    }
-}
-
+/// The Codex config root a provider-default launch in this process reads.
 fn effective_codex_config_root(
     provider_state_environment: &ProviderStateEnvironment,
 ) -> Result<PathBuf, String> {
-    effective_codex_config_root_from(
-        provider_state_environment,
+    dure_app::effective_codex_config_root_v1(
+        provider_state_environment
+            .values()
+            .get("CODEX_HOME")
+            .map(String::as_str),
+        provider_state_environment.removals().contains("CODEX_HOME"),
         std::env::var_os("CODEX_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
     )
-}
-
-fn effective_codex_config_root_from(
-    provider_state_environment: &ProviderStateEnvironment,
-    inherited_codex_home: Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> Result<PathBuf, String> {
-    if let Some(root) = provider_state_environment.values().get("CODEX_HOME") {
-        return Ok(PathBuf::from(root));
-    }
-    if !provider_state_environment.removals().contains("CODEX_HOME") {
-        if let Some(root) = inherited_codex_home.filter(|value| !value.as_os_str().is_empty()) {
-            return Ok(root);
-        }
-    }
-    home.filter(|value| !value.as_os_str().is_empty())
-        .map(|home| home.join(".codex"))
-        .ok_or_else(|| "managed_codex_notify_config_unavailable: HOME is not set".to_string())
 }
 
 /// User-owned Codex notify argv stays out of the managed launch command and
@@ -308,18 +253,15 @@ fn publish_codex_user_notify_wrapper(
     if chain.is_empty() {
         return Ok(None);
     }
-    let serialized = serde_json::to_vec(chain)
-        .map_err(|error| format!("managed_codex_notify_wrapper_invalid: {error}"))?;
-    let digest = format!("{:x}", Sha256::digest(&serialized));
+    let (digest, contents) = dure_app::codex_user_notify_wrapper_v1(chain);
     let path = control_dir.join(format!(
         "{CODEX_USER_NOTIFY_WRAPPER_PREFIX}{digest}.sh"
     ));
-    let contents = crate::managed_hook_rendering::render_codex_user_notify_wrapper(chain);
-    write_owner_only_file(control_dir, &path, contents.as_bytes(), 0o700)
+    write_owner_only_file(control_dir, &path, &contents, 0o700)
         .map_err(|error| format!("managed_codex_notify_wrapper_unavailable: {error}"))?;
     validate_published_file(
         &path,
-        contents.as_bytes(),
+        &contents,
         "codex user notify wrapper",
         "managed_codex_notify_wrapper_unavailable",
     )?;
@@ -499,8 +441,9 @@ pub(crate) fn inject_provider_settings(
                 .to_string(),
         );
     }
-    let codex_user_notify =
-        codex_notify_chain(&effective_codex_config_root(context.provider_state_environment)?)?;
+    let codex_user_notify = dure_app::codex_notify_chain_v1(&effective_codex_config_root(
+        context.provider_state_environment,
+    )?)?;
     #[cfg(unix)]
     let native_launcher = Some(codex_native::launcher_path()?.ok_or_else(|| {
         "managed_codex_launcher_unavailable: native launcher was not published".to_string()
@@ -629,25 +572,6 @@ pub(crate) fn prepare_managed_exec(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn provider_default_codex_config_ignores_a_poisoned_inherited_selector() {
-        let environment = ProviderStateEnvironment::from_mutations(
-            BTreeMap::new(),
-            std::collections::BTreeSet::from(["CODEX_HOME".into(), "CODEX_SQLITE_HOME".into()]),
-        )
-        .unwrap();
-
-        assert_eq!(
-            effective_codex_config_root_from(
-                &environment,
-                Some(PathBuf::from("/poisoned/codex-home")),
-                Some(PathBuf::from("/canonical/home")),
-            )
-            .unwrap(),
-            PathBuf::from("/canonical/home/.codex")
-        );
-    }
 
     #[test]
     fn settings_use_a_token_free_channel_handoff_command() {

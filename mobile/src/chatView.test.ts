@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { CHAT_TRANSCRIPT_LIMIT, SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import { IMAGE_RETRY_DELAYS_MS } from "./chatImages";
-import { loadChatEntry, queueKey } from "./chatQueue";
+import { CHAT_QUEUE_STORAGE_KEY, loadChatEntry, queueKey, saveReturnedDraft } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
+import type { PromptPicture } from "./promptPictures";
+import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type {
   AgentPromptAnswer,
@@ -386,7 +388,7 @@ describe("the chat view", () => {
     expect(options.send).toHaveBeenCalledWith("Now lint", {
       terminalEpoch: "terminal-2",
       conversationId: "conversation-1",
-    });
+    }, []);
     expect(loadChatEntry(localStorage, key)).toBeUndefined();
     expect(container.querySelector(".chat__row--sent")?.textContent).toContain("Now lint");
   });
@@ -410,7 +412,7 @@ describe("the chat view", () => {
       expect(options.send).toHaveBeenCalledWith("Also lint", {
         terminalEpoch: "terminal-2",
         conversationId: "conversation-1",
-      });
+      }, []);
       expect(container.querySelector(".chat__row--sent")?.textContent).toContain(
         t("chat.sentWhileWorking"),
       );
@@ -435,7 +437,7 @@ describe("the chat view", () => {
       controller?.observe(runtime({ turnCompletedCount: "2" }));
       await flush();
       expect(options.send).toHaveBeenCalledTimes(2);
-      expect(options.send).toHaveBeenLastCalledWith("And format", expect.anything());
+      expect(options.send).toHaveBeenLastCalledWith("And format", expect.anything(), []);
       expect(container.querySelector(".chat__row--sent")?.textContent).toContain(t("chat.sent"));
       expect(container.querySelector(".chat__row--sent")?.textContent).not.toContain(
         t("chat.sentWhileWorking"),
@@ -521,7 +523,7 @@ describe("the chat view", () => {
 
       controller?.observe(working({ revision: "2" }));
       await flush();
-      expect(options.send).toHaveBeenCalledWith("Now lint", expect.anything());
+      expect(options.send).toHaveBeenCalledWith("Now lint", expect.anything(), []);
     });
 
     it("tries a prompt the computer kept again on the retry floor, not on each step", async () => {
@@ -637,7 +639,7 @@ describe("the chat view", () => {
     expect(options.send).toHaveBeenCalledWith("retry", {
       terminalEpoch: "terminal-2",
       conversationId: "conversation-1",
-    });
+    }, []);
     expect(container.querySelector(".chat__row--sent")?.textContent).toContain("retry");
   });
 
@@ -923,7 +925,7 @@ describe("the chat view", () => {
     expect(container.querySelector(".chat__row--queued")?.textContent).toContain("left over");
     controller?.observe(runtime());
     await flush();
-    expect(options.send).toHaveBeenCalledWith("left over", { terminalEpoch: "terminal-1" });
+    expect(options.send).toHaveBeenCalledWith("left over", { terminalEpoch: "terminal-1" }, []);
   });
 
   it("hands a delivery in flight to the session's next controller, which settles it once", async () => {
@@ -1353,5 +1355,221 @@ describe("following a working agent's transcript", () => {
     controller?.observe(runtime({ activity: "working", revision: "9" }));
     await flush();
     expect(options.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("pictures with a prompt", () => {
+  const shot: PromptPicture = { id: "shot", mediaType: "image/png", dataB64: "iVBORw0K" };
+  const tray = (container: HTMLElement) => container.querySelectorAll(".chat__pictures img");
+
+  it("sends pictures given back with their words, and shows them until a read shows the message", async () => {
+    saveReturnedDraft(localStorage, key, "look", "identity_changed", [shot]);
+    const { options, container } = open({ pictures: "offered" });
+    expect(container.querySelector(".chat__attach")).not.toBeNull();
+    expect(tray(container)).toHaveLength(1);
+    expect(composer(container).value).toBe("look");
+
+    controller?.observe(runtime({ turnCompletedCount: "2" }));
+    container.querySelector<HTMLButtonElement>(".chat__send")?.click();
+    await flush();
+    expect(options.send).toHaveBeenCalledWith("look", expect.anything(), [shot]);
+    expect(tray(container)).toHaveLength(0);
+    expect(container.querySelectorAll(".chat__row--sent .chat__image--local")).toHaveLength(1);
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
+  });
+
+  it("sends pictures alone, and keeps Send quiet with nothing to send", async () => {
+    saveReturnedDraft(localStorage, key, "", "identity_changed", [shot]);
+    const { options, container } = open({ pictures: "offered" });
+    const send = container.querySelector<HTMLButtonElement>(".chat__send");
+    expect(send?.disabled).toBe(false);
+    container.querySelector<HTMLButtonElement>(".chat__picture-remove")?.click();
+    expect(send?.disabled).toBe(true);
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
+
+    saveReturnedDraft(localStorage, key, "", "identity_changed", [shot]);
+    leave({ container });
+    const again = open({ pictures: "offered" });
+    controller?.observe(runtime({ turnCompletedCount: "2" }));
+    again.container.querySelector<HTMLButtonElement>(".chat__send")?.click();
+    await flush();
+    expect(again.options.send).toHaveBeenCalledWith("", expect.anything(), [shot]);
+    expect(options.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps a queued message's pictures with it, and gives them back to edit", async () => {
+    saveReturnedDraft(localStorage, key, "look", "identity_changed", [shot]);
+    const { options, container } = open({ pictures: "offered" });
+    controller?.observe(runtime({ activity: "working" }));
+    container.querySelector<HTMLButtonElement>(".chat__send")?.click();
+    await flush();
+    expect(options.send).not.toHaveBeenCalled();
+    expect(container.querySelectorAll(".chat__row--queued .chat__image--local")).toHaveLength(1);
+    expect(loadChatEntry(localStorage, key)).toMatchObject({ kind: "queued", prompt: { pictures: [shot] } });
+
+    const edit = [...container.querySelectorAll<HTMLButtonElement>(".chat__meta-link")].find(
+      (button) => button.textContent === t("chat.queue.edit"),
+    );
+    edit?.click();
+    expect(container.querySelector(".chat__row--queued")).toBeNull();
+    expect(composer(container).value).toBe("look");
+    expect(tray(container)).toHaveLength(1);
+  });
+
+  it("gives the words back, saying so, when the app opened again without the pictures", () => {
+    localStorage.setItem(
+      CHAT_QUEUE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        prompts: {
+          [key]: { kind: "queued", text: "look", target: { terminalEpoch: "terminal-1" }, queuedAtMs: 1, pictures: 2 },
+        },
+      }),
+    );
+    const { options, container } = open({ pictures: "offered" });
+    controller?.observe(runtime({ turnCompletedCount: "2" }));
+    expect(options.send).not.toHaveBeenCalled();
+    expect(composer(container).value).toBe("look");
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.picturesLost"));
+  });
+
+  it("says why a pasted file was not added, and keeps saying it", async () => {
+    const { container } = open({ pictures: "offered" });
+    const pasted = new Event("paste", { cancelable: true });
+    Object.defineProperty(pasted, "clipboardData", {
+      value: { files: [new File(["not a picture"], "notes.png", { type: "image/png" })], types: ["Files"] },
+    });
+    composer(container).dispatchEvent(pasted);
+    await vi.waitFor(() =>
+      expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.pictures.problem.type")),
+    );
+    await flush();
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.pictures.problem.type"));
+    expect(tray(container)).toHaveLength(0);
+  });
+
+  /** A paste of one file that is not a picture: made ready, then refused. */
+  function pasteFile(container: HTMLElement): void {
+    const pasted = new Event("paste", { cancelable: true });
+    Object.defineProperty(pasted, "clipboardData", {
+      value: { files: [new File(["not a picture"], "notes.png", { type: "image/png" })], types: ["Files"] },
+    });
+    composer(container).dispatchEvent(pasted);
+  }
+
+  it("keeps Send waiting while a picture is made ready", async () => {
+    const { container } = open({ pictures: "offered" });
+    const input = composer(container);
+    input.value = "look";
+    input.dispatchEvent(new Event("input"));
+    const send = container.querySelector<HTMLButtonElement>(".chat__send");
+    expect(send?.disabled).toBe(false);
+    pasteFile(container);
+    expect(send?.disabled).toBe(true);
+    await vi.waitFor(() => expect(send?.disabled).toBe(false));
+  });
+
+  it("forgets given-back pictures once the last is taken out, and what is typed next is a new draft", () => {
+    saveReturnedDraft(localStorage, key, "", "identity_changed", [shot]);
+    const { container } = open({ pictures: "offered" });
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.identityChanged"));
+    container.querySelector<HTMLButtonElement>(".chat__picture-remove")?.click();
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
+    expect(container.querySelector(".chat__note")?.textContent).toBe("");
+    const input = composer(container);
+    input.value = "something new";
+    input.dispatchEvent(new Event("input"));
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
+  });
+
+  it("changes nothing stored once the chat is gone, even for a picture still being made ready", async () => {
+    saveReturnedDraft(localStorage, key, "look", "identity_changed");
+    const opened = open({ pictures: "offered" });
+    pasteFile(opened.container);
+    leave(opened);
+    // Sent or cleared meanwhile, by the chat opened next.
+    saveReturnedDraft(localStorage, key, "", "identity_changed");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
+  });
+
+  it("says both when the app closed while a message with pictures was being sent", () => {
+    localStorage.setItem(
+      CHAT_QUEUE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        prompts: {
+          [key]: {
+            kind: "queued",
+            text: "look",
+            target: { terminalEpoch: "terminal-1" },
+            queuedAtMs: 1,
+            sending: true,
+            pictures: 1,
+          },
+        },
+      }),
+    );
+    const { container } = open({ pictures: "offered" });
+    expect(composer(container).value).toBe("look");
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.uncertainPicturesLost"));
+  });
+
+  it("shows a sent message's pictures in the conversation while this phone holds them, and names the rest", async () => {
+    saveReturnedDraft(localStorage, key, "look", "identity_changed", [shot]);
+    const phone = (folder: string, ...names: string[]) =>
+      names.map((name) => `/Users/qa/.dure/chat-attachments/${folder}/${name}`);
+    const before = { role: "user" as const, text: buildPromptWithAttachments("before", phone("phone-b", "0-image.png", "1-image.jpg")) };
+    const shown = { ...TRANSCRIPT, entries: [...TRANSCRIPT.entries, before] };
+    let delivered = false;
+    const { container } = open({
+      pictures: "offered",
+      fetch: vi.fn(async () =>
+        delivered
+          ? { ...shown, entries: [...shown.entries, { role: "user" as const, text: buildPromptWithAttachments("look", phone("phone-a", "0-image.png")) }] }
+          : shown,
+      ),
+      send: vi.fn(async (): Promise<AgentPromptAnswer> => {
+        delivered = true;
+        return { state: "written_to_pty", record_id: "r-1" };
+      }),
+    });
+    controller?.observe(runtime());
+    controller?.setVisible(true);
+    await flush();
+    container.querySelector<HTMLButtonElement>(".chat__send")?.click();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll(".chat__messages .chat__image--local")).toHaveLength(1),
+    );
+    expect(container.querySelector(".chat__row--sent")).toBeNull();
+    // Pictures it does not hold read by their place, never by the computer's numbered name.
+    const chips = [...container.querySelectorAll(".chat__messages .chat__file-name")].map((chip) => chip.textContent);
+    expect(chips).toEqual([t("chat.pictures.picture", { n: 1 }), t("chat.pictures.picture", { n: 2 })]);
+  });
+
+  it("says a message given back unsure may have been written, when its pictures are gone", () => {
+    localStorage.setItem(
+      CHAT_QUEUE_STORAGE_KEY,
+      JSON.stringify({ version: 1, prompts: { [key]: { kind: "returned", text: "look", reason: "uncertain", pictures: 1 } } }),
+    );
+    const { container } = open({ pictures: "offered" });
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.uncertainPicturesLost"));
+  });
+
+  it("offers pictures only where the computer takes them", () => {
+    const older = open({ pictures: "unavailable" });
+    expect(older.container.querySelector(".chat__attach")).toBeNull();
+    const pasted = new Event("paste", { cancelable: true });
+    Object.defineProperty(pasted, "clipboardData", {
+      value: { files: [new File(["x"], "shot.png", { type: "image/png" })], types: ["Files"] },
+    });
+    composer(older.container).dispatchEvent(pasted);
+    expect(pasted.defaultPrevented).toBe(true);
+    expect(older.container.querySelector(".chat__note")?.textContent).toBe(t("chat.pictures.unavailable"));
+    leave(older);
+
+    const server = open();
+    expect(server.container.querySelector(".chat__attach")).toBeNull();
+    expect(server.container.querySelector(".chat__pictures")).toBeNull();
   });
 });

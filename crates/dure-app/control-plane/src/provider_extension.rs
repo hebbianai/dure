@@ -30,16 +30,16 @@ const PROVIDER_INTEGRATION_MAX_BYTES: u64 = 64 * 1024;
 const APP_CHANNEL_ENV: &str = "DURE_APP_CHANNEL";
 const STABLE_CHANNEL: &str = "stable";
 
-mod backend_claude;
+mod backend_integration;
 #[cfg(test)]
-mod backend_claude_tests;
+mod backend_integration_tests;
 #[cfg(test)]
 mod integration_requirement_tests;
 mod launch;
 #[cfg(test)]
 mod launch_tests;
 
-pub(crate) use backend_claude::{BackendClaudeIntegration, publish_backend_claude_integration};
+pub(crate) use backend_integration::{BackendIntegration, publish_backend_integrations};
 
 pub(crate) trait ProviderRuntimeIntegrationSource: Send + Sync {
     fn app_channel(&self) -> Option<&str> {

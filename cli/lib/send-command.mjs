@@ -7,6 +7,9 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
 import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { callerRunName } from "./run-agent-selection.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
 import { findUnlistedTarget, sendToUnlistedTarget } from "./send-unlisted-target.mjs";
 
@@ -86,7 +89,10 @@ which holds every guarded send until a program reports again or the terminal res
 dure enter waits for the same guard before its Enter, and dure send-keys before each
 Enter, which it writes as one guarded write with the keys before it.
 Every send starts with a header the CLI builds: "[dure send · from AGENT] " when it runs
-inside a registered Agent's managed Session, or "[dure send · unregistered] " otherwise.
+for an Agent, in that Agent's managed Session or a Chat agent's tool shell, or
+"[dure send · unregistered] " otherwise. AGENT is the name the app's Agent list shows or,
+where no app lists Agents, as on a backend without the app, the name of the Run that
+started the Agent, when its backend has one.
 There is no option to leave it off. --from adds " · label NAME" inside the header; NAME
 is chosen by the sender. A tracked message carries the header as its title and keeps its
 body exact. A provider command such as "/compact" (input whose first word is /name, as the
@@ -367,12 +373,40 @@ async function successorAfterExit(error, agent, opts, findSuccessor) {
   return found;
 }
 
+/** How long each backend read that names the sender may take. */
+const SENDER_LOOKUP_DEADLINE_MS = 2500;
+
+/** The Agent the dure send header names as the sender: the one the app's list
+ * shows for the Agent this CLI runs for (callerClaim) or the Session it runs
+ * in. Where no app lists any Agent, as on a backend without the app, it is the
+ * name of the Run that started that Agent in its backend's records. None
+ * outside an Agent, or when neither can say; that never stops a send. The
+ * header marks agent-originated input and is not an authenticated identity. */
+async function senderName({ registry, environment, targetBackend, requestBackend }) {
+  const claim = callerClaim(environment);
+  const agents = Array.isArray(registry?.agents) ? registry.agents : [];
+  const byId = claim?.agentId ? agents.filter((entry) => entry.id === claim.agentId) : [];
+  const listed = byId.length ? byId : agentsInSession(registry, environment.HMUX_SESSION_ID);
+  if (listed.length) return listed.length === 1 ? agentDisplayName(listed[0]) : undefined;
+  if (!claim || agents.length) return undefined;
+  let backend;
+  try {
+    // The CLI runs where its caller runs, so the caller's backend is the local one.
+    backend = await targetBackend(claim.agentId ?? claim.session.sessionId);
+  } catch {
+    return undefined;
+  }
+  if (!backend?.profile || backend.error) return undefined;
+  const bounded = { ...backend, transportOptions: { ...backend.transportOptions, deadlineMs: SENDER_LOOKUP_DEADLINE_MS } };
+  return await callerRunName({ environment, backend: bounded, requestBackend }) ?? undefined;
+}
+
 export async function runSendCommand(
   args,
   {
-    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, requestBackend, sendTracked,
+    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, sendTracked,
     sendDelivery, findSuccessor, sendToClient = sendToClientOutbox, fail,
-    environment = process.env,
+    requestBackend = performBackendProfileRequest, environment = process.env,
   },
 ) {
   if (args[0] === "--help" || args[0] === "-h") {
@@ -435,14 +469,6 @@ export async function runSendCommand(
       opts.workspace !== agent.runtimeBinding?.workspaceId) {
     return fail("--workspace does not match the selected Agent session");
   }
-  // The header names the registered Agent whose Session runs this CLI, or
-  // none; it marks agent-originated input and is not an authenticated identity.
-  // An inbox message carries it as its title and keeps its body exact.
-  const senders = agentsInSession(registry, environment.HMUX_SESSION_ID);
-  const header = formatDureSendHeader({
-    agentName: senders.length === 1 ? agentDisplayName(senders[0]) : undefined,
-    label: sender,
-  });
   const route = await deliveryRoute({
     track, replaces: replaceKey !== undefined, agent, text, terminalOnly, sendDelivery,
   });
@@ -456,6 +482,12 @@ export async function runSendCommand(
   if (command && sender !== undefined) {
     return fail("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
+  // An inbox message carries the header as its title and keeps its body
+  // exact; a provider command goes without one.
+  const header = command ? undefined : formatDureSendHeader({
+    agentName: await senderName({ registry, environment, targetBackend, requestBackend }),
+    label: sender,
+  });
   opts.messageTitle = header;
   // A tracked message also names its sender as data: the backend resolves the
   // Session to its Agent, and keeps the label and replace key apart from it.

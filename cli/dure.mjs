@@ -3326,7 +3326,7 @@ async function terminalLaunchIntegrationDependency() {
     guidance:
       state === "unknown"
         ? "This CLI's control plane could not run the check."
-        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The backend publishes Claude's when it starts; for other providers, open the Dure app on this host once.",
+        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The backend publishes Claude's and Codex's when it starts; for other providers, open the Dure app on this host once.",
     details: (report?.providers ?? []).map((provider) => ({
       provider: provider.providerId,
       status: provider.status,

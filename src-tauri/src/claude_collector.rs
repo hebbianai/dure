@@ -3,9 +3,10 @@
 //! Claude Code 로컬 로그에는 provider가 계산한 한도 %가 없다. 공식 statusLine
 //! 훅의 stdin JSON에는 `rate_limits.five_hour/seven_day.{used_percentage,
 //! resets_at}`가 실측으로 온다(Pro/Max, 첫 응답 이후). 여기서는 그 값을
-//! `~/.dure/claude-rate-limits.json` 캐시로 남기는 수집 스크립트를
+//! 앱 루트(`~/.dure`, 또는 `DURE_HOME`)의 캐시로 남기는 수집 스크립트를
 //! `~/.claude/settings.json`의 statusLine으로 설치한다 — Keychain/비공개 API
-//! 없이 정직한 실측 %를 얻는 경로.
+//! 없이 정직한 실측 %를 얻는 경로. 스크립트는 앱 루트에 놓이고, 자기가 놓인
+//! 폴더에 읽은 값을 남긴다.
 //!
 //! 원칙: 사용자가 이미 자기 statusLine을 쓰고 있으면 절대 덮어쓰지 않는다
 //! (상태 "foreign"으로 보고만 한다). 설치는 우리 스크립트일 때만.
@@ -16,9 +17,21 @@ use serde::Serialize;
 
 /// settings.json statusLine command에서 우리 것임을 식별하는 마커.
 const COLLECTOR_MARKER: &str = "/claude-statusline-collector";
+/// The script's file in the app root.
+const SCRIPT_FILE: &str = "claude-statusline-collector.py";
+/// Where the script keeps each profile's latest reading, by profile key, in
+/// the app root. The script names the same folder.
+const PROFILE_READINGS_DIR: &str = "usage/claude-rate-limits";
+/// The latest reading of whichever profile reported last, in the app root.
+/// The script names the same file.
+const LATEST_READING_FILE: &str = "claude-rate-limits.json";
+/// How the second line of every script the app generated begins. A version
+/// follows it from version 2 on; raise the version with every change to
+/// [`COLLECTOR_SCRIPT`], so an install of an older one moves to it.
+const GENERATED_HEADER: &str = "# Dure Claude rate-limit collector";
 
 const COLLECTOR_SCRIPT: &str = r#"#!/usr/bin/env python3
-# Dure Claude rate-limit collector (auto-generated — hand edits are overwritten).
+# Dure Claude rate-limit collector, version 2 (auto-generated — hand edits are overwritten).
 # Claude Code statusLine stdin JSON의 rate_limits를 캐시로 남긴다. 출력은 없어
 # 상태줄에는 아무것도 표시되지 않는다.
 #
@@ -28,7 +41,10 @@ const COLLECTOR_SCRIPT: &str = r#"#!/usr/bin/env python3
 # 계정별 한도 %를 정확히 가를 수 있는 유일한 지점이다.
 import json, os, sys, tempfile, time
 
-ACCOUNT_ROOT = os.path.realpath(os.path.expanduser("~/.dure/accounts"))
+# The Dure folder: the app keeps this script in it, so the readings land
+# where the app reads them, whatever folder DURE_HOME names.
+DURE_HOME = os.path.dirname(os.path.abspath(__file__))
+ACCOUNT_ROOT = os.path.realpath(os.path.join(DURE_HOME, "accounts"))
 
 
 def profile_key():
@@ -75,10 +91,9 @@ rl = data.get("rate_limits")
 if not isinstance(rl, dict) or not rl:
     sys.exit(0)
 payload = {"captured_at": int(time.time()), "rate_limits": rl}
-home = os.path.expanduser("~")
-write_json(os.path.join(home, ".dure/usage/claude-rate-limits", profile_key() + ".json"), payload)
+write_json(os.path.join(DURE_HOME, "usage", "claude-rate-limits", profile_key() + ".json"), payload)
 # 레거시 전역 캐시도 계속 쓴다 — 구버전 리더와의 호환.
-write_json(os.path.join(home, ".dure/claude-rate-limits.json"), payload)
+write_json(os.path.join(DURE_HOME, "claude-rate-limits.json"), payload)
 "#;
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -96,12 +111,28 @@ fn home_dir() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or_else(|| "Could not find the home directory".to_string())
 }
 
+/// The app root as the app resolves it (`DURE_HOME` first), which keeps the
+/// script and its readings.
+fn app_root() -> Result<PathBuf, String> {
+    Ok(crate::app_home::app_root_resolution()?.0)
+}
+
 fn settings_path(home: &Path) -> PathBuf {
     home.join(".claude/settings.json")
 }
 
-fn script_path(home: &Path) -> PathBuf {
-    crate::app_home::app_root_under(home).join("claude-statusline-collector.py")
+fn script_path(app_root: &Path) -> PathBuf {
+    app_root.join(SCRIPT_FILE)
+}
+
+/// Each profile's latest reading, as `<profile key>.json`.
+pub(crate) fn profile_readings_dir(app_root: &Path) -> PathBuf {
+    app_root.join(PROFILE_READINGS_DIR)
+}
+
+/// The latest reading of whichever profile reported last.
+pub(crate) fn latest_reading_path(app_root: &Path) -> PathBuf {
+    app_root.join(LATEST_READING_FILE)
 }
 
 fn read_settings(path: &Path) -> Result<serde_json::Value, String> {
@@ -154,8 +185,8 @@ pub(crate) fn plan_install(
 /// Claude 계정 오버레이의 settings.json 경로들. 계정마다 CLAUDE_CONFIG_DIR가
 /// 다르므로 canonical settings.json만 고쳐서는 그 계정 세션의 statusLine이
 /// 설치되지 않는다 — 계정별 실측 %가 영영 수집되지 않는 원인.
-fn claude_account_settings(home: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(crate::app_home::app_root_under(home).join("accounts")) else {
+fn claude_account_settings(app_root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(app_root.join("accounts")) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = entries
@@ -177,38 +208,100 @@ fn claude_account_settings(home: &Path) -> Vec<PathBuf> {
 /// 계정 오버레이에 수집기를 전파한다. 최선 노력 — 사용자가 그 계정에 자기
 /// statusLine을 뒀으면(foreign) 절대 건드리지 않고 건너뛴다. 계정은 설치
 /// 이후에도 새로 생기므로 상태 조회 때마다 다시 맞춘다.
-fn propagate_to_accounts(home: &Path, command: &str) {
-    for path in claude_account_settings(home) {
-        let Ok(mut settings) = read_settings(&path) else { continue };
-        if statusline_state(&settings) != CollectorState::NotInstalled {
-            continue;
-        }
-        if plan_install(&mut settings, command).is_ok() {
-            let _ = write_settings(&path, &settings);
+fn propagate_to_accounts(app_root: &Path, command: &str) {
+    for path in claude_account_settings(app_root) {
+        point_at(&path, command);
+    }
+}
+
+/// Point the statusLine in the settings at `path` to `command` when it
+/// [wants it](wants_command). Best effort: a file that cannot be read or
+/// written is left as it is.
+fn point_at(path: &Path, command: &str) {
+    let Ok(mut settings) = read_settings(path) else {
+        return;
+    };
+    if wants_command(&settings, command) && plan_install(&mut settings, command).is_ok() {
+        let _ = write_settings(path, &settings);
+    }
+}
+
+/// Whether the settings should run `command`: they have no statusLine yet,
+/// or one the app wrote runs a script no current app keeps: one that is
+/// gone, or an older version of the generated script, such as the one left
+/// in `$HOME/.dure` from before `DURE_HOME` named this app root. A script
+/// of this version or a newer one is left to the app that keeps it, which
+/// reads its readings in its own app root.
+fn wants_command(settings: &serde_json::Value, command: &str) -> bool {
+    match statusline_state(settings) {
+        CollectorState::NotInstalled => true,
+        CollectorState::Foreign => false,
+        CollectorState::Installed => {
+            let installed = settings["statusLine"]["command"].as_str();
+            installed != Some(command)
+                && installed
+                    .and_then(installed_script)
+                    .is_some_and(|script| superseded(&script))
         }
     }
+}
+
+/// The script a command [`collector_command`] wrote runs: a quoted path to
+/// a file named as the app names its script. `None` for any other command,
+/// which is left as it is.
+fn installed_script(command: &str) -> Option<PathBuf> {
+    let script = PathBuf::from(command.strip_prefix('"')?.strip_suffix('"')?);
+    (script.file_name()? == SCRIPT_FILE).then_some(script)
+}
+
+/// Whether no current app keeps the script: it is gone, or it is an older
+/// version of the generated script. A file the app did not generate is not.
+fn superseded(script: &Path) -> bool {
+    match std::fs::read_to_string(script) {
+        Ok(text) => generated_version(&text)
+            .zip(generated_version(COLLECTOR_SCRIPT))
+            .is_some_and(|(installed, current)| installed < current),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// The version of a script the app generated, from its header line: 1 for
+/// the first ones, which named none. `None` for any other text.
+fn generated_version(text: &str) -> Option<u32> {
+    let header = text.lines().nth(1)?.strip_prefix(GENERATED_HEADER)?;
+    let Some(numbered) = header.strip_prefix(", version ") else {
+        return Some(1);
+    };
+    numbered.split_whitespace().next()?.parse().ok()
+}
+
+fn script_is_current(script: &Path) -> bool {
+    std::fs::read_to_string(script).is_ok_and(|current| current == COLLECTOR_SCRIPT)
 }
 
 /// 디스크의 수집 스크립트를 현재 버전으로 맞춘다. 스크립트는 자동 생성물이라
 /// 앱이 업데이트되면 내용이 바뀐다 — 재설치를 사용자에게 시키지 않으려면
 /// 설치돼 있는 동안 스스로 최신을 유지해야 한다(계정별 캐시 도입이 그 예).
-fn ensure_script_current(script: &Path) {
-    if std::fs::read_to_string(script).is_ok_and(|current| current == COLLECTOR_SCRIPT) {
-        return;
-    }
-    if let Some(parent) = script.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
-        }
-    }
-    if std::fs::write(script, COLLECTOR_SCRIPT).is_err() {
-        return;
-    }
+/// Whether the app root now holds the current script.
+fn ensure_script_current(app_root: &Path) -> bool {
+    script_is_current(&script_path(app_root)) || write_script(app_root).is_ok()
+}
+
+/// Write the current script into the app root, which the root's owner keeps
+/// private before anything is put in it.
+fn write_script(app_root: &Path) -> Result<(), String> {
+    crate::app_home::ensure_app_root(app_root)
+        .map_err(|e| format!("Could not create the app data directory: {e}"))?;
+    let script = script_path(app_root);
+    std::fs::write(&script, COLLECTOR_SCRIPT)
+        .map_err(|e| format!("Could not write the collector script: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755));
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("Could not set collector script permissions: {e}"))?;
     }
+    Ok(())
 }
 
 fn write_settings(path: &Path, settings: &serde_json::Value) -> Result<(), String> {
@@ -226,39 +319,38 @@ fn collector_command(script: &Path) -> String {
 
 #[tauri::command(async)]
 pub fn claude_collector_status() -> Result<CollectorState, String> {
-    let home = home_dir()?;
-    let settings = read_settings(&settings_path(&home))?;
-    let state = statusline_state(&settings);
-    if state == CollectorState::Installed {
-        // 설치돼 있는 동안은 스스로 최신을 유지한다: 스크립트 갱신 + 설치
-        // 이후에 생긴 계정 오버레이로의 전파.
-        let script = script_path(&home);
-        ensure_script_current(&script);
-        propagate_to_accounts(&home, &collector_command(&script));
-    }
-    Ok(state)
+    collector_status(&home_dir()?, &app_root()?)
 }
 
 #[tauri::command(async)]
 pub fn claude_collector_install() -> Result<CollectorState, String> {
-    let home = home_dir()?;
-    let script = script_path(&home);
+    install_collector(&home_dir()?, &app_root()?)
+}
+
+/// The collector's state in Claude Code's settings under `home`, for the app
+/// root at `app_root`.
+fn collector_status(home: &Path, app_root: &Path) -> Result<CollectorState, String> {
+    let settings_file = settings_path(home);
+    let state = statusline_state(&read_settings(&settings_file)?);
+    // 설치돼 있는 동안은 스스로 최신을 유지한다: 스크립트 갱신, 이 앱
+    // 루트로의 재지정, 설치 이후에 생긴 계정 오버레이로의 전파. 스크립트를
+    // 쓰지 못했으면 아무 설정도 그쪽으로 돌리지 않는다.
+    if state == CollectorState::Installed && ensure_script_current(app_root) {
+        let command = collector_command(&script_path(app_root));
+        point_at(&settings_file, &command);
+        propagate_to_accounts(app_root, &command);
+    }
+    Ok(state)
+}
+
+fn install_collector(home: &Path, app_root: &Path) -> Result<CollectorState, String> {
     // foreign 거부를 파일 산출보다 먼저 — 거부 시 잔여물(스크립트/백업)을 안 남긴다.
-    let settings_file = settings_path(&home);
+    let settings_file = settings_path(home);
     let mut settings = read_settings(&settings_file)?;
-    let command = collector_command(&script);
+    let command = collector_command(&script_path(app_root));
     plan_install(&mut settings, &command)?;
 
-    if let Some(parent) = script.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create the app data directory: {e}"))?;
-    }
-    std::fs::write(&script, COLLECTOR_SCRIPT).map_err(|e| format!("Could not write the collector script: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("Could not set collector script permissions: {e}"))?;
-    }
+    write_script(app_root)?;
 
     // 처음 설치할 때만 원본을 남겨둔다 — 설치 반복으로 백업이 덮이지 않게.
     let backup = settings_file.with_extension("json.hebbian-backup");
@@ -269,7 +361,7 @@ pub fn claude_collector_install() -> Result<CollectorState, String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("Could not create ~/.claude: {e}"))?;
     }
     write_settings(&settings_file, &settings)?;
-    propagate_to_accounts(&home, &command);
+    propagate_to_accounts(app_root, &command);
     Ok(CollectorState::Installed)
 }
 
@@ -325,8 +417,8 @@ mod tests {
         assert_eq!(statusline_state(&s), CollectorState::Installed);
     }
 
-    fn account(home: &Path, leaf: &str, settings: serde_json::Value) -> PathBuf {
-        let dir = home.join(".dure/accounts").join(leaf);
+    fn account(app_root: &Path, leaf: &str, settings: serde_json::Value) -> PathBuf {
+        let dir = app_root.join("accounts").join(leaf);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         std::fs::write(&path, settings.to_string()).unwrap();
@@ -338,10 +430,10 @@ mod tests {
     #[test]
     fn propagate_installs_into_claude_account_overlays_only() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
-        let mine = account(home, "claude-second", json!({"model": "fable"}));
-        let codex = account(home, "codex-crispy", json!({}));
-        propagate_to_accounts(home, "\"/h/.dure/claude-statusline-collector.py\"");
+        let app_root = temp.path();
+        let mine = account(app_root, "claude-second", json!({"model": "fable"}));
+        let codex = account(app_root, "codex-crispy", json!({}));
+        propagate_to_accounts(app_root, "\"/h/.dure/claude-statusline-collector.py\"");
 
         let updated: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&mine).unwrap()).unwrap();
@@ -355,13 +447,13 @@ mod tests {
     #[test]
     fn propagate_never_overwrites_a_foreign_account_statusline() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
+        let app_root = temp.path();
         let path = account(
-            home,
+            app_root,
             "claude-second",
             json!({"statusLine": {"type": "command", "command": "~/bin/mine.sh"}}),
         );
-        propagate_to_accounts(home, "\"/h/.dure/claude-statusline-collector.py\"");
+        propagate_to_accounts(app_root, "\"/h/.dure/claude-statusline-collector.py\"");
         let after: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["statusLine"]["command"], "~/bin/mine.sh");
@@ -372,10 +464,214 @@ mod tests {
     #[test]
     fn ensure_script_current_rewrites_a_stale_script() {
         let temp = tempfile::tempdir().unwrap();
-        let script = temp.path().join("nested/collector.py");
-        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
-        std::fs::write(&script, "# old version\n").unwrap();
-        ensure_script_current(&script);
-        assert_eq!(std::fs::read_to_string(&script).unwrap(), COLLECTOR_SCRIPT);
+        let app_root = temp.path().join("dure");
+        std::fs::create_dir(&app_root).unwrap();
+        std::fs::write(script_path(&app_root), "# old version\n").unwrap();
+        ensure_script_current(&app_root);
+        assert_eq!(
+            std::fs::read_to_string(script_path(&app_root)).unwrap(),
+            COLLECTOR_SCRIPT
+        );
+    }
+
+    /// With `DURE_HOME` set, the script goes into that folder, made private
+    /// by its owner, and nothing is put in `$HOME/.dure`. Unix only: on
+    /// Windows the home folder does not come from `HOME`, and the command
+    /// would write the account's real Claude settings.
+    #[cfg(unix)]
+    #[test]
+    fn install_puts_the_script_in_the_app_root_dure_home_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let app_root = temp.path().join("dure");
+        std::fs::create_dir(&home).unwrap();
+        let _environment = crate::test_environment::TestEnvironment::set([
+            ("HOME", home.as_os_str()),
+            ("DURE_HOME", app_root.as_os_str()),
+        ]);
+
+        assert_eq!(
+            claude_collector_install().unwrap(),
+            CollectorState::Installed
+        );
+
+        assert_eq!(
+            std::fs::read_to_string(script_path(&app_root)).unwrap(),
+            COLLECTOR_SCRIPT
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&app_root).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let settings = read_settings(&settings_path(&home)).unwrap();
+        assert_eq!(
+            settings["statusLine"]["command"],
+            collector_command(&script_path(&app_root))
+        );
+        assert!(!home.join(".dure").exists());
+    }
+
+    fn command_in(path: &Path) -> String {
+        read_settings(path).unwrap()["statusLine"]["command"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// The header of the scripts the app generated before versions.
+    const FIRST_VERSION: &str = "#!/usr/bin/env python3\n\
+        # Dure Claude rate-limit collector (auto-generated — hand edits are overwritten).\n";
+
+    #[test]
+    fn generated_scripts_carry_their_version() {
+        assert_eq!(generated_version(COLLECTOR_SCRIPT), Some(2));
+        assert_eq!(generated_version(FIRST_VERSION), Some(1));
+        assert_eq!(generated_version("#!/bin/sh\necho mine\n"), None);
+    }
+
+    /// A changed script needs a higher version, or an install of the one
+    /// before it is never moved to it. When this fails, raise the version in
+    /// the script's header and pin both here.
+    #[test]
+    fn a_changed_script_raises_its_version() {
+        use sha2::{Digest as _, Sha256};
+
+        assert_eq!(
+            (
+                generated_version(COLLECTOR_SCRIPT),
+                format!("{:x}", Sha256::digest(COLLECTOR_SCRIPT)),
+            ),
+            (
+                Some(2),
+                "cd143f1770b070ee5c85408c2ace9e03914953f67cc22ff62867e6df34b5ad33".to_string(),
+            ),
+        );
+    }
+
+    /// An install the app made for another Dure folder runs a script no
+    /// current app keeps: an older generated version, such as the one left in
+    /// `$HOME/.dure` from before `DURE_HOME` named this app root, or one that
+    /// is gone. The status check points it, and the account overlays, at this
+    /// app root's script. A script of this version or a newer one belongs to
+    /// the app root that keeps it, and a statusLine the person wrote stays
+    /// theirs, so both are left.
+    #[test]
+    fn status_points_an_abandoned_collector_at_this_app_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let app_root = temp.path().join("dure");
+        let script_in = |folder: &str, text: &str| {
+            let folder = temp.path().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(script_path(&folder), text).unwrap();
+            script_path(&folder)
+        };
+        let settings = settings_path(&home);
+        let install = |command: &str| {
+            let mut value = json!({"model": "fable"});
+            plan_install(&mut value, command).unwrap();
+            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            write_settings(&settings, &value).unwrap();
+        };
+        let ours = collector_command(&script_path(&app_root));
+
+        let earlier = collector_command(&script_in("home/.dure", FIRST_VERSION));
+        install(&earlier);
+        let overlay = account(
+            &app_root,
+            "claude-work",
+            json!({"statusLine": {"type": "command", "command": earlier}}),
+        );
+        assert_eq!(
+            collector_status(&home, &app_root).unwrap(),
+            CollectorState::Installed
+        );
+        assert_eq!(command_in(&settings), ours);
+        assert_eq!(command_in(&overlay), ours);
+        assert_eq!(read_settings(&settings).unwrap()["model"], "fable");
+
+        install(&collector_command(
+            &temp.path().join("gone").join(SCRIPT_FILE),
+        ));
+        collector_status(&home, &app_root).unwrap();
+        assert_eq!(command_in(&settings), ours);
+
+        let newer = COLLECTOR_SCRIPT.replacen(", version 2 ", ", version 3 ", 1);
+        for kept in [
+            collector_command(&script_in("other", COLLECTOR_SCRIPT)),
+            collector_command(&script_in("newer", &newer)),
+            collector_command(&script_in("mine", "#!/bin/sh\necho mine\n")),
+            collector_command(
+                &temp
+                    .path()
+                    .join("bin/claude-statusline-collector-wrapper.sh"),
+            ),
+            format!("python3 {}", script_in("wrapped", FIRST_VERSION).display()),
+        ] {
+            install(&kept);
+            collector_status(&home, &app_root).unwrap();
+            assert_eq!(command_in(&settings), kept);
+        }
+    }
+
+    /// Runs the script with the session's JSON on stdin, as a statusLine
+    /// command runs. Through `python3`, so the file just written is never
+    /// executed while a forked test process may still hold it open.
+    #[cfg(unix)]
+    fn run_script(app_root: &Path, home: &Path, config_dir: Option<&Path>) {
+        use std::io::Write as _;
+
+        let mut command = std::process::Command::new("python3");
+        command
+            .arg(script_path(app_root))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home)
+            .stdin(std::process::Stdio::piped());
+        if let Some(config_dir) = config_dir {
+            command.env("CLAUDE_CONFIG_DIR", config_dir);
+        }
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"rate_limits":{"five_hour":{"used_percentage":12}}}"#)
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    /// The script finds the Dure folder by where it is kept, so its readings
+    /// land where the app reads them, not under `$HOME/.dure`.
+    #[cfg(unix)]
+    #[test]
+    fn the_script_keeps_its_readings_in_its_own_app_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let app_root = temp.path().join("dure");
+        std::fs::create_dir(&home).unwrap();
+        write_script(&app_root).unwrap();
+        let profile = app_root.join("accounts/claude-work");
+        std::fs::create_dir_all(&profile).unwrap();
+
+        run_script(&app_root, &home, None);
+        run_script(&app_root, &home, Some(&profile));
+
+        let readings = profile_readings_dir(&app_root);
+        for reading in [
+            readings.join("default.json"),
+            readings.join("claude-work.json"),
+            latest_reading_path(&app_root),
+        ] {
+            let value: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&reading).unwrap()).unwrap();
+            assert_eq!(
+                value["rate_limits"]["five_hour"]["used_percentage"], 12,
+                "{reading:?}"
+            );
+        }
+        assert!(!home.join(".dure").exists());
     }
 }

@@ -581,6 +581,28 @@ export function backendProfileAddCommand(hostId) {
     : undefined;
 }
 
+/** Whether an SSH profile's transport connects to this destination: the
+ * host, port and user that `dure profiles add --host` copies from an app SSH
+ * host into the profile. */
+export function reachesSshDestination(transport, { host, port, user }) {
+  return (
+    transport?.kind === "ssh" &&
+    transport.host === host &&
+    transport.port === port &&
+    transport.user === user
+  );
+}
+
+/** The profiles that reach an app SSH host, as `dure profiles add` and
+ * `dure backend install` pin it. Like the app's route owner, a caller treats
+ * the host as served only when exactly one does: an older profile for the
+ * same host can name a backend generation that has since been replaced. */
+export function backendProfilesForSshHost(catalog, host) {
+  return catalog.profiles.filter((profile) =>
+    reachesSshDestination(profile.transport, host),
+  );
+}
+
 function failUnknownSelector(code, selector) {
   const nextCommand =
     typeof selector === "string" && GENERATED_APP_HOST_ID.test(selector)

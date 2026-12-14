@@ -9,6 +9,7 @@
  * then starts the turn that answers it.
  */
 
+import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { AgentRuntimeState } from "../src/agentRuntimeState";
 import type { BackgroundWorkAnswer, BackgroundWorkItem } from "../src/backgroundWork";
 import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
@@ -112,6 +113,9 @@ export interface ChatFixtureOptions {
 	/** The computer takes a message during the turn (`prompt_while_working`);
 	 * without it a message sent then waits on the phone. */
 	readonly whileWorking?: boolean;
+	/** Earlier messages with attached files: pictures a phone sent (that this
+	 * one no longer holds) and a file attached on the computer. */
+	readonly historyPictures?: boolean;
 }
 
 export interface ChatFixture {
@@ -130,11 +134,22 @@ export function createChatFixture({
 	held = 0,
 	work = "none",
 	whileWorking = true,
+	historyPictures = false,
 }: ChatFixtureOptions = {}): ChatFixture {
 	const entries: ConversationEntry[] = Array.from({ length: history }, (_, index): ConversationEntry[] => [
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
 		{ role: "agent", text: `Step ${index + 1} is done: the checks pass and nothing needs a change.` },
 	]).flat();
+	if (historyPictures) {
+		const saved = (folder: string, ...names: string[]) =>
+			names.map((name) => `/Users/qa/.dure/chat-attachments/${folder}/${name}`);
+		entries.push(
+			{ role: "user", text: buildPromptWithAttachments("Is the sign-in screen right?", saved("phone-old", "0-image.png", "1-image.jpg")) },
+			{ role: "agent", text: "The button is cut off on the narrow one; the rest matches." },
+			{ role: "user", text: buildPromptWithAttachments("Compare with this", saved("native-1", "0-sign-in-spec.png")) },
+			{ role: "agent", text: "The spec keeps the button full width. I'll match it." },
+		);
+	}
 	entries.push({ role: "user", text: PROMPT });
 	let turnOpen = true;
 	let completed = 0;
@@ -192,7 +207,7 @@ export function createChatFixture({
 					cursor: cursor(),
 				};
 			},
-			send: async (text) => {
+			send: async (text, _target, pictures) => {
 				// After a failed turn the provider is back at its prompt: the
 				// message starts the turn that answers it.
 				if (failed) {
@@ -208,7 +223,13 @@ export function createChatFixture({
 					return { state: "written_to_pty" };
 				}
 				if (!turnOpen) return { state: "refused", code: "not_idle" };
-				typed.push(text);
+				// As the computer writes it: the words, then a line naming each picture.
+				typed.push(
+					buildPromptWithAttachments(
+						text,
+						pictures.map((_, index) => `/Users/qa/.dure/chat-attachments/phone-qa/${index}-image.png`),
+					),
+				);
 				return { state: "written_to_pty" };
 			},
 			promptWhileWorking: whileWorking,

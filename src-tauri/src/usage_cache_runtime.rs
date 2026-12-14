@@ -2,13 +2,14 @@
 //!
 //! `usage_recent` is polled by more than one UI surface. Loading and rewriting a
 //! multi-megabyte JSON cache on every poll replaced the old raw-log storm with a
-//! smaller periodic CPU spike. This runtime loads once per canonical home,
+//! smaller periodic CPU spike. This runtime loads once per app root,
 //! mutates under one lock, and queues only changed entries to one background
 //! writer. Cache persistence is an optimization: a failed flush may make the
 //! next process start slower, but never changes the reported usage.
 
 use std::{
     collections::HashMap,
+    path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex, OnceLock},
     thread,
 };
@@ -23,8 +24,8 @@ struct CacheSlot {
 }
 
 struct CacheRuntime {
-    slots: Arc<Mutex<HashMap<String, CacheSlot>>>,
-    flush_tx: mpsc::Sender<String>,
+    slots: Arc<Mutex<HashMap<PathBuf, CacheSlot>>>,
+    flush_tx: mpsc::Sender<PathBuf>,
 }
 
 fn runtime() -> &'static CacheRuntime {
@@ -42,19 +43,21 @@ fn runtime() -> &'static CacheRuntime {
 }
 
 /// Run one cache transaction. The cache is loaded from disk only for the first
-/// request for a home in this process. A dirty transaction schedules one
+/// request for an app root in this process. A dirty transaction schedules one
 /// coalesced background flush; unchanged warm reads perform no disk write and
 /// changed reads append only the affected cache entries.
-pub fn with_cache<T>(home: &str, operation: impl FnOnce(&mut UsageScanCache) -> T) -> T {
+pub fn with_cache<T>(root: &Path, operation: impl FnOnce(&mut UsageScanCache) -> T) -> T {
     let runtime = runtime();
     let mut slots = runtime
         .slots
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let slot = slots.entry(home.to_string()).or_insert_with(|| CacheSlot {
-        cache: UsageScanCache::load(home),
-        ..Default::default()
-    });
+    let slot = slots
+        .entry(root.to_path_buf())
+        .or_insert_with(|| CacheSlot {
+            cache: UsageScanCache::load(root),
+            ..Default::default()
+        });
     let result = operation(&mut slot.cache);
     if let Some(write) = slot.cache.take_write() {
         slot.pending = Some(match slot.pending.take() {
@@ -68,23 +71,23 @@ pub fn with_cache<T>(home: &str, operation: impl FnOnce(&mut UsageScanCache) -> 
     }
     drop(slots);
 
-    if queue_flush && runtime.flush_tx.send(home.to_string()).is_err() {
+    if queue_flush && runtime.flush_tx.send(root.to_path_buf()).is_err() {
         let mut slots = runtime
             .slots
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(slot) = slots.get_mut(home) {
+        if let Some(slot) = slots.get_mut(root) {
             slot.flush_queued = false;
         }
     }
     result
 }
 
-fn flush_loop(slots: Arc<Mutex<HashMap<String, CacheSlot>>>, flush_rx: mpsc::Receiver<String>) {
-    while let Ok(home) = flush_rx.recv() {
+fn flush_loop(slots: Arc<Mutex<HashMap<PathBuf, CacheSlot>>>, flush_rx: mpsc::Receiver<PathBuf>) {
+    while let Ok(root) = flush_rx.recv() {
         loop {
             let mut locked = slots.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(slot) = locked.get_mut(&home) else { break };
+            let Some(slot) = locked.get_mut(&root) else { break };
             let Some(mut write) = slot.pending.take() else {
                 slot.flush_queued = false;
                 break;
@@ -93,12 +96,12 @@ fn flush_loop(slots: Arc<Mutex<HashMap<String, CacheSlot>>>, flush_rx: mpsc::Rec
 
             // Filesystem serialization and JSON streaming never hold the process
             // cache mutex. The write itself owns the cross-process file lock.
-            let written = write.write(&home);
+            let written = write.write(&root);
             let compacted = !written
-                || !crate::usage_cache::journal_needs_compaction(&home)
-                || crate::usage_cache::compact_persisted_cache(&home);
+                || !crate::usage_cache::journal_needs_compaction(&root)
+                || crate::usage_cache::compact_persisted_cache(&root);
             let mut locked = slots.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(slot) = locked.get_mut(&home) else {
+            let Some(slot) = locked.get_mut(&root) else {
                 break;
             };
             if !written {
@@ -144,10 +147,10 @@ mod tests {
 
     #[test]
     fn unchanged_warm_transaction_does_not_rewrite_the_cache() {
-        let home = tmpdir("dirty-only");
-        let log = home.join("a.jsonl");
+        let root = tmpdir("dirty-only");
+        let log = root.join("a.jsonl");
         fs::write(&log, "x\n").unwrap();
-        with_cache(home.to_str().unwrap(), |cache| {
+        with_cache(&root, |cache| {
             cache.put_claude(
                 &log,
                 FileStamp::of(&log).unwrap(),
@@ -155,7 +158,7 @@ mod tests {
                 Vec::new(),
             );
         });
-        let path = crate::usage_cache::cache_path(home.to_str().unwrap());
+        let path = crate::usage_cache::cache_path(&root);
         for _ in 0..100 {
             if fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 0) {
                 break;
@@ -165,7 +168,7 @@ mod tests {
         let first = fs::metadata(&path).unwrap().modified().unwrap();
         thread::sleep(Duration::from_millis(20));
 
-        with_cache(home.to_str().unwrap(), |_| {});
+        with_cache(&root, |_| {});
         thread::sleep(Duration::from_millis(50));
 
         assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), first);
@@ -173,10 +176,10 @@ mod tests {
 
     #[test]
     fn changed_warm_transaction_appends_a_replacement_without_rewriting_the_snapshot() {
-        let home = tmpdir("replacement-only");
-        let log = home.join("a.jsonl");
+        let root = tmpdir("replacement-only");
+        let log = root.join("a.jsonl");
         fs::write(&log, "x\n").unwrap();
-        with_cache(home.to_str().unwrap(), |cache| {
+        with_cache(&root, |cache| {
             cache.put_claude(
                 &log,
                 FileStamp::of(&log).unwrap(),
@@ -184,7 +187,7 @@ mod tests {
                 vec![ClaudeRecord { input: 1, ..Default::default() }],
             );
         });
-        let snapshot_path = crate::usage_cache::cache_path(home.to_str().unwrap());
+        let snapshot_path = crate::usage_cache::cache_path(&root);
         for _ in 0..100 {
             if fs::metadata(&snapshot_path).is_ok_and(|metadata| metadata.len() > 0) {
                 break;
@@ -193,7 +196,7 @@ mod tests {
         }
         let snapshot = fs::read(&snapshot_path).unwrap();
 
-        with_cache(home.to_str().unwrap(), |cache| {
+        with_cache(&root, |cache| {
             cache.put_claude(
                 &log,
                 FileStamp::of(&log).unwrap(),
@@ -201,7 +204,7 @@ mod tests {
                 vec![ClaudeRecord { input: 9, ..Default::default() }],
             );
         });
-        let journal_path = crate::usage_cache::cache_journal_path(home.to_str().unwrap());
+        let journal_path = crate::usage_cache::cache_journal_path(&root);
         for _ in 0..100 {
             if fs::metadata(&journal_path).is_ok_and(|metadata| metadata.len() > 0) {
                 break;

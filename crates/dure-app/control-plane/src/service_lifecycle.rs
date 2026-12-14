@@ -630,21 +630,22 @@ pub async fn prepare_with_agent_conversation_runtimes(
         Arc::new(registry)
     };
     let structured_providers = structured_runtimes.providers();
-    // On a host without a Dure app, the backend publishes Claude's terminal
-    // integration itself. Chat Runs and every route work without it, and
-    // `dure doctor` names the check a failed publication leaves unmet.
-    match provider_extension::publish_backend_claude_integration(
+    // On a host without a Dure app, the backend publishes Claude's and
+    // Codex's terminal integrations itself. Chat Runs and every route work
+    // without them, and `dure doctor` names the check a failed publication
+    // leaves unmet.
+    match provider_extension::publish_backend_integrations(
         &options.home,
         &control_plane_executable,
         &hmux_identity.runtime_executable_path,
     ) {
-        Ok(provider_extension::BackendClaudeIntegration::Unavailable(requirement)) => eprintln!(
+        Ok(provider_extension::BackendIntegration::Unavailable(requirement)) => eprintln!(
             "left the managed provider integrations as they are: {}",
             requirement.as_str()
         ),
         Ok(_) => {}
         Err(error) => {
-            eprintln!("could not publish the backend's managed Claude integration: {error}")
+            eprintln!("could not publish the backend's managed integrations: {error}")
         }
     }
     let agent_providers = Arc::new(provider_extension::local_agent_provider_registry(
