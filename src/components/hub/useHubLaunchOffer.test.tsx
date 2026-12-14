@@ -160,5 +160,5 @@ it("replaces the phone catalog when Basic hides an installed Pro provider", () =
 	);
 	expect(
 		send.mock.lastCall?.[1].map((kind: { id: string }) => kind.id),
-	).toEqual(["claude", "codex", "kimi"]);
+	).toEqual(["claude", "codex", "kimi", "antigravity"]);
 });
