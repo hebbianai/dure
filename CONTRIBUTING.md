@@ -31,7 +31,7 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Mobile web | `pnpm verify:push:mobile-web` | Yes | Untested | CI | Untested |
 | App core and relay | `pnpm app:verify`, `pnpm relay:verify` | Yes | Untested | CI | Untested |
 | Shared protocol | `pnpm hub-protocol:verify`, `pnpm hub-client:verify`, `pnpm team-qa:verify` | CI | Untested | CI | CI |
-| Hmux and desktop lints | The CI job `Rust lints on Linux` | In the two rows below | No | CI | No |
+| Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | No | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
 | Desktop app | `pnpm app:dev`, `pnpm build:app` | Yes | No | [With a supply](#windows-and-linux-desktop) | [With prepared inputs](#windows-and-linux-desktop) |
@@ -124,16 +124,25 @@ Windows/Linux and mobile setup are described in their platform sections.
 | [docs/maintainers/](docs/maintainers/) | Release, CI and service runbooks for maintainers | None |
 
 The checks are the commands `pnpm gate:scope` prints, and a change usually
-selects more than its directory's main one. To list every check your change
-selects, compare your branch with the upstream `main`:
+selects more than its directory's main one. Like CI, it compares your branch
+with the commit where it left the upstream `main`: the `main` of the remote
+whose URL is `hebbianai/dure`, or else `origin/main`. In a fork's clone, add
+that remote once and fetch it now and then:
 
 ```sh
 git remote add upstream https://github.com/hebbianai/dure.git  # once, in a fork's clone
 git fetch upstream
-pnpm gate:scope --base upstream/main
+pnpm gate:scope
+pnpm verify:changed
 ```
 
-In a clone of `hebbianai/dure` itself, use `--base origin/main`.
+`gate:scope` lists every check your change selects, with what each needs
+besides Node: a Rust toolchain, macOS or Linux, or a Mac with Apple silicon,
+and says which of them this computer can't run. `verify:changed` runs the
+part that needs no build: the [architecture check](#architecture-fitness), the
+frontend tests that import a changed `src` file and the script tests the change
+selects. It then lists the checks it left out. The script tests choose their
+files from commits, so commit before you run it.
 
 ## Run one test
 
@@ -461,7 +470,8 @@ private channel in [SECURITY.md](SECURITY.md).
 2. Create a topic branch from the current `main`, for example
    `git switch -c docs/clarify-installation`.
 3. Make one focused change. Preserve existing copyright and third-party notices.
-4. Run the checks your change selects (`pnpm gate:scope` lists them, see the
+4. Run the checks your change selects (`pnpm gate:scope` lists them and
+   `pnpm verify:changed` runs the quick ones, see the
    [repository map](#repository-map)), preview changed documentation and run
    `git diff --check`. Describe the checks you actually performed and their limits.
 5. Push your branch to your fork and open a pull request against
@@ -838,13 +848,9 @@ change adds into a module of its own instead:
 CI compares the line counts with the commit the pull request is based on.
 Locally, the check compares them with the commit where your branch left the
 `main` of the remote whose URL is `hebbianai/dure`, and otherwise with
-`origin/main`. In a clone of a fork, add that remote once, and fetch it now and
-then, so the local check matches CI:
-
-```sh
-git remote add upstream https://github.com/hebbianai/dure.git
-git fetch upstream
-```
+`origin/main`. In a clone of a fork, add that remote once, as the
+[repository map](#repository-map) shows, and fetch it now and then, so the
+local check matches CI.
 
 The check prints the commit it compared with. To compare with another commit,
 set `DURE_ARCHITECTURE_BASE_SHA` to its SHA or to a ref such as `upstream/main`;

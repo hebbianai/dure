@@ -9,17 +9,17 @@ export const PUSH_GATE_ORDER = Object.freeze([
   "app-core",
   "process",
   "sampler",
-  // 폰과 노트북이 링크하는 와이어 정의, 그리고 그 정의를 링크하는 배포 서비스.
-  // 분류기(`push-gate-scope.mjs`)가 이 두 이름을 내놓는데 여기 없으면, 그 크레이트를
-  // 건드리는 모든 변경이 "unknown local verification push gate scope" 로 게이트
-  // 자체를 못 돌린다 — 2026-08-12 에 실제로 그 상태로 한동안 있었다.
+  // The wire definitions the phone and the computer link, and the deployed
+  // service that links them. The classifier (`push-gate-scope.mjs`) names
+  // both; a name missing here stops every change to those crates with
+  // "unknown local verification push gate scope".
   "hub-protocol",
   "hub-client",
   "team-qa",
   "relay",
-  // 배포되는 서비스지만 저장소 안의 어떤 크레이트도 이것을 링크하지 않는다 —
-  // 그래서 소비자 집합이 자기 자신뿐이고, 이름이 여기 없으면 분류기가 내놓는
-  // 스코프를 실행기가 모른다(릴레이가 2026-08-12에 겪은 그 상태).
+  // A deployed service that no crate of the repository links, so it is its
+  // only consumer; without its name here the runner would not know the scope
+  // the classifier names.
   "feedback",
   "hmux-core",
   "terminal-state-protocol",
@@ -50,6 +50,77 @@ export const PUSH_GATE_SCRIPTS = Object.freeze({
   "mobile-web": "verify:push:mobile-web",
   "mobile-rust": "verify:push:mobile-rust",
 });
+
+// What each suite needs besides Node and the installed dependencies, so that
+// `pnpm gate:scope` can say where it runs. `host` names the computers it is
+// limited to: "unix" (macOS or Linux) or "apple-silicon" (it builds the pinned
+// Ghostty terminal core, which only a Mac with Apple silicon can prepare); null
+// is no known limit. `rust` lists the toolchains it runs, "pinned" being the
+// one rust-toolchain.toml names. `onLinux` is the script that runs the part of
+// an Apple-silicon suite that Linux can check.
+const NODE_ONLY = Object.freeze({ host: null, rust: Object.freeze([]) });
+const PINNED_RUST = Object.freeze({ host: null, rust: Object.freeze(["pinned"]) });
+const GHOSTTY_CORE = Object.freeze({
+  host: "apple-silicon",
+  rust: Object.freeze(["pinned", "1.85.0"]),
+  onLinux: "verify:push:rust-linux",
+});
+export const PUSH_GATE_NEEDS = Object.freeze({
+  frontend: NODE_ONLY,
+  "design-coverage": NODE_ONLY,
+  tooling: NODE_ONLY,
+  "qa-tooling": NODE_ONLY,
+  // Some fixtures run cargo and rustc.
+  "script-tests": PINNED_RUST,
+  "app-core": PINNED_RUST,
+  process: PINNED_RUST,
+  sampler: Object.freeze({ host: "unix", rust: Object.freeze(["pinned"]) }),
+  "hub-protocol": PINNED_RUST,
+  "hub-client": PINNED_RUST,
+  "team-qa": PINNED_RUST,
+  relay: PINNED_RUST,
+  feedback: PINNED_RUST,
+  "hmux-core": GHOSTTY_CORE,
+  // Its package script is POSIX shell.
+  "terminal-state-protocol": Object.freeze({ host: "unix", rust: Object.freeze(["1.85.0"]) }),
+  "hmux-mobile-compat": PINNED_RUST,
+  desktop: GHOSTTY_CORE,
+  "mobile-web": NODE_ONLY,
+  "mobile-rust": PINNED_RUST,
+});
+
+const HOST_NAMES = Object.freeze({
+  unix: "macOS or Linux",
+  "apple-silicon": "a Mac with Apple silicon",
+});
+
+/** Whether a computer with this Node `platform` and `arch` can run the suite. */
+export function pushGateRunsOn(scope, { platform, arch }) {
+  const { host } = pushGateNeeds(scope);
+  if (host === "apple-silicon") return platform === "darwin" && arch === "arm64";
+  if (host === "unix") return platform !== "win32";
+  return true;
+}
+
+/** The suite's needs as a phrase, or "" when Node is enough. */
+export function describePushGateNeeds(scope) {
+  const { host, rust } = pushGateNeeds(scope);
+  const toolchains = rust.map((toolchain) =>
+    toolchain === "pinned" ? "from rust-toolchain.toml" : toolchain,
+  );
+  return [
+    host ? HOST_NAMES[host] : null,
+    toolchains.length > 0 ? `Rust ${toolchains.join(" and ")}` : null,
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
+export function pushGateNeeds(scope) {
+  const needs = PUSH_GATE_NEEDS[scope];
+  if (!needs) throw new Error(`missing needs for scope: ${scope}`);
+  return needs;
+}
 
 export const ALL_JAVASCRIPT_GATE_SCRIPT = "verify:push:all-js:checks";
 
