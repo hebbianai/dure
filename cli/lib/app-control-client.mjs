@@ -1,9 +1,11 @@
+import { APP_SSH_HOST_ADVICE } from "./app-ssh-hosts.mjs";
 import { parseLocalApiHealth } from "./contracts/local-api-health.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_CONFIGURED_RESPONSE_BYTES = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 60_000;
+const SSH_HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
 // An app makes its token when it starts and leaves its descriptor behind when
 // it quits, so "unauthorized" is another app that has since taken the port.
 const APP_CONNECTION_ERRORS = new Set([
@@ -285,6 +287,32 @@ export async function requestAppControl({
   }
   if (!response.ok || !payload || payload.ok !== true) {
     throw responseError(payload, response.status, advice);
+  }
+  return payload;
+}
+
+/** Ask the app that owns the SSH host registry for one registered host. The
+ * answer holds `host`, and `trust` from apps with `trusted_keys_v1`, which
+ * `profiles add` requires and checks; `client project add` reads only `host`. */
+export async function requestAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
+  if (descriptor && !descriptor.capabilities?.includes(SSH_HOST_LOOKUP_CAPABILITY)) {
+    throw new AppControlClientError(
+      "client_capability_missing",
+      `Update the running Dure app; ${SSH_HOST_LOOKUP_CAPABILITY} is required.`,
+    );
+  }
+  const payload = await requestAppControl({
+    descriptor,
+    path: "/ssh/hosts/get",
+    body: { hostId },
+    fetchImpl,
+    advice: APP_SSH_HOST_ADVICE,
+  });
+  if (payload.host?.id !== hostId) {
+    throw new AppControlClientError(
+      "client_response_invalid",
+      "The Dure app returned a different SSH host than the one requested.",
+    );
   }
   return payload;
 }
