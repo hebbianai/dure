@@ -1272,8 +1272,8 @@ found in its backend's records: `dure send <name>`, `dure send <project>/<name>`
 Of agents that share a name, only those that exist now count, and the one in
 your own project is selected; otherwise nothing is sent and each candidate is
 listed with the `dure send <project>/<name>` (or `<agent-id>`) that selects it.
-When more than 8 Runs share a name, only the 8 started last are read and nothing
-is sent; the agents among them that run now are listed first. A terminal agent gets the text in the Session it runs
+When more than 8 Runs share a name, only the 8 started last are read; unless that
+leaves one candidate, nothing is sent and the agents that run now are listed first. A terminal agent gets the text in the Session it runs
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.

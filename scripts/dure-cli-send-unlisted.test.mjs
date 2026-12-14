@@ -282,12 +282,13 @@ describe("a name that Runs in several projects share", () => {
 
   it("lists the Agent that runs now first when more Runs share the name than it reads", async () => {
     // A lane restarted under one name: agent-lane runs now; eight older Runs
-    // closed, and the oldest is past what the CLI reads.
+    // closed, and the oldest, whose launch failed, is past what the CLI reads.
     const older = Array.from({ length: 8 }, (_, i) => `agent-lane-old-${i}`);
     const f = headless({
       agents: { "agent-lane": terminal("lane"), ...Object.fromEntries(older.map((id) => [id, { state: "closed" }])) },
       runs: [runOf({ agentId: "agent-lane", name: "lane", createdAtMs: 20, updatedAtMs: 20 }),
-        ...older.map((agentId, i) => runOf({ agentId, name: "lane", createdAtMs: i, updatedAtMs: i }))],
+        ...older.map((agentId, i) => runOf({ agentId, name: "lane", createdAtMs: i, updatedAtMs: i,
+          ...(i === 0 ? { launchState: "failed" } : {}) }))],
       projects: { qa: "checks" },
     });
     const { refusal: refused, sendExactSession } = await unlisted("lane", [], f);

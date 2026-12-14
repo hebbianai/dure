@@ -48,10 +48,18 @@ export async function inspectAgentRuntime({ backend, requestBackend, deadlineMs 
 }
 
 /** inspectAgentRuntime for one selection, which reads each Agent's runtime
- * view at most once however many of its steps ask. */
-function runtimeReader(scope) {
+ * view at most once however many of its steps ask. Of `runs`, the Runs with
+ * the selected name, it reads at most MAX_INSPECTED_CANDIDATES. Past that it
+ * reads the Runs started last, since a name reused on every restart has the
+ * Agent that runs now among them; the Agent of any other of those Runs reads
+ * as `{ unread: true }`. */
+function runtimeReader(scope, runs = []) {
+  const read = new Set([...runs].sort((left, right) => right.createdAtMs - left.createdAtMs)
+    .slice(0, MAX_INSPECTED_CANDIDATES).map((entry) => entry.agentId));
+  const unread = new Set(runs.map((entry) => entry.agentId).filter((agentId) => !read.has(agentId)));
   const reads = new Map();
   return (agentId) => {
+    if (unread.has(agentId)) return Promise.resolve({ unread: true });
     if (!reads.has(agentId)) reads.set(agentId, inspectAgentRuntime(scope, agentId));
     return reads.get(agentId);
   };
@@ -63,26 +71,15 @@ function agentProjectId(run, observation) {
   return observation?.projectionContext?.project?.projectId ?? run.projectId;
 }
 
-/** The Runs among `runs` whose runtime views a selection reads: all of them,
- * or, when more share a name than the CLI reads (MAX_INSPECTED_CANDIDATES),
- * the ones started last, where a name reused on every restart has the Agent
- * that runs now. */
-function runsToRead(runs) {
-  return runs.length <= MAX_INSPECTED_CANDIDATES ? runs
-    : [...runs].sort((left, right) => right.createdAtMs - left.createdAtMs).slice(0, MAX_INSPECTED_CANDIDATES);
-}
-
 /** Each Run that shares a name, with its Agent's runtime `observation` and
- * `state`, and the project it is in now (agentProjectId). A Run has no
- * `observation` or `projectId` where they cannot be told: its runtime view
- * cannot be read, or it is not one of the runsToRead, so its state is
- * `not_inspected`. */
+ * `state`, and the project it is in now (agentProjectId), as the selection's
+ * `inspect` (runtimeReader) reads them. A Run has no `observation` or
+ * `projectId` where they cannot be told: its runtime view cannot be read, or
+ * the selection does not read it, so its state is `not_inspected`. */
 async function placeRuns(runs, inspect) {
-  const read = new Set(runsToRead(runs));
   return Promise.all(runs.map(async (entry) => {
-    if (!read.has(entry)) return { entry, state: "not_inspected" };
-    const { observation } = await inspect(entry.agentId);
-    return { entry, observation, state: runtimeStateLabel(observation),
+    const { observation, unread } = await inspect(entry.agentId);
+    return { entry, observation, state: unread ? "not_inspected" : runtimeStateLabel(observation),
       ...(observation ? { projectId: agentProjectId(entry, observation) } : {}) };
   }));
 }
@@ -131,7 +128,7 @@ const STOPPED_LAUNCH_STATES = new Set(["retry_required", "failed"]);
  * launched. A runtime that cannot be read keeps its Run a candidate, and the
  * stopped Runs stay candidates when no same-named Run launched. */
 async function launchedRunMatches(matches, inspect) {
-  const stopped = runsToRead(matches.filter((entry) => STOPPED_LAUNCH_STATES.has(entry.launchState)));
+  const stopped = matches.filter((entry) => STOPPED_LAUNCH_STATES.has(entry.launchState));
   if (stopped.length === 0) return matches;
   const observed = await Promise.all(stopped.map((entry) => inspect(entry.agentId)));
   const unlaunched = new Set(stopped.filter((_entry, i) => observed[i].observation?.state === "unmanaged")
@@ -142,14 +139,13 @@ async function launchedRunMatches(matches, inspect) {
 
 /** Exact IDs win over name collisions. `narrow(runs, inspect)`, when given,
  * picks among the Runs a name selects on a complete page; it may label each
- * with its runtime `state`. `inspect` reads an Agent's runtime view
- * (inspectAgentRuntime) and may be shared with the caller's own reads. A
- * partial page cannot establish uniqueness, so each candidate carries its
- * exact `retry(agentId)` command. Returns `{ run: undefined }` when no Run
- * record matches. */
-export async function selectRunRecord({
-  page, selector, retry, backend, requestBackend, narrow, inspect = runtimeReader({ backend, requestBackend }),
-}) {
+ * with its runtime `state`. `inspect` reads an Agent's runtime view for the
+ * whole selection (runtimeReader of the Runs with the name) and may be shared
+ * with the caller's own reads. A partial page cannot establish uniqueness, so
+ * each candidate carries its exact `retry(agentId)` command. Returns `{ run:
+ * undefined }` when no Run record matches. */
+export async function selectRunRecord({ page, selector, retry, backend, requestBackend, narrow,
+  inspect = runtimeReader({ backend, requestBackend }, page.runs) }) {
   const exact = page.runs.filter((entry) => entry.agentId === selector || entry.operationId === selector);
   let matches = exact.length ? exact : page.runs.length > 1 && page.nextCursor === null
     ? await launchedRunMatches(page.runs, inspect) : page.runs;
@@ -309,8 +305,8 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
   const named = qualified ? listed.page.runs.filter((entry) => entry.name === name) : listed.page.runs;
   const runs = named.filter((entry) => workspaceId === undefined || entry.workspaceId === workspaceId);
   if (runs.length === 0 && named.length > 0) return outsideWorkspace(selector, backend, workspaceId);
-  const inspect = runtimeReader(scope);
   const namesakes = runs.filter((entry) => entry.name === name);
+  const inspect = runtimeReader(scope, namesakes);
   const placed = qualified
     ? await inNamedProject({ runs: namesakes, page: listed.page, qualified, selector, retry, ...scope, inspect })
     : { runs };
