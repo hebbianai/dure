@@ -108,9 +108,9 @@ export type AgentTimelineItemBodyV1 =
 	| {
 			/** The provider compacted the conversation here, and this is the
 			 * summary the agent goes on from: empty when the provider recorded
-			 * none. `trigger` and `command` are its origin's
-			 * (`ConversationSummaryOriginV1`). The client holds it, like
-			 * `inbox_wake`. */
+			 * none. A terminal agent's comes from its transcript
+			 * (`ConversationSummaryOriginV1`), a Chat agent's from the
+			 * timeline's evidence of that kind (`readConversationSummary`). */
 			type: "conversation_summary";
 			markdown: string;
 			trigger?: "manual" | "auto";

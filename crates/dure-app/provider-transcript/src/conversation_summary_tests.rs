@@ -218,7 +218,14 @@ fn codexs_compaction_reads_with_or_without_its_summary() {
                 "content": [{"type": "input_text", "text": "Fix the menu"}]}]}})
     };
     assert_eq!(codex_turn(&compacted("What was done")), None);
-    let read = read("codex", &[compacted("What was done"), compacted("")]);
+    // Codex 0.177.4 writes a note to its model before a summary it made
+    // itself; when its service compacts, it keeps the summary to itself.
+    let noted = "Another language model started to solve this problem and produced a \
+        summary of its thinking process. You also have access to the state of the tools that \
+        were used by that language model. Use this to build on the work that has already been \
+        done and avoid duplicating work. Here is the summary produced by the other language \
+        model, use the information in this summary to assist with your own analysis:\nWhat was done";
+    let read = read("codex", &[compacted(noted), compacted("")]);
     let shown: Vec<_> = read
         .transcript
         .entries
@@ -275,25 +282,33 @@ fn pis_compaction_is_an_entry_of_the_branch() {
     );
 }
 
+/// The rule Chat's driver follows too (`claude-compaction.mjs`).
 #[test]
 fn only_claudes_own_notes_leave_the_text() {
-    for (recorded, shown) in [
-        (
-            // Claude Code 2.1.306 put no reminder around the tools.
-            "Continued.\n\n<tools-used-before-summary>Bash</tools-used-before-summary>\nSummary",
-            "Continued.\n\nSummary",
-        ),
-        (
-            "Continued.\n\n<system-reminder>\nnever closed\n\nSummary\n</system-reminder>",
-            "Continued.\n\n<system-reminder>\nnever closed\n\nSummary\n</system-reminder>",
-        ),
-        (
-            "Summary\n\n<remote-control-device-report/>\n2. Next\n3. Last",
-            "Summary\n\n<remote-control-device-report/>\n2. Next\n3. Last",
-        ),
-        ("<artifact-content-authored-by-others/>", ""),
-        ("", ""),
-    ] {
-        assert_eq!(without_claude_notes(recorded), shown);
+    #[derive(serde::Deserialize)]
+    struct Table {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        cases: Vec<Case>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Case {
+        case: String,
+        recorded: String,
+        shown: String,
+    }
+    let table: Table = serde_json::from_str(include_str!(
+        "../testdata/claude-compaction-summary-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(table.schema_version, 1);
+    assert!(!table.cases.is_empty());
+    for case in table.cases {
+        assert_eq!(
+            without_claude_notes(&case.recorded),
+            case.shown,
+            "{}",
+            case.case
+        );
     }
 }

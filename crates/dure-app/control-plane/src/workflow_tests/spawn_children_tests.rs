@@ -23,11 +23,24 @@ fn parent_session() -> Value {
     json!({ "parent": { "sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE } })
 }
 
-/// The one child's settlement in the parent's listing.
-async fn settlement(state: &ServiceState) -> Value {
+/// The one child's Run in the parent's listing.
+async fn listed_child(state: &ServiceState) -> Value {
     let listed = children(state, parent_session()).await.unwrap();
     assert_eq!(listed["runs"].as_array().unwrap().len(), 1);
-    listed["runs"][0]["settlement"].clone()
+    listed["runs"][0].clone()
+}
+
+/// The one child's settlement in the parent's listing.
+async fn settlement(state: &ServiceState) -> Value {
+    listed_child(state).await["settlement"].clone()
+}
+
+/// The ID of the outcome the one child's settlement reports.
+async fn outcome_id(state: &ServiceState) -> Option<String> {
+    let child = listed_child(state).await;
+    let id = child.get("outcomeId")?.as_str().unwrap().to_owned();
+    assert_eq!(id.len(), 32);
+    Some(id)
 }
 
 fn child_report_path(
@@ -139,6 +152,44 @@ async fn a_parent_reads_each_terminal_child_by_the_rule_its_messages_use() {
 }
 
 #[tokio::test]
+async fn a_parent_tells_a_new_outcome_from_the_same_one_read_again() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    report_child(&state, &authority, "ready", "working", ("none", None), "0");
+    assert_eq!(outcome_id(&state).await, None);
+
+    let approval = ("approval_required", Some("approval-1"));
+    report_child(&state, &authority, "ready", "working", approval, "1");
+    let first = outcome_id(&state).await.unwrap();
+    assert_eq!(outcome_id(&state).await.unwrap(), first);
+
+    // A second approval in the same turn is another outcome.
+    let approval = ("approval_required", Some("approval-2"));
+    report_child(&state, &authority, "ready", "working", approval, "1");
+    let second = outcome_id(&state).await.unwrap();
+    assert_ne!(second, first);
+
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let turn = outcome_id(&state).await.unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "2");
+    let next_turn = outcome_id(&state).await.unwrap();
+    report_child(&state, &authority, "exited", "waiting", ("none", None), "2");
+    let exited = outcome_id(&state).await.unwrap();
+    let ids = [first, second, turn, next_turn, exited];
+    for (index, id) in ids.iter().enumerate() {
+        assert!(!ids[index + 1..].contains(id), "{index}");
+    }
+}
+
+#[tokio::test]
 async fn a_parent_reads_a_chat_child_through_its_conversation() {
     let (_root, state, _launcher, _prompt_deliverer) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
@@ -160,6 +211,7 @@ async fn a_parent_reads_a_chat_child_through_its_conversation() {
         settlement(&state).await,
         json!({ "state": "working", "turnCompletedSequence": null })
     );
+    assert_eq!(outcome_id(&state).await, None);
 
     chat.commit(
         &state,
@@ -178,9 +230,11 @@ async fn a_parent_reads_a_chat_child_through_its_conversation() {
             .parse::<i64>()
             .is_ok()
     );
+    let answered = outcome_id(&state).await.unwrap();
 
     chat.stop(&state).await;
     assert_eq!(settlement(&state).await, json!({ "state": "stopped" }));
+    assert_ne!(outcome_id(&state).await.unwrap(), answered);
 }
 
 #[tokio::test]
@@ -254,4 +308,63 @@ async fn a_parent_lists_only_its_own_runs_and_reads_only_launched_ones() {
             "{parent}"
         );
     }
+}
+
+/// A chat child whose provider session ended reads `exited`, as `dure ls`
+/// shows its session, whatever the conversation said before, until a
+/// relaunched provider starts again.
+#[tokio::test]
+async fn a_chat_child_whose_session_ended_reads_exited_until_it_starts_again() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let binding = move_child_to_chat(&state, &child.plan.agent_id).await;
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    chat.commit(
+        &state,
+        vec![
+            chat.lifecycle("ready-1", AgentTimelineLifecycleStateV1::SessionReady),
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    let finished = settlement(&state).await;
+    assert_eq!(finished["state"], "turn_completed");
+    let sequence = finished["turnCompletedSequence"].clone();
+
+    let status = json!({ "reason": "sdk_stream_failed:initialize_cwd_mismatch" });
+    chat.commit(&state, vec![chat.session_ended("exited-1", status)])
+        .await;
+    assert_eq!(
+        settlement(&state).await,
+        json!({ "state": "exited", "turnCompletedSequence": sequence })
+    );
+
+    // A relaunched provider ends that episode.
+    chat.commit(
+        &state,
+        vec![chat.lifecycle("ready-2", AgentTimelineLifecycleStateV1::SessionReady)],
+    )
+    .await;
+    assert_eq!(settlement(&state).await["state"], "turn_completed");
+
+    // A session that ends inside a turn no longer reads as working.
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-2", AgentTimelineMessageRoleV1::User, "And #13"),
+            chat.lifecycle("started-2", AgentTimelineLifecycleStateV1::TurnStarted),
+        ],
+    )
+    .await;
+    assert_eq!(settlement(&state).await["state"], "working");
+    let status = json!({ "code": 76, "signal": null });
+    chat.commit(&state, vec![chat.session_ended("exited-2", status)])
+        .await;
+    assert_eq!(settlement(&state).await["state"], "exited");
 }

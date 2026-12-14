@@ -19,9 +19,10 @@ export const BACKEND_PROFILES_KIND = "dure.backend_profiles";
 export const BACKEND_PROFILES_FILE = "backend-profiles.json";
 // Profiles store their backend's capability list, so readers accept a catalog
 // sized for MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 while writers stay within the
-// size every reader still in use accepts (backend-capabilities.mjs).
+// size every reader still in use accepts (backend-capabilities.mjs). Every
+// reader since v0.2.94 accepts the whole read size.
 export const MAX_BACKEND_PROFILES_READ_BYTES = 1024 * 1024;
-export const MAX_BACKEND_PROFILES_WRITE_BYTES = 64 * 1024;
+export const MAX_BACKEND_PROFILES_WRITE_BYTES = MAX_BACKEND_PROFILES_READ_BYTES;
 export const MAX_BACKEND_PROFILES = 32;
 export const DEFAULT_BACKEND_PROFILE_DEADLINE_MS = 10_000;
 export const MAX_BACKEND_PROFILE_DEADLINE_MS = 190_000;
@@ -80,8 +81,7 @@ const MESSAGES = Object.freeze({
   backend_profiles_add_host_key_certified_only:
     "only a certificate authority vouches for that SSH host, and a backend profile " +
     "needs the host's own key",
-  backend_profiles_add_host_key_unknown:
-    "that SSH host's key is not in known_hosts",
+  backend_profiles_add_host_key_unknown: "no key is trusted for that SSH host",
   backend_profiles_add_key_unavailable:
     "that SSH host's key file is missing or is not an owner-only regular file",
   backend_profiles_add_no_backend:
@@ -99,9 +99,6 @@ export const BACKEND_SETUP_GUIDE =
 /** What to do about a refusal. It follows the message and its detail, so the
  * reason is read first and the remedy last. */
 const NEXT_STEPS = Object.freeze({
-  backend_profiles_add_host_key_certified_only:
-    "Add the host's own key to ~/.ssh/known_hosts under that name, then retry",
-  backend_profiles_add_host_key_unknown: "Connect to it once with ssh, then retry",
   backend_profiles_add_no_backend:
     "Start one there: on a Linux host, run `dure backend install` from this computer " +
     "with the same ID and --host, which installs this computer's release there and adds " +

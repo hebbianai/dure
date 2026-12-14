@@ -1,0 +1,302 @@
+//! One persistent connection to a backend: its local socket, or an SSH child
+//! running the backend's gateway, with bounded request and response frames.
+use std::path::Path;
+use std::process::Stdio;
+
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::time::{Duration, Instant, timeout_at};
+
+use crate::{
+    DureBackendTransportError, MAX_RESPONSE_BYTES, ProfileEndpoint, ProfileTransport,
+    RuntimeConfig, SelectedProfile, ssh_arguments, ssh_references,
+};
+
+pub enum PersistentConnection {
+    Local(BufReader<UnixStream>),
+    Ssh {
+        child: Box<Child>,
+        stdin: ChildStdin,
+        stdout: BufReader<ChildStdout>,
+        materials: Option<ssh_references::PinnedSshReferences>,
+    },
+}
+
+pub fn verify_local_backend_peer_uid(uid: u32) -> Result<(), DureBackendTransportError> {
+    if uid == unsafe { libc::geteuid() } {
+        Ok(())
+    } else {
+        Err(DureBackendTransportError::new(
+            "backend_transport_peer_untrusted",
+            "the local backend peer is not trusted",
+        ))
+    }
+}
+
+pub fn verify_local_backend_peer(stream: &UnixStream) -> Result<(), DureBackendTransportError> {
+    let credentials = stream.peer_cred().map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_peer_untrusted",
+            "the local backend peer is not trusted",
+        )
+    })?;
+    verify_local_backend_peer_uid(credentials.uid())
+}
+
+pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> Result<Vec<u8>, DureBackendTransportError> {
+    let mut source = Vec::new();
+    loop {
+        let available = reader.fill_buf().await.map_err(|_| {
+            DureBackendTransportError::new(
+                "backend_transport_unavailable",
+                "the backend response could not be read",
+            )
+        })?;
+        if available.is_empty() {
+            return Err(DureBackendTransportError::new(
+                "backend_transport_eof",
+                "the backend connection ended before a framed response",
+            ));
+        }
+        let consumed = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(available.len(), |position| position + 1);
+        if source.len() + consumed > MAX_RESPONSE_BYTES {
+            return Err(DureBackendTransportError::new(
+                "backend_transport_output_limit",
+                "the backend response exceeded its byte bound",
+            ));
+        }
+        let ended = available[consumed - 1] == b'\n';
+        source.extend_from_slice(&available[..consumed]);
+        reader.consume(consumed);
+        if ended {
+            return Ok(source);
+        }
+    }
+}
+
+impl PersistentConnection {
+    pub async fn connect(
+        selected: &SelectedProfile,
+        config: &RuntimeConfig,
+        deadline: Instant,
+    ) -> Result<Self, DureBackendTransportError> {
+        Self::connect_with_material_hook(selected, config, deadline, |_| {}).await
+    }
+
+    pub(crate) async fn connect_with_material_hook(
+        selected: &SelectedProfile,
+        config: &RuntimeConfig,
+        deadline: Instant,
+        after_material_open: impl Fn(&Path),
+    ) -> Result<Self, DureBackendTransportError> {
+        match &selected.profile.transport {
+            ProfileTransport::Local {
+                endpoint: ProfileEndpoint::UnixSocket { path },
+            } => {
+                let stream = timeout_at(deadline, UnixStream::connect(path))
+                    .await
+                    .map_err(|_| {
+                        DureBackendTransportError::new(
+                            "backend_transport_timeout",
+                            "the backend connection exceeded its deadline",
+                        )
+                    })?
+                    .map_err(|_| {
+                        DureBackendTransportError::new(
+                            "backend_transport_unavailable",
+                            "the local backend endpoint is unavailable",
+                        )
+                    })?;
+                verify_local_backend_peer(&stream)?;
+                Ok(Self::Local(BufReader::new(stream)))
+            }
+            ProfileTransport::Ssh { .. } => {
+                let references = selected.ssh_references.as_ref().ok_or_else(|| {
+                    DureBackendTransportError::new(
+                        "backend_transport_reference_unavailable",
+                        "the backend SSH references are unavailable",
+                    )
+                })?;
+                let materials = ssh_references::pin_with_hook(references, after_material_open)?;
+                let mut command = Command::new(&config.ssh_command);
+                command
+                    .args(ssh_arguments(
+                        selected,
+                        materials.known_hosts_file(),
+                        materials.identity_file(),
+                    )?)
+                    .kill_on_drop(true)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                let mut child = Box::new(command.spawn().map_err(|_| {
+                    DureBackendTransportError::new(
+                        "backend_transport_ssh_unavailable",
+                        "the SSH backend transport could not be started",
+                    )
+                })?);
+                let stdin = child.stdin.take().ok_or_else(|| {
+                    DureBackendTransportError::new(
+                        "backend_transport_ssh_unavailable",
+                        "the SSH backend input stream is unavailable",
+                    )
+                })?;
+                let stdout = child.stdout.take().ok_or_else(|| {
+                    DureBackendTransportError::new(
+                        "backend_transport_ssh_unavailable",
+                        "the SSH backend output stream is unavailable",
+                    )
+                })?;
+                Ok(Self::Ssh {
+                    child,
+                    stdin,
+                    stdout: BufReader::new(stdout),
+                    materials: Some(materials),
+                })
+            }
+            _ => Err(DureBackendTransportError::new(
+                "backend_transport_endpoint_unsupported",
+                "the selected backend endpoint is unsupported",
+            )),
+        }
+    }
+
+    pub async fn exchange(
+        &mut self,
+        request: &[u8],
+        deadline: Instant,
+    ) -> Result<Vec<u8>, DureBackendTransportError> {
+        let exchanged = async {
+            self.write_request(request).await?;
+            self.read_frame().await
+        };
+        timeout_at(deadline, exchanged).await.map_err(|_| {
+            DureBackendTransportError::new(
+                "backend_transport_timeout",
+                "the backend request exceeded its deadline",
+            )
+        })?
+    }
+
+    pub async fn write_request(&mut self, request: &[u8]) -> Result<(), DureBackendTransportError> {
+        match self {
+            Self::Local(reader) => {
+                reader.get_mut().write_all(request).await.map_err(|_| {
+                    DureBackendTransportError::new(
+                        "backend_transport_unavailable",
+                        "the local backend request could not be written",
+                    )
+                })?;
+                reader.get_mut().flush().await.map_err(|_| {
+                    DureBackendTransportError::new(
+                        "backend_transport_unavailable",
+                        "the local backend request could not be flushed",
+                    )
+                })
+            }
+            Self::Ssh { child, stdin, .. } => {
+                if child
+                    .try_wait()
+                    .map_err(|_| {
+                        DureBackendTransportError::new(
+                            "backend_transport_ssh_failed",
+                            "the SSH backend process could not be observed",
+                        )
+                    })?
+                    .is_some()
+                {
+                    return Err(DureBackendTransportError::new(
+                        "backend_transport_ssh_failed",
+                        "the SSH backend process exited",
+                    ));
+                }
+                stdin.write_all(request).await.map_err(|_| {
+                    DureBackendTransportError::new(
+                        "backend_transport_ssh_failed",
+                        "the SSH backend request could not be written",
+                    )
+                })?;
+                stdin.flush().await.map_err(|_| {
+                    DureBackendTransportError::new(
+                        "backend_transport_ssh_failed",
+                        "the SSH backend request could not be flushed",
+                    )
+                })
+            }
+        }
+    }
+
+    pub async fn read_frame(&mut self) -> Result<Vec<u8>, DureBackendTransportError> {
+        match self {
+            Self::Local(reader) => read_bounded_line(reader).await,
+            Self::Ssh {
+                child,
+                stdin: _,
+                stdout,
+                ..
+            } => {
+                if child
+                    .try_wait()
+                    .map_err(|_| {
+                        DureBackendTransportError::new(
+                            "backend_transport_ssh_failed",
+                            "the SSH backend process could not be observed",
+                        )
+                    })?
+                    .is_some()
+                {
+                    return Err(DureBackendTransportError::new(
+                        "backend_transport_ssh_failed",
+                        "the SSH backend process exited",
+                    ));
+                }
+                read_bounded_line(stdout).await.map_err(|error| {
+                    if matches!(
+                        error.code.as_str(),
+                        "backend_transport_eof" | "backend_transport_unavailable"
+                    ) {
+                        DureBackendTransportError::new(
+                            "backend_transport_ssh_failed",
+                            "the SSH backend connection ended unexpectedly",
+                        )
+                    } else {
+                        error
+                    }
+                })
+            }
+        }
+    }
+
+    pub fn release_startup_materials(&mut self) {
+        if let Self::Ssh { materials, .. } = self {
+            drop(materials.take());
+        }
+    }
+
+    pub async fn close(self) {
+        self.close_with_material_hook(|| {}).await;
+    }
+
+    pub(crate) async fn close_with_material_hook(self, before_material_drop: impl FnOnce()) {
+        if let Self::Ssh {
+            mut child,
+            stdin,
+            materials,
+            ..
+        } = self
+        {
+            drop(stdin);
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            drop(child);
+            before_material_drop();
+            drop(materials);
+        }
+    }
+}

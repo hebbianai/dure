@@ -36,6 +36,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["denied", "team.notice.denied"],
 	["invalid_body.too_long", "team.notice.tooLong"],
 	["too_many_mentions", "team.notice.tooManyMentions"],
+	["files", "team.notice.noFiles"],
 	["mention_outside", "team.notice.mentionOutside"],
 	["member.mentions", "team.notice.memberMentions"],
 	["conversation.posts", "team.notice.posting"],
@@ -93,6 +94,9 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.route", "team.notice.hostingRoute"],
 	["hosting.full", "team.notice.hostingFull"],
 	["hosting.storage", "team.notice.hostingStorage"],
+	["hosting.switch", "team.notice.hostingSwitch"],
+	["hosting.switch_off", "team.notice.hostingSwitchOff"],
+	["hosting.off", "team.notice.hostingOff"],
 	["not_founded", "team.notice.notFounded"],
 	["founding_unsettled", "team.notice.foundingUnsettled"],
 ]);

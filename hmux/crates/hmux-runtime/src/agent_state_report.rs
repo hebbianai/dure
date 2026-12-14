@@ -28,6 +28,7 @@ pub(crate) struct Permissions {
     pub(crate) background_work: bool,
     pub(crate) startup_gate: bool,
     pub(crate) approval_request: bool,
+    pub(crate) question_request: bool,
     pub(crate) turn_failure: bool,
     pub(crate) startup_gate_resolved: bool,
 }
@@ -101,6 +102,13 @@ pub(crate) fn apply(
             ErrorCode::UnsupportedCapability,
             "agent state report approval request was not negotiated",
             Some(hmux_host::local_protocol::AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY),
+        );
+    }
+    if report.question_request.is_some() && !permissions.question_request {
+        return error(
+            ErrorCode::UnsupportedCapability,
+            "agent state report question request was not negotiated",
+            Some(hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY),
         );
     }
     if report.turn_failure.is_some() && !permissions.turn_failure {
@@ -258,6 +266,7 @@ pub(crate) fn apply(
                 startup_gate: report.startup_gate,
                 resolved_startup_gate: report.resolved_startup_gate,
                 approval_request: report.approval_request,
+                question_request: report.question_request,
                 turn_failure: report.turn_failure,
             },
             conversation_identity,
@@ -370,6 +379,7 @@ mod tests {
             background_work: false,
             startup_gate: false,
             approval_request: false,
+            question_request: false,
             turn_failure: false,
             startup_gate_resolved: false,
         };
@@ -389,6 +399,7 @@ mod tests {
             scheduled_only: false,
             startup_gate: None,
             approval_request: None,
+            question_request: None,
             turn_failure: Some(AgentTurnFailure::UsageLimit),
             resolved_startup_gate: None,
         };
@@ -431,6 +442,98 @@ mod tests {
         );
     }
 
+    /// The same for a question's request: refused by name while not
+    /// negotiated, and projected beside the question once negotiated.
+    #[test]
+    fn an_unnegotiated_question_request_is_refused_by_name() {
+        use hmux_host::local_protocol::{
+            AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY, AgentQuestion, AgentQuestionOption,
+            AgentQuestionRequest,
+        };
+        let mut host = SessionHost::new(
+            fence(),
+            ProcessProof {
+                process_id: 11,
+                start_marker: "provider-start".into(),
+            },
+            24,
+            80,
+            TerminalReplayLimits::default(),
+            2,
+        )
+        .unwrap();
+        let permissions = Permissions {
+            progress: false,
+            report: true,
+            completion_id: false,
+            causality: false,
+            observation_fence: false,
+            conversation_identity: false,
+            fenced_conversation_identity: false,
+            identity_only_conversation: false,
+            conversation_continuation: false,
+            background_work: false,
+            startup_gate: false,
+            approval_request: false,
+            question_request: false,
+            turn_failure: false,
+            startup_gate_resolved: false,
+        };
+        let request = AgentQuestionRequest {
+            questions: vec![AgentQuestion {
+                header: String::new(),
+                question: "Which database?".into(),
+                options: vec![AgentQuestionOption {
+                    label: "SQLite".into(),
+                    description: String::new(),
+                }],
+                multi_select: false,
+                other_answer: true,
+            }],
+            dialog: None,
+        };
+        let report = AgentStateReport {
+            progress: None,
+            request_id: "report-1".into(),
+            identity_only: false,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::InputRequired,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: None,
+            expected_observation: None,
+            background_work: false,
+            scheduled_only: false,
+            startup_gate: None,
+            approval_request: None,
+            question_request: Some(request.clone()),
+            turn_failure: None,
+            resolved_startup_gate: None,
+        };
+        let refused = apply(&mut host, &fence(), "claude", permissions, report.clone());
+        let FrameBody::Error(error) = refused.response else {
+            panic!("an unnegotiated question request must be refused");
+        };
+        assert_eq!(
+            error.required_capability.as_deref(),
+            Some(AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY)
+        );
+        let negotiated = Permissions {
+            question_request: true,
+            ..permissions
+        };
+        apply(&mut host, &fence(), "claude", negotiated, report);
+        let state = host
+            .current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)
+            .unwrap()
+            .agent_runtime_state
+            .unwrap();
+        assert_eq!(state.attention, AgentRuntimeAttention::InputRequired);
+        assert_eq!(state.question_request.as_deref(), Some(&request));
+    }
+
     /// The same for a sign-in that succeeded: refused by name while not
     /// negotiated, so the gate stays; folded once negotiated, ending it.
     #[test]
@@ -460,6 +563,7 @@ mod tests {
             background_work: false,
             startup_gate: true,
             approval_request: false,
+            question_request: false,
             turn_failure: false,
             startup_gate_resolved: false,
         };
@@ -482,6 +586,7 @@ mod tests {
             scheduled_only: false,
             startup_gate,
             approval_request: None,
+            question_request: None,
             turn_failure: None,
             resolved_startup_gate,
         };

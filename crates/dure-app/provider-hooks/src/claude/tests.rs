@@ -408,10 +408,31 @@ fn a_permission_prompt_carries_its_command_and_offered_answers() {
 }
 
 #[test]
+fn a_question_carries_what_it_asks_beside_its_input_request() {
+    let question = permission_report(serde_json::json!({
+        "tool_name": "AskUserQuestion",
+        "tool_input": { "questions": [{
+            "question": "Which database?",
+            "header": "Database",
+            "options": [{ "label": "PostgreSQL" }, { "label": "SQLite" }],
+        }] },
+    }));
+    assert_eq!(question.attention, AgentRuntimeAttention::InputRequired);
+    assert_eq!(question.approval_request, None);
+    let request = question.question_request.unwrap();
+    assert_eq!(request.questions[0].question, "Which database?");
+    assert_eq!(
+        request.dialog.unwrap().name,
+        "answer: Which database? (PostgreSQL · SQLite)"
+    );
+}
+
+#[test]
 fn prompts_that_are_not_plain_approvals_carry_no_request() {
     let question = permission_report(serde_json::json!({ "tool_name": "AskUserQuestion" }));
     assert_eq!(question.attention, AgentRuntimeAttention::InputRequired);
     assert_eq!(question.approval_request, None);
+    assert_eq!(question.question_request, None);
     for fields in [
         serde_json::json!({ "tool_name": "ExitPlanMode", "tool_input": { "plan": "p" } }),
         serde_json::json!({ "tool_input": { "command": "ls" } }),

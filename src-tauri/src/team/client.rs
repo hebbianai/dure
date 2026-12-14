@@ -30,6 +30,7 @@ use super::keys::{KeysError, OrganizationKeys};
 use super::management::{Management, NotManaged, SealedState, Workspace};
 use super::membership::Followed;
 use super::record::{Host, Joined, Kept, Organizations, Progress, RecordError};
+use super::switch::{Switch, Switched};
 use super::{lock, now_ms};
 
 /// Signs the hello of one call over the session's exported value. The hub
@@ -388,8 +389,15 @@ pub struct DeviceClient {
 }
 
 impl DeviceClient {
+    /// A client that always reaches its hosts.
+    #[cfg(test)]
     pub fn new(organizations: Organizations) -> Self {
         Self::with_calls(organizations, Box::new(Hub))
+    }
+
+    /// The client of an app whose person turns team chat on and off.
+    pub(super) fn switched(organizations: Organizations, switch: Switch) -> Self {
+        Self::with_calls(organizations, Box::new(Switched::new(Hub, switch)))
     }
 
     pub(super) fn with_calls(organizations: Organizations, calls: Box<dyn Calls>) -> Self {

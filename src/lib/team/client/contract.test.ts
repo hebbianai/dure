@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+	readAgain,
 	readNews,
 	readPeople,
 	readReplied,
 	readShown,
 	readTeamError,
+	readUnsent,
 } from "@/lib/team/client/contract";
 
 // Documents as the core writes them (`crates/dure-app/team/testdata/wire-v1.json`),
@@ -265,5 +267,73 @@ describe("readPeople", () => {
 		expect(said(true)).toEqual({ membershipConflict: true });
 		expect(said(false)).toEqual({ membershipConflict: false });
 		expect(said()).toBeUndefined();
+	});
+
+	it("reads what was lost when the host was put back from an older copy, by name and handle, and whether the list may be out of date", () => {
+		const ada = { principal: "prn-ada", handle: "ada", name: "Ada" };
+		const bo = { principal: "prn-bo", handle: "bo" };
+		const answer = readPeople({
+			people: [],
+			outOfDate: true,
+			restored: {
+				lost: [
+					{ kind: "removal", person: bo, by: ada, action: "remove" },
+					{ kind: "admission", person: bo, by: ada, action: "invite" },
+					{ kind: "leave", person: ada },
+					// What this build does not read goes: a kind it has no word
+					// for, an action it can't take, a row without its person.
+					{ kind: "transfer", person: bo },
+					{ kind: "removal", by: ada },
+					// A removal must say who made it; an empty name is none.
+					{ kind: "removal", person: bo },
+					{ kind: "leave", person: { principal: "prn-cy", handle: "" } },
+				],
+				sending: true,
+				setAsideRefused: true,
+			},
+		});
+		expect(answer.outOfDate).toBe(true);
+		expect(answer.restored).toEqual({
+			lost: [
+				{ kind: "removal", person: bo, by: ada, action: "remove" },
+				{ kind: "admission", person: bo, by: ada, action: "invite" },
+				{ kind: "leave", person: ada },
+			],
+			sending: true,
+			setAsideRefused: true,
+		});
+		expect(readPeople({ people: [], restored: { lost: [], cannotTell: true } }).restored).toEqual({
+			lost: [],
+			cannotTell: true,
+		});
+		// An action this build can't take is not offered.
+		expect(
+			readPeople({ people: [], restored: { lost: [{ kind: "leave", person: ada, action: "rejoin" }] } }).restored
+				?.lost[0],
+		).toEqual({ kind: "leave", person: ada });
+		// Nothing to tell, and nothing out of date.
+		expect(readPeople({ people: [], restored: { lost: [] } }).restored).toBeUndefined();
+		expect(readPeople({ people: [] })).toEqual({ answer: "people", people: [] });
+	});
+});
+
+describe("the changes this device kept", () => {
+	// As `pending_tests.rs` and `commands_tests.rs` write them.
+	it("reads a kept post with its words and whom it mentions", () => {
+		const kept = { conversation: "general", change: "post", message: "c-a", body: "hello @ada", mentions: ["prn-ada"] };
+		expect(readUnsent([{ ...kept, revision: 0 }, { change: "post" }])).toEqual([kept]);
+	});
+
+	it("reads each refusal of those sent again by its message", () => {
+		const refused = [
+			{ message: "c-1", code: "team_refused", refusal: { refused: "invalid_body", why: "too_long" } },
+			{ code: "team_refused" },
+		];
+		expect(readAgain({ answered: 1, refused, unsent: 0 })).toEqual({
+			answered: 1,
+			refused: [{ message: "c-1", notice: { reason: "invalid_body.too_long" } }],
+			unsent: 0,
+		});
+		expect(readAgain({ answered: 1, refused: 1, unsent: 0 })).toEqual({ refused: expect.anything() });
 	});
 });

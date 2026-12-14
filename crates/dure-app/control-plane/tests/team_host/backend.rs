@@ -39,6 +39,10 @@ impl Backend {
         let child = serve(root.path(), None, true);
         let mut backend = Self { child, root };
         backend.hosting();
+        // The variable only offers team chat: it is turned on as Settings does.
+        backend
+            .ask("phone_hub.team_link", json!({ "on": true }))
+            .unwrap();
         backend
     }
 

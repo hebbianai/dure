@@ -11,7 +11,7 @@ use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
     ask_for_known_types_first, Destination, HostKey, KnownHost, OpenSsh, Place, RejectedKey,
-    RouteProcess, SavedHost, ShownKey, SshEndpoint, SshTransportError,
+    RouteProcess, SavedHost, ShownKey, SshEndpoint, SshTransportError, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -53,12 +53,12 @@ pub(crate) struct Local {
 }
 
 /// Where a Host goes now.
-struct Located {
-    destination: Destination,
-    known_host: KnownHost,
+pub(super) struct Located {
+    pub(super) destination: Destination,
+    pub(super) known_host: KnownHost,
     /// The keys that tell the machine the Host was saved with, where its alias
     /// leads to another address of that.
-    same_machine: Option<Vec<String>>,
+    pub(super) same_machine: Option<Vec<String>>,
 }
 
 impl Local {
@@ -72,7 +72,7 @@ impl Local {
     /// leads to another machine than the Host was saved with is refused until
     /// the person has seen that: agents run on the saved one, and login files
     /// are copied to the one that is reached.
-    fn locate(
+    pub(super) fn locate(
         &self,
         saved: SavedHost<'_>,
         ssh_config_alias: Option<&str>,
@@ -116,16 +116,29 @@ impl Local {
         Ok(keys)
     }
 
-    /// The keys the endpoint must offer, when `ssh` can get that far. A jump
-    /// host `ssh` would refuse is named first, with the command that enrols
-    /// it: neither Dure nor the endpoint's own command gets past it.
-    fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
-        for hop in located.destination.jump_hosts() {
+    /// The first jump host on the way to `destination` that `ssh` would not
+    /// pass, and why: neither Dure nor the endpoint's own command gets past it.
+    pub(super) fn untrusted_jump_host(
+        &self,
+        destination: &Destination,
+    ) -> Result<Option<(KnownHost, Untrusted)>, String> {
+        for hop in destination.jump_hosts() {
             let jump_host = self
                 .openssh
                 .locate_jump_host(hop, CONNECT_TIMEOUT)
                 .map_err(|error| error.to_string())?;
-            known_hosts::require_known_jump_host(&jump_host)?;
+            if let Some(why) = known_hosts::jump_host_untrusted(&jump_host) {
+                return Ok(Some((jump_host, why)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The keys the endpoint must offer, when `ssh` can get that far. A jump
+    /// host `ssh` would refuse is named first, with the command that enrols it.
+    fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
+        if let Some((jump_host, why)) = self.untrusted_jump_host(&located.destination)? {
+            return Err(known_hosts::refusal(&jump_host, true, &why));
         }
         match &located.same_machine {
             Some(keys) => Ok(keys.clone()),
@@ -238,7 +251,6 @@ pub(super) fn attach(
     let moved = located.same_machine.as_ref().and(alias);
     let moved = moved.map(|alias| located.destination.moved(alias, saved).to_string());
     let place = alias.map(|alias| located.destination.place(alias));
-    let mut preference = HOST_KEY_PREFERENCE;
     let Located {
         mut destination,
         known_host,
@@ -248,7 +260,32 @@ pub(super) fn attach(
         // Only to learn the types: a Host with none keeps the usual order.
         let _ = known_hosts::fingerprints(&known_host);
     });
-    ask_for_known_types_first(&mut preference, &known_types);
+    let (proxy, asked) = open_stream(session, &mut destination, &known_types)?;
+    Ok(Attached {
+        proxy,
+        target: format!(
+            "{}:{}",
+            destination.endpoint.host, destination.endpoint.port
+        ),
+        pins,
+        moved,
+        place,
+        known_host,
+        asked,
+        user: destination.user,
+    })
+}
+
+/// Asks `session` for host keys of `known_types` first and gives it its
+/// stream: the route's proxy, or the endpoint dialled. Returns the proxy and
+/// the host key algorithms asked for, in their order.
+pub(super) fn open_stream(
+    session: &mut Session,
+    destination: &mut Destination,
+    known_types: &[String],
+) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
+    let mut preference = HOST_KEY_PREFERENCE;
+    ask_for_known_types_first(&mut preference, known_types);
     session
         .method_pref(ssh2::MethodType::HostKey, &preference.join(","))
         .map_err(|error| format!("host key preference: {error}"))?;
@@ -269,19 +306,7 @@ pub(super) fn attach(
             None
         }
     };
-    Ok(Attached {
-        proxy,
-        target: format!(
-            "{}:{}",
-            destination.endpoint.host, destination.endpoint.port
-        ),
-        pins,
-        moved,
-        place,
-        known_host,
-        asked,
-        user: destination.user,
-    })
+    Ok((proxy, asked))
 }
 
 /// The first address of the endpoint's name that answers, tried in turn as

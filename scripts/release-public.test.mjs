@@ -287,6 +287,7 @@ test("verifies the tag with its own crate inventory after main renamed a crate",
   success(value.run(toolingAfterCrateRename(value), "verify", "v0.2.29"));
 });
 
+const evidence = (result) => result.stdout.match(/^Release evidence: (.+)$/m)[1];
 const runDownloads = (value) =>
   value
     .calls()
@@ -377,8 +378,6 @@ test.each([
 test("keeps downloaded copies after a failed comparison and only the receipt after success", () => {
   const value = fixture();
   success(stage(value));
-  const evidence = (result) =>
-    result.stdout.match(/^Release evidence: (.+)$/m)[1];
   value.change({ tamperDownload: true });
   const failed = value.run(script, "publish", "v0.2.29");
   expect(failed.stderr).toContain("release_updater_signature_invalid");
@@ -602,7 +601,7 @@ test("independently reconstructs a version-only commit and atomically pushes onl
   expect(value.git("rev-parse", "refs/tags/v0.2.29")).toBe(sha);
 });
 
-describe("the next version follows the newest published release (#1598)", () => {
+describe("the next version follows the newest release tag a verified run reserved (#1598)", () => {
   const proof = (version) => ({
     runId: "4242",
     sourceRef: "main",
@@ -618,9 +617,23 @@ describe("the next version follows the newest published release (#1598)", () => 
     prerelease: true,
     body: `notes\n\n<!-- dure-release-v2 ${JSON.stringify(proof(version))} -->`,
   });
-  // GitHub's answers for a release the release workflow made from main.
-  const made = (value, version) => ({
+  // The release runs created before a tag commit of this date, newest first.
+  const tagDate = "2026-12-13T12:00:00Z";
+  const runsBefore =
+    "repos/hebbianai/dure/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&created=" +
+    encodeURIComponent(`${new Date(Date.parse(tagDate) - 35 * 86_400_000).toISOString()}..${new Date(tagDate).toISOString()}`) +
+    "&per_page=100&page=1";
+  // GitHub's answers for a release the release workflow made from main: its tag,
+  // its published release, and its run among the release runs before its tag.
+  const made = (value, version, { published = true } = {}) => ({
+    "repos/hebbianai/dure/git/matching-refs/tags/v": ["0.2.27", "0.2.28", version].map((tag) => ({
+      ref: `refs/tags/v${tag}`,
+      object: { type: "commit", sha: proof(version).tagSha },
+    })),
+    [`repos/hebbianai/dure/releases/tags/v${version}`]: published ? release(version) : 404,
+    [runsBefore]: { workflow_runs: [{ id: 4242 }] },
     "repos/hebbianai/dure/actions/runs/4242": {
+      id: 4242,
       repository: { full_name: "hebbianai/dure" },
       path: ".github/workflows/release.yml",
       event: "workflow_dispatch",
@@ -637,7 +650,10 @@ describe("the next version follows the newest published release (#1598)", () => 
     [`repos/hebbianai/dure/git/ref/tags/v${version}`]: {
       object: { type: "commit", sha: proof(version).tagSha },
     },
-    [`repos/hebbianai/dure/commits/${proof(version).tagSha}`]: { parents: [{ sha: proof(version).sourceSha }] },
+    [`repos/hebbianai/dure/commits/${proof(version).tagSha}`]: {
+      commit: { committer: { date: tagDate } },
+      parents: [{ sha: proof(version).sourceSha }],
+    },
     [`repos/hebbianai/dure/contents/package.json?ref=${proof(version).tagSha}`]: {
       content: Buffer.from(`{"version":"${version}"}\n`).toString("base64"),
     },
@@ -671,8 +687,11 @@ describe("the next version follows the newest published release (#1598)", () => 
       selection: selection("0.2.29"),
     });
     expect(preflight(value)).toMatchObject({ tag: "v0.2.30", published: "0.2.29" });
-    // A draft is not published, and nothing published leaves main's versions.
-    value.change({ extraReleases: [release("0.2.29", { draft: true })], routes: {} });
+    // Reserved by a run that failed before publishing it: that version is burned too.
+    value.change({ routes: made(value, "0.2.29", { published: false }), selection: selection("0.2.29") });
+    expect(preflight(value)).toMatchObject({ tag: "v0.2.30", published: "0.2.29" });
+    // No version tags at all leaves main's versions.
+    value.change({ routes: { "repos/hebbianai/dure/git/matching-refs/tags/v": [] } });
     expect(preflight(value)).toMatchObject({ tag: "v0.2.29", published: "" });
     expect(writes(value)).toEqual([]);
   });
@@ -680,17 +699,20 @@ describe("the next version follows the newest published release (#1598)", () => 
   test("preflight falls back to main's versions as before, and says why, when a check fails or GitHub can't be read", () => {
     const value = fixture({ remoteVersion: false });
     const routes = made(value, "0.2.29");
-    routes["repos/hebbianai/dure/git/ref/tags/v0.2.29"] = { object: { type: "commit", sha: "f".repeat(40) } };
+    routes[`repos/hebbianai/dure/commits/${proof("0.2.29").tagSha}`] = {
+      commit: { committer: { date: tagDate } },
+      parents: [{ sha: "f".repeat(40) }],
+    };
     value.change({ extraReleases: [release("0.2.29")], routes, selection: selection("0.2.29") });
     // As before this change: main's 0.2.28 + 1 is the version just published, so the
     // release stops until the bookkeeping lands, and never takes an unverified version.
     let result = value.run(script, "preflight");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      "not following the newest published release v0.2.29: its tag commit is not the one its provenance names",
+      "not following the newest release tag v0.2.29: its tag commit does not step from its run's source",
     );
     expect(result.stderr).toContain("release_version_already_reserved: hebbianai/dure/v0.2.29");
-    value.change({ routes: made(value, "0.2.29"), releaseListError: 502 });
+    value.change({ routes: { ...made(value, "0.2.29"), "repos/hebbianai/dure/git/matching-refs/tags/v": 502 } });
     result = value.run(script, "preflight");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("GitHub could not be read");
@@ -708,7 +730,7 @@ describe("the next version follows the newest published release (#1598)", () => 
     value.change({ selection: selection("0.2.28") });
     const result = value.run(script, "version", candidate);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("not following the newest published release v0.2.29: its run was not made for this tag");
+    expect(result.stderr).toContain("not following the newest release tag v0.2.29: no release run's record names it");
     expect(result.stderr).toContain("release_candidate_version_mismatch: the candidate has 0.2.30, this step 0.2.29");
     expect(writes(value)).toEqual([]);
   });
@@ -729,6 +751,47 @@ describe("the next version follows the newest published release (#1598)", () => 
     expect(value.git("show", "-s", "--format=%P", "HEAD")).toBe(value.sourceSha);
     expect(JSON.parse(value.git("show", "HEAD:package.json")).version).toBe("0.2.30");
     expect(value.git("ls-remote", "--refs", "origin", "refs/tags/v0.2.30")).toContain("refs/tags/v0.2.30");
+  });
+
+  test("a rerun of the version step after it pushed its tag steps past that tag and goes on", () => {
+    const value = fixture({ remoteVersion: false });
+    value.change({ extraReleases: [release("0.2.29")], routes: made(value, "0.2.29"), selection: selection("0.2.29") });
+    value.git("switch", "--detach", value.sourceSha);
+    const candidate = path.join(value.root, "candidate-after-v0.2.29");
+    value.prepareCandidate(candidate, "0.2.29");
+    success(value.run(script, "version", candidate));
+    const sha = value.git("rev-parse", "HEAD");
+    // The step failed after its push. Its run (239) wrote the record for v0.2.30,
+    // which is now the newest tag.
+    const routes = made(value, "0.2.29");
+    routes["repos/hebbianai/dure/git/matching-refs/tags/v"] = [
+      ...routes["repos/hebbianai/dure/git/matching-refs/tags/v"],
+      { ref: "refs/tags/v0.2.30", object: { type: "commit", sha } },
+    ];
+    routes[`repos/hebbianai/dure/contents/package.json?ref=${sha}`] = {
+      content: Buffer.from('{"version":"0.2.30"}\n').toString("base64"),
+    };
+    routes[`repos/hebbianai/dure/commits/${sha}`] = { commit: { committer: { date: tagDate } }, parents: [{ sha: value.sourceSha }] };
+    const own = { ...selection("0.2.29"), runId: "239", sourceSha: value.sourceSha, tag: "v0.2.30" };
+    value.change({ routes, selections: { 4242: selection("0.2.29"), 239: own }, hasRemoteTag: true, tagSha: sha });
+    value.git("switch", "--detach", value.sourceSha);
+    // A first attempt never takes the newest tag for its own.
+    const first = value.run(script, "version", candidate);
+    expect(first.status).toBe(1);
+    expect(first.stderr).toContain("not following the newest release tag v0.2.30: no release run's record names it");
+    value.env.GITHUB_RUN_ATTEMPT = "2";
+    const rerun = value.run(script, "version", candidate);
+    success(rerun);
+    expect(rerun.stderr).not.toContain("not following");
+    expect(value.git("rev-parse", "HEAD")).toBe(value.sourceSha);
+    expect(value.git("ls-remote", "--refs", "origin", "refs/tags/v0.2.30")).toBe(`${sha}\trefs/tags/v0.2.30`);
+    // Another run's record for v0.2.30 is no reason to step past it.
+    value.change({ selections: { 4242: selection("0.2.29"), 239: { ...own, tag: "v0.2.31" } } });
+    const other = value.run(script, "version", candidate);
+    expect(other.status).toBe(1);
+    // No other run's record names v0.2.30.
+    expect(other.stderr).toContain("not following the newest release tag v0.2.30: no release run's record names it");
+    expect(other.stderr).toContain("release_candidate_version_mismatch: the candidate has 0.2.30, this step 0.2.29");
   });
 });
 
@@ -991,4 +1054,143 @@ test("a run with its Linux jobs switched off verifies exactly the four macOS fil
   success(value.run(script, "verify", "v0.2.29"));
   expect(runDownloads(value)).not.toContain("release-linux-assets-v0.2.29");
   expect(value.state().release.assets).toHaveLength(4);
+});
+
+const draftDownloads = (value) =>
+  value.calls().filter((args) => args[0] === "release" && args[1] === "download").length;
+function verifiedDraft(value) {
+  const verified = value.run(script, "verify", "v0.2.29");
+  success(verified);
+  return fs.realpathSync(path.join(evidence(verified), "receipt.json"));
+}
+const feedWrites = (value) => writes(value).filter((args) => args.includes("PUT")).length;
+
+test("publish reuses an unchanged verify of the same draft and still checks every public file", () => {
+  const value = fixture({ linux: true });
+  success(stageWithLinux(value));
+  const receipt = verifiedDraft(value);
+  const bytes = fs.readFileSync(receipt);
+  expect(JSON.parse(bytes).toolingSha).toBe(value.git("rev-parse", "HEAD"));
+  const artifacts = runDownloads(value).length, drafts = draftDownloads(value);
+  const published = value.run(script, "publish", "v0.2.29", receipt);
+  success(published);
+  expect(published.stdout).toContain(`assets verified in ${receipt}`);
+  expect(runDownloads(value).slice(artifacts)).toEqual(["release-selection"]);
+  expect(draftDownloads(value)).toBe(drafts);
+  expect(curls(value).filter((args) => args.includes("--output"))).toHaveLength(12);
+  expect(value.state().release.draft).toBe(false);
+  expect(Buffer.from(value.state().previous.content, "base64")).toEqual(
+    fs.readFileSync(path.join(value.published, "latest.json")),
+  );
+  expect(JSON.parse(fs.readFileSync(path.join(evidence(published), "receipt.json")))).toMatchObject({
+    command: "publish",
+    draft: false,
+    metadataUpdated: true,
+    toolingSha: value.git("rev-parse", "HEAD"),
+    verifyReceipt: {
+      path: receipt,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      receipt: JSON.parse(bytes),
+    },
+    assets: JSON.parse(bytes).assets,
+  });
+});
+
+test("with a receipt, an anonymous copy that differs from the verified bytes stops publish before the feed moves", () => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  const served = path.join(value.root, "served");
+  fs.cpSync(value.original, served, { recursive: true });
+  const image = path.join(served, "Dure_0.2.29_aarch64.dmg");
+  const bytes = fs.readFileSync(image);
+  bytes[0] ^= 1;
+  fs.writeFileSync(image, bytes);
+  const feed = value.state().previous;
+  value.change({ published: served });
+  const result = value.run(script, "publish", "v0.2.29", receipt);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain(`assets verified in ${receipt}`);
+  expect(value.state().previous).toEqual(feed);
+  expect(feedWrites(value)).toBe(0);
+  expect(fs.readdirSync(evidence(result))).not.toContain("receipt.json");
+});
+
+test("publish reads the draft again right before the flip and refuses one that changed meanwhile", () => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  const { release } = value.state();
+  const changed = structuredClone(release);
+  changed.assets.find((asset) => asset.name === "Dure.app.tar.gz").digest = `sha256:${"0".repeat(64)}`;
+  for (const [extra, replacement, code] of [
+    [[receipt], changed, "release_asset_mismatch: Dure.app.tar.gz"],
+    [[], { ...release, id: 92 }, "release_draft_replaced"],
+  ]) {
+    value.change({ release, afterSelection: { release: replacement } });
+    const before = writes(value).length;
+    const result = value.run(script, "publish", "v0.2.29", ...extra);
+    expect(result.stderr).toContain(code);
+    expect(result.status).toBe(1);
+    expect(writes(value)).toHaveLength(before);
+    expect(value.state().release.draft).toBe(true);
+  }
+});
+
+const editReceipt = (receipt, edit) =>
+  fs.writeFileSync(receipt, JSON.stringify(edit(JSON.parse(fs.readFileSync(receipt)))));
+test.each([
+  ["another build run", "proof", (verified) => ({ ...verified, proof: { ...verified.proof, runId: "240" } })],
+  ["a receipt that publish wrote", "command", (verified) => ({ ...verified, command: "publish" })],
+  ["other tooling", "tooling", (verified) => ({ ...verified, toolingSha: "e".repeat(40) })],
+])("publish downloads and compares again when the receipt is from %s", (_, field, edit) => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  editReceipt(receipt, edit);
+  const artifacts = runDownloads(value).length, drafts = draftDownloads(value);
+  const published = value.run(script, "publish", "v0.2.29", receipt);
+  success(published);
+  expect(published.stderr).toContain(`does not match this draft (${field}); downloading and comparing it again`);
+  expect(runDownloads(value).slice(artifacts)).toEqual(["release-selection", "release-assets-v0.2.29"]);
+  expect(draftDownloads(value)).toBe(drafts + 1);
+  expect(value.state().release.draft).toBe(false);
+  expect(JSON.parse(fs.readFileSync(path.join(evidence(published), "receipt.json")))).not.toHaveProperty("verifyReceipt");
+});
+
+test("a draft asset replaced after verify is refused before any write, with its receipt or without", () => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  const { release } = value.state();
+  release.assets.find((asset) => asset.name === "Dure.app.tar.gz").digest = `sha256:${"0".repeat(64)}`;
+  value.change({ release });
+  const before = writes(value).length;
+  for (const extra of [[receipt], []]) {
+    const result = value.run(script, "publish", "v0.2.29", ...extra);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("release_asset_mismatch: Dure.app.tar.gz");
+  }
+  expect(writes(value)).toHaveLength(before);
+  expect(value.state().release.draft).toBe(true);
+});
+
+test("only publish takes a receipt, and only one verify wrote, read before any download", () => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  expect(value.run(script, "verify", "v0.2.29", receipt).stderr).toContain("verify requires TAG\n");
+  const copy = path.join(value.root, "receipt.json");
+  fs.copyFileSync(receipt, copy);
+  const downloads = runDownloads(value).length;
+  for (const [given, code] of [
+    ["", "release_verify_receipt_location"],
+    [copy, "release_verify_receipt_location"],
+    [path.join(path.dirname(receipt), "missing", "receipt.json"), "ENOENT"],
+  ])
+    expect(value.run(script, "publish", "v0.2.29", given).stderr).toContain(code);
+  fs.chmodSync(receipt, 0o644);
+  expect(value.run(script, "publish", "v0.2.29", receipt).stderr).toContain("release_verify_receipt_unsafe");
+  expect(runDownloads(value)).toHaveLength(downloads);
+  expect(value.state().release.draft).toBe(true);
 });

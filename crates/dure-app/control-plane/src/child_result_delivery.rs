@@ -259,6 +259,11 @@ pub(crate) enum ChildOutcome {
     ApprovalRequired,
     Error,
     Exited,
+    /// A chat child's provider ended outside a stop. Its runtime stays, and
+    /// a resume starts the provider again on the same conversation, so the
+    /// Run goes on. Clients read it as `exited`, as they read a terminal
+    /// whose provider exited.
+    SessionEnded,
     Stopped,
 }
 
@@ -306,7 +311,7 @@ impl ChildOutcome {
             Self::HeldPrompts => "held_prompts",
             Self::ApprovalRequired => "approval_required",
             Self::Error => "error",
-            Self::Exited => "exited",
+            Self::Exited | Self::SessionEnded => "exited",
             Self::Stopped => "stopped",
         }
     }
@@ -392,7 +397,7 @@ async fn observe_child(
             return Ok(Some(ObservedOutcome {
                 outcome: ChildOutcome::Stopped,
                 interface,
-                marker: format!("stopped:{}", operation_id.as_str()),
+                marker: stopped_marker(&operation_id),
                 result: None,
             }));
         }
@@ -473,43 +478,68 @@ async fn read_chat(
 }
 
 /// Where a launched child stands now, for a parent that asks
-/// (`agent_spawn.children`). Its `state` is the outcome the parent's
-/// Messages report, or `working` while there is none. A terminal child whose
-/// Host reports no response state is `unobservable`, and a reading that
-/// failed is `unavailable`, never a state of the child. The newest finished
-/// turn is a terminal child's `turnCompletedCount` and a chat child's
-/// `turnCompletedSequence`, its position in the conversation.
-pub(crate) async fn settlement(state: &ServiceState, agent_id: &AgentIdV1) -> Value {
-    let unavailable = |code: &str| json!({ "state": "unavailable", "errorCode": code });
+/// (`agent_spawn.children`).
+pub(crate) struct ChildSettlement {
+    /// The child's `settlement`. Its `state` is the outcome the parent's
+    /// Messages report, or `working` while there is none. A terminal child
+    /// whose Host reports no response state is `unobservable`, and a reading
+    /// that failed is `unavailable`, never a state of the child. The newest
+    /// finished turn is a terminal child's `turnCompletedCount` and a chat
+    /// child's `turnCompletedSequence`, its position in the conversation.
+    pub(crate) reading: Value,
+    /// Names the outcome `reading` reports by the marker Messages use for that
+    /// outcome, so a second question in one turn or a new exit reads as a new
+    /// outcome and the same one read again does not. None while there is no
+    /// outcome.
+    pub(crate) outcome_id: Option<String>,
+}
+
+pub(crate) async fn settlement(state: &ServiceState, agent_id: &AgentIdV1) -> ChildSettlement {
+    let unavailable = |code: &str| ChildSettlement {
+        reading: json!({ "state": "unavailable", "errorCode": code }),
+        outcome_id: None,
+    };
     match tokio::time::timeout(SETTLEMENT_TIMEOUT, read_settlement(state, agent_id)).await {
-        Ok(Ok(settlement)) => settlement,
+        Ok(Ok((reading, marker))) => ChildSettlement {
+            reading,
+            outcome_id: marker.as_deref().map(outcome_id),
+        },
         Ok(Err(error)) => unavailable(&error.code),
         Err(_) => unavailable("child_settlement_timeout"),
     }
 }
 
+/// The child's reading, and the marker of the outcome it reports.
 async fn read_settlement(
     state: &ServiceState,
     agent_id: &AgentIdV1,
-) -> Result<Value, BackendDispatchError> {
-    let working = json!({ "state": "working" });
+) -> Result<(Value, Option<String>), BackendDispatchError> {
+    let working = (json!({ "state": "working" }), None);
     Ok(match child_runtime(state, agent_id).await? {
-        ChildRuntime::Stopped { .. } => json!({ "state": ChildOutcome::Stopped.code() }),
+        ChildRuntime::Stopped { operation_id, .. } => (
+            json!({ "state": ChildOutcome::Stopped.code() }),
+            Some(stopped_marker(&operation_id)),
+        ),
         ChildRuntime::Gone | ChildRuntime::Changing => working,
         ChildRuntime::Terminal(selection, authority) => {
             // Another provider runs in the Session now.
             let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
                 return Ok(working);
             };
-            let settled = match classify(&inspection) {
+            let outcome = classify(&inspection);
+            let settled = match outcome {
                 Some(outcome) => outcome.code(),
                 None if inspection.agent_runtime_state.is_none() => "unobservable",
                 None => "working",
             };
-            json!({
-                "state": settled,
-                "turnCompletedCount": inspection.turn_completed_count().map(|count| count.to_string()),
-            })
+            (
+                json!({
+                    "state": settled,
+                    "turnCompletedCount": inspection.turn_completed_count().map(|count| count.to_string()),
+                }),
+                outcome
+                    .map(|outcome| outcome_marker(outcome, &authority.terminal_epoch, &inspection)),
+            )
         }
         ChildRuntime::Chat(binding) => {
             let Some((page, outcome)) = read_chat(state, &binding).await? else {
@@ -518,36 +548,47 @@ async fn read_settlement(
             let latest = latest_turn_completed(&state.store, &page.binding)
                 .await
                 .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
-            json!({
-                "state": outcome.map_or("working", |observed| observed.outcome.code()),
-                "turnCompletedSequence": latest.map(|sequence| sequence.to_string()),
-            })
+            (
+                json!({
+                    "state": outcome.as_ref().map_or("working", |observed| observed.outcome.code()),
+                    "turnCompletedSequence": latest.map(|sequence| sequence.to_string()),
+                }),
+                outcome.map(|observed| observed.marker),
+            )
         }
     })
 }
 
-/// The outcome a chat conversation reports, if any. A question or approval
-/// is known by the request the person must answer, so two in one turn are
-/// two outcomes; a failure by its failed turn; a result by the turn's
-/// `TurnCompleted` row. A running turn, queued input or an active goal
-/// reports nothing.
+/// The outcome a chat conversation reports, if any. An ended provider is
+/// known by its exit, and outranks everything the conversation read before
+/// it, since nothing runs it now; like a terminal's exit, it carries the
+/// newest answer. A question or approval is known by the request the person
+/// must answer, so two in one turn are two outcomes; a failure by its failed
+/// turn; a result by the turn's `TurnCompleted` row. A running turn, queued
+/// input or an active goal reports nothing.
 fn chat_outcome(
     interaction_session_id: &AgentInteractionSessionIdV1,
     reading: &ConversationOutcome,
 ) -> Option<ObservedOutcome> {
-    let (outcome, id, result) = match (reading.activity.attention, &reading.attention_id) {
-        (ConversationAttention::ApprovalRequired, Some(id)) => {
+    let attention = (reading.activity.attention, &reading.attention_id);
+    let (outcome, id, result) = match (&reading.provider_exit, attention) {
+        (Some(exit), _) => (
+            ChildOutcome::SessionEnded,
+            exit.as_str(),
+            chat_answer(reading),
+        ),
+        (None, (ConversationAttention::ApprovalRequired, Some(id))) => {
             (ChildOutcome::ApprovalRequired, id.as_str(), None)
         }
-        (ConversationAttention::InputRequired, Some(id)) => {
+        (None, (ConversationAttention::InputRequired, Some(id))) => {
             (ChildOutcome::InputRequired, id.as_str(), None)
         }
-        (ConversationAttention::Error, _) => (
+        (None, (ConversationAttention::Error, _)) => (
             ChildOutcome::Error,
             reading.latest_failure.as_ref()?.as_str(),
             None,
         ),
-        (ConversationAttention::None, _) if reading.activity.quiescent => {
+        (None, (ConversationAttention::None, _)) if reading.activity.quiescent => {
             let turn = reading.turn_completed.as_ref()?;
             (
                 ChildOutcome::TurnCompleted,
@@ -635,6 +676,23 @@ pub(crate) fn outcome_marker(
     }
 }
 
+/// A child stopped through Dure ends its Run once.
+fn stopped_marker(operation_id: &OperationIdV1) -> String {
+    format!("stopped:{}", operation_id.as_str())
+}
+
+/// Names an outcome without its marker's parts, the same for every parent.
+fn outcome_id(marker: &str) -> String {
+    short_hex(&Sha256::digest(marker.as_bytes()))
+}
+
+fn short_hex(digest: &[u8]) -> String {
+    digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// One inbox Message per outcome and parent. The same outcome always maps to
 /// the same ID, which is also its idempotency key.
 pub(crate) fn interaction_id(
@@ -674,11 +732,7 @@ fn outcome_digest(operation_id: &OperationIdV1, parent: &ChildParent, marker: &s
         ChildParent::Agent { agent_id, .. } => part(agent_id.as_str()),
     }
     part(marker);
-    let digest = hash.finalize();
-    digest[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    short_hex(&hash.finalize())
 }
 
 pub(crate) fn result_message(
@@ -717,6 +771,10 @@ pub(crate) fn result_message(
             "stopped on an error and is waiting",
         ),
         ChildOutcome::Exited => (format!("{name} exited"), "exited"),
+        ChildOutcome::SessionEnded => (
+            format!("{name}'s session ended"),
+            "is not running: its session ended",
+        ),
         ChildOutcome::Stopped => (format!("{name} was stopped"), "was stopped"),
     };
     let mut body = format!("Your child Run **{name}** {state}.\n");
@@ -756,6 +814,12 @@ pub(crate) fn result_message(
         ChildOutcome::Exited | ChildOutcome::Stopped => {
             format!("Read its {record} with `{command} {target}`.")
         }
+        // Its runtime stays. Input to an ended provider is refused, so a
+        // resume starts it again first.
+        ChildOutcome::SessionEnded => format!(
+            "Read why in its {record} with `{command} {target}`. Start it again with `dure runs resume {} --confirm-restart`, then send it work with `dure send {name} <text>`.",
+            agent_id.as_str()
+        ),
         // Guarded input waits while the dialog is open; only an explicit
         // `--ignore-draft` answers it from outside the terminal.
         ChildOutcome::DialogOpen => format!(
@@ -1374,6 +1438,7 @@ mod tests {
                     final_response: Some("Done.".into()),
                 }),
                 latest_failure: Some(AgentTimelineItemIdV1::new("failed-2").unwrap()),
+                provider_exit: None,
             };
         let observed = |reading: &ConversationOutcome| {
             chat_outcome(&session, reading).map(|observed| (observed.outcome, observed.marker))
@@ -1425,6 +1490,50 @@ mod tests {
         let mut fresh = reading(ConversationAttention::None, true, None);
         fresh.turn_completed = None;
         assert_eq!(observed(&fresh), None);
+
+        // An ended session is known by its exit, whatever the conversation
+        // read before it: a running turn, queued input or a failure. It
+        // carries the newest answer, as a terminal's exit does.
+        for before in [
+            reading(ConversationAttention::None, false, None),
+            reading(ConversationAttention::Error, true, None),
+            fresh,
+        ] {
+            let mut ended = before;
+            ended.provider_exit = Some(AgentTimelineItemIdV1::new("exited-4").unwrap());
+            let answered = ended.turn_completed.is_some();
+            let outcome = chat_outcome(&session, &ended).unwrap();
+            assert_eq!(outcome.outcome, ChildOutcome::SessionEnded);
+            assert_eq!(outcome.marker, "exited:interaction-1:exited-4");
+            assert_eq!(outcome.result.is_some(), answered);
+        }
+        // Clients read it as an exit, but it does not end the Run: a resume
+        // starts the provider again.
+        assert_eq!(ChildOutcome::SessionEnded.code(), "exited");
+        assert!(!ChildOutcome::SessionEnded.ends_run());
+        assert!(ChildOutcome::SessionEnded.reported_under(ChildResultNotifyV1::Attention));
+    }
+
+    #[test]
+    fn an_ended_chat_session_says_how_to_start_it_again() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let operation = OperationIdV1::new("operation-1").unwrap();
+        let (title, body) = result_message(
+            "fix-12",
+            &agent,
+            &operation,
+            ChildOutcome::SessionEnded,
+            AgentInterface::Chat,
+            Some("Tests run in the background."),
+        );
+        assert_eq!(title, "fix-12's session ended");
+        assert_eq!(
+            body,
+            "Your child Run **fix-12** is not running: its session ended.\n\
+             \nFinal response:\n\n> Tests run in the background.\n\
+             \nRead why in its conversation with `dure transcript agent-1`. Start it again with `dure runs resume agent-1 --confirm-restart`, then send it work with `dure send fix-12 <text>`.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `exited`.\n"
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ use super::super::test_host::{
     client, exactly, opens, page, refused, revoked, unreachable, Organization, TestHost, OWNER,
     THEO,
 };
+use super::super::switch::Switched;
 use super::super::watch::Waited;
 use super::*;
 use std::sync::{Arc, Mutex};
@@ -413,6 +414,61 @@ fn only_what_this_computer_hosts_is_tried_again_at_once() {
     let waits = |shared: &Shared, long| shared.stop.wait(Duration::from_millis(long), true);
     assert_eq!(waits(&harbor, 60_000), Waited::Nudged);
     assert_eq!(waits(&cove, 1), Waited::Over);
+}
+
+/// A host that takes what the person does is there: a watch that waits to try
+/// it again tries now, so that a message it took shows at once. Not one it
+/// refused or did not answer, nor a read mark, which the window sends by
+/// itself; and not another organization's.
+#[test]
+fn what_a_host_takes_from_the_person_ends_the_wait_of_its_watch() {
+    use super::super::test_host::listed;
+    let organization = Organization::new();
+    let general =
+        super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, _) = listed(&organization, &general);
+    let (_home, state) = state();
+    *lock(&state.device) = Some(Arc::new(device(&organization, &host)));
+    let told = Arc::default();
+    let watch = |organization: &OrgId| {
+        state
+            .subscribe(organization, "main", channel(&told, true), now())
+            .unwrap()
+            .1
+            .unwrap()
+    };
+    let (here, elsewhere) = (watch(organization.id()), watch(&org("org-cove")));
+    let waits = |shared: &Shared| shared.stop.wait(Duration::from_millis(1), true);
+    let replies = |uses, document| opens(uses, json!({ "frame": "reply", "document": document }));
+    let change = |command| state.change(organization.id(), command, None, None, 5);
+
+    // Away: the message is kept, and the watch waits on.
+    host.then(unreachable());
+    assert!(change(post(None, Vec::new())).is_err());
+    assert_eq!(waits(&here), Waited::Over);
+    // A read mark it takes.
+    host.then(replies(3, json!({ "reply": "done" })));
+    let mark = Command::MarkRead {
+        conversation: general.id.clone(),
+        seq: 1,
+    };
+    change(mark).unwrap();
+    assert_eq!(waits(&here), Waited::Over);
+    // A message it takes.
+    host.then(replies(
+        4,
+        json!({ "reply": "posted", "seq": 1, "notDelivered": [] }),
+    ));
+    change(post(None, Vec::new())).unwrap();
+    assert_eq!(waits(&here), Waited::Nudged);
+    assert_eq!(waits(&elsewhere), Waited::Over);
+
+    // What else a person does says itself whether the host took it.
+    for (took, waited) in [(true, Waited::Nudged), (false, Waited::Over)] {
+        let done = state.person_does(organization.id(), |_, _| Ok(took), |took| *took);
+        assert_eq!(done, Ok(took));
+        assert_eq!(waits(&here), waited);
+    }
 }
 
 #[test]
@@ -1356,6 +1412,89 @@ fn the_plugin_keeps_its_records_and_tidies_only_where_it_is_told() {
     assert!(!device.organizations.directory().exists());
 }
 
+/// Turned off, every watch a window asked for ends, and one asked for later
+/// opens no connection. Said again, it changes nothing.
+#[test]
+fn turning_team_chat_off_ends_every_watch() {
+    use crate::full_window::test_support;
+    let home = tempfile::tempdir().unwrap();
+    let app = test_support::app(
+        tauri::test::mock_builder().plugin(plugin_in(Root::At(home.path().to_path_buf()))),
+    );
+    let handle = app.handle();
+    let state = app.state::<TeamState>();
+    assert!(!state.switch.is_on(), "nobody said it is on");
+    turned(handle, true);
+    assert!(state.switch.is_on());
+
+    let harbor = OrgId::new("org-harbor").unwrap();
+    let watched = || {
+        let channel = Channel::new(|_| Ok(()));
+        let (_, started) = state
+            .subscribe(&harbor, "main", channel, Instant::now())
+            .unwrap();
+        started.expect("a watch to start")
+    };
+    let watch = watched();
+    turned(handle, true);
+    assert!(!watch.stop.stopped(), "said again, it changes nothing");
+    turned(handle, false);
+    assert!(watch.stop.stopped());
+    assert!(lock(&state.watches).is_empty());
+    assert!(!state.switch.is_on());
+}
+
+/// What waited for a host stays here while team chat is off, and goes on by
+/// itself once it is on: a leave that had no answer.
+#[test]
+fn turned_on_again_a_leave_that_waited_goes_on() {
+    use super::super::test_host::lost;
+    use crate::full_window::test_support;
+    let home = tempfile::tempdir().unwrap();
+    let app = test_support::app(
+        tauri::test::mock_builder().plugin(plugin_in(Root::At(home.path().to_path_buf()))),
+    );
+    let handle = app.handle();
+    let state = app.state::<TeamState>();
+    let organization = Organization::new();
+    let organizations = organization.member.organizations.clone();
+    let host = TestHost::new(
+        &organizations,
+        [
+            opens(1, page(&organization.log)),
+            opens(2, page(&[])),
+            lost(),
+        ],
+    );
+    let client = DeviceClient::with_calls(
+        organizations.clone(),
+        Box::new(Switched::new(host.clone(), state.switch.clone())),
+    );
+    *lock(&state.device) = Some(Arc::new(Device {
+        organizations: organizations.clone(),
+        client,
+    }));
+    let device = state.device().unwrap();
+    let kept = &organization.member.kept;
+    state.switch.turn(true);
+    device.client.follow(kept).unwrap();
+    device.client.leave(kept, 7, &client_id()).unwrap_err();
+    assert_eq!(host.seen().len(), 3);
+
+    turned(handle, false);
+    device.client.settle_leaves();
+    assert!(host.seen().is_empty(), "a host was asked while it was off");
+    assert!(organizations.find(organization.id()).unwrap().is_some());
+
+    host.then(lost());
+    turned(handle, true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.seen().is_empty() {
+        assert!(Instant::now() < deadline, "the leave did not go on");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_window_asks_only_of_the_organization_it_names() {
     let granted = |organization: &str| {
@@ -2206,6 +2345,35 @@ fn a_workspace_may_be_forgotten_here_only_once_it_can_t_be_managed() {
             { "organization": "org-a", "because": "silent", "sinceMs": since_ms },
             { "organization": "org-b", "because": "hosted_elsewhere" },
         ])
+    );
+}
+
+/// What "Try all again" tells a window: each refusal by its message, in the
+/// words every refusal comes in.
+#[test]
+fn each_change_refused_when_all_were_sent_again_is_told_by_its_message() {
+    let refused = Failed::from(ClientError::Refused(
+        json!({ "refused": "invalid_body", "why": "too_long" }),
+    ));
+    let again = TeamAgain {
+        answered: 1,
+        refused: vec![TeamRefusedAgain {
+            message: client_id(),
+            refused: refused.into(),
+        }],
+        unsent: 0,
+    };
+    assert_eq!(
+        serde_json::to_value(again).unwrap(),
+        json!({
+            "answered": 1,
+            "refused": [{
+                "message": "c-1",
+                "code": "team_refused",
+                "refusal": { "refused": "invalid_body", "why": "too_long" },
+            }],
+            "unsent": 0,
+        })
     );
 }
 

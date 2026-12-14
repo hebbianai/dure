@@ -31,7 +31,9 @@ struct Body {
 }
 
 /// One page of the parent's Runs, as `agent_spawn.list` shows them. A
-/// launched Run also carries its child's `settlement`.
+/// launched Run also carries its child's `settlement` and, while that is an
+/// outcome, its `outcomeId`. That sits beside `settlement` because older
+/// readers refuse a settlement with fields they don't know.
 pub(crate) async fn list(
     state: &ServiceState,
     body: &Value,
@@ -55,8 +57,11 @@ pub(crate) async fn list(
     let mut runs = join_all(receipts.iter().map(|receipt| async move {
         let mut run = run_entry(receipt);
         if receipt.state == AgentSpawnJournalStateV1::Succeeded {
-            run["settlement"] =
-                child_result_delivery::settlement(state, &receipt.plan.agent_id).await;
+            let settlement = child_result_delivery::settlement(state, &receipt.plan.agent_id).await;
+            run["settlement"] = settlement.reading;
+            if let Some(outcome_id) = settlement.outcome_id {
+                run["outcomeId"] = json!(outcome_id);
+            }
         }
         run
     }))
