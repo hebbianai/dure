@@ -271,3 +271,44 @@ fn decoded_sizes_follow_the_padding() {
     assert_eq!(decoded_len("QUJD"), 3);
     assert_eq!(decoded_len("QUJDRA"), 4);
 }
+
+#[test]
+fn the_files_a_message_attached_are_named_and_its_words_read_back_by_record() {
+    let words = crate::prompt_attachments::prompt_with_attachments(
+        "Look at these",
+        &[
+            "/a/chat-attachments/phone-1/0.png",
+            "/a/notes.txt",
+            "/a/shot.JPG",
+        ],
+    );
+    let (file, offsets) = transcript(&[
+        json!({"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":words}}),
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":"Seen."}]}}),
+    ]);
+    let read = entries(&file);
+    // Each picture by its line's place; the text file keeps its place.
+    assert_eq!(
+        read[0].attached_files,
+        [
+            TranscriptFileReference {
+                record: offsets[0],
+                index: 0,
+                path: "/a/chat-attachments/phone-1/0.png".into(),
+            },
+            TranscriptFileReference {
+                record: offsets[0],
+                index: 2,
+                path: "/a/shot.JPG".into(),
+            },
+        ]
+    );
+    assert!(read[1].attached_files.is_empty());
+    assert_eq!(
+        transcript_record_words(file.path(), "claude", offsets[0]),
+        Ok(words)
+    );
+    // Only a record start, and only the person's message.
+    assert!(transcript_record_words(file.path(), "claude", offsets[0] + 1).is_err());
+    assert!(transcript_record_words(file.path(), "claude", offsets[1]).is_err());
+}

@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout;
 
-use crate::{agent_conversation_api, storage_api};
+use crate::{agent_conversation_api, client_outbox, storage_api};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ResponseDeadlineAction {
@@ -46,6 +46,12 @@ pub(super) fn policy_for(
         | storage_api::INSPECT_OPERATION
         | storage_api::RECLAIM_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
+            action: ResponseDeadlineAction::CancelOperation,
+        },
+        // A computer's outbox read may wait for a first entry before it
+        // answers, so it has that much longer than an ordinary request.
+        client_outbox::READ => RequestExecutionPolicy {
+            response_deadline: request_deadline.saturating_add(client_outbox::READ_WAIT),
             action: ResponseDeadlineAction::CancelOperation,
         },
         "workflow.delegate_once"
@@ -128,6 +134,23 @@ mod tests {
     use tokio::sync::{Semaphore, oneshot};
 
     use super::*;
+
+    /// A computer's outbox read may wait 25 s for a first entry, so it has an
+    /// ordinary request's 20 s and those 25 s: 45 s, inside what the gateway
+    /// relays.
+    #[test]
+    fn an_outbox_read_has_its_wait_beyond_an_ordinary_deadline() {
+        let request = Duration::from_secs(20);
+        let workflow = Duration::from_secs(180);
+        let read = policy_for(client_outbox::READ, request, workflow);
+        assert_eq!(read.response_deadline, Duration::from_secs(45));
+        assert_eq!(read.action, ResponseDeadlineAction::CancelOperation);
+        assert!(read.response_deadline <= longest_response_deadline(request, workflow));
+        assert_eq!(
+            policy_for(client_outbox::SEND, request, workflow).response_deadline,
+            request
+        );
+    }
 
     #[test]
     fn the_longest_response_deadline_bounds_every_policy() {

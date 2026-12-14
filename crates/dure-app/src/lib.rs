@@ -23,6 +23,7 @@ mod agent_timeline;
 mod backend_observation;
 mod browser_profile;
 mod child_result_policy;
+mod client_outbox;
 mod client_view_state;
 mod codegen;
 mod compatibility;
@@ -48,7 +49,6 @@ mod plugin_settings;
 mod plugin_views;
 mod plugin_workflows;
 mod primary_checkout_guidance;
-mod prompt_attachments;
 mod provider_credential_profile;
 mod provider_execution;
 mod provider_launch_defaults;
@@ -107,18 +107,18 @@ pub use agent_spawn::{
     AgentSpawnExistingWorkspaceAuthorityV1, AgentSpawnInteractionPreferenceV1,
     AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
     AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
-    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentV1,
-    AgentSpawnPermissionModeV1, AgentSpawnPlanDraftV1, AgentSpawnPlanIntentDraftV1,
-    AgentSpawnPlanTokenV1, AgentSpawnPlanV1, AgentSpawnPreviewIntentV1, AgentSpawnPreviewRequestV1,
-    AgentSpawnPromptDigestV1, AgentSpawnRecoveryDirectiveV1, AgentSpawnRuntimePlanV1,
-    AgentSpawnSendDeliveryV1, AgentSpawnSourceRuntimeAuthorityV1,
-    AgentSpawnSourceSelectionAuthorityV1, AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1,
-    AgentSpawnStageInputsV1, AgentSpawnStageReceiptV1, AgentSpawnStageV1,
-    AgentSpawnStartupGateKindV1, AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1,
-    AgentSpawnWorkspaceLeaseV1, AgentSpawnWorktreePolicyV1,
-    create_agent_spawn_plan_from_defaults_v1, create_agent_spawn_plan_v1,
-    fold_agent_spawn_journal_v1, structured_prompt_identity, validate_agent_spawn_plan_intent_v1,
-    worktree_directory_name,
+    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentClientV1,
+    AgentSpawnParentV1, AgentSpawnPermissionModeV1, AgentSpawnPlanDraftV1,
+    AgentSpawnPlanIntentDraftV1, AgentSpawnPlanTokenV1, AgentSpawnPlanV1,
+    AgentSpawnPreviewIntentV1, AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1,
+    AgentSpawnRecoveryDirectiveV1, AgentSpawnRuntimePlanV1, AgentSpawnSendDeliveryV1,
+    AgentSpawnSourceRuntimeAuthorityV1, AgentSpawnSourceSelectionAuthorityV1,
+    AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1, AgentSpawnStageInputsV1,
+    AgentSpawnStageReceiptV1, AgentSpawnStageV1, AgentSpawnStartupGateKindV1,
+    AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1, AgentSpawnWorkspaceLeaseV1,
+    AgentSpawnWorktreePolicyV1, create_agent_spawn_plan_from_defaults_v1,
+    create_agent_spawn_plan_v1, fold_agent_spawn_journal_v1, structured_prompt_identity,
+    validate_agent_spawn_plan_intent_v1, worktree_directory_name,
 };
 pub use agent_timeline::*;
 pub use backend_observation::is_durable_agent_observation;
@@ -127,6 +127,7 @@ pub use browser_profile::{
     BrowserProfileStateV1, BrowserProfileStore, BrowserProfileUserAgentModeV1,
 };
 pub use child_result_policy::*;
+pub use client_outbox::*;
 pub use client_view_state::{
     CLIENT_VIEW_STATE_SCHEMA_VERSION_V1, ClientIdV1, ClientInstanceIdV1, ClientViewAuthorityV1,
     ClientViewFilterV1, ClientViewGenerationAdvanceRequestV1, ClientViewGenerationReceiptV1,
@@ -317,7 +318,6 @@ pub use primary_checkout_guidance::{
     PRIMARY_CHECKOUT_REV_PARSE_ARGUMENTS_V1, PRIMARY_CHECKOUT_SESSION_CONTEXT_TEMPLATE_V1,
     primary_checkout_session_context_v1, session_start_additional_context_output_v1,
 };
-pub use prompt_attachments::prompt_with_attachments;
 pub use provider_credential_profile::{
     AppSelectedAccountV1, AppSelectedAccountsV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
     ProviderCredentialEnvironmentPolicyV1, ProviderCredentialProfileDirectoryNameV1,

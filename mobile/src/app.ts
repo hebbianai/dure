@@ -120,15 +120,11 @@ import {
   yieldTrayDrawer,
 } from "./sessionScreen";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import {
-  CHAT_TRANSCRIPT_LIMIT,
-  defaultSessionView,
-  offersServerChat,
-  type SessionView,
-} from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerChat, type SessionView } from "./chat";
+import { FALLBACK_TEXT } from "./chatCopy";
 import { queueKey, serverQueueKey } from "./chatQueue";
 import { askByRecord } from "./chatImages";
-import { type ChatController, type ChatViewOptions, createChatView, FALLBACK_TEXT } from "./chatView";
+import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { type AgentChatController, createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { publishTranscriptLift } from "./transcriptLift";
@@ -4288,7 +4284,7 @@ export function startApp(root: HTMLElement): () => void {
     key: string,
   ): Pick<
     ChatViewOptions,
-    "fetch" | "send" | "promptWhileWorking" | "backgroundWork" | "answerApproval" | "readImage" | "watch"
+    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch"
   > {
     const { source, session } = screenState;
     if (source.kind === "hub") {
@@ -4314,10 +4310,10 @@ export function startApp(root: HTMLElement): () => void {
                 ),
             }
           : {}),
-        send: (text, prompt) =>
-          ipc.hubAgentPrompt(source.id, target, text, prompt.terminalEpoch, prompt.conversationId),
-        // Only a computer that asks the Host for it is sent a prompt during a turn.
-        promptWhileWorking: (session as Partial<HubProbeSession>).prompt_while_working === true,
+        send: (text, prompt, pictures) =>
+          ipc.hubAgentPrompt(source.id, target, text, prompt.terminalEpoch, prompt.conversationId, pictures),
+        // A prompt during a turn, and pictures, only where the computer takes them.
+        ...hubChatOffers(session as Partial<HubProbeSession>),
       };
     }
     // The server is asked by the exact fence, so it is read from the screen

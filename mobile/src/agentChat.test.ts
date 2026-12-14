@@ -10,10 +10,12 @@ import {
   mergeOlder,
   pollDelay,
   questionAnswers,
+  shownItems,
   timelineFailure,
 } from "./agentChat";
 import type { AgentChatQuestion } from "./agentChatPendingWire";
-import type { AgentChatItem, AgentChatTimeline } from "./ipc";
+import type { AgentChatItem } from "./agentChatItemWire";
+import type { AgentChatTimeline } from "./ipc";
 
 function message(sequence: number, text = `message ${sequence}`): AgentChatItem {
   return { kind: "message", sequence, role: "agent", text };
@@ -134,6 +136,50 @@ describe("agent chat timeline", () => {
     expect(pollDelay(working, false, 4_000, 12_000)).toBe(4_000);
     expect(pollDelay(working, true, 4_000, 12_000)).toBe(12_000);
     expect(pollDelay(timeline([]), false, 4_000, 12_000)).toBe(12_000);
+  });
+});
+
+describe("a compaction's summary in the chat", () => {
+  const typed = (sequence: number, prompt: string | null, text = "/compact keep the tests"): AgentChatItem => ({
+    kind: "message",
+    sequence,
+    role: "user",
+    text,
+    client_message_id: prompt,
+  });
+  const summary = (sequence: number, prompt: string | null, command?: string): AgentChatItem => ({
+    kind: "conversation_summary",
+    sequence,
+    text: "Summary",
+    command,
+    client_message_id: prompt,
+  });
+  const sequences = (items: readonly AgentChatItem[]) =>
+    items.map((item) => (item.kind === "unknown" ? undefined : item.sequence));
+
+  it("draws a typed /compact as its summary's row, and keeps every other message", () => {
+    const items = [
+      typed(1, "prompt-a", "Fix the menu"),
+      typed(2, "prompt-a"),
+      summary(3, "prompt-a", "/compact keep the tests"),
+      typed(4, "prompt-b"),
+      summary(5, null),
+      typed(6, null),
+      message(7),
+    ];
+    expect(sequences(shownItems(items))).toEqual([1, 3, 4, 5, 6, 7]);
+  });
+
+  it("finds the message on an older page than its summary", () => {
+    const newest = timeline([summary(4, "prompt-a", "/compact")], 3);
+    const shown = mergeOlder(newest, timeline([message(1), typed(2, "prompt-a", "/compact")]));
+    expect(sequences(shownItems(shown.items))).toEqual([1, 4]);
+  });
+
+  it("finds it when a poll brings the summary after the message", () => {
+    const before = timeline([message(18), typed(20, "prompt-a", "/compact")], 18);
+    const after = mergeNewest(before, timeline([typed(20, "prompt-a", "/compact"), summary(22, "prompt-a", "/compact")], 20));
+    expect(sequences(shownItems(after.items))).toEqual([18, 22]);
   });
 });
 

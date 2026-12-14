@@ -81,6 +81,78 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelector<HTMLButtonElement>(".agent-chat__stop")?.hidden).toBe(true);
   });
 
+  it("draws a compaction as one quiet line that opens onto its summary", async () => {
+    const at = new Date(2026, 11, 14, 9, 5).getTime();
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
+              { kind: "message", sequence: 2, role: "user", text: "/compact keep the tests", client_message_id: "c" },
+              {
+                kind: "conversation_summary",
+                sequence: 2,
+                text: "Summary:\n- Fix the `menu`",
+                command: "/compact keep the tests",
+                client_message_id: "c",
+                at_ms: at,
+              },
+              { kind: "conversation_summary", sequence: 3, text: "Kept going", automatic: true },
+              { kind: "conversation_summary", sequence: 4, command: "/compact" },
+            ],
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const rows = [...container.querySelectorAll<HTMLElement>(".agent-chat__summary")];
+    expect(rows.map((row) => row.tagName)).toEqual(["DETAILS", "DETAILS", "P"]);
+    const [typed, automatic, bare] = rows;
+    const line = typed?.querySelector("summary");
+    expect(line?.textContent).toContain(t("agentChat.summary.label"));
+    expect(line?.textContent).toContain(t("agentChat.summary.typed"));
+    expect(line?.querySelector("time")?.dateTime).toBe(new Date(at).toISOString());
+    // Folded: the summary is behind the line, below the command that said
+    // more than its name, and read as Markdown.
+    expect(typed?.hasAttribute("open")).toBe(false);
+    expect(typed?.querySelector(".agent-chat__summary-command")?.textContent).toBe("/compact keep the tests");
+    expect(typed?.querySelector(".chat__inline-code")?.textContent).toBe("menu");
+    expect(automatic?.querySelector("summary")?.textContent).toBe(t("agentChat.summary.automatic") + "\u00a0");
+    expect(automatic?.querySelector(".agent-chat__summary-command")).toBeNull();
+    // Nothing to open: no summary, and a command that is just its name.
+    expect(bare?.textContent).toBe(`${t("agentChat.summary.label")}\u00a0· ${t("agentChat.summary.typed")}`);
+    expect(container.querySelectorAll(".chat__row--user")).toHaveLength(1);
+  });
+
+  it("keeps an opened summary open as older rows come in, and dates one from weeks ago", async () => {
+    const weeksAgo = new Date(2026, 9, 1, 9, 5).getTime();
+    const fetch = vi.fn(async (before?: number) =>
+      before === undefined
+        ? answer(
+            timeline({
+              items: [{ kind: "conversation_summary", sequence: 5, text: "Summary", at_ms: weeksAgo }],
+              older: 5,
+              history_complete: false,
+            }),
+          )
+        : answer(timeline({ items: [{ kind: "message", sequence: 2, role: "user", text: "Oldest" }], older: null })),
+    );
+    const { container } = open({ fetch });
+    await flush();
+    const summary = () => container.querySelector<HTMLDetailsElement>("details.agent-chat__summary");
+    // Its last part also holds the chevron, after a no-break space.
+    expect(summary()?.querySelector("time")?.textContent?.trim()).toBe(
+      new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(weeksAgo),
+    );
+    summary()!.open = true;
+    summary()!.dispatchEvent(new Event("toggle"));
+    container.querySelector<HTMLButtonElement>(".agent-chat__older")?.click();
+    await flush();
+    expect(container.textContent).toContain("Oldest");
+    expect(summary()?.open).toBe(true);
+  });
+
   it("draws a tool that finished again alone and keeps the rows before it", async () => {
     const running = timeline({
       items: [

@@ -91,6 +91,8 @@ const MESSAGES = Object.freeze({
   backend_profiles_add_profile_exists:
     "that backend profile ID already points to a different destination",
   backend_profiles_add_ssh_failed: "could not connect to that SSH host",
+  backend_profiles_update_not_ssh:
+    "dure backend update updates a backend that a profile reaches over SSH with its own known_hosts file",
 });
 
 export const BACKEND_SETUP_GUIDE =
@@ -577,6 +579,28 @@ export function backendProfileAddCommand(hostId) {
   return isDureBackendProfileIdV1(profileId)
     ? `dure profiles add ${profileId} --host ${hostId}`
     : undefined;
+}
+
+/** Whether an SSH profile's transport connects to this destination: the
+ * host, port and user that `dure profiles add --host` copies from an app SSH
+ * host into the profile. */
+export function reachesSshDestination(transport, { host, port, user }) {
+  return (
+    transport?.kind === "ssh" &&
+    transport.host === host &&
+    transport.port === port &&
+    transport.user === user
+  );
+}
+
+/** The profiles that reach an app SSH host, as `dure profiles add` and
+ * `dure backend install` pin it. Like the app's route owner, a caller treats
+ * the host as served only when exactly one does: an older profile for the
+ * same host can name a backend generation that has since been replaced. */
+export function backendProfilesForSshHost(catalog, host) {
+  return catalog.profiles.filter((profile) =>
+    reachesSshDestination(profile.transport, host),
+  );
 }
 
 function failUnknownSelector(code, selector) {
