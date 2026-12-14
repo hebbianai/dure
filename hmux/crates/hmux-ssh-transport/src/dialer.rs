@@ -10,6 +10,8 @@
 //! multiplexes for.
 
 use crate::error::SshTransportError;
+use crate::forward::{ForwardRequest, ForwardTarget, Spliced, splice};
+use crate::halt::Halt;
 use crate::pump;
 use crate::session::{
     AuthenticatedSession, OpenExecError, SshExecConfig, connect_authenticated, open_exec,
@@ -101,52 +103,100 @@ impl SshExecDialer {
         };
         deadline.remaining("opening the SSH transport")?;
         let shared = Arc::new(SessionShared::new(config.write_admission_timeout));
-        let slot = registry().slot(&ConnectionKey::of(&config));
-
-        // A connection found in the slot may have died since it was last
-        // used; a channel that cannot be opened on it is answered by a fresh
-        // connection, once. A fresh connection's failure is the answer.
-        let mut fresh = false;
-        for _ in 0..2 {
-            let connection = match slot.connection(&config, deadline)? {
-                Connected::Existing(connection) => connection,
-                Connected::Fresh(connection) => {
-                    fresh = true;
-                    connection
-                }
-            };
-            match connection.open_channel(config.clone(), Arc::clone(&shared), deadline) {
-                Ok(finished) => {
-                    let session = SessionLifetime::owned_by(shared, PumpOwner::Task(finished));
-                    return Ok(SshTransportHalves {
-                        reader: SshFrameReader::new(Arc::clone(&session)),
-                        writer: SshFrameWriter::new(Arc::clone(&session)),
-                        interrupt: Arc::new(SshInterrupt::new(Arc::clone(&session))),
-                    });
-                }
-                Err(OpenFailure::Refused(error)) => return Err(error),
-                Err(OpenFailure::ConnectionGone(error)) => {
-                    slot.forget(&connection);
-                    if fresh {
-                        return Err(error);
-                    }
-                }
-            }
-        }
-        Err(SshTransportError::Runtime(io::Error::other(
-            "the shared SSH connection went away twice while opening a channel",
-        )))
+        let finished = on_shared_connection(&config, deadline, |connection| {
+            connection.submit(deadline, "opening the SSH exec channel", |report| {
+                ChannelKind::Exec(Box::new(ExecRequest {
+                    config: config.clone(),
+                    shared: Arc::clone(&shared),
+                    report,
+                }))
+            })
+        })?;
+        let session = SessionLifetime::owned_by(shared, PumpOwner::Task(finished));
+        Ok(SshTransportHalves {
+            reader: SshFrameReader::new(Arc::clone(&session)),
+            writer: SshFrameWriter::new(Arc::clone(&session)),
+            interrupt: Arc::new(SshInterrupt::new(Arc::clone(&session))),
+        })
     }
 }
 
+/// Opens a `direct-tcpip` channel to `to` on the shared connection for
+/// `config`, connecting when there is none, and splices `stream` to it on the
+/// connection's thread. Returns once the Host's SSH server has accepted the
+/// channel; the splice then lasts until either side closes, the connection
+/// goes, or `stop` halts.
+pub(crate) fn splice_over_shared_connection(
+    config: &SshExecConfig,
+    to: &ForwardTarget,
+    stream: &std::net::TcpStream,
+    stop: &Arc<Halt>,
+) -> Result<(), SshTransportError> {
+    let budget = config.connect_timeout;
+    let deadline = OpenDeadline {
+        at: Instant::now() + budget,
+        budget,
+    };
+    on_shared_connection(config, deadline, |connection| {
+        // Each attempt owns a handle of its own on the same socket, so one
+        // that a dead connection dropped leaves the next attempt the socket.
+        let stream = stream
+            .try_clone()
+            .map_err(|error| OpenFailure::Refused(SshTransportError::Runtime(error)))?;
+        connection.submit(deadline, "opening the SSH forward channel", |report| {
+            ChannelKind::Forward(ForwardRequest {
+                to: to.clone(),
+                stream,
+                stop: Arc::clone(stop),
+                report,
+            })
+        })
+    })
+}
+
+/// Runs `open` on the shared connection for `config`. A connection found in
+/// the slot may have died since it was last used; a channel that cannot be
+/// opened on it is answered by a fresh connection, once. A fresh
+/// connection's failure is the answer.
+fn on_shared_connection<T>(
+    config: &SshExecConfig,
+    deadline: OpenDeadline,
+    mut open: impl FnMut(&SharedConnection) -> Result<T, OpenFailure>,
+) -> Result<T, SshTransportError> {
+    let slot = registry().slot(&ConnectionKey::of(config));
+    let mut fresh = false;
+    for _ in 0..2 {
+        let connection = match slot.connection(config, deadline)? {
+            Connected::Existing(connection) => connection,
+            Connected::Fresh(connection) => {
+                fresh = true;
+                connection
+            }
+        };
+        match open(&connection) {
+            Ok(opened) => return Ok(opened),
+            Err(OpenFailure::Refused(error)) => return Err(error),
+            Err(OpenFailure::ConnectionGone(error)) => {
+                slot.forget(&connection);
+                if fresh {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Err(SshTransportError::Runtime(io::Error::other(
+        "the shared SSH connection went away twice while opening a channel",
+    )))
+}
+
 #[derive(Clone, Copy)]
-struct OpenDeadline {
-    at: Instant,
+pub(crate) struct OpenDeadline {
+    pub(crate) at: Instant,
     budget: Duration,
 }
 
 impl OpenDeadline {
-    fn expired(self, phase: &'static str) -> SshTransportError {
+    pub(crate) fn expired(self, phase: &'static str) -> SshTransportError {
         SshTransportError::Timeout {
             phase,
             after: self.budget,
@@ -305,19 +355,72 @@ fn registry() -> &'static ConnectionRegistry {
     REGISTRY.get_or_init(ConnectionRegistry::default)
 }
 
-enum OpenFailure {
+pub(crate) enum OpenFailure {
     /// The connection is up but this channel was refused (the gateway is not
-    /// installed, the exec request failed). Retrying elsewhere changes nothing.
+    /// installed, the exec request failed, the Host would not forward).
+    /// Retrying elsewhere changes nothing.
     Refused(SshTransportError),
     /// The connection itself is gone or unresponsive; a fresh one may succeed.
     ConnectionGone(SshTransportError),
 }
 
+impl OpenFailure {
+    pub(crate) fn connection_gone(detail: &str) -> Self {
+        Self::ConnectionGone(SshTransportError::Runtime(io::Error::other(
+            detail.to_string(),
+        )))
+    }
+}
+
 struct ChannelRequest {
+    kind: ChannelKind,
+    deadline: OpenDeadline,
+}
+
+/// What a channel request opens, each with where it reports.
+enum ChannelKind {
+    /// An exec channel whose pump carries Hmux frames. Boxed: its
+    /// configuration is most of a request's size.
+    Exec(Box<ExecRequest>),
+    /// A `direct-tcpip` channel spliced to a connection accepted on this
+    /// computer.
+    Forward(ForwardRequest),
+}
+
+struct ExecRequest {
     config: SshExecConfig,
     shared: Arc<SessionShared>,
     report: SyncSender<Result<Receiver<()>, OpenFailure>>,
-    deadline: OpenDeadline,
+}
+
+impl ChannelKind {
+    /// Answers a request the connection will not serve.
+    fn refuse(self, failure: OpenFailure) {
+        match self {
+            Self::Exec(request) => {
+                let _ = request.report.send(Err(failure));
+            }
+            Self::Forward(request) => {
+                let _ = request.report.send(Err(failure));
+            }
+        }
+    }
+}
+
+/// A channel the connection serves, and how to stop it when the connection
+/// goes.
+enum Live {
+    Exec(Arc<SessionShared>),
+    Splice(Arc<Halt>),
+}
+
+impl Live {
+    fn interrupt(&self) {
+        match self {
+            Self::Exec(shared) => shared.interrupt(),
+            Self::Splice(halt) => halt.halt(),
+        }
+    }
 }
 
 /// One authenticated SSH connection and the thread that drives it.
@@ -354,38 +457,31 @@ impl SharedConnection {
         !self.requests.is_closed()
     }
 
-    fn open_channel(
+    /// Hands the connection's thread one channel to open and waits for its
+    /// answer until `deadline`.
+    fn submit<T>(
         &self,
-        config: SshExecConfig,
-        shared: Arc<SessionShared>,
         deadline: OpenDeadline,
-    ) -> Result<Receiver<()>, OpenFailure> {
-        let remaining = deadline
-            .remaining("opening the SSH exec channel")
-            .map_err(OpenFailure::Refused)?;
+        phase: &'static str,
+        kind: impl FnOnce(SyncSender<Result<T, OpenFailure>>) -> ChannelKind,
+    ) -> Result<T, OpenFailure> {
+        let remaining = deadline.remaining(phase).map_err(OpenFailure::Refused)?;
         let (report, outcome) = sync_channel(1);
-        let gone = |detail: &str| {
-            OpenFailure::ConnectionGone(SshTransportError::Runtime(io::Error::other(
-                detail.to_string(),
-            )))
-        };
         self.requests
             .send(ChannelRequest {
-                config,
-                shared,
-                report,
+                kind: kind(report),
                 deadline,
             })
-            .map_err(|_| gone("the shared SSH connection has already closed"))?;
+            .map_err(|_| {
+                OpenFailure::connection_gone("the shared SSH connection has already closed")
+            })?;
         outcome
             .recv_timeout(remaining)
             .map_err(|error| match error {
-                RecvTimeoutError::Timeout => {
-                    OpenFailure::Refused(deadline.expired("opening the SSH exec channel"))
-                }
-                RecvTimeoutError::Disconnected => {
-                    gone("the shared SSH connection closed before opening the channel")
-                }
+                RecvTimeoutError::Timeout => OpenFailure::Refused(deadline.expired(phase)),
+                RecvTimeoutError::Disconnected => OpenFailure::connection_gone(
+                    "the shared SSH connection closed before opening the channel",
+                ),
             })?
     }
 }
@@ -453,7 +549,7 @@ async fn serve_channels(
     // channels through `&self`.
     let session = Rc::new(session);
     let (events, mut event_inbox) = unbounded_channel::<ChannelEvent>();
-    let mut live: HashMap<u64, Arc<SessionShared>> = HashMap::new();
+    let mut live: HashMap<u64, Live> = HashMap::new();
     let mut next_channel = 0u64;
     let mut accepting = true;
     loop {
@@ -461,22 +557,40 @@ async fn serve_channels(
             request = inbox.recv(), if accepting => {
                 let Some(request) = request else { break };
                 if session.is_closed() {
-                    let _ = request.report.send(Err(OpenFailure::ConnectionGone(
-                        SshTransportError::Runtime(io::Error::other(
-                            "the shared SSH connection is closed",
-                        )),
-                    )));
+                    request
+                        .kind
+                        .refuse(OpenFailure::connection_gone("the shared SSH connection is closed"));
                     accepting = false;
                 } else {
                     let id = next_channel;
                     next_channel += 1;
-                    live.insert(id, Arc::clone(&request.shared));
-                    tokio::task::spawn_local(serve_channel(
-                        id,
-                        Rc::clone(&session),
-                        request,
-                        events.clone(),
-                    ));
+                    let session = Rc::clone(&session);
+                    let events = events.clone();
+                    let deadline = request.deadline;
+                    match request.kind {
+                        ChannelKind::Exec(exec) => {
+                            live.insert(id, Live::Exec(Arc::clone(&exec.shared)));
+                            tokio::task::spawn_local(serve_channel(
+                                id,
+                                session,
+                                *exec,
+                                deadline,
+                                events,
+                            ));
+                        }
+                        ChannelKind::Forward(forward) => {
+                            let halt = Arc::new(Halt::default());
+                            live.insert(id, Live::Splice(Arc::clone(&halt)));
+                            tokio::task::spawn_local(async move {
+                                let spliced =
+                                    splice(&session, forward, deadline, &halt).await;
+                                if matches!(spliced, Spliced::ConnectionGone) {
+                                    let _ = events.send(ChannelEvent::ConnectionGone);
+                                }
+                                let _ = events.send(ChannelEvent::Ended(id));
+                            });
+                        }
+                    }
                 }
             }
             Some(event) = event_inbox.recv() => match event {
@@ -499,14 +613,12 @@ async fn serve_channels(
             // connection is done.
             inbox.close();
             while let Ok(request) = inbox.try_recv() {
-                let _ = request.report.send(Err(OpenFailure::ConnectionGone(
-                    SshTransportError::Runtime(io::Error::other(
-                        "the shared SSH connection is closed",
-                    )),
-                )));
+                request.kind.refuse(OpenFailure::connection_gone(
+                    "the shared SSH connection is closed",
+                ));
             }
-            for shared in live.values() {
-                shared.interrupt();
+            for channel in live.values() {
+                channel.interrupt();
             }
             if live.is_empty() {
                 break;
@@ -519,14 +631,12 @@ async fn serve_channels(
 async fn serve_channel(
     id: u64,
     session: Rc<AuthenticatedSession>,
-    request: ChannelRequest,
+    request: ExecRequest,
+    deadline: OpenDeadline,
     events: UnboundedSender<ChannelEvent>,
 ) {
-    let opened = tokio::time::timeout_at(
-        request.deadline.at.into(),
-        open_exec(&session, &request.config),
-    )
-    .await;
+    let opened =
+        tokio::time::timeout_at(deadline.at.into(), open_exec(&session, &request.config)).await;
     let channel = match opened {
         Ok(Ok(channel)) => channel,
         Ok(Err(OpenExecError::Exec(error))) if !session.is_closed() => {
@@ -545,7 +655,7 @@ async fn serve_channel(
             // channel open. Expiry cancels only this request, not other panes
             // already using the authenticated connection.
             let _ = request.report.send(Err(OpenFailure::Refused(
-                request.deadline.expired("opening the SSH exec channel"),
+                deadline.expired("opening the SSH exec channel"),
             )));
             let _ = events.send(ChannelEvent::Ended(id));
             return;

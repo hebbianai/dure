@@ -45,10 +45,13 @@ mod channel;
 mod dialer;
 mod error;
 mod exec;
+mod forward;
+mod halt;
 #[cfg(test)]
 mod harness;
 mod host_key;
 mod inbound;
+mod listening;
 mod managed_broker;
 mod outbound;
 mod pump;
@@ -80,10 +83,12 @@ pub use catalog::{
 pub use catalog::{conversation, session_resolution};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 pub use dialer::{SshExecDialer, SshTransportHalves};
-pub use error::SshTransportError;
-pub use exec::{SshExecOutput, execute_bounded_over_ssh};
+pub use error::{ForwardRefusal, SshTransportError};
+pub use exec::{SshExecOutput, execute_bounded_over_ssh, execute_bounded_with_input_over_ssh};
+pub use forward::{ForwardDial, ForwardFailure, ForwardTarget, LocalForward};
 pub use host_key::{ObservedHostKey, observe_server_host_key};
 pub use inbound::ChannelCompletion;
+pub use listening::{ListeningPort, ListeningProcess, list_listening_ports_over_ssh};
 pub use managed_broker::{
     RemoteManagedRehostError, RemoteManagedStopError, reconcile_managed_rehost_over_ssh,
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,

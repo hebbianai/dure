@@ -59,6 +59,24 @@ pub enum SshTransportError {
         stream: &'static str,
         maximum_bytes: usize,
     },
+    /// The Host's listening ports could not be read there.
+    PortsUnlisted { detail: String },
+    /// The Host's SSH server would not open a connection to `to` for a
+    /// forward, while the SSH connection itself stayed up.
+    ForwardRefused { to: String, refusal: ForwardRefusal },
+}
+
+/// Why a Host's SSH server would not connect a forward.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ForwardRefusal {
+    /// The server does not allow forwarding (`AllowTcpForwarding no`, a
+    /// restricted key).
+    Prohibited,
+    /// Nothing accepted the connection there: the server stopped, or never
+    /// listened at that address.
+    Unanswered,
+    /// Any other reason the server gave.
+    Other(String),
 }
 
 impl fmt::Display for SshTransportError {
@@ -134,6 +152,25 @@ impl fmt::Display for SshTransportError {
                 formatter,
                 "the remote command exceeded the {stream} limit of {maximum_bytes} bytes"
             ),
+            Self::PortsUnlisted { detail } => {
+                write!(
+                    formatter,
+                    "the Host's listening ports could not be read: {detail}"
+                )
+            }
+            Self::ForwardRefused { to, refusal } => match refusal {
+                ForwardRefusal::Prohibited => write!(
+                    formatter,
+                    "the Host's SSH server does not allow forwarding to {to}"
+                ),
+                ForwardRefusal::Unanswered => {
+                    write!(formatter, "nothing on the Host answers at {to}")
+                }
+                ForwardRefusal::Other(reason) => write!(
+                    formatter,
+                    "the Host's SSH server would not connect to {to}: {reason}"
+                ),
+            },
         }
     }
 }
@@ -166,6 +203,12 @@ impl SshTransportError {
             Self::Exec { .. } => "hmux_ssh_exec_refused",
             Self::Timeout { .. } => "hmux_ssh_timed_out",
             Self::OutputLimit { .. } => "hmux_ssh_output_too_large",
+            Self::PortsUnlisted { .. } => "hmux_ssh_ports_unlisted",
+            Self::ForwardRefused { refusal, .. } => match refusal {
+                ForwardRefusal::Prohibited => "hmux_ssh_forward_prohibited",
+                ForwardRefusal::Unanswered => "hmux_ssh_forward_unanswered",
+                ForwardRefusal::Other(_) => "hmux_ssh_forward_refused",
+            },
         }
     }
 }
