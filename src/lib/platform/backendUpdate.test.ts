@@ -15,6 +15,7 @@ import {
 
 vi.mock("@/lib/ipc/dureBackendUpdate", () => ({ updateDureBackend: vi.fn() }));
 vi.mock("@/lib/platform/backendCompatibilityStore", () => ({
+	BACKEND_WATCH_INTERVAL_MS: 60_000,
 	recheckBackends: vi.fn(),
 }));
 
@@ -108,6 +109,41 @@ describe("updating a backend from Settings", () => {
 			detail: "another computer is installing or updating Dure on that host",
 		});
 		expect(recheck).not.toHaveBeenCalled();
+	});
+
+	it("clears a refusal that only says another update is under way after one watch pass", async () => {
+		vi.useFakeTimers();
+		try {
+			const refused = (code: string) => async () =>
+				({ kind: "refused", code, message: "" }) as const;
+			await startBackendUpdate(
+				behind("vm-1"),
+				refused("backend_update_running"),
+				vi.fn(),
+			);
+			await startBackendUpdate(
+				behind("vm-2"),
+				refused("backend_install_host_busy"),
+				vi.fn(),
+			);
+			await startBackendUpdate(
+				behind("vm-3"),
+				refused("release_unavailable"),
+				vi.fn(),
+			);
+			vi.advanceTimersByTime(59_999);
+			expect(run("vm-1")).toMatchObject({ failure: "running" });
+			expect(run("vm-2")).toMatchObject({ failure: "busy" });
+			// A run that took its place stays.
+			const later = pendingUpdate([]);
+			void startBackendUpdate(behind("vm-2"), later.update, vi.fn());
+			vi.advanceTimersByTime(1);
+			expect(run("vm-1")).toBeUndefined();
+			expect(run("vm-2")).toMatchObject({ phase: "running" });
+			expect(run("vm-3")).toMatchObject({ failure: "release" });
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("runs each backend's update on its own", async () => {

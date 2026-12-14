@@ -25,6 +25,9 @@ export const useBackendCompatibilityStore = create<BackendCompatibilityState>(
   () => ({ compatibility: null, backends: [], localBackend: null }),
 );
 
+/** How often the watch makes a pass while the window is visible. */
+export const BACKEND_WATCH_INTERVAL_MS = 60_000;
+
 /** Another window asks the main window's watch for a pass with this. */
 const RECHECK_EVENT = "dure://backend/recheck";
 
@@ -48,7 +51,7 @@ export function recheckBackends(): void {
  *  The same pass reads how each configured SSH backend stands; the tracker
  *  decides when a backend is asked again. */
 export function startBackendCompatibilityWatch(
-  intervalMs = 60_000,
+  intervalMs = BACKEND_WATCH_INTERVAL_MS,
   observeBackends = createBackendReleaseTracker(),
 ): () => void {
   let disposed = false;

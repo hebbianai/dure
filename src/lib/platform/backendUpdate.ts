@@ -8,7 +8,10 @@ import {
 	type BackendUpdateProgress,
 	updateDureBackend,
 } from "@/lib/ipc/dureBackendUpdate";
-import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
+import {
+	BACKEND_WATCH_INTERVAL_MS,
+	recheckBackends,
+} from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 
 /** What a refused update tells the person; each has its sentence. */
@@ -52,6 +55,12 @@ export function backendUpdateFailure(code: string): BackendUpdateFailure {
 export function backendUpdateWaits(failure: BackendUpdateFailure): boolean {
 	return failure === "busy" || failure === "running";
 }
+
+/** How long such a refusal stays: one pass of the backends watch. The other
+ * update may have ended by then, however it ended, so the row shows the
+ * backend's status and Update again. Only the main window sees a pass that
+ * changed nothing, so every window counts the time itself. */
+const WAITING_SHOWN_MS = BACKEND_WATCH_INTERVAL_MS;
 
 export type BackendUpdateRun = {
 	/** The status the update started from (`backendStatusBasis`). */
@@ -107,6 +116,15 @@ function setRun(profileId: string, run: BackendUpdateRun) {
 	}));
 }
 
+/** Forgets `run`, unless another has taken its place since. */
+function dropRun(profileId: string, run: BackendUpdateRun) {
+	useBackendUpdateStore.setState(({ runs }) => {
+		if (runs[profileId] !== run) return {};
+		const { [profileId]: _dropped, ...rest } = runs;
+		return { runs: rest };
+	});
+}
+
 function settled(
 	basis: string,
 	outcome: BackendUpdateOutcome,
@@ -140,6 +158,9 @@ export async function startBackendUpdate(
 		if (!ended) setRun(profileId, { basis, phase: "running", progress });
 	});
 	ended = true;
-	setRun(profileId, settled(basis, outcome));
+	const run = settled(basis, outcome);
+	setRun(profileId, run);
+	if (run.phase === "failed" && backendUpdateWaits(run.failure))
+		setTimeout(() => dropRun(profileId, run), WAITING_SHOWN_MS);
 	if (outcome.kind === "updated") recheck();
 }
