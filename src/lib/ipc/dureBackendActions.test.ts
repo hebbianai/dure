@@ -18,7 +18,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 	Channel: mocks.Channel,
 }));
 
-import { updateDureBackend } from "@/lib/ipc/dureBackendUpdate";
+import {
+	repinDureBackend,
+	updateDureBackend,
+} from "@/lib/ipc/dureBackendActions";
 
 beforeEach(() => {
 	mocks.invoke.mockReset();
@@ -41,11 +44,7 @@ describe("updating a backend", () => {
 		const stages: unknown[] = [];
 		await expect(
 			updateDureBackend("vm-1", (stage) => stages.push(stage)),
-		).resolves.toEqual({
-			kind: "updated",
-			version: "0.2.121",
-			previousVersion: "0.2.116",
-		});
+		).resolves.toEqual({ kind: "done", version: "0.2.121" });
 		expect(stages).toEqual([
 			{ stage: "download", name: "Dure_0.2.121_amd64.deb" },
 			{ stage: "install" },
@@ -79,6 +78,33 @@ describe("updating a backend", () => {
 		await expect(updateDureBackend("vm-1", () => {})).resolves.toMatchObject({
 			kind: "refused",
 			code: "backend_update_failed",
+		});
+	});
+});
+
+describe("re-pinning a backend", () => {
+	it("pins the profile to the backend running there, with no release to tell", async () => {
+		mocks.invoke.mockResolvedValue(null);
+		await expect(repinDureBackend("vm-1")).resolves.toEqual({
+			kind: "done",
+			version: null,
+		});
+		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_repin", {
+			profileId: "vm-1",
+		});
+	});
+
+	it("keeps the CLI's code and sentence when it refuses", async () => {
+		mocks.invoke.mockRejectedValue({
+			code: "backend_profiles_repin_other_backend",
+			message:
+				"that host now runs another backend than the one this profile pins",
+		});
+		await expect(repinDureBackend("vm-1")).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_repin_other_backend",
+			message:
+				"that host now runs another backend than the one this profile pins",
 		});
 	});
 });

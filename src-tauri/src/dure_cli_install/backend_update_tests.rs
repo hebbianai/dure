@@ -73,7 +73,6 @@ fn an_update_reports_each_stage_then_the_release_now_running() {
         result.unwrap(),
         BackendUpdated {
             version: "0.2.121".into(),
-            previous_version: Some("0.2.116".into()),
         }
     );
 }

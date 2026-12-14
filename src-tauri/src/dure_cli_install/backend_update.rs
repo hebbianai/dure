@@ -61,10 +61,8 @@ pub(crate) struct BackendUpdateStage {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct BackendUpdated {
     version: String,
-    previous_version: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -255,7 +253,6 @@ struct Report {
     api_version: String,
     kind: String,
     release: Option<Release>,
-    previous_release: Option<String>,
     error: Option<ReportError>,
 }
 
@@ -285,13 +282,10 @@ fn answer(status: ExitStatus, stdout: &[u8]) -> Result<BackendUpdated, BackendUp
     }
     match (report.kind.as_str(), report.release, report.error) {
         ("dure.backend.update", Some(release), None)
-            if status.success()
-                && valid_token(&release.version)
-                && report.previous_release.as_deref().is_none_or(valid_token) =>
+            if status.success() && valid_token(&release.version) =>
         {
             Ok(BackendUpdated {
                 version: release.version,
-                previous_version: report.previous_release,
             })
         }
         ("dure.backend.install.error", None, Some(error))

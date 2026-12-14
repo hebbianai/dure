@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
+import { repinDureBackend } from "@/lib/ipc/dureBackendActions";
+import { useBackendActionStore } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
@@ -10,6 +18,10 @@ import { BackendsPage } from "./BackendsPage";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
 	openExternalUrl: vi.fn(async () => {}),
+}));
+vi.mock("@/lib/ipc/dureBackendActions", () => ({
+	updateDureBackend: vi.fn(),
+	repinDureBackend: vi.fn(),
 }));
 
 const remote = { host: "build.example.test", port: 2222, user: "dure" };
@@ -45,6 +57,7 @@ beforeEach(() => setLang("en"));
 afterEach(() => {
 	cleanup();
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
+	useBackendActionStore.setState({ runs: {} });
 });
 
 describe("BackendsPage", () => {
@@ -68,6 +81,7 @@ describe("BackendsPage", () => {
 			{ profileId: "staging", remote: null, kind: "unreachable" },
 			{ profileId: "ci", remote, kind: "current", version: "0.2.117" },
 			{ profileId: "new", remote, kind: "checking" },
+			{ profileId: "lab", remote, kind: "replaced" },
 		]);
 
 		expect(
@@ -78,6 +92,7 @@ describe("BackendsPage", () => {
 		).toEqual([
 			["build-vm", "Outdated"],
 			["old-box", "Outdated"],
+			["lab", "Replaced"],
 			["staging", "Can't be reached"],
 			["gpu-box", "Update available"],
 			["ci", "Up to date"],
@@ -95,10 +110,15 @@ describe("BackendsPage", () => {
 		);
 		expect(row("gpu-box")?.textContent).toContain("Dure 0.2.117 is out.");
 		expect(row("staging")?.textContent).toContain(
-			"If it was updated from another computer, add it again on this one.",
+			"If it was updated from another computer, re-pin it on this one.",
 		);
-		expect(row("staging")?.querySelector("button")?.textContent).toBe(
-			"How to add it again",
+		expect(
+			Array.from(row("staging")?.querySelectorAll("button") ?? [], (button) =>
+				button.textContent?.trim(),
+			),
+		).toEqual(["How to re-pin it"]);
+		expect(row("lab")?.textContent).toContain(
+			"A new backend runs on its host now",
 		);
 		expect(row("ci")?.querySelector("button")).toBeNull();
 	});
@@ -113,6 +133,31 @@ describe("BackendsPage", () => {
 		expect(openExternalUrl).toHaveBeenCalledWith(
 			"https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
 		);
+	});
+
+	it("re-pins a replaced backend from its row", async () => {
+		let finish: () => void = () => {};
+		vi.mocked(repinDureBackend).mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					finish = () => resolve({ kind: "done", version: null });
+				}),
+		);
+		show([{ profileId: "lab", remote, kind: "replaced" }]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Re-pin" }));
+
+		expect(repinDureBackend).toHaveBeenCalledWith("lab");
+		expect(row("lab")?.getAttribute("data-action")).toBe("repin");
+		expect(row("lab")?.textContent).toContain(
+			"Connecting to the backend running on its host…",
+		);
+		expect(screen.getByRole("button", { name: "Re-pinning…" })).toBeTruthy();
+		await act(async () => finish());
+		expect(row("lab")?.textContent).toContain(
+			"Re-pinned to the backend running on its host.",
+		);
+		expect(row("lab")?.querySelector("[aria-busy]")).toBeNull();
 	});
 
 	it("says so when no SSH backend is configured", () => {
