@@ -326,6 +326,13 @@ pub(super) async fn preflight(
     } else {
         let launch = intent.effective_launch_selection();
         let permission_mode = intent.effective_permission_mode();
+        // The features the launch will carry, so composing its settings is
+        // proved before the source stops.
+        let provider_defaults = state
+            .store
+            .provider_launch_defaults()
+            .await
+            .map_err(|error| error.to_string())?;
         state
             .agent_providers
             .project_move_session_launch_plan(
@@ -339,6 +346,7 @@ pub(super) async fn preflight(
                         hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                     // Only the launch itself needs the conversation's account.
                     account_moved: false,
+                    launch_features: provider_defaults.launch_features(&intent.source.provider_id),
                 },
                 std::path::Path::new(&movement.target_workspace.root_path),
             )

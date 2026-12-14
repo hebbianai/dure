@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use crate::{
     BindingEnsureBody, ExactHmuxRehostError, HMUX_RUNTIME_KIND_ID, ServiceState,
-    agent_runtime_projection, authority_stop_fence, binding_authority,
-    exact_hmux_rehost_operation_id, now_ms,
+    agent_runtime_projection, agent_runtime_transition_apply, authority_stop_fence,
+    binding_authority, exact_hmux_rehost_operation_id, now_ms,
     provider_credential_profile::{
         ProviderCredentialProfileErrorV1, native_provider_state_environment,
     },
@@ -224,11 +224,12 @@ pub(super) async fn ensure(state: &ServiceState, body: BindingEnsureBody) -> Res
     )
     .await?;
     let host_created_unix_ms = hmux.created_unix_ms();
-    let provider_id = ProviderIdV1::new(hmux.provider_id)
+    let provider_id = ProviderIdV1::new(hmux.provider_id.as_str())
         .map_err(|_| "agent_checkpoint_binding_invalid".to_string())?;
     let provider_conversation_id = hmux
         .provider_conversation_identity
-        .map(|identity| identity.conversation_id);
+        .as_ref()
+        .map(|identity| identity.conversation_id.clone());
     let timestamp = now_ms().map_err(|_| "backend_clock_invalid".to_string())?;
     let initial_native_adoption = match selected_native.as_ref() {
         Some(_) => None,
@@ -263,19 +264,17 @@ pub(super) async fn ensure(state: &ServiceState, body: BindingEnsureBody) -> Res
         }),
     };
     ensure_agent_identity(&state.store, &body, &provider_id, timestamp).await?;
-    if let Some((_, authority)) = selected_native.as_ref()
-        && let Some(conversation) = provider_conversation_id.as_deref()
-        && authority.binding.provider_conversation_id.as_deref() != Some(conversation)
-    {
+    if let Some((_, authority)) = selected_native.as_ref() {
         // Only the exact observed native generation's Host names the
         // conversation it runs: a missing identity, or the successor it
         // verified after Claude's `/clear` or an in-process continuation.
-        // Preserve its selection and binding generation.
-        state
-            .store
-            .converge_agent_checkpoint_provider_conversation(authority, conversation)
-            .await
-            .map_err(authority_write_error)?;
+        agent_runtime_transition_apply::record_native_provider_conversation(
+            state,
+            authority.clone(),
+            &hmux,
+        )
+        .await
+        .map_err(authority_write_error)?;
     }
     let existing = state
         .store

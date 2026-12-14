@@ -8,6 +8,7 @@ import { AccountRecoverySettings } from "@/components/settings/AccountRecoverySe
 // 하는 말을 한 번 더 하고 있었고, 시안도 라벨만 둔다.
 import { AppUpdatesSection } from "@/components/settings/AppUpdatesSection";
 import { AgentLaunchPreferences } from "@/components/settings/AgentLaunchPreferences";
+import { ProviderLaunchFeatures } from "@/components/settings/ProviderLaunchFeatures";
 import { LanguageSelectOptions } from "@/components/settings/LanguageSelectOptions";
 import { Button } from "@/components/ui/button";
 import { NumberField } from "@/components/settings/NumberField";
@@ -267,6 +268,7 @@ export function GeneralPage() {
           <AccountRecoverySettings />
 
           <AgentLaunchPreferences />
+          <ProviderLaunchFeatures />
         </SettingsSection>
       </div>
     </>

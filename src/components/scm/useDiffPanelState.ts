@@ -6,11 +6,17 @@
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import { useStore } from "@/store";
 
-/** Review-source wiring — the legacy agent/project resolution plus the diff
- *  view ui prefs that seed the pane's local view state. */
+/** Review-source wiring — the legacy agent and where its git runs, plus the
+ *  diff view ui prefs that seed the pane's local view state. */
 export function useDiffPanelState(legacyAgentId: string | undefined) {
   const legacyAgent = useStore((s) => s.agents.find((a) => a.id === legacyAgentId));
-  const project = useStore((s) => s.projects.find((p) => p.id === legacyAgent?.projectId));
+  // Where the review's git runs: the agent project's SSH Host, or null for
+  // this computer. A primitive, so a project update that keeps the Host does
+  // not read the review again.
+  const sshHostId = useStore((s) => {
+    const project = s.projects.find((p) => p.id === legacyAgent?.projectId);
+    return project?.kind === "ssh" ? (project.sshHostId ?? "") : null;
+  });
   // 좌측 파일 목록 폭. 드래그 중에는 로컬 state로 따라가고 놓을 때 한 번만
   // 저장한다 — 매 mousemove마다 persist하면 스토어 쓰기가 드래그를 따라간다.
   const storedListWidth = useStore(
@@ -33,7 +39,7 @@ export function useDiffPanelState(legacyAgentId: string | undefined) {
   );
   return {
     legacyAgent,
-    project,
+    sshHostId,
     storedListWidth,
     diffWordWrap,
     defaultDiffFileTree,

@@ -172,13 +172,6 @@ export async function runChatDraftWindowsProbe(): Promise<void> {
 			submissions += 1;
 			throw new Error("Native draft QA must not submit");
 		},
-		queueMessage: async () => {
-			submissions += 1;
-		},
-		steerOrQueue: async () => {
-			submissions += 1;
-			return "queued";
-		},
 		dequeueMessage: async () => "",
 		loadMoreQueued: async () => {},
 		retryTurn: async () => {},

@@ -200,6 +200,13 @@ export function dureBackendUnreachable(error: unknown): boolean {
 	);
 }
 
+/** The backend the profile pins was replaced on its host by another
+ * generation (#1932): the host's gateway said so, or the same backend
+ * answered at another generation. Pinning the profile again reaches it. */
+export function dureBackendReplaced(error: unknown): boolean {
+	return dureBackendRefused(error, "backend_transport_generation_mismatch");
+}
+
 function token(value: unknown): value is string {
 	if (typeof value !== "string" || value.length === 0 || value.length > 512) {
 		return false;

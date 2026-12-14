@@ -8,12 +8,16 @@ import { chatInputLatency } from "@/lib/agents/chat/chatInputLatency";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
+import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
 import { openSelect } from "@/test/select";
+
+// The pane's composer: it owns the Agent's launch selection.
+const launch = agentLaunchSelectionFixture();
 
 beforeEach(() => {
 	useStore.setState((state) => ({
 		chatDrafts: {},
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
+		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro", hiddenToolbarControls: [] },
 	}));
 });
 
@@ -64,7 +68,7 @@ it("does not revisit 4096 history rows for 20 draft edits or a live-text snapsho
 	);
 	const value = session("codex");
 	value.page = { ...value.page!, rows: history.rows };
-	const view = render(<ChatComposer session={value} disabled={false} />);
+	const view = render(<ChatComposer launch={launch} session={value} disabled={false} />);
 	const initialReads = history.reads();
 	expect(initialReads).toBeGreaterThan(0);
 	const input = screen.getByRole<HTMLTextAreaElement>("textbox");
@@ -76,6 +80,7 @@ it("does not revisit 4096 history rows for 20 draft edits or a live-text snapsho
 
 	view.rerender(
 		<ChatComposer
+			launch={launch}
 			session={{
 				...value,
 				page: {
@@ -138,7 +143,7 @@ it("refreshes observed model and catalog when the page changes and clears them o
 		recovery: null,
 		latestFailure: { itemId: "item-3", createdAtMs: 3, reason: "usage_limit", userInput: null },
 	};
-	const view = render(<ChatComposer session={value} disabled={false} />);
+	const view = render(<ChatComposer launch={launch} session={value} disabled={false} />);
 	expect(screen.getByText("reported-one")).toBeTruthy();
 	// The transcript says why the turn failed; the composer does not repeat it.
 	expect(screen.queryByText(t("agents.chat.turnFailure.usageLimit"))).toBeNull();
@@ -153,13 +158,13 @@ it("refreshes observed model and catalog when the page changes and clears them o
 			latestFailure: { itemId: "item-6", createdAtMs: 6, reason: "rate_limit" as const, userInput: null },
 		},
 	};
-	view.rerender(<ChatComposer session={next} disabled={false} />);
+	view.rerender(<ChatComposer launch={launch} session={next} disabled={false} />);
 	expect(screen.getByText("reported-two")).toBeTruthy();
 	expect(screen.queryByText("reported-one")).toBeNull();
 	expectModelOption("Choice Two", "Choice One");
 
 	view.rerender(
-		<ChatComposer session={{ ...next, page: undefined }} disabled={false} />,
+		<ChatComposer launch={launch} session={{ ...next, page: undefined }} disabled={false} />,
 	);
 	expect(screen.queryByText("reported-two")).toBeNull();
 	expect(
@@ -190,11 +195,15 @@ function refusedModelRows(): AgentTimelineRowV1[] {
 const modelPill = () =>
 	screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") });
 
-it("keeps the model pill on screen in Basic mode while the latest failure asks for another model", () => {
-	// Basic mode folds the model pill; a failure that asks for another model
+it("keeps a hidden model pill on screen while the latest failure asks for another model", () => {
+	// The person hid the model pill; a failure that asks for another model
 	// brings it back, and the composer says nothing more about the failure.
 	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
+		uiPrefs: {
+			...state.uiPrefs,
+			interfaceMode: "basic",
+			hiddenToolbarControls: ["launch-model"],
+		},
 	}));
 	const value = session("codex");
 	const failed = (rows: AgentTimelineRowV1[], reason: "provider_error" | "usage_limit") => ({
@@ -206,13 +215,14 @@ it("keeps the model pill on screen in Basic mode while the latest failure asks f
 		},
 	});
 	const view = render(
-		<ChatComposer session={failed(refusedModelRows(), "provider_error")} disabled={false} />,
+		<ChatComposer launch={launch} session={failed(refusedModelRows(), "provider_error")} disabled={false} />,
 	);
 	expect(modelPill()).toBeTruthy();
 	expect(screen.queryByText(t("agents.chat.turnFailure.runtimeOutdated"))).toBeNull();
 
 	view.rerender(
 		<ChatComposer
+			launch={launch}
 			session={failed(facts(1, "reported", "Choice", "usage_limit"), "usage_limit")}
 			disabled={false}
 		/>,
@@ -222,7 +232,11 @@ it("keeps the model pill on screen in Basic mode while the latest failure asks f
 
 it("follows a running turn without revisiting unchanged rows", () => {
 	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
+		uiPrefs: {
+			...state.uiPrefs,
+			interfaceMode: "basic",
+			hiddenToolbarControls: ["launch-model"],
+		},
 	}));
 	const value = session("codex");
 	const history = countedRows(refusedModelRows());
@@ -231,11 +245,12 @@ it("follows a running turn without revisiting unchanged rows", () => {
 		rows: history.rows,
 		latestFailure: { itemId: "item-3", createdAtMs: 3, reason: "provider_error", userInput: null },
 	};
-	const view = render(<ChatComposer session={value} disabled={false} />);
+	const view = render(<ChatComposer launch={launch} session={value} disabled={false} />);
 	const initialReads = history.reads();
 	expect(modelPill()).toBeTruthy();
 	view.rerender(
 		<ChatComposer
+			launch={launch}
 			session={{
 				...value,
 				activeTurn: { turnId: "turn-2", clientMessageId: "message-2" },
@@ -244,7 +259,7 @@ it("follows a running turn without revisiting unchanged rows", () => {
 		/>,
 	);
 	expect(modelPill()).toBeNull();
-	view.rerender(<ChatComposer session={value} disabled={false} />);
+	view.rerender(<ChatComposer launch={launch} session={value} disabled={false} />);
 	expect(modelPill()).toBeTruthy();
 	expect(history.reads() - initialReads).toBe(0);
 });

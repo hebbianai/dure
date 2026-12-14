@@ -130,7 +130,7 @@ const LAUNCH_CONTROL_IDS = [
  * Skip approvals remains an attention signal; the common resolver keeps
  * Permissions Pro-only without changing the selected runtime permissions.
  * `modelAttention` shows the model pill while a failure asks for another
- * model, so the recovery it offers exists in Basic mode too. */
+ * model, even if the person hid it, so the recovery it offers is on screen. */
 export function useAgentLaunchControlsPresentation(
 	launch:
 		| Pick<AgentLaunchSelectionPresentationV1, "loaded" | "permissionMode">

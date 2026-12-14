@@ -54,6 +54,17 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         },
         capability: "schedule.worktree_project_root_v1",
     },
+    // Version 2 of the launch defaults carries launch features; an older
+    // backend refuses it.
+    BodyCapability {
+        operations: &["provider_launch_defaults.get", "provider_launch_defaults.put"],
+        applies: |body| {
+            body.get("schemaVersion")
+                .and_then(serde_json::Value::as_u64)
+                == Some(2)
+        },
+        capability: "provider_launch_defaults.features.v1",
+    },
     BodyCapability {
         operations: &["schedule.occurrences", "schedule.inspect"],
         applies: |body| {
@@ -197,6 +208,26 @@ mod tests {
         assert_eq!(super::operation_capability("phone_hub.disable"), None);
         // A maintainer's, from the CLI: never the app's.
         assert_eq!(super::operation_capability("phone_hub.team_trial"), None);
+    }
+
+    #[test]
+    fn launch_defaults_with_features_need_the_backend_that_stores_them() {
+        for operation in ["provider_launch_defaults.get", "provider_launch_defaults.put"] {
+            assert_eq!(
+                super::operation_body_capability(
+                    operation,
+                    &serde_json::json!({"schemaVersion": 2})
+                ),
+                Some("provider_launch_defaults.features.v1")
+            );
+            assert_eq!(
+                super::operation_body_capability(
+                    operation,
+                    &serde_json::json!({"schemaVersion": 1})
+                ),
+                Some(operation)
+            );
+        }
     }
 
     #[test]

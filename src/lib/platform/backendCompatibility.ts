@@ -41,6 +41,7 @@ export const BACKEND_FEATURES = {
   sshPortForward: "ssh.port-forward-v1",
   /** Keys accepted in Dure, listed and taken back with their Host. */
   sshHostAcceptedKeys: "ssh.host-accepted-keys-v1",
+  sshHostKeyAsks: "ssh.host-key-asks-v1",
   remoteGitCheckoutHelper: "git.remote-checkout-helper-v1",
 } as const;
 

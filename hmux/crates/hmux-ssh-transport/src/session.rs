@@ -15,11 +15,12 @@
 use crate::channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 use crate::error::SshTransportError;
 use crate::route::{
-    Destination, HostKey, OpenSsh, ProxyStream, RejectedKey, SavedHost, ShownKey, SshRoute,
+    Destination, HostKey, OpenSsh, ProxyStream, RejectedKey, SavedHost, ShownKey, SshRoute, name_of,
 };
 use russh::client::{Handle, Msg};
 use russh::keys::{
-    Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
+    Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
+    decode_secret_key,
 };
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use std::borrow::Cow;
@@ -151,6 +152,42 @@ pub enum SshAuthentication {
     Password(String),
 }
 
+/// Which credential a connection authenticates with, without its secret: the
+/// public key's fingerprint for a private key, the method otherwise.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum CredentialIdentity {
+    PublicKey(String),
+    /// A key this transport cannot read. Its open fails before it can
+    /// authenticate, so it never leaves a connection to share.
+    UnreadableKey,
+    Agent,
+    Password,
+}
+
+impl SshAuthentication {
+    /// Which credential this is. An OpenSSH key keeps its public half in the
+    /// clear, so even an encrypted one is read without its passphrase; a key
+    /// in another format is decoded for it.
+    pub(crate) fn identity(&self) -> CredentialIdentity {
+        match self {
+            Self::PrivateKey {
+                openssh_pem,
+                passphrase,
+            } => PrivateKey::from_openssh(openssh_pem)
+                .map(|key| key.public_key().clone())
+                .or_else(|_| {
+                    decode_secret_key(openssh_pem, passphrase.as_deref())
+                        .map(|key| key.public_key().clone())
+                })
+                .map_or(CredentialIdentity::UnreadableKey, |key| {
+                    CredentialIdentity::PublicKey(key.fingerprint(HashAlg::Sha256).to_string())
+                }),
+            Self::Agent => CredentialIdentity::Agent,
+            Self::Password(_) => CredentialIdentity::Password,
+        }
+    }
+}
+
 impl fmt::Debug for SshAuthentication {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let method = match self {
@@ -226,9 +263,18 @@ impl HostKeyPolicy {
         port: u16,
         path: &Path,
     ) -> Result<Self, SshTransportError> {
+        Self::from_known_hosts_entry(&name_of(host, port), path)
+    }
+
+    /// [`Self::from_known_hosts_file`] for the keys filed under `name`, the
+    /// name OpenSSH looks them up under: a host's own `host` or `[host]:port`,
+    /// or a `HostKeyAlias`, which keeps one host's pins for a connection to
+    /// another of its addresses.
+    pub fn from_known_hosts_entry(name: &str, path: &Path) -> Result<Self, SshTransportError> {
         let before = known_hosts_metadata(path)?;
+        // Port 22 makes russh match the name exactly as it is written.
         let keys =
-            russh::keys::known_hosts::known_host_keys_path(host, port, path).map_err(|error| {
+            russh::keys::known_hosts::known_host_keys_path(name, 22, path).map_err(|error| {
                 SshTransportError::KnownHosts {
                     detail: error.to_string(),
                 }
@@ -241,7 +287,7 @@ impl HostKeyPolicy {
         }
         if keys.is_empty() {
             return Err(SshTransportError::KnownHosts {
-                detail: format!("no key for {host}:{port}"),
+                detail: format!("no key for {name}"),
             });
         }
         let types = keys
@@ -1045,6 +1091,54 @@ mod tests {
         )
     }
 
+    fn private_key() -> (SshAuthentication, String) {
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("client key");
+        let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+        let openssh_pem = key
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .expect("client key encodes")
+            .to_string();
+        (
+            SshAuthentication::PrivateKey {
+                openssh_pem,
+                passphrase: None,
+            },
+            fingerprint,
+        )
+    }
+
+    /// A key is known by its public fingerprint alone; a credential without a
+    /// key, by its method.
+    #[test]
+    fn a_credential_is_identified_by_its_public_key_or_its_method() {
+        let (first, fingerprint) = private_key();
+        let (second, _) = private_key();
+        assert_eq!(first.identity(), CredentialIdentity::PublicKey(fingerprint));
+        assert_eq!(first.identity(), first.clone().identity());
+        assert_ne!(first.identity(), second.identity());
+
+        assert_eq!(
+            SshAuthentication::PrivateKey {
+                openssh_pem: "not a key".to_string(),
+                passphrase: None,
+            }
+            .identity(),
+            CredentialIdentity::UnreadableKey
+        );
+        assert_eq!(
+            SshAuthentication::Agent.identity(),
+            CredentialIdentity::Agent
+        );
+        assert_eq!(
+            SshAuthentication::Password("one".to_string()).identity(),
+            SshAuthentication::Password("two".to_string()).identity()
+        );
+        assert_ne!(
+            SshAuthentication::Agent.identity(),
+            SshAuthentication::Password("one".to_string()).identity()
+        );
+    }
+
     #[test]
     fn controller_attach_uses_the_explicit_controller_gateway_ceiling() {
         assert_eq!(config().command, DEFAULT_GATEWAY_COMMAND);
@@ -1128,6 +1222,18 @@ mod tests {
 
         let error = HostKeyPolicy::from_known_hosts_file("other.example", 2222, &path).unwrap_err();
         assert_eq!(error.code(), "hmux_ssh_host_trust_unavailable");
+
+        // Another address of the server, pointed at its pins by its name.
+        let alias = HostKeyPolicy::from_known_hosts_entry("[server.example]:2222", &path).unwrap();
+        assert!(alias.accepts(&key.fingerprint(HashAlg::Sha256).to_string()));
+        for other in [
+            "server.example",
+            "[server.example]:22",
+            "[other.example]:2222",
+        ] {
+            let error = HostKeyPolicy::from_known_hosts_entry(other, &path).unwrap_err();
+            assert_eq!(error.code(), "hmux_ssh_host_trust_unavailable", "{other}");
+        }
 
         #[cfg(unix)]
         {

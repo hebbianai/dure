@@ -11,5 +11,6 @@ export const BACKEND_COMMANDS_HELP = `  dure backend status [--json] [--timeout-
   dure backend activate [--backend ID] [--json]
                                       Activate this verified bundle through the managed replacement transaction
   dure backend update <ID> [--json]  Install this release's backend on the host profile ID reaches
+  dure backend repin <ID> [--json]   Pin profile ID to the backend now running on its host
   dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
   dure server <status|health> ...  Compatibility alias for backend`;

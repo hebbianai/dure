@@ -149,6 +149,18 @@ describe("createHubSessionAccountAnswerer", () => {
 		]);
 	});
 
+	it("reads the usage of the session's provider", async () => {
+		const asked: string[] = [];
+		const { answer } = harness({
+			usage: async (provider) => {
+				asked.push(provider);
+				throw new Error("usage is advisory");
+			},
+		});
+		await answer(read);
+		expect(asked).toEqual(["claude"]);
+	});
+
 	it("marks the accounts the session's backend ran an Agent on, never the default", async () => {
 		const agentRan = vi.fn(async () => [ranOn("acct-work")]);
 		const { answer, replies } = harness({ agentRan });

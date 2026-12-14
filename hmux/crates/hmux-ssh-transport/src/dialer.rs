@@ -5,9 +5,9 @@
 //! and run its own key exchange and authentication; a workspace with a few
 //! remote panes paid that a dozen times over on startup, and paid it again for
 //! every poller tick. A connection is now kept per (endpoint, route, user,
-//! pinned keys) for as long as something is using it, plus a short idle grace,
-//! and each request opens a channel on it — which is what the SSH protocol
-//! multiplexes for.
+//! pinned keys, credential) for as long as something is using it, plus a short
+//! idle grace, and each request opens a channel on it — which is what the SSH
+//! protocol multiplexes for.
 
 use crate::error::SshTransportError;
 use crate::forward::{ForwardRequest, ForwardTarget, Spliced, splice};
@@ -213,11 +213,10 @@ impl OpenDeadline {
 
 /// Everything that decides whether two configs may share a connection.
 ///
-/// The credential is deliberately not part of it: a connection already
-/// authenticated as this user on this box serves any caller who would have
-/// authenticated as the same user, and keeping key material in a map key
-/// would hold it for the life of the process. The command, timeouts and
-/// admission policy are per channel.
+/// A connection is reused only for the same credential it authenticated
+/// with: the same public key, or the same method where there is no key. The
+/// credential is held as its public identity, never its key material. The
+/// command, timeouts and admission policy are per channel.
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct ConnectionKey {
     endpoint: crate::session::SshEndpoint,
@@ -225,6 +224,7 @@ struct ConnectionKey {
     route: crate::route::SshRoute,
     user: String,
     host_key: crate::session::HostKeyPolicy,
+    credential: crate::session::CredentialIdentity,
 }
 
 impl ConnectionKey {
@@ -234,6 +234,7 @@ impl ConnectionKey {
             route: config.route.clone(),
             user: config.user.clone(),
             host_key: config.host_key.clone(),
+            credential: config.authentication.identity(),
         }
     }
 }

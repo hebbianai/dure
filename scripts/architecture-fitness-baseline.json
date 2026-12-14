@@ -14,7 +14,7 @@
     "src/lib/persistence/registry.ts": 1
   },
   "godFileLines": {
-    "cli/dure.mjs": 5099,
+    "cli/dure.mjs": 4762,
     "cli/lib/agent-spawn-query.mjs": 1658,
     "cli/lib/local-backend.mjs": 1613,
     "cli/lib/orchestration-integration.mjs": 1144,

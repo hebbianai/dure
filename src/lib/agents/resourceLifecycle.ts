@@ -47,7 +47,10 @@ import {
 	type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
 import { t } from "@/lib/i18n";
-import { takeBackSshHostKeys } from "@/lib/ssh/sshHostTrust";
+import {
+	markSshHostRegistered,
+	takeBackSshHostKeys,
+} from "@/lib/ssh/sshHostTrust";
 import {
 	normalizePersistedState,
 	type PersistedAppState,
@@ -847,42 +850,49 @@ export async function executeSshHostRemoval(
 	// Its key accepted in Dure goes first: a key that stayed would be trusted
 	// for a Host the list no longer shows. If it can't go, nothing else does.
 	await takeBackSshHostKeys(plan.hostId, { removed: true });
-	const authority = useStore.getState();
-	const stopped = await executeAgentRemovalDispatches(dispatches);
-	const targets = await durableAgentTargets(stopped, authority);
-	const applied = await removeAgentProjectionDurably({
-		mode: "batch",
-		agents: targets,
-		projects: plan.scope.projects.map((project) => ({
-			projectId: project.id,
-			panelIds: [`git:${project.id}`],
-			applies: (current) => sameProjectOperationalIdentity(current, project),
-		})),
-		sshHosts: plan.scope.host
-			? [
-					{
-						hostId: plan.hostId,
-						applies: (host) =>
-							sameSshHostOperationalIdentity(host, plan.scope.host),
-					},
-				]
-			: [],
-		panes: plan.panes.map((pane) => ({
-				spaceId: pane.spaceId,
-				panelId: pane.panelId,
-				ownerHostId: plan.hostId,
-				sessionIds: pane.sessions.map((session) => session.sessionId),
-				applies: (params) =>
-					classifyTerminalPaneHost(params, plan.hostId) === "owned" &&
-					samePaneOperationalIdentity(params, pane.params),
+	try {
+		const authority = useStore.getState();
+		const stopped = await executeAgentRemovalDispatches(dispatches);
+		const targets = await durableAgentTargets(stopped, authority);
+		const applied = await removeAgentProjectionDurably({
+			mode: "batch",
+			agents: targets,
+			projects: plan.scope.projects.map((project) => ({
+				projectId: project.id,
+				panelIds: [`git:${project.id}`],
+				applies: (current) => sameProjectOperationalIdentity(current, project),
 			})),
-		applies: (state) => sshHostBatchApplies(plan, targets, state),
-	});
-	if (!applied) {
-		throw new PaneCommandError(
-			"pane_changed",
-			"SSH host removal scope changed",
-		);
+			sshHosts: plan.scope.host
+				? [
+						{
+							hostId: plan.hostId,
+							applies: (host) =>
+								sameSshHostOperationalIdentity(host, plan.scope.host),
+						},
+					]
+				: [],
+			panes: plan.panes.map((pane) => ({
+					spaceId: pane.spaceId,
+					panelId: pane.panelId,
+					ownerHostId: plan.hostId,
+					sessionIds: pane.sessions.map((session) => session.sessionId),
+					applies: (params) =>
+						classifyTerminalPaneHost(params, plan.hostId) === "owned" &&
+						samePaneOperationalIdentity(params, pane.params),
+				})),
+			applies: (state) => sshHostBatchApplies(plan, targets, state),
+		});
+		if (!applied) {
+			throw new PaneCommandError(
+				"pane_changed",
+				"SSH host removal scope changed",
+			);
+		}
+	} catch (error) {
+		// A removal that failed leaves its Host listed: it takes keys again.
+		if (useStore.getState().sshHosts.some((host) => host.id === plan.hostId))
+			await markSshHostRegistered(plan.hostId);
+		throw error;
 	}
 	return plan;
 }

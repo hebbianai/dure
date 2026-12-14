@@ -1,7 +1,9 @@
 //! One persistent connection to a backend: its local socket, or an SSH child
 //! running the backend's gateway, with bounded request and response frames.
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
+
+use dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -20,7 +22,44 @@ pub enum PersistentConnection {
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
         materials: Option<ssh_references::PinnedSshReferences>,
+        /// Whether the child runs the host's gateway, whose exit status can
+        /// say that the backend the profile pins was replaced.
+        gateway: bool,
     },
+}
+
+/// How long an SSH child that stopped taking or giving frames has to report
+/// how it ended.
+const ENDED_STATUS_WAIT: Duration = Duration::from_secs(1);
+
+/// The error for an SSH child that stopped taking or giving frames, from how
+/// it ended once it says: the gateway's own status for a replaced backend, or
+/// a failed connection.
+async fn ssh_ended(child: &mut Child, gateway: bool, message: &str) -> DureBackendTransportError {
+    let status: Option<ExitStatus> = tokio::time::timeout(ENDED_STATUS_WAIT, child.wait())
+        .await
+        .ok()
+        .and_then(Result::ok);
+    if gateway
+        && status.and_then(|status| status.code()) == Some(BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1)
+    {
+        DureBackendTransportError::backend_replaced()
+    } else {
+        DureBackendTransportError::new("backend_transport_ssh_failed", message)
+    }
+}
+
+/// Whether `child` has ended.
+fn has_ended(child: &mut Child) -> Result<bool, DureBackendTransportError> {
+    child
+        .try_wait()
+        .map(|status| status.is_some())
+        .map_err(|_| {
+            DureBackendTransportError::new(
+                "backend_transport_ssh_failed",
+                "the SSH backend process could not be observed",
+            )
+        })
 }
 
 pub fn verify_local_backend_peer_uid(uid: u32) -> Result<(), DureBackendTransportError> {
@@ -116,7 +155,7 @@ impl PersistentConnection {
                 verify_local_backend_peer(&stream)?;
                 Ok(Self::Local(BufReader::new(stream)))
             }
-            ProfileTransport::Ssh { .. } => {
+            ProfileTransport::Ssh { endpoint, .. } => {
                 let references = selected.ssh_references.as_ref().ok_or_else(|| {
                     DureBackendTransportError::new(
                         "backend_transport_reference_unavailable",
@@ -161,6 +200,7 @@ impl PersistentConnection {
                     stdin,
                     stdout: BufReader::new(stdout),
                     materials: Some(materials),
+                    gateway: matches!(endpoint, ProfileEndpoint::UnixSocket { .. }),
                 })
             }
             _ => Err(DureBackendTransportError::new(
@@ -203,34 +243,33 @@ impl PersistentConnection {
                     )
                 })
             }
-            Self::Ssh { child, stdin, .. } => {
-                if child
-                    .try_wait()
-                    .map_err(|_| {
-                        DureBackendTransportError::new(
-                            "backend_transport_ssh_failed",
-                            "the SSH backend process could not be observed",
-                        )
-                    })?
-                    .is_some()
-                {
-                    return Err(DureBackendTransportError::new(
-                        "backend_transport_ssh_failed",
-                        "the SSH backend process exited",
-                    ));
+            Self::Ssh {
+                child,
+                stdin,
+                gateway,
+                ..
+            } => {
+                if has_ended(child)? {
+                    return Err(ssh_ended(child, *gateway, "the SSH backend process exited").await);
                 }
-                stdin.write_all(request).await.map_err(|_| {
-                    DureBackendTransportError::new(
-                        "backend_transport_ssh_failed",
+                // A child that ends while the request goes out may say why.
+                if stdin.write_all(request).await.is_err() {
+                    return Err(ssh_ended(
+                        child,
+                        *gateway,
                         "the SSH backend request could not be written",
                     )
-                })?;
-                stdin.flush().await.map_err(|_| {
-                    DureBackendTransportError::new(
-                        "backend_transport_ssh_failed",
+                    .await);
+                }
+                if stdin.flush().await.is_err() {
+                    return Err(ssh_ended(
+                        child,
+                        *gateway,
                         "the SSH backend request could not be flushed",
                     )
-                })
+                    .await);
+                }
+                Ok(())
             }
         }
     }
@@ -242,36 +281,28 @@ impl PersistentConnection {
                 child,
                 stdin: _,
                 stdout,
+                gateway,
                 ..
             } => {
-                if child
-                    .try_wait()
-                    .map_err(|_| {
-                        DureBackendTransportError::new(
-                            "backend_transport_ssh_failed",
-                            "the SSH backend process could not be observed",
-                        )
-                    })?
-                    .is_some()
-                {
-                    return Err(DureBackendTransportError::new(
-                        "backend_transport_ssh_failed",
-                        "the SSH backend process exited",
-                    ));
+                if has_ended(child)? {
+                    return Err(ssh_ended(child, *gateway, "the SSH backend process exited").await);
                 }
-                read_bounded_line(stdout).await.map_err(|error| {
-                    if matches!(
-                        error.code.as_str(),
-                        "backend_transport_eof" | "backend_transport_unavailable"
-                    ) {
-                        DureBackendTransportError::new(
-                            "backend_transport_ssh_failed",
+                match read_bounded_line(stdout).await {
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "backend_transport_eof" | "backend_transport_unavailable"
+                        ) =>
+                    {
+                        Err(ssh_ended(
+                            child,
+                            *gateway,
                             "the SSH backend connection ended unexpectedly",
                         )
-                    } else {
-                        error
+                        .await)
                     }
-                })
+                    read => read,
+                }
             }
         }
     }
