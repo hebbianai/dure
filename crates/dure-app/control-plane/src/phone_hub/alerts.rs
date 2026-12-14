@@ -12,12 +12,15 @@
 //! heard of each agent it reads (`watch.rs`): how the record was found decides
 //! how the watch first compares an agent ([`FirstLook`]). So are the person's
 //! rules the screen last told, which hold while no screen is attached.
+//!
+//! A notice (`dure notify`) leaves through [`AlertOwner::raise_notice`]
+//! instead, and nothing of it is recorded (`alert_notices.rs`).
 
 use crate::private_record;
 use dure_app::AgentIdV1;
 use dure_hub_protocol::push::PushKind;
 use dure_phone_hub::alerts::{
-    AgentFacts, Alert, AlertRules, MAX_EVENT_ID_BYTES, Producer, Raised, held_by_rules,
+    AgentFacts, Alert, AlertRules, MAX_EVENT_ID_BYTES, Occasion, Producer, Raised, held_by_rules,
 };
 use dure_phone_hub::attention::{HEARD_WAITS, Heard};
 use dure_phone_hub::devices::DeviceRegistry;
@@ -231,6 +234,8 @@ struct State {
     /// Who waits for the watch's next look at a phone key
     /// (`PhoneHubService::let_the_watch_look`).
     awaiting: HashMap<String, Vec<oneshot::Sender<()>>>,
+    /// The notices being sent, and those dealt with lately, in memory only.
+    notices: notices::Notices,
 }
 
 /// How the watch compares an agent the first time it reads it after it
@@ -338,6 +343,8 @@ pub(crate) struct AlertOwner {
     path: PathBuf,
     state: Mutex<State>,
     now_ms: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// The notices being sent at once (`alert_notices.rs`).
+    notice_sends: tokio::sync::Semaphore,
 }
 
 /// Where an episode stands before it is sent.
@@ -390,8 +397,10 @@ impl AlertOwner {
                 chats_look: Look::default(),
                 watching: false,
                 awaiting: HashMap::new(),
+                notices: notices::Notices::default(),
             }),
             now_ms,
+            notice_sends: notices::sends(),
         })
     }
 
@@ -417,6 +426,9 @@ impl AlertOwner {
         let event_id = alert.event_id.clone();
         if event_id.is_empty() || event_id.len() > MAX_EVENT_ID_BYTES {
             return Raised::Failed("Invalid notification event identity".into());
+        }
+        if matches!(alert.occasion, Occasion::Notice(_)) {
+            return Raised::Failed("A notice is sent within its own budget".into());
         }
         // Only the holder of the host lock raises on its own; the next host
         // reads the agents again.
@@ -927,6 +939,9 @@ pub(super) fn now_ms() -> u64 {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
 }
+
+#[path = "alert_notices.rs"]
+mod notices;
 
 #[cfg(test)]
 #[path = "alerts_tests.rs"]

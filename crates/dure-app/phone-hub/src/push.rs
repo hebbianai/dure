@@ -36,9 +36,14 @@ static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8)
 
 /// The signed event is identifiers only: what the agent asked or said stays
 /// on this computer, which the phone asks over its paired channel.
+///
+/// Read from outside the hub, as `phone_hub.alert` and the app's command read
+/// it, it is never a `message`: only the hub's own notices send one, within
+/// their budget.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PushEvent {
+    #[serde(deserialize_with = "not_a_message")]
     kind: PushKind,
     event_id: String,
     /// The agent a tap on the alert opens on the phone.
@@ -64,6 +69,13 @@ pub struct PushEvent {
         skip_serializing_if = "Option::is_none"
     )]
     reply: Option<PushReply>,
+    /// The notice whose text the phone asks for. Only beside a `message`.
+    #[serde(
+        default,
+        deserialize_with = "opaque",
+        skip_serializing_if = "Option::is_none"
+    )]
+    notice: Option<PushId>,
 }
 
 impl PushEvent {
@@ -74,6 +86,7 @@ impl PushEvent {
         session_id: Option<PushId>,
         approval: Option<PushApproval>,
         reply: Option<PushReply>,
+        notice: Option<PushId>,
     ) -> Self {
         Self {
             kind,
@@ -81,6 +94,7 @@ impl PushEvent {
             session_id,
             approval,
             reply,
+            notice,
         }
     }
 
@@ -109,6 +123,11 @@ impl PushEvent {
         self.reply.as_ref()
     }
 
+    #[must_use]
+    pub fn notice(&self) -> Option<&PushId> {
+        self.notice.as_ref()
+    }
+
     /// Keeps each answer the alert offers only where the phone can give it:
     /// an approval on an approval event, a reply on a finished turn of an
     /// Hmux-managed agent whose prompts this desktop serves (`provider`).
@@ -125,6 +144,19 @@ impl PushEvent {
         if self.session_id.is_none() || self.kind != PushKind::Done || !serves {
             self.reply = None;
         }
+        if self.kind != PushKind::Message {
+            self.notice = None;
+        }
+    }
+}
+
+/// Refuses the kind only the hub's own notices send.
+fn not_a_message<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PushKind, D::Error> {
+    match PushKind::deserialize(deserializer)? {
+        PushKind::Message => Err(serde::de::Error::custom(
+            "Only the hub's own notices send a message",
+        )),
+        kind => Ok(kind),
     }
 }
 
@@ -698,6 +730,7 @@ mod tests {
                 terminal_epoch: "7".to_string().try_into().unwrap(),
             }),
             reply: None,
+            notice: None,
         };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -886,6 +919,51 @@ mod tests {
                 "reply": { "terminalEpoch": "7" },
             })
         );
+    }
+
+    /// `phone_hub.alert` and the app's command read their event this way.
+    #[test]
+    fn a_message_read_from_outside_the_hub_is_refused() {
+        let read = |kind: &str| {
+            serde_json::from_value::<PushEvent>(serde_json::json!({
+                "kind": kind,
+                "eventId": "notify:n.1",
+                "sessionId": "managed_1",
+            }))
+        };
+        assert!(read("message").is_err());
+        for kind in ["approval", "done", "input"] {
+            assert!(read(kind).is_ok(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_notice_is_named_only_beside_a_message() {
+        let notice: PushId = "n.0123456789abcdef".to_string().try_into().unwrap();
+        let signed = |kind: PushKind| {
+            let mut event = PushEvent::new(
+                kind,
+                "notify:n.1".into(),
+                Some("managed_1".to_string().try_into().unwrap()),
+                None,
+                None,
+                Some(notice.clone()),
+            );
+            event.offer_only_answerable(Some("claude"));
+            serde_json::to_value(&event).unwrap()
+        };
+        assert_eq!(
+            signed(PushKind::Message),
+            serde_json::json!({
+                "kind": "message",
+                "eventId": "notify:n.1",
+                "sessionId": "managed_1",
+                "notice": "n.0123456789abcdef",
+            })
+        );
+        for kind in [PushKind::Approval, PushKind::Done, PushKind::Input] {
+            assert!(signed(kind).get("notice").is_none(), "{kind:?}");
+        }
     }
 
     #[test]

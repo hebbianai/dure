@@ -87,7 +87,9 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
-        PushKind::Done | PushKind::Input => None,
+        // A notice's text is not asked for yet: its alert keeps the relay's
+        // sentence under the agent's name.
+        PushKind::Done | PushKind::Input | PushKind::Message => None,
     };
     compose(&probe, row, context.approval.as_ref(), generic, detail)
 }
