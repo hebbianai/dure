@@ -9,13 +9,18 @@
 //! person gave it: at the system's prompt, which the backend showed itself,
 //! or at a terminal, on Linux and Windows.
 //!
-//! Each consent carries a MAC under a key only the backend keeps, so a row
-//! written into the backend's store by hand never holds.
+//! Each consent carries a MAC under the backend's consent key, replaced at
+//! every change, so a row written into the backend's store by hand, or saved
+//! from before a change and written back, doesn't hold. A release-signed
+//! backend on macOS keeps the key in the login keychain, which only that
+//! build reads without the system asking. Every other build keeps it in a
+//! file any program running as the person can read, so there the MAC only
+//! stops a row written without reading the key.
 //!
 //! At the prompt, consent stops an agent from turning this on through
 //! Dure's API and CLI; at a terminal it only slows one down. Neither stops
-//! code running as the same user that rewrites Dure's own files or its
-//! keychain item, the backend's store and key among them.
+//! code running as the same user that rewrites Dure's own files, reads its
+//! key file, or deletes its keychain item and plants another.
 
 use serde::{Deserialize, Serialize};
 

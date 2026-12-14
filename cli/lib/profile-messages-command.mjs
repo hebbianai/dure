@@ -16,7 +16,7 @@
  * that only slows a hijacked local agent down. Anyone may withdraw it.
  *
  * Neither stops code running as the same user that rewrites Dure's own
- * files or its keychain item.
+ * files, reads its key file, or replaces its keychain item.
  */
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -42,7 +42,7 @@ Windows, give it here in an interactive terminal outside any agent, by typing
 the host. An agent that talks to the backend itself can send the host
 too, so that only slows a hijacked local agent down. Anyone may withdraw
 consent. Neither way stops a program running as you that rewrites Dure's own
-files or its keychain item.`;
+files, reads its key file, or replaces its keychain item.`;
 
 function refusal(message, code) {
   return Object.assign(new Error(message), { code });
@@ -88,6 +88,9 @@ const REFUSALS = {
     "This computer's backend refused the request as malformed. Update Dure on this computer. Nothing was changed."],
   client_link_key_unavailable: () => ["profile_messages_key_unavailable",
     "This computer's backend can't read or keep the key it seals consent with. Nothing was changed."],
+  client_link_consents_dropped: () => ["profile_messages_consents_dropped",
+    "This computer's backend replaced its consent key and couldn't keep the consents under the new one: " +
+    "your consents no longer hold. Give them again."],
   client_link_store_failed: () => ["profile_messages_store_failed",
     "This computer's backend couldn't read or record the consent. Nothing was changed."],
 };
@@ -120,7 +123,8 @@ function beforeAnyPrompt(error) {
 }
 
 /** The answers after which nothing can have changed. */
-const KNOWN_ENDINGS = new Set(["profile_messages_declined", "profile_messages_unavailable", "profile_messages_store_failed"]);
+const KNOWN_ENDINGS = new Set(["profile_messages_declined", "profile_messages_unavailable", "profile_messages_store_failed",
+  "profile_messages_key_unavailable", "profile_messages_consents_dropped"]);
 
 /** A failure after this command showed its prompt's code: unless the backend
  * said how the prompt ended, the prompt may still be open. */
@@ -198,8 +202,11 @@ export async function runProfileMessages(rest, {
 }) {
   const { profileId, action, scope } = parseProfileMessagesArgs(rest);
   if (action === "off") {
-    await call(backend, request, "client_link.consent.remove", { schemaVersion: 1, profileId });
-    stdout(`No consent to messages from agents on ${profileId}.\n`);
+    const { othersStopped } = await call(backend, request, "client_link.consent.remove", { schemaVersion: 1, profileId });
+    stdout(othersStopped
+      ? "Withdrawn. Other consents stop holding until this computer's backend can read its consent key again; " +
+        "give them again then.\n"
+      : `No consent to messages from agents on ${profileId}.\n`);
     return 0;
   }
   if (action === "show") {

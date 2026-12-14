@@ -163,6 +163,22 @@ describe("dure profiles messages", () => {
     await expect(lost.result).rejects.toMatchObject({ code: "profile_messages_outcome_unknown", message: unknown });
   });
 
+  it("says plainly when a new key left no consent holding", async () => {
+    const dropped = "This computer's backend replaced its consent key and couldn't keep the consents under the new one: " +
+      "your consents no longer hold. Give them again.";
+    const atTerminal = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => {
+      if (operation === "client_link.consents") return { result: { asks: "terminal", consents: [] } };
+      throw new BackendTransportError("backend_transport_remote_error", { details: { code: "client_link_consents_dropped" } });
+    }) });
+    await expect(atTerminal.result).rejects.toMatchObject({ code: "profile_messages_consents_dropped", message: dropped });
+    const afterPrompt = run(["build-box", "on"], { request: refusing("client_link.consent.wait", "client_link_consents_dropped") });
+    await expect(afterPrompt.result).rejects.toMatchObject({ code: "profile_messages_consents_dropped", message: dropped });
+    const withdrawn = run(["build-box", "off"], { request: vi.fn(async () => ({ result: { removed: true, othersStopped: true } })) });
+    await withdrawn.result;
+    expect(withdrawn.output.join("")).toBe("Withdrawn. Other consents stop holding until this computer's backend can " +
+      "read its consent key again; give them again then.\n");
+  });
+
   it("says a prompt declined at once closed, not that none opened", async () => {
     const instant = run(["build-box", "on"], { request: refusing("client_link.consent.ask", "client_link_consent_declined") });
     await expect(instant.result).rejects.toMatchObject({
@@ -208,7 +224,8 @@ describe("dure profiles messages", () => {
         "prompt with that code.",
       "There an agent can't give consent through Dure's API or CLI, and with nobody logged in at the screen nobody can.",
       "An agent that talks to the backend itself can send the host too, so that only slows a hijacked local agent down.",
-      "Neither way stops a program running as you that rewrites Dure's own files or its keychain item.",
+      "Neither way stops a program running as you that rewrites Dure's own files, reads its key file, or replaces " +
+        "its keychain item.",
     ]) {
       expect(help).toContain(sentence);
     }

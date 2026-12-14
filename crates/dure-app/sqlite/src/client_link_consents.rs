@@ -112,9 +112,10 @@ impl SqliteDomainStore {
         Ok(replaced == 1)
     }
 
-    /// Every consent, by profile. A row whose record names another profile
-    /// than the one it is kept under was not written by this store, and is
-    /// left out.
+    /// Every consent, by profile. A row this store didn't write, whose
+    /// record doesn't read or names another profile than the one it is kept
+    /// under, is left out, so that one such row never stops the person from
+    /// reading or withdrawing the others.
     pub async fn client_link_consents(
         &self,
     ) -> Result<Vec<ClientLinkConsentV1>, DomainStoreErrorV1> {
@@ -126,8 +127,9 @@ impl SqliteDomainStore {
         .map_err(|error| map_sqlx("read_client_link_consents", error))?;
         let mut consents = Vec::with_capacity(rows.len());
         for (profile_id, record) in rows {
-            let consent: ClientLinkConsentV1 = serde_json::from_str(&record)
-                .map_err(|error| serialization("client link consent", error))?;
+            let Ok(consent) = serde_json::from_str::<ClientLinkConsentV1>(&record) else {
+                continue;
+            };
             if consent.profile_id == profile_id {
                 consents.push(consent);
             }
@@ -195,6 +197,14 @@ mod tests {
             .execute(&store.pool)
             .await
             .unwrap();
+        assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
+        // So is a row that doesn't read.
+        sqlx::query(
+            "INSERT INTO client_link_consents (profile_id, record_json) VALUES ('yy', 'nonsense')",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
         assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
         store.replace_client_link_consents(&[]).await.unwrap();
         assert!(store.client_link_consents().await.unwrap().is_empty());

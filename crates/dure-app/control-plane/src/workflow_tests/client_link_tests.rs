@@ -552,6 +552,9 @@ async fn consent_for_a_removed_profile_is_forgotten() {
     let list = listed(&state).await;
     assert_eq!(list["consents"].as_array().unwrap().len(), 1);
     assert_eq!(list["consents"][0]["consent"]["profileId"], "remote-a");
+    // Forgetting is a change: the consent left is checked under the key it
+    // was sealed under again.
+    assert_eq!(list["consents"][0]["holds"], true);
     replace_catalog_profiles(
         &state.home,
         vec![
@@ -707,6 +710,55 @@ async fn a_new_consent_key_drops_every_consent() {
     .unwrap();
     assert_eq!(removed["removed"], true);
     assert_eq!(listed(&state).await["consents"], json!([]));
+}
+
+/// Withdrawing while the key can't be read retires it: nothing holds until
+/// the next change replaces it, so a saved copy of the withdrawn consent,
+/// written back once the key can be read again, never holds, and the next
+/// consent starts from none.
+#[tokio::test]
+async fn a_consent_withdrawn_without_its_key_never_comes_back() {
+    let (root, state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    for profile in ["remote-a", "remote-b"] {
+        give(&state, put(profile, Some(HOST))).await.unwrap();
+    }
+    let saved = rows(&state).await;
+    let key = root.path().join("client-link-consent.key");
+    let kept = std::fs::read(&key).unwrap();
+    std::fs::remove_file(&key).unwrap();
+    std::fs::create_dir(&key).unwrap();
+    let withdrawn = link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-a" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(withdrawn["removed"], true);
+    assert_eq!(withdrawn["othersStopped"], true);
+
+    // The key can be read again, and the saved rows are written back.
+    std::fs::remove_dir(&key).unwrap();
+    std::fs::write(&key, &kept).unwrap();
+    state
+        .store
+        .replace_client_link_consents(&saved)
+        .await
+        .unwrap();
+    assert!(!holds(&state, "remote-a").await);
+    assert!(!holds(&state, "remote-b").await);
+
+    // The next consent replaces the key and starts from none.
+    give(&state, put("remote-b", Some(HOST))).await.unwrap();
+    assert!(holds(&state, "remote-b").await);
+    state
+        .store
+        .replace_client_link_consents(&saved)
+        .await
+        .unwrap();
+    assert!(!holds(&state, "remote-a").await);
+    assert!(!holds(&state, "remote-b").await);
 }
 
 /// The real prompt, for a hosted macOS runner with its account logged in at

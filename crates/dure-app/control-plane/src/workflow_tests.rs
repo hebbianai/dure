@@ -1444,9 +1444,7 @@ async fn fixture_with_source_launch_authority(
         projects_catalog_path: root.path().join("backend-projects.json"),
         home: root.path().to_path_buf(),
         consent_asking: crate::client_link::ConsentAsking::Terminal,
-        consent_keys: crate::client_link::ConsentKeys::File(
-            root.path().join("client-link-consent.key"),
-        ),
+        consent_keys: crate::client_link::ConsentKeys::in_folder(root.path()),
         agent_providers: Arc::new(provider_extension::test_agent_provider_registry(
             provider.to_str().unwrap(),
         )),
