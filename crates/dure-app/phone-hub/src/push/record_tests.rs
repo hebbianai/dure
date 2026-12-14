@@ -224,4 +224,28 @@ fn a_device_in_a_log_shows_no_token() {
     let shown = format!("{device:?}");
     assert!(!shown.contains(&device.token), "{shown}");
     assert!(shown.contains(grant.key_id().as_str()), "{shown}");
+    let wire = serde_json::to_value(&grant).unwrap();
+    assert!(!shown.contains(wire["claims"].as_str().unwrap()), "{shown}");
+
+    // A record this build cannot read may hold a grant and a token: none of
+    // it reaches a log.
+    let unread = PushApi::Unknown(serde_json::json!({
+        "api": "v3",
+        "grant": wire,
+        "token": "ab".repeat(32),
+    }));
+    let device = crate::identity::DeviceToken {
+        push_api: Some(unread),
+        ..device
+    };
+    let shown = format!("{device:?}");
+    assert!(shown.contains("Unknown(<unread record>)"), "{shown}");
+    for secret in [
+        wire["claims"].as_str().unwrap(),
+        wire["signature"].as_str().unwrap(),
+        wire["key"].as_str().unwrap(),
+        &"ab".repeat(32),
+    ] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
 }

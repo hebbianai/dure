@@ -17,7 +17,7 @@ use dure_hub_protocol::push::{PushGrant, PushGrantClaims, PushGrantClaimsRead, P
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// How a phone registers its alerts with this computer, once it spoke V2.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PushApi {
     /// Alerts go over `/v2` with `grant`, once the service registered it.
     V2 {
@@ -35,6 +35,23 @@ pub enum PushApi {
     /// A record this build cannot read, as a later build may keep: nothing
     /// is sent, nothing is asked, and it is written back as it was.
     Unknown(serde_json::Value),
+}
+
+/// A record in a log shows the grant by its key id alone (`PushGrant`'s own
+/// `Debug`), and nothing of one this build cannot read, which may hold a
+/// token or a grant.
+impl std::fmt::Debug for PushApi {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::V2 { grant, registered } => formatter
+                .debug_struct("V2")
+                .field("grant", grant)
+                .field("registered", registered)
+                .finish(),
+            Self::V1Fallback => formatter.write_str("V1Fallback"),
+            Self::Unknown(_) => formatter.write_str("Unknown(<unread record>)"),
+        }
+    }
 }
 
 /// The records this build reads and writes.
