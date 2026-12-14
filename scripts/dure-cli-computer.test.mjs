@@ -58,6 +58,7 @@ cp.spawnSync = (command, args) => {
     const native = Object.assign((text) => ({ dataUsingEncoding: () => ({ bytes: text }) }), {
       NSRunningApplication: { runningApplicationWithProcessIdentifier: (pid) => ({
         isNil: () => false, terminated: false,
+        bundleIdentifier: (fixture.bundles ?? {})[pid] ?? "com.example.fixture",
         activateWithOptions: () => { activePid = pid; record("activate", { pid }); return true; },
       }) },
       NSMutableData: { dataWithLength: () => {
@@ -66,6 +67,7 @@ cp.spawnSync = (command, args) => {
         return data;
       } },
       proc_pidinfo: () => 56, NSMakeRange: () => null,
+      responsibility_get_pid_responsible_for_pid: (pid) => (fixture.responsible ?? {})[pid] ?? pid,
       NSWorkspace: { sharedWorkspace: { frontmostApplication: { get processIdentifier() { return activePid; } } } },
       NSProcessInfo: { processInfo: { systemUptime: 0 } },
       NSRunLoop: { currentRunLoop: { runUntilDate: (seconds) => record("wait", { seconds }) } },
@@ -101,6 +103,9 @@ cp.spawnSync = (command, args) => {
       ObjC: { import() {}, bindFunction() {}, unwrap: (value) => value },
     });
     return { status: 0, stdout, stderr: "" };
+  }
+  if (String(args[1]).includes("get bundle identifier of process")) {
+    return { status: 0, stdout: (fixture.menuBundle ?? "com.apple.Notes") + "\\n", stderr: "" };
   }
   return { status: 0, stdout: "", stderr: "" };
 };
@@ -280,7 +285,19 @@ describe("dure computer input", () => {
     ["menu", "Notes", "File", "New Note"],
     ["menu", "--app", "Notes", "File", "New Note"],
   ])("accepts menu arguments: %j", (...args) => {
-    expectScript(args, 'click menu item "New Note" of menu "File"');
+    const result = run(["computer", ...args]);
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(result.calls.map(({ command }) => command)).toEqual(["osascript", "osascript"]);
+    expect(result.calls[0].args[1]).toContain('get bundle identifier of process "Notes"');
+    expect(result.calls[1].args[1]).toContain('click menu item "New Note" of menu "File"');
+  });
+
+  it.each(["io.hebbian.ade", "io.hebbian.ade.dev.a1b2"])("clicks no menu of Dure's own app (%s)", (menuBundle) => {
+    const result = run(["computer", "menu", "Dure", "File", "New Window"], { menuBundle });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("computer_target_refused");
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0].args[1]).not.toContain("click menu item");
   });
 
   it.each([
@@ -336,6 +353,37 @@ describe("dure computer input", () => {
       { kind: "posted", pid: 42, code: 0, down: true, flags: 0, text: "한" },
       { kind: "posted", pid: 42, code: 0, down: false, flags: 0, text: "한" },
     ]);
+  });
+
+  it.each([
+    ["a Dure app picked by PID", ["type", "--pid", "42", "hello"], { bundles: { 42: "io.hebbian.ade" } }],
+    ["a channel build picked by PID", ["key", "--pid", "42", "return"], { bundles: { 42: "io.hebbian.ade.dev.a1b2" } }],
+    ["a WebKit helper Dure is responsible for", ["key", "--pid", "42", "return"],
+      { bundles: { 42: "com.apple.WebKit.WebContent", 77: "io.hebbian.ade" }, responsible: { 42: 77 } }],
+    ["a process with no bundle Dure is responsible for", ["type", "--pid", "42", "hello"],
+      { bundles: { 42: "", 77: "io.hebbian.ade.release.c3d4" }, responsible: { 42: 77 } }],
+    ["a Dure app picked by name", ["key", "--app", "Dure", "return"], { bundles: { 42: "io.hebbian.ade" } }],
+    ["a Dure app to activate", ["activate", "--app", "Dure"], { bundles: { 42: "io.hebbian.ade" } }],
+    ["a Dure app in the foreground", ["type", "--app", "Dure", "--foreground", "hello"], { bundles: { 42: "io.hebbian.ade" } }],
+  ])("sends nothing to %s", (_name, args, fixture) => {
+    const result = run(["computer", ...args], fixture);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("computer_target_refused");
+    expect(result.inputs.some(({ kind }) => kind === "posted" || kind === "activate")).toBe(false);
+  });
+
+  it("sends nothing where the app responsible for the process can't be read", () => {
+    const result = run(["computer", "type", "--pid", "42", "hello"], { responsible: { 42: -1 } });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("computer_identity_unavailable");
+    expect(result.inputs.some(({ kind }) => kind === "posted")).toBe(false);
+  });
+
+  it("still sends to an app with its own bundle that a Dure terminal started", () => {
+    const result = run(["computer", "type", "--pid", "42", "hello"],
+      { bundles: { 42: "io.example.qa-receiver", 77: "io.hebbian.ade" }, responsible: { 42: 77 } });
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(result.inputs.some(({ kind }) => kind === "posted")).toBe(true);
   });
 
   it("does not post events when native input permission is denied", () => {

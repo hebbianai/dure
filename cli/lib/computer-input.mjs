@@ -1,3 +1,10 @@
+/** Whether `bundleIdentifier` is a Dure app's: the release, a channel or a
+ * worktree build. Dure's own windows take no input from `dure computer`: what
+ * they ask, such as whether to trust a server's key, a person answers. */
+export function isDureAppBundle(bundleIdentifier) {
+  return /^io\.hebbian\.ade(?:\.|$)/.test(String(bundleIdentifier || ""));
+}
+
 // One input transaction, also executed inside osascript's JavaScript runtime.
 // Keep this function self-contained so fixtures exercise the exact native flow.
 export function performComputerInput(request, desktop) {
@@ -30,6 +37,18 @@ export function performComputerInput(request, desktop) {
     }
     var target = candidates[0];
     if (!target.generation) refuse("computer_identity_unavailable", "The app's process identity could not be verified.");
+    // As isDureAppBundle: a person answers Dure's own windows. Dure's helpers
+    // are Dure's too: a WebKit process, or one with no app bundle of its own,
+    // that macOS holds Dure responsible for. An app with its own bundle that
+    // a Dure terminal started is not Dure. A process whose responsible app
+    // can't be read gets nothing.
+    if (target.ownerBundle === null) refuse("computer_identity_unavailable", "The app's process identity could not be verified.");
+    var dureBundle = /^io\.hebbian\.ade(?:\.|$)/;
+    var bundle = String(target.bundle || "");
+    var helper = bundle === "" || /^com\.apple\.WebKit\./.test(bundle);
+    if (dureBundle.test(bundle) || (helper && dureBundle.test(String(target.ownerBundle || "")))) {
+      refuse("computer_target_refused", "dure computer sends no input to Dure's own windows; ask the person to answer them.");
+    }
     requireTarget(target, desktop.observe(target.pid));
     if (foreground) {
       var deadline = desktop.now() + 5000;

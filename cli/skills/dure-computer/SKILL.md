@@ -67,6 +67,12 @@ dure computer menu Safari File "New Window"
 dure computer menu --app Safari File "New Window"
 ```
 
+Dure's own windows take no input: `activate`, `type`, `key` and `menu` refuse
+a Dure app, by name or `--pid`, and the helper processes that draw its windows,
+with `computer_target_refused`. What Dure asks there, the person answers; tell
+them what it asks instead. An app with its own bundle that you started from a
+Dure terminal is not Dure and takes input as usual.
+
 `activate`, `type` and `key` require an already running app. They resolve a name
 to one PID and pin its kernel process identity before acting on it. A missing
 app is not launched. Multiple matches fail with `computer_app_ambiguous` and

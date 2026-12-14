@@ -31,6 +31,9 @@ always explicitly takes focus. Activation waits up to 5 seconds. Process
 identity is checked before/after input and between characters in both modes;
 foreground mode also checks focus. These checks are not atomic with dispatch.
 Re-observe after uncertain input before retrying.
+Dure's own windows take no input: activate, type, key and menu refuse a Dure
+app, by name or PID, and the helper processes that draw its windows. What Dure
+asks there, a person answers.
 Use either positional text/key or --text/--key, not both.
 Use -- before literal arguments beginning with - (including --help):
   type --app Notes -- --help

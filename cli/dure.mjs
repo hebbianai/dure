@@ -3867,6 +3867,12 @@ async function cmdComputer(opts) {
     }
     case "menu": {
       const { menu, item } = opts;
+      // As activate, type and key: a person answers Dure's own windows. The
+      // click goes to the process System Events names first, as this does.
+      const { isDureAppBundle } = await import("./lib/computer-input.mjs");
+      if (isDureAppBundle(osa(`tell application "System Events" to get bundle identifier of process "${esc(app)}"`))) {
+        fail("computer_target_refused: dure computer sends no input to Dure's own windows; ask the person to answer them.");
+      }
       osa(
         `tell application "System Events" to tell process "${esc(app)}" to click menu item "${esc(item)}" of menu "${esc(menu)}" of menu bar 1`,
       );

@@ -16,6 +16,9 @@ export function createMacComputerDesktop() {
   ObjC.bindFunction("CGEventPostToPid", ["void", ["int", "void *"]]);
   ObjC.bindFunction("CFDataGetBytePtr", ["void *", ["void *"]]);
   ObjC.bindFunction("UCKeyTranslate", ["int", ["void *", "unsigned short", "unsigned short", "unsigned int", "unsigned int", "unsigned int", "void *", "unsigned long", "void *", "void *"]]);
+  // The app macOS holds responsible for a process: the one that started it,
+  // also for a helper launchd started for it, such as a WebContent process.
+  ObjC.bindFunction("responsibility_get_pid_responsible_for_pid", ["int", ["int"]]);
   var events = Application("System Events");
   // Modifier keys as a person presses them: the left key's code, the flags it
   // sets (generic and left-device bits) and its Carbon state for UCKeyTranslate.
@@ -125,7 +128,15 @@ export function createMacComputerDesktop() {
     if ($.proc_pidinfo(pid, 17, 0, bytes.mutableBytes, 56) !== 56) return null;
     var identity = ObjC.unwrap(bytes.subdataWithRange($.NSMakeRange(16, 8)).base64EncodedStringWithOptions(0));
     if (!identity || identity === "AAAAAAAAAAA=") return null;
-    return { pid: Number(pid), generation: identity };
+    var ownerPid = Number($.responsibility_get_pid_responsible_for_pid(pid));
+    var owner = ownerPid > 0 ? $.NSRunningApplication.runningApplicationWithProcessIdentifier(ownerPid) : null;
+    return {
+      pid: Number(pid),
+      generation: identity,
+      bundle: ObjC.unwrap(app.bundleIdentifier) || null,
+      // Unknown where the lookup answers nothing: then no input is sent.
+      ownerBundle: ownerPid > 0 ? ((owner && !owner.isNil() && ObjC.unwrap(owner.bundleIdentifier)) || "") : null,
+    };
   }
   return {
     resolve: function (request) {
