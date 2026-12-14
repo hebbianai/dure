@@ -7,12 +7,19 @@
 //! pictures in one message would be twenty handshakes and twenty reads and
 //! parses of a record that can be 64 MiB.
 //!
-//! What is kept is the last record read, for [`KEPT_FOR`], then dropped. A
+//! The words of the message a picture it attached as a file is read against
+//! (`ConversationAttachmentV1`) are kept the same way ([`RecordWords`]), so
+//! all of a message's pictures cost one read of its record too.
+//!
+//! What is kept is the last record read, for [`KEPT_FOR`], then dropped by
+//! the cache's one dropper thread, which runs while something is kept. A
 //! request for a record another request is reading waits for that read
 //! instead of starting its own, so the phone's two reads at once share one.
 //! A failed read is not kept: the next request tries again.
 
 use dure_provider_profile::transcript::TranscriptImage;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -24,7 +31,7 @@ pub const KEPT_FOR: Duration = Duration::from_secs(30);
 const WAIT_FOR_READ: Duration = Duration::from_secs(15);
 
 /// One record of one session's conversation, as an image request names it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct RecordKey {
     pub workspace_id: String,
     pub session_id: String,
@@ -32,16 +39,31 @@ pub struct RecordKey {
     pub record: u64,
 }
 
-/// A record's images, each in its place, `None` where one cannot be shown.
-pub type Images = Arc<Vec<Option<TranscriptImage>>>;
+/// The last record whose images were read: each in its place, `None`
+/// where one cannot be shown.
+pub type RecordImages = RecordCache<Vec<Option<TranscriptImage>>>;
 
-#[derive(Default)]
-struct State {
-    kept: Option<(RecordKey, Instant, Images)>,
+/// The words of the last person's message whose attached pictures were read.
+pub type RecordWords = RecordCache<String>;
+
+struct State<T> {
+    kept: Option<(RecordKey, Instant, Arc<T>)>,
     reading: Vec<RecordKey>,
+    /// Whether the dropper thread runs.
+    dropping: bool,
 }
 
-impl State {
+impl<T> Default for State<T> {
+    fn default() -> Self {
+        Self {
+            kept: None,
+            reading: Vec::new(),
+            dropping: false,
+        }
+    }
+}
+
+impl<T> State<T> {
     fn drop_stale(&mut self, now: Instant, kept_for: Duration) {
         if self
             .kept
@@ -52,48 +74,53 @@ impl State {
         }
     }
 
-    fn kept_for(&self, key: &RecordKey) -> Option<Images> {
+    fn kept_for(&self, key: &RecordKey) -> Option<Arc<T>> {
         self.kept
             .as_ref()
             .filter(|(kept, _, _)| kept == key)
-            .map(|(_, _, images)| Arc::clone(images))
+            .map(|(_, _, value)| Arc::clone(value))
     }
 }
 
-pub struct RecordImages {
-    state: Mutex<State>,
+/// What one record read gave, kept for the next request about that record.
+pub struct RecordCache<T> {
+    state: Mutex<State<T>>,
     read_done: Condvar,
     kept_for: Duration,
+    /// How many dropper threads were started.
+    #[cfg(test)]
+    droppers: AtomicUsize,
 }
 
-impl RecordImages {
+impl<T: Send + Sync + 'static> RecordCache<T> {
     #[must_use]
     pub fn new(kept_for: Duration) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
             read_done: Condvar::new(),
             kept_for,
+            #[cfg(test)]
+            droppers: AtomicUsize::new(0),
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> MutexGuard<'_, State<T>> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// The images of `key`'s record: the kept ones while they are this
-    /// record's and fresh, otherwise what `read` returns, kept for the next
-    /// request.
+    /// What `key`'s record gave: the kept value while it is this record's
+    /// and fresh, otherwise what `read` returns, kept for the next request.
     pub fn get<E>(
         self: &Arc<Self>,
         key: &RecordKey,
-        read: impl FnOnce() -> Result<Vec<Option<TranscriptImage>>, E>,
-    ) -> Result<Images, E> {
+        read: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
         let deadline = Instant::now() + WAIT_FOR_READ;
         let mut state = self.lock();
         loop {
             state.drop_stale(Instant::now(), self.kept_for);
-            if let Some(images) = state.kept_for(key) {
-                return Ok(images);
+            if let Some(value) = state.kept_for(key) {
+                return Ok(value);
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if !state.reading.contains(key) || left.is_zero() {
@@ -113,9 +140,11 @@ impl RecordImages {
         if let Some(place) = state.reading.iter().position(|reading| reading == key) {
             state.reading.remove(place);
         }
-        if let Ok(images) = &read {
-            state.kept = Some((key.clone(), Instant::now(), Arc::clone(images)));
-            self.drop_later(Arc::downgrade(self));
+        if let Ok(value) = &read {
+            state.kept = Some((key.clone(), Instant::now(), Arc::clone(value)));
+            if !state.dropping {
+                state.dropping = self.start_dropper(Arc::downgrade(self));
+            }
         }
         drop(state);
         self.read_done.notify_all();
@@ -123,24 +152,48 @@ impl RecordImages {
     }
 
     /// Drop what was kept once it is stale, whether or not another request
-    /// comes: a record's images can be tens of megabytes.
-    fn drop_later(&self, this: Weak<Self>) {
+    /// comes: a record's images can be tens of megabytes. One thread does
+    /// it while anything is kept, sleeping until what is kept now goes
+    /// stale, and ends once nothing is; whether it started is returned.
+    fn start_dropper(&self, this: Weak<Self>) -> bool {
         let kept_for = self.kept_for;
-        let _ = std::thread::Builder::new()
-            .name("hub-record-images".into())
+        let started = std::thread::Builder::new()
+            .name("hub-record-cache".into())
             .spawn(move || {
-                std::thread::sleep(kept_for);
-                if let Some(this) = this.upgrade() {
-                    this.lock().drop_stale(Instant::now(), kept_for);
+                loop {
+                    let Some(cache) = this.upgrade() else {
+                        return;
+                    };
+                    let wait = {
+                        let mut state = cache.lock();
+                        let now = Instant::now();
+                        state.drop_stale(now, kept_for);
+                        match &state.kept {
+                            Some((_, at, _)) => {
+                                kept_for.saturating_sub(now.saturating_duration_since(*at))
+                            }
+                            None => {
+                                state.dropping = false;
+                                return;
+                            }
+                        }
+                    };
+                    drop(cache);
+                    std::thread::sleep(wait);
                 }
-            });
+            })
+            .is_ok();
+        #[cfg(test)]
+        if started {
+            self.droppers.fetch_add(1, Ordering::SeqCst);
+        }
+        started
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
     fn key(record: u64) -> RecordKey {
@@ -210,6 +263,25 @@ mod tests {
             });
         }
         assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    /// Many records read in turn start one dropper, which ends once nothing
+    /// is kept; the next record read starts it again.
+    #[test]
+    fn one_dropper_runs_while_anything_is_kept() {
+        let images = RecordImages::new(Duration::from_millis(200));
+        for record in 0..10 {
+            let _ = images.get(&key(record), || -> Result<_, ()> { Ok(png()) });
+        }
+        assert_eq!(images.droppers.load(Ordering::SeqCst), 1);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while images.lock().dropping {
+            assert!(Instant::now() < deadline, "the dropper ends");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(images.lock().kept.is_none());
+        let _ = images.get(&key(99), || -> Result<_, ()> { Ok(png()) });
+        assert_eq!(images.droppers.load(Ordering::SeqCst), 2);
     }
 
     /// Two thumbnails of one message asked at once share the one read.

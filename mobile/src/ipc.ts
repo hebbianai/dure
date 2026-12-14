@@ -9,6 +9,7 @@ import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
+import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
 
 export type SessionResolution =
@@ -272,16 +273,6 @@ type AgentChatRefusal =
   | "rejected"
   | "unavailable"
   | "unknown";
-
-/** One row of a chat-owned agent's conversation (#562), oldest first. `held`: not taken up yet (newest page only). */
-export type AgentChatItem =
-  | { kind: "message"; sequence: number; role: "user" | "agent"; text: string; truncated?: boolean; held?: boolean }
-  /** A tool call, by name and state only: its input never leaves the computer. */
-  | { kind: "tool"; sequence: number; name: string; state: "running" | "completed" | "failed" | "canceled" | "unknown" }
-  | { kind: "status"; sequence: number; state: "turn_failed" | "turn_canceled" | "session_failed" | "session_exited" | "unknown" }
-  | { kind: "error"; sequence: number; message: string }
-  /** A kind of row a later computer sends. */
-  | { kind: "unknown" };
 
 /** Rust `AgentChatTimeline`. */
 export interface AgentChatTimeline {

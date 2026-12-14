@@ -195,8 +195,3 @@ export function formatAgentTranscript(
   transcript: AgentTranscriptV1,
   options?: { json?: boolean },
 ): string;
-
-/** A command the person typed, when they told it more than its name. */
-export function commandWithInstructions(
-  command: string | undefined,
-): string | undefined;

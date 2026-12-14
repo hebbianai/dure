@@ -119,14 +119,22 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .receiving_files(screen::round_trip(app, &state.pending_file))
     .switching_accounts(screen::round_trip(app, &state.pending_account))
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
-    .serving_conversations(Arc::new(super::desktop_host::local_conversations()))
     .serving_agent_chats(agent_chats(app, state))
     .redeeming(Arc::clone(&state.codes))
     .registering_push_with(Arc::new(super::desktop_host::push_service()));
-    // A phone's pictures go with the app's own chat attachments.
+    // A phone's pictures go with the app's own chat attachments, and the
+    // pictures a message attached as files are read back from there.
+    let conversations = super::desktop_host::local_conversations();
     let services = match crate::app_home::app_root_resolution() {
-        Ok((root, _)) => services.saving_attachments_in(root.join("chat-attachments")),
-        Err(_) => services,
+        Ok((root, _)) => {
+            let attachments = root.join("chat-attachments");
+            services
+                .serving_conversations(Arc::new(
+                    conversations.reading_attachments_in(attachments.clone()),
+                ))
+                .saving_attachments_in(attachments)
+        }
+        Err(_) => services.serving_conversations(Arc::new(conversations)),
     };
     Ok(match dirs::home_dir() {
         Some(home) => services.browsing_folders_in(home),
