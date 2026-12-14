@@ -3,25 +3,21 @@ use std::path::Path;
 
 use crate::{
     DureBackendTransportError, ProfileAuth, ProfileEndpoint, ProfileTransport, SelectedProfile,
-    effective_connect_timeout_ms, ssh_references,
+    effective_connect_timeout_ms, ssh_references, ssh_route::SshDestination,
 };
 
 pub const DURE_CONTROL_PLANE_GATEWAY: &str = "~/.local/bin/dure-control-plane";
 pub const SSH_GATEWAY_CAPABILITY: &str = "backend.transport.ssh_gateway";
 
+/// The argv that reaches `selected`'s backend at `destination`
+/// ([`crate::ssh_route::resolve_destination`]).
 pub fn ssh_arguments(
     selected: &SelectedProfile,
+    destination: &SshDestination,
     known_hosts_file: &Path,
     identity_file: Option<&Path>,
 ) -> Result<Vec<String>, DureBackendTransportError> {
-    let ProfileTransport::Ssh {
-        host,
-        port,
-        user,
-        endpoint,
-        ..
-    } = &selected.profile.transport
-    else {
+    let ProfileTransport::Ssh { endpoint, .. } = &selected.profile.transport else {
         return Err(DureBackendTransportError::new(
             "backend_transport_endpoint_unsupported",
             "the selected backend endpoint is unsupported",
@@ -78,6 +74,9 @@ pub fn ssh_arguments(
         "-o".into(),
         format!("UserKnownHostsFile={}", known_hosts_file.display()),
     ];
+    if let Some(name) = &destination.host_key_alias {
+        arguments.extend(["-o".into(), format!("HostKeyAlias={name}")]);
+    }
     match (&selected.profile.auth, identity_file) {
         (ProfileAuth::SshAgent, None) => arguments.extend([
             "-o".into(),
@@ -93,6 +92,9 @@ pub fn ssh_arguments(
         ]),
         _ => return Err(ssh_references::unavailable()),
     }
+    let SshDestination {
+        host, port, user, ..
+    } = destination;
     arguments.extend(["-p".into(), port.to_string(), "-l".into(), user.clone()]);
     match endpoint {
         ProfileEndpoint::Tcp {

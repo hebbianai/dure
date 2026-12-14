@@ -292,7 +292,13 @@ up: the SSH config alias's `HostKeyAlias`, the known_hosts files `ssh -G` names 
 revoked keys. With none it stops before connecting and says what to do. It confirms the
 backend answers, pins its identity and writes an owner-only SSH profile usable as
 `--backend ID`. It installs nothing: with no backend on the host it reports that and
-stops. Run it again to refresh the pin after that backend is upgraded.
+stops. Run it again to refresh the pin after that backend is upgraded. When the app's
+connections to the Host follow its SSH config alias, so does the profile: each
+connection dials the `HostName` and `Port` that `ssh -G <alias>` gives at that moment,
+as the saved user, with no other SSH config and only the pinned keys (`HostKeyAlias`
+points them at the saved address). The alias is kept in `backend-ssh-routes.json`
+beside the profiles. A profile added earlier starts following it after
+`dure profiles add` runs again with the same ID.
 
 On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
 `dure backend install ID --host APP_SSH_HOST_ID` sets that backend up first. It
