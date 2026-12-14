@@ -4,6 +4,7 @@ import {
   formatBackendAgentTranscript,
 } from "../cli/lib/agent-transcript-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 const profile = {
   id: "local",
@@ -123,6 +124,43 @@ describe("agent transcript CLI adapter", () => {
     expect(message).toContain("dure transcript agent-work-3 --backend local");
     expect(message).toContain("dure transcript agent-work-3b --backend local");
     expect(requestBackend.mock.calls.map((call) => call[1].operation)).toEqual(["agent_spawn.list", "projects.list"]);
+  });
+
+  it("names each candidate by project/name within the --workspace it was asked about", async () => {
+    // Workspace w1 holds worker in project qa ("checks") and one moved to web
+    // ("site"); w2 holds another worker in qa.
+    const terminal = (name, projectId, workspaceId) => ({ interactionProfile: "native_cli", projectId,
+      sessionId: `session-${name}`, workspaceId });
+    const f = sendBackend({
+      agents: { "agent-a": terminal("a", "qa", "w1"), "agent-b": terminal("b", "web", "w1"),
+        "agent-c": terminal("c", "qa", "w2") },
+      runs: ["a", "b"].map((id) => runOf({ agentId: `agent-${id}`, name: "worker", projectId: "qa", workspaceId: "w1" }))
+        .concat(runOf({ agentId: "agent-c", name: "worker", projectId: "qa", workspaceId: "w2" })),
+      projects: { qa: "checks", web: "site" },
+    });
+    const select = (selector) => collectBackendAgentTranscript({ selector, workspaceId: "w1",
+      registry: { state: "absent", agents: [] }, backend: f.backend, entryLimit: 20, requestBackend: f.requestBackend });
+    const { message } = await select("worker").catch((error) => error);
+    expect(message).toContain("    dure transcript checks/worker --workspace w1 --backend local\n");
+    expect(message).toContain("    dure transcript site/worker --workspace w1 --backend local");
+    // The command it printed selects that one Agent in w1, though w2 also has a checks/worker.
+    await select("checks/worker").catch(() => {});
+    expect(f.requests.filter((request) => request.operation === "agent_conversation.inspect").map((request) =>
+      request.body.agentId)).toEqual(["agent-a"]);
+  });
+
+  it("never says a project/name has no Run while Runs with that name are left unread", async () => {
+    // 64 Runs named worker fill the first page, two of them in w1; more follow.
+    const older = Array.from({ length: 64 }, (_, i) => runOf({ agentId: `agent-old-${String(i).padStart(2, "0")}`,
+      name: "worker", projectId: "qa", workspaceId: i < 2 ? "w1" : "w9" }));
+    const f = sendBackend({ projects: { qa: "checks", web: "site" },
+      answers: { "agent_spawn.list": { schemaVersion: 1, runs: older, nextCursor: older.at(-1).operationId } } });
+    const refused = await collectBackendAgentTranscript({ selector: "site/worker", workspaceId: "w1",
+      registry: { state: "absent", agents: [] }, backend: f.backend, entryLimit: 20, requestBackend: f.requestBackend })
+      .catch((error) => error);
+    expect(refused).toMatchObject({ code: "run_selector_ambiguous" });
+    expect(refused.message.split("\n")[0])
+      .toBe("More than 2 Runs are named worker, too many to read which are in project site now. Retry with one of them:");
   });
 
   it("refuses a Run in another workspace than --workspace names", async () => {

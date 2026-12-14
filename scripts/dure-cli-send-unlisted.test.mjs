@@ -243,14 +243,52 @@ describe("project/name, by the name the backend's project records give the proje
     expect(inspected.sort()).toEqual(["agent-old", "agent-term", "agent-web", "agent-web"]);
   });
 
-  it("counts each Run in the project it started in when more share the name than it reads", async () => {
-    const closed = Array.from({ length: 8 }, (_, i) => `agent-closed-${i}`);
-    const f = twoProjects({ agents: Object.fromEntries(closed.map((id) => [id, { state: "closed" }])),
-      runs: closed.map((agentId) => runOf({ agentId, name: "worker", projectId: "qa" })) });
-    const { agent } = await unlisted("site/worker", [], f);
-    expect(agent.id).toBe("agent-web");
-    expect(f.requests.filter((request) => request.operation === "agent_runtime.projection.inspect")
-      .map((request) => request.body.agentId)).toEqual(["agent-web"]);
+  it("selects none, listing them, when more Runs share the name than it reads", async () => {
+    // agent-term started in qa and moved to web, beside agent-web; 7 closed Runs started in qa.
+    const closed = Array.from({ length: 7 }, (_, i) => `agent-closed-${i}`);
+    const f = twoProjects({ agents: { "agent-term": terminal("term", "web"),
+      ...Object.fromEntries(closed.map((id) => [id, { state: "closed" }])) },
+    runs: closed.map((agentId) => runOf({ agentId, name: "worker", projectId: "qa" })) });
+    for (const target of ["site/worker", "checks/worker"]) {
+      const { refusal: refused, sendExactSession } = await unlisted(target, [], f);
+      expect(refused.split("\n")[0]).toBe(`9 Runs are named worker, too many to read which are in project ` +
+        `${target.split("/")[0]} now. Retry with one of them:`);
+      expect(refused).toContain("    dure send agent-term\n");
+      expect(refused).toContain("    dure send agent-web\n");
+      expect(sendExactSession).not.toHaveBeenCalled();
+    }
+    expect(f.operations()).not.toContain("agent_runtime.projection.inspect");
+  });
+
+  it("selects none, listing them, when more Runs share the name than one page holds", async () => {
+    const older = Array.from({ length: 64 }, (_, i) => runOf({ agentId: `agent-old-${String(i).padStart(2, "0")}`,
+      name: "worker", projectId: "qa" }));
+    const f = twoProjects({ answers: { "agent_spawn.list": { schemaVersion: 1, runs: older, nextCursor: older.at(-1).operationId } } });
+    const { refusal: refused } = await unlisted("site/worker", [], f);
+    expect(refused.split("\n")[0])
+      .toBe("More than 64 Runs are named worker, too many to read which are in project site now. Retry with one of them:");
+  });
+
+  it("selects none while it cannot read where one of the Runs is now", async () => {
+    // agent-term (started in qa, maybe moved since) cannot be read; agent-web runs in web.
+    const f = twoProjects({ answers: { "agent_runtime.projection.inspect": (request) => (request.body.agentId === "agent-term"
+      ? new BackendTransportError("backend_transport_timeout") : runtimeOf(request.body.agentId, terminal("web", "web"))) } });
+    const site = await unlisted("site/worker", [], f);
+    expect(site.refusal.split("\n")).toEqual([
+      "Where some Runs named worker are now cannot be read, so site/worker may select any of these. Retry with one of them:",
+      "  worker\tqa\tunavailable", "    dure send agent-term",
+      "  worker\tweb\tstable", "    dure send agent-web",
+      "Nothing was sent.",
+    ]);
+    const checks = await unlisted("checks/worker", [], f);
+    expect(checks.refusal).toContain("so checks/worker may select any of these. Retry with one of them:\n" +
+      "  worker\tqa\tunavailable\n    dure send agent-term\nNothing was sent.");
+    expect(site.sendExactSession).not.toHaveBeenCalled();
+    expect(checks.sendExactSession).not.toHaveBeenCalled();
+    // A bare name lists both, and names the one it placed without a command
+    // that would refuse the same way.
+    const bare = await unlisted("worker", [], f);
+    expect(bare.refusal).toContain("  worker\tsite\tstable\n    dure send agent-web\n");
   });
 
   it("lists each candidate of a shared name with the project/name that selects it", async () => {

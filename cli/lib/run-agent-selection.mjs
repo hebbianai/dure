@@ -63,13 +63,17 @@ function agentProjectId(run, observation) {
   return observation?.projectionContext?.project?.projectId ?? run.projectId;
 }
 
-/** The project each Run's Agent is in now (agentProjectId), by Agent ID.
- * Runtime views are read for at most MAX_INSPECTED_CANDIDATES Runs; when
- * more share a name, each counts in the project it launched in. */
-async function agentProjects(runs, inspect) {
-  const views = runs.length > MAX_INSPECTED_CANDIDATES ? []
-    : await Promise.all(runs.map((entry) => inspect(entry.agentId)));
-  return new Map(runs.map((entry, i) => [entry.agentId, agentProjectId(entry, views[i]?.observation)]));
+/** Each Run that shares a name, with the project its Agent is in now
+ * (agentProjectId) and its runtime `state`. A Run has no `projectId` where
+ * that cannot be told: its runtime view cannot be read, or more Runs share the
+ * name than the CLI reads (MAX_INSPECTED_CANDIDATES), so none is read. */
+async function placeRuns(runs, inspect) {
+  if (runs.length > MAX_INSPECTED_CANDIDATES) return runs.map((entry) => ({ entry }));
+  return Promise.all(runs.map(async (entry) => {
+    const { observation } = await inspect(entry.agentId);
+    return { entry, state: runtimeStateLabel(observation),
+      ...(observation ? { projectId: agentProjectId(entry, observation) } : {}) };
+  }));
 }
 
 /** The names the backend's project records give its projects, by project
@@ -132,12 +136,21 @@ export async function selectRunRecord({
   if (!exact.length && matches.length > 1 && page.nextCursor === null && narrow) matches = await narrow(matches, inspect);
   if (matches.length > 1 || (matches.length === 1 && page.nextCursor !== null)) {
     return { error: { code: "run_selector_ambiguous",
-      message: `${page.nextCursor === null ? matches.length : "More than " + matches.length} Runs match ${selector}. Retry with one of them:`,
-      candidates: matches.map((entry) => ({ agentId: entry.agentId, name: entry.name, projectId: entry.projectId,
-        providerId: entry.providerId, operationId: entry.operationId, launchState: entry.launchState,
-        ...(entry.state ? { state: entry.state } : {}), retry: retry(entry.agentId) })) } };
+      message: `${runCount(matches, page)} Runs match ${selector}. Retry with one of them:`,
+      candidates: matches.map((entry) => runCandidate(entry, retry)) } };
   }
   return { run: matches[0] };
+}
+
+/** How many Runs a page holds, or that it holds only some of them. */
+const runCount = (runs, page) => (page.nextCursor === null ? `${runs.length}` : `More than ${runs.length}`);
+
+/** A Run as a candidate of a selector that names several, with the exact
+ * `retry(agentId)` command that selects only it. */
+function runCandidate(entry, retry) {
+  return { agentId: entry.agentId, name: entry.name, projectId: entry.projectId, providerId: entry.providerId,
+    operationId: entry.operationId, launchState: entry.launchState, ...(entry.state ? { state: entry.state } : {}),
+    retry: retry(entry.agentId) };
 }
 
 /** Runtime states of an Agent that exists now; a closed or never-started
@@ -214,9 +227,10 @@ function outsideWorkspace(selector, backend, workspaceId) {
 }
 
 /** The Runs among `runs`, which share a name, whose Agent is in a project
- * named `qualified.project` now (agentProjects), with the backend's project
- * `names`; or why `selector` names none. */
-async function inNamedProject({ runs, qualified, selector, backend, requestBackend, inspect }) {
+ * named `qualified.project` now (placeRuns), with the backend's project
+ * `names`; or why `selector` selects none. Where it cannot tell whether a Run
+ * is in that project, it selects none and lists each Run that may be. */
+async function inNamedProject({ runs, page, qualified, selector, retry, backend, requestBackend, inspect }) {
   const backendId = backend.profile.id;
   const { names, error } = await backendProjectNames({ backend, requestBackend });
   if (error) {
@@ -228,8 +242,19 @@ async function inNamedProject({ runs, qualified, selector, backend, requestBacke
     return { error: { code: "run_not_found", message: `No project on backend ${backendId} is named ` +
       `${qualified.project}. List them with ${dureCommandLine(["projects", "list", "--backend", backendId])}.` } };
   }
-  const projects = await agentProjects(runs, inspect);
-  const inProject = runs.filter((entry) => projectIds.has(projects.get(entry.agentId)));
+  // A partial page leaves Runs with the name unread, wherever they are.
+  const tooMany = page.nextCursor !== null || runs.length > MAX_INSPECTED_CANDIDATES;
+  const placed = (tooMany ? runs.map((entry) => ({ entry })) : await placeRuns(runs, inspect))
+    .filter(({ projectId }) => projectId === undefined || projectIds.has(projectId));
+  if (placed.some(({ projectId }) => projectId === undefined)) {
+    const unplaced = tooMany
+      ? `${runCount(runs, page)} Runs are named ${qualified.name}, too many to read which are in project ` +
+        `${qualified.project} now.`
+      : `Where some Runs named ${qualified.name} are now cannot be read, so ${selector} may select any of these.`;
+    return { error: { code: "run_selector_ambiguous", message: `${unplaced} Retry with one of them:`,
+      candidates: placed.map(({ entry, state }) => runCandidate({ ...entry, state }, retry)) } };
+  }
+  const inProject = placed.map(({ entry }) => entry);
   if (inProject.length === 0) {
     return { error: { code: "run_not_found",
       message: `No Agent named ${qualified.name} is in project ${qualified.project} on backend ${backendId}.` } };
@@ -241,18 +266,21 @@ async function inNamedProject({ runs, qualified, selector, backend, requestBacke
  * Agents when the backend names its projects: `project`, the name of the
  * project each one's Agent is in now, and `selector`, the project/name that
  * selects only that one. Projects come from the reads that resolve
- * project/name (agentProjects of every Run with the name), so a selector
- * shown selects its candidate. */
+ * project/name (placeRuns of every Run with the name), and a selector is
+ * offered only when each of those Runs was placed, so it selects its
+ * candidate. */
 async function withProjectNames({ candidates, namesakes, name, names, backend, requestBackend, inspect }) {
   const known = names ?? (await backendProjectNames({ backend, requestBackend })).names;
   if (!known) return candidates;
-  const projects = await agentProjects(namesakes, inspect);
-  const projectOf = (candidate) => (candidate.name === name ? known.get(projects.get(candidate.agentId)) : undefined);
-  const shared = (project) => candidates.filter((other) => projectOf(other) === project).length > 1;
+  const placed = await placeRuns(namesakes, inspect);
+  const projects = new Map(placed.map(({ entry, projectId }) => [entry.agentId, known.get(projectId)]));
+  const selectable = placed.every(({ projectId }) => projectId !== undefined);
+  const projectOf = (candidate) => (candidate.name === name ? projects.get(candidate.agentId) : undefined);
+  const unique = (project) => selectable && candidates.filter((other) => projectOf(other) === project).length === 1;
   return candidates.map((candidate) => {
     const project = projectOf(candidate);
     return project === undefined ? candidate
-      : { ...candidate, project, ...(shared(project) ? {} : { selector: `${project}/${name}` }) };
+      : { ...candidate, project, ...(unique(project) ? { selector: `${project}/${name}` } : {}) };
   });
 }
 
@@ -270,7 +298,9 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
   if (runs.length === 0 && named.length > 0) return outsideWorkspace(selector, backend, workspaceId);
   const inspect = runtimeReader(scope);
   const namesakes = runs.filter((entry) => entry.name === name);
-  const placed = qualified ? await inNamedProject({ runs: namesakes, qualified, selector, ...scope, inspect }) : { runs };
+  const placed = qualified
+    ? await inNamedProject({ runs: namesakes, page: listed.page, qualified, selector, retry, ...scope, inspect })
+    : { runs };
   if (placed.error) return placed;
   const selection = await selectRunRecord({ page: { ...listed.page, runs: placed.runs }, selector, retry, ...scope,
     narrow, inspect });

@@ -99,7 +99,8 @@ async function selectedAgentId({ selector, registry, workspaceId, backend, reque
     workspaceId,
     backend,
     requestBackend,
-    retry: (agentId) => ["transcript", agentId, "--backend", backend.profile.id],
+    retry: (agentId) => ["transcript", agentId, ...(workspaceId === undefined ? [] : ["--workspace", workspaceId]),
+      "--backend", backend.profile.id],
   });
   if (resolved.error) {
     const { code, message, candidates } = resolved.error;
