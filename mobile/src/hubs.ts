@@ -65,6 +65,20 @@ const LOST: ReadonlySet<string> = new Set([
  */
 export const PHONE_OUTDATED = "hub_phone_outdated";
 
+/** Failures that say nothing of the computer itself: the read never reached it. */
+const UNREACHED: ReadonlySet<string> = new Set(["hub_unreachable", "hub_computer_offline"]);
+
+/**
+ * A computer's last failure, by code, after a read that failed with `failure`
+ * (empty: it listed). A list this version can't read is the computer's own
+ * answer, and a read that never reached it says nothing new about that. So it
+ * stands until the computer lists or answers otherwise: Home keeps saying to
+ * update rather than turn to wait for it each time the network drops.
+ */
+export function lastHubFailure(previous: string | undefined, failure: string): string {
+  return previous === PHONE_OUTDATED && UNREACHED.has(failure) ? PHONE_OUTDATED : failure;
+}
+
 /** What Home knows about the paired computers whose sessions it can't list. */
 export interface UnreadHubs {
   /** Those not listed since the app started that can still answer; the app keeps asking them. */

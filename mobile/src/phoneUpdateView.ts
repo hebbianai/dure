@@ -3,7 +3,7 @@ import iconX from "./assets/icon-x.svg";
 import type { HubSessions } from "./allSessions";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
-import { phoneUpdateSource } from "./appStore";
+import { phoneUpdateSource, waitsForStore } from "./appStore";
 import type { UnreadHubs } from "./hubs";
 import {
 	type DismissiblePhoneUpdate,
@@ -23,7 +23,7 @@ export interface PhoneUpdateActions {
 /**
  * The line (#1923), in the quiet type of the silent computer's
  * (`renderSilentComputerNotice`): which computers have what this version
- * can't show, Update where this phone has a store, and a close unless it says
+ * can't show, Update where there is an update to go to, and a close unless it says
  * why a computer is missing.
  */
 function renderPhoneUpdateNotice(
@@ -66,5 +66,7 @@ export function renderPhoneUpdateLine(
 ): HTMLElement | undefined {
 	const source = phoneUpdateSource();
 	const notice = phoneUpdateNotice(hubs, outdated, source);
-	return notice && renderPhoneUpdateNotice(notice, source.page, actions);
+	// Update only where there is an update to go to.
+	const page = waitsForStore(source) ? undefined : source.page;
+	return notice && renderPhoneUpdateNotice(notice, page, actions);
 }

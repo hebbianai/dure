@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { hubListing, hubReach, hubTitle, placeLine, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
+import {
+  hubListing,
+  hubReach,
+  hubTitle,
+  lastHubFailure,
+  placeLine,
+  shownEndpoint,
+  sortHubs,
+  unreadHubs,
+} from "./hubs";
 import type { HubProbe, HubRow } from "./ipc";
 
 function hub(overrides: Partial<HubRow> = {}): HubRow {
@@ -90,6 +99,19 @@ describe("unreadHubs", () => {
         { hubId: "SHA256:b", hubLabel: "lab" },
       ],
     });
+  });
+});
+
+describe("lastHubFailure", () => {
+  /** A read that never reached the computer says nothing new about its list. */
+  it("keeps a list this version can't read until the computer lists or answers otherwise", () => {
+    for (const unreached of ["hub_unreachable", "hub_computer_offline"]) {
+      expect(lastHubFailure("hub_phone_outdated", unreached)).toBe("hub_phone_outdated");
+      expect(lastHubFailure(undefined, unreached)).toBe(unreached);
+    }
+    expect(lastHubFailure("hub_phone_outdated", "")).toBe("");
+    expect(lastHubFailure("hub_phone_outdated", "hub_not_this_machine")).toBe("hub_not_this_machine");
+    expect(lastHubFailure("hub_unreachable", "hub_phone_outdated")).toBe("hub_phone_outdated");
   });
 });
 

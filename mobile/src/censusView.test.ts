@@ -1004,29 +1004,37 @@ describe("phone update line", () => {
 
   /**
    * Nothing of a computer whose list this version can't read shows, so the
-   * line says why instead, on every tab and even before the store lists a newer
-   * phone, and keeps Update but not its close.
+   * line says why instead, on every tab and before the store lists a newer
+   * phone, without a close. Update waits for the store, as everywhere.
    */
   it("says which computers' sessions this version can't show, and stays", async () => {
     localStorage.clear();
     await storeLists("0.0.1");
     const opened: string[] = [];
     const unread = { awaiting: [], outdated: [{ hubId: "h3", hubLabel: "Mini" }] };
-    for (const desktop of ["Workspace", "Onchain"]) {
-      const screen = renderHomeScreen(model({ ...TWO_TABS, desktop, unread }), {
+    const draw = (desktop: string) =>
+      renderHomeScreen(model({ ...TWO_TABS, desktop, unread }), {
         ...noActions,
         openLink: (url) => opened.push(url),
         dismissPhoneUpdate: () => {
           throw new Error("this line stays");
         },
       });
-      const lines = screen.querySelectorAll(".phone-update");
-      expect([...lines].map((line) => line.querySelector(".phone-update__words")?.textContent)).toEqual([
-        `${t("home.phoneUpdate.unreadable.one", { computer: "Mini" })} ${t("home.phoneUpdate.update")}`,
-      ]);
+    const words = (screen: HTMLElement) =>
+      [...screen.querySelectorAll(".phone-update")].map((line) => line.querySelector(".phone-update__words")?.textContent);
+    for (const desktop of ["Workspace", "Onchain"]) {
+      const screen = draw(desktop);
+      expect(words(screen)).toEqual([t("home.phoneUpdate.unreadable.one", { computer: "Mini" })]);
       expect(screen.querySelector(".phone-update__close")).toBeNull();
-      screen.querySelector<HTMLButtonElement>(".phone-update__update")?.click();
     }
-    expect(opened).toEqual(["https://apps.apple.com/app/id6813029287", "https://apps.apple.com/app/id6813029287"]);
+
+    localStorage.clear();
+    await storeLists("99.0");
+    const screen = draw("Workspace");
+    expect(words(screen)).toEqual([
+      `${t("home.phoneUpdate.unreadable.one", { computer: "Mini" })} ${t("home.phoneUpdate.update")}`,
+    ]);
+    screen.querySelector<HTMLButtonElement>(".phone-update__update")?.click();
+    expect(opened).toEqual(["https://apps.apple.com/app/id6813029287"]);
   });
 });

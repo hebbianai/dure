@@ -5430,7 +5430,8 @@ describe("페어링한 컴퓨터", () => {
   /**
    * Its list is in a newer format than this phone reads. Only an update of the
    * phone reads it, so Home says that, even before the store lists the update,
-   * and neither waits for the computer nor sends the person to pair again.
+   * and neither waits for the computer nor sends the person to pair again. A
+   * read that then never reaches the computer changes none of that.
    */
   it("says to update the phone for a computer whose list it can't read", async () => {
     hubRows = [hubRow()];
@@ -5439,16 +5440,44 @@ describe("페어링한 컴퓨터", () => {
     appStoreVersion = packageMetadata.version;
     const root = await launch();
 
-    expect(root.textContent ?? "").not.toContain("Waiting for");
+    const said = () => {
+      expect(root.textContent ?? "").not.toContain("Waiting for");
+      expect(root.querySelector(".phone-update__close")).toBeNull();
+      expect(root.querySelector(".home__empty-body")?.textContent).not.toContain(t("연결하지 못했습니다"));
+      // Its sessions may be running: the empty screen does not say there are none.
+      expect(root.querySelector(".home__empty-body")?.textContent).toContain(
+        "Sessions appear here once Dure on this phone is updated.",
+      );
+      expect(root.querySelector(".home__empty")?.textContent).not.toContain("No sessions are running");
+    };
+    // Nothing to update to yet: the words, without Update.
     expect(root.querySelector(".phone-update__words")?.textContent).toBe(
-      "This version of Dure can't show the sessions on 맥북. Update",
+      "This version of Dure can't show the sessions on 맥북.",
     );
-    expect(root.querySelector(".phone-update__close")).toBeNull();
-    // Its sessions may be running: the empty screen does not say there are none.
-    expect(root.querySelector(".home__empty-body")?.textContent).toContain(
-      "Sessions appear here once Dure on this phone is updated.",
+    said();
+
+    hubOpenError = { code: "hub_unreachable", message: "lost" };
+    pick(root, ".home__refresh").click();
+    await settle();
+    expect(root.querySelector(".phone-update__words")?.textContent).toBe(
+      "This version of Dure can't show the sessions on 맥북.",
     );
-    expect(root.querySelector(".home__empty")?.textContent).not.toContain("No sessions are running");
+    said();
+
+    // A day later the store lists the update; the app reads it back in front.
+    appStoreVersion = "99.0";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+      expect(root.querySelector(".phone-update__words")?.textContent).toBe(
+        "This version of Dure can't show the sessions on 맥북. Update",
+      );
+      said();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says once that a computer has features this version can't show, until it serves newer ones", async () => {

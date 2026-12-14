@@ -15,7 +15,8 @@
  * A computer whose list this version can't read at all (`unreadHubs`) shows
  * nothing of its own, so the line says that instead, for those computers. It
  * neither waits for the store nor goes away: it is why the computer is
- * missing from Home, not an offer.
+ * missing from Home. Its Update waits for the store like the rest
+ * (`renderPhoneUpdateLine`).
  */
 
 import { type PhoneUpdateSource, waitsForStore } from "./appStore";
