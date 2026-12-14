@@ -14,7 +14,7 @@
  */
 
 import type { FinishedCard } from "./homeProjection";
-import type { ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
+import type { ConversationCursor, ipc } from "./ipc";
 import { chatBlocks, type ChatInline } from "./chatMarkdown";
 
 /** Longer first lines are cut here; the card shows one line anyway. */
@@ -45,14 +45,11 @@ interface Entry {
 }
 
 /**
- * @param read asks the card's computer for its conversation's final response.
+ * @param transcript asks a computer for a conversation's transcript.
  * @param changed is told, after a read lands, that `lines()` changed.
  */
 export function createFinalResponseReader(options: {
-	readonly read: (
-		card: FinishedCard,
-		after: ConversationCursor | undefined,
-	) => Promise<ConversationTranscriptAnswer>;
+	readonly transcript: (typeof ipc)["hubConversationTranscript"];
 	readonly changed: () => void;
 }): FinalResponseReader {
 	const entries = new Map<string, Entry>();
@@ -65,9 +62,11 @@ export function createFinalResponseReader(options: {
 	};
 
 	function read(entry: Entry): void {
-		const { key } = entry.card;
+		const { key, source } = entry.card;
+		const { box_id, workspace_id, session_id } = source.session;
+		const target = { boxId: box_id, workspaceId: workspace_id, sessionId: session_id };
 		entry.reading = true;
-		void options.read(entry.card, entry.cursor).then(
+		void options.transcript(source.hubId, target, entry.cursor, 0).then(
 			(answer) => {
 				if (disposed || entries.get(key) !== entry) return;
 				entry.reading = false;
