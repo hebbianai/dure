@@ -93,9 +93,11 @@ const TERMINAL_WAIT_TEXT: Readonly<
 /** The activity in words, with a program's own words as a quiet second
  * line. Program text never reads as Dure's: it is quoted under Dure's line,
  * or attributed. A prompt is labelled as what was asked, so it never reads
- * as the agent's own words. */
+ * as the agent's own words. A `count` stands after the text and is never
+ * cut with it, such as how many more questions there are. */
 function activityText(activity: AgentRowActivity): {
 	readonly text: string;
+	readonly count?: string;
 	readonly quote?: string;
 } {
 	switch (activity.kind) {
@@ -107,6 +109,13 @@ function activityText(activity: AgentRowActivity): {
 							summary: activity.summary,
 						})
 					: t("agents.row.approval", { tool: activity.toolName }),
+			};
+		case "question":
+			return {
+				text: t("agents.row.asks", { question: activity.question }),
+				...(activity.more > 0
+					? { count: t("agents.row.asksMore", { n: activity.more }) }
+					: {}),
 			};
 		case "terminal_wait": {
 			const copy = TERMINAL_WAIT_TEXT[activity.reason];
@@ -322,13 +331,18 @@ export function AgentRow({
 					</span>
 				)}
 				{activity && (
-					<span
-						className={cn(
-							"text-meta leading-4 [overflow-wrap:anywhere] text-muted-foreground",
-							ACTIVITY_CLAMP[variant],
+					<span className="flex min-w-0 items-end gap-1 text-meta leading-4 text-muted-foreground">
+						<span
+							className={cn(
+								"min-w-0 [overflow-wrap:anywhere]",
+								ACTIVITY_CLAMP[variant],
+							)}
+						>
+							{activity.text}
+						</span>
+						{activity.count && (
+							<span className="shrink-0">{activity.count}</span>
 						)}
-					>
-						{activity.text}
 					</span>
 				)}
 				{activity?.quote && (

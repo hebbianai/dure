@@ -7,6 +7,7 @@ import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { t } from "@/lib/i18n";
@@ -56,6 +57,7 @@ vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	useComposerDrafts.setState(useComposerDrafts.getInitialState(), true);
 });
 
 const MINA: TeamPrincipal = { kind: "person", id: "mina", name: "Mina", handle: "mina" };
@@ -971,6 +973,7 @@ describe("the Channels view", () => {
 		const { rerender } = render(shown());
 		const typed = composer();
 		if (!typed) throw new Error("no composer");
+		act(() => typed.focus());
 		fireEvent.change(typed, { target: { value: "half a thought" } });
 		expect(screen.getByRole("button", { name: t("team.unsent.tryAgain") })).toBeTruthy();
 
@@ -981,7 +984,11 @@ describe("the Channels view", () => {
 		expect(screen.queryByRole("button", { name: t("team.unsent.tryAgain") })).toBeNull();
 
 		rerender(shown());
-		expect((composer() as HTMLTextAreaElement).value).toBe("half a thought");
+		const back = composer() as HTMLTextAreaElement;
+		expect(back.value).toBe("half a thought");
+		// Another field now: the person goes on where the words end.
+		act(() => back.focus());
+		expect(back.selectionStart).toBe("half a thought".length);
 	});
 
 	it("sends no answer and no edit from a closed conversation, and keeps the edit", () => {
@@ -1098,6 +1105,19 @@ describe("the Channels view", () => {
 		withHostShowing({ organization: { membershipConflict: true, leftOut: true } });
 		expect(said()).toEqual([t("team.host.members"), t("team.host.leftOut")]);
 		expect(composer()).toBeTruthy();
+	});
+
+	it("says what a host restored from an earlier copy is missing in place of the line that it has other members", () => {
+		withHostShowing({
+			organization: {
+				membershipConflict: true,
+				restored: { lost: [{ kind: "leave", person: { principal: "prn-bo", handle: "bo" } }] },
+			},
+		});
+		// Only its heading is a live region; the rest is read where it is.
+		expect(said()).toEqual([t("team.restore.heading")]);
+		expect(screen.getByRole("button", { name: t("team.restore.changes.one") })).toBeTruthy();
+		expect(screen.queryByText(t("team.host.members"))).toBeNull();
 	});
 
 	it("asks an owner to check, not to ask an owner", () => {

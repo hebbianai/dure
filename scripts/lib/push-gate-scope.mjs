@@ -438,6 +438,10 @@ function scopesForKnownPath(path) {
     return ["frontend"];
   }
 
+  // The CLI's SSH reference tests read the backend client's vectors too.
+  if (path.startsWith("crates/dure-app/backend-client/testdata/")) {
+    return ["app-core", "desktop", "frontend", "script-tests"];
+  }
   if (path.startsWith("crates/dure-app/")) {
     const scopes = ["app-core", "desktop", "frontend"];
     if (HMUX_LINKED_DURE_APP_PREFIXES.some((prefix) => path.startsWith(prefix))) {
@@ -482,10 +486,11 @@ function scopesForKnownPath(path) {
   if (path.startsWith("crates/dure-hub-client/")) {
     return ["app-core", "desktop", "hub-client", "team-qa"];
   }
-  // QA only: no product links the team scenarios. The control plane takes them
-  // as a *dev*-dependency and runs them against the real backend.
+  // QA only: no product links the team scenarios. The control plane and the
+  // desktop take them as a *dev*-dependency: one runs them against the real
+  // backend, the other has its app meet their scripted host.
   if (path.startsWith("crates/dure-team-qa/")) {
-    return ["app-core", "team-qa"];
+    return ["app-core", "desktop", "team-qa"];
   }
   // The relay is a separately deployed service and no shipped product code
   // links it. The phone hub, the hub client, the team scenarios and the

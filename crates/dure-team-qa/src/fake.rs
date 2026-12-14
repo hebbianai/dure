@@ -80,6 +80,8 @@ pub enum Fault {
     NeverQuiet,
     /// A watch whose client never pings is kept.
     KeepsSilentWatch,
+    /// A watch whose client never pings is ended in half the time it has.
+    HurriesSilentWatch,
     /// A request is served whatever it `requires`.
     IgnoresRequires,
     /// The hello lists only what an older contract had: none of the
@@ -476,7 +478,11 @@ impl Shared {
             if superseded {
                 return session.close();
             }
-            if heard.elapsed() >= clocks.ping_timeout && self.fault != Fault::KeepsSilentWatch {
+            let allowed = match self.fault {
+                Fault::HurriesSilentWatch => clocks.ping_timeout / 2,
+                _ => clocks.ping_timeout,
+            };
+            if heard.elapsed() >= allowed && self.fault != Fault::KeepsSilentWatch {
                 return session.close();
             }
             if wrote.elapsed() >= clocks.quiet && self.fault != Fault::NeverQuiet {

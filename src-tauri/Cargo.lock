@@ -1420,6 +1420,7 @@ dependencies = [
  "dure-agent-transcripts",
  "dure-app",
  "dure-app-sqlite",
+ "dure-backend-client",
  "dure-git-checkout",
  "dure-hub-client",
  "dure-hub-protocol",
@@ -1431,6 +1432,7 @@ dependencies = [
  "dure-session-runtime",
  "dure-source-control",
  "dure-team",
+ "dure-team-qa",
  "fs2",
  "getrandom 0.4.3",
  "gtk",
@@ -1526,6 +1528,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "dure-backend-client"
+version = "0.1.0"
+dependencies = [
+ "dure-app-protocol",
+ "getrandom 0.4.3",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "tokio",
 ]
 
@@ -1705,6 +1721,19 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "unicode-security",
+]
+
+[[package]]
+name = "dure-team-qa"
+version = "0.1.0"
+dependencies = [
+ "dure-hub-client",
+ "dure-hub-protocol",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

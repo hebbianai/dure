@@ -24,6 +24,7 @@ import { createUnsentChanges } from "@/lib/team/client/unsentChanges";
 import {
 	noteChecked,
 	applyWatched,
+	conflictBegan,
 	emptyWorkspace,
 	type FollowUps,
 	followUps,
@@ -41,6 +42,7 @@ import type {
 	PrincipalId,
 	TeamNotDelivered,
 	TeamOutcome,
+	TeamRestored,
 } from "@/lib/team/teamModel";
 
 /** How many messages one read asks for. */
@@ -106,6 +108,10 @@ interface Watching {
 /** How long to wait before reading again after a host that could not be
  * reached, doubling up to the longest. */
 const RETRY_MS = 1_000;
+/** How soon who is in is read again while this app gives a host that went
+ * back what it lost: its sender takes a turn every two seconds, and ends
+ * within a few minutes. */
+const SENDING_MS = 15_000;
 
 /** A place the person read: a conversation up to a message. */
 export interface ReadMark {
@@ -131,7 +137,18 @@ export interface TeamClientState {
 
 export function createTeamClientStore(
 	client: TeamClient,
-	options: { retryMs?: number; busyMs?: number; readMarkMs?: number; visibility?: PageVisibility } = {},
+	options: {
+		retryMs?: number;
+		busyMs?: number;
+		readMarkMs?: number;
+		/** How soon who is in is read again while this app says it gives a
+		 * host that went back what it lost. */
+		sendingMs?: number;
+		/** Told of every people answer taken, with what it tells of a host
+		 * that went back (none where it tells nothing). */
+		onPeople?(organization: OrganizationId, restored: TeamRestored | undefined): void;
+		visibility?: PageVisibility;
+	} = {},
 ) {
 	const retryMs = options.retryMs ?? RETRY_MS;
 	const busyMs = options.busyMs ?? BUSY_WAIT_MS;
@@ -155,6 +172,23 @@ export function createTeamClientStore(
 	const stopWatching = () => {
 		for (const watch of watching.values()) watch.stop();
 		watching.clear();
+		for (const timer of whileSending.values()) clearTimeout(timer);
+		whileSending.clear();
+	};
+	/** While this app gives a host that went back what it lost, who is in is
+	 * read again now and then: the giving can end with nothing the host's
+	 * log tells of, and the window would say it goes on. */
+	const whileSending = new Map<OrganizationId, ReturnType<typeof setTimeout>>();
+	const readAgainWhileSending = (organization: OrganizationId) => {
+		if (whileSending.has(organization) || !state.workspaces.get(organization)?.restored?.sending) return;
+		const mine = generation;
+		const timer = setTimeout(() => {
+			whileSending.delete(organization);
+			const watch = watching.get(organization);
+			if (mine !== generation || !watch || watch.stopped) return;
+			void people.changed(organization, () => mine === generation && !watch.stopped);
+		}, options.sendingMs ?? SENDING_MS);
+		whileSending.set(organization, timer);
 	};
 	const set = (next: TeamClientState) => {
 		state = next;
@@ -253,8 +287,12 @@ export function createTeamClientStore(
 					...owed,
 					conversations: owed.conversations && !(acrossGap && asked.read !== "conversations"),
 					// Asked for when the event came, and no older answer is
-					// taken over that one (`peopleReads`).
-					people: false,
+					// taken over that one (`peopleReads`); but a read that
+					// first found the host showing another membership asks
+					// who is in, and what it lost.
+					people:
+						asked.read !== "people" &&
+						conflictBegan(held, "checked" in answer ? answer.checked : undefined),
 				};
 				// A place read here that the answer has not caught up with stays.
 				return marks
@@ -265,6 +303,10 @@ export function createTeamClientStore(
 					);
 			});
 			if (due) enqueue(organization, due);
+			if (asked.read === "people" && answer.answer === "people") {
+				options.onPeople?.(organization, answer.restored);
+				readAgainWhileSending(organization);
+			}
 		}
 		return answer;
 	};
@@ -520,7 +562,10 @@ export function createTeamClientStore(
 			const after = state.workspaces.get(organization);
 			// What is due is judged against what was held before the batch:
 			// a conversation the list did not know yet, a root it holds.
-			if (before) enqueue(organization, followUps(before, watched.events));
+			if (before) {
+				const owed = followUps(before, watched.events);
+				enqueue(organization, { ...owed, people: owed.people || conflictBegan(before, watched.checked) });
+			}
 			if (watched.gap) void reread(organization, watch, mine);
 			if (before && after) {
 				for (const listener of watchedListeners) listener({ organization, before, watched, after });

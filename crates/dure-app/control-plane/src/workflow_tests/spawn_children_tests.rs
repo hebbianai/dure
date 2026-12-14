@@ -309,3 +309,62 @@ async fn a_parent_lists_only_its_own_runs_and_reads_only_launched_ones() {
         );
     }
 }
+
+/// A chat child whose provider session ended reads `exited`, as `dure ls`
+/// shows its session, whatever the conversation said before, until a
+/// relaunched provider starts again.
+#[tokio::test]
+async fn a_chat_child_whose_session_ended_reads_exited_until_it_starts_again() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let binding = move_child_to_chat(&state, &child.plan.agent_id).await;
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    chat.commit(
+        &state,
+        vec![
+            chat.lifecycle("ready-1", AgentTimelineLifecycleStateV1::SessionReady),
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    let finished = settlement(&state).await;
+    assert_eq!(finished["state"], "turn_completed");
+    let sequence = finished["turnCompletedSequence"].clone();
+
+    let status = json!({ "reason": "sdk_stream_failed:initialize_cwd_mismatch" });
+    chat.commit(&state, vec![chat.session_ended("exited-1", status)])
+        .await;
+    assert_eq!(
+        settlement(&state).await,
+        json!({ "state": "exited", "turnCompletedSequence": sequence })
+    );
+
+    // A relaunched provider ends that episode.
+    chat.commit(
+        &state,
+        vec![chat.lifecycle("ready-2", AgentTimelineLifecycleStateV1::SessionReady)],
+    )
+    .await;
+    assert_eq!(settlement(&state).await["state"], "turn_completed");
+
+    // A session that ends inside a turn no longer reads as working.
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-2", AgentTimelineMessageRoleV1::User, "And #13"),
+            chat.lifecycle("started-2", AgentTimelineLifecycleStateV1::TurnStarted),
+        ],
+    )
+    .await;
+    assert_eq!(settlement(&state).await["state"], "working");
+    let status = json!({ "code": 76, "signal": null });
+    chat.commit(&state, vec![chat.session_ended("exited-2", status)])
+        .await;
+    assert_eq!(settlement(&state).await["state"], "exited");
+}

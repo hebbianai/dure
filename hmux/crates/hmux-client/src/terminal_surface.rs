@@ -2588,6 +2588,7 @@ mod tests {
                 dialog_name: Some("approve Bash: ls".into()),
                 whole: true,
             })),
+            question_request: None,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
