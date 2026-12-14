@@ -38,16 +38,17 @@ function headless({ agents = {}, runs = [], ...rest } = {}) {
 }
 
 /** findUnlistedTarget, then sendThroughBackend, as dure send runs them,
- * with a recording exact-Session writer. */
+ * with a recording exact-Session writer. A refusal is its sentence, and
+ * `failure` the SendFailure that states it. */
 async function unlisted(target, args = [], f = headless(), environment = {}) {
   const sendExactSession = vi.fn(async (sessionId, _text, opts) =>
     ({ sessionId, workspaceId: opts.workspace, receipt: { atomic: true } }));
   const opts = parseOpts([...args, "hello"]);
   const scope = { backend: f.backend, requestBackend: f.requestBackend };
   const found = await findUnlistedTarget(target, opts, { ...scope, environment });
-  if (found.refusal) return { refusal: found.refusal, sendExactSession, f };
+  if (found.refusal) return { refusal: found.refusal.message, failure: found.refusal, sendExactSession, f };
   const sent = await sendThroughBackend(found.agent, "hello", opts, { ...scope, sendExactSession });
-  return { ...sent, sendExactSession, f };
+  return { ...sent, refusal: sent.refusal?.message, failure: sent.refusal, sendExactSession, f };
 }
 
 const termWrite = ["session-term", "hello", expect.objectContaining({ workspace: "workspace-term" })];
