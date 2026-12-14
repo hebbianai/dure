@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
 
-use crate::account_usage_collector::{AccountUsageReader, UsageAccount};
+use crate::account_usage_collector::{AccountUsageReader, RenewalRun, UsageAccount};
 use crate::login_identity::{
     claude_oauth_login, credential_file_stamp, read_claude_stored_login, StoredLoginStamp,
 };
@@ -89,6 +89,22 @@ impl AccountUsageReader for ClaudeUsage {
 
     const RENEWABLE: Option<&'static str> = Some(LOGIN_EXPIRED);
 
+    /// Whether a Claude Code process runs on this account's login now: two
+    /// renewals at once could race for its refresh token.
+    async fn login_in_use<'a>(
+        home: &'a Path,
+        account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> bool {
+        let selected = account.credential_id.is_some().then(|| directory.to_path_buf());
+        let home = home.to_path_buf();
+        tauri::async_runtime::spawn_blocking(move || {
+            claude_processes_use(selected.as_deref(), &home)
+        })
+        .await
+        .unwrap_or(true)
+    }
+
     /// Claude Code renews the login itself, as one more Claude Code process
     /// on it; Dure never handles its tokens. A renewal that fails leaves the
     /// check failing as before.
@@ -97,8 +113,13 @@ impl AccountUsageReader for ClaudeUsage {
         home: &'a Path,
         account: &'a UsageAccount,
         directory: &'a Path,
-    ) {
-        let _ = renew_login(home, account, directory).await;
+    ) -> RenewalRun {
+        renew_login(home, account, directory)
+            .await
+            .unwrap_or_else(|error| RenewalRun {
+                exit_code: None,
+                error: Some(error),
+            })
     }
 
     async fn read<'a>(
@@ -173,7 +194,7 @@ async fn renew_login(
     home: &Path,
     account: &UsageAccount,
     directory: &Path,
-) -> Result<(), &'static str> {
+) -> Result<RenewalRun, &'static str> {
     let shell_home = home.to_path_buf();
     let resolved = tauri::async_runtime::spawn_blocking(move || {
         crate::provider_preflight::resolve_login_command_environment(
@@ -249,7 +270,7 @@ async fn run_renewal(
     environment: BTreeMap<String, String>,
     directory: &Path,
     timeout: Duration,
-) -> Result<(), &'static str> {
+) -> Result<RenewalRun, &'static str> {
     let mut command = hebbian_bounded_process::CommandSpec::new(executable);
     command
         .args(RENEWAL_COMMAND)
@@ -259,10 +280,95 @@ async fn run_renewal(
     for (name, value) in environment {
         command.env(name, value);
     }
-    hebbian_bounded_process::run_async(&command, timeout, RENEWAL_OUTPUT_BYTES, tokio::time::sleep)
-        .await
-        .map(|_| ())
-        .map_err(|_| "claude_usage_renewal_failed")
+    match hebbian_bounded_process::run_async(
+        &command,
+        timeout,
+        RENEWAL_OUTPUT_BYTES,
+        tokio::time::sleep,
+    )
+    .await
+    {
+        Ok(output) => Ok(RenewalRun {
+            exit_code: output.status.code(),
+            error: None,
+        }),
+        Err(hebbian_bounded_process::CommandFailure::Timeout(_)) => {
+            Err("claude_usage_renewal_timeout")
+        }
+        Err(hebbian_bounded_process::CommandFailure::ProgramNotFound) => {
+            Err("claude_usage_renewal_claude_unavailable")
+        }
+        Err(_) => Err("claude_usage_renewal_failed"),
+    }
+}
+
+/// Whether a Claude Code process runs on the login `selected` names (a
+/// registered account's config directory; `None` is Claude Code's default
+/// login under `home`). A Claude Code process whose environment cannot be
+/// read might use it.
+fn claude_processes_use(selected: Option<&Path>, home: &Path) -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    // Without a view of the running processes, any might use the login.
+    let Ok(mut system) = System::new() else {
+        return true;
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always)
+            .with_environ(UpdateKind::Always),
+    );
+    let own = std::process::id();
+    system.processes().values().any(|process| {
+        process.pid().as_u32() != own
+            && is_claude_program(process.name(), process.exe(), process.cmd())
+            && selects_login(process.environ(), selected, home)
+    })
+}
+
+/// Whether a process runs Claude Code: its native program, named `claude`,
+/// or the package's script under a runtime.
+fn is_claude_program(
+    name: &std::ffi::OsStr,
+    exe: Option<&Path>,
+    cmd: &[std::ffi::OsString],
+) -> bool {
+    let named_claude = |path: &Path| path.file_name().is_some_and(|name| name == "claude");
+    name == "claude"
+        || exe.is_some_and(named_claude)
+        || cmd.iter().take(2).any(|argument| {
+            let argument = Path::new(argument);
+            named_claude(argument) || argument.to_string_lossy().contains("claude-code")
+        })
+}
+
+/// Whether a Claude Code process with `environment` uses the login
+/// `selected` names: the config directory its state root names, or the
+/// default login under `home` without one. An environment that could not be
+/// read (empty) might name either.
+fn selects_login(environment: &[std::ffi::OsString], selected: Option<&Path>, home: &Path) -> bool {
+    if environment.is_empty() {
+        return true;
+    }
+    let Some(policy) = dure_app::provider_credential_environment_policy_v1(ClaudeUsage::PROVIDER)
+    else {
+        return true;
+    };
+    let root = environment.iter().find_map(|entry| {
+        let (name, value) = entry.to_str()?.split_once('=')?;
+        policy.state_roots().contains(&name).then(|| PathBuf::from(value))
+    });
+    let same = |left: &Path, right: &Path| match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    };
+    match (root, selected) {
+        (Some(root), Some(selected)) => same(&root, selected),
+        (Some(root), None) => same(&root, &ClaudeUsage::default_directory(home)),
+        (None, selected) => selected.is_none(),
+    }
 }
 
 /// The stored login's OAuth access token while it is still valid.
@@ -762,9 +868,13 @@ mod tests {
             "CLAUDE_CONFIG_DIR".to_owned(),
             directory.to_string_lossy().into_owned(),
         )]);
-        run_renewal(&claude, environment, &directory, Duration::from_secs(10))
-            .await
-            .unwrap();
+        assert_eq!(
+            run_renewal(&claude, environment, &directory, Duration::from_secs(10)).await,
+            Ok(RenewalRun {
+                exit_code: Some(0),
+                error: None
+            })
+        );
         assert_eq!(
             std::fs::read_to_string(directory.join("ran")).unwrap(),
             format!(
@@ -779,9 +889,126 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(
             run_renewal(&stuck, path, &directory, Duration::from_millis(200)).await,
-            Err("claude_usage_renewal_failed")
+            Err("claude_usage_renewal_timeout")
+        );
+        assert_eq!(
+            run_renewal(
+                &root.path().join("missing"),
+                BTreeMap::new(),
+                &directory,
+                Duration::from_secs(10)
+            )
+            .await,
+            Err("claude_usage_renewal_claude_unavailable")
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Claude Code runs as its native program or as the package's script.
+    #[test]
+    fn claude_code_is_known_by_its_program() {
+        use std::ffi::{OsStr, OsString};
+        let cmd = |arguments: &[&str]| arguments.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(is_claude_program(OsStr::new("claude"), None, &[]));
+        assert!(is_claude_program(
+            OsStr::new("2.1.346"),
+            Some(Path::new("/opt/claude-code/2.1.346/claude")),
+            &[]
+        ));
+        assert!(is_claude_program(
+            OsStr::new("node"),
+            Some(Path::new("/usr/bin/node")),
+            &cmd(&["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"])
+        ));
+        assert!(!is_claude_program(
+            OsStr::new("zsh"),
+            Some(Path::new("/bin/zsh")),
+            &cmd(&["zsh", "-c", "claude"])
+        ));
+    }
+
+    /// A Claude Code process uses the login its state root names, or the
+    /// default login without one; one whose environment cannot be read
+    /// might use any.
+    #[test]
+    fn a_claude_code_process_uses_the_login_its_config_directory_names() {
+        use std::ffi::OsString;
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let work = home.join(".dure/accounts/claude-work");
+        let other = home.join(".dure/accounts/claude-other");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let environment = |root: Option<&Path>| {
+            let mut environment = vec![OsString::from("PATH=/usr/bin")];
+            if let Some(root) = root {
+                environment.push(format!("CLAUDE_CONFIG_DIR={}", root.display()).into());
+            }
+            environment
+        };
+        assert!(selects_login(&environment(Some(&work)), Some(&work), home));
+        assert!(!selects_login(&environment(Some(&other)), Some(&work), home));
+        assert!(!selects_login(&environment(None), Some(&work), home));
+        assert!(selects_login(&environment(None), None, home));
+        assert!(selects_login(
+            &environment(Some(&home.join(".claude"))),
+            None,
+            home
+        ));
+        assert!(!selects_login(&environment(Some(&work)), None, home));
+        // A path spelled another way names the same directory.
+        assert!(selects_login(
+            &environment(Some(&work.join("../claude-work"))),
+            Some(&work),
+            home
+        ));
+        assert!(selects_login(&[], Some(&work), home));
+    }
+
+    /// A running Claude Code is found by its program and the config
+    /// directory in its environment.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_claude_code_on_the_login_is_found() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let work = home.join(".dure/accounts/claude-work");
+        let other = home.join(".dure/accounts/claude-other");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        // A program named claude that forks nothing: `sleep` under that name.
+        let sleep = ["/bin/sleep", "/usr/bin/sleep"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file())
+            .unwrap();
+        let claude = home.join("claude");
+        std::fs::copy(sleep, &claude).unwrap();
+        let mut child = std::process::Command::new(&claude)
+            .arg("30")
+            .env_clear()
+            .env("CLAUDE_CONFIG_DIR", &work)
+            .spawn()
+            .unwrap();
+        // A process caught while it starts reads as might-be-in-use, so
+        // each answer is awaited rather than read once.
+        let settles_to = |selected: &Path, expected: bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let found = claude_processes_use(Some(selected), home);
+                if found == expected || std::time::Instant::now() >= deadline {
+                    return found == expected;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        let found = settles_to(&work, true);
+        let other_clear = settles_to(&other, false);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(found);
+        assert!(other_clear);
     }
 
     /// One local HTTP exchange: returns the request head it received.

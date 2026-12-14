@@ -646,7 +646,7 @@ printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":21,"rese
             captured_at: Some(100),
             attempted_at: Some(100),
             error: None,
-            renewal_requested_at: None,
+            renewal: None,
             reading: CodexUsageReading {
                 rate_limit_resets_available: None,
                 rate_limits: vec![CodexPolledRateLimit {
