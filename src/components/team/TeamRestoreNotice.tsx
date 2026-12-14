@@ -165,13 +165,6 @@ export function TeamRestoreNotice({
 			</div>
 			{shown.cannotTell && <p className="m-0 text-muted-foreground">{t("team.restore.cannotTell")}</p>}
 			{status && <p className="m-0 text-muted-foreground">{t(status)}</p>}
-			<TeamSignAgain
-				own={shown.own}
-				noOwnerLeft={shown.noOwnerLeft}
-				workspace={workspace}
-				manages={manages}
-				onSign={onSign}
-			/>
 			{open && count > 0 && (
 				<>
 					<ul
@@ -204,6 +197,14 @@ export function TeamRestoreNotice({
 					)}
 				</>
 			)}
+			{/* The person's own changes, after the list the disclosure opens. */}
+			<TeamSignAgain
+				own={shown.own}
+				noOwnerLeft={shown.noOwnerLeft}
+				workspace={workspace}
+				manages={manages}
+				onSign={onSign}
+			/>
 			{notice && <TeamInlineNotice notice={notice} />}
 		</div>
 	);
