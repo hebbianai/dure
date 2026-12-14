@@ -326,3 +326,20 @@ it("asks the Hubs again for a read after this phone changed something, joining n
   await settle();
   expect(state.hubSessions.fast.sessions.map((row) => row.session_id)).toEqual(["changed"]);
 });
+
+it("hands a computer's servers back to the phone's census when it stops answering, once", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  await census.refresh();
+  expect(state.hubSessions.fast.reachable).toBe(true);
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
+
+  native.hubOpen.mockRejectedValue({ code: "hub_computer_offline" });
+  await census.hubs();
+  await settle();
+  expect(state.hubSessions.fast.reachable).toBe(false);
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
+
+  await census.hubs();
+  await settle();
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
+});

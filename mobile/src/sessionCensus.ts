@@ -274,6 +274,9 @@ export function createSessionCensus(options: {
       if (explicit || JSON.stringify(patch) !== JSON.stringify({
         hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
+      // A computer that stopped answering no longer lists its servers for this
+      // phone: they go back to the phone's own census now, not at the next pull.
+      if (!probe && current.hubSessions[hub.id]?.reachable === true) void serverFlight.request();
     }));
   }
 
