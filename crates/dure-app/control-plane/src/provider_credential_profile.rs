@@ -906,9 +906,9 @@ where
             Some(registration) => registration.profile_directory_name.clone(),
             None => ProviderCredentialProfileDirectoryNameV1::new(&provider_id, &body.account_id)
                 .map_err(|_| ProviderCredentialLaunchFailureV1 {
-                    error: ProviderCredentialProfileErrorV1::RequestInvalid,
-                    detail: Some("provider_account_not_found".into()),
-                })?,
+                error: ProviderCredentialProfileErrorV1::RequestInvalid,
+                detail: Some("provider_account_not_found".into()),
+            })?,
         };
         // A sign-in running there would write its login into the folder after
         // it is gone.
@@ -1866,7 +1866,10 @@ mod tests {
                 _provider_id: &'a ProviderIdV1,
                 name: &'a ProviderCredentialProfileDirectoryNameV1,
             ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
-                self.0.lock().unwrap().push(format!("sign out {}", name.as_str()));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("sign out {}", name.as_str()));
                 Box::pin(async { Some(true) })
             }
 
@@ -1926,7 +1929,10 @@ mod tests {
         };
 
         assert_eq!(
-            remove("codex", "codex-work").await.err().and_then(|failure| failure.detail),
+            remove("codex", "codex-work")
+                .await
+                .err()
+                .and_then(|failure| failure.detail),
             Some("provider_account_remove_unsupported".into())
         );
         assert!(preparer.0.lock().unwrap().is_empty());

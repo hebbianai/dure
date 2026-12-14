@@ -2861,11 +2861,19 @@ fn a_refused_account_login_names_its_check() {
         detail: Some("provider_account_login_exposed: This account's sign-in can be read by other users of this computer.".into()),
     };
     let error = super::spawn_preparation_error(&exposed);
-    assert!(error.starts_with("provider_account_login_exposed: "), "{error}");
-    assert_eq!(crate::BackendDispatchError::from(error).code, "provider_account_login_exposed");
+    assert!(
+        error.starts_with("provider_account_login_exposed: "),
+        "{error}"
+    );
+    assert_eq!(
+        crate::BackendDispatchError::from(error).code,
+        "provider_account_login_exposed"
+    );
     let other = ProviderCredentialLaunchFailureV1 {
         error: ProviderCredentialProfileErrorV1::Unavailable,
-        detail: Some("credential_directory_untrusted: profile changed while it was prepared".into()),
+        detail: Some(
+            "credential_directory_untrusted: profile changed while it was prepared".into(),
+        ),
     };
     assert_eq!(
         super::spawn_preparation_error(&other),

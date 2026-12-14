@@ -16,8 +16,8 @@ use dure_app::{
 };
 use hmux_client::ProviderStateEnvironment;
 
-use hebbian_bounded_process::launch_umask;
 use crate::owned_process_group::OwnedProcessGroup;
+use hebbian_bounded_process::launch_umask;
 
 // Within the CLI's request deadline, which an account listing waits on.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -159,7 +159,10 @@ mod tests {
         let environment =
             account_environment(&antigravity(), Path::new("/a b/antigravity-work")).unwrap();
         assert_eq!(
-            environment.values().get("DURE_ANTIGRAVITY_CONFIG_DIR").map(String::as_str),
+            environment
+                .values()
+                .get("DURE_ANTIGRAVITY_CONFIG_DIR")
+                .map(String::as_str),
             Some("/a b/antigravity-work")
         );
         assert!(environment.removals().contains("GEMINI_API_KEY"));
