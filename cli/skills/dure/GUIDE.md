@@ -144,8 +144,12 @@ dure run --project project-id --provider codex "implement feature X"
 dure run --path /workspace/project "run the full test suite"
 
 # Open in one connected-client Space. ID is preferred; an exact unique name
-# is also accepted.
+# is also accepted. dure spaces list prints each Space's ID and name.
 dure run --space Build "investigate the failing test"
+
+# Start the provider on a model and reasoning effort other than the ones its
+# own configuration selects, as dure schedule create --model/--effort does.
+dure run --provider codex --model gpt-5.2-codex --effort high --name migration-review "review the migration"
 
 # Lead a team toward one goal: the prompt is the goal and the CLI prepends
 # the bundled lead brief (dure skills get dure-lead).
