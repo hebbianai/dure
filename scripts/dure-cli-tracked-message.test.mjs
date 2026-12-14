@@ -5,7 +5,7 @@ import path from "node:path";
 import { sendTrackedMessage, readMessageTracking, queryTrackedMessage } from "../cli/lib/tracked-message.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import { formatDelivery } from "../cli/lib/send-command.mjs";
-import { sendFailureMessage, sessionExitedError } from "../cli/lib/send-target-exited.mjs";
+import { exitedTargetFailure, sessionExitedError } from "../cli/lib/send-target-exited.mjs";
 import { deferredWake, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
 import { BACKEND_TRANSPORT_API_VERSION, BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
@@ -183,6 +183,7 @@ test("a context lookup failure reports typed codes as unsent, without backend te
   const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", { details: { code: "orchestration_session_unavailable", reasonCode: "hmux_descriptor_unavailable", disposition: "retry_same" } }); });
   const error = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request }).catch((caught) => caught);
   expect(error.code).toBe("dure_send_context_unavailable");
+  expect(error.deliveryState).toBe("not_sent");
   expect(error.message).toContain("orchestration_session_unavailable: hmux_descriptor_unavailable");
   expect(error.message).toContain("Nothing was sent");
   expect(request).toHaveBeenCalledTimes(1);
@@ -193,6 +194,7 @@ test("a destination without an inbox names its Session and how to reach it", asy
   const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", { details: { code: "orchestration_generation_conflict", reasonCode: "session_dispatch_unassigned", disposition: "terminal" } }); });
   const error = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request }).catch((caught) => caught);
   expect(error.code).toBe("dure_send_context_unavailable");
+  expect(error.deliveryState).toBe("not_sent");
   expect(error.message).toMatch(/^The message context of Session session is unavailable \(orchestration_generation_conflict: session_dispatch_unassigned\)\. Nothing was sent\. /);
   expect(error.message).toContain("no Dispatch binds its current generation");
   expect(error.message).toContain("without --track");
@@ -213,14 +215,16 @@ test("an exited target names Agents with similar names and the live listing", ()
   const target = agent("1", "android-release", "session-1");
   const registry = { agents: [target, agent("2", "android-release-2", "session-2"), agent("3", "docs", "session-3"), agent("4", "ios-release", "session-4")] };
   const error = sessionExitedError("session-1");
-  const message = sendFailureMessage(error, registry, target);
-  expect(message).toContain("app/android-release matched Session session-1, which has exited. Nothing was sent.");
-  expect(message).toContain("app/android-release-2, app/ios-release");
-  expect(message).not.toContain("docs");
-  expect(message).toContain("dure ls --alive");
-  expect(sendFailureMessage(error, registry, "session-1")).toBe(
+  const failure = exitedTargetFailure(error, registry, target);
+  expect(failure).toMatchObject({ code: "dure_send_session_exited", sessionId: "session-1", deliveryState: "not_sent" });
+  expect(failure.message).toContain("app/android-release matched Session session-1, which has exited. Nothing was sent.");
+  expect(failure.message).toContain("app/android-release-2, app/ios-release");
+  expect(failure.message).not.toContain("docs");
+  expect(failure.message).toContain("dure ls --alive");
+  expect(exitedTargetFailure(error, registry, "session-1").message).toBe(
     "Session session-1 has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive");
-  expect(sendFailureMessage(new Error("other failure"), registry, target)).toBe("other failure");
+  const other = new Error("other failure");
+  expect(exitedTargetFailure(other, registry, target)).toBe(other);
 });
 
 test("a deferred wake explains why no prompt was written, without implying a resend", () => {
@@ -297,6 +301,7 @@ test("a backend refusal that stored nothing is a definite failure and leaves no 
   });
   const error = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request }).catch((caught) => caught);
   expect(error.code).toBe("message_submission_refused");
+  expect(error.deliveryState).toBe("not_sent");
   expect(error.message).toContain("orchestration_request_invalid: control_character");
   expect(error.message).toContain("Nothing was stored");
   expect(error.message).not.toContain("do not resend");
@@ -328,6 +333,7 @@ test("a refusal whose stored state cannot be read stays unknown and keeps its re
   });
   const error = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request }).catch((caught) => caught);
   expect(error.code).toBe("message_submission_unknown");
+  expect(error.deliveryState).toBe("outcome_unknown");
   expect(error.message).toContain("orchestration_store_unavailable: adapter_busy");
   expect(readMessageTracking(error.receiptPath).backendId).toBe("local");
 });
@@ -359,6 +365,7 @@ test("an open that timed out before the message was stored stays unknown, since 
   });
   const error = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request }).catch((caught) => caught);
   expect(error.code).toBe("message_submission_unknown");
+  expect(error.deliveryState).toBe("outcome_unknown");
   expect(error.message).toContain("backend_transport_timeout");
   expect(error.message).toContain("do not resend");
   expect(error.message).toContain(`dure wait --message ${JSON.stringify(error.receiptPath)}`);

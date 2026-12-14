@@ -3,6 +3,7 @@ import { BackendTransportError, performBackendProfileRequest } from "./backend-t
 import { agentInputOutcome, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
+import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
 
 // Input to a Chat agent through the backend that owns its conversation, for a
 // sender the app does not carry: a backend with no app, or an Agent the app
@@ -29,11 +30,12 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const REFUSALS = new Set(["agent_conversation_not_found", "agent_conversation_request_invalid", "recovering",
   "backend_busy"]);
 
-export class ChatInputError extends Error {
-  constructor(code, message) {
-    super(message);
+/** Chat input that was not sent, or whose outcome is unknown, as its
+ * `deliveryState` says. */
+export class ChatInputError extends SendFailure {
+  constructor(code, message, options) {
+    super(code, message, options);
     this.name = "ChatInputError";
-    this.code = code;
   }
 }
 
@@ -114,7 +116,7 @@ export async function sendChatInput({
     } catch (error) {
       throw new ChatInputError("chat_conversation_unreadable",
         `Could not read the conversation of ${agentId} (${remoteCode(error) ?? error?.code ?? "request_failed"}). ` +
-        "Nothing was sent.");
+        "Nothing was sent.", { cause: error });
     }
   };
   const binding = (await read(INSPECT, { schemaVersion: 1, agentId }))?.binding;
@@ -141,7 +143,7 @@ export async function sendChatInput({
     if (outcome.uncertain) {
       throw new ChatInputError("chat_input_uncertain",
         `The backend has not confirmed that ${agentId} took the message; delivery is uncertain and was not retried. ` +
-        uncertainNext());
+        uncertainNext(), { deliveryState: OUTCOME_UNKNOWN });
     }
     return {
       agentId, sessionId: interactionSessionId, enter: true, byteLength: Buffer.byteLength(text, "utf8") + 1,
@@ -151,7 +153,7 @@ export async function sendChatInput({
 
   const unconfirmed = (error) => new ChatInputError("chat_input_uncertain",
     `Dure could not confirm the message to ${agentId} (${remoteCode(error) ?? error?.code ?? "request_failed"}); ` +
-    `delivery is uncertain and was not retried. ${uncertainNext()}`);
+    `delivery is uncertain and was not retried. ${uncertainNext()}`, { deliveryState: OUTCOME_UNKNOWN, cause: error });
   // A read after a write that may have delivered it leaves the outcome unknown.
   const readAfterWrite = async (operation, body) => {
     try {
