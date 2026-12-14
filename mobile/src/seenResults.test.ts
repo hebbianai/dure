@@ -1,43 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { HubSessions } from "./allSessions";
 import {
 	type FinishedCard,
 	RECENTLY_FINISHED_WINDOW_MS,
 } from "./homeProjection";
-import type { HubProbeSession } from "./ipc";
-import { createSeenResults, resultOnScreen } from "./seenResults";
+import { agentOnScreen, createSeenResults } from "./seenResults";
 
 const now = 1_700_000_000_000;
 const keyOf = (id: string) =>
 	JSON.stringify(["qa-hub", "this-laptop", "qa", id]);
-
-function listed(id: string, activityAt: number | undefined): HubProbeSession {
-	return {
-		session_id: id,
-		session_name: id,
-		workspace_id: "qa",
-		session_class: "managed",
-		lifecycle: "ready",
-		provider_id: "claude",
-		runner_principal: "qa",
-		runner_instance: "i",
-		channel_epoch: "e",
-		host_instance_id: "h",
-		terminal_epoch: "t",
-		capabilities: [],
-		ready: true,
-		box_id: "this-laptop",
-		box_label: "QA Mac",
-		presentation: { displayState: "waiting", activityAt },
-	};
-}
-
-const hubs = (
-	sessions: HubProbeSession[],
-	reachable = true,
-): Record<string, HubSessions> => ({
-	"qa-hub": { hubId: "qa-hub", hubLabel: "QA Mac", reachable, sessions },
-});
 
 const hub = {
 	kind: "hub",
@@ -50,6 +20,7 @@ const agent = (id: string, kind = "terminal") => ({
 	source: hub,
 	session: { session_id: id, workspace_id: "qa" },
 });
+const home = { kind: "home" };
 
 /** A storage that keeps what it is given, as localStorage would. */
 function memory(initial?: string) {
@@ -63,85 +34,91 @@ function memory(initial?: string) {
 	};
 }
 
-const card = (id: string, activityAt: number | undefined) =>
+const card = (id: string, activityAt: number) =>
 	({ key: keyOf(id), view: { activityAt } }) as unknown as FinishedCard;
 
-describe("resultOnScreen", () => {
-	it("is the listed turn of the agent an agent screen shows", () => {
-		const listing = hubs([listed("a", now - 1_000), listed("b", now - 2_000)]);
-		expect(resultOnScreen(agent("a"), listing)).toEqual({
-			key: keyOf("a"),
-			turnAt: now - 1_000,
-		});
-		expect(resultOnScreen(agent("b", "agent-chat"), listing)).toEqual({
-			key: keyOf("b"),
-			turnAt: now - 2_000,
-		});
+describe("agentOnScreen", () => {
+	it("is the card key of the agent an agent's screen shows", () => {
+		expect(agentOnScreen(agent("a"))).toBe(keyOf("a"));
+		expect(agentOnScreen(agent("b", "agent-chat"))).toBe(keyOf("b"));
 	});
 
-	it("is nothing on other screens, for a server's session, or for a row with no date", () => {
-		const listing = hubs([
-			listed("a", now - 1_000),
-			listed("undated", undefined),
-		]);
-		expect(resultOnScreen({ kind: "home" }, listing)).toBeUndefined();
+	it("is nothing on other screens or for a server's session", () => {
+		expect(agentOnScreen(home)).toBeUndefined();
 		expect(
-			resultOnScreen({ ...agent("a"), kind: "source-control" }, listing),
+			agentOnScreen({ ...agent("a"), kind: "source-control" }),
 		).toBeUndefined();
 		expect(
-			resultOnScreen(
-				{
-					kind: "terminal",
-					source: { kind: "ssh", id: "qa-hub" },
-					session: agent("a").session,
-				},
-				listing,
-			),
-		).toBeUndefined();
-		expect(resultOnScreen(agent("undated"), listing)).toBeUndefined();
-		expect(resultOnScreen(agent("missing"), listing)).toBeUndefined();
-		// A computer that does not answer now vouches for no turn.
-		expect(
-			resultOnScreen(agent("a"), hubs([listed("a", now)], false)),
+			agentOnScreen({
+				kind: "terminal",
+				source: { kind: "ssh", id: "qa-hub" },
+				session: agent("a").session,
+			}),
 		).toBeUndefined();
 	});
 });
 
 describe("createSeenResults", () => {
-	it("keeps the turn the person looked at or dismissed, and only a later one", () => {
-		const storage = memory();
-		const seen = createSeenResults(storage, () => now);
-		seen.look(agent("a"), hubs([listed("a", now - 5_000)]));
-		seen.dismiss(card("b", now - 3_000));
+	it("sees an agent's results up to now while its screen is up, and up to when the person leaves", () => {
+		let clock = now;
+		const seen = createSeenResults(memory(), () => clock);
+		seen.look(agent("a"));
+		expect(seen.current().get(keyOf("a"))).toBe(now);
+		// A result that lands while the person watches is seen when they leave,
+		// though no catalog came in meanwhile.
+		clock = now + 30_000;
+		seen.look(home);
+		expect(seen.current().get(keyOf("a"))).toBe(now + 30_000);
+		// Away from it, nothing more is seen.
+		clock = now + 60_000;
+		seen.look(home);
+		expect(seen.current().get(keyOf("a"))).toBe(now + 30_000);
+		// From one agent straight to another.
+		seen.look(agent("a", "agent-chat"));
+		clock = now + 90_000;
+		seen.look(agent("b"));
+		expect(seen.current().get(keyOf("a"))).toBe(now + 90_000);
+		expect(seen.current().get(keyOf("b"))).toBe(now + 90_000);
+	});
+
+	it("sees a dismissed card's result, or up to now when that is later", () => {
+		const seen = createSeenResults(memory(), () => now);
+		// A computer a little ahead of the phone dates its turn later than now.
+		seen.dismiss(card("ahead", now + 5_000));
+		seen.dismiss(card("older", now - 60_000));
 		expect([...seen.current()]).toEqual([
-			[keyOf("a"), now - 5_000],
-			[keyOf("b"), now - 3_000],
+			[keyOf("ahead"), now + 5_000],
+			[keyOf("older"), now],
 		]);
 		const before = seen.current();
-		// The same turn again, or an older one, changes nothing.
-		seen.look(agent("a"), hubs([listed("a", now - 6_000)]));
-		seen.dismiss(card("b", now - 3_000));
+		seen.dismiss(card("older", now - 60_000));
 		expect(seen.current()).toBe(before);
-		// A later turn the person sees too.
-		seen.look(agent("a"), hubs([listed("a", now - 1_000)]));
-		expect(seen.current().get(keyOf("a"))).toBe(now - 1_000);
-		// Nothing to name an undated card by.
-		seen.dismiss(card("c", undefined));
-		expect(seen.current().has(keyOf("c"))).toBe(false);
 	});
 
 	it("is read again at the next launch, without what the section's window left behind", () => {
 		const storage = memory();
-		let clock = now;
-		const first = createSeenResults(storage, () => clock);
-		first.dismiss(card("old", now - 10_000));
-		first.dismiss(card("new", now - 1_000));
+		let clock = now - 10_000;
+		createSeenResults(storage, () => clock).dismiss(card("old", 0));
+		clock = now;
+		createSeenResults(storage, () => clock).dismiss(card("new", 0));
 		clock = now + RECENTLY_FINISHED_WINDOW_MS - 5_000;
-		const next = createSeenResults(storage, () => clock);
-		expect([...next.current()]).toEqual([[keyOf("new"), now - 1_000]]);
-		// A turn already out of the window is not worth keeping.
-		next.dismiss(card("stale", now - 20_000));
-		expect(next.current().has(keyOf("stale"))).toBe(false);
+		expect([...createSeenResults(storage, () => clock).current()]).toEqual([
+			[keyOf("new"), now],
+		]);
+	});
+
+	it("forgets it all with the phone, and brings none of it back", () => {
+		const storage = memory();
+		const seen = createSeenResults(storage, () => now);
+		seen.dismiss(card("before", now));
+		// Forget this phone clears every key the origin holds.
+		storage.items.clear();
+		expect([...seen.current()]).toEqual([]);
+		seen.dismiss(card("after", now));
+		expect([...seen.current()]).toEqual([[keyOf("after"), now]]);
+		expect(storage.items.get("dure.homeSeenResults.v1")).toBe(
+			JSON.stringify([[keyOf("after"), now]]),
+		);
 	});
 
 	it("reads past what is malformed, and holds for the run when storage refuses", () => {
@@ -176,5 +153,10 @@ describe("createSeenResults", () => {
 		const seen = createSeenResults(refusing, () => now);
 		seen.dismiss(card("a", now));
 		expect(seen.current().get(keyOf("a"))).toBe(now);
+		// Writes refused, reads allowed: the run still keeps what it saw.
+		const readOnly = { getItem: () => null, setItem: refusing.setItem };
+		const held = createSeenResults(readOnly, () => now);
+		held.look(agent("a"));
+		expect(held.current().get(keyOf("a"))).toBe(now);
 	});
 });

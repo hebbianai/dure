@@ -911,7 +911,7 @@ export function startApp(root: HTMLElement): () => void {
    * shows, so home's Idle fold only reads it.
    */
   let homeRests: ReadonlyMap<string, RestSighting> = new Map();
-  /** The results the person opened their agent after, or dismissed: Has a result leaves them out. */
+  /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out. */
   const seenResults = createSeenResults();
 
   /**
@@ -927,7 +927,7 @@ export function startApp(root: HTMLElement): () => void {
     // so this is where the phone notes who came to rest and which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) homeRests = nextHomeRests(homeRests, homeListing(), Date.now());
-    if (listed || "screen" in next) seenResults.look(state.screen, state.hubSessions);
+    if (listed || "screen" in next) seenResults.look(state.screen);
   }
 
   const folderBrowserFlow = createFolderBrowserFlow({

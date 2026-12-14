@@ -43,9 +43,10 @@ export function renderRecentlyFinished(
 	const dismiss = actions.dismissFinished;
 	if (dismiss)
 		shown.forEach((card, index) => {
-			const done = () => dismiss(card);
-			bindSwipeDismiss(items[index], card.key, done, section);
-			items[index].append(dismissButton(card, () => leaveCard(card.key, done, section)));
+			const item = items[index];
+			const swipe = { key: card.key, dismiss: () => dismiss(card), group: ".finished" };
+			bindSwipeDismiss(item, swipe);
+			item.append(dismissButton(card, () => leaveCard(item, swipe)));
 		});
 	return section;
 }

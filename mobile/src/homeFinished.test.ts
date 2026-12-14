@@ -523,14 +523,26 @@ describe("Recently finished in the app", () => {
 		expect(back).not.toBeNull();
 		// Seen while it is open: the list beside a wide window's chat drops it too.
 		expect(card()).toBeNull();
+		// While the person reads it, the agent takes another prompt and finishes
+		// it. The phone reads no catalog with the agent's screen up.
+		const openedAt = Date.now();
+		native.hubOpen.mockResolvedValue(probe([chatAgent(openedAt + 5_000)]));
+		const reads = native.hubOpen.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(10_000);
+		await settle();
+		expect(native.hubOpen.mock.calls.length).toBe(reads);
 		back!.click();
 		await settle();
 		expect(root.querySelector(`button[aria-label="${t("뒤로")}"]`)).toBeNull();
+		// Home reads the catalog again and finds the result watched arrive.
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(native.hubOpen.mock.calls.length).toBeGreaterThan(reads);
 		expect(card()).toBeNull();
 		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
 
 		// Its next finished turn is a result again.
-		native.hubOpen.mockResolvedValue(probe([chatAgent(finishedAt + 30_000)]));
+		native.hubOpen.mockResolvedValue(probe([chatAgent(Date.now())]));
 		await vi.advanceTimersByTimeAsync(2_100);
 		await settle();
 		expect(card()).not.toBeNull();
@@ -552,7 +564,7 @@ describe("Recently finished in the app", () => {
 		expect(card()).toBeNull();
 
 		native.hubOpen.mockResolvedValue(
-			probe([session("done", "waiting", { presentation: { activityAt: finishedAt + 30_000 } })]),
+			probe([session("done", "waiting", { presentation: { activityAt: Date.now() } })]),
 		);
 		await vi.advanceTimersByTimeAsync(2_100);
 		await settle();

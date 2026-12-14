@@ -84,7 +84,7 @@ describe("bindSwipeDismiss", () => {
 		const key = `card-${nextKey}`;
 		const node = card();
 		const dismiss = vi.fn();
-		bindSwipeDismiss(node, key, dismiss);
+		bindSwipeDismiss(node, { key, dismiss });
 		return { key, node, dismiss };
 	}
 	/** A drag from x 200 along `xs`, one move every 16 ms. */
@@ -180,13 +180,50 @@ describe("bindSwipeDismiss", () => {
 		expect(node.style.transform).toBe("");
 	});
 
+	it("closes the group with its last card, also when a redraw drew both again mid-swipe", async () => {
+		nextKey += 1;
+		const key = `card-${nextKey}`;
+		const draw = () => {
+			const group = document.createElement("section");
+			group.className = "group";
+			const list = document.createElement("ul");
+			const node = document.createElement("li");
+			node.getBoundingClientRect = () =>
+				({
+					width: 300,
+					height: 58,
+					right: 312,
+					left: 12,
+					top: 0,
+					bottom: 58,
+				}) as DOMRect;
+			list.append(node);
+			group.append(list);
+			document.body.replaceChildren(group);
+			return { group, node };
+		};
+		const dismiss = vi.fn();
+		const first = draw();
+		bindSwipeDismiss(first.node, { key, dismiss, group: ".group" });
+		drag(first.node, [190, 150], 20, false);
+		const redrawn = draw();
+		bindSwipeDismiss(redrawn.node, { key, dismiss, group: ".group" });
+		touch(first.node, "touchmove", [{ x: 40, y: 20 }], 48);
+		touch(first.node, "touchend", [], 150);
+		await vi.advanceTimersByTimeAsync(60);
+		expect(redrawn.group.hasAttribute("data-collapsing")).toBe(true);
+		expect(redrawn.node.hasAttribute("data-collapsing")).toBe(false);
+		await vi.advanceTimersByTimeAsync(60);
+		expect(dismiss).toHaveBeenCalledTimes(1);
+	});
+
 	it("moves the card a redraw put in its place, and dismisses that one", async () => {
 		const { key, node, dismiss } = bound();
 		drag(node, [190, 170], 20, false);
 		// Home redrew: a new card for the same key, mid-swipe.
 		const redrawn = card();
 		const redrawnDismiss = vi.fn();
-		bindSwipeDismiss(redrawn, key, redrawnDismiss);
+		bindSwipeDismiss(redrawn, { key, dismiss: redrawnDismiss });
 		expect(redrawn.style.transform).toBe("translateX(-30px)");
 		// The finger is still on the first card, which keeps its touch.
 		touch(node, "touchmove", [{ x: 60, y: 20 }], 48);
@@ -195,14 +232,14 @@ describe("bindSwipeDismiss", () => {
 		expect(redrawn.hasAttribute("data-leaving")).toBe(true);
 		// A redraw while it leaves draws it gone.
 		const again = card();
-		bindSwipeDismiss(again, key, vi.fn());
+		bindSwipeDismiss(again, { key, dismiss: vi.fn() });
 		expect(again.hidden).toBe(true);
 		await vi.advanceTimersByTimeAsync(200);
 		expect(dismiss).toHaveBeenCalledTimes(1);
 		expect(redrawnDismiss).not.toHaveBeenCalled();
 		// Gone: the next draw of that key is a card at rest.
 		const later = card();
-		bindSwipeDismiss(later, key, vi.fn());
+		bindSwipeDismiss(later, { key, dismiss: vi.fn() });
 		expect(later.hidden).toBe(false);
 		expect(later.style.transform).toBe("");
 	});

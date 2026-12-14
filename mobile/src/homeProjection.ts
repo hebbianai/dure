@@ -170,8 +170,8 @@ export const RECENTLY_FINISHED_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The results the person is done with, by card key (`FinishedCard.key`): the
- * latest turn of each agent they opened after its result or dismissed, by
- * when that turn ended. This phone keeps it (`seenResults.ts`).
+ * moment up to which they saw each agent's results with its screen up, or
+ * dismissed its card. This phone keeps it (`seenResults.ts`).
  */
 export type SeenResults = ReadonlyMap<string, number>;
 

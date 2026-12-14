@@ -16,9 +16,9 @@
  *
  * `app.ts` render() rebuilds home whenever a computer's list changes, which
  * can land mid-swipe. A touch keeps the target it started on, so the gesture
- * goes on listening there and moves the card drawn for the same key now:
- * every draw registers its card (`bindSwipeDismiss`) and takes over a swipe
- * or a leave under way.
+ * goes on listening there and moves the card drawn for the same key now: a
+ * draw of a card under way (`bindSwipeDismiss`) takes over its swipe, and a
+ * leave already under way draws it gone. A card at rest is kept nowhere.
  */
 
 import "./swipeDismiss.css";
@@ -70,14 +70,24 @@ function speed(samples: readonly Sample[]): number {
 		: 0;
 }
 
-/** What a card under way is doing, by its key, kept across redraws. */
+/** A card that swipes left to dismiss. */
+export interface SwipeDismiss {
+	/** Names the card across redraws. */
+	readonly key: string;
+	/** Runs once the card has gone. */
+	readonly dismiss: () => void;
+	/** A selector for the container around the card that its last card
+	 * closes with. */
+	readonly group?: string;
+}
+
 type Motion =
-	| { readonly kind: "drag"; offset: number }
+	| { readonly kind: "drag"; readonly offset: number }
 	| { readonly kind: "leave" };
 
-const motions = new Map<string, Motion>();
-/** The card drawn last for each key: the one a gesture under way moves. */
-const drawn = new Map<string, HTMLElement>();
+/** Each card under way, by its key: what it is doing and the card drawn for
+ * it last, which a redraw hands over. Kept only while it moves. */
+const moving = new Map<string, { motion: Motion; card: HTMLElement }>();
 
 function paint(card: HTMLElement, motion: Motion | undefined): void {
 	if (motion?.kind === "leave") {
@@ -140,68 +150,62 @@ function collapse(node: HTMLElement, then: () => void): void {
 }
 
 /**
- * The card drawn for `key` slides out, then closes, and `dismiss` runs. The
- * only card in its `section` takes the section with it.
+ * `card` slides out, then closes, and its `dismiss` runs. The only card in
+ * its `group` takes the group with it.
  */
-export function leaveCard(
-	key: string,
-	dismiss: () => void,
-	section?: HTMLElement,
-): void {
-	const card = drawn.get(key);
-	if (!card || motions.get(key)?.kind === "leave") return;
-	motions.set(key, { kind: "leave" });
+export function leaveCard(card: HTMLElement, swipe: SwipeDismiss): void {
+	const { key } = swipe;
+	if (moving.get(key)?.motion.kind === "leave") return;
+	moving.set(key, { motion: { kind: "leave" }, card });
 	const done = () => {
-		motions.delete(key);
-		dismiss();
+		moving.delete(key);
+		swipe.dismiss();
 	};
 	card.removeAttribute("data-swiping");
 	card.toggleAttribute("data-leaving", true);
 	// Out past the screen's left edge.
 	card.style.transform = `translateX(${-Math.max(card.getBoundingClientRect().right, 1)}px)`;
 	afterTransition(card, () => {
-		const closing =
-			section && section.querySelectorAll("[data-swipe-key]").length === 1
-				? section
-				: card;
-		if (closing.isConnected) collapse(closing, done);
-		else done();
+		// A redraw meanwhile drew it gone: nothing is left to close.
+		if (!card.isConnected) return done();
+		const group = swipe.group ? card.closest<HTMLElement>(swipe.group) : null;
+		const alone = group?.querySelectorAll("[data-swipe-key]").length === 1;
+		collapse(group && alone ? group : card, done);
 	});
 }
 
 /**
- * Lets `card`, drawn for `key`, be swiped left to dismiss. Call on every draw:
- * a swipe or a leave under way moves this card from now on.
+ * Lets `card` be swiped left to dismiss. Call on every draw: a swipe or a
+ * leave under way for the same key moves this card from now on.
  */
-export function bindSwipeDismiss(
-	card: HTMLElement,
-	key: string,
-	dismiss: () => void,
-	section?: HTMLElement,
-): void {
+export function bindSwipeDismiss(card: HTMLElement, swipe: SwipeDismiss): void {
+	const { key } = swipe;
 	card.dataset.swipeKey = key;
-	drawn.set(key, card);
-	paint(card, motions.get(key));
+	const under = moving.get(key);
+	if (under) {
+		under.card = card;
+		paint(card, under.motion);
+	}
 	let start: { x: number; y: number } | undefined;
 	let intent: ReturnType<typeof swipeIntent> = "undecided";
 	let samples: Sample[] = [];
 	let swallowClick = false;
-	const current = () => drawn.get(key) ?? card;
 	const reset = () => {
 		start = undefined;
 		intent = "undecided";
 		samples = [];
 	};
 	const springBack = () => {
-		if (motions.get(key)?.kind !== "drag") return;
-		motions.delete(key);
-		paint(current(), undefined);
+		const drag = moving.get(key);
+		if (drag?.motion.kind !== "drag") return;
+		moving.delete(key);
+		paint(drag.card, undefined);
 	};
 
 	card.addEventListener(
 		"touchstart",
 		(event) => {
-			if (event.touches.length !== 1 || motions.has(key)) {
+			if (event.touches.length !== 1 || moving.has(key)) {
 				springBack();
 				reset();
 				return;
@@ -239,29 +243,31 @@ export function bindSwipeDismiss(
 				{ x: touch.clientX, at: event.timeStamp },
 			];
 			const motion: Motion = { kind: "drag", offset: Math.min(0, dx) };
-			motions.set(key, motion);
-			paint(current(), motion);
+			const drag = moving.get(key) ?? { motion, card };
+			drag.motion = motion;
+			moving.set(key, drag);
+			paint(drag.card, motion);
 		},
 		{ passive: false },
 	);
 
 	const release = (event: TouchEvent) => {
-		const motion = motions.get(key);
+		const drag = moving.get(key);
 		const swiped = intent === "swipe";
 		const velocity = speed(recent(samples, event.timeStamp));
 		reset();
-		if (!swiped || motion?.kind !== "drag") return;
+		if (!swiped || drag?.motion.kind !== "drag") return;
 		swallowClick = true;
 		setTimeout(() => {
 			swallowClick = false;
 		}, 400);
-		const width = current().getBoundingClientRect().width;
+		const width = drag.card.getBoundingClientRect().width;
 		if (
 			event.type === "touchend" &&
-			swipeDismisses(motion.offset, width, velocity)
+			swipeDismisses(drag.motion.offset, width, velocity)
 		) {
-			motions.delete(key);
-			leaveCard(key, dismiss, section);
+			moving.delete(key);
+			leaveCard(drag.card, swipe);
 		} else springBack();
 	};
 	card.addEventListener("touchend", release, { passive: true });
