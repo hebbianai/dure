@@ -143,5 +143,5 @@ export function teamChatSwitch({ log, both, backendOf, stopBackend, stepMs }) {
     await both("member-on-again", [host, member]);
   }
 
-  return { openSettings, start, offAndOnAgain };
+  return { openSettings, start, offAndOnAgain, openWorkspaces, closeSettings, showsOff, teamChat };
 }
