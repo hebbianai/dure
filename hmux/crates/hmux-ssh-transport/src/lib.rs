@@ -82,7 +82,7 @@ pub use catalog::{
 };
 pub use catalog::{conversation, session_resolution};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
-pub use dialer::{SshExecDialer, SshTransportHalves};
+pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves};
 pub use error::{ForwardRefusal, SshTransportError};
 pub use exec::{SshExecOutput, execute_bounded_over_ssh, execute_bounded_with_input_over_ssh};
 pub use forward::{ForwardDial, ForwardFailure, ForwardTarget, LocalForward};

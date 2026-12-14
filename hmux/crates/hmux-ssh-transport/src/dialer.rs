@@ -238,6 +238,12 @@ impl ConnectionKey {
     }
 }
 
+/// The phase a [`SshTransportError::Timeout`] names when the caller's own
+/// handshake with the box ran out of time. Every other phase (waiting behind
+/// another caller's handshake, opening a channel on a pooled connection) ran
+/// out before or after it, without this caller dialing the box.
+pub const SSH_HANDSHAKE: &str = "the SSH handshake";
+
 /// One handshake per target. Waiters share its result while keeping their own
 /// deadlines; no slot lock is held across network I/O.
 #[derive(Default)]
@@ -253,6 +259,9 @@ struct SlotState {
     /// Counts handshakes attempted here, so a caller that queued behind one
     /// can tell that the failure it finds is the one it waited for.
     attempts: u64,
+    /// The last handshake the box itself failed. One that only ran out of its
+    /// caller's time is not kept: a caller with more time has not heard from
+    /// the box yet, and tries for itself.
     last_failure: Option<(u64, String)>,
 }
 
@@ -311,7 +320,8 @@ impl ConnectionSlot {
                 Ok(Connected::Fresh(connection))
             }
             Err(error) => {
-                state.last_failure = Some((attempt, error.to_string()));
+                state.last_failure = (!matches!(error, SshTransportError::Timeout { .. }))
+                    .then(|| (attempt, error.to_string()));
                 Err(error)
             }
         }
@@ -433,7 +443,7 @@ impl SharedConnection {
     /// known to have succeeded. The thread then serves channel requests until
     /// the connection dies or sits idle past the grace period.
     fn connect(config: &SshExecConfig, deadline: OpenDeadline) -> Result<Self, SshTransportError> {
-        let remaining = deadline.remaining("the SSH handshake")?;
+        let remaining = deadline.remaining(SSH_HANDSHAKE)?;
         let (requests, inbox) = unbounded_channel();
         let (report, outcome) = sync_channel(1);
         let config = config.clone();
@@ -444,7 +454,7 @@ impl SharedConnection {
         match outcome.recv_timeout(remaining) {
             Ok(Ok(())) => Ok(Self { requests }),
             Ok(Err(error)) => Err(error),
-            Err(RecvTimeoutError::Timeout) => Err(deadline.expired("the SSH handshake")),
+            Err(RecvTimeoutError::Timeout) => Err(deadline.expired(SSH_HANDSHAKE)),
             Err(RecvTimeoutError::Disconnected) => Err(SshTransportError::Runtime(
                 io::Error::other("the Hmux SSH transport thread stopped before reporting"),
             )),
@@ -511,7 +521,7 @@ fn run_connection(
         .await
         {
             Err(_) => {
-                let _ = report.send(Err(deadline.expired("the SSH handshake")));
+                let _ = report.send(Err(deadline.expired(SSH_HANDSHAKE)));
                 return;
             }
             Ok(Err(error)) => {
