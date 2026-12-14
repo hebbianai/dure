@@ -70,7 +70,8 @@ renders it from the commit where your branch left `main` (or from
 and after. They are written to `output/playwright/ui-capture/`. To show a
 component the empty app does not reach, add a fixture page beside the others in
 [scripts/qa/](scripts/qa/) and an entry for it in
-[ui-capture-plan.mjs](scripts/qa/lib/ui-capture-plan.mjs).
+[ui-capture-plan.mjs](scripts/qa/lib/ui-capture-plan.mjs); a page new on your
+branch has no before, so capture it without `--before`.
 
 ## Platforms
 

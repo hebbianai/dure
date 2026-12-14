@@ -10,7 +10,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { chromium } from "@playwright/test";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
@@ -66,8 +66,21 @@ function beforeCommit(ref) {
   return git(["merge-base", "HEAD", main]);
 }
 
-/** Runs pnpm as this script was started with it, or the version the project
- * pins, showing its progress; resolves with its exit status. */
+/** Refuses a page that this checkout, or the commit to capture before, does
+ * not have, before anything is installed or started. */
+function requirePage(page, base) {
+  if (!existsSync(resolve(repoRoot, page))) {
+    throw new Error(`${page} is not in this checkout.`);
+  }
+  if (base !== null && git(["cat-file", "-e", `${base}:${page}`], { allowFailure: true }) === null) {
+    throw new Error(
+      `${page} is not in ${base.slice(0, 12)}, so it has no before: capture it without --before.`,
+    );
+  }
+}
+
+/** pnpm as this script was started with it, or the version the project pins,
+ * showing its progress: the child and a promise of its exit status. */
 function pnpm(args, cwd) {
   const execPath = process.env.npm_execpath;
   const options = { cwd, stdio: "inherit" };
@@ -79,10 +92,11 @@ function pnpm(args, cwd) {
         process.platform === "win32"
         ? spawn(`corepack pnpm ${args.join(" ")}`, { ...options, shell: true })
         : spawn("corepack", ["pnpm", ...args], options);
-  return new Promise((done, fail) => {
+  const exited = new Promise((done, fail) => {
     child.once("error", fail);
     child.once("exit", (code, signal) => done(code ?? signal));
   });
+  return { child, exited };
 }
 
 /** Runs `use` on a detached checkout of `commit` with its dependencies
@@ -103,16 +117,25 @@ async function withCheckout(commit, use) {
     // Git still lists the checkout if it could not remove it.
     if (!unlisted) git(["worktree", "prune"], { allowFailure: true });
   };
-  const interrupted = (signal) => {
+  let install = null;
+  // Other listeners (the browser's) keep the process alive after a signal,
+  // so this one ends the run: the install first, so nothing writes into the
+  // checkout while it is removed.
+  const interrupted = async (signal) => {
+    if (install && install.child.exitCode === null && install.child.signalCode === null) {
+      install.child.kill(signal);
+      await install.exited.catch(() => {});
+    }
     remove();
-    process.kill(process.pid, signal);
+    process.exit(128 + constants.signals[signal]);
   };
   process.once("SIGINT", interrupted);
   process.once("SIGTERM", interrupted);
   try {
     git(["worktree", "add", "--detach", "--quiet", root, commit]);
     process.stdout.write(`Installing the dependencies of ${commit.slice(0, 12)} in a temporary checkout…\n`);
-    const status = await pnpm(["install", "--frozen-lockfile", "--prefer-offline"], root);
+    install = pnpm(["install", "--frozen-lockfile", "--prefer-offline"], root);
+    const status = await install.exited;
     if (status !== 0) throw new Error(`pnpm install ended with ${status} in the checkout of ${commit}.`);
     return await use(root);
   } finally {
@@ -167,9 +190,6 @@ async function showTheme(page, theme) {
 
 /** Light and dark captures of `fixture` as the checkout at `root` renders it. */
 async function captureCheckout({ browser, root, fixture, stage, outputRoot, cacheDir }) {
-  if (!existsSync(resolve(root, fixture.page))) {
-    throw new Error(`${fixture.page} does not exist in the ${stage ?? "current"} checkout.`);
-  }
   const { server, origin } = await startFixtureViteServer({
     root,
     cacheDir,
@@ -226,6 +246,7 @@ async function main() {
 
   const fixture = UI_CAPTURE_FIXTURES[request.fixture];
   const base = request.before === null ? null : beforeCommit(request.before.ref);
+  requirePage(fixture.page, base);
   const stamp = new Date().toISOString().replaceAll(/[^0-9]/g, "").slice(0, 14);
   const outputRoot = resolve(captureRoot, `${request.fixture}-${stamp}`);
   await mkdir(outputRoot, { recursive: true });
