@@ -12,15 +12,19 @@
 use std::path::{Component, Path};
 
 use hmux_session_protocol::{
-    AgentApprovalDialog, AgentApprovalDialogDrawing, is_program_status_format_char,
+    AgentApprovalDialog, AgentApprovalDialogDrawing, AgentQuestionRequest,
+    is_program_status_format_char,
 };
 use serde_json::{Map, Value};
+
+use crate::native_question::claude_question_request;
 
 /// What one Claude `PermissionRequest` hook event asks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClaudePermissionPrompt {
-    /// `AskUserQuestion`: the person answers a question, not an approval.
-    Question,
+    /// `AskUserQuestion`: the person answers a question, not an approval,
+    /// with what it asks when a card can say all of it.
+    Question(Option<AgentQuestionRequest>),
     /// An approval, with its content when it is a plain approve/deny prompt.
     Approval(Option<NativeApprovalPrompt>),
 }
@@ -108,7 +112,6 @@ fn claude_dialog(
 /// Claude names the dialog of a long input only `permission prompt`, so a name
 /// it never uses is harmless. The Host drops the invisible characters of one.
 fn claude_dialog_name(tool_name: &str, text: &str, says_which: Option<&str>) -> Option<String> {
-    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let tool = match tool_name {
         "Bash" => "Bash",
         "Edit" => "Update",
@@ -127,6 +130,11 @@ fn claude_dialog_name(tool_name: &str, text: &str, says_which: Option<&str>) -> 
         }
     };
     Some(format!("approve {tool}: {}", one_line(text)))
+}
+
+/// `text` as Claude names a dialog by it: on one line, with single blanks.
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// How Claude draws that dialog. The change to a file, and what to read a page
@@ -316,7 +324,7 @@ pub fn claude_permission_prompt(
         .and_then(Value::as_str)
         .unwrap_or_default();
     if tool_name == "AskUserQuestion" {
-        return ClaudePermissionPrompt::Question;
+        return ClaudePermissionPrompt::Question(claude_question_request(event));
     }
     if tool_name.is_empty() || CLAUDE_UNANSWERABLE_TOOLS.contains(&tool_name) {
         return ClaudePermissionPrompt::Approval(None);
@@ -824,7 +832,7 @@ mod tests {
     fn prompts_that_are_not_plain_approvals_carry_no_content() {
         assert_eq!(
             prompt(serde_json::json!({ "tool_name": "AskUserQuestion" })),
-            ClaudePermissionPrompt::Question
+            ClaudePermissionPrompt::Question(None)
         );
         for event in [
             serde_json::json!({ "tool_name": "ExitPlanMode", "tool_input": { "plan": "p" } }),

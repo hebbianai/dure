@@ -37,6 +37,15 @@ pub fn ssh_arguments(
         "StrictHostKeyChecking=yes".into(),
         "-o".into(),
         "GlobalKnownHostsFile=/dev/null".into(),
+        // Only the profile's own file vouches for the host key, and nothing
+        // is written to it: no DNS record, no address check, no keys the
+        // server offers later.
+        "-o".into(),
+        "VerifyHostKeyDNS=no".into(),
+        "-o".into(),
+        "CheckHostIP=no".into(),
+        "-o".into(),
+        "UpdateHostKeys=no".into(),
         "-o".into(),
         "PasswordAuthentication=no".into(),
         "-o".into(),

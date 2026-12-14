@@ -937,6 +937,8 @@ dependencies = [
  "getrandom 0.4.3",
  "hmux-client",
  "hmux-host",
+ "hmux-local-platform",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
