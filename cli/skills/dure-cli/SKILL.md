@@ -379,9 +379,11 @@ usage limit or signed out leaves it unread. When you need to know, send it with
 `--track` and wait for the read (Track a sent message, below) instead of asking
 for a "received" reply or sending twice.
 
-Every `send` starts with a header the CLI builds from the Session it runs in:
-`[dure send · from AGENT]` inside a registered Agent's managed Session, and
-`[dure send · unregistered]` anywhere else. It cannot be turned off; `--from
+Every `send` starts with a header the CLI builds from the Agent it runs for:
+`[dure send · from AGENT]` in an Agent's managed Session or a Chat agent's tool
+shell, and `[dure send · unregistered]` anywhere else. AGENT is the name the app's
+Agent list shows; where no app lists the Agent, as on a backend without the app,
+it is the name of the Run that started it. It cannot be turned off; `--from
 NAME` only adds a self-chosen ` · label NAME` inside it. A `--track` message
 carries the header as its title and keeps its body exact. A provider command
 such as `/compact`, input whose first word is `/name`, is sent exactly as
