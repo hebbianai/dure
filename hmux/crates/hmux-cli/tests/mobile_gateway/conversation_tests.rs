@@ -1,6 +1,7 @@
-//! The phone's Chat for an agent on this server: `conversation_transcript`
-//! and `conversation_images` served by the real gateway binary for a real
-//! managed Host, reading the provider transcript from a disposable home.
+//! The phone's Chat for an agent on this server: `conversation_transcript`,
+//! `conversation_images` and `conversation_attachments` served by the real
+//! gateway binary for a real managed Host, reading the provider transcript
+//! and the chat attachments from a disposable home.
 
 use super::*;
 use hmux_client::{
@@ -126,17 +127,35 @@ impl AgentFixture {
 
     /// Ask for a message's images; the gateway's documents, in order.
     fn ask_images(&self, conversation: &str, record: u64) -> std::process::Output {
+        self.ask_record(13, "conversation_images", conversation, record)
+    }
+
+    /// Ask for a message's pictures attached as files; the gateway's
+    /// documents, in line order.
+    fn ask_attachments(&self, conversation: &str, record: u64) -> std::process::Output {
+        self.ask_record(14, "conversation_attachments", conversation, record)
+    }
+
+    fn ask_record(
+        &self,
+        version: u16,
+        kind: &str,
+        conversation: &str,
+        record: u64,
+    ) -> std::process::Output {
         let home = self.home();
+        let mut request = serde_json::Map::new();
+        request.insert(
+            kind.to_string(),
+            serde_json::json!({
+                "expected_fence": self.fence(),
+                "expected_conversation_id": conversation,
+                "record": record,
+            }),
+        );
         let output = gateway_request_output_with_environment(
             &self.discovery_root,
-            serde_json::json!({
-                "gateway_request_version": 13,
-                "request": { "conversation_images": {
-                    "expected_fence": self.fence(),
-                    "expected_conversation_id": conversation,
-                    "record": record,
-                } },
-            }),
+            serde_json::json!({ "gateway_request_version": version, "request": request }),
             &self.environment(&home),
         );
         assert!(
@@ -154,11 +173,13 @@ impl AgentFixture {
 
     /// The disposable home. The provider overrides are blanked so this
     /// process's own state root cannot answer for it.
-    fn environment<'a>(&self, home: &'a Path) -> [(&'static str, &'a Path); 3] {
+    fn environment<'a>(&self, home: &'a Path) -> [(&'static str, &'a Path); 4] {
         [
             ("HOME", home),
             ("CLAUDE_CONFIG_DIR", Path::new("")),
             ("CODEX_HOME", Path::new("")),
+            // The Dure home is the disposable one's `.dure`.
+            ("DURE_HOME", Path::new("")),
         ]
     }
 
@@ -268,6 +289,73 @@ fn a_server_session_is_read_by_its_fence_from_an_account_profile() {
     let decoded: serde_json::Value =
         hmux_ssh_transport::conversation::read(&mut encoded.stdout.as_slice()).unwrap();
     assert_eq!(texts(&decoded), ["Fix the build", "Done."]);
+}
+
+/// A picture a message attached as a file is named in the transcript by its
+/// line only inside this server's own chat attachments, and read back by that
+/// line from the conversation the answer was from (#1749).
+#[test]
+fn a_picture_attached_as_a_file_is_named_and_read_only_inside_the_servers_chat_attachments() {
+    use base64::Engine as _;
+    let fixture = AgentFixture::start();
+    let attachments = fixture.home().join(".dure/chat-attachments");
+    std::fs::create_dir_all(attachments.join("phone-1")).unwrap();
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(PNG_960_540)
+        .unwrap();
+    std::fs::write(attachments.join("phone-1/0-image.png"), &png).unwrap();
+    std::fs::write(attachments.join("phone-1/1-notes.txt"), "words").unwrap();
+    let outside = fixture.home().join("elsewhere.png");
+    std::fs::write(&outside, &png).unwrap();
+    let inside = attachments.join("phone-1/0-image.png");
+    let text = format!(
+        "Look\n\nRead the attached image 1 before starting: {}\nRead the attached image 2 before starting: {}\nRead the attached image 3 before starting: {}",
+        inside.display(),
+        attachments.join("phone-1/1-notes.txt").display(),
+        outside.display(),
+    );
+    let offsets = fixture.write_records(&[
+        serde_json::json!({ "type": "user", "message": { "content": text } }),
+        agent_record("Seen."),
+    ]);
+
+    let answer = fixture.ask(None);
+    assert_eq!(answer["outcome"], "transcript", "{answer}");
+    // Only the picture inside this server's own chat attachments is named.
+    assert_eq!(
+        answer["entries"][0]["attachments"],
+        serde_json::json!([{ "record": offsets[0], "index": 0 }]),
+        "{answer}"
+    );
+    assert!(
+        answer["entries"][1].get("attachments").is_none(),
+        "{answer}"
+    );
+
+    let pictures = catalog_documents(&fixture.ask_attachments(CONVERSATION, offsets[0]).stdout);
+    assert_eq!(pictures.len(), 1, "{pictures:?}");
+    assert_eq!(pictures[0]["index"], 0);
+    assert_eq!(pictures[0]["outcome"], "image");
+    assert_eq!(pictures[0]["media_type"], "image/png");
+    assert_eq!(pictures[0]["data_b64"], PNG_960_540);
+
+    // Another conversation's record is refused as a whole, with no line.
+    let moved = catalog_documents(
+        &fixture
+            .ask_attachments("another-conversation", offsets[0])
+            .stdout,
+    );
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(moved[0].get("index").is_none(), "{moved:?}");
+    assert_eq!(moved[0]["outcome"], "refused");
+
+    // Without the folder, nothing is named, and nothing is read.
+    std::fs::rename(&attachments, fixture.home().join(".dure/moved")).unwrap();
+    let answer = fixture.ask(None);
+    assert!(
+        answer["entries"][0].get("attachments").is_none(),
+        "{answer}"
+    );
 }
 
 /// A pasted image is named in the transcript by its place, never its bytes,

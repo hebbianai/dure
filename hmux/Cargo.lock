@@ -1212,6 +1212,7 @@ dependencies = [
  "dirs",
  "dure-hub-conversation",
  "dure-hub-protocol",
+ "dure-private-files",
  "dure-provider-transcript",
  "dure-source-control",
  "ed25519-dalek",
