@@ -20,7 +20,9 @@ now (a decision, a blocker, the end of long work), tell them with
 To work on another server, add it yourself with `dure client host add`: it puts
 the server in the running Dure app's SSH host list and prints the host ID that
 `--host` takes (`dure backend install`, `dure profiles add`,
-`dure client project add`). The guide's "Add a server" covers it.
+`dure client project add`). Pass `--fingerprint SHA256:...` there only with a
+fingerprint the person or the server's provider gave you, never one Dure
+printed. The guide's "Add a server" covers it.
 
 Use the `dure` executable selected for this session for both the guide and later
 commands. If the session supplies an explicit CLI path, keep using that path;

@@ -5,6 +5,31 @@ use super::known_host::{KnownHost, OtherHostKey};
 use super::trusted::{HostKey, Untrusted, filed_at, is_revoked, trusted_keys};
 use crate::session::key_type_of;
 use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::OnceLock;
+
+/// Keeps a key a connection refused: Dure's file of accepted keys the client
+/// read, the known_hosts name the Host was saved under, and the key's
+/// fingerprint. Answers whether it was kept.
+pub type RejectedKeyReport = fn(&Path, &str, &str) -> bool;
+
+static REPORT: OnceLock<RejectedKeyReport> = OnceLock::new();
+
+/// Sets, once per process, what keeps each key a russh connection refuses
+/// before the refusal is worded. The desktop keeps them, so a fingerprint a
+/// refusal prints never stands for one a person gave; one it could not keep
+/// is left out of the refusal.
+pub fn report_rejected_keys_to(report: RejectedKeyReport) {
+    let _ = REPORT.set(report);
+}
+
+/// Whether the refused key `fingerprint` may be printed: it was kept. A
+/// process that set nothing to keep it prints none.
+pub(crate) fn keep_rejected(accepted_keys: &Path, name: &str, fingerprint: &str) -> bool {
+    REPORT
+        .get()
+        .is_some_and(|report| report(accepted_keys, name, fingerprint))
+}
 
 /// The key a server showed, as far as the client read it.
 #[derive(Clone, Debug, Default)]

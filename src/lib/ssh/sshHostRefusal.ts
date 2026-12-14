@@ -171,12 +171,20 @@ export function sshRefusalView(
 				message: t("ssh.refusal.changed", { name }),
 				steps: [
 					{ text: t("ssh.refusal.askWhetherChanged") },
-					...refusal.onFile.map(({ file, lines, forget }) => {
-						const place = { file, lines: linesText(lines) };
-						return forget
-							? { text: t("ssh.refusal.removeOld", place), command: forget }
-							: { text: t("ssh.refusal.managedFile", place) };
-					}),
+					// A key the person accepted in Dure counts only while no file of
+					// theirs holds one, so accepting the new key is enough there,
+					// where ssh keeps it.
+					...refusal.onFile
+						.filter(({ keptBy }) => keptBy !== "dure")
+						.map(({ file, lines, forget }) => {
+							const place = { file, lines: linesText(lines) };
+							return forget
+								? { text: t("ssh.refusal.removeOld", place), command: forget }
+								: { text: t("ssh.refusal.managedFile", place) };
+						}),
+					...(refusal.keepsKeys === false
+						? [{ text: t("ssh.refusal.keepKeys") }]
+						: []),
 					{ text: t("ssh.refusal.acceptNew"), command: refusal.connect },
 				],
 			};
