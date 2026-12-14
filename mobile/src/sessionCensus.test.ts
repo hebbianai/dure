@@ -343,3 +343,36 @@ it("hands a computer's servers back to the phone's census when it stops answerin
   await settle();
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
 });
+
+it("hands boxes back to a census that starts after, even while one that left them to the computer runs", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  await census.refresh();
+  const running = deferred<ServerReport[]>();
+  const failing = deferred<HubProbe>();
+  native.takeSessionCensus.mockReturnValueOnce(running.promise);
+  native.hubOpen.mockReturnValueOnce(failing.promise);
+  void census.refresh();
+  await settle();
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
+  failing.reject({ code: "hub_computer_offline" });
+  await settle();
+  running.resolve(reports);
+  await settle();
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(3);
+});
+
+it("hands a box back when the computer answers but no longer lists sessions on it", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  native.hubOpen.mockResolvedValueOnce({ ...probe, sessions: [session, { ...session, session_id: "far", box_id: "far-box" }] });
+  await census.refresh();
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
+
+  native.hubOpen.mockResolvedValueOnce(probe);
+  await census.hubs();
+  await settle();
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
+
+  await census.hubs();
+  await settle();
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
+});

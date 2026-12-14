@@ -522,9 +522,9 @@ impl PairedHost {
         let host = self
             .host
             .trim()
+            .trim_end_matches('.')
             .trim_start_matches('[')
-            .trim_end_matches(']')
-            .trim_end_matches('.');
+            .trim_end_matches(']');
         let name = host.to_ascii_lowercase();
         name == "localhost"
             || name.ends_with(".localhost")
