@@ -15,9 +15,9 @@ import { record } from "./contracts/wire-validation.mjs";
 // returns counts as delivered; a Chat runtime's terminal never does.
 
 const INSPECT = "agent_conversation.inspect";
-const INSPECT_INPUT = "agent_conversation.inspect_input";
-const READ = "agent_conversation.read";
-const READ_CAPABILITY = "agent_conversation.read.v7";
+export const INSPECT_INPUT = "agent_conversation.inspect_input";
+export const READ = "agent_conversation.read";
+export const READ_CAPABILITY = "agent_conversation.read.v7";
 const START_TURN = "agent_conversation.start_turn";
 const STEER_TURN = "agent_conversation.steer_turn";
 const ENQUEUE_TURN = "agent_conversation.enqueue_turn";
@@ -37,6 +37,15 @@ export class ChatInputError extends Error {
   }
 }
 
+/** A request to the backend that owns a conversation, as every read and
+ * write of one makes it: `(operation, body, capability?)` → its result. */
+export function conversationRequest({ backend, requestBackend = performBackendProfileRequest, deadlineMs, signal }) {
+  return async (operation, body, capability = operation) => (await requestBackend(backend.profile, {
+    requestId: randomUUID(), operation, requiredCapabilities: [capability], body,
+  }, { ...backend.transportOptions, maxResponseBytes: MAX_RESPONSE_BYTES,
+    ...(deadlineMs === undefined ? {} : { deadlineMs }), ...(signal === undefined ? {} : { signal }) })).result;
+}
+
 function remoteCode(error) {
   return error instanceof BackendTransportError && error.code === "backend_transport_remote_error"
     ? error.details?.code
@@ -47,7 +56,7 @@ function remoteCode(error) {
  * a repeated send finds the first one instead of sending it again. A message
  * the conversation queues because its provider would not take it now has IDs
  * of its own: the refused attempt keeps the first ones. */
-function inputIds(idempotencyKey) {
+export function chatInputIds(idempotencyKey) {
   const key = createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32);
   return {
     direct: { clientMessageId: `dure-send-${key}`, turnId: `dure-send-turn-${key}` },
@@ -61,15 +70,17 @@ function validBinding(binding, agentId) {
     isDureDomainIdV1(binding.runtime.runtimeGeneration) && isDureDomainIdV1(binding.runtime.providerEpoch);
 }
 
-/** What the backend's receipt for one input says became of it, with the
- * provider's reason when it refused the input. */
+/** What the backend's receipt for one input says became of it: the
+ * provider's reason when it refused the input, and the client message ID
+ * the conversation keeps it under when it took it. */
 function delivery(input, ids) {
   const receipt = input?.receipt;
   const outcome = agentInputOutcome({ kind: input?.kind, ...receipt }, ids);
-  return outcome.failed ? { ...outcome, providerReceipt: receipt.providerReceipt } : outcome;
+  if (outcome.failed) return { ...outcome, providerReceipt: receipt.providerReceipt };
+  return outcome.delivery ? { ...outcome, inputId: ids.clientMessageId } : outcome;
 }
 
-function providerFailure(providerReceipt) {
+export function providerFailure(providerReceipt) {
   const code = typeof providerReceipt?.errorCode === "string" ? providerReceipt.errorCode : null;
   const detail = typeof providerReceipt?.errorDetail === "string" ? providerReceipt.errorDetail : null;
   return [code, detail].filter(Boolean).join(": ") || "no reason given";
@@ -78,17 +89,22 @@ function providerFailure(providerReceipt) {
 /**
  * Sends `text` as one submitted message to `agentId`'s conversation on
  * `backend`. Returns the input as `dure send` reports it, with a
- * `structured_chat` receipt whose delivery is sent, steered or queued.
+ * `structured_chat` receipt whose delivery is sent, steered or queued and
+ * whose inputId is the client message ID the conversation keeps it under.
  * Throws only ChatInputError, when nothing was sent or the outcome is
  * unknown; the message says which, and a send with the same idempotency key
- * is never delivered twice.
+ * is never delivered twice. `beforeWrite({ interactionSessionId, cursor,
+ * activeTurn })` runs once before a new key's first write, with the cursor
+ * the conversation's timeline ends at then and the turn running then, if
+ * any; what it throws sends nothing.
+ * `uncertainNext()` says what to do when the outcome is unknown.
  */
 export async function sendChatInput({
   agentId, text, idempotencyKey, backend, requestBackend = performBackendProfileRequest, now = Date.now,
+  beforeWrite = () => {},
+  uncertainNext = () => `Read it with dure transcript ${agentId} before sending again with --idempotency-key ${idempotencyKey}.`,
 }) {
-  const call = async (operation, body, capability = operation) => (await requestBackend(backend.profile, {
-    requestId: randomUUID(), operation, requiredCapabilities: [capability], body,
-  }, { ...backend.transportOptions, maxResponseBytes: MAX_RESPONSE_BYTES })).result;
+  const call = conversationRequest({ backend, requestBackend });
   // Reads come before any write, so a failed one sent nothing.
   const read = async (operation, body, capability) => {
     try {
@@ -105,7 +121,7 @@ export async function sendChatInput({
       `${agentId} has no chat conversation on this backend. Nothing was sent.`);
   }
   const { interactionSessionId } = binding;
-  const ids = inputIds(idempotencyKey);
+  const ids = chatInputIds(idempotencyKey);
   const input = (outcome) => {
     if (outcome.refused !== undefined) {
       throw new ChatInputError("chat_input_refused",
@@ -118,18 +134,17 @@ export async function sendChatInput({
     if (outcome.uncertain) {
       throw new ChatInputError("chat_input_uncertain",
         `The backend has not confirmed that ${agentId} took the message; delivery is uncertain and was not retried. ` +
-        `Read it with dure transcript ${agentId} before sending again with --idempotency-key ${idempotencyKey}.`);
+        uncertainNext());
     }
     return {
       agentId, sessionId: interactionSessionId, enter: true, byteLength: Buffer.byteLength(text, "utf8") + 1,
-      receipt: { kind: "structured_chat", delivery: outcome.delivery },
+      receipt: { kind: "structured_chat", delivery: outcome.delivery, inputId: outcome.inputId },
     };
   };
 
   const unconfirmed = (error) => new ChatInputError("chat_input_uncertain",
     `Dure could not confirm the message to ${agentId} (${remoteCode(error) ?? error?.code ?? "request_failed"}); ` +
-    `delivery is uncertain and was not retried. Read it with dure transcript ${agentId} before sending ` +
-    `again with --idempotency-key ${idempotencyKey}.`);
+    `delivery is uncertain and was not retried. ${uncertainNext()}`);
   // A read after a write that may have delivered it leaves the outcome unknown.
   const readAfterWrite = async (operation, body) => {
     try {
@@ -171,6 +186,7 @@ export async function sendChatInput({
       throw new ChatInputError("chat_conversation_unavailable",
         `The conversation of ${agentId} changed while it was read. Nothing was sent; send again.`);
     }
+    await beforeWrite({ interactionSessionId, cursor: tail.page.finalCursor, activeTurn: tail.page.activeTurn ?? null });
     const activeTurnId = tail.page.activeTurn?.turnId;
     outcome = isDureDomainIdV1(activeTurnId)
       ? await write(STEER_TURN, activeTurnId, ids.direct, "turn")
