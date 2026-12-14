@@ -12,7 +12,7 @@ const MESSAGES = Object.freeze({
   local_backend_binding_receipt_mismatch:
     "the local backend binding receipt does not match the selected agent",
   local_backend_descriptor_changed:
-    "the local backend descriptor changed while it was read",
+    "the local backend descriptor changed while it was read; retry this operation",
   local_backend_descriptor_invalid: "the local backend descriptor is invalid",
   local_backend_descriptor_unavailable:
     "the local backend descriptor is unavailable",

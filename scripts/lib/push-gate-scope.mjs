@@ -471,7 +471,7 @@ function scopesForKnownPath(path) {
   // both ends. `hmux mobile-gateway` answers the phone over SSH in the same
   // words, so Hmux links it too, although the crate depends on nothing there.
   if (path.startsWith("crates/dure-hub-protocol/")) {
-    return [
+    const scopes = [
       "app-core",
       "desktop",
       "hmux-core",
@@ -479,8 +479,13 @@ function scopesForKnownPath(path) {
       "hub-protocol",
       "mobile-rust",
       "relay",
-      "team-qa",
     ];
+    // The CLI's notify test reads the notice rules' table too.
+    if (path === "crates/dure-hub-protocol/testdata/notice-text-v1.json") {
+      scopes.push("script-tests");
+    }
+    scopes.push("team-qa");
+    return scopes;
   }
   // The desktop joins a team space through the hub client. The team scenarios
   // link it as well, and the phone hub and the control plane take it as a

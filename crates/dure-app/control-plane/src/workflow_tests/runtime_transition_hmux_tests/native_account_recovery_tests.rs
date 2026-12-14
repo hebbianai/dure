@@ -30,6 +30,26 @@ async fn native_recovery(key: &str) -> NativeRecovery {
 /// which makes it that conversation's writer; with `None` it claims none,
 /// and its Host still learns the conversation from the provider's report.
 async fn native_recovery_claiming(key: &str, claimed: Option<&str>) -> NativeRecovery {
+    native_recovery_adopted(key, claimed, Adopted::WithItsLogin).await
+}
+
+/// How the fixture's Agent came to own its terminal on account A.
+#[derive(Clone, Copy)]
+enum Adopted {
+    /// With the account's generation, as a switch selects it.
+    WithItsLogin,
+    /// The backend adopted the Host's launch on account A, as it does a
+    /// terminal Agent the app started.
+    ByFirstBinding,
+    /// With account A's ID alone, as a first binding stored it until #1716.
+    ByItsIdAlone,
+}
+
+async fn native_recovery_adopted(
+    key: &str,
+    claimed: Option<&str>,
+    adopted: Adopted,
+) -> NativeRecovery {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     write_fixture_executable(
         root.path().join("codex-fixture"),
@@ -86,15 +106,61 @@ async fn native_recovery_claiming(key: &str, claimed: Option<&str>) -> NativeRec
     let prompts = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed]);
     state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     let agent_id = AgentIdV1::new(format!("{key}-agent")).unwrap();
-    let source = launch_conversation(&state, &hmux, &format!("{key}-source"), claimed).await;
-    bind_source_profile(
-        &state,
-        &agent_id,
-        &source,
-        Some(CONVERSATION),
-        accounts[0].execution_profile(),
-    )
-    .await;
+    let source = match adopted {
+        Adopted::WithItsLogin => {
+            launch_conversation(&state, &hmux, &format!("{key}-source"), claimed).await
+        }
+        Adopted::ByFirstBinding | Adopted::ByItsIdAlone => {
+            launch_on_account(&state, &hmux, &format!("{key}-source"), &accounts[0]).await
+        }
+    };
+    match adopted {
+        Adopted::WithItsLogin => {
+            bind_source_profile(
+                &state,
+                &agent_id,
+                &source,
+                Some(CONVERSATION),
+                accounts[0].execution_profile(),
+            )
+            .await;
+        }
+        Adopted::ByItsIdAlone => {
+            bind_source_profile(
+                &state,
+                &agent_id,
+                &source,
+                Some(CONVERSATION),
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: accounts[0].profile.reference_id.clone(),
+                    credential_generation: None,
+                },
+            )
+            .await;
+        }
+        Adopted::ByFirstBinding => {
+            ensure_binding(
+                &state,
+                BindingEnsureBody {
+                    schema_version: 1,
+                    agent_id: agent_id.clone(),
+                    session_id: source.session_id.clone(),
+                    workspace_id: source.workspace_id.clone(),
+                    display_name: "Native fixture".into(),
+                    worktree_path: hmux.root.to_str().unwrap().into(),
+                    stop_fence: HmuxStopFence {
+                        runner_principal: source.runner_principal.clone(),
+                        runner_instance: source.runner_instance.clone(),
+                        channel_epoch: source.channel_epoch.clone(),
+                        host_instance_id: source.host_instance_id.clone(),
+                        terminal_epoch: source.terminal_epoch.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        }
+    }
     state
         .store
         .put_provider_recovery_policy(
@@ -129,6 +195,59 @@ async fn native_recovery_claiming(key: &str, claimed: Option<&str>) -> NativeRec
         accounts,
         prompts,
     }
+}
+
+/// Launches account A's terminal the way the app does: with the account's
+/// own provider state and a recipe that names the account, so a restart or a
+/// first binding can tell which account it runs.
+async fn launch_on_account(
+    state: &ServiceState,
+    hmux: &RealHmux,
+    key: &str,
+    account: &ProviderRecoveryAccountV1,
+) -> WorkflowSessionGenerationV1 {
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    let login = account.execution_profile();
+    let resolved = state
+        .credential_profiles
+        .resolve(&provider_id, &login)
+        .await
+        .unwrap();
+    let environment = provider_credential_profile::native_provider_state_environment(
+        &provider_id,
+        resolved.as_ref(),
+    )
+    .unwrap();
+    state
+        .credential_aware_workflow_launcher
+        .launch_with_provider_state(
+            WorkflowSessionLaunchRequestV1 {
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                launch_idempotency_key: key.into(),
+                session_id: key.into(),
+                workspace_id: "workspace-1".into(),
+                provider_id,
+                provider_conversation_ref: Some(CONVERSATION.into()),
+                permission_mode: ProviderPermissionModeV1::Default,
+                provider_executable: hmux.root.join("codex-fixture").to_str().unwrap().into(),
+                provider_arguments: vec!["resume".into(), CONVERSATION.into()],
+                provider_resume: dure_app::WorkflowSessionResumePlanV1::from_arguments(
+                    Some(vec![
+                        "resume".into(),
+                        hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+                    ]),
+                    &login,
+                ),
+                initial_prompt: None,
+                working_directory: hmux.root.to_str().unwrap().into(),
+                prelaunch_command: None,
+            },
+            environment,
+            None,
+        )
+        .await
+        .unwrap()
+        .session
 }
 
 async fn native_attempt(
@@ -460,6 +579,159 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
     )
     .await
     .unwrap();
+}
+
+/// A terminal Agent the backend adopted at its first binding knows which
+/// login it runs on, so recovery moves it at its limit to another account of
+/// the same kind of plan and continues the conversation there (#1716). One
+/// stored with its account ID alone moves too while its login is older than
+/// its Host, and stays where its account's folder was replaced since.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminal_agent_moves_from_the_login_it_was_started_on_uses_real_hmux() {
+    for (key, adopted, moves) in [
+        ("first-binding", Adopted::ByFirstBinding, true),
+        ("id-alone", Adopted::ByItsIdAlone, true),
+        ("replaced-login", Adopted::ByItsIdAlone, false),
+    ] {
+        let NativeRecovery {
+            hmux,
+            state,
+            agent_id,
+            source,
+            accounts,
+            prompts,
+        } = native_recovery_adopted(key, Some(CONVERSATION), adopted).await;
+        let stored = state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile;
+        match adopted {
+            Adopted::ByFirstBinding => assert_eq!(stored, accounts[0].execution_profile(), "{key}"),
+            _ => assert_eq!(stored.unclaimed_reference_id(), Some("account-a"), "{key}"),
+        }
+        if !moves {
+            // The account's folder is signed in again while the Agent runs.
+            let accounts_root = state
+                .descriptor
+                .database_path
+                .parent()
+                .unwrap()
+                .join("accounts");
+            fs::rename(
+                accounts_root.join("codex-account-a"),
+                accounts_root.join("codex-account-a-retired"),
+            )
+            .unwrap();
+            fs::create_dir(accounts_root.join("codex-account-a")).unwrap();
+            fs::set_permissions(
+                accounts_root.join("codex-account-a"),
+                fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+            write_provider_login(
+                accounts_root.parent().unwrap(),
+                "codex",
+                Some("codex-account-a"),
+                "workspace-account-a",
+                "plus",
+            );
+            state
+                .credential_profiles
+                .register(
+                    provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                        schema_version: 1,
+                        provider_id: "codex".into(),
+                        reference_id: "account-a".into(),
+                        profile_directory_name: "codex-account-a".into(),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
+        let advanced = agent_recovery::advance(&state, &agent_id).await;
+        let attempt = state
+            .store
+            .agent_recovery_attempts(&agent_id)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        if !moves {
+            assert_eq!(
+                advanced,
+                Err("agent_recovery_accounts_exhausted"),
+                "{key}: {attempt:?}"
+            );
+            assert_eq!(attempt.target(), None, "{key}");
+            assert_eq!(hmux.requests().len(), 1, "{key}: the source keeps running");
+            assert!(prompts.requests().is_empty(), "{key}");
+            continue;
+        }
+        assert!(advanced.unwrap().owns(), "{key}: {attempt:?}");
+        assert_eq!(attempt.target(), Some(&accounts[1]), "{key}");
+        let selection = state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            selection.execution_profile,
+            accounts[1].execution_profile(),
+            "{key}"
+        );
+        let requests = hmux.requests();
+        assert_eq!(requests.len(), 2, "{key}");
+        assert_eq!(
+            requests[1].provider_conversation_ref.as_deref(),
+            Some(CONVERSATION),
+            "{key}: the next account resumes the same conversation"
+        );
+        let target = current_generation(&state, &agent_id).await;
+        state_reporter::report_conversation(
+            &hmux,
+            &target,
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+            Some(CONVERSATION),
+        );
+        assert!(
+            agent_recovery::advance(&state, &agent_id)
+                .await
+                .unwrap()
+                .owns(),
+            "{key}"
+        );
+        let typed = prompts.requests();
+        assert_eq!(typed.len(), 1, "{key}");
+        assert_eq!(typed[0].session, target, "{key}");
+        assert!(
+            typed[0].handoff.starts_with(
+                "Your previous turn stopped at a usage limit. Dure moved this conversation from \
+                 account \"account-a\" (organization \"workspace-account-a\") to account \
+                 \"account-b\" (organization \"workspace-account-b\")"
+            ),
+            "{key}: {}",
+            typed[0].handoff
+        );
+        agent_runtime_close_apply::apply(
+            &state,
+            &format!("close-{key}"),
+            agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: 1,
+                agent_id,
+            },
+        )
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -988,6 +1260,7 @@ async fn a_person_who_resumed_first_supersedes_the_attempt() {
         observed_at_ms: now_ms().unwrap(),
         turn_completed_count: None,
         limit_resets_at_ms: None,
+        source_credential_generation: None,
     };
     let Some(AgentRecoveryAttemptV1::Native(prepared)) = state
         .store
@@ -1236,6 +1509,7 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
         observed_at_ms: now - 30 * 60 * 1000,
         turn_completed_count: shown.turn_completed_count(),
         limit_resets_at_ms: Some(now - 10 * 60 * 1000),
+        source_credential_generation: None,
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
         .store

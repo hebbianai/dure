@@ -1375,7 +1375,8 @@ waiting on. Do not notify:
 A message is 1 to 280 characters. Line breaks are kept; other control
 characters, invisible characters and characters that reorder text are refused
 with exit 2. Each sender may send 3 at once, then 1 every 20 seconds, and at
-most 30 an hour; a rate-limited message is not shown and its receipt carries
+most 30 an hour; while 256 senders have each sent within the hour, a new sender
+waits. A rate-limited message is not shown and its receipt carries
 `retryAfterMs`. The command exits 0 only when the message was shown, and 1 when
 nothing was (notifications off, the person muted you, rate limited, failed, or
 no running app). A muted agent's messages are not shown: its receipt says
