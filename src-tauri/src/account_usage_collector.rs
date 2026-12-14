@@ -1246,7 +1246,9 @@ mod tests {
         let restarted = ProviderAccounts::<RenewingUsage>::with_cache_path(cache);
         restarted.sync(catalog).1.unwrap();
         assert_eq!(
-            snapshot(&restarted).renewal.map(|renewal| renewal.requested_at),
+            snapshot(&restarted)
+                .renewal
+                .map(|renewal| renewal.requested_at),
             Some(requested)
         );
         assert!(!restarted.check(&renewals, root.path(), &account).await);

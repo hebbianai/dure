@@ -140,6 +140,17 @@ function resetWindows(windows) {
   });
 }
 
+/** The app's latest renewal of an expired login through the provider's own
+ * program, `{requestedAtMs, outcome, exitCode, error}`; null when none is
+ * recorded or the backend predates it. */
+function loginRenewal(renewal) {
+  if (!Number.isSafeInteger(renewal?.requestedAtMs) || typeof renewal.outcome !== "string" ||
+      !/^[A-Za-z]{1,32}$/u.test(renewal.outcome)) return null;
+  return { requestedAtMs: renewal.requestedAtMs, outcome: renewal.outcome,
+    exitCode: Number.isSafeInteger(renewal.exitCode) ? renewal.exitCode : null,
+    error: typeof renewal.error === "string" && /^[a-z0-9_]{1,80}$/u.test(renewal.error) ? renewal.error : null };
+}
+
 /** The backend's usage for one login. `modelWeekly` holds each model's own
  * weekly window, `otherWindows` the windows Dure does not know, by the
  * provider's name, and `resetWindows` those of the last reading that reset
@@ -162,6 +173,7 @@ function usageSummary(usage) {
     usageResetsAvailable: safeInteger(usage.usageResetsAvailable),
     lastCheck: Number.isSafeInteger(lastCheck?.checkedAtMs) ? { checkedAtMs: lastCheck.checkedAtMs,
       error: typeof lastCheck.error === "string" && lastCheck.error ? lastCheck.error : null } : null,
+    lastRenewal: loginRenewal(usage.lastRenewal),
   };
 }
 

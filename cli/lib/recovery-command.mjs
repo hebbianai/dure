@@ -66,7 +66,10 @@ resetsAtMs, pace}), otherWindows ({name, usedPercent, resetsAtMs, pace}) and
 resetWindows ({kind, name, resetAtMs}: a window of the last reading that has
 reset since, kind fiveHour, weekly, modelWeekly or other, name its model or
 window name), where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when
-the window resets first) or null. It also carries the backend's own logins list, each
+the window resets first) or null. lastRenewal is the app's latest renewal of
+an expired Claude login through Claude Code ({requestedAtMs, outcome: started,
+renewed, stillExpired or failed, exitCode, error}) or null. It also carries
+the backend's own logins list, each
 window with the capturedAtMs of the reading it came from.
 Other results are JSON. accounts is an ordered array of {profile, name}; copy
 exact profiles from get --json.

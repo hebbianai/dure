@@ -96,7 +96,10 @@ impl AccountUsageReader for ClaudeUsage {
         account: &'a UsageAccount,
         directory: &'a Path,
     ) -> bool {
-        let selected = account.credential_id.is_some().then(|| directory.to_path_buf());
+        let selected = account
+            .credential_id
+            .is_some()
+            .then(|| directory.to_path_buf());
         let home = home.to_path_buf();
         tauri::async_runtime::spawn_blocking(move || {
             claude_processes_use(selected.as_deref(), &home)
@@ -358,7 +361,10 @@ fn selects_login(environment: &[std::ffi::OsString], selected: Option<&Path>, ho
     };
     let root = environment.iter().find_map(|entry| {
         let (name, value) = entry.to_str()?.split_once('=')?;
-        policy.state_roots().contains(&name).then(|| PathBuf::from(value))
+        policy
+            .state_roots()
+            .contains(&name)
+            .then(|| PathBuf::from(value))
     });
     let same = |left: &Path, right: &Path| match (left.canonicalize(), right.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
@@ -918,7 +924,10 @@ mod tests {
         assert!(is_claude_program(
             OsStr::new("node"),
             Some(Path::new("/usr/bin/node")),
-            &cmd(&["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"])
+            &cmd(&[
+                "node",
+                "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"
+            ])
         ));
         assert!(!is_claude_program(
             OsStr::new("zsh"),
@@ -948,7 +957,11 @@ mod tests {
             environment
         };
         assert!(selects_login(&environment(Some(&work)), Some(&work), home));
-        assert!(!selects_login(&environment(Some(&other)), Some(&work), home));
+        assert!(!selects_login(
+            &environment(Some(&other)),
+            Some(&work),
+            home
+        ));
         assert!(!selects_login(&environment(None), Some(&work), home));
         assert!(selects_login(&environment(None), None, home));
         assert!(selects_login(

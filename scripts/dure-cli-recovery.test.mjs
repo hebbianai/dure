@@ -235,9 +235,10 @@ const served = (usedPercent, resetsAtMs, capturedAtMs) => ({ usedPercent, resets
 
 /** One login's usage as the backend serves it. */
 function servedUsage({ capturedAtMs = null, fiveHour = null, weekly = null, modelWeekly = [],
-  otherWindows = [], resetWindows = [], credits = null, usageResetsAvailable = null, lastCheck = null }) {
+  otherWindows = [], resetWindows = [], credits = null, usageResetsAvailable = null, lastCheck = null,
+  lastRenewal = null }) {
   return { capturedAtMs, fiveHour, weekly, modelWeekly, otherWindows, resetWindows, credits,
-    usageResetsAvailable, lastCheck };
+    usageResetsAvailable, lastCheck, lastRenewal };
 }
 
 function accountsCommand({ result, kind = "local", home, environment, args = [], provider = "claude",
@@ -305,7 +306,8 @@ test("get lists each login once with its local profile name, usage windows and r
           pace: { percentPerHour: (61.4 * HOUR) / (4128 * MINUTE),
             fillsAtMs: NOW - 12 * MINUTE + Math.round((38.6 / ((61.4 * HOUR) / (4128 * MINUTE))) * HOUR) } },
         modelWeekly: [], otherWindows: [], resetWindows: [],
-        observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null },
+        observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null,
+        lastRenewal: null },
       organization: null, agentRan: null },
     { referenceId: "acc-unmatched", aliasReferenceIds: [], credentialGeneration: "credential-v2-elsewhere",
       name: null, profileName: null, signedIn: null, usage: null, organization: null, agentRan: null },
@@ -390,7 +392,7 @@ test("each window's pace is measured from the reading that reported it", async (
     otherWindows: [{ name: "seven_day_lantern", usedPercent: 3, resetsAtMs: NOW + 2 * HOUR, pace: null }],
     resetWindows: [],
     observedAtMs: checked, credits: null, usageResetsAvailable: null,
-    lastCheck: { checkedAtMs: NOW - 5 * MINUTE, error: "claude_usage_login_expired" },
+    lastCheck: { checkedAtMs: NOW - 5 * MINUTE, error: "claude_usage_login_expired" }, lastRenewal: null,
   });
 });
 
@@ -408,14 +410,17 @@ test("an expired login says when its windows reset and how long its usage has no
   ], logins: [
     // Every window reset since the reading; the weekly one stands for both.
     { credentialGeneration: "credential-v2-idle", signedIn: true, usage: servedUsage({
-      capturedAtMs: read, lastCheck: expired, resetWindows: [
+      capturedAtMs: read, lastCheck: expired,
+      lastRenewal: { requestedAtMs: NOW - 5 * MINUTE, outcome: "stillExpired", exitCode: 0, error: null },
+      resetWindows: [
         reset("fiveHour", read + 5 * HOUR), reset("weekly", NOW - 2 * HOUR),
         reset("modelWeekly", NOW - 2 * HOUR, "Fable 5.1"), reset("other", NOW - 3 * HOUR, "seven_day_lantern"),
         // Malformed entries are left out.
         reset("modelWeekly", NOW - HOUR), reset("hourly", NOW - HOUR), { kind: "weekly" },
       ] }) },
     // The check never read this login.
-    { credentialGeneration: "credential-v2-new", signedIn: true, usage: servedUsage({ lastCheck: expired }) },
+    { credentialGeneration: "credential-v2-new", signedIn: true, usage: servedUsage({ lastCheck: expired,
+      lastRenewal: { requestedAtMs: NOW - MINUTE, outcome: "not an outcome" } }) },
     // A reading after the failed attempt shows the account was used since.
     { credentialGeneration: "credential-v2-used", signedIn: true, usage: servedUsage({
       capturedAtMs: NOW - MINUTE, weekly: served(12, NOW + 3 * DAY, NOW - MINUTE), lastCheck: expired }) },
@@ -430,6 +435,11 @@ test("an expired login says when its windows reset and how long its usage has no
   ]);
   const json = accountsCommand({ result, home, environment, args: ["--json"] });
   assert.equal(await json.run(), true);
+  const listed = JSON.parse(json.output[0]).registeredAccounts;
+  // How the app's renewal of the login went; a malformed one is left out.
+  assert.deepEqual(listed.map(({ usage }) => usage.lastRenewal), [
+    { requestedAtMs: NOW - 5 * MINUTE, outcome: "stillExpired", exitCode: 0, error: null }, null, null,
+  ]);
   assert.deepEqual(JSON.parse(json.output[0]).registeredAccounts[0].usage.resetWindows, [
     { kind: "fiveHour", name: null, resetAtMs: read + 5 * HOUR },
     { kind: "weekly", name: null, resetAtMs: NOW - 2 * HOUR },
@@ -527,7 +537,8 @@ test("a remote backend's usage and sign-in come from its host without this compu
       name: null, profileName: null, signedIn: false, usage: {
         fiveHour: { usedPercent: 5, resetsAtMs: NOW + 5 * HOUR - 10 * MINUTE, pace: null }, weekly: null,
         modelWeekly: [],
-        otherWindows: [], resetWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null },
+        otherWindows: [], resetWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null,
+        lastRenewal: null },
       organization: null, agentRan: null },
   ]);
   const human = accountsCommand({ result, kind: "ssh", home, environment });
@@ -605,7 +616,8 @@ test("unreadable or ambiguous markers and malformed observations leave the name 
     // Two directories claiming one generation are ambiguous.
     { referenceId: "acc-work", profileName: null, signedIn: true, usage: { fiveHour: null,
       weekly: { usedPercent: 30, resetsAtMs: null, pace: null }, modelWeekly: [], otherWindows: [],
-      resetWindows: [], observedAtMs: null, credits: null, usageResetsAvailable: null, lastCheck: null } },
+      resetWindows: [], observedAtMs: null, credits: null, usageResetsAvailable: null, lastCheck: null,
+      lastRenewal: null } },
   ]);
 });
 
@@ -702,7 +714,8 @@ test("the login the backend serves is presented as the control plane's test tabl
     otherWindows: [{ name: "seven_day_lantern", usedPercent: 3, resetsAtMs: now + MINUTE, pace: null }],
     resetWindows: [{ kind: "modelWeekly", name: "Opus", resetAtMs: now - 30_000 }],
     observedAtMs: now - MINUTE, credits: { unlimited: true, balance: null }, usageResetsAvailable: 1,
-    lastCheck: { checkedAtMs: now, error: "claude_usage_rate_limited" } });
+    lastCheck: { checkedAtMs: now, error: "claude_usage_rate_limited" },
+    lastRenewal: { requestedAtMs: now - 30_000, outcome: "stillExpired", exitCode: 0, error: null } });
 });
 
 test("an invalid backend result is printed unchanged instead of summarized", async () => {
@@ -775,8 +788,9 @@ test("codex usage explains a full weekly window that keeps working and a failed 
     weekly: { usedPercent: 100, resetsAtMs: NOW + 110 * HOUR, pace: null },
     modelWeekly: [], otherWindows: [], resetWindows: [],
     observedAtMs: read, credits: { unlimited: false, balance: 40147.943681 },
-    usageResetsAvailable: 2, lastCheck: { checkedAtMs: read, error: null } });
+    usageResetsAvailable: 2, lastCheck: { checkedAtMs: read, error: null }, lastRenewal: null });
   assert.deepEqual(usage[2], { fiveHour: null, weekly: null, modelWeekly: [], otherWindows: [],
     resetWindows: [], observedAtMs: null, credits: null,
-    usageResetsAvailable: null, lastCheck: { checkedAtMs: NOW - 2 * MINUTE, error: "codex_usage_not_signed_in" } });
+    usageResetsAvailable: null, lastCheck: { checkedAtMs: NOW - 2 * MINUTE, error: "codex_usage_not_signed_in" },
+    lastRenewal: null });
 });
