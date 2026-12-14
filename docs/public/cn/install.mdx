@@ -1,9 +1,9 @@
 ---
 title: "安装和更新 Dure"
-description: "下载当前 Mac 测试版，准备智能体并保持应用更新。"
+description: "下载当前 Mac 或 Linux 测试版，准备智能体并保持应用更新。"
 ---
 
-Dure 公开测试版支持 **Apple silicon Mac**。请准备已安装的编码智能体 CLI 和对应提供商账户。Dure 不包含模型订阅。
+Dure 公开测试版支持 **Apple silicon Mac** 和 **x86_64、arm64 Linux**。请准备已安装的编码智能体 CLI 和对应提供商账户。Dure 不包含模型订阅。
 
 ## 安装 Mac 应用
 
@@ -36,6 +36,27 @@ brew install --cask hebbianai/tap/dure
 
 Dure 有自己的更新流程（见下文），因此普通的 `brew upgrade` 会跳过它。如需改用 Homebrew 更新，请指定 cask 名称：`brew upgrade --cask hebbianai/tap/dure`。
 
+## 在 Linux 上安装
+
+Linux 版 Dure 是面向 glibc 2.35 及以上的 x86_64、arm64 计算机（如 Ubuntu 22.04 及以上、Debian 12）的公开测试版。每个版本都为两种架构提供 Debian 软件包和 AppImage。
+
+1. 打开 Dure 的[版本发布页](https://github.com/hebbianai/dure/releases)，在最新的版本下载适合你电脑的文件。运行 `uname -m` 会显示 `x86_64` 或 `aarch64`。
+   - x86_64：`Dure_<version>_amd64.deb` 或 `Dure_<version>_amd64.AppImage`
+   - arm64：`Dure_<version>_arm64.deb` 或 `Dure_<version>_aarch64.AppImage`
+2. 安装。
+   - **Debian 软件包**（Ubuntu、Debian 及基于它们的发行版）：在下载文件夹中运行 `sudo apt install ./Dure_<version>_amd64.deb`，文件名换成你下载的文件。然后从应用程序菜单打开 **Dure**，或运行 `dure-desktop`。
+   - **AppImage**（其他发行版）：移到你自己拥有的文件夹，如 `~/Applications`，用 `chmod +x` 赋予执行权限后打开。
+
+版本发布页会显示每个文件的 SHA-256 摘要；用 `sha256sum <文件>` 输出下载文件的摘要进行比对。
+
+Dure 首次启动时会把命令行工具安装到你的主目录，在 Dure 自带的终端里可以直接使用 `dure`。要在其他终端中使用 `dure`，请运行一次 `~/.local/share/hebbian-ide-cli/current/bin/dure install --global`。它会把 `dure` 添加到 `~/.local/bin`，大多数发行版会在你下次登录时把这个文件夹加入 `PATH`。
+
+### Linux 测试版的限制
+
+- Linux 版 Dure 已在虚拟显示下的 Ubuntu 22.04、24.04 和 Debian 12 上检查过。尚未在 arm64 台式电脑、带 GPU 的桌面或 Wayland 会话中检查。
+- 团队聊天的通知在其消息删除后仍会留在系统通知列表中。在 macOS 上，Dure 会撤回通知。
+- 聊天智能体背后的 Claude 进程可能在两轮对话之间结束。聊天会显示它已结束，你发送下一条消息时 Dure 会重新启动它。
+
 ## 准备一个编码智能体
 
 安装并登录你要使用的智能体。先在普通终端确认其命令可以启动，例如 `claude`、`codex` 或 `kimi`。Dure 的 **Settings → Agent CLI** 显示检测到的工具和可用设置操作。
@@ -46,7 +67,9 @@ Dure 有自己的更新流程（见下文），因此普通的 `brew upgrade` �
 
 打开 **Settings → General** 查看已安装版本，然后选择 **Check for updates**。有新测试版时，阅读提示并选择下载、安装操作。仅检查更新不会安装或重启应用。
 
-不支持此更新流程的旧测试版需要手动替换一次：下载当前 DMG，退出旧应用，替换“应用程序”中的 Dure，再重新打开。更新前检查未完成的工作和[会话状态](/cn/session-model)。恢复与原进程持续运行是不同的情况。
+在 Linux 上，**Install and restart** 会更新你安装的那一份。AppImage 会在原位置替换并保留文件名，所以请把它放在你有写入权限的文件夹中。Debian 软件包会像你自己安装软件包时一样，先由系统询问密码再安装。Dure 重启期间智能体会继续运行。
+
+不支持此更新流程的旧 Mac 测试版需要手动替换一次：下载当前 DMG，退出旧应用，替换“应用程序”中的 Dure，再重新打开。更新前检查未完成的工作和[会话状态](/cn/session-model)。恢复与原进程持续运行是不同的情况。
 
 <Accordion title="macOS 显示安全警告或应用已损坏">
   确认文件来自上面的官方下载链接。如果提示应用损坏，请重新下载并核对发行信息。按具体警告遵循 [Apple 指南](https://support.apple.com/en-us/102445)。不要关闭 macOS 安全保护，也不要强行打开被报告为恶意软件的文件。
