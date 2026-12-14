@@ -144,6 +144,9 @@ pub(super) struct ServedHub<'a> {
     pub push: Option<&'a super::push::PushService>,
     /// The one-time codes this hub drew. None: it draws none.
     pub codes: Option<&'a PairingCodes>,
+    /// The notices its phones may read. None: it keeps none, and a phone's
+    /// question reads as unknown.
+    pub notices: Option<&'a super::notice::NoticeStore>,
 }
 
 impl ServedHub<'_> {
@@ -190,6 +193,8 @@ pub struct HubServices {
     pub(crate) push: Option<Arc<super::push::PushService>>,
     /// The one-time codes this hub drew.
     pub(crate) codes: Option<Arc<PairingCodes>>,
+    /// The notices its phones may read.
+    pub(crate) notices: Option<Arc<super::notice::NoticeStore>>,
 }
 
 impl HubServices {
@@ -221,6 +226,7 @@ impl HubServices {
             attachments: None,
             push: None,
             codes: None,
+            notices: None,
         }
     }
 
@@ -250,7 +256,15 @@ impl HubServices {
             attachments: self.attachments.as_deref(),
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
+            notices: self.notices.as_deref(),
         }
+    }
+
+    /// Let phones read the notices the host keeps in `notices`.
+    #[must_use]
+    pub fn keeping_notices(mut self, notices: Arc<super::notice::NoticeStore>) -> Self {
+        self.notices = Some(notices);
+        self
     }
 
     /// Let phones redeem the one-time codes the host draws in `codes`.

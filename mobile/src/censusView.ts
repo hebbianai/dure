@@ -20,8 +20,10 @@ import {
   type FinishedCard,
   type HomeRow,
   type NeedsYouCard,
+  type SeenResults,
 } from "./homeProjection";
 import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionRow";
+import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
 import { renderHomeViewMenu, type HomeMenuSection } from "./homeViewMenu";
 import { renderNeedsYou } from "./homeNeedsYou";
 import { renderRecentlyFinished } from "./homeFinished";
@@ -72,6 +74,9 @@ export interface CensusModel {
    * card's key (`FinishedCard.key`), as far as its computer has said.
    */
   readonly finishedAnswers?: Readonly<Record<string, string>>;
+  /** The results the person is done with (`seenResults.ts`): they have no
+   * card. Without them every result for the person shows. */
+  readonly seenResults?: SeenResults;
   /** The folds, by key (`HomeFold.key`), the person opened. Every other
    * fold stays closed. */
   readonly foldsOpen?: readonly string[];
@@ -80,7 +85,7 @@ export interface CensusModel {
   readonly rests?: ReadonlyMap<string, RestSighting>;
 }
 
-export interface CensusActions {
+export interface CensusActions extends PhoneUpdateActions {
   readonly changeView?: (value: SpacesViewOptions) => void;
   readonly viewMenu?: (section: HomeMenuSection | undefined) => void;
   readonly open: (source: UnifiedSource) => void;
@@ -119,6 +124,9 @@ export interface CensusActions {
    * asks again only when an agent moved.
    */
   readonly readFinished?: (cards: readonly FinishedCard[]) => void;
+  /** The person dismissed this result: it comes back with the agent's next
+   * turn. Without it the cards only open. */
+  readonly dismissFinished?: (card: FinishedCard) => void;
   /** Open or close one of a group's folds, by its key (`HomeFold.key`). */
   readonly setFoldOpen?: (fold: string, open: boolean) => void;
 }
@@ -256,6 +264,10 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   // sends no agent's state is said once here, and its rows keep their mark.
   const tabRows = selected ? [...selected.rows, ...selected.folds.flatMap((fold) => fold.rows)] : [];
   for (const computer of silentComputers(tabRows)) body.append(renderSilentComputerNotice(computer, "p"));
+  // Then, on every tab, the paired computers that have features this version
+  // can't show: it is about this phone, not about these rows.
+  const update = renderPhoneUpdateLine(model.hubs, actions);
+  if (update) body.append(update);
   // Above the groups and outside them: a wait in another Space, or behind a
   // filter, still waits, so the section reads every row (`needsYou`).
   const waiting = renderNeedsYou(projected.needsYou, model.approvalAnswers ?? {}, actions);

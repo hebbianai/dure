@@ -1195,6 +1195,7 @@ async fn the_screen_tells_the_hub_the_persons_rule_for_managed_agents() {
     let screen = watched.attach_screen().await;
     screen.publish_alert_rules(AlertRules {
         managed_agent_done: true,
+        ..AlertRules::default()
     });
     watched.rule_recorded(true).await;
     for name in ruled {
@@ -1438,6 +1439,7 @@ async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
         observed_at_ms: 200,
         turn_completed_count: Some(0),
         limit_resets_at_ms: None,
+        source_credential_generation: None,
     };
     let store = &watched.hosts.state.store;
     let attempt_id = store

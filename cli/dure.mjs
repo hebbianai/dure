@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
+import { hasLaunchSelection, invalidLaunchSelection, RUN_LAUNCH_SELECTION_HELP } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
@@ -496,7 +497,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
-  const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
   if (Object.hasOwn(setup, subcommand ?? "")) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     if (
@@ -1897,43 +1898,31 @@ async function cmdAgentSpawn(sub, opts) {
           opts.permissionOverride,
         )) ||
       invalidRunParentOptions(opts) ||
+      invalidLaunchSelection(opts) ||
       operationId !== undefined ||
       (opts.worktree === false &&
         (opts.baseCommit !== undefined || opts.branch !== undefined)));
+  // Options that shape a new plan; status and apply act on a planned one.
+  const planOptions =
+    opts.project !== "" ||
+    opts.pathSpecified === true ||
+    opts.provider !== undefined ||
+    opts.name !== "" ||
+    opts.worktreeSpecified === true ||
+    opts.baseCommit !== undefined ||
+    opts.branch !== undefined ||
+    opts.setupCommand !== undefined ||
+    opts.skipPermissions === true ||
+    opts.permissionOverride !== undefined ||
+    opts.account !== undefined ||
+    hasLaunchSelection(opts) ||
+    hasRunParentOptions(opts);
   const invalidStatus =
     action === "status" &&
-    (((operationId === undefined) === (idempotencyKey === undefined)) ||
-      opts.project !== "" ||
-      opts.pathSpecified === true ||
-      opts.provider !== undefined ||
-      opts.name !== "" ||
-      opts.prompt !== "" ||
-      opts.worktreeSpecified === true ||
-      opts.baseCommit !== undefined ||
-      opts.branch !== undefined ||
-      opts.setupCommand !== undefined ||
-      opts.skipPermissions === true ||
-      opts.permissionOverride !== undefined ||
-      opts.account !== undefined ||
-      hasRunParentOptions(opts));
+    ((operationId === undefined) === (idempotencyKey === undefined) || opts.prompt !== "" || planOptions);
   const invalidApply =
     action === "apply" &&
-    (!operationId ||
-      !opts.planToken ||
-      !opts.expectedSequence ||
-      idempotencyKey !== undefined ||
-      opts.project !== "" ||
-      opts.pathSpecified === true ||
-      opts.provider !== undefined ||
-      opts.name !== "" ||
-      opts.worktreeSpecified === true ||
-      opts.baseCommit !== undefined ||
-      opts.branch !== undefined ||
-      opts.setupCommand !== undefined ||
-      opts.skipPermissions === true ||
-      opts.permissionOverride !== undefined ||
-      opts.account !== undefined ||
-      hasRunParentOptions(opts));
+    (!operationId || !opts.planToken || !opts.expectedSequence || idempotencyKey !== undefined || planOptions);
   if (
     !["preview", "apply", "status"].includes(action) ||
     opts.rest.length !== 1 ||
@@ -1945,7 +1934,7 @@ async function cmdAgentSpawn(sub, opts) {
   ) {
     fail(
       "Usage: dure spawn preview (--project ID | --path PATH) --provider ID --name NAME --idempotency-key KEY " +
-        "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--setup-command COMMAND] [--prompt TEXT] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
+        "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
         "        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT] [--backend ID] [--json] [--verbose]\n" +
         "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
     );
@@ -2002,7 +1991,7 @@ async function cmdAgentSpawn(sub, opts) {
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
-    setupCommand: opts.setupCommand,
+    setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
     parent: runParent.parent,
     prompt: opts.prompt || undefined,
     operationId,
@@ -2044,6 +2033,7 @@ Usage:
   dure run [--project ID | --path PATH] [--provider ID] [--name NAME]
            [--worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery]
+           [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
            [--permission-override require_approvals|auto_edit|bypass_approvals]
            [--skip-permissions]
@@ -2085,6 +2075,7 @@ prompt can change it; the person keeps typing in the terminal. An inbox needs a 
 so it starts one (it cannot be combined with --runtime chat). summary.sendDelivery reports it.
 ${RUN_ACCOUNT_HELP}
 The Run receipt executionProfile identifies the credential reference and generation.
+${RUN_LAUNCH_SELECTION_HELP}
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
 interactionProfile, parent, parentAgent, sendDelivery, startupGate (login or workspace_trust when the provider is
@@ -2095,7 +2086,7 @@ identity, protocol and capabilityCount; --verbose adds its full capabilities lis
 Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or request failed
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps
-working headlessly: do not start it again; reopen a pane with dure runs open AGENT_ID --space ID.
+working headlessly: do not start it again; reopen a pane with dure runs open AGENT_ID --space ID|NAME.
 --lead starts a lead Run: the prompt is the goal, and the CLI prepends the bundled lead
 brief, which sends the agent to dure skills get dure-lead — split the goal into tracked
 issues, start one worker Run per item in its own worktree, watch them, merge what passes
@@ -2203,7 +2194,7 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
     opts.setupCommand !== undefined ||
     opts.runtime !== undefined || opts.sendDelivery !== undefined ||
     opts.backendSpecified === true || opts.account !== undefined || opts.noRecovery === true ||
-    opts.mergePolicy !== undefined ||
+    opts.mergePolicy !== undefined || hasLaunchSelection(opts) ||
     hasRunParentOptions(opts)
   ) {
     fail(RUN_HELP);
@@ -2302,7 +2293,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     opts.operationId !== undefined ||
     opts.planToken !== undefined ||
     opts.expectedSequence !== undefined ||
-    invalidRunParentOptions(opts) ||
+    invalidRunParentOptions(opts) || invalidLaunchSelection(opts) ||
     (opts.notify !== undefined && !CHILD_RESULT_NOTIFY_MODES.includes(opts.notify)) ||
     (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
     (opts.permissionOverride !== undefined &&
@@ -2436,7 +2427,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
-    setupCommand: opts.setupCommand,
+    setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
     includePresentationProject: presentationTarget.state === "requested" || loadServer()?.capabilities?.includes("agent.run_background_v1"),
     executionProfile,
     ...runInterface,
@@ -3327,8 +3318,9 @@ async function cmdEnvironmentDoctor(opts) {
     fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
     updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
   }));
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }] = await Promise.all([
+  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }] = await Promise.all([
     import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
+    import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/environment-doctor-lines.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
@@ -3349,51 +3341,14 @@ async function cmdEnvironmentDoctor(opts) {
         details: skillDetails,
       },
       await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
+      lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
     ],
   };
   if (opts.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return;
   }
-  for (const dep of report.dependencies) {
-    const mark = dep.ok
-      ? "\x1b[32m✓\x1b[0m"
-      : dep.state === "unknown"
-        ? "\x1b[33m?\x1b[0m"
-        : "\x1b[31m✗\x1b[0m";
-    process.stdout.write(
-      `${mark} ${dep.label}` +
-        (dep.ok ? "\n" : ` — ${dep.fixCommand ?? dep.guidance}\n`),
-    );
-    if (!dep.ok && dep.id === "terminal-launch-integration") {
-      for (const detail of dep.details) {
-        if (detail.status !== "current") {
-          process.stdout.write(
-            `    ${detail.provider} — ${detail.requirement}` +
-              `${detail.reason === null ? "" : `: ${detail.reason}`}` +
-              `${dep.document === null ? "" : ` (${dep.document})`}\n`,
-          );
-        }
-      }
-    }
-    if (dep.id === "orchestration-integration") {
-      for (const detail of dep.details) {
-        for (const notice of detail.notices) process.stdout.write(`    ${detail.provider} ${detail.version} — ${notice}\n`);
-      }
-    }
-    if (!dep.ok && dep.id === "backend-releases") {
-      for (const detail of dep.details) {
-        if (detail.summary) process.stdout.write(`    ${detail.summary}\n`);
-      }
-    }
-    if (!dep.ok && dep.id === "dure-skills") {
-      for (const detail of dep.details) {
-        if (detail.state !== "current") {
-          process.stdout.write(`    ${detail.provider}/${detail.name} — ${detail.state}\n`);
-        }
-      }
-    }
-  }
+  for (const line of environmentDoctorLines(report)) process.stdout.write(`${line}\n`);
 }
 
 async function cmdIntegration(sub, opts) {

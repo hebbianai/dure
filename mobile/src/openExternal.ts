@@ -1,12 +1,12 @@
 /**
  * Links the app hands to the system browser.
  *
- * One path out for every http(s) link — the help site, the feedback form and
- * the hyperlinks a terminal prints — because `window.open` is not one on a
- * phone: wry implements the new-window hook only on macOS, so on iOS and
- * Android the call is a silent no-op. The opener plugin is scoped by
- * `src-tauri/capabilities/external-links.json`; `openExternal.test.ts` reads
- * that file to prove the two addresses below stay inside it.
+ * One path out for every http(s) link — the help site, the feedback form, the
+ * App Store page and the hyperlinks a terminal prints — because `window.open`
+ * is not one on a phone: wry implements the new-window hook only on macOS, so
+ * on iOS and Android the call is a silent no-op. The opener plugin is scoped
+ * by `src-tauri/capabilities/external-links.json`; `openExternal.test.ts`
+ * reads that file to prove the addresses below stay inside it.
  */
 
 /**
@@ -20,6 +20,9 @@ export const HELP_URL = "https://dureai.dev/";
  * no support address exists anywhere in the repo.
  */
 export const FEEDBACK_ISSUES_URL = "https://github.com/hebbianai/hebbian-releases/issues/new";
+
+/** Dure's App Store page, as the public README links it. iOS opens it in the App Store. */
+export const APP_STORE_URL = "https://apps.apple.com/app/id6813029287";
 
 /**
  * The issue form, prefilled with what a maintainer asks for first. Nothing
