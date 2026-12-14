@@ -3355,9 +3355,9 @@ async function cmdEnvironmentDoctor(opts) {
     fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
     updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
   }));
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions] = await Promise.all([
+  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }] = await Promise.all([
     import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
-    import("./lib/provider-lifecycle-extensions.mjs"),
+    import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/environment-doctor-lines.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
@@ -3385,48 +3385,7 @@ async function cmdEnvironmentDoctor(opts) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return;
   }
-  for (const dep of report.dependencies) {
-    const mark = dep.ok
-      ? "\x1b[32m✓\x1b[0m"
-      : dep.state === "unknown"
-        ? "\x1b[33m?\x1b[0m"
-        : "\x1b[31m✗\x1b[0m";
-    process.stdout.write(
-      `${mark} ${dep.label}` +
-        (dep.ok ? "\n" : ` — ${dep.fixCommand ?? dep.guidance}\n`),
-    );
-    if (!dep.ok && dep.id === "terminal-launch-integration") {
-      for (const detail of dep.details) {
-        if (detail.status !== "current") {
-          process.stdout.write(
-            `    ${detail.provider} — ${detail.requirement}` +
-              `${detail.reason === null ? "" : `: ${detail.reason}`}` +
-              `${dep.document === null ? "" : ` (${dep.document})`}\n`,
-          );
-        }
-      }
-    }
-    if (dep.id === "orchestration-integration") {
-      for (const detail of dep.details) {
-        for (const notice of detail.notices) process.stdout.write(`    ${detail.provider} ${detail.version} — ${notice}\n`);
-      }
-    }
-    if (!dep.ok && dep.id === "backend-releases") {
-      for (const detail of dep.details) {
-        if (detail.summary) process.stdout.write(`    ${detail.summary}\n`);
-      }
-    }
-    if (dep.id === "provider-lifecycle-extensions") {
-      for (const line of lifecycleExtensions.providerLifecycleExtensionLines(dep)) process.stdout.write(`${line}\n`);
-    }
-    if (!dep.ok && dep.id === "dure-skills") {
-      for (const detail of dep.details) {
-        if (detail.state !== "current") {
-          process.stdout.write(`    ${detail.provider}/${detail.name} — ${detail.state}\n`);
-        }
-      }
-    }
-  }
+  for (const line of environmentDoctorLines(report)) process.stdout.write(`${line}\n`);
 }
 
 async function cmdIntegration(sub, opts) {
