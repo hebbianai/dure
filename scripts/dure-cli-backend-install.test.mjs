@@ -847,13 +847,30 @@ describe("dure backend update", () => {
 
   it("refuses while another computer installs there, and changes nothing", async () => {
     const host = linuxHost({
-      install: () => ({ kind: "nonzero", code: 1, stdout: Buffer.from(`${STEP} lock\n`) }),
+      install: () => ({ kind: "nonzero", code: 75, stdout: Buffer.from(`${STEP} lock\n`) }),
     });
     const { run } = computer(host);
 
     const error = await refusal(run());
 
     expect(error.code).toBe("backend_install_host_busy");
+    expect(host.calls).not.toContain("rollback");
+  });
+
+  it("reports a lock step that failed for another reason as a failure, not a busy host", async () => {
+    const host = linuxHost({
+      install: () => ({
+        kind: "nonzero",
+        code: 1,
+        stdout: Buffer.from(`${STEP} lock\nflock: 9: Bad file descriptor\n`),
+      }),
+    });
+    const { run } = computer(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_failed");
+    expect(error.message).toContain("lock step: flock: 9: Bad file descriptor");
     expect(host.calls).not.toContain("rollback");
   });
 
