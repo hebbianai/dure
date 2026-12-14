@@ -2,11 +2,16 @@
 //!
 //! Every build sends them to the official push service, [`OFFICIAL`]. A fork
 //! or a community build that runs its own service names it in
-//! [`OVERRIDE_FILE`], in the folder that holds the hub's device list. The
-//! person writes that file and Dure only reads it, again at each use, so a
-//! change applies without a restart. A file that is there but cannot be used
-//! turns alerts off: falling back to the official service would hand a
-//! self-hoster's phone tokens to a service they chose not to use.
+//! [`OVERRIDE_FILE`], in the Dure home. The person writes that file and Dure
+//! only reads it, again at each use, so a change applies without a restart.
+//! A file that is there but cannot be used turns alerts off: falling back to
+//! the official service would hand a self-hoster's phone tokens to a service
+//! they chose not to use.
+//!
+//! The file sits in the Dure home, not in the hub's own folder, so it holds
+//! whichever process hosts the hub: the app and its backend share the home,
+//! and neither the move of the hub to the backend nor Start over, which set
+//! the hub's folder aside, can leave it behind.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -17,10 +22,12 @@ use url::Url;
 /// no build or environment wiring.
 const OFFICIAL: &str = "https://push.dureai.dev/";
 
-/// The file, beside the hub's device list, that names another service:
+/// The file in the Dure home that names another service:
 /// `{"hub_push_service_version": 1, "endpoint": "https://…/"}`.
 pub const OVERRIDE_FILE: &str = "hub-push-service.json";
 const OVERRIDE_VERSION: u16 = 1;
+/// Far more than a version and an address take.
+const OVERRIDE_MAX_BYTES: u64 = 4096;
 
 const UNUSABLE: &str = "The custom push service file cannot be used, so phone alerts are off";
 const NO_SERVICE: &str = "This computer has no configured push service";
@@ -51,9 +58,9 @@ impl Route {
 /// Where a hub was told its push service is.
 #[derive(Clone, Debug)]
 pub(super) enum Address {
-    /// The official service, unless the hub folder at this path names
+    /// The official service, unless the Dure home at this path names
     /// another.
-    Hub(PathBuf),
+    Home(PathBuf),
     /// A base URL as given, or no service: a test's, or the QA recorder's.
     Given(Option<String>),
 }
@@ -78,7 +85,7 @@ impl Address {
     /// The service to use now, or why there is none.
     pub(super) fn resolve(&self) -> Result<Resolved, &'static str> {
         match self {
-            Self::Hub(folder) => in_folder(folder),
+            Self::Home(home) => in_home(home),
             Self::Given(Some(base)) => Ok(Resolved {
                 base: base_url(base).ok_or(UNUSABLE)?,
                 official: false,
@@ -87,19 +94,29 @@ impl Address {
         }
     }
 
-    pub(super) fn in_use(&self) -> ServiceInUse {
-        match self.resolve() {
-            Ok(service) if service.official => ServiceInUse::Official,
-            Ok(service) => ServiceInUse::Custom {
+    /// What Settings names. None where no Dure home says anything: a test's
+    /// service, or none.
+    pub(super) fn in_use(&self) -> Option<ServiceInUse> {
+        let resolved = self.resolve();
+        Some(match (self, resolved) {
+            (_, Ok(service)) if service.official => ServiceInUse::Official,
+            (_, Ok(service)) => ServiceInUse::Custom {
                 origin: service.base.origin().ascii_serialization(),
             },
-            Err(_) => ServiceInUse::Off,
-        }
+            (Self::Home(home), Err(_)) => ServiceInUse::Unusable {
+                file: home.join(OVERRIDE_FILE),
+            },
+            (Self::Given(_), Err(_)) => return None,
+        })
     }
 }
 
-fn in_folder(folder: &Path) -> Result<Resolved, &'static str> {
-    let bytes = match std::fs::read(folder.join(OVERRIDE_FILE)) {
+/// Only a plain file this account owns and no other may write, read whole
+/// and small: it decides where phone tokens go. A link, also one that leads
+/// nowhere, is no missing file.
+fn in_home(home: &Path) -> Result<Resolved, &'static str> {
+    let file = home.join(OVERRIDE_FILE);
+    let bytes = match dure_private_files::read_owned_file(&file, OVERRIDE_MAX_BYTES) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Resolved {
@@ -150,8 +167,10 @@ pub enum ServiceInUse {
     Custom {
         origin: String,
     },
-    /// Alerts go nowhere: the override file cannot be used.
-    Off,
+    /// Alerts go nowhere: the override file at `file` cannot be used.
+    Unusable {
+        file: PathBuf,
+    },
 }
 
 impl ServiceInUse {

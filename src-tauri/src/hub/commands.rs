@@ -122,7 +122,7 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_agent_chats(agent_chats(app, state))
     .redeeming(Arc::clone(&state.codes))
-    .registering_push_with(Arc::new(push_service(app)?));
+    .registering_push_with(Arc::new(push_service()?));
     // A phone's pictures go with the app's own chat attachments, and the
     // pictures a message attached as files are read back from there.
     let conversations = super::desktop_host::local_conversations();
@@ -177,10 +177,12 @@ pub(super) fn hub_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// The push service of the hub this app hosts. Its folder says which
-/// (`dure_phone_hub::push::OVERRIDE_FILE`).
-fn push_service(app: &tauri::AppHandle) -> Result<PushService, String> {
-    Ok(PushService::of_hub(hub_root(app)?))
+/// The push service of the hub this app hosts. The Dure home it shares with
+/// its backend says which (`dure_phone_hub::push::OVERRIDE_FILE`), so the hub
+/// sends to the same one wherever it moves.
+fn push_service() -> Result<PushService, String> {
+    let (home, _) = crate::app_home::app_root_resolution()?;
+    Ok(PushService::of_dure_home(home))
 }
 
 fn gateway_process(app: &tauri::AppHandle) -> Result<GatewayProcess, String> {
@@ -633,7 +635,7 @@ impl PhoneHost for InAppHub<'_> {
     ) -> Result<(), String> {
         dure_phone_hub::push::send_agent_notification(
             self.registry()?,
-            Arc::new(push_service(self.app)?),
+            Arc::new(push_service()?),
             event,
             provider,
         )
@@ -641,7 +643,7 @@ impl PhoneHost for InAppHub<'_> {
     }
 
     async fn push_service_in_use(&self) -> Result<Option<ServiceInUse>, String> {
-        Ok(Some(push_service(self.app)?.in_use()))
+        Ok(push_service()?.in_use())
     }
 }
 

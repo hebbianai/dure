@@ -473,12 +473,12 @@ export const hubResume = () => invoke<void>("hub_resume");
 export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
 
 /** The push service phone alerts go to now (#660): the official one, a custom
- * one a file beside the hub's device list names, or none when that file can't
- * be used. `null` when the backend that hosts the phones doesn't say. */
+ * one a file in the Dure home names, or none when that file (`file`, an
+ * absolute path) can't be used. `null` when the hub's host doesn't say. */
 export type PushServiceInUse =
 	| { kind: "official" }
 	| { kind: "custom"; origin: string }
-	| { kind: "off" };
+	| { kind: "unusable"; file: string };
 
 export const hubPushService = () => invoke<PushServiceInUse | null>("hub_push_service");
 

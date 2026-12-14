@@ -850,7 +850,15 @@ async fn the_backend_names_its_push_service_in_its_status() {
                 origin: "https://push.example.org".into(),
             }),
         ),
-        (json!({ "kind": "off" }), Some(ServiceInUse::Off)),
+        (
+            json!({
+                "kind": "unusable",
+                "file": "/home/me/.dure/phone-hub/hub-push-service.json",
+            }),
+            Some(ServiceInUse::Unusable {
+                file: "/home/me/.dure/phone-hub/hub-push-service.json".into(),
+            }),
+        ),
         (json!("configured"), None),
         (json!("none"), None),
         (Value::Null, None),

@@ -14,17 +14,20 @@ backend does not host the hub hosts it itself and sends only while it is open.
 Every build sends to the official service, compiled in as a base URL
 (`OFFICIAL` in `crates/dure-app/phone-hub/src/push/address.rs`), and joins
 `v1/register` and `v1/send` onto it. A self-hosted service is named in
-`hub-push-service.json` beside the hub's `hub-devices.json`
-(`$DURE_HOME/phone-hub` for a backend), read again at each use:
-`{"hub_push_service_version": 1, "endpoint": "https://…/"}`. A file that is
-there but cannot be used (not HTTPS, a query, an unknown field or version)
-turns alerts off and never falls back to the official service. A backend's
+`$DURE_HOME/hub-push-service.json`, which the app and its backend share, so it
+holds through the hub's move to the backend and through Start over:
+`{"hub_push_service_version": 1, "endpoint": "https://…/"}`. It is read again
+at each use, and only as a plain file this account owns that no other account
+may write, at most 4 KiB, and never a link itself
+(`dure_private_files::read_owned_file`). A file that is there but cannot be
+used (unsafe, not HTTPS, a query, an unknown field or version) turns alerts
+off and never falls back to the official service. A backend's
 `phone_hub.status` names the service in use as `pushService`
 (`{"kind": "official"}`, `{"kind": "custom", "origin": …}` or
-`{"kind": "off"}`), and while it is off the backend sends nothing and does not
-watch its agents for alerts. QA points a disposable home at a test service
-with that file, or, in a debug build, records every request to a file with
-`DURE_QA_PUSH_RECORD`.
+`{"kind": "unusable", "file": …}`), and while it is unusable the backend sends
+nothing and does not watch its agents for alerts. QA points a disposable home
+at a test service with that file, or, in a debug build, records every request
+to a file with `DURE_QA_PUSH_RECORD`.
 
 A backend sends to a phone only once the service took its registration with a
 `200`. Until then it keeps the phone's choice and asks again: about 15 s after

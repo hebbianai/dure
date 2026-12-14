@@ -258,12 +258,11 @@ pub struct PushService {
 type Asking = Arc<OnceLock<Result<(), String>>>;
 
 impl PushService {
-    /// The service of a hub that keeps its device list in `folder`: the
-    /// official one, unless that folder names another ([`OVERRIDE_FILE`]).
-    /// In a debug build, the file [`RECORD_ENV`] names takes each request
-    /// instead.
+    /// The service of a hub in the Dure home `home`: the official one,
+    /// unless the home names another ([`OVERRIDE_FILE`]). In a debug build,
+    /// the file [`RECORD_ENV`] names takes each request instead.
     #[must_use]
-    pub fn of_hub(folder: impl Into<PathBuf>) -> Self {
+    pub fn of_dure_home(home: impl Into<PathBuf>) -> Self {
         if cfg!(debug_assertions)
             && let Some(path) = std::env::var_os(RECORD_ENV)
         {
@@ -273,7 +272,7 @@ impl PushService {
             );
         }
         Self::at(
-            Address::Hub(folder.into()),
+            Address::Home(home.into()),
             Arc::new(https::HttpsPush::default()),
         )
     }
@@ -320,15 +319,16 @@ impl PushService {
     }
 
     /// Whether there is a service to send to now: the official one, or one
-    /// the hub folder names and that can be used. Read again at each call.
+    /// the Dure home names and that can be used. Read again at each call.
     #[must_use]
     pub fn configured(&self) -> bool {
         self.address.resolve().is_ok()
     }
 
-    /// The service alerts go to now, as Settings names it.
+    /// The service alerts go to now, as Settings names it. None for a
+    /// service given outright, which no Dure home speaks for.
     #[must_use]
-    pub fn in_use(&self) -> ServiceInUse {
+    pub fn in_use(&self) -> Option<ServiceInUse> {
         self.address.in_use()
     }
 
@@ -1217,18 +1217,20 @@ mod tests {
         }
     }
 
-    /// A hub registers and sends where its folder says, read again each
+    /// A hub registers and sends where its Dure home says, read again each
     /// time: the official service, the one it names, or nowhere at all when
     /// the file that names it cannot be used.
     #[tokio::test]
-    async fn a_hub_sends_where_its_folder_says_and_nowhere_when_that_cannot_be_read() {
-        let root = tempfile::tempdir().unwrap();
-        identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
+    async fn a_hub_sends_where_its_dure_home_says_and_nowhere_when_that_cannot_be_read() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("phone-hub");
+        std::fs::create_dir(&root).unwrap();
+        identity::load_or_create_certificate(&root).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(&root));
         let phone = registry.register("Phone".into()).unwrap();
         let posted = Arc::new(Posted::default());
         let push = Arc::new(PushService::at(
-            Address::Hub(root.path().to_path_buf()),
+            Address::Home(home.path().to_path_buf()),
             posted.clone(),
         ));
         let alert_and_sync = || async {
@@ -1255,14 +1257,16 @@ mod tests {
                 "https://push.dureai.dev/v1/send"
             ]
         );
-        assert_eq!(push.in_use(), ServiceInUse::Official);
+        assert_eq!(push.in_use(), Some(ServiceInUse::Official));
 
-        let named = root.path().join(OVERRIDE_FILE);
-        std::fs::write(
-            &named,
-            r#"{"hub_push_service_version": 1, "endpoint": "https://push.example.org/dure"}"#,
-        )
-        .unwrap();
+        let named = home.path().join(OVERRIDE_FILE);
+        let name = |body: &str| {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::write(&named, body).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&named, mode).unwrap();
+        };
+        name(r#"{"hub_push_service_version": 1, "endpoint": "https://push.example.org/dure"}"#);
         alert_and_sync().await;
         assert_eq!(
             posted.take(),
@@ -1272,13 +1276,13 @@ mod tests {
             ]
         );
 
-        std::fs::write(&named, r#"{"endpoint": "https://push.example.org/"}"#).unwrap();
+        name(r#"{"endpoint": "https://push.example.org/"}"#);
         let (synced, sent) = alert_and_sync().await;
         assert!(matches!(synced, PushSubscriptionResult::Refused { .. }));
         assert!(matches!(sent[..], [(_, Delivery::Refused(_))]));
         assert_eq!(posted.take(), Vec::<String>::new());
         assert!(!push.configured());
-        assert_eq!(push.in_use(), ServiceInUse::Off);
+        assert_eq!(push.in_use(), Some(ServiceInUse::Unusable { file: named }));
         // What it took before stays: alerts come back with a usable file.
         assert!(registry.load().unwrap()[0].registered);
     }

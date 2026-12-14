@@ -2,11 +2,19 @@ use super::*;
 
 fn write_override(folder: &Path, endpoint: &str) {
     let body = serde_json::json!({ "hub_push_service_version": 1, "endpoint": endpoint });
-    std::fs::write(folder.join(OVERRIDE_FILE), body.to_string()).unwrap();
+    write_file(&folder.join(OVERRIDE_FILE), &body.to_string());
+}
+
+/// Written as a person would, whatever the test runner's umask: only this
+/// account may change it.
+fn write_file(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 fn send_url(folder: &Path) -> Result<String, &'static str> {
-    let address = Address::Hub(folder.to_path_buf());
+    let address = Address::Home(folder.to_path_buf());
     address
         .resolve()
         .map(|service| service.url(Route::Send).to_string())
@@ -15,7 +23,9 @@ fn send_url(folder: &Path) -> Result<String, &'static str> {
 #[test]
 fn without_an_override_both_routes_go_to_the_official_service() {
     let folder = tempfile::tempdir().unwrap();
-    let service = Address::Hub(folder.path().to_path_buf()).resolve().unwrap();
+    let service = Address::Home(folder.path().to_path_buf())
+        .resolve()
+        .unwrap();
     assert_eq!(
         service.url(Route::Register).as_str(),
         "https://push.dureai.dev/v1/register"
@@ -25,8 +35,8 @@ fn without_an_override_both_routes_go_to_the_official_service() {
         "https://push.dureai.dev/v1/send"
     );
     assert_eq!(
-        Address::Hub(folder.path().to_path_buf()).in_use(),
-        ServiceInUse::Official
+        Address::Home(folder.path().to_path_buf()).in_use(),
+        Some(ServiceInUse::Official)
     );
 }
 
@@ -54,18 +64,18 @@ fn a_custom_base_keeps_its_path_and_is_named_by_its_origin() {
         assert_eq!(send_url(folder.path()).unwrap(), expected, "{endpoint}");
         assert!(
             matches!(
-                Address::Hub(folder.path().to_path_buf()).in_use(),
-                ServiceInUse::Custom { .. }
+                Address::Home(folder.path().to_path_buf()).in_use(),
+                Some(ServiceInUse::Custom { .. })
             ),
             "{endpoint}"
         );
     }
     write_override(folder.path(), "https://host.example:8443/a/b");
     assert_eq!(
-        Address::Hub(folder.path().to_path_buf()).in_use(),
-        ServiceInUse::Custom {
+        Address::Home(folder.path().to_path_buf()).in_use(),
+        Some(ServiceInUse::Custom {
             origin: "https://host.example:8443".into()
-        }
+        })
     );
 }
 
@@ -98,17 +108,51 @@ fn an_override_that_cannot_be_used_turns_alerts_off_instead_of_falling_back() {
         "{ not json",
         "",
     ] {
-        std::fs::write(&path, body).unwrap();
+        write_file(&path, body);
         assert_eq!(send_url(folder.path()), Err(UNUSABLE), "{body}");
     }
+    // Settings names the file, so the person knows what to fix or remove.
     assert_eq!(
-        Address::Hub(folder.path().to_path_buf()).in_use(),
-        ServiceInUse::Off
+        Address::Home(folder.path().to_path_buf()).in_use(),
+        Some(ServiceInUse::Unusable { file: path.clone() })
     );
     // There, but not a file that can be read.
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert_eq!(send_url(folder.path()), Err(UNUSABLE));
+}
+
+/// It decides where phone tokens go, so only a file this account wrote and
+/// no other may change is taken: anything else turns alerts off, and is
+/// never read as a missing file.
+#[test]
+fn an_override_this_account_alone_does_not_control_turns_alerts_off() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join(OVERRIDE_FILE);
+    let elsewhere = folder.path().join("elsewhere.json");
+    let valid = r#"{"hub_push_service_version": 1, "endpoint": "https://host.example/"}"#;
+    write_file(&elsewhere, valid);
+    symlink(&elsewhere, &path).unwrap();
+    assert_eq!(send_url(folder.path()), Err(UNUSABLE), "a link");
+    std::fs::remove_file(&path).unwrap();
+    symlink(folder.path().join("nowhere.json"), &path).unwrap();
+    assert_eq!(send_url(folder.path()), Err(UNUSABLE), "a link to nothing");
+    std::fs::remove_file(&path).unwrap();
+
+    write_override(folder.path(), "https://host.example/");
+    for mode in [0o620, 0o602, 0o666] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(send_url(folder.path()), Err(UNUSABLE), "{mode:o}");
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        send_url(folder.path()).unwrap(),
+        "https://host.example/v1/send"
+    );
+    let long = format!("https://host.example/{}", "a".repeat(5000));
+    write_override(folder.path(), &long);
+    assert_eq!(send_url(folder.path()), Err(UNUSABLE), "too large");
 }
 
 #[test]
@@ -124,7 +168,7 @@ fn a_changed_override_is_read_at_the_next_use() {
         send_url(folder.path()).unwrap(),
         "https://two.example/v1/send"
     );
-    std::fs::write(folder.path().join(OVERRIDE_FILE), "{").unwrap();
+    write_file(&folder.path().join(OVERRIDE_FILE), "{");
     assert_eq!(send_url(folder.path()), Err(UNUSABLE));
     std::fs::remove_file(folder.path().join(OVERRIDE_FILE)).unwrap();
     assert_eq!(
@@ -141,7 +185,9 @@ fn a_given_base_is_used_as_is_and_none_is_no_service() {
         "https://push.invalid/v1/register"
     );
     assert_eq!(Address::Given(None).resolve(), Err(NO_SERVICE));
-    assert_eq!(Address::Given(None).in_use(), ServiceInUse::Off);
+    // No hub folder speaks for a given service: Settings names nothing.
+    assert_eq!(Address::Given(None).in_use(), None);
+    assert!(matches!(given.in_use(), Some(ServiceInUse::Custom { .. })));
 }
 
 #[test]
@@ -157,7 +203,15 @@ fn the_service_in_use_names_its_kind_for_settings() {
             },
             serde_json::json!({ "kind": "custom", "origin": "https://host.example" }),
         ),
-        (ServiceInUse::Off, serde_json::json!({ "kind": "off" })),
+        (
+            ServiceInUse::Unusable {
+                file: "/home/me/.dure/phone-hub/hub-push-service.json".into(),
+            },
+            serde_json::json!({
+                "kind": "unusable",
+                "file": "/home/me/.dure/phone-hub/hub-push-service.json",
+            }),
+        ),
     ] {
         assert_eq!(serde_json::to_value(&in_use).unwrap(), wire);
         assert_eq!(

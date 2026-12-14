@@ -93,34 +93,43 @@ async fn a_backend_that_does_not_host_answers_nothing() {
     }
 }
 
-/// The status names where this hub's alerts go, as its folder says at the
-/// time: the official service, also for a backend the CLI started, the one
-/// the folder names, or none when that file cannot be used (#660).
+/// The status names where this hub's alerts go, as the Dure home says at
+/// the time: the official service, also for a backend the CLI started, the
+/// one the home names, or that file when it cannot be used (#660). The file
+/// is no part of the hub's own folder: one written before the hub has an
+/// identity leaves the home absent, and turning the hub on keeps it.
 #[tokio::test]
-async fn the_status_names_the_push_service_the_hub_folder_says() {
+async fn the_status_names_the_push_service_the_dure_home_says() {
+    use std::os::unix::fs::PermissionsExt as _;
     let dure_home = tempfile::tempdir().unwrap();
-    let service = hosting_with(dure_home.path(), push_service(dure_home.path())).await;
-    let named = || async {
-        operation(&service, STATUS, json!({ "schemaVersion": 1 })).await["pushService"].clone()
-    };
-    assert_eq!(named().await, json!({ "kind": "official" }));
-
-    turn_on(&service, &relay()).await;
-    let file = dure_home
-        .path()
-        .join(home::DIRECTORY)
-        .join(dure_phone_hub::push::OVERRIDE_FILE);
-    std::fs::write(
-        &file,
-        r#"{"hub_push_service_version": 1, "endpoint": "https://push.example.invalid/dure"}"#,
+    let service = hosting_with(
+        dure_home.path(),
+        PushService::of_dure_home(dure_home.path()),
     )
-    .unwrap();
+    .await;
+    let status = || async { operation(&service, STATUS, json!({ "schemaVersion": 1 })).await };
+    assert_eq!(status().await["pushService"], json!({ "kind": "official" }));
+
+    let file = dure_home.path().join(dure_phone_hub::push::OVERRIDE_FILE);
+    let name = |body: &str| {
+        std::fs::write(&file, body).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    name(r#"{"hub_push_service_version": 1, "endpoint": "https://push.example.invalid/dure"}"#);
+    let custom = json!({ "kind": "custom", "origin": "https://push.example.invalid" });
+    let before = status().await;
     assert_eq!(
-        named().await,
-        json!({ "kind": "custom", "origin": "https://push.example.invalid" })
+        (&before["home"], &before["pushService"]),
+        (&json!("absent"), &custom)
     );
-    std::fs::write(&file, "{").unwrap();
-    assert_eq!(named().await, json!({ "kind": "off" }));
+    assert_eq!(turn_on(&service, &relay()).await["home"], "hosted");
+    assert_eq!(status().await["pushService"], custom);
+
+    name("{");
+    assert_eq!(
+        status().await["pushService"],
+        json!({ "kind": "unusable", "file": file.to_str().unwrap() })
+    );
 }
 
 /// Turning the hub on with no identity anywhere mints one, registers with

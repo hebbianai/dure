@@ -72,8 +72,8 @@ pub(super) trait PhoneHost: Send + Sync {
         event: PushEvent,
         provider: Option<&str>,
     ) -> impl Future<Output = Result<(), String>> + Send;
-    /// The push service its alerts go to now. None from a backend that does
-    /// not say.
+    /// The push service its alerts go to now. None when it does not say,
+    /// as a backend from before #660.
     fn push_service_in_use(
         &self,
     ) -> impl Future<Output = Result<Option<ServiceInUse>, String>> + Send;

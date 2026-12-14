@@ -187,23 +187,41 @@ describe("mobilePageBody", () => {
 });
 
 describe("pushServiceLine", () => {
-	it("says nothing of the official service, or of one a backend does not name", () => {
+	const home = "/Users/dev";
+
+	it("says nothing of the official service, or of one a host does not name", () => {
 		for (const inUse of [{ kind: "official" } as const, null, undefined]) {
-			expect(pushServiceLine(inUse)).toBeUndefined();
+			expect(pushServiceLine(inUse, home)).toBeUndefined();
 		}
 	});
 
-	it("names a custom service by its origin, and says when the file turns alerts off", () => {
-		expect(pushServiceLine({ kind: "custom", origin: "https://push.example.org" })).toEqual({
+	it("names a custom service by its origin, as a note", () => {
+		expect(
+			pushServiceLine({ kind: "custom", origin: "https://push.example.org" }, home),
+		).toEqual({
 			id: "settings.mobile.pushService.custom",
 			values: { origin: "https://push.example.org" },
+			fault: false,
 		});
-		expect(pushServiceLine({ kind: "off" })).toEqual({ id: "settings.mobile.pushService.off" });
+	});
+
+	it("names a file that can't be used from home, as the one fault", () => {
+		const file = "/Users/dev/.dure/hub-push-service.json";
+		expect(pushServiceLine({ kind: "unusable", file }, home)).toEqual({
+			id: "settings.mobile.pushService.unusable",
+			values: { file: "~/.dure/hub-push-service.json" },
+			fault: true,
+		});
+		// Without a home the path stays whole.
+		expect(pushServiceLine({ kind: "unusable", file }, null)?.values).toEqual({ file });
 	});
 
 	it("names only IDs the catalog has", () => {
-		for (const inUse of [{ kind: "custom", origin: "https://a" } as const, { kind: "off" } as const]) {
-			const id = pushServiceLine(inUse)?.id ?? "";
+		for (const inUse of [
+			{ kind: "custom", origin: "https://a" } as const,
+			{ kind: "unusable", file: "/a" } as const,
+		]) {
+			const id = pushServiceLine(inUse, home)?.id ?? "";
 			expect(en[id], id).toBeTypeOf("string");
 		}
 	});

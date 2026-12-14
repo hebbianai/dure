@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const {
+	homeDir,
 	hubDeviceRevoke,
 	hubDevices,
 	hubHostAct,
@@ -36,12 +37,14 @@ const {
 		]),
 		mobilePairingQr: vi.fn(async () => ({ size: 1, modules: [true] })),
 		hubPushService: vi.fn(async (): Promise<PushServiceInUse | null> => ({ kind: "official" })),
+		homeDir: vi.fn(async () => "/Users/dev"),
 	}));
 const { writeText } = vi.hoisted(() => ({ writeText: vi.fn(async (_text: string) => {}) }));
 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText }));
 
 vi.mock("@/lib/ipc", () => ({
+	homeDir,
 	hubDeviceRevoke,
 	hubDevices,
 	hubHostAct,
@@ -488,9 +491,15 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 
 describe("Settings → Mobile: where phone alerts go", () => {
 	const custom = t("settings.mobile.pushService.custom", { origin: "https://push.example.org" });
-	const off = t("settings.mobile.pushService.off");
+	const unusable = t("settings.mobile.pushService.unusable", {
+		file: "~/.dure/hub-push-service.json",
+	});
+	const brokenFile = {
+		kind: "unusable",
+		file: "/Users/dev/.dure/hub-push-service.json",
+	} as const;
 
-	it("says nothing of the official service, or when the backend doesn't say", async () => {
+	it("says nothing of the official service, or when the host doesn't say", async () => {
 		for (const inUse of [{ kind: "official" } as const, null]) {
 			hubPushService.mockResolvedValue(inUse);
 			hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
@@ -498,39 +507,56 @@ describe("Settings → Mobile: where phone alerts go", () => {
 			expect(await screen.findByText("내 폰")).toBeTruthy();
 			await waitFor(() => expect(hubPushService).toHaveBeenCalled());
 			expect(screen.queryByText(custom)).toBeNull();
-			expect(screen.queryByText(off)).toBeNull();
+			expect(screen.queryByText(unusable)).toBeNull();
 			cleanup();
 			hubPushService.mockClear();
 		}
 	});
 
-	it("names a custom service by its origin", async () => {
+	it("names a custom service by its origin, as a quiet line under the description", async () => {
 		hubPushService.mockResolvedValue({ kind: "custom", origin: "https://push.example.org" });
 		render(<MobileConnectivityPage />);
-		expect(await screen.findByText(custom)).toBeTruthy();
+		const line = await screen.findByText(custom);
 		expect(custom).toContain("https://push.example.org");
+		expect(line.className).toContain("text-muted-foreground");
+		expect(line.querySelector("svg")).toBeNull();
+		// In the title block, right under the description: no card of its own.
+		expect(line.previousElementSibling?.textContent).toBe(t("settings.mobile.subtitle"));
 	});
 
-	it("says alerts are off when the file can't be used, and asks again when the hub moves", async () => {
+	it("names a file that can't be used from home, with the way out, and asks again when the hub moves", async () => {
 		let publish: (state: HubHostState) => void = () => {};
 		onHubHostState.mockImplementationOnce(async (callback) => {
 			publish = callback;
 			return () => {};
 		});
-		hubPushService.mockResolvedValue({ kind: "off" });
+		hubPushService.mockResolvedValue(brokenFile);
 		render(<MobileConnectivityPage />);
-		expect(await screen.findByText(off)).toBeTruthy();
+		const line = await screen.findByText(unusable);
+		expect(line.className).toContain("text-status-warn");
+		expect(line.querySelector("svg")).not.toBeNull();
 		hubPushService.mockResolvedValue({ kind: "official" });
 		act(() => publish({ route: "backend", notice: null }));
-		await waitFor(() => expect(screen.queryByText(off)).toBeNull());
+		await waitFor(() => expect(screen.queryByText(unusable)).toBeNull());
 		expect(hubPushService).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps the path whole when the home can't be read", async () => {
+		homeDir.mockRejectedValueOnce(new Error("no home"));
+		hubPushService.mockResolvedValue(brokenFile);
+		render(<MobileConnectivityPage />);
+		expect(
+			await screen.findByText(
+				t("settings.mobile.pushService.unusable", { file: brokenFile.file }),
+			),
+		).toBeTruthy();
 	});
 
 	it("leaves the line out while one notice stands in for the page", async () => {
 		hubHostState.mockResolvedValue({ route: "in_app", notice: { cause: "backend_unsupported" } });
-		hubPushService.mockResolvedValue({ kind: "off" });
+		hubPushService.mockResolvedValue(brokenFile);
 		render(<MobileConnectivityPage />);
 		expect(await screen.findByRole("button", { name: "이 앱의 백엔드 사용" })).toBeTruthy();
-		expect(screen.queryByText(off)).toBeNull();
+		expect(screen.queryByText(unusable)).toBeNull();
 	});
 });

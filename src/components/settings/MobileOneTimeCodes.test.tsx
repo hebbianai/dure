@@ -7,6 +7,7 @@ import type { PairedDevice } from "@/lib/ipc";
 const LIFETIME_MS = 300_000;
 
 const ipc = vi.hoisted(() => ({
+	homeDir: vi.fn(),
 	hubCodeWithdraw: vi.fn(),
 	hubDeviceRevoke: vi.fn(),
 	hubDevices: vi.fn(),
@@ -59,6 +60,7 @@ beforeEach(() => {
 	ipc.hubHostState.mockResolvedValue({ route: "in_app", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
 	ipc.hubPushService.mockResolvedValue({ kind: "official" });
+	ipc.homeDir.mockResolvedValue("/Users/dev");
 	ipc.mobilePairingNetworks.mockResolvedValue([
 		{ address: "192.168.0.11", interface: "en0", tailnet: false },
 	]);

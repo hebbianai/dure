@@ -207,12 +207,6 @@ const FOLLOW_PACE: Duration = Duration::from_secs(2);
 /// How often a stop that could not be saved is tried again.
 const SAVED_AGAIN: Duration = Duration::from_secs(30);
 
-/// The push service of the hub in `dure_home`. Its folder says which
-/// (`dure_phone_hub::push::OVERRIDE_FILE`).
-pub(crate) fn push_service(dure_home: &Path) -> PushService {
-    PushService::of_hub(HubHome::in_dure_home(dure_home).directory())
-}
-
 /// Whether this build hosts the phone hub.
 pub(crate) fn hosts() -> bool {
     crate::control_plane_capabilities()

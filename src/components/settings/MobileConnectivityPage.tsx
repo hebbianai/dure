@@ -25,7 +25,7 @@
  * the three states (`PhoneConnectionNotice`). `mobilePageBody` decides which.
  */
 
-import { ArrowRight, Plus, Smartphone } from "lucide-react";
+import { ArrowRight, Plus, Smartphone, TriangleAlert } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
@@ -53,8 +53,8 @@ import { t } from "@/lib/i18n";
 import {
 	type HubDeviceRevokeFailure,
 	type PairedDevice,
-	type PushServiceInUse,
 	type QrMatrix,
+	homeDir,
 	hubCodeWithdraw,
 	hubDeviceRevoke,
 	hubDevices,
@@ -72,6 +72,7 @@ import {
 	mobilePageBody,
 	momentNow,
 	preferredPairingAddress,
+	type PushServiceLine,
 	pushServiceLine,
 	splitAroundPlaceholder,
 } from "@/lib/settings/mobilePairing";
@@ -383,9 +384,10 @@ export function MobileConnectivityPage() {
 
 	return (
 		<>
-			<PageTitle title={t("settings.mobilePairing.title")} desc={t("settings.mobile.subtitle")} />
+			<PageTitle title={t("settings.mobilePairing.title")} desc={t("settings.mobile.subtitle")}>
+				{body !== "notice" && <PushServiceNote route={host.route} />}
+			</PageTitle>
 			{host.notice && <PhoneConnectionNotice notice={host.notice} />}
-			{body !== "notice" && <PushServiceLine route={host.route} />}
 			{body !== "notice" && body !== "readFailed" && (error ?? readError) && (
 				<ErrorText className="text-sm">{error ?? readError}</ErrorText>
 			)}
@@ -504,34 +506,39 @@ export function MobileConnectivityPage() {
 }
 
 /**
- * Where phone alerts go, said only when it isn't the official push service
- * (`pushServiceLine`). The person names another service in a file, which the
- * app only reads, so there is nothing to edit here. Read again when the hub
- * that serves the phones moves.
+ * Where phone alerts go, under the page's description, said only when it
+ * isn't the official push service (`pushServiceLine`): a custom service as a
+ * quiet note, a file that can't be used as the one fault. The person writes
+ * that file and the app only reads it, so there is nothing to edit here. Read
+ * again when the hub that serves the phones moves.
  */
-function PushServiceLine({ route }: { route: string }) {
-	const [inUse, setInUse] = useState<PushServiceInUse | null>();
+function PushServiceNote({ route }: { route: string }) {
+	const [line, setLine] = useState<PushServiceLine | undefined>();
 	useEffect(() => {
 		let alive = true;
-		hubPushService().then(
-			(read) => {
-				if (alive) setInUse(read);
+		// The home only shortens a file's path; without it the path is whole.
+		Promise.all([hubPushService(), homeDir().catch(() => null)]).then(
+			([inUse, home]) => {
+				if (alive) setLine(pushServiceLine(inUse, home));
 			},
-			// A notice only: without an answer the page stays as it is.
+			// A note only: without an answer the page stays as it is.
 			() => {
-				if (alive) setInUse(undefined);
+				if (alive) setLine(undefined);
 			},
 		);
 		return () => {
 			alive = false;
 		};
 	}, [route]);
-	const line = pushServiceLine(inUse);
 	if (!line) return null;
-	return (
-		<Alert icon={false} tone="warn" className="grid gap-2 text-sm">
-			<p className="font-medium">{t(line.id, line.values)}</p>
-		</Alert>
+	const sentence = t(line.id, line.values);
+	return line.fault ? (
+		<p className="flex items-baseline gap-1.5 text-sm text-status-warn">
+			<TriangleAlert aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
+			{sentence}
+		</p>
+	) : (
+		<p className="text-sm text-muted-foreground">{sentence}</p>
 	);
 }
 
