@@ -4,15 +4,17 @@
 // root, runs the provider's own sign-in there and keeps it. This adapter starts
 // it, shows the person the page and code it reads back, passes the code a page
 // shows back to the provider, and registers the folder once the provider signed
-// in. Only the page, the codes and the sign-in's state cross to this computer;
-// the login stays in the provider's own files on the host.
+// in. Only the page, the codes, the sign-in's state and the provider's own short
+// lines cross to this computer; the login stays in the provider's own files on
+// the host. Each start has an ID that every later request names, and a command
+// that ends before the sign-in does cancels it, since nothing would register
+// what it signs in; the backend cancels one no command reads any more.
 import { createInterface } from "node:readline";
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { backendCapabilityUnsupported, backendRequestFailure } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { accountRows, readRegisteredAccounts, SIGN_IN_PROVIDERS } from "./recovery-accounts.mjs";
+import { accountRows, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS }
+  from "./recovery-accounts.mjs";
 
-// The sign-in rides on the registration's capability: a backend that predates
-// it answers backend_operation_unsupported.
 const REGISTER_OPERATION = "provider_credential_profile.register";
 const OPERATIONS = {
   start: "provider_credential_profile.sign_in.start",
@@ -31,10 +33,16 @@ const MAX_READ_FAILURES = 3;
 // keeps running before the code counts as not taken: a provider may say it
 // signed in a moment before it exits.
 const CODE_VERDICT_MS = 5_000;
-const PAGE = /^https:\/\/[\x21-\x7e]{1,2040}$/u;
 const ONE_TIME_CODE = /^[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8})+$/u;
-const SHORT_LINE = /^[^\p{Cc}]{1,300}$/u;
+// A line from the provider: printable characters and spaces only, so no
+// control or format character (bidirectional controls, zero-width
+// characters), line or paragraph separator or private-use character.
+const SHORT_LINE = /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]{1,300}$/u;
 const PROFILE_DIRECTORY_NAME = /^[A-Za-z0-9_-]{1,160}$/u;
+// A name add signs in: a disk that ignores case, as a Mac's does, would take
+// codex-Work for codex-work.
+const SIGN_IN_NAME = /^[a-z0-9_-]{1,150}$/u;
+export const SIGN_IN_ID = /^[0-9a-f]{32}$/u;
 
 export function validProfileDirectory(providerId, directory) {
   const prefix = `${providerId}-`;
@@ -42,20 +50,41 @@ export function validProfileDirectory(providerId, directory) {
     directory.startsWith(prefix) && directory.length > prefix.length;
 }
 
+/** Whether add may sign a folder in under `name`, its part after PROVIDER-. */
+export function validSignInName(name) {
+  return typeof name === "string" && SIGN_IN_NAME.test(name);
+}
+
+/** A sign-in page as it may be shown: an https address without a user or a
+ * port. The backend shows only its provider's own sign-in hosts. */
+function validPage(url) {
+  if (typeof url !== "string" || url.length > 2048 || !/^https:\/\/[\x21-\x7e]+$/u.test(url)) return false;
+  try {
+    const page = new URL(url);
+    return page.protocol === "https:" && !page.username && !page.password && !page.port &&
+      url.startsWith(`https://${page.hostname}`) && /[/?#]|^$/u.test(url.charAt(8 + page.hostname.length));
+  } catch {
+    return false;
+  }
+}
+
 const optional = (value, valid) => value === undefined || valid(value);
 
-/** The backend's sign-in, or null when its answer is not one for this
- * provider (and for `directory`, when one was named). Anything shown in a
- * terminal is checked to hold no control characters. */
-function validSignIn(result, providerId, directory) {
+/** The backend's sign-in, or null when its answer is not the one `target`
+ * names: its provider, and its folder and sign-in ID once known. A start
+ * refused before it ran has no ID. Anything shown in a terminal is checked to
+ * hold only printable characters. */
+function validSignIn(result, { providerId, directory, signInId }) {
   const signIn = result?.schemaVersion === 1 ? result.signIn : undefined;
   const valid = signIn?.providerId === providerId &&
+    (signIn.signInId === undefined ? signIn.stage === "failed" && signInId === undefined
+      : SIGN_IN_ID.test(signIn.signInId) && (signInId === undefined || signIn.signInId === signInId)) &&
     validProfileDirectory(providerId, signIn.profileDirectoryName) &&
     (directory === undefined || signIn.profileDirectoryName === directory) &&
     Number.isSafeInteger(signIn.revision) && STAGES.has(signIn.stage) &&
     (signIn.stage !== "waiting_for_person" || signIn.url !== undefined) &&
     typeof signIn.asksForCode === "boolean" && Number.isSafeInteger(signIn.expiresAtMs) &&
-    optional(signIn.url, (url) => typeof url === "string" && PAGE.test(url)) &&
+    optional(signIn.url, validPage) &&
     optional(signIn.code, (code) => typeof code === "string" && ONE_TIME_CODE.test(code)) &&
     optional(signIn.notice, (notice) => typeof notice === "string" && SHORT_LINE.test(notice)) &&
     optional(signIn.registeredAs, isDureDomainIdV1) &&
@@ -72,13 +101,17 @@ class SignInResponseError extends Error {
 }
 
 /** What a sign-in failure or a refused request means for the person, by code. */
-export function signInGuidance(failure, { providerId, directory }, backendId) {
+export function signInGuidance(failure, { providerId, directory, signInId }, backendId) {
   const code = failure.remoteCode ?? failure.code;
   const name = directory?.slice(providerId.length + 1);
   const again = `dure accounts add ${providerId}${name ? ` --name ${name}` : ""} --backend ${backendId}`;
   const said = failure.message && failure.code !== "backend_transport_remote_error" ? ` ${failure.message}` : "";
+  const capability = failure.capability ?? failure.details?.capability;
   switch (code) {
-    case "backend_operation_unsupported":
+    case "backend_capability_unsupported":
+    case "backend_transport_capability_missing":
+    case "backend_transport_profile_capability_missing":
+      if (capability !== SIGN_IN_CAPABILITY) return undefined;
       return `Backend ${backendId} predates dure accounts add. Update Dure on that host, or sign in ` +
         `there and register the folder with dure accounts register (see dure accounts help).`;
     case "provider_sign_in_unsupported":
@@ -88,10 +121,19 @@ export function signInGuidance(failure, { providerId, directory }, backendId) {
       return `Backend ${backendId} already runs as many sign-ins as it allows. Finish one, then run ${again}`;
     case "provider_sign_in_not_found":
     case "provider_sign_in_not_waiting":
-      return `No sign-in in ${directory} on backend ${backendId} waits for a code. Start one: ${again}`;
+      return `No ${providerId} sign-in${signInId ? ` ${signInId}` : ""} on backend ${backendId} waits for a ` +
+        `code. Start one: ${again}`;
     case "provider_sign_in_code_not_taken":
       return `${providerId} did not take that code:${said} The sign-in still waits; send the whole code the ` +
-        `page shows: ${answerCommand({ providerId, directory }, backendId)}`;
+        `page shows: ${answerCommand({ providerId, signInId }, backendId)}`;
+    case "provider_sign_in_name_conflict":
+      return `Backend ${backendId} can't sign ${providerId} in as ${directory}.${said} A disk that ignores ` +
+        "case, as a Mac's does, counts the two as one folder. Choose another --name.";
+    case "provider_sign_in_abandoned":
+      return `The sign-in in ${directory} on backend ${backendId} stopped because no command followed it ` +
+        `for a minute. For a new page, run ${again}`;
+    case "provider_sign_in_unavailable":
+      return `${providerId}'s sign-in couldn't start on backend ${backendId}.${said} Try again: ${again}`;
     case "provider_sign_in_refused":
       return `${providerId} did not sign in on backend ${backendId}.${said} For a new page, run ${again}`;
     case "provider_sign_in_expired":
@@ -116,10 +158,16 @@ export function validAnswer(code) {
   return typeof code === "string" && /^[^\p{Cc}\s]{1,512}$/u.test(code);
 }
 
-/** The command that sends the code a page shows to the sign-in in `directory`. */
-function answerCommand({ providerId, directory }, backendId) {
-  return `dure accounts add ${providerId} --name ${directory.slice(providerId.length + 1)} ` +
-    `--code CODE --backend ${backendId}`;
+/** The command that sends the code a page shows to the sign-in `signInId`. */
+function answerCommand({ providerId, signInId }, backendId) {
+  return `dure accounts add ${providerId} --sign-in ${signInId} --code CODE --backend ${backendId}`;
+}
+
+/** Who may act on the page: whoever started the sign-in, and nobody a link or
+ * a code was passed to. */
+function caution(signIn) {
+  if (signIn.code) return "Enter the code only if you started this sign-in.";
+  return signIn.asksForCode ? "Sign in and send the code back only if you started this sign-in." : undefined;
 }
 
 /** What the person has to do, as one block an agent can relay as it is. */
@@ -127,22 +175,26 @@ function personLines(signIn, target, { backendId, interactive, nowMs }) {
   const minutes = Math.max(1, Math.round((signIn.expiresAtMs - nowMs) / 60_000));
   const lines = [`To sign ${target.providerId} in on backend ${backendId}, open this page` +
     `${signIn.code ? " and enter the code" : " and sign in"}:`, `  ${signIn.url}`];
-  if (signIn.code) lines.push(`  Code: ${signIn.code}`, "Enter the code only if you started this sign-in.");
+  if (signIn.code) lines.push(`  Code: ${signIn.code}`);
   if (signIn.asksForCode) {
     lines.push(interactive ? "Then paste the code the page shows here."
       : `Then send the code the page shows: ${answerCommand(target, backendId)}`);
   }
+  const warning = caution(signIn);
+  if (warning) lines.push(warning);
   if (signIn.notice) lines.push(`${target.providerId}: ${signIn.notice}`);
   lines.push(`The sign-in expires in ${minutes} minute${minutes === 1 ? "" : "s"}. Waiting for it…`);
   return lines;
 }
 
 function waitingRecord(signIn, target, backendId) {
+  const warning = caution(signIn);
   return { schemaVersion: 1, kind: "dure.accounts.add", complete: false, stage: signIn.stage,
-    backend: backendId, providerId: target.providerId, accountId: signIn.registeredAs ?? target.directory,
-    url: signIn.url,
+    backend: backendId, providerId: target.providerId, signInId: signIn.signInId,
+    accountId: signIn.registeredAs ?? target.directory, url: signIn.url,
     ...(signIn.code ? { code: signIn.code } : {}), asksForCode: signIn.asksForCode,
     ...(signIn.asksForCode ? { answerCommand: answerCommand(target, backendId) } : {}),
+    ...(warning ? { caution: warning } : {}),
     ...(signIn.notice ? { notice: signIn.notice } : {}),
     expiresAt: new Date(signIn.expiresAtMs).toISOString() };
 }
@@ -166,17 +218,21 @@ export function terminalCodeReader({ input = process.stdin, output = process.std
   };
 }
 
+// Each way a person or a program ends the command while it waits.
+const ENDING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+
 export function processInterrupt(handler) {
-  process.once("SIGINT", handler);
-  return () => process.off("SIGINT", handler);
+  for (const signal of ENDING_SIGNALS) process.once(signal, handler);
+  return () => { for (const signal of ENDING_SIGNALS) process.off(signal, handler); };
 }
 
 /** Follows a sign-in on the backend until it finishes, showing the person
  * each new thing to do and sending the code they type. Returns the finished
- * sign-in, or null once interrupted, after canceling it on the backend.
+ * sign-in, or null once interrupted. Ending any other way before the sign-in
+ * finishes, by a signal or an error, cancels it on the backend too.
  * With `codeSent`, it follows a code this command sent: the person already
  * has the page, so it shows nothing, and the provider's word on the code
- * ends the wait once it stands. */
+ * ends the wait once it stands, leaving the sign-in waiting for another. */
 async function followSignIn(first, target, context, { codeSent = false } = {}) {
   const { backendId, json, output, request, codeReader, onInterrupt, sleep, now, readWaitMs } = context;
   let current = first;
@@ -192,11 +248,17 @@ async function followSignIn(first, target, context, { codeSent = false } = {}) {
   // A person types a code only into the command that shows the page.
   const reader = json || codeSent ? undefined : codeReader?.({ onInterrupt: interrupt });
   let noticeSince;
+  // The sign-in is left running only for another code, after the provider's
+  // word on this one.
+  let leftWaiting = false;
   try {
     while (!FINISHED.has(current.stage)) {
       if (codeSent && current.notice) {
         noticeSince ??= now();
-        if (now() - noticeSince >= CODE_VERDICT_MS) break;
+        if (now() - noticeSince >= CODE_VERDICT_MS) {
+          leftWaiting = true;
+          break;
+        }
       } else noticeSince = undefined;
       const page = JSON.stringify([current.url, current.code, current.asksForCode]);
       const asked = JSON.stringify([page, current.notice]);
@@ -220,16 +282,21 @@ async function followSignIn(first, target, context, { codeSent = false } = {}) {
       const reading = request("read", { afterRevision: current.revision, waitMs: readWaitMs })
         .then((signIn) => ({ signIn }), (error) => ({ error }));
       const next = await Promise.race([reading, interrupted, ...(typed ? [typed] : [])]);
-      if (next.interrupted) {
-        await request("cancel", {}).catch(() => {});
-        return null;
-      }
+      if (next.interrupted) return null;
       if (next.code !== undefined) {
         typed = undefined;
         if (validAnswer(next.code)) {
-          answeredAsk = asked;
-          current = await request("answer", { answer: next.code }).catch(() => current);
-        }
+          try {
+            current = await request("answer", { answer: next.code });
+            answeredAsk = asked;
+          } catch (error) {
+            // Said at once; the person is asked for the code again.
+            const failure = error instanceof SignInResponseError ? error.failure
+              : backendRequestFailure(error, context.backend.profile);
+            output(`Couldn't send the code to ${target.providerId}: ` +
+              `${signInGuidance(failure, target, backendId) ?? failure.message}`);
+          }
+        } else if (next.code) output("A code is one word without spaces: paste the whole code the page shows.");
         continue;
       }
       if (next.error) {
@@ -247,6 +314,7 @@ async function followSignIn(first, target, context, { codeSent = false } = {}) {
   } finally {
     stopListening();
     reader?.close();
+    if (!FINISHED.has(current.stage) && !leftWaiting) await request("cancel", {}).catch(() => {});
   }
 }
 
@@ -288,32 +356,44 @@ function readWait(backend) {
     ? Math.max(0, Math.min(MAX_READ_WAIT_MS, Math.floor(deadlineMs / 2) - 1_000)) : MAX_READ_WAIT_MS;
 }
 
-/** Starts a sign-in, or with --code answers the one that waits in the named
- * folder, follows it to its end and registers the folder it signed in. */
+/** Why a sign-in that ended did not sign in. */
+function ended(signIn) {
+  return { code: signIn.failure?.code ?? "provider_sign_in_refused",
+    message: signIn.failure?.message ?? "the sign-in ended without signing in" };
+}
+
+/** Starts a sign-in, or with --code answers the one --sign-in names, follows
+ * it to its end and registers the folder it signed in. */
 export async function addAccount(command, context) {
   const { providerId, json } = command;
   const { backend, requestBackend, output, refuse, now } = context;
   const backendId = backend.profile.id;
-  const target = { providerId, directory: command.directory };
+  const target = { providerId, directory: command.directory, signInId: command.signInId };
+  const failed = (failure) => refuse(failure, target);
+  const unsupported = backendCapabilityUnsupported(backend, SIGN_IN_CAPABILITY, "sign a provider in");
+  if (unsupported) return failed(unsupported);
   const request = async (action, fields) => {
     const { result } = await requestBackend(backend.profile, {
-      operation: OPERATIONS[action], requiredCapabilities: [REGISTER_OPERATION],
-      body: { schemaVersion: 1, providerId,
-        ...(target.directory ? { profileDirectoryName: target.directory } : {}), ...fields },
+      operation: OPERATIONS[action], requiredCapabilities: [SIGN_IN_CAPABILITY],
+      body: { schemaVersion: 1, providerId, ...(action === "start"
+        ? (target.directory ? { profileDirectoryName: target.directory } : {})
+        : { signInId: target.signInId }), ...fields },
     }, backend.transportOptions);
-    const signIn = validSignIn(result, providerId, target.directory);
+    const signIn = validSignIn(result, target);
     if (!signIn) throw new SignInResponseError();
     target.directory = signIn.profileDirectoryName;
+    target.signInId ??= signIn.signInId;
     return signIn;
   };
-  const failed = (failure) => refuse(failure, target);
   try {
     let signIn;
     if (command.code) {
       const waiting = await request("read", {});
+      // A sign-in that already ended says how.
+      if (waiting.stage === "failed") return failed(ended(waiting));
       if (waiting.stage !== "waiting_for_person" || !waiting.asksForCode) {
         return failed({ code: "provider_sign_in_not_waiting",
-          message: `no sign-in in ${target.directory} waits for a code` });
+          message: `sign-in ${target.signInId} waits for no code` });
       }
       signIn = await request("answer", { answer: command.code });
     } else {
@@ -330,10 +410,7 @@ export async function addAccount(command, context) {
     if (!FINISHED.has(finished.stage)) {
       return failed({ code: "provider_sign_in_code_not_taken", message: finished.notice });
     }
-    if (finished.stage === "failed") {
-      return failed({ code: finished.failure?.code ?? "provider_sign_in_refused",
-        message: finished.failure?.message ?? "the sign-in ended without signing in" });
-    }
+    if (finished.stage === "failed") return failed(ended(finished));
     // A folder registered before keeps its account ID, which may be one the
     // desktop app chose; a new folder takes its name. Registering again also
     // binds a folder that was replaced since, and changes nothing otherwise.

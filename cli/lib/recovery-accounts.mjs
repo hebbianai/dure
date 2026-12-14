@@ -17,7 +17,9 @@ import { formatPaceRate, windowPace } from "./usage-pace.mjs";
 const PROFILE_GENERATION_FILE = ".dure-profile-generation-v1";
 const MAX_PROFILE_GENERATION_BYTES = 192;
 export const LOGIN_OBSERVATION_CAPABILITY = "account_recovery.login_observation.v1";
-/** The providers a backend signs in on its own host with dure accounts add. */
+/** A backend that signs providers in on its own host with dure accounts add. */
+export const SIGN_IN_CAPABILITY = "provider_credential_profile.sign_in.v1";
+/** The providers such a backend signs in. */
 export const SIGN_IN_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].backendSignIn);
 
 function readBoundedFile(path, maxBytes) {
@@ -389,17 +391,18 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
   }
   lines.push("Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.");
   lines.push("Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart");
-  lines.push(addLine(listings.map(({ providerId }) => providerId), backendId));
+  lines.push(addLine(listings.map(({ providerId }) => providerId), backendId,
+    backend.profile.expected?.capabilities?.includes(SIGN_IN_CAPABILITY) === true));
   return lines.join("\n");
 }
 
 /** How to add a login to the backend: sign a provider in there when the
  * backend can, or register one signed in there by hand. */
-function addLine(providerIds, backendId) {
+function addLine(providerIds, backendId, signsIn) {
   const register = (provider) => `dure accounts register ${provider} --dir NAME --backend ${backendId}`;
-  if (providerIds.length === 1) {
-    const [provider] = providerIds;
-    return PROVIDERS[provider]?.backendSignIn
+  if (providerIds.length === 1 || !signsIn) {
+    const provider = providerIds.length === 1 ? providerIds[0] : "PROVIDER";
+    return signsIn && PROVIDERS[provider]?.backendSignIn
       ? `Sign ${provider} in on this backend's host: dure accounts add ${provider} --backend ${backendId} (see dure accounts help)`
       : `Add a login signed in on this backend's host: ${register(provider)} (see dure accounts help)`;
   }

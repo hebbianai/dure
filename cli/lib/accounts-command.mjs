@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
-import { addAccount, processInterrupt, requestRegistration, signInGuidance, terminalCodeReader,
-  validAnswer, validProfileDirectory } from "./accounts-sign-in.mjs";
+import { addAccount, processInterrupt, requestRegistration, SIGN_IN_ID, signInGuidance,
+  terminalCodeReader, validAnswer, validProfileDirectory, validSignInName } from "./accounts-sign-in.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -14,22 +14,27 @@ const ACCOUNT_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDER
 export const ACCOUNTS_HELP = `dure accounts — sign in, list and register provider logins on a backend host
 
   dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
-  dure accounts add PROVIDER --name NAME --code CODE [--backend ID] [--json]
+  dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
   dure accounts list [PROVIDER] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
 
 add signs ${SIGN_IN_PROVIDERS.join(" or ")} in on the backend's host, also over --backend from
 another computer. The backend makes the folder PROVIDER-NAME under that host's
-~/.dure/accounts (without --name, the first free PROVIDER-N), runs the
-provider's own sign-in there, and prints its page: open it in any browser,
-on any device. Codex shows a code to enter on that page. Claude's page shows a
-code after sign-in: paste it where the command asks, or send it with --code
-from another command while the first one waits. Once the provider signed in,
-add registers the folder and shows it as list does. The login stays in the
-provider's files on the host; only the page and the codes reach this
-computer. Running add again with the same --name signs that folder in again.
-add --json prints {stage: "waiting_for_person", url, code, expiresAt, ...}
-when the person has something to do, then the result.
+~/.dure/accounts (without --name, the first free PROVIDER-N; NAME takes
+lowercase letters, digits, - and _), runs the provider's own sign-in there,
+and prints its page: open it in any browser, on any device. Codex shows a code
+to enter on that page. Claude's page shows a code after sign-in: paste it
+where the command asks, or send it from another command while the first one
+waits, with the --sign-in and --code the first one prints. Enter or send a
+code only if you started the sign-in. Once the provider signed in, add
+registers the folder and shows it as list does. The login stays in the
+provider's files on the host; only the page, the codes and the provider's own
+short status and failure lines reach this computer. Running add again with the
+same --name signs that folder in again. When add ends before the sign-in does
+(Ctrl-C, another signal, an error), it cancels the sign-in, and the backend
+cancels one no command has followed for a minute.
+add --json prints {stage: "waiting_for_person", signInId, url, code, caution,
+expiresAt, ...} when the person has something to do, then the result.
 
 list shows each login registered on the backend once, with its account IDs,
 whether a launch on that host finds it signed in, the usage last observed
@@ -127,23 +132,26 @@ async function listAccounts({ providerId, json }, { backend, requestBackend, out
 
 const directoryOption = (option, providerId) => new Error(`${option} takes one directory name under ` +
   `the backend's accounts folder, such as ${option === "--dir" ? `${providerId}-work` : "work"}, not a ` +
-  `path.${option === "--dir" ? ` It must start with ${providerId}- and` : " It must"} use only letters, ` +
-  "digits, - and _.");
+  `path.${option === "--dir" ? ` It must start with ${providerId}- and use only letters,`
+    : " It must use only lowercase letters,"} digits, - and _.`);
 
 /** Each action: its options besides --json, whether it names a provider, the
  * fields it adds to the command, how it runs and how its failure reads. */
 const ACTIONS = {
   add: {
-    options: ["--name", "--code", "--backend"], providerRequired: true, run: addAccount,
+    options: ["--name", "--sign-in", "--code", "--backend"], providerRequired: true, run: addAccount,
     fields: (providerId, options) => {
-      const { "--name": name, "--code": code } = options;
+      const { "--name": name, "--sign-in": signInId, "--code": code } = options;
       const directory = name === undefined ? undefined : `${providerId}-${name}`;
-      if (directory !== undefined && !validProfileDirectory(providerId, directory)) {
+      if (directory !== undefined && !(validSignInName(name) && validProfileDirectory(providerId, directory))) {
         throw directoryOption("--name", providerId);
       }
-      // A code answers the sign-in that waits in one named folder.
-      if (code !== undefined && (directory === undefined || !validAnswer(code))) throw new Error(ACCOUNTS_HELP);
-      return { directory, code };
+      // A code answers the one sign-in its ID names, which has its folder.
+      if ((code === undefined) !== (signInId === undefined) || (code !== undefined &&
+        (directory !== undefined || !SIGN_IN_ID.test(signInId) || !validAnswer(code)))) {
+        throw new Error(ACCOUNTS_HELP);
+      }
+      return { directory, signInId, code };
     },
     failure: ({ providerId }) => `Could not sign ${providerId} in`,
     guidance: (failure, subject, backendId) =>

@@ -352,9 +352,6 @@ impl NativeProviderCredentialProfileLaunchPreparer {
     }
 }
 
-/// How far a sign-in without a name counts `PROVIDER-N` folders.
-const MAX_NUMBERED_PROFILE_DIRECTORIES: u32 = 999;
-
 /// Claude Code's variable for the directory it keeps a login in.
 const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
 /// Codex's variable for the directory it keeps a login in.
@@ -717,47 +714,37 @@ where
         &self.sign_ins
     }
 
-    /// The profile directory a sign-in uses: `requested`, or the first
-    /// `PROVIDER-N` that neither exists in the accounts root nor is
-    /// registered, so a sign-in without a name never takes another login's
-    /// folder.
-    pub(crate) async fn sign_in_directory_name(
+    /// The names a new sign-in folder is checked against, ignoring case:
+    /// every folder in the accounts root, and each registered login's folder
+    /// and account ID.
+    pub(crate) async fn names_in_use(
         &self,
         provider_id: &ProviderIdV1,
-        requested: Option<ProviderCredentialProfileDirectoryNameV1>,
-    ) -> Result<ProviderCredentialProfileDirectoryNameV1, ProviderCredentialProfileErrorV1> {
-        if let Some(name) = requested {
-            return Ok(name);
-        }
-        for number in 1..=MAX_NUMBERED_PROFILE_DIRECTORIES {
-            let name = ProviderCredentialProfileDirectoryNameV1::new(
-                provider_id,
-                format!("{}-{number}", provider_id.as_str()),
-            )
-            .map_err(|_| ProviderCredentialProfileErrorV1::RequestInvalid)?;
-            let on_disk = !matches!(
-                std::fs::symlink_metadata(self.home.join("accounts").join(name.as_str())),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            );
-            if on_disk
-                || self
-                    .store
-                    .provider_credential_profile_for_launch_reference(provider_id, name.as_str())
-                    .await
-                    .map_err(map_store_error)?
-                    .is_some()
-                || self
-                    .store
-                    .provider_credential_profile(provider_id, name.as_str())
-                    .await
-                    .map_err(map_store_error)?
-                    .is_some()
+    ) -> Result<Vec<String>, ProviderCredentialProfileErrorV1> {
+        let mut names: Vec<String> = match std::fs::read_dir(self.home.join("accounts")) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return Err(ProviderCredentialProfileErrorV1::Unavailable),
+        };
+        let profiles = self
+            .store
+            .provider_credential_profiles(provider_id)
+            .await
+            .map_err(map_store_error)?;
+        for profile in profiles {
+            if let Some(registration) = self
+                .store
+                .provider_credential_profile(provider_id, &profile.reference_id)
+                .await
+                .map_err(map_store_error)?
             {
-                continue;
+                names.push(registration.profile_directory_name.as_str().to_owned());
             }
-            return Ok(name);
+            names.push(profile.reference_id);
         }
-        Err(ProviderCredentialProfileErrorV1::Conflict)
+        Ok(names)
     }
 
     /// The account ID `name` is registered under, if any.

@@ -2,15 +2,17 @@
 //!
 //! A supervisor owns the process, reads both of its pipes the whole time,
 //! publishes what it asks of the person, writes the answers it is sent, and
-//! ends it on exit, cancel or expiry. Dropping the supervisor, also when its
+//! ends it on exit, cancel, expiry, or once no client asked about it for its
+//! caller lease. Dropping the supervisor, also when its
 //! task is aborted at shutdown, kills the provider's process group.
 
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 use super::prompt::{SignInProgram, plain_text};
 use super::{Control, ProviderSignInV1, SignInFailureV1, SignInLaunch, SignInStageV1};
@@ -30,6 +32,9 @@ pub(super) struct Supervision {
     group: Option<OwnedProcessGroup>,
     _workspace: tempfile::TempDir,
     lifetime: Duration,
+    caller_lease: Duration,
+    /// Notified whenever a client asks about the sign-in.
+    pub(super) attended: Arc<Notify>,
     pub(super) state: watch::Sender<ProviderSignInV1>,
     pub(super) control: mpsc::Sender<Control>,
     controls: mpsc::Receiver<Control>,
@@ -39,6 +44,8 @@ enum Ending {
     Exited(Option<std::process::ExitStatus>),
     Expired,
     Canceled,
+    /// No client asked about it for the caller lease.
+    Abandoned,
 }
 
 impl Supervision {
@@ -46,6 +53,7 @@ impl Supervision {
         launch: SignInLaunch,
         initial: ProviderSignInV1,
         lifetime: Duration,
+        caller_lease: Duration,
     ) -> Result<Self, SignInFailureV1> {
         let unavailable = || SignInFailureV1::new("provider_sign_in_unavailable", None);
         // The provider starts in a folder of its own, so nothing it writes
@@ -70,6 +78,8 @@ impl Supervision {
             group: Some(group),
             _workspace: workspace,
             lifetime,
+            caller_lease,
+            attended: Arc::new(Notify::new()),
             state: watch::channel(initial).0,
             control,
             controls,
@@ -85,6 +95,9 @@ impl Supervision {
         let mut answered_at = None;
         let expiry = tokio::time::sleep(self.lifetime);
         tokio::pin!(expiry);
+        let lease = tokio::time::sleep(self.caller_lease);
+        tokio::pin!(lease);
+        let attended = Arc::clone(&self.attended);
         // What the provider says after an answer is shown once it has been
         // quiet for a moment, so its last word before it exits is not.
         let mut settling: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
@@ -104,6 +117,10 @@ impl Supervision {
                 }
                 status = self.child.wait() => break Ending::Exited(status.ok()),
                 () = &mut expiry => break Ending::Expired,
+                () = attended.notified() => {
+                    lease.as_mut().reset(tokio::time::Instant::now() + self.caller_lease);
+                }
+                () = &mut lease => break Ending::Abandoned,
                 control = self.controls.recv() => match control {
                     Some(Control::Answer { text, written }) => {
                         if let Some(writer) = input.as_mut() {
@@ -148,6 +165,10 @@ impl Supervision {
             Ending::Canceled => (
                 SignInStageV1::Failed,
                 Some(SignInFailureV1::new("provider_sign_in_canceled", None)),
+            ),
+            Ending::Abandoned => (
+                SignInStageV1::Failed,
+                Some(SignInFailureV1::new("provider_sign_in_abandoned", None)),
             ),
         };
         let _ = self.child.wait().await;

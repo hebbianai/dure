@@ -1,8 +1,9 @@
 use super::*;
 
-/// Codex's device sign-in as it prints without a terminal. It records the
-/// folder it signs in to, and finishes once the person has entered the code,
-/// which a test stands in for by creating `entered`.
+/// Codex's device sign-in as it prints without a terminal, after a link of
+/// its own that is not the sign-in page. It records the folder it signs in to
+/// and its PID by folder name, and finishes once the person has entered the
+/// code, which a test stands in for by creating `entered-FOLDER`.
 fn write_codex_sign_in(root: &Path) {
     let record = root.display();
     write_fixture_executable(
@@ -10,13 +11,25 @@ fn write_codex_sign_in(root: &Path) {
         format!(
             r#"#!/bin/sh
 [ "$1 $2" = "login --device-auth" ] || exit 97
+folder=$(basename "$CODEX_HOME")
 printf '%s\n' "$CODEX_HOME" > '{record}/codex-home'
-printf '1. Open this link in your browser and sign in to your account\n   \033[94mhttps://auth.openai.com/codex/device\033[0m\n\n2. Enter this one-time code \033[90m(expires in 15 minutes)\033[0m\n   \033[94mZML1-2ZVMR\033[0m\n'
-while [ ! -e '{record}/entered' ]; do sleep 0.05; done
+echo $$ > "{record}/codex-pid-$folder"
+printf 'Help: https://docs.example.com/codex\n1. Open this link in your browser and sign in to your account\n   \033[94mhttps://auth.openai.com/codex/device\033[0m\n\n2. Enter this one-time code \033[90m(expires in 15 minutes)\033[0m\n   \033[94mZML1-2ZVMR\033[0m\n'
+while [ ! -e "{record}/entered-$folder" ]; do sleep 0.05; done
 echo 'Successfully logged in'
 "#
         ),
     );
+}
+
+/// Whether the process `pid_file` names still runs.
+fn runs(pid_file: &Path) -> bool {
+    let pid: i32 = fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    unsafe { libc::kill(pid, 0) == 0 }
 }
 
 /// Claude Code's sign-in on a host without a browser: it prints its page and
@@ -132,7 +145,7 @@ fn accounts_add_signs_a_provider_in_on_the_backend_host_and_registers_its_folder
         fs::canonicalize(fs::read_to_string(root.join("codex-home")).unwrap().trim()).unwrap(),
         fs::canonicalize(&folder).unwrap()
     );
-    fs::write(root.join("entered"), b"").unwrap();
+    fs::write(root.join("entered-codex-work"), b"").unwrap();
     let (succeeded, signed_in) = codex.finish();
     assert!(succeeded, "{signed_in}");
     assert_eq!(signed_in["stage"], "signed_in");
@@ -140,31 +153,40 @@ fn accounts_add_signs_a_provider_in_on_the_backend_host_and_registers_its_folder
     assert_eq!(signed_in["newlyRegistered"], true);
     assert_eq!(signed_in["account"]["referenceId"], "codex-work");
 
-    // Claude: the code its page shows comes back from another command.
+    // Claude: the code its page shows comes back from another command, which
+    // names the sign-in by its ID.
     let mut claude = Adding::start(root, &hmux, "claude", "work");
     let waiting = claude.next();
     assert_eq!(waiting["url"], "https://claude.ai/oauth/authorize?z-test");
     assert_eq!(waiting["asksForCode"], true);
+    let sign_in = waiting["signInId"].as_str().unwrap().to_owned();
     assert_eq!(
         waiting["answerCommand"],
-        "dure accounts add claude --name work --code CODE --backend local"
+        format!("dure accounts add claude --sign-in {sign_in} --code CODE --backend local")
     );
-    let answered = command(
-        root,
-        &hmux,
-        &[
-            "accounts",
-            "add",
-            "claude",
-            "--name",
-            "work",
-            "--code",
-            "abc#def",
-            "--backend",
-            "local",
-            "--json",
-        ],
+    assert_eq!(
+        waiting["caution"],
+        "Sign in and send the code back only if you started this sign-in."
     );
+    let answer = |sign_in: &str, code: &str| {
+        command(
+            root,
+            &hmux,
+            &[
+                "accounts",
+                "add",
+                "claude",
+                "--sign-in",
+                sign_in,
+                "--code",
+                code,
+                "--backend",
+                "local",
+                "--json",
+            ],
+        )
+    };
+    let answered = answer(&sign_in, "abc#def");
     assert!(answered.status.success(), "{answered:?}");
     assert_eq!(last_json_line(&answered)["accountId"], "claude-work");
     let (succeeded, signed_in) = claude.finish();
@@ -173,23 +195,16 @@ fn accounts_add_signs_a_provider_in_on_the_backend_host_and_registers_its_folder
 
     // A code the provider does not take ends the sign-in with its reason.
     let mut refused = Adding::start(root, &hmux, "claude", "other");
-    refused.next();
-    let answered = command(
-        root,
-        &hmux,
-        &[
-            "accounts",
-            "add",
-            "claude",
-            "--name",
-            "other",
-            "--code",
-            "wrong#code",
-            "--backend",
-            "local",
-            "--json",
-        ],
+    let other = refused.next()["signInId"].as_str().unwrap().to_owned();
+    assert_ne!(other, sign_in);
+    // A code for the finished sign-in reaches nothing.
+    let stale = answer(&sign_in, "wrong#code");
+    assert!(!stale.status.success());
+    assert_eq!(
+        last_json_line(&stale)["error"]["code"],
+        "provider_sign_in_not_waiting"
     );
+    let answered = answer(&other, "wrong#code");
     assert!(!answered.status.success());
     let error = last_json_line(&answered)["error"].clone();
     assert_eq!(error["code"], "provider_sign_in_refused", "{error}");
@@ -200,7 +215,28 @@ fn accounts_add_signs_a_provider_in_on_the_backend_host_and_registers_its_folder
     let (succeeded, _) = refused.finish();
     assert!(!succeeded);
 
-    // Both signed-in folders are registered; the refused one is not.
+    // A command ended by a signal cancels its sign-in: the provider stops.
+    let mut ended = Adding::start(root, &hmux, "codex", "ended");
+    assert_eq!(ended.next()["stage"], "waiting_for_person");
+    let provider = root.join("codex-pid-codex-ended");
+    assert!(runs(&provider));
+    assert_eq!(
+        unsafe { libc::kill(ended.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let (succeeded, canceled) = ended.finish();
+    assert!(!succeeded);
+    assert_eq!(canceled["error"]["code"], "provider_sign_in_canceled");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while runs(&provider) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the provider outlived its canceled sign-in"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Both signed-in folders are registered; the refused and canceled ones are not.
     let listed = command(
         root,
         &hmux,

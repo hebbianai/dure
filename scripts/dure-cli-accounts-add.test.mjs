@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
+import { processInterrupt } from "../cli/lib/accounts-sign-in.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { LOGIN_OBSERVATION_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
+import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 
 const NOW = Date.parse("2026-12-13T09:00:00Z");
 const EXPIRES = NOW + 15 * 60_000;
 const REGISTER = "provider_credential_profile.register";
 const SIGN_IN = (action) => `provider_credential_profile.sign_in.${action}`;
+const ID = "0123456789abcdef0123456789abcdef";
 const remoteError = (code) => new BackendTransportError("backend_transport_remote_error",
   { details: { code } });
 
 /** One sign-in as the backend reports it. */
 const signIn = (providerId, directory, revision, fields = {}) => ({ schemaVersion: 1, signIn: {
-  providerId, profileDirectoryName: directory, revision, stage: "starting", asksForCode: false,
+  signInId: ID, providerId, profileDirectoryName: directory, revision, stage: "starting", asksForCode: false,
   expiresAtMs: EXPIRES, ...fields } });
 const codexWaiting = (directory = "codex-1", revision = 2) => signIn("codex", directory, revision, {
   stage: "waiting_for_person", url: "https://auth.openai.com/codex/device", code: "ZML1-2ZVMR" });
@@ -59,7 +61,8 @@ function fixture(serve, { codes, interrupt } = {}) {
   const canceled = [];
   return { output, errors, requests, options: {
     resolveBackend: async () => ({ profile: { id: "vm", deadlineMs: 10_000, transport: { kind: "ssh" },
-      expected: { capabilities: ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, REGISTER] } },
+      expected: { capabilities: ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, REGISTER,
+        SIGN_IN_CAPABILITY] } },
     transportOptions: {} }),
     requestBackend: async (profile, request, transportOptions) => {
       requests.push(request);
@@ -86,12 +89,12 @@ test("add codex shows its page and code in one block, then registers the folder 
 
   assert.deepEqual(operations(f), ["sign_in.start", "sign_in.read", "sign_in.read", "register",
     "provider_recovery.get"]);
-  assert.deepEqual(f.requests[0], { operation: SIGN_IN("start"), requiredCapabilities: [REGISTER],
-    body: { schemaVersion: 1, providerId: "codex" } });
-  // The backend named the folder; every later request names it, and a read
-  // waits on the backend for what comes after the revision it saw.
-  assert.deepEqual(f.requests[1].body, { schemaVersion: 1, providerId: "codex",
-    profileDirectoryName: "codex-1", afterRevision: 1, waitMs: 4000 });
+  assert.deepEqual(f.requests[0], { operation: SIGN_IN("start"),
+    requiredCapabilities: [SIGN_IN_CAPABILITY], body: { schemaVersion: 1, providerId: "codex" } });
+  // Every later request names the sign-in by the ID its start returned, and a
+  // read waits on the backend for what comes after the revision it saw.
+  assert.deepEqual(f.requests[1].body, { schemaVersion: 1, providerId: "codex", signInId: ID,
+    afterRevision: 1, waitMs: 4000 });
   assert.deepEqual(f.requests[3].body, { schemaVersion: 1, providerId: "codex", referenceId: "codex-1",
     profileDirectoryName: "codex-1" });
   assert.deepEqual(f.output, [
@@ -126,9 +129,9 @@ test("add --json gives the page, code and expiry while it waits, then the result
   const [waiting, result, ...rest] = f.output.map((line) => JSON.parse(line));
   assert.deepEqual(rest, []);
   assert.deepEqual(waiting, { schemaVersion: 1, kind: "dure.accounts.add", complete: false,
-    stage: "waiting_for_person", backend: "vm", providerId: "codex", accountId: "codex-work",
+    stage: "waiting_for_person", backend: "vm", providerId: "codex", signInId: ID, accountId: "codex-work",
     url: "https://auth.openai.com/codex/device", code: "ZML1-2ZVMR", asksForCode: false,
-    expiresAt: "2026-12-13T09:15:00.000Z" });
+    caution: "Enter the code only if you started this sign-in.", expiresAt: "2026-12-13T09:15:00.000Z" });
   assert.deepEqual(result, { schemaVersion: 1, kind: "dure.accounts.add", complete: true,
     stage: "signed_in", backend: "vm", providerId: "codex", accountId: "codex-work", newlyRegistered: true,
     account: { referenceId: "codex-work", aliasReferenceIds: [], credentialGeneration: "credential-v2-new",
@@ -165,14 +168,15 @@ test("claude in a terminal: the person pastes the code the page shows, again aft
 
   const answers = f.requests.filter(({ operation }) => operation === SIGN_IN("answer"));
   assert.deepEqual(answers.map(({ body }) => body), [
-    { schemaVersion: 1, providerId: "claude", profileDirectoryName: "claude-work", answer: "short" },
-    { schemaVersion: 1, providerId: "claude", profileDirectoryName: "claude-work", answer: "abc#def" },
+    { schemaVersion: 1, providerId: "claude", signInId: ID, answer: "short" },
+    { schemaVersion: 1, providerId: "claude", signInId: ID, answer: "abc#def" },
   ]);
   assert.deepEqual(f.output.slice(0, 2), [
     [
       "To sign claude in on backend vm, open this page and sign in:",
       "  https://claude.ai/oauth/authorize?z-test",
       "Then paste the code the page shows here.",
+      "Sign in and send the code back only if you started this sign-in.",
       "The sign-in expires in 15 minutes. Waiting for it…",
     ].join("\n"),
     "claude: That doesn't look like the full code.",
@@ -188,20 +192,31 @@ test("claude without a terminal says how to send the code, and --code answers th
   assert.equal(await runAccountsCommand(["add", "claude", "--name", "work", "--backend", "vm"],
     waiting.options), true);
   assert.ok(waiting.output[0].includes(
-    "Then send the code the page shows: dure accounts add claude --name work --code CODE --backend vm"),
-  waiting.output[0]);
+    `Then send the code the page shows: dure accounts add claude --sign-in ${ID} --code CODE --backend vm\n` +
+    "Sign in and send the code back only if you started this sign-in."), waiting.output[0]);
+
+  const json = fixture(backend({
+    start: [claudeWaiting(2)],
+    read: [claudeWaiting(2), signedIn("claude", "claude-work", 4)],
+  }));
+  assert.equal(await runAccountsCommand(["add", "claude", "--name", "work", "--json"], json.options), true);
+  const record = JSON.parse(json.output[0]);
+  assert.equal(record.answerCommand, `dure accounts add claude --sign-in ${ID} --code CODE --backend vm`);
+  assert.equal(record.caution, "Sign in and send the code back only if you started this sign-in.");
 
   const answering = fixture(backend({
     read: [claudeWaiting(2), signedIn("claude", "claude-work", 4)],
     answer: [claudeWaiting(3)],
   }));
-  assert.equal(await runAccountsCommand(["add", "claude", "--name", "work", "--code", "abc#def",
+  assert.equal(await runAccountsCommand(["add", "claude", "--sign-in", ID, "--code", "abc#def",
     "--backend", "vm", "--json"], answering.options), true);
   assert.deepEqual(operations(answering), ["sign_in.read", "sign_in.answer", "sign_in.read", "register",
     "provider_recovery.get"]);
-  assert.deepEqual(answering.requests[0].body, { schemaVersion: 1, providerId: "claude",
-    profileDirectoryName: "claude-work" });
-  assert.equal(answering.requests[1].body.answer, "abc#def");
+  assert.deepEqual(answering.requests[0].body, { schemaVersion: 1, providerId: "claude", signInId: ID });
+  assert.deepEqual(answering.requests[1].body, { schemaVersion: 1, providerId: "claude", signInId: ID,
+    answer: "abc#def" });
+  // The folder comes from the sign-in, and is the one registered.
+  assert.equal(answering.requests[3].body.profileDirectoryName, "claude-work");
   assert.equal(JSON.parse(answering.output.at(-1)).stage, "signed_in");
 });
 
@@ -212,13 +227,15 @@ test("--code ends when the provider does not take the code, saying how to send i
   }), { codes: [] });
   // A person types the code only where the page shows: --code asks for none.
   f.options.codeReader = () => { throw new Error("--code asked for a code"); };
-  assert.equal(await runAccountsCommand(["add", "claude", "--name", "work", "--code", "short",
+  assert.equal(await runAccountsCommand(["add", "claude", "--sign-in", ID, "--code", "short",
     "--backend", "vm"], f.options), false);
   // The person already has the page: only the provider's word on the code shows.
   assert.deepEqual(f.output, []);
   assert.deepEqual(f.errors, ["claude did not take that code: That doesn't look like the full code. The " +
-    "sign-in still waits; send the whole code the page shows: dure accounts add claude --name work --code " +
-    "CODE --backend vm"]);
+    `sign-in still waits; send the whole code the page shows: dure accounts add claude --sign-in ${ID} ` +
+    "--code CODE --backend vm"]);
+  // It is left waiting for the next code.
+  assert.deepEqual(f.canceled, []);
 });
 
 test("--code waits out what the provider says just before it signs in", async () => {
@@ -227,19 +244,29 @@ test("--code waits out what the provider says just before it signs in", async ()
       claudeWaiting(4, { notice: "Login successful." }), signedIn("claude", "claude-work", 5)],
     answer: [claudeWaiting(3)],
   }));
-  assert.equal(await runAccountsCommand(["add", "claude", "--name", "work", "--code", "abc#def",
+  assert.equal(await runAccountsCommand(["add", "claude", "--sign-in", ID, "--code", "abc#def",
     "--backend", "vm"], f.options), true);
   assert.match(f.output.at(-1), /^Signed claude in on backend vm and registered it as account claude-work\./u);
 });
 
-test("--code without a sign-in that waits for one says how to start one", async () => {
-  for (const reply of [signedIn("claude", "claude-work", 4), remoteError("provider_sign_in_not_found")]) {
+test("--code without a sign-in that waits for one says why and how to start one", async () => {
+  for (const [reply, expected] of [
+    [signedIn("claude", "claude-work", 4), `No claude sign-in ${ID} on backend vm waits for a code. ` +
+      "Start one: dure accounts add claude --name work --backend vm"],
+    [remoteError("provider_sign_in_not_found"), `No claude sign-in ${ID} on backend vm waits for a code. ` +
+      "Start one: dure accounts add claude --backend vm"],
+    [failed("claude", "claude-work", 4, { code: "provider_sign_in_expired" }), "The sign-in expired before " +
+      "it was finished. For a new page, run dure accounts add claude --name work --backend vm"],
+    // An old code's sign-in is never another one's.
+    [signIn("claude", "claude-work", 2, { signInId: "f".repeat(32), stage: "waiting_for_person",
+      url: "https://claude.ai/oauth/authorize?z-test", asksForCode: true }),
+    "Could not sign claude in: The backend returned an invalid sign-in."],
+  ]) {
     const f = fixture(backend({ read: [reply] }));
-    assert.equal(await runAccountsCommand(["add", "claude", "--name", "work", "--code", "abc#def",
+    assert.equal(await runAccountsCommand(["add", "claude", "--sign-in", ID, "--code", "abc#def",
       "--backend", "vm"], f.options), false);
     assert.deepEqual(operations(f), ["sign_in.read"]);
-    assert.equal(f.errors[0], "No sign-in in claude-work on backend vm waits for a code. Start one: " +
-      "dure accounts add claude --name work --backend vm");
+    assert.deepEqual(f.errors, [expected]);
   }
 });
 
@@ -254,6 +281,11 @@ test("a sign-in that fails says why and how to start again", async () => {
       "codex can't run on backend vm's host. Provider executable not found on the execution host."],
     [{ code: "provider_credential_profile_unavailable", message: "credential_overlay_wrong_type: shared entry" },
       "Folder codex-1 can't be signed in on backend vm. credential_overlay_wrong_type: shared entry"],
+    [{ code: "provider_sign_in_name_conflict", message: "codex-Work is in use there." },
+      "Backend vm can't sign codex in as codex-1. codex-Work is in use there. A disk that ignores case, as " +
+      "a Mac's does, counts the two as one folder. Choose another --name."],
+    [{ code: "provider_sign_in_abandoned" }, "The sign-in in codex-1 on backend vm stopped because no " +
+      "command followed it for a minute. For a new page, run dure accounts add codex --name 1 --backend vm"],
   ]) {
     const f = fixture(backend({ start: [failed("codex", "codex-1", 1, failure)] }));
     assert.equal(await runAccountsCommand(["add", "codex", "--backend", "vm"], f.options), false);
@@ -272,10 +304,24 @@ test("a sign-in that fails says why and how to start again", async () => {
 });
 
 test("a backend that predates add says to update it or register a login signed in there", async () => {
-  const f = fixture(backend({ start: [remoteError("backend_operation_unsupported")] }));
+  const f = fixture(backend({}));
+  const { resolveBackend } = f.options;
+  f.options.resolveBackend = async () => {
+    const resolved = await resolveBackend();
+    resolved.profile.expected.capabilities = resolved.profile.expected.capabilities
+      .filter((capability) => capability !== SIGN_IN_CAPABILITY);
+    return resolved;
+  };
   assert.equal(await runAccountsCommand(["add", "codex", "--name", "work", "--backend", "vm"], f.options), false);
-  assert.match(f.errors[0], /^Backend vm predates dure accounts add\. Update Dure on that host, or sign in there/u);
-  assert.match(f.errors[0], /dure accounts register/u);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.errors, ["Backend vm predates dure accounts add. Update Dure on that host, or sign in " +
+    "there and register the folder with dure accounts register (see dure accounts help)."]);
+
+  // A backend its profile says signs in, but that no longer does.
+  const live = fixture(backend({ start: [new BackendTransportError("backend_transport_capability_missing",
+    { details: { capability: SIGN_IN_CAPABILITY } })] }));
+  assert.equal(await runAccountsCommand(["add", "codex", "--backend", "vm"], live.options), false);
+  assert.match(live.errors[0], /^Backend vm predates dure accounts add\./u);
 });
 
 test("interrupting the wait cancels the sign-in on the backend", async () => {
@@ -286,8 +332,46 @@ test("interrupting the wait cancels the sign-in on the backend", async () => {
     cancel: [failed("codex", "codex-1", 3, { code: "provider_sign_in_canceled" })],
   }), { interrupt: (handler) => { interrupt = handler; } });
   assert.equal(await runAccountsCommand(["add", "codex", "--backend", "vm"], f.options), false);
-  assert.deepEqual(f.canceled, [{ schemaVersion: 1, providerId: "codex", profileDirectoryName: "codex-1" }]);
+  assert.deepEqual(f.canceled, [{ schemaVersion: 1, providerId: "codex", signInId: ID }]);
   assert.deepEqual(f.errors, ["The sign-in in codex-1 on backend vm was canceled."]);
+});
+
+test("a command that ends on an error cancels its sign-in; a signal to end it is an interrupt", async () => {
+  const timeout = new BackendTransportError("backend_transport_timeout");
+  const f = fixture(backend({
+    start: [codexWaiting()],
+    read: [timeout],
+    cancel: [failed("codex", "codex-1", 3, { code: "provider_sign_in_canceled" })],
+  }));
+  assert.equal(await runAccountsCommand(["add", "codex", "--backend", "vm"], f.options), false);
+  assert.deepEqual(f.canceled, [{ schemaVersion: 1, providerId: "codex", signInId: ID }]);
+  assert.equal(f.errors.length, 1);
+
+  const handler = () => {};
+  const stop = processInterrupt(handler);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    assert.ok(process.listeners(signal).includes(handler), signal);
+  }
+  stop();
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    assert.ok(!process.listeners(signal).includes(handler), signal);
+  }
+});
+
+test("a code that could not be sent says so at once and is asked for again", async () => {
+  const claude = claudeSignIn();
+  let refusedOnce = false;
+  const f = fixture((request) => {
+    if (request.operation === SIGN_IN("answer") && !refusedOnce) {
+      refusedOnce = true;
+      throw new BackendTransportError("backend_transport_timeout");
+    }
+    return claude(request);
+  }, { codes: ["abc#def", "abc#def"] });
+  assert.equal(await runAccountsCommand(["add", "claude", "--name", "work"], f.options), true);
+  assert.match(f.output[1], /^Couldn't send the code to claude: /u);
+  assert.equal(f.requests.filter(({ operation }) => operation === SIGN_IN("answer")).length, 2);
+  assert.match(f.output.at(-1), /^Signed claude in on backend vm and registered it as account claude-work\./u);
 });
 
 test("signing a registered folder in again names and registers it by the account ID it has", async () => {
@@ -326,12 +410,22 @@ test("reads that fail now and then keep waiting; an answer that is not this sign
   }));
   assert.equal(await runAccountsCommand(["add", "codex"], f.options), true);
 
+  const waiting = (fields) => signIn("codex", "codex-1", 2, { stage: "waiting_for_person",
+    url: "https://auth.openai.com/codex/device", ...fields });
   for (const reply of [
     codexWaiting("codex-2"),
     signIn("claude", "codex-1", 2),
-    signIn("codex", "codex-1", 2, { stage: "waiting_for_person", url: "https://x/\u001b[2J" }),
-    signIn("codex", "codex-1", 2, { stage: "waiting_for_person" }),
+    waiting({ signInId: "x" }),
+    waiting({ signInId: undefined }),
+    waiting({ url: "https://x/\u001b[2J" }),
+    waiting({ url: "https://auth.openai.com@evil.example/codex/device" }),
+    waiting({ url: "https://auth.openai.com:8443/codex/device" }),
+    waiting({ url: "http://auth.openai.com/codex/device" }),
+    waiting({ url: undefined }),
+    waiting({ notice: "reordered \u202Etxet" }),
+    waiting({ notice: "two\u2028lines" }),
     signIn("codex", "codex-1", 2, { stage: "failed", failure: { code: "x", message: "a\nb" } }),
+    signIn("codex", "codex-1", 2, { stage: "failed", failure: { code: "x", message: "zero\u200Bwidth" } }),
   ]) {
     const invalid = fixture(backend({ start: [reply] }));
     assert.equal(await runAccountsCommand(["add", "codex", "--name", "1"], invalid.options), false);
@@ -339,18 +433,22 @@ test("reads that fail now and then keep waiting; an answer that is not this sign
   }
 });
 
-test("add parses the provider, a folder name and a code for one named folder", () => {
-  assert.deepEqual(parseAccountsCommand(["add", "claude", "--name", "work", "--code", "a#b", "--json"]),
-    { action: "add", providerId: "claude", directory: "claude-work", code: "a#b", backend: undefined,
+test("add parses the provider, a folder name, and a code for the sign-in its ID names", () => {
+  assert.deepEqual(parseAccountsCommand(["add", "claude", "--sign-in", ID, "--code", "a#b", "--json"]),
+    { action: "add", providerId: "claude", directory: undefined, signInId: ID, code: "a#b", backend: undefined,
       json: true });
-  assert.deepEqual(parseAccountsCommand(["add", "codex", "--backend", "vm"]),
-    { action: "add", providerId: "codex", directory: undefined, code: undefined, backend: "vm", json: false });
+  assert.deepEqual(parseAccountsCommand(["add", "codex", "--name", "work-2", "--backend", "vm"]),
+    { action: "add", providerId: "codex", directory: "codex-work-2", signInId: undefined, code: undefined,
+      backend: "vm", json: false });
   for (const args of [["add"], ["add", "--name", "work"], ["add", "claude", "--code", "a#b"],
-    ["add", "claude", "--name", "work", "--code", "a b"], ["add", "codex", "--dir", "codex-work"]]) {
+    ["add", "claude", "--sign-in", ID], ["add", "claude", "--name", "work", "--sign-in", ID, "--code", "a#b"],
+    ["add", "claude", "--sign-in", ID.toUpperCase(), "--code", "a#b"],
+    ["add", "claude", "--sign-in", ID, "--code", "a b"], ["add", "codex", "--dir", "codex-work"]]) {
     assert.throws(() => parseAccountsCommand(args), (error) => error.message === ACCOUNTS_HELP, args.join(" "));
   }
-  for (const name of ["../work", "a/b", "w.rk", "", "a".repeat(160)]) {
-    assert.throws(() => parseAccountsCommand(["add", "codex", "--name", name]), /--name takes one directory name/u,
-      name);
+  // A disk that ignores case would take Work for work.
+  for (const name of ["../work", "a/b", "w.rk", "", "Work", "a".repeat(160)]) {
+    assert.throws(() => parseAccountsCommand(["add", "codex", "--name", name]),
+      /--name takes one directory name.* It must use only lowercase letters, digits, - and _\./u, name);
   }
 });

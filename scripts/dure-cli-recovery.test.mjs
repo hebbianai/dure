@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "vitest";
-import { LOGIN_OBSERVATION_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
+import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 import { parseRecoveryCommand, runRecoveryCommand } from "../cli/lib/recovery-command.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "../cli/lib/recovery-pin.mjs";
 
@@ -241,7 +241,7 @@ function servedUsage({ capturedAtMs = null, fiveHour = null, weekly = null, mode
 }
 
 function accountsCommand({ result, kind = "local", home, environment, args = [], provider = "claude",
-  capabilities = ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY] }) {
+  capabilities = ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY] }) {
   const output = [];
   const requests = [];
   return { output, requests, run: () => runRecoveryCommand(["get", provider, ...args], {

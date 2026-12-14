@@ -15,6 +15,7 @@ use crate::provider_credential_profile::{
 };
 
 const NOW_MS: i64 = 2_000_000_000_000;
+const SIGN_IN_ID: &str = "0123456789abcdef0123456789abcdef";
 
 /// Prints what `codex login --device-auth` printed, records its environment,
 /// its PID and a child's, and waits as Codex waits for the person.
@@ -103,14 +104,20 @@ async fn start(
         .unwrap()
 }
 
+/// What names `sign_in` in a read, answer or cancel.
+fn id(sign_in: &ProviderSignInV1) -> (&str, &str) {
+    (&sign_in.provider_id, sign_in.sign_in_id.as_deref().unwrap())
+}
+
 /// Reads until `done` holds, waiting for each change.
 async fn read_until(
     sign_ins: &ProviderSignIns,
-    directory: &str,
+    started: &ProviderSignInV1,
     done: impl Fn(&ProviderSignInV1) -> bool,
 ) -> ProviderSignInV1 {
+    let (provider_id, sign_in_id) = id(started);
     let mut current = sign_ins
-        .read(directory, None, Duration::ZERO)
+        .read(provider_id, sign_in_id, None, Duration::ZERO)
         .await
         .unwrap();
     for _ in 0..50 {
@@ -118,7 +125,12 @@ async fn read_until(
             return current;
         }
         current = sign_ins
-            .read(directory, Some(current.revision), MAX_READ_WAIT)
+            .read(
+                provider_id,
+                sign_in_id,
+                Some(current.revision),
+                MAX_READ_WAIT,
+            )
             .await
             .unwrap();
     }
@@ -169,13 +181,16 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
         started.expires_at_ms,
         NOW_MS + SIGN_IN_LIFETIME.as_millis() as i64
     );
-    let waiting = read_until(&sign_ins, "codex-work", |state| {
+    let waiting = read_until(&sign_ins, &started, |state| {
         state.stage == SignInStageV1::WaitingForPerson && state.code.is_some()
     })
     .await;
+    let sign_in_id = started.sign_in_id.clone().unwrap();
+    assert!(valid_sign_in_id(&sign_in_id), "{sign_in_id}");
     assert_eq!(
         serde_json::to_value(&waiting).unwrap(),
         json!({
+            "signInId": sign_in_id,
             "providerId": "codex",
             "profileDirectoryName": "codex-work",
             "revision": waiting.revision,
@@ -215,11 +230,29 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
     ));
     // Codex reads no code back.
     assert!(matches!(
-        sign_ins.answer("codex-work", "X#Y".into()).await,
+        sign_ins.answer("codex", &sign_in_id, "X#Y".into()).await,
         Err(Refusal::NotWaiting)
     ));
+    // Requests name the sign-in by its ID and its provider.
+    let other = new_sign_in_id().unwrap();
+    assert!(
+        sign_ins
+            .read("codex", &other, None, Duration::ZERO)
+            .await
+            .is_none()
+    );
+    assert!(
+        sign_ins
+            .read("claude", &sign_in_id, None, Duration::ZERO)
+            .await
+            .is_none()
+    );
+    assert!(matches!(
+        sign_ins.cancel("codex", &other).await,
+        Err(Refusal::NotFound)
+    ));
 
-    let canceled = sign_ins.cancel("codex-work").await.unwrap();
+    let canceled = sign_ins.cancel("codex", &sign_in_id).await.unwrap();
     assert_eq!(canceled.stage, SignInStageV1::Failed);
     assert_eq!(
         canceled.failure,
@@ -239,8 +272,9 @@ async fn claude_takes_the_code_its_page_shows_and_says_what_it_did_not_take() {
     let sign_ins = ProviderSignIns::default();
     let executable = claude_fixture(root.path());
 
-    start(&sign_ins, "claude", "claude-work", executable, root.path()).await;
-    let waiting = read_until(&sign_ins, "claude-work", |state| state.asks_for_code).await;
+    let started = start(&sign_ins, "claude", "claude-work", executable, root.path()).await;
+    let (provider_id, sign_in_id) = id(&started);
+    let waiting = read_until(&sign_ins, &started, |state| state.asks_for_code).await;
     assert_eq!(waiting.stage, SignInStageV1::WaitingForPerson);
     assert_eq!(
         waiting.url.as_deref(),
@@ -249,10 +283,10 @@ async fn claude_takes_the_code_its_page_shows_and_says_what_it_did_not_take() {
     assert_eq!((waiting.code, waiting.notice), (None, None));
 
     sign_ins
-        .answer("claude-work", "short".into())
+        .answer(provider_id, sign_in_id, "short".into())
         .await
         .unwrap();
-    let noticed = read_until(&sign_ins, "claude-work", |state| state.notice.is_some()).await;
+    let noticed = read_until(&sign_ins, &started, |state| state.notice.is_some()).await;
     assert_eq!(
         noticed.notice.as_deref(),
         Some(
@@ -262,16 +296,18 @@ async fn claude_takes_the_code_its_page_shows_and_says_what_it_did_not_take() {
     assert_eq!(noticed.stage, SignInStageV1::WaitingForPerson);
 
     sign_ins
-        .answer("claude-work", "good#code".into())
+        .answer(provider_id, sign_in_id, "good#code".into())
         .await
         .unwrap();
-    let signed_in = read_until(&sign_ins, "claude-work", |state| state.stage.finished()).await;
+    let signed_in = read_until(&sign_ins, &started, |state| state.stage.finished()).await;
     assert_eq!(signed_in.stage, SignInStageV1::SignedIn);
     assert_eq!(signed_in.failure, None);
     assert!(gone(&pid(root.path(), "pid")));
     // A finished sign-in takes no more answers, and stays readable.
     assert!(matches!(
-        sign_ins.answer("claude-work", "good#code".into()).await,
+        sign_ins
+            .answer(provider_id, sign_in_id, "good#code".into())
+            .await,
         Err(Refusal::NotWaiting)
     ));
 }
@@ -280,7 +316,7 @@ async fn claude_takes_the_code_its_page_shows_and_says_what_it_did_not_take() {
 async fn a_refused_code_ends_the_sign_in_with_the_provider_s_reason() {
     let root = tempfile::tempdir().unwrap();
     let sign_ins = ProviderSignIns::default();
-    start(
+    let started = start(
         &sign_ins,
         "claude",
         "claude-work",
@@ -288,13 +324,14 @@ async fn a_refused_code_ends_the_sign_in_with_the_provider_s_reason() {
         root.path(),
     )
     .await;
-    read_until(&sign_ins, "claude-work", |state| state.asks_for_code).await;
+    read_until(&sign_ins, &started, |state| state.asks_for_code).await;
 
+    let (provider_id, sign_in_id) = id(&started);
     sign_ins
-        .answer("claude-work", "wrong#code".into())
+        .answer(provider_id, sign_in_id, "wrong#code".into())
         .await
         .unwrap();
-    let refused = read_until(&sign_ins, "claude-work", |state| state.stage.finished()).await;
+    let refused = read_until(&sign_ins, &started, |state| state.stage.finished()).await;
     assert_eq!(
         refused.failure,
         Some(SignInFailureV1::new(
@@ -310,8 +347,11 @@ async fn a_refused_code_ends_the_sign_in_with_the_provider_s_reason() {
 #[tokio::test]
 async fn a_sign_in_expires_and_stops_its_provider() {
     let root = tempfile::tempdir().unwrap();
-    let sign_ins = ProviderSignIns::with_lifetime(Duration::from_millis(400));
-    start(
+    let sign_ins = ProviderSignIns {
+        lifetime: Duration::from_millis(400),
+        ..ProviderSignIns::default()
+    };
+    let started = start(
         &sign_ins,
         "codex",
         "codex-work",
@@ -321,10 +361,50 @@ async fn a_sign_in_expires_and_stops_its_provider() {
     .await;
     let provider_pid = pid(root.path(), "pid");
 
-    let expired = read_until(&sign_ins, "codex-work", |state| state.stage.finished()).await;
+    let expired = read_until(&sign_ins, &started, |state| state.stage.finished()).await;
     assert_eq!(
         expired.failure,
         Some(SignInFailureV1::new("provider_sign_in_expired", None))
+    );
+    assert!(gone(&provider_pid));
+}
+
+#[tokio::test]
+async fn a_sign_in_no_client_reads_any_more_is_canceled_with_its_provider() {
+    let root = tempfile::tempdir().unwrap();
+    let sign_ins = ProviderSignIns {
+        caller_lease: Duration::from_millis(600),
+        ..ProviderSignIns::default()
+    };
+    let started = start(
+        &sign_ins,
+        "codex",
+        "codex-work",
+        codex_fixture(root.path()),
+        root.path(),
+    )
+    .await;
+    let (provider_id, sign_in_id) = id(&started);
+    let provider_pid = pid(root.path(), "pid");
+    // While a client reads it, it keeps waiting for the person.
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let read = sign_ins
+            .read(provider_id, sign_in_id, None, Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(!read.stage.finished(), "{read:?}");
+    }
+    assert!(alive(&provider_pid));
+    // The client is gone: no one would register what it signs in.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let abandoned = sign_ins
+        .read(provider_id, sign_in_id, None, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(
+        abandoned.failure,
+        Some(SignInFailureV1::new("provider_sign_in_abandoned", None))
     );
     assert!(gone(&provider_pid));
 }
@@ -342,20 +422,40 @@ async fn a_launch_that_cannot_start_is_a_failed_sign_in_and_nothing_runs() {
         .await
         .unwrap();
     assert_eq!(failed.stage, SignInStageV1::Failed);
+    // Nothing ran, so there is no sign-in to name.
+    assert_eq!(failed.sign_in_id, None);
     assert_eq!(
-        failed.failure.unwrap().code,
-        "provider_credential_profile_unavailable"
+        failed.failure.unwrap(),
+        SignInFailureV1::new(
+            "provider_credential_profile_unavailable",
+            Some("credential_overlay_wrong_type: shared entry is not a link".into())
+        )
     );
+    assert!(sign_ins.inner.lock().await.sessions.is_empty());
+}
+
+#[test]
+fn a_failure_says_only_what_a_client_may_show() {
+    for message in [
+        "could not open /home/person/.codex",
+        "reordered \u{202E}txet",
+        "two\u{2028}lines",
+    ] {
+        assert_eq!(
+            SignInFailureV1::new("provider_sign_in_refused", Some(message.into())).message,
+            None,
+            "{message:?}"
+        );
+    }
+}
+
+#[test]
+fn the_backend_advertises_its_sign_in() {
     assert!(
-        sign_ins
-            .read("claude-work", None, Duration::ZERO)
-            .await
-            .is_none()
+        crate::control_plane_build_identity::capabilities()
+            .iter()
+            .any(|capability| capability == "provider_credential_profile.sign_in.v1")
     );
-    assert!(matches!(
-        sign_ins.cancel("claude-work").await,
-        Err(Refusal::NotFound)
-    ));
 }
 
 #[tokio::test]
@@ -462,9 +562,7 @@ async fn a_sign_in_without_a_name_takes_the_first_free_numbered_folder() {
     let profiles = registry(&home).await;
     let codex = provider("codex");
     let next = async || {
-        profiles
-            .sign_in_directory_name(&codex, None)
-            .await
+        numbered_name(&codex, &profiles.names_in_use(&codex).await.unwrap())
             .unwrap()
             .as_str()
             .to_owned()
@@ -506,14 +604,69 @@ async fn a_sign_in_without_a_name_takes_the_first_free_numbered_folder() {
             .unwrap(),
         None
     );
-    // A name given is used as it is.
+    // A folder that differs only in case is the same folder on a Mac.
+    fs::create_dir(home.join(".dure/accounts/codex-3")).unwrap();
+    fs::create_dir(home.join(".dure/accounts/CODEX-4")).unwrap();
+    assert_eq!(next().await, "codex-5");
+}
+
+#[tokio::test]
+async fn a_name_that_a_folder_or_account_there_takes_ignoring_case_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let profiles = registry(&home).await;
+    let codex = provider("codex");
+    profiles
+        .prepare_sign_in_directory(&codex, &name(&codex, "codex-Work"))
+        .unwrap();
+    profiles
+        .prepare_sign_in_directory(&codex, &name(&codex, "codex-elsewhere"))
+        .unwrap();
+    profiles
+        .register(RegisterProviderCredentialProfileBodyV1 {
+            schema_version: 1,
+            provider_id: "codex".into(),
+            reference_id: "codex-Team".into(),
+            profile_directory_name: "codex-elsewhere".into(),
+        })
+        .await
+        .unwrap();
+    let start = async |directory: &str| {
+        dispatch(
+            &profiles,
+            START_OPERATION,
+            &json!({"schemaVersion": 1, "providerId": "codex", "profileDirectoryName": directory}),
+            NOW_MS,
+        )
+        .await
+    };
+
+    for (directory, alike) in [("codex-work", "codex-Work"), ("codex-team", "codex-Team")] {
+        let refused = start(directory).await.unwrap();
+        assert_eq!(
+            refused["signIn"],
+            json!({
+                "providerId": "codex",
+                "profileDirectoryName": directory,
+                "revision": 1,
+                "stage": "failed",
+                "asksForCode": false,
+                "expiresAtMs": 0,
+                "failure": {
+                    "code": "provider_sign_in_name_conflict",
+                    "message": format!("{alike} is in use there."),
+                },
+            }),
+            "{directory}"
+        );
+    }
+    // Nothing was made or run for them.
+    assert!(!home.join(".dure/accounts/codex-team").exists());
+    assert!(profiles.sign_ins().inner.lock().await.sessions.is_empty());
+    // A name with a capital is refused before anything else.
     assert_eq!(
-        profiles
-            .sign_in_directory_name(&codex, Some(name(&codex, "codex-1")))
-            .await
-            .unwrap()
-            .as_str(),
-        "codex-1"
+        start("codex-Work").await.unwrap_err().code,
+        "provider_sign_in_request_invalid"
     );
 }
 
@@ -557,23 +710,38 @@ async fn requests_name_a_provider_this_backend_signs_in_and_an_ascii_folder() {
         ),
         (
             READ_OPERATION,
-            json!({"schemaVersion": 1, "providerId": "codex", "profileDirectoryName": "codex-x"}),
+            json!({"schemaVersion": 1, "providerId": "codex", "signInId": SIGN_IN_ID}),
             "provider_sign_in_not_found",
         ),
         (
-            ANSWER_OPERATION,
-            json!({"schemaVersion": 1, "providerId": "claude", "profileDirectoryName": "claude-x", "answer": "a b"}),
+            READ_OPERATION,
+            json!({"schemaVersion": 1, "providerId": "codex", "signInId": "codex-x"}),
+            "provider_sign_in_request_invalid",
+        ),
+        (
+            READ_OPERATION,
+            json!({"schemaVersion": 1, "providerId": "codex", "profileDirectoryName": "codex-x"}),
             "provider_sign_in_request_invalid",
         ),
         (
             ANSWER_OPERATION,
-            json!({"schemaVersion": 1, "providerId": "claude", "profileDirectoryName": "claude-x", "answer": "a#b"}),
+            json!({"schemaVersion": 1, "providerId": "claude", "signInId": SIGN_IN_ID, "answer": "a b"}),
+            "provider_sign_in_request_invalid",
+        ),
+        (
+            ANSWER_OPERATION,
+            json!({"schemaVersion": 1, "providerId": "claude", "signInId": SIGN_IN_ID, "answer": "a#b"}),
             "provider_sign_in_not_found",
         ),
         (
             CANCEL_OPERATION,
-            json!({"schemaVersion": 1, "providerId": "claude", "profileDirectoryName": "claude-x"}),
+            json!({"schemaVersion": 1, "providerId": "claude", "signInId": SIGN_IN_ID}),
             "provider_sign_in_not_found",
+        ),
+        (
+            CANCEL_OPERATION,
+            json!({"schemaVersion": 1, "providerId": "claude", "signInId": SIGN_IN_ID.to_uppercase()}),
+            "provider_sign_in_request_invalid",
         ),
     ] {
         assert_eq!(

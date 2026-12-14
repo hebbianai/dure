@@ -12,12 +12,15 @@
 //! [`SIGN_IN_LIFETIME`], and then registers the folder like any login.
 //!
 //! The login stays in the provider's own files in that folder. Only the page,
-//! the codes, the stage and the provider's own last line (one short line
-//! without a path) cross to a client.
+//! the codes, the stage and the provider's own short lines (its last line,
+//! and why it stopped, each one printable line without a path) cross to a
+//! client. Each start has an ID of its own, which every later request names,
+//! so an answer meant for one sign-in never reaches another. A sign-in no
+//! client reads for [`CALLER_LEASE`] is canceled: the command that followed
+//! it is gone, and a login it finished would never be registered.
 //!
-//! These operations ride on the capability of
-//! `provider_credential_profile.register`: the manifest has no free slot, and
-//! a backend that predates them answers `backend_operation_unsupported`.
+//! A backend advertises these operations as
+//! `provider_credential_profile.sign_in.v1` in its build identity.
 
 mod prompt;
 mod supervision;
@@ -30,7 +33,7 @@ use dure_app::{ProviderCredentialProfileDirectoryNameV1, ProviderIdV1};
 use hmux_client::ProviderStateEnvironment;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use prompt::{SignInProgram, sign_in_program};
@@ -51,6 +54,11 @@ const MAX_KEPT_SIGN_INS: usize = 16;
 const MAX_READ_WAIT: Duration = Duration::from_secs(4);
 const MAX_ANSWER_BYTES: usize = 512;
 const CONTROL_ACKNOWLEDGEMENT: Duration = Duration::from_secs(2);
+/// How long a sign-in runs without a client reading it. A client reads it
+/// every few seconds while it waits, also over a slow connection.
+const CALLER_LEASE: Duration = Duration::from_secs(60);
+/// How far a sign-in without a name counts `PROVIDER-N` folders.
+const MAX_NUMBERED_PROFILE_DIRECTORIES: u32 = 999;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -67,7 +75,7 @@ struct StartBodyV1 {
 struct ReadBodyV1 {
     schema_version: u16,
     provider_id: String,
-    profile_directory_name: String,
+    sign_in_id: String,
     /// Wait until the sign-in moves past this revision, at most `waitMs`.
     #[serde(default)]
     after_revision: Option<u64>,
@@ -80,7 +88,7 @@ struct ReadBodyV1 {
 struct AnswerBodyV1 {
     schema_version: u16,
     provider_id: String,
-    profile_directory_name: String,
+    sign_in_id: String,
     answer: String,
 }
 
@@ -89,7 +97,7 @@ struct AnswerBodyV1 {
 struct CancelBodyV1 {
     schema_version: u16,
     provider_id: String,
-    profile_directory_name: String,
+    sign_in_id: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -116,10 +124,11 @@ pub(crate) struct SignInFailureV1 {
 }
 
 impl SignInFailureV1 {
+    /// A failure with `message` when that is a line a client may show.
     fn new(code: &str, message: Option<String>) -> Self {
         Self {
             code: code.into(),
-            message,
+            message: message.as_deref().and_then(prompt::public_line),
         }
     }
 }
@@ -128,6 +137,10 @@ impl SignInFailureV1 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProviderSignInV1 {
+    /// Names this start in every later request. A start refused before its
+    /// provider ran has none: there is nothing to name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_id: Option<String>,
     provider_id: String,
     profile_directory_name: String,
     /// Advances with every change a client could show.
@@ -163,8 +176,9 @@ pub(crate) struct SignInTarget {
 }
 
 impl ProviderSignInV1 {
-    fn new(target: &SignInTarget, expires_at_ms: i64) -> Self {
+    fn new(target: &SignInTarget, sign_in_id: String, expires_at_ms: i64) -> Self {
         Self {
+            sign_in_id: Some(sign_in_id),
             provider_id: target.provider_id.as_str().into(),
             profile_directory_name: target.name.as_str().into(),
             revision: 1,
@@ -182,9 +196,10 @@ impl ProviderSignInV1 {
     /// A sign-in that could not start, for the start's answer alone.
     fn refused(target: &SignInTarget, failure: SignInFailureV1) -> Self {
         Self {
+            sign_in_id: None,
             stage: SignInStageV1::Failed,
             failure: Some(failure),
-            ..Self::new(target, 0)
+            ..Self::new(target, String::new(), 0)
         }
     }
 
@@ -237,9 +252,13 @@ enum Control {
 }
 
 struct SignInSession {
+    id: String,
+    provider_id: String,
     name: String,
     state: watch::Receiver<ProviderSignInV1>,
     control: mpsc::Sender<Control>,
+    /// A client asked about the sign-in: its lease starts again.
+    attended: Arc<Notify>,
 }
 
 impl SignInSession {
@@ -281,22 +300,40 @@ struct SignIns {
 pub(crate) struct ProviderSignIns {
     inner: Mutex<SignIns>,
     lifetime: Duration,
+    caller_lease: Duration,
 }
 
 impl Default for ProviderSignIns {
     fn default() -> Self {
-        Self::with_lifetime(SIGN_IN_LIFETIME)
+        Self {
+            inner: Mutex::default(),
+            lifetime: SIGN_IN_LIFETIME,
+            caller_lease: CALLER_LEASE,
+        }
     }
 }
 
-impl ProviderSignIns {
-    fn with_lifetime(lifetime: Duration) -> Self {
-        Self {
-            inner: Mutex::default(),
-            lifetime,
-        }
-    }
+/// Whether two folder names are one folder on a disk that ignores case, as
+/// a Mac's does.
+fn same_folder(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+}
 
+/// A new sign-in's ID: 128 random bits in hex.
+fn new_sign_in_id() -> Result<String, Refusal> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| Refusal::Unavailable)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn valid_sign_in_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+impl ProviderSignIns {
     /// Starts the provider's sign-in in `name` unless one runs there already,
     /// whose state it then returns, or refuses as `NameTaken` when the target
     /// does not join one. `launch` prepares the folder and finds the
@@ -313,9 +350,10 @@ impl ProviderSignIns {
         if let Some(running) = inner
             .sessions
             .iter()
-            .find(|session| session.name == name && session.running())
+            .find(|session| same_folder(&session.name, name) && session.running())
         {
             return if target.joins_running {
+                running.attended.notify_one();
                 Ok(running.current())
             } else {
                 Err(Refusal::NameTaken)
@@ -330,6 +368,7 @@ impl ProviderSignIns {
         {
             return Err(Refusal::Busy);
         }
+        let id = new_sign_in_id()?;
         let launch = match launch() {
             Ok(launch) => launch,
             Err(failure) => {
@@ -337,20 +376,26 @@ impl ProviderSignIns {
             }
         };
         let lifetime_ms = i64::try_from(self.lifetime.as_millis()).unwrap_or(i64::MAX);
-        let initial = ProviderSignInV1::new(target, now_ms.saturating_add(lifetime_ms));
-        let supervision = match Supervision::spawn(launch, initial, self.lifetime) {
-            Ok(supervision) => supervision,
-            Err(failure) => {
-                return Ok(ProviderSignInV1::refused(target, failure));
-            }
-        };
+        let initial = ProviderSignInV1::new(target, id.clone(), now_ms.saturating_add(lifetime_ms));
+        let supervision =
+            match Supervision::spawn(launch, initial, self.lifetime, self.caller_lease) {
+                Ok(supervision) => supervision,
+                Err(failure) => {
+                    return Ok(ProviderSignInV1::refused(target, failure));
+                }
+            };
         let session = Arc::new(SignInSession {
+            id,
+            provider_id: target.provider_id.as_str().into(),
             name: name.into(),
             state: supervision.state.subscribe(),
             control: supervision.control.clone(),
+            attended: Arc::clone(&supervision.attended),
         });
         inner.tasks.spawn(supervision.run());
-        inner.sessions.retain(|kept| kept.name != session.name);
+        inner
+            .sessions
+            .retain(|kept| !same_folder(&kept.name, &session.name));
         inner.sessions.push(Arc::clone(&session));
         while inner.sessions.len() > MAX_KEPT_SIGN_INS {
             let Some(oldest) = inner.sessions.iter().position(|kept| !kept.running()) else {
@@ -361,30 +406,42 @@ impl ProviderSignIns {
         Ok(session.current())
     }
 
-    async fn session(&self, name: &str) -> Option<Arc<SignInSession>> {
+    /// The sign-in `id` names, for a client that also names its provider.
+    async fn session(&self, provider_id: &str, id: &str) -> Option<Arc<SignInSession>> {
         let inner = self.inner.lock().await;
         inner
             .sessions
             .iter()
-            .find(|session| session.name == name)
+            .find(|session| session.id == id && session.provider_id == provider_id)
             .cloned()
     }
 
     async fn read(
         &self,
-        name: &str,
+        provider_id: &str,
+        id: &str,
         after_revision: Option<u64>,
         wait: Duration,
     ) -> Option<ProviderSignInV1> {
-        let session = self.session(name).await?;
+        let session = self.session(provider_id, id).await?;
+        session.attended.notify_one();
         Some(match after_revision {
             Some(revision) => session.after(revision, wait.min(MAX_READ_WAIT)).await,
             None => session.current(),
         })
     }
 
-    async fn answer(&self, name: &str, text: String) -> Result<ProviderSignInV1, Refusal> {
-        let session = self.session(name).await.ok_or(Refusal::NotFound)?;
+    async fn answer(
+        &self,
+        provider_id: &str,
+        id: &str,
+        text: String,
+    ) -> Result<ProviderSignInV1, Refusal> {
+        let session = self
+            .session(provider_id, id)
+            .await
+            .ok_or(Refusal::NotFound)?;
+        session.attended.notify_one();
         let current = session.current();
         if current.stage != SignInStageV1::WaitingForPerson || !current.asks_for_code {
             return Err(Refusal::NotWaiting);
@@ -399,8 +456,11 @@ impl ProviderSignIns {
         Ok(session.current())
     }
 
-    async fn cancel(&self, name: &str) -> Result<ProviderSignInV1, Refusal> {
-        let session = self.session(name).await.ok_or(Refusal::NotFound)?;
+    async fn cancel(&self, provider_id: &str, id: &str) -> Result<ProviderSignInV1, Refusal> {
+        let session = self
+            .session(provider_id, id)
+            .await
+            .ok_or(Refusal::NotFound)?;
         let mut state = session.state.clone();
         if session.running() {
             let _ = session.control.send(Control::Cancel).await;
@@ -429,6 +489,8 @@ enum Refusal {
     NameTaken,
     NotFound,
     NotWaiting,
+    /// This host gave no random bytes for a sign-in's ID.
+    Unavailable,
 }
 
 impl From<Refusal> for crate::BackendDispatchError {
@@ -442,6 +504,10 @@ impl From<Refusal> for crate::BackendDispatchError {
             ),
             Refusal::NotFound => Self::terminal("provider_sign_in_not_found"),
             Refusal::NotWaiting => Self::terminal("provider_sign_in_not_waiting"),
+            Refusal::Unavailable => Self::retry_same(
+                "provider_sign_in_unavailable",
+                "this host gave no random bytes for a sign-in",
+            ),
         }
     }
 }
@@ -466,8 +532,12 @@ fn parse_target(
     }
     let name = name
         .map(|name| {
-            // The name is also the account ID a registration takes.
-            if !name.is_ascii() {
+            // The name is also the account ID a registration takes, and a
+            // Mac's disk does not tell `codex-Work` from `codex-work`.
+            if !name
+                .bytes()
+                .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+            {
                 return Err(Refusal::Invalid);
             }
             ProviderCredentialProfileDirectoryNameV1::new(&provider_id, name)
@@ -477,12 +547,17 @@ fn parse_target(
     Ok((provider_id, name))
 }
 
-/// The profile directory a read, answer or cancel names.
-fn named(schema_version: u16, provider_id: String, name: String) -> Result<String, Refusal> {
-    match parse_target(schema_version, provider_id, Some(name))? {
-        (_, Some(name)) => Ok(name.as_str().to_owned()),
-        (_, None) => Err(Refusal::Invalid),
+/// The provider and the sign-in a read, answer or cancel names.
+fn named(
+    schema_version: u16,
+    provider_id: String,
+    sign_in_id: String,
+) -> Result<(String, String), Refusal> {
+    let (provider_id, _) = parse_target(schema_version, provider_id, None)?;
+    if !valid_sign_in_id(&sign_in_id) {
+        return Err(Refusal::Invalid);
     }
+    Ok((provider_id.as_str().to_owned(), sign_in_id))
 }
 
 fn body<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, Refusal> {
@@ -507,23 +582,23 @@ where
         START_OPERATION => start(profiles, body(request)?, now_ms).await?,
         READ_OPERATION => {
             let request: ReadBodyV1 = body(request)?;
-            let name = named(
+            let (provider_id, id) = named(
                 request.schema_version,
                 request.provider_id,
-                request.profile_directory_name,
+                request.sign_in_id,
             )?;
             let wait = Duration::from_millis(request.wait_ms.unwrap_or(0));
             sign_ins
-                .read(&name, request.after_revision, wait)
+                .read(&provider_id, &id, request.after_revision, wait)
                 .await
                 .ok_or(Refusal::NotFound)?
         }
         ANSWER_OPERATION => {
             let request: AnswerBodyV1 = body(request)?;
-            let name = named(
+            let (provider_id, id) = named(
                 request.schema_version,
                 request.provider_id,
-                request.profile_directory_name,
+                request.sign_in_id,
             )?;
             let text = request.answer.trim();
             if text.is_empty()
@@ -534,16 +609,16 @@ where
             {
                 return Err(Refusal::Invalid.into());
             }
-            sign_ins.answer(&name, text.to_owned()).await?
+            sign_ins.answer(&provider_id, &id, text.to_owned()).await?
         }
         CANCEL_OPERATION => {
             let request: CancelBodyV1 = body(request)?;
-            let name = named(
+            let (provider_id, id) = named(
                 request.schema_version,
                 request.provider_id,
-                request.profile_directory_name,
+                request.sign_in_id,
             )?;
-            sign_ins.cancel(&name).await?
+            sign_ins.cancel(&provider_id, &id).await?
         }
         _ => return Err("provider_operation_unsupported".into()),
     };
@@ -554,8 +629,22 @@ where
 /// took the same one first.
 const MAX_NAMING_ATTEMPTS: usize = 3;
 
+/// The first `PROVIDER-N` that no name in use takes, ignoring case.
+fn numbered_name(
+    provider_id: &ProviderIdV1,
+    in_use: &[String],
+) -> Option<ProviderCredentialProfileDirectoryNameV1> {
+    (1..=MAX_NUMBERED_PROFILE_DIRECTORIES)
+        .map(|number| format!("{}-{number}", provider_id.as_str()))
+        .find(|name| !in_use.iter().any(|used| same_folder(used, name)))
+        .and_then(|name| ProviderCredentialProfileDirectoryNameV1::new(provider_id, name).ok())
+}
+
 /// Starts a sign-in in the folder the request names, or else in one the
-/// backend names, which no other start joins.
+/// backend names, which no other start joins. A named folder that a folder
+/// or registration there matches only ignoring case is refused: on a Mac's
+/// disk it is that other folder, and the login signed in would replace its
+/// login.
 async fn start<S>(
     profiles: &crate::provider_credential_profile::ProviderCredentialProfileRegistry<S>,
     request: StartBodyV1,
@@ -572,10 +661,36 @@ where
     let program = sign_in_program(provider_id.as_str()).ok_or(Refusal::Unsupported)?;
     let joins_running = requested.is_some();
     for _ in 0..MAX_NAMING_ATTEMPTS {
-        let name = profiles
-            .sign_in_directory_name(&provider_id, requested.clone())
+        let in_use = profiles
+            .names_in_use(&provider_id)
             .await
             .map_err(crate::provider_credential_profile_error)?;
+        let name = match &requested {
+            Some(name) => name.clone(),
+            None => numbered_name(&provider_id, &in_use).ok_or_else(|| {
+                crate::provider_credential_profile_error(
+                    crate::provider_credential_profile::ProviderCredentialProfileErrorV1::Conflict,
+                )
+            })?,
+        };
+        if let Some(alike) = in_use
+            .iter()
+            .find(|used| same_folder(used, name.as_str()) && *used != name.as_str())
+        {
+            let target = SignInTarget {
+                provider_id,
+                name,
+                registered_as: None,
+                joins_running,
+            };
+            return Ok(ProviderSignInV1::refused(
+                &target,
+                SignInFailureV1::new(
+                    "provider_sign_in_name_conflict",
+                    Some(format!("{alike} is in use there.")),
+                ),
+            ));
+        }
         let registered_as = profiles
             .registered_account(&provider_id, &name)
             .await

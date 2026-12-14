@@ -4,17 +4,23 @@
 //! provider printed without a terminal or a browser (Codex CLI 0.177, Claude
 //! Code 2.1.346), so a provider that changes it shows up in these tests.
 
+use hmux_session_protocol::is_program_status_format_char;
+
 /// One provider's own sign-in, as a row of data.
 pub(super) struct SignInProgram {
     pub(super) provider: &'static str,
     /// Found on the backend's PATH, as a launch finds the provider.
     pub(super) executable: &'static str,
     pub(super) arguments: &'static [&'static str],
+    /// The hosts of the provider's own sign-in pages. Only an `https` page
+    /// on one of them is shown, so a link the provider prints beside it, or
+    /// a program that only takes its name, never becomes the page to open.
+    pub(super) sign_in_hosts: &'static [&'static str],
     /// The provider prints a one-time code for the person to enter on its page.
     pub(super) shows_code: bool,
     /// The provider waits for the code its page shows after sign-in, read
-    /// from its input after this prompt.
-    pub(super) code_prompt: Option<&'static str>,
+    /// from its input after one of these prompts.
+    pub(super) code_prompts: &'static [&'static str],
 }
 
 const PROGRAMS: &[SignInProgram] = &[
@@ -23,17 +29,21 @@ const PROGRAMS: &[SignInProgram] = &[
         provider: "codex",
         executable: "codex",
         arguments: &["login", "--device-auth"],
+        sign_in_hosts: &["auth.openai.com"],
         shows_code: true,
-        code_prompt: None,
+        code_prompts: &[],
     },
     // On a host without a browser, Claude Code prints its page and reads the
-    // code that page shows after sign-in.
+    // code that page shows. Its pages are on claude.ai and claude.com for a
+    // Claude account and on platform.claude.com for the Console, and it asks
+    // for the code with either prompt.
     SignInProgram {
         provider: "claude",
         executable: "claude",
         arguments: &["auth", "login"],
+        sign_in_hosts: &["claude.ai", "claude.com", "platform.claude.com"],
         shows_code: false,
-        code_prompt: Some("Paste code here if prompted >"),
+        code_prompts: &["Paste code here if prompted >", "Paste code here >"],
     },
 ];
 
@@ -61,7 +71,8 @@ impl SignInProgram {
     /// Reads the provider's output so far. `answered_at` is the length of
     /// that output when the person last answered.
     pub(super) fn read(&self, output: &str, answered_at: Option<usize>) -> SignInPrompt {
-        let Some((url, after_url)) = first_url(output) else {
+        let mut words = complete_words(output);
+        let Some(url) = words.by_ref().find(|word| self.sign_in_page(word)) else {
             return SignInPrompt::default();
         };
         let notice = answered_at
@@ -69,42 +80,69 @@ impl SignInProgram {
             .and_then(|answered| self.last_line(answered));
         SignInPrompt {
             url: Some(url.to_owned()),
+            // The code is the one printed after the page.
             code: self
                 .shows_code
-                .then(|| complete_words(&output[after_url..]).find(|word| one_time_code(word)))
+                .then(|| words.find(|word| one_time_code(word)))
                 .flatten()
                 .map(str::to_owned),
-            asks_for_code: self.code_prompt.is_some(),
+            asks_for_code: !self.code_prompts.is_empty(),
             notice,
         }
     }
 
-    /// The provider's last line of `output` that a client may show: one short
-    /// line without a path, its own prompt left out.
-    pub(super) fn last_line(&self, output: &str) -> Option<String> {
-        let output = match self.code_prompt {
-            Some(prompt) => output.replace(prompt, "\n"),
-            None => output.to_owned(),
+    /// Whether `word` is one of the provider's own sign-in pages: `https`, a
+    /// host of its own as it is, with neither a user nor a port before the
+    /// path.
+    fn sign_in_page(&self, word: &str) -> bool {
+        let Some(rest) = word.strip_prefix("https://") else {
+            return false;
         };
+        let host = rest.find(['/', '?', '#']).map_or(rest, |end| &rest[..end]);
+        word.len() <= MAX_URL_BYTES
+            && word.bytes().all(|byte| byte.is_ascii_graphic())
+            && self.sign_in_hosts.contains(&host)
+    }
+
+    /// The provider's last line of `output` that a client may show, its own
+    /// prompts left out.
+    pub(super) fn last_line(&self, output: &str) -> Option<String> {
+        let output = self
+            .code_prompts
+            .iter()
+            .fold(output.to_owned(), |output, prompt| {
+                output.replace(prompt, "\n")
+            });
         let line = output
             .lines()
             .map(str::trim)
             .rfind(|line| !line.is_empty())?;
-        (line.chars().count() <= MAX_PUBLIC_LINE_CHARS
-            && !line
-                .chars()
-                .any(|character| character.is_control() || matches!(character, '/' | '\\' | '~')))
-        .then(|| line.to_owned())
+        public_line(line)
     }
 }
 
-/// The first `https://` address and where the output continues after it.
-/// An address the provider has not finished printing is not one yet.
-fn first_url(output: &str) -> Option<(&str, usize)> {
-    let start = output.find("https://")?;
-    let url = complete_words(&output[start..]).next()?;
-    (url.len() <= MAX_URL_BYTES && url.bytes().all(|byte| byte.is_ascii_graphic()))
-        .then_some((url, start + url.len()))
+/// `line` as a client may show it: one short line of printable characters
+/// without a path. Control and format characters (bidirectional controls,
+/// zero-width characters), line and paragraph separators, private-use
+/// characters and any whitespace but a space are refused.
+pub(super) fn public_line(line: &str) -> Option<String> {
+    let line = line.trim();
+    (!line.is_empty()
+        && line.chars().count() <= MAX_PUBLIC_LINE_CHARS
+        && line.chars().all(public_character))
+    .then(|| line.to_owned())
+}
+
+fn public_character(character: char) -> bool {
+    character == ' '
+        || !(character.is_whitespace()
+            || character.is_control()
+            || is_program_status_format_char(character)
+            || matches!(
+                u32::from(character),
+                0xE000..=0xF8FF | 0xF_0000..=0xF_FFFD | 0x10_0000..=0x10_FFFD
+            )
+            || matches!(character, '/' | '\\' | '~'))
 }
 
 /// The words of `text` that whitespace already ends: the last one may still
@@ -315,8 +353,99 @@ mod tests {
 
     #[test]
     fn a_long_or_unprintable_address_is_not_a_page() {
-        let long = format!("https://x/{}\n", "a".repeat(MAX_URL_BYTES));
+        let long = format!("https://auth.openai.com/{}\n", "a".repeat(MAX_URL_BYTES));
         assert_eq!(program("codex").read(&long, None), SignInPrompt::default());
+    }
+
+    #[test]
+    fn only_the_provider_s_own_sign_in_page_is_the_page() {
+        let codex = program("codex");
+        // A link printed before the page, and a code before it, are passed by.
+        let decoyed = codex.read(
+            "Help: https://docs.example.com/codex ABCD-EFGH\n1. Open https://auth.openai.com/codex/device\n   ZML1-2ZVMR\n",
+            None,
+        );
+        assert_eq!(
+            decoyed.url.as_deref(),
+            Some("https://auth.openai.com/codex/device")
+        );
+        assert_eq!(decoyed.code.as_deref(), Some("ZML1-2ZVMR"));
+        // A page that only looks like the provider's is never one.
+        for word in [
+            "https://auth.openai.com@evil.example/codex/device",
+            "https://evil.example@auth.openai.com/codex/device",
+            "https://auth.openai.com:8443/codex/device",
+            "https://auth.openai.com.evil.example/codex/device",
+            "https://AUTH.openai.com/codex/device",
+            "https://auth.openai.com\\@evil.example/",
+            "http://auth.openai.com/codex/device",
+            "(https://auth.openai.com/codex/device)",
+            "https://claude.ai/oauth/authorize",
+        ] {
+            assert_eq!(
+                codex.read(&format!("{word}\n   ZML1-2ZVMR\n"), None),
+                SignInPrompt::default(),
+                "{word}"
+            );
+        }
+        // Claude's pages for a Claude account and for the Console.
+        let claude = program("claude");
+        for page in [
+            "https://claude.ai/oauth/authorize?x=1",
+            "https://claude.com/cai/oauth/authorize?x=1",
+            "https://platform.claude.com/oauth/authorize?x=1",
+        ] {
+            assert_eq!(
+                claude.read(&format!("{page}\n"), None).url.as_deref(),
+                Some(page)
+            );
+        }
+        assert_eq!(
+            claude.read("https://auth.openai.com/codex/device\n", None),
+            SignInPrompt::default()
+        );
+    }
+
+    #[test]
+    fn every_claude_code_prompt_is_left_out_of_its_words() {
+        let claude = program("claude");
+        for prompt in ["Paste code here if prompted > ", "Paste code here > "] {
+            assert_eq!(claude.last_line(&format!("\n{prompt}")), None, "{prompt}");
+            assert_eq!(
+                claude
+                    .last_line(&format!("That code wasn't accepted.\n{prompt}"))
+                    .as_deref(),
+                Some("That code wasn't accepted."),
+                "{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_public_line_holds_only_printable_characters() {
+        assert_eq!(
+            public_line("  Login successful \u{2026} \u{1F600}  ").as_deref(),
+            Some("Login successful \u{2026} \u{1F600}")
+        );
+        for line in [
+            "abc\u{202E}fed",
+            "first\u{2028}second",
+            "first\u{2029}second",
+            "zero\u{200B}width",
+            "isolate\u{2066}x",
+            "private\u{E000}use",
+            "no\u{00A0}break",
+            "tab\there",
+            "bell\u{7}",
+            "see /etc/passwd",
+        ] {
+            assert_eq!(public_line(line), None, "{line:?}");
+        }
+        // A provider's word on an answer is refused the same way.
+        assert_eq!(
+            program("claude").last_line("Couldn't log in\u{202E}.\n"),
+            None
+        );
     }
 
     #[test]
