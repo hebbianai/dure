@@ -49,7 +49,6 @@ mod plugin_settings;
 mod plugin_views;
 mod plugin_workflows;
 mod primary_checkout_guidance;
-mod prompt_attachments;
 mod provider_credential_profile;
 mod provider_execution;
 mod provider_launch_defaults;
@@ -319,7 +318,6 @@ pub use primary_checkout_guidance::{
     PRIMARY_CHECKOUT_REV_PARSE_ARGUMENTS_V1, PRIMARY_CHECKOUT_SESSION_CONTEXT_TEMPLATE_V1,
     primary_checkout_session_context_v1, session_start_additional_context_output_v1,
 };
-pub use prompt_attachments::prompt_with_attachments;
 pub use provider_credential_profile::{
     AppSelectedAccountV1, AppSelectedAccountsV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
     ProviderCredentialEnvironmentPolicyV1, ProviderCredentialProfileDirectoryNameV1,
