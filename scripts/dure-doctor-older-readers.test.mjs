@@ -75,17 +75,18 @@ function home({ version, catalogBytes }) {
 }
 
 function doctor(root, args) {
-  return spawnSync(process.execPath, [CLI, "doctor", ...args], {
-    cwd: root,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      HOME: root,
-      DURE_HOME: path.join(root, ".dure"),
-      DURE_APP_CHANNEL: "stable",
-      DURE_CONTROL_PLANE_BIN: path.join(root, "no-control-plane"),
-    },
-  });
+  const env = {
+    ...process.env,
+    HOME: root,
+    DURE_HOME: path.join(root, ".dure"),
+    DURE_APP_CHANNEL: "stable",
+    DURE_CONTROL_PLANE_BIN: path.join(root, "no-control-plane"),
+  };
+  // A Chat Run's shell names its backend's home, which the catalog path prefers.
+  for (const name of ["DURE_ORCHESTRATION_HOME", "DURE_BACKEND_PROFILE", "HEBBIAN_APP_CHANNEL"]) {
+    delete env[name];
+  }
+  return spawnSync(process.execPath, [CLI, "doctor", ...args], { cwd: root, encoding: "utf8", env });
 }
 
 describe("dure doctor", () => {

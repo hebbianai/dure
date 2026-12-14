@@ -33,7 +33,7 @@ export function isOlderReader(version) {
 
 /** The notices for an older reader on a computer whose backend lists
  * `advertisedCapabilities` and whose profile catalog holds
- * `profileCatalogBytes`; a value that is not a number passes no limit. */
+ * `profileCatalogBytes`; null (not known) passes no limit. */
 export function olderReaderNotices({ advertisedCapabilities, profileCatalogBytes }) {
   return [
     ...(advertisedCapabilities > OLDER_READER_LIMITS.capabilities
