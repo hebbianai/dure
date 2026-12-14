@@ -109,7 +109,7 @@ export const ssh: Record<string, string> = {
 	"ssh.refusal.openInTerminal": "터미널에서 열기",
 	"ssh.refusal.checkInDure": "Dure에서 확인",
 	"ssh.refusal.checkInDureHint": "Dure가 로그인하지 않고 이 서버가 보여 주는 키를 읽어 카드로 물어봅니다.",
-	"ssh.refusal.cardDeclined": "Dure에서 이 키를 거부했습니다. SSH 호스트 행에서 다시 물어볼 수 있습니다.",
+	"ssh.refusal.cardDeclined": "Dure에서 이 키를 거절했습니다. SSH 호스트 행에서 다시 물어볼 수 있습니다.",
 	"ssh.refusal.cardOtherwise": "저장된 정보가 지금 이 키에 대해 다르게 말하고 있어 Dure는 묻지 않습니다.",
 	"ssh.refusal.cardUnread": "Dure가 이 서버가 보여 주는 키를 읽지 못했습니다.",
 	"ssh.refusal.openInTerminalHint": "명령이 입력된 터미널을 Dure에서 엽니다. 실행하려면 그곳에서 Enter를 누르세요.",

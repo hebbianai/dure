@@ -7,16 +7,23 @@ import { useSyncExternalStore } from "react";
 /** Askers kept at once; one more takes the oldest's place. */
 const MAX_ASKERS = 256;
 
-/** Which Agent asked about a key, by Host and fingerprint: the Agent that
- *  runs in the Session the CLI named when its check raised the card. It is
- *  the CLI's word, shown on the card and never taken as an identity Dure
- *  checked. */
+/** Which Agent asked about a key, by Host, fingerprint and when the card
+ *  stood up: the Agent that runs in the Session the CLI named when its check
+ *  raised the card. A card asked again later stands up anew, and names
+ *  nobody. It is the CLI's word, shown on the card and never taken as an
+ *  identity Dure checked. */
 const askers = new Map<string, string>();
-let inFront: string | undefined;
+/** The card the person brought to the front: its Host and key. */
+let inFront: SshKeyCardRef | undefined;
 const listeners = new Set<() => void>();
 
-const keyOf = (hostId: string, fingerprint: string) =>
-	`${hostId}\n${fingerprint}`;
+/** One card: the Host it asks for and the key it shows. */
+export interface SshKeyCardRef {
+	readonly hostId: string;
+	readonly fingerprint: string;
+}
+
+const keyOf = (...parts: string[]) => parts.join("\n");
 
 const tell = () => {
 	for (const listener of listeners) listener();
@@ -30,13 +37,13 @@ function subscribe(listener: () => void) {
 }
 
 /** Notes that the Agent `agentId` asked about `fingerprint`, the key the Host
- *  `hostId`'s server showed. A later asker of the same key takes its place. */
+ *  `hostId`'s server showed, on the card that stood up at `since`. A later
+ *  asker of the same card takes its place. */
 export function noteSshKeyAsker(
-	hostId: string,
-	fingerprint: string,
+	{ hostId, fingerprint, since }: SshKeyCardRef & { since: string },
 	agentId: string,
 ): void {
-	const key = keyOf(hostId, fingerprint);
+	const key = keyOf(hostId, fingerprint, since);
 	askers.delete(key);
 	if (askers.size >= MAX_ASKERS) {
 		const oldest = askers.keys().next().value;
@@ -46,24 +53,26 @@ export function noteSshKeyAsker(
 	tell();
 }
 
-/** The Agent that asked about `fingerprint` for the Host `hostId`, while this
- *  window has it. */
-export function useSshKeyAsker(
-	hostId: string,
-	fingerprint: string,
-): string | undefined {
-	const key = keyOf(hostId, fingerprint);
+/** The Agent that asked on the card for `fingerprint` that the Host `hostId`
+ *  stood up at `since`, while this window has it. */
+export function useSshKeyAsker({
+	hostId,
+	fingerprint,
+	since,
+}: SshKeyCardRef & { since: string }): string | undefined {
+	const key = keyOf(hostId, fingerprint, since);
 	return useSyncExternalStore(subscribe, () => askers.get(key));
 }
 
-/** Puts the Host `hostId`'s waiting card in front of the others. */
-export function bringSshKeyCardForward(hostId: string): void {
-	inFront = hostId;
+/** Puts the card that asks about `fingerprint` for the Host `hostId` in
+ *  front of the others; a later key of that Host waits its turn. */
+export function bringSshKeyCardForward({ hostId, fingerprint }: SshKeyCardRef): void {
+	inFront = { hostId, fingerprint };
 	tell();
 }
 
-/** The Host whose card the person brought to the front last. */
-export function useSshKeyCardInFront(): string | undefined {
+/** The card the person brought to the front last. */
+export function useSshKeyCardInFront(): SshKeyCardRef | undefined {
 	return useSyncExternalStore(subscribe, () => inFront);
 }
 

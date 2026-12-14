@@ -30,7 +30,11 @@ export function noteAsker(
 	if (!sessionId || trust?.state !== "unknown" || trust.ask?.state !== "waiting") return;
 	if (typeof trust.fingerprint !== "string") return;
 	const agentId = presenterAgentIdForSession(useStore.getState().agents, sessionId);
-	if (agentId) noteSshKeyAsker(host.id, trust.fingerprint, agentId);
+	if (agentId)
+		noteSshKeyAsker(
+			{ hostId: host.id, fingerprint: trust.fingerprint, since: trust.ask.since },
+			agentId,
+		);
 }
 
 const dependencies = {

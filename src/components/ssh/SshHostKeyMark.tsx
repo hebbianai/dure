@@ -14,6 +14,7 @@ import {
 import { errorMessage } from "@/lib/payloadGuards";
 import { acceptedOn, acceptedViaKey } from "@/lib/ssh/dureAcceptedKeys";
 import { bringSshKeyCardForward } from "@/lib/ssh/sshKeyCardState";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { SshHostKeyState } from "@/lib/ssh/sshKeyAsks";
 import { MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -23,12 +24,28 @@ const MARK =
 
 /** The one key mark on a Host's row, in the state its key is in: accepted in
  *  Dure (it opens the key and Stop trusting), waiting for the person (amber;
- *  it brings the corner's card for it to the front, which answers it), or
- *  declined (crossed out; it opens the key and Ask again, the only way a card
- *  comes back for it). */
+ *  in the main window, whose corner holds the card that answers it, it
+ *  brings that card to the front), or declined (crossed out; it opens the
+ *  key and Ask again, the only way a card comes back for it). */
 export function SshHostKeyMark({ state }: { state: SshHostKeyState }) {
+	if (state.kind === "waiting" && !isMainWindow()) {
+		const title = t("ssh.keyAsk.waitingMark");
+		return (
+			<Titled title={title}>
+				<span
+					role="img"
+					data-slot="ssh-key-mark"
+					data-key-state="waiting"
+					aria-label={title}
+					className={cn(MARK, "text-status-warn")}
+				>
+					<KeyRound className="size-3" aria-hidden />
+				</span>
+			</Titled>
+		);
+	}
 	if (state.kind === "waiting") {
-		const hostId = state.ask.hostId;
+		const { hostId, fingerprint } = state.ask;
 		return (
 			<Titled title={t("ssh.keyAsk.showCard")}>
 				<button
@@ -40,7 +57,7 @@ export function SshHostKeyMark({ state }: { state: SshHostKeyState }) {
 					// The row opens a terminal on click and Enter.
 					onClick={(event) => {
 						event.stopPropagation();
-						bringSshKeyCardForward(hostId);
+						bringSshKeyCardForward({ hostId, fingerprint });
 					}}
 					onKeyDown={(event) => event.stopPropagation()}
 				>

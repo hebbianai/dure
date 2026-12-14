@@ -69,30 +69,36 @@ export function waitingKeyAsks(
 		.sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
 }
 
-/** `waiting` with the Host `hostId`'s card first, where it has one: the card
- *  the person brought to the front. */
+/** `waiting` with the card `front` first, where it still waits: the card the
+ *  person brought to the front. */
 export function withCardInFront(
 	waiting: readonly SshKeyAsk[],
-	hostId: string | undefined,
+	front: { hostId: string; fingerprint: string } | undefined,
 ): readonly SshKeyAsk[] {
-	const index = hostId === undefined ? -1 : waiting.findIndex((ask) => ask.hostId === hostId);
+	const index = !front
+		? -1
+		: waiting.findIndex(
+				(ask) => ask.hostId === front.hostId && ask.fingerprint === front.fingerprint,
+			);
 	return index <= 0
 		? waiting
 		: [waiting[index], ...waiting.slice(0, index), ...waiting.slice(index + 1)];
 }
 
 /** The Hosts whose key is filed under `name`, the known_hosts name a refused
- *  connection names: by the name saved with an alias's Host, or by the
- *  address. */
+ *  connection names: by the name saved with an alias's Host, which takes the
+ *  address's place as `HostKeyAlias` does, or else by the address. */
 export function hostsFiledUnder<Host extends { host: string; port: number; knownHostsName?: string }>(
 	hosts: readonly Host[],
 	name: string,
 ): Host[] {
 	const wanted = name.toLowerCase();
-	return hosts.filter((host) =>
-		[host.knownHostsName, host.port === 22 ? host.host : `[${host.host}]:${host.port}`].some(
-			(filed) => filed?.toLowerCase() === wanted,
-		),
+	return hosts.filter(
+		(host) =>
+			(
+				host.knownHostsName ??
+				(host.port === 22 ? host.host : `[${host.host}]:${host.port}`)
+			).toLowerCase() === wanted,
 	);
 }
 

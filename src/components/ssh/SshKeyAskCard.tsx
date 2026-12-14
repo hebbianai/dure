@@ -47,7 +47,7 @@ export function SshKeyAskCard({
 	}, [confirming]);
 	const warns = keyAskWarns(ask);
 	// The CLI's word for which Agent asked: shown, never checked.
-	const asker = useSshKeyAskerName(ask.hostId, ask.fingerprint);
+	const asker = useSshKeyAskerName(ask);
 	const address = dialledAddress(host);
 	// The Host's name, which its caller chose, then its SSH config alias.
 	const known = [

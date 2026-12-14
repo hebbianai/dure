@@ -141,8 +141,8 @@ export async function askOnSshKeyCard(host: SshHostConfig): Promise<SshKeyCardOf
 	const check = await sshHostKeyCheckOf(host);
 	if (check?.state === "known") return "trusted";
 	if (check?.state !== "unknown") return check?.state === "changed" ? "otherwise" : "unread";
-	if (check.ask?.state === "waiting") {
-		bringSshKeyCardForward(host.id);
+	if (check.ask?.state === "waiting" && check.fingerprint) {
+		bringSshKeyCardForward({ hostId: host.id, fingerprint: check.fingerprint });
 		return "waiting";
 	}
 	return check.ask?.state === "declined" ? "declined" : "otherwise";

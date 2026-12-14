@@ -157,7 +157,7 @@ describe("asking about a refused Host's key on a card", () => {
 		backend.keyCheck.mockResolvedValueOnce({ ...shown, ask: { state: "waiting", since: "2026-12-15T04:00:00Z" } });
 		await expect(askOnSshKeyCard(host)).resolves.toBe("waiting");
 		front.rerender();
-		expect(front.result.current).toBe("host-vm1");
+		expect(front.result.current).toEqual({ hostId: "host-vm1", fingerprint: shown.fingerprint });
 		// Nothing logs in: the check carries no password or secret.
 		expect(JSON.stringify(backend.keyCheck.mock.lastCall)).not.toMatch(/legacy-password|secret-not-for-a-key-check/);
 		for (const [check, offer] of [

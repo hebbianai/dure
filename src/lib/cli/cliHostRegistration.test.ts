@@ -450,7 +450,9 @@ describe("CLI key check of one registered SSH Host", () => {
 		forgetSshKeyCardState();
 		const { renderHook } = await import("@testing-library/react");
 		const { useSshKeyAsker } = await import("@/lib/ssh/sshKeyCardState");
-		const seen = renderHook(() => useSshKeyAsker("host-vm1", waiting.fingerprint));
+		const seen = renderHook(() =>
+			useSshKeyAsker({ hostId: "host-vm1", fingerprint: waiting.fingerprint, since: waiting.ask.since }),
+		);
 		const agents = useStore.getState().agents;
 		useStore.setState({
 			agents: [

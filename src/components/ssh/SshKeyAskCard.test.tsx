@@ -84,11 +84,19 @@ describe("the card that asks about a server's key", () => {
 		const said = t("ssh.keyAsk.askedBy", { name: "builder" });
 		expect(screen.queryByText(said)).toBeNull();
 		// The asker can come after the card: the check answers after it asks.
-		act(() => noteSshKeyAsker("host-1", ask().fingerprint, "agent-asker"));
+		act(() => noteSshKeyAsker(ask(), "agent-asker"));
 		expect(screen.getByText(said)).toBeTruthy();
-		// Another key of the Host, or an Agent the app no longer lists, names
+		cleanup();
+		// The same key asked again later is a card of its own, which names
 		// nobody.
-		act(() => noteSshKeyAsker("host-1", `SHA256:${"b".repeat(43)}`, "agent-asker"));
+		render(<SshKeyAskCard ask={ask({ since: "2026-12-15T05:00:00Z" })} host={host} more={0} />);
+		expect(screen.queryByText(said)).toBeNull();
+		cleanup();
+		// Another key of the Host names nobody; nor does an Agent the app no
+		// longer lists.
+		act(() => noteSshKeyAsker(ask({ fingerprint: `SHA256:${"b".repeat(43)}` }), "agent-asker"));
+		render(<SshKeyAskCard ask={ask()} host={host} more={0} />);
+		expect(screen.getByText(said)).toBeTruthy();
 		act(() => useStore.setState({ agents }));
 		expect(screen.queryByText(said)).toBeNull();
 		act(() => forgetSshKeyCardState());

@@ -11,13 +11,14 @@ export function useSshKeyAskHosts() {
 	return useStore((state) => state.sshHosts);
 }
 
-/** The name of the Agent that asked about `fingerprint` for the Host
- *  `hostId`, while the app lists it. */
-export function useSshKeyAskerName(
-	hostId: string,
-	fingerprint: string,
-): string | undefined {
-	const agentId = useSshKeyAsker(hostId, fingerprint);
+/** The name of the Agent that asked on the card `ask`, while the app lists
+ *  it. */
+export function useSshKeyAskerName(ask: {
+	hostId: string;
+	fingerprint: string;
+	since: string;
+}): string | undefined {
+	const agentId = useSshKeyAsker(ask);
 	return useStore((state) => {
 		const agent = agentId && state.agents.find((candidate) => candidate.id === agentId);
 		return agent ? agentDisplayName(agent) : undefined;
