@@ -863,6 +863,14 @@ where
         let directory = self
             .launch_preparer
             .create_profile_directory(provider_id, name)?;
+        // The sign-in replaces a login that stays in the account's folder, so
+        // one another user could read is closed first instead of refusing
+        // the very sign-in that renews it.
+        if let Some(invocation) = dure_app::provider_account_invocation_v1(provider_id.as_str()) {
+            invocation.secure_login(&directory).map_err(|refusal| {
+                ProviderCredentialLaunchFailureV1::unavailable(refusal.code().into())
+            })?;
+        }
         Ok(self
             .launch_preparer
             .prepare(provider_id, &directory)?
@@ -901,6 +909,18 @@ where
                     detail: Some("provider_account_not_found".into()),
                 })?,
         };
+        // A sign-in running there would write its login into the folder after
+        // it is gone.
+        if self
+            .sign_ins
+            .running_in(provider_id.as_str(), name.as_str())
+            .await
+        {
+            return Err(ProviderCredentialLaunchFailureV1 {
+                error: ProviderCredentialProfileErrorV1::Conflict,
+                detail: Some("provider_account_sign_in_running".into()),
+            });
+        }
         let signed_out = self
             .launch_preparer
             .sign_out_profile_directory(&provider_id, &name)

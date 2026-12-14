@@ -89,6 +89,12 @@ function signInLines(providerId, directory) {
 }
 
 function registerGuidance({ remoteCode }, { providerId, directory }, backendId) {
+  // Its own sign-in would sign the person's own login in, not the folder's.
+  if (remoteCode === "provider_credential_profile_unavailable" && PROVIDERS[providerId]?.accountsThroughDure) {
+    return `Directory ${directory} is not ready on backend ${backendId}. Sign it in with Dure, which ` +
+      `registers it too: dure accounts add ${providerId} --name ${directory.slice(providerId.length + 1)} ` +
+      `--backend ${backendId}`;
+  }
   if (remoteCode === "provider_credential_profile_unavailable") {
     return [`Directory ${directory} is not ready on backend ${backendId}. It must exist under ` +
       "that host's ~/.dure/accounts, belong to the backend's user, and be closed to other users.",

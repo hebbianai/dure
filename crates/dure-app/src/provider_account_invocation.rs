@@ -101,7 +101,7 @@ impl ProviderAccountLoginRefusalV1 {
     pub fn message(self) -> &'static str {
         match self {
             Self::Exposed => {
-                "This account's sign-in can be read by other users of this computer, so Dure won't start the provider with it. Remove the account in Dure and add it again."
+                "This account's sign-in can be read by other users of this computer, so Dure won't start the provider with it. Sign the account in again in Dure, or remove it."
             }
             Self::Untrusted => {
                 "This account's sign-in is not a private file of this user, so Dure won't start the provider with it. Remove the account in Dure and add it again."
@@ -178,7 +178,7 @@ impl ProviderAccountInvocationV1 {
     pub fn launcher_lines(&self) -> String {
         let variable = self.state_variable;
         let mut lines = format!(
-            "if [ -n \"${{{variable}:-}}\" ]; then\n  provider_folder=\"${variable}\"/{folder}\n  provider=$1\n  shift\n  set -- \"$provider\" {flag} \"$provider_folder\" \"$@\"\n",
+            "unset provider_folder\nif [ -n \"${{{variable}:-}}\" ]; then\n  provider_folder=\"${variable}\"/{folder}\n  provider=$1\n  shift\n  set -- \"$provider\" {flag} \"$provider_folder\" \"$@\"\n",
             folder = quote(self.folder),
             flag = quote(self.folder_flag),
         );
@@ -256,6 +256,13 @@ impl ProviderAccountInvocationV1 {
     pub fn require_private_login(&self, account: &Path) -> Result<(), ProviderAccountLoginRefusalV1> {
         use std::os::unix::fs::PermissionsExt;
         let owner = owner_of(account)?;
+        for directory in self.login_directories(account) {
+            match std::fs::symlink_metadata(&directory) {
+                Ok(metadata) => require_owned(&metadata, owner, true)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(_) => return Err(ProviderAccountLoginRefusalV1::Unreadable),
+            }
+        }
         for file in self
             .login_files(account)
             .map_err(|_| ProviderAccountLoginRefusalV1::Unreadable)?
@@ -411,7 +418,9 @@ mod tests {
             command
                 .args(["-c", &script, "sh", "agy", "--model", "x y"])
                 .env_remove("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
-                .env_remove("DURE_ANTIGRAVITY_CONFIG_DIR");
+                .env_remove("DURE_ANTIGRAVITY_CONFIG_DIR")
+                // A folder the launch inherits never redirects anything.
+                .env("provider_folder", "/inherited");
             if let Some(account) = account {
                 command.env("DURE_ANTIGRAVITY_CONFIG_DIR", account);
             }
@@ -473,6 +482,14 @@ mod tests {
         );
         assert_eq!(
             antigravity().secure_login(account.path()),
+            Err(ProviderAccountLoginRefusalV1::Untrusted)
+        );
+        // So is a login folder that is a link elsewhere.
+        let linked = ScratchDir::new();
+        let elsewhere = ScratchDir::new();
+        std::os::unix::fs::symlink(elsewhere.path(), linked.path().join(".gemini")).unwrap();
+        assert_eq!(
+            antigravity().require_private_login(linked.path()),
             Err(ProviderAccountLoginRefusalV1::Untrusted)
         );
     }

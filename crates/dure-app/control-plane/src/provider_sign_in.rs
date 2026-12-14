@@ -439,6 +439,16 @@ impl ProviderSignIns {
         Ok(session.current())
     }
 
+    /// Whether a sign-in still runs in the folder `directory` of `provider_id`.
+    pub(crate) async fn running_in(&self, provider_id: &str, directory: &str) -> bool {
+        let inner = self.inner.lock().await;
+        inner.sessions.iter().any(|session| {
+            session.provider_id == provider_id
+                && session.current().profile_directory_name == directory
+                && session.running()
+        })
+    }
+
     /// The sign-in `id` names, for a client that also names its provider.
     async fn session(&self, provider_id: &str, id: &str) -> Option<Arc<SignInSession>> {
         let inner = self.inner.lock().await;

@@ -19,7 +19,8 @@ use hmux_client::ProviderStateEnvironment;
 use hebbian_bounded_process::launch_umask;
 use crate::owned_process_group::OwnedProcessGroup;
 
-const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+// Within the CLI's request deadline, which an account listing waits on.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Moves `command`, a process of `provider` with `environment` applied, onto

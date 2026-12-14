@@ -316,6 +316,8 @@ test("remove asks the backend to sign an Antigravity account out and delete it w
     requiredCapabilities: [SIGN_IN_CAPABILITY],
     body: { schemaVersion: 1, providerId: "antigravity", accountId: "antigravity-work" },
   }]);
+  // The provider's sign-out may take longer than an ordinary request.
+  assert.equal(f.requests[0].transportOptions.deadlineMs, 60_000);
   assert.deepEqual(f.output, [
     "Signed antigravity account antigravity-work out on backend vm and removed it with its sign-in.",
   ]);
@@ -340,6 +342,12 @@ test("remove says why the backend refused it", async () => {
   const codex = fixture(() => { throw refusal("provider_account_remove_unsupported"); });
   assert.equal(await runAccountsCommand(["remove", "codex", "--account", "codex-work"], codex.options), false);
   assert.match(codex.errors[0], /^dure accounts remove removes only antigravity accounts/u);
+
+  const older = fixture(() => { throw new BackendTransportError("backend_transport_remote_error",
+    { details: { code: "backend_operation_unsupported" } }); });
+  assert.equal(await runAccountsCommand(["remove", "antigravity", "--account", "antigravity-work"],
+    older.options), false);
+  assert.deepEqual(older.errors, ["Backend vm predates dure accounts remove. Update Dure on that host."]);
 
   assert.throws(() => parseAccountsCommand(["remove", "antigravity"]), { message: ACCOUNTS_HELP });
 });

@@ -93,6 +93,14 @@ export function managedCredentialSwitchFailureMessage(
 	const identityBlock = managedCredentialSwitchIdentityBlock(agent);
 	const reason = identityBlock?.reason;
 	if (!identityBlock || !reason) return failure;
+	// Without the runtime no agent counts as fresh here, so the account rule
+	// only explains a failure that names it.
+	if (
+		identityBlock.code === "account_switch_conversation_stays" &&
+		!failure.includes(identityBlock.code)
+	) {
+		return failure;
+	}
 	return failure.includes(identityBlock.code)
 		? reason
 		: `${failure}\n\n${reason}`;

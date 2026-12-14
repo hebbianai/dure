@@ -17,6 +17,7 @@ import {
   remoteAccountDir,
   remoteLoginCmd,
 } from "@/lib/agents/providers";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { useStore } from "@/store";
 import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { agentFixture } from "@/test/agentFixtures";
@@ -294,7 +295,12 @@ describe("명령을 다 모르는 에이전트", () => {
   });
 
   it("계정 UI에는 per-process adapter(alias/overlay) 프로바이더만 올린다", () => {
-		expect(accountProviders()).toEqual(["claude", "codex", "kimi", "antigravity"]);
+		// Antigravity accounts need Dure's POSIX launcher.
+		expect(accountProviders()).toEqual(
+			detectDesktopPlatform() === "windows"
+				? ["claude", "codex", "kimi"]
+				: ["claude", "codex", "kimi", "antigravity"],
+		);
   });
 
 	it("keeps Antigravity on its own login on Windows, where Dure's launcher can't run", () => {
@@ -323,10 +329,10 @@ describe("accounts that reach their provider only through Dure", () => {
 
 	it("signs in and removes through the backend, never with a shell prefix", () => {
 		expect(providerLoginCmd("antigravity", work)).toBe(
-			"dure accounts add antigravity --name 'work'",
+			"dure accounts add antigravity --name 'work' --backend local",
 		);
 		expect(providerAccountRemoveCmd(work)).toBe(
-			"dure accounts remove antigravity --account 'antigravity-work'",
+			"dure accounts remove antigravity --account 'antigravity-work' --backend local",
 		);
 		// The person's own login is signed in as before.
 		expect(providerLoginCmd("antigravity")).toBe("agy");

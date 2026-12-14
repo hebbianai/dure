@@ -53,7 +53,10 @@ function capability(
 
 /** 이 provider가 선언한 능력 전부. 순서는 화면에 그대로 쓰인다 — 대화 다루기,
  *  계정, 실행 정책 순으로 묶었다. */
-export function providerCapabilitiesFor(spec: ProviderSpec): ProviderCapability[] {
+export function providerCapabilitiesFor(
+	spec: ProviderSpec,
+	provider?: Provider,
+): ProviderCapability[] {
 	return [
 		capability("resume", spec.resumeCmd),
 		capability("resumeById", spec.resumeId?.(SAMPLE_CONVERSATION_ID)),
@@ -62,7 +65,15 @@ export function providerCapabilitiesFor(spec: ProviderSpec): ProviderCapability[
 		capability("accountIsolation", spec.configEnv),
 		// loginCmd가 없어도 계정 분리를 지원하면 cmd를 그냥 실행하는 것이 곧
 		// 로그인 경로다(claude처럼) — 그 사실을 화면이 말할 수 있어야 한다.
-		capability("login", spec.loginCmd ?? (spec.configEnv ? spec.cmd : undefined)),
+		// An account that reaches its provider only through Dure signs in through
+		// Dure's own sign-in; the provider's command alone would sign the
+		// person's own login in.
+		capability(
+			"login",
+			spec.accountsThroughDure
+				? provider && `dure accounts add ${provider}`
+				: (spec.loginCmd ?? (spec.configEnv ? spec.cmd : undefined)),
+		),
 		capability("accountPage", spec.accountUrl),
 		capability("skipPermissions", spec.skipPermFlag),
 		capability("workflowDelegate", spec.workflowDelegate ? spec.cmd : undefined),
@@ -75,5 +86,5 @@ export function providerCapabilitiesFor(spec: ProviderSpec): ProviderCapability[
 }
 
 export function providerCapabilities(provider: Provider): ProviderCapability[] {
-	return providerCapabilitiesFor(PROVIDERS[provider]);
+	return providerCapabilitiesFor(PROVIDERS[provider], provider);
 }

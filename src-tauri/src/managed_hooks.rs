@@ -381,6 +381,16 @@ fn claude_command(
     ))
 }
 
+/// Whether this launch runs on a Dure account of a provider that the launcher
+/// alone moves onto it (`dure_app::provider_account_invocation_v1`).
+fn selects_account(provider_id: &str, context: &ManagedExecContext<'_>) -> bool {
+    dure_app::provider_account_invocation_v1(provider_id).is_some_and(|invocation| {
+        invocation
+            .selected_account(context.provider_state_environment.values())
+            .is_some()
+    })
+}
+
 pub(crate) fn inject_provider_settings(
     provider_id: &str,
     command: &str,
@@ -395,7 +405,11 @@ pub(crate) fn inject_provider_settings(
             .and_then(|channel| {
                 integrations::inject_command_wrapper(provider_id, command, &channel)
             });
-        if dure_app::managed_hook_launcher_required_v1(provider_id) {
+        // An account of such a provider reaches it only through the
+        // launcher; the person's own login starts as before.
+        if dure_app::managed_hook_integration_required_v1(provider_id)
+            || selects_account(provider_id, context)
+        {
             return wrapped;
         }
         // The others' integrations only report activity, so an unpublished
@@ -407,11 +421,7 @@ pub(crate) fn inject_provider_settings(
     }
     // Only the launcher moves a launch onto a Dure account of this
     // provider; any other command would run on the person's own login.
-    if dure_app::provider_account_invocation_v1(provider_id).is_some_and(|invocation| {
-        invocation
-            .selected_account(context.provider_state_environment.values())
-            .is_some()
-    }) {
+    if selects_account(provider_id, context) {
         return Err(format!(
             "provider_account_launcher_required: a {provider_id} account starts only as the provider's own command through Dure's launcher"
         ));

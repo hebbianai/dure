@@ -569,6 +569,17 @@ impl AgentRuntimeTransitionIntentV1 {
                 ));
             }
         }
+        // Each account of such a provider keeps its conversations in its own
+        // folder, so a conversation never follows its agent to another one.
+        if self.moves_account()
+            && self.provider_conversation_ref.as_option().is_some()
+            && crate::provider_account_invocation_v1(self.source.provider_id.as_str()).is_some()
+        {
+            return Err(invalid(
+                "targetExecutionProfile",
+                "account_switch_conversation_stays: this provider keeps a conversation on the account it started on",
+            ));
+        }
         let profile_changed = self.source.interaction_profile != self.target_interaction_profile;
         let execution_changed = self.source.execution_profile != self.target_execution_profile;
         if !source_already_stopped
@@ -1485,6 +1496,34 @@ mod tests {
             requested_at_ms: 110,
             pending_scheduled_prompts: None,
         }
+    }
+
+    /// Each Antigravity account keeps its conversations in its own folder:
+    /// a conversation stays on its account, while another provider's moves.
+    #[test]
+    fn an_antigravity_conversation_never_moves_to_another_account() {
+        let mut plan = intent();
+        plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+        plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-home".into(),
+            credential_generation: Some("credential-v1".into()),
+        };
+        plan.validate().unwrap();
+        plan.source.provider_id = ProviderIdV1::new("antigravity").unwrap();
+        let refused = plan.validate().unwrap_err();
+        assert!(
+            format!("{refused:?}").contains("account_switch_conversation_stays"),
+            "{refused:?}"
+        );
+        // A launch-selection change on the same account still applies.
+        let mut same_account = plan.clone();
+        same_account.target_execution_profile = same_account.source.execution_profile.clone();
+        same_account.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+            model: Some(crate::AgentSpawnModelSelectionV1::parse("gemini-4-neon").unwrap()),
+            effort: None,
+            permission_mode: None,
+        });
+        same_account.validate().unwrap();
     }
 
     #[test]

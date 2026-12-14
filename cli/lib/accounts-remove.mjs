@@ -6,6 +6,9 @@ import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { SIGN_IN_CAPABILITY, wordList } from "./recovery-accounts.mjs";
 
 export const REMOVE_OPERATION = "provider_credential_profile.remove";
+/** The provider signs the account out before the folder goes, which the
+ * backend gives 30 s; the request outlasts that. */
+const REMOVE_DEADLINE_MS = 60_000;
 
 /** The providers whose accounts Dure removes with their login. */
 export const REMOVABLE_PROVIDERS = Object.keys(PROVIDERS)
@@ -18,7 +21,8 @@ export async function removeAccount({ providerId, accountId, json }, { backend, 
   const { result } = await requestBackend(backend.profile, {
     operation: REMOVE_OPERATION, requiredCapabilities: [SIGN_IN_CAPABILITY],
     body: { schemaVersion: 1, providerId, accountId },
-  }, backend.transportOptions);
+  }, { ...backend.transportOptions,
+    deadlineMs: Math.max(backend.transportOptions?.deadlineMs ?? 0, REMOVE_DEADLINE_MS) });
   const removed = result?.schemaVersion === 1 ? result.removed : undefined;
   const signedOut = removed?.signedOut ?? null;
   if (removed?.providerId !== providerId || removed?.accountId !== accountId ||
@@ -40,8 +44,15 @@ export async function removeAccount({ providerId, accountId, json }, { backend, 
 /** What a refused removal means for the person, by code. */
 export function removeGuidance(failure, { providerId, accountId }, backendId) {
   const reason = failure.reasonCode ?? failure.remoteCode ?? failure.code;
-  if (reason === "backend_capability_unsupported" || failure.code === "backend_capability_unsupported") {
+  // A backend that signs providers in but predates removal answers that it
+  // has no such operation.
+  if ([reason, failure.code].some((code) =>
+    ["backend_capability_unsupported", "backend_operation_unsupported"].includes(code))) {
     return `Backend ${backendId} predates dure accounts remove. Update Dure on that host.`;
+  }
+  if (reason === "provider_account_sign_in_running") {
+    return `A sign-in still runs in ${providerId} account ${accountId} on backend ${backendId}. ` +
+      "Let it finish or end it, then remove the account.";
   }
   if (reason === "provider_account_remove_unsupported") {
     return `dure accounts remove removes only ${wordList(REMOVABLE_PROVIDERS, "and")} accounts, whose ` +

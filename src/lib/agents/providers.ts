@@ -346,7 +346,9 @@ export function providerLoginCmd(
 ): string {
 	if (account && spec(provider).accountsThroughDure) {
 		const name = providerAccountDirectoryName(account).slice(provider.length + 1);
-		return `dure accounts add ${provider} --name ${shellQuote(name)}`;
+		// The app's own backend, which holds its accounts, whatever the
+		// CLI's default backend is.
+		return `dure accounts add ${provider} --name ${shellQuote(name)} --backend local`;
 	}
 	return localAccountPrefix(provider, account) + loginBase(provider);
 }
@@ -358,7 +360,7 @@ export function providerAccountRemoveCmd(
 	account: AccountProfile,
 ): string | undefined {
 	if (!spec(account.provider).accountsThroughDure) return undefined;
-	return `dure accounts remove ${account.provider} --account ${shellQuote(providerAccountDirectoryName(account))}`;
+	return `dure accounts remove ${account.provider} --account ${shellQuote(providerAccountDirectoryName(account))} --backend local`;
 }
 
 /** The folder name of a new account of a provider whose accounts reach it only
