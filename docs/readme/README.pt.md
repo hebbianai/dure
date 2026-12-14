@@ -130,7 +130,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-Esses comandos preparam o ambiente de execução e a CLI e iniciam o aplicativo de desenvolvimento. A primeira compilação nativa pode demorar. Consulte o [guia de instalação para desenvolvimento](../../CONTRIBUTING.md#development-installation) para instalar a `.app` local, configurar as ferramentas e trabalhar no Windows/Linux/iOS/Android.
+Esses comandos preparam o ambiente de execução e a CLI e iniciam o aplicativo de desenvolvimento. A primeira compilação nativa pode demorar. Para ver o que você pode compilar e testar no seu sistema operacional, comece pelo [guia de contribuição](../../CONTRIBUTING.md#start-here). Consulte o [guia de instalação para desenvolvimento](../../CONTRIBUTING.md#development-installation) para instalar a `.app` local, configurar as ferramentas e trabalhar no Windows/Linux/iOS/Android.
 
 ## Escopo do código aberto
 

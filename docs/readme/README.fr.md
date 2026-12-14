@@ -130,7 +130,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-Ces commandes préparent le moteur d’exécution et la CLI, puis lancent l’application de développement. La première compilation native peut prendre du temps. Consultez le [guide d’installation pour le développement](../../CONTRIBUTING.md#development-installation) pour installer la `.app` locale, configurer les outils et travailler sur Windows/Linux/iOS/Android.
+Ces commandes préparent le moteur d’exécution et la CLI, puis lancent l’application de développement. La première compilation native peut prendre du temps. Pour savoir ce que vous pouvez compiler et tester sur votre système d’exploitation, commencez par le [guide de contribution](../../CONTRIBUTING.md#start-here). Consultez le [guide d’installation pour le développement](../../CONTRIBUTING.md#development-installation) pour installer la `.app` locale, configurer les outils et travailler sur Windows/Linux/iOS/Android.
 
 ## Périmètre open source
 

@@ -137,6 +137,14 @@ jobs:
           fail: true
           token: ""
           output: ${{ runner.temp }}/lychee-report.md
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      # It needs no installed dependencies, so a documentation-only change gets
+      # it too.
+      - name: Check the commands and repository map in the contributor guides
+        run: node scripts/check-contributor-docs.mjs
 
   frontend:
     name: Frontend checks (shard ${{ matrix.shard }})
