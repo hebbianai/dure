@@ -43,7 +43,6 @@
 				"plutil",
 				"xattr",
 				"mkfifo",
-				"ssh-keygen",
 				"flock",
 				"dpkg-deb",
 				"readelf",
