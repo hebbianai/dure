@@ -55,6 +55,13 @@ pub(crate) struct RemoteManagedAttachArgs {
     #[arg(long)]
     pub(crate) known_hosts_file: PathBuf,
 
+    /// The known_hosts name the host's pinned keys are filed under, as
+    /// OpenSSH's `HostKeyAlias` names it, when `--host` and `--port` are
+    /// another address of that host. Without it they are looked up under the
+    /// address dialled.
+    #[arg(long)]
+    pub(crate) host_key_alias: Option<String>,
+
     /// Complete fence returned by the selected backend's exact session query.
     #[arg(long)]
     pub(crate) expected_fence_json: String,
@@ -77,11 +84,14 @@ pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Er
         host: request.host,
         port: request.port,
     };
-    let trust = HostKeyPolicy::from_known_hosts_file(
-        &endpoint.host,
-        endpoint.port,
-        &request.known_hosts_file,
-    )
+    let trust = match request.host_key_alias.as_deref() {
+        Some(name) => HostKeyPolicy::from_known_hosts_entry(name, &request.known_hosts_file),
+        None => HostKeyPolicy::from_known_hosts_file(
+            &endpoint.host,
+            endpoint.port,
+            &request.known_hosts_file,
+        ),
+    }
     .map_err(|error| ManagedAttachError::terminal(error.code(), error.to_string()))?;
     let mut ssh = SshExecConfig::new(endpoint, request.user, authentication, trust);
     ssh.connect_timeout = Duration::from_millis(request.connect_timeout_ms);
@@ -129,6 +139,10 @@ fn validate_request(
         || !valid_identifier(&fence.runner_instance)
         || !valid_identifier(&fence.host_instance_id)
         || !valid_identifier(&fence.terminal_epoch)
+        || request
+            .host_key_alias
+            .as_deref()
+            .is_some_and(|name| !valid_identifier(name))
         || request
             .identity_file
             .as_ref()
@@ -269,6 +283,7 @@ mod tests {
             identity_file: Some(PathBuf::from("/private/key")),
             ssh_agent: false,
             known_hosts_file: PathBuf::from("/private/known_hosts"),
+            host_key_alias: None,
             expected_fence_json: serde_json::json!({
                 "workspace_id": "workspace-1",
                 "session_id": "session-1",
@@ -309,6 +324,22 @@ mod tests {
             validate_request(&request, &fence).unwrap_err().code(),
             "hmux_remote_attach_request_invalid"
         );
+    }
+
+    #[test]
+    fn a_host_key_alias_is_one_bounded_word() {
+        let mut request = request();
+        let fence = parse_fence(&request).unwrap();
+        request.host_key_alias = Some("[192.0.2.1]:2222".into());
+        validate_request(&request, &fence).unwrap();
+        for invalid in ["", "two words", "line\nbreak"] {
+            request.host_key_alias = Some(invalid.into());
+            assert_eq!(
+                validate_request(&request, &fence).unwrap_err().code(),
+                "hmux_remote_attach_request_invalid",
+                "{invalid:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
