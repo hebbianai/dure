@@ -594,8 +594,7 @@ function stage() {
   const { assets, linux } = inspectReleaseFiles(directory, tag, publicKey);
   let current = release(tag);
   if (!current) {
-    const read = (route) => api(route, { absent: true });
-    const notes = draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification, linux, read, env: environment });
+    const notes = draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification, linux, read: api, env: environment });
     releaseProvenance({ body: notes, tag_name: tag });
     try {
       gh(

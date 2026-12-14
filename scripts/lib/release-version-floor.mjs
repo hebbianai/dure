@@ -40,11 +40,6 @@ export function releaseTagsNewestFirst(refs) {
   return [...tags].sort((left, right) => (newer(left, right) ? -1 : newer(right, left) ? 1 : 0));
 }
 
-/** The version tags among git refs that are older than `tag`, highest first. */
-export function releaseTagsBefore(refs, tag) {
-  return releaseTagsNewestFirst(refs).filter((name) => newer(tag, name));
-}
-
 /** A release-selection record of the expected shape, for `tag` and `runId`. */
 function wellFormed(record, tag, runId) {
   try {

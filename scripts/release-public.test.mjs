@@ -1011,39 +1011,23 @@ test.each(["version", "stage"])("refuses a non-admin rerun of privileged %s", (c
 });
 
 describe("compatibility notes", () => {
-  const capabilitiesNote =
-    "Compatibility:\n- An agent session or app older than 0.2.94 stops reaching this backend until it is restarted or updated.\n\n" +
-    "Full release regression completed.";
-  const tags = (...versions) => versions.map((version) => ({ ref: `refs/tags/v${version}` }));
-  const published = (version, sourceSha) => ({
-    tag_name: `v${version}`,
-    draft: false,
-    body: `<!-- dure-release-v2 ${JSON.stringify({
-      runId: "4100",
-      sourceRef: "main",
-      workflowSha: sourceSha,
-      sourceSha,
-      tagSha: "c".repeat(40),
-      verification: "full",
-    })} -->`,
-  });
+  const note =
+    "An agent session or app older than 0.2.94 stops reaching this backend until it is restarted or updated.";
+  const released = (id, version, body, draft = false) => ({ id, tag_name: `v${version}`, draft, body });
 
-  test("the first release whose source advertises more than readers before 0.2.94 accept says so", () => {
+  test("a release whose source advertises more than readers before 0.2.94 accept says so", () => {
     const value = fixture({ capabilities: PRE_0_2_94_READER_CAPABILITIES + 1 });
-    success(stage(value));
-    expect(value.state().release.body).toContain(capabilitiesNote);
-  });
-
-  test("a release does not repeat what the previous published release said", () => {
-    const value = fixture({ capabilities: PRE_0_2_94_READER_CAPABILITIES + 1 });
+    // A release went out without the note, and a draft nobody has read has it.
     value.change({
-      routes: {
-        "repos/hebbianai/dure/git/matching-refs/tags/v": tags("0.2.29", "0.2.28", "0.2.27"),
-        // Reserved by a run that never published it: the release before it counts.
-        "repos/hebbianai/dure/releases/tags/v0.2.28": 404,
-        "repos/hebbianai/dure/releases/tags/v0.2.27": published("0.2.27", value.sourceSha),
-      },
+      extraReleases: [released(81, "0.2.28", "Dure v0.2.28 Public Beta."), released(82, "0.2.27", `- ${note}`, true)],
     });
+    success(stage(value));
+    expect(value.state().release.body).toContain(`Compatibility:\n- ${note}\n\nFull release regression completed.`);
+  });
+
+  test("a release does not repeat what a published release said", () => {
+    const value = fixture({ capabilities: PRE_0_2_94_READER_CAPABILITIES + 1 });
+    value.change({ extraReleases: [released(81, "0.2.28", `Compatibility:\n- ${note}\n`)] });
     success(stage(value));
     expect(value.state().release.body).not.toContain("Compatibility:");
   });

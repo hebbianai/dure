@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { releaseTagsBefore, releaseTagsNewestFirst, releaseVersionFloor, reservedTagRefusal } from "./lib/release-version-floor.mjs";
+import { releaseTagsNewestFirst, releaseVersionFloor, reservedTagRefusal } from "./lib/release-version-floor.mjs";
 
 const repository = "hebbianai/dure";
 const sourceSha = "a".repeat(40);
@@ -157,13 +157,6 @@ describe("the newest release tag a release may follow (#1598)", () => {
     expect(releaseTagsNewestFirst([])).toEqual([]);
     // A tag too large to step from is refused only when it is the newest.
     expect(floor({ routes: { [route.tags]: refs("v0.2.120", "v0.0.9007199254740993") } }).value).toBe("0.2.120");
-  });
-
-  test("lists the version tags older than a tag, compared by number", () => {
-    const listed = refs("v0.2.99", "v0.2.121", "v0.2.120", "v0.2.122", "mobile-v0.2.10");
-    expect(releaseTagsBefore(listed, "v0.2.121")).toEqual(["v0.2.120", "v0.2.99"]);
-    expect(releaseTagsBefore(listed, "v0.2.123")).toEqual(["v0.2.122", "v0.2.121", "v0.2.120", "v0.2.99"]);
-    expect(releaseTagsBefore(listed, "v0.2.99")).toEqual([]);
   });
 
   test("leaves the version to main's files when there are no version tags", () => {

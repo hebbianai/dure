@@ -2,14 +2,13 @@
 //
 // Besides what was built and how it was checked, a release says once what
 // people who still run an older Dure lose when they meet it (#1813). A
-// compatibility note's `appliesTo` reads the release's source, and a release
-// says a note when its source shows the change and the previous published
-// release's source did not. So the release that first breaks an older reader
-// says so and the releases after it don't repeat it. A change that makes a
-// release unreadable for an older reader adds its note here.
+// compatibility note's `appliesTo` reads the release's source. A release says
+// the note when its source shows the change and no published release's notes
+// have said it yet: the first release that breaks an older reader says so, and
+// if that release went out without it, the next one does. A change that makes
+// a release unreadable for an older reader adds its note here.
 import { spawnSync } from "node:child_process";
-import { RELEASE_REPOSITORY, releaseProvenance } from "./public-release-contract.mjs";
-import { releaseTagsBefore } from "./release-version-floor.mjs";
+import { RELEASE_REPOSITORY } from "./public-release-contract.mjs";
 
 const BUILD_IDENTITY_PATH = "cli/lib/control-plane-build-identity.json";
 
@@ -36,21 +35,20 @@ const COMPATIBILITY_NOTES = Object.freeze([
   },
 ]);
 
-// Tags a run reserved but never published sit between published releases. Past
-// this many, there is nothing to compare with and every note that applies is said.
-const PREVIOUS_RELEASE_LOOKUPS = 10;
+const RELEASES_PER_PAGE = 100;
+const RELEASE_PAGES = 100;
 
-/** The compatibility notes that `current`'s release says first. `previous` is
- * the previous published release's source, or null when there is none to
- * compare with; then every note that applies is said. */
-export function releaseCompatibilityNotes(current, previous) {
+/** The compatibility notes a release of `source` says: those that apply to it
+ * and that none of `publishedNotes`, the notes of the releases already
+ * published, says. */
+export function releaseCompatibilityNotes(source, publishedNotes) {
   return COMPATIBILITY_NOTES.filter(
-    (note) => note.appliesTo(current) && !(previous !== null && note.appliesTo(previous)),
+    (note) => note.appliesTo(source) && !publishedNotes.some((notes) => notes.includes(note.text)),
   ).map((note) => note.text);
 }
 
 /** The release source at commit `sha`, read with git in `cwd`, a checkout that
- * holds main's history. */
+ * holds main's whole history. */
 export function releaseSource(sha, { cwd, env = process.env } = {}) {
   const git = (...argv) => spawnSync("git", argv, { cwd, env, encoding: "utf8" });
   const fail = (result, what) => {
@@ -58,9 +56,15 @@ export function releaseSource(sha, { cwd, env = process.env } = {}) {
   };
   return {
     /** Whether the source has `commit` in its history. A full clone holds every
-     * commit of main, so a commit it lacks is in no main source. */
+     * commit of main, so a commit it lacks is in no main source; a shallow one
+     * can't tell. */
     contains(commit) {
-      if (git("cat-file", "-e", `${commit}^{commit}`).status !== 0) return false;
+      if (git("cat-file", "-e", `${commit}^{commit}`).status !== 0) {
+        const shallow = git("rev-parse", "--is-shallow-repository");
+        if (shallow.status !== 0 || shallow.stdout.trim() !== "false")
+          return fail(shallow, `a shallow checkout can't tell whether it has ${commit}`);
+        return false;
+      }
       const result = git("merge-base", "--is-ancestor", commit, sha);
       if (result.status === 0 || result.status === 1) return result.status === 0;
       return fail(result, "git merge-base failed");
@@ -76,28 +80,22 @@ export function releaseSource(sha, { cwd, env = process.env } = {}) {
   };
 }
 
-/** The source of the newest published release before `tag`, or null when none
- * is found. `read(route)` answers a GitHub API route, null when it is absent. */
-export function previousReleaseSource({ tag, read, cwd, env }) {
-  const refs = read(`repos/${RELEASE_REPOSITORY}/git/matching-refs/tags/v`);
-  if (!Array.isArray(refs)) throw new Error("release_tag_listing_invalid");
-  for (const older of releaseTagsBefore(refs, tag).slice(0, PREVIOUS_RELEASE_LOOKUPS)) {
-    const published = read(`repos/${RELEASE_REPOSITORY}/releases/tags/${older}`);
-    if (!published || published.draft) continue;
-    let sourceSha;
-    try {
-      ({ sourceSha } = releaseProvenance(published));
-    } catch {
-      return null;
-    }
-    return releaseSource(sourceSha, { cwd, env });
+/** The notes of every published release. `read(route)` answers a GitHub API
+ * route; the authenticated listing also returns drafts, which no one has read. */
+export function publishedReleaseNotes(read) {
+  const notes = [];
+  for (let page = 1; page <= RELEASE_PAGES; page++) {
+    const entries = read(`repos/${RELEASE_REPOSITORY}/releases?per_page=${RELEASES_PER_PAGE}&page=${page}`);
+    if (!Array.isArray(entries)) throw new Error("release_listing_invalid");
+    for (const entry of entries) if (entry?.draft === false) notes.push(String(entry.body ?? ""));
+    if (entries.length < RELEASES_PER_PAGE) return notes;
   }
-  return null;
+  throw new Error("release_listing_incomplete");
 }
 
-/** The notes `tag`'s draft is created with, from the release's checkout in
- * `cwd`. */
-export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification, linux, read, cwd, env }) {
+/** The notes `tag`'s draft is created with, from the release's checkout in the
+ * current directory. */
+export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification, linux, read, env }) {
   const notice =
     verification === "full"
       ? "Full release regression completed."
@@ -108,10 +106,7 @@ export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification,
   const signing = linux
     ? "The macOS app is Developer ID signed, notarized and stapled. The Linux AppImage and Debian packages carry the same updater signature as the macOS archive; they are not signed by a Linux distribution."
     : "Developer ID signed; the app is notarized and stapled.";
-  const compatibility = releaseCompatibilityNotes(
-    releaseSource(sourceSha, { cwd, env }),
-    previousReleaseSource({ tag, read, cwd, env }),
-  )
+  const compatibility = releaseCompatibilityNotes(releaseSource(sourceSha, { env }), publishedReleaseNotes(read))
     .map((note) => `- ${note}\n`)
     .join("");
   return `Dure ${tag} Public Beta for ${platforms}.\n\nBasic and Beta interfaces. ${signing} Installation and restart require your explicit action.\n\n${compatibility && `Compatibility:\n${compatibility}\n`}${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
