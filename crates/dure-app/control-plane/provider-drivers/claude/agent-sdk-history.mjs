@@ -1,6 +1,14 @@
 import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
+import {
+	claudeSummaryText,
+	compactCommand,
+	compactionTrigger,
+	conversationSummary,
+	conversationSummaryEvidence,
+	fittedSummary,
+} from "./claude-compaction.mjs";
 
 // A conversation larger than these bounds is read as its newest window, behind
 // one history boundary, never dropped whole: the newest messages, entries and
@@ -31,7 +39,7 @@ const INTERRUPT_MARKER = /^\[Request interrupted by user[^\]\n]*\]$/u;
  * notification. The SDK passes on neither mark, so it is read from the
  * transcript record. The shared transcript reader (`dure-provider-transcript`,
  * `claude_written_record`) follows the same rule, and counts the summary of a
- * compacted conversation too, which is still a message here. */
+ * compacted conversation too, which is a summary row here (`summaries`). */
 function writtenRecord(entry) {
 	return (
 		entry.type === "user" &&
@@ -207,6 +215,34 @@ function historyItem(sourceId, providerMessageId, body, createdAtMs) {
 	});
 }
 
+/** Where history evidence comes from, and a summary row's. */
+const HISTORY_NAMESPACE = "provider.claude.history";
+
+/** The row of a compaction's summary, as much of it as one item holds. */
+function summaryItem(sourceId, summary, createdAtMs) {
+	const item = (fitted) =>
+		historyItem(
+			`${sourceId}:summary:0`,
+			sourceId,
+			conversationSummaryEvidence(HISTORY_NAMESPACE, fitted),
+			createdAtMs,
+		);
+	return item(
+		fittedSummary(summary, (fitted) => jsonBytes(item(fitted)) <= MAX_HISTORY_ITEM_BYTES),
+	);
+}
+
+/** The text of a user message, whether Claude Code recorded it as a string
+ * or as text blocks; null for any other content. */
+function messageText(content) {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return null;
+	return content
+		.filter((block) => plainObject(block) && block.type === "text" && typeof block.text === "string")
+		.map((block) => block.text)
+		.join("");
+}
+
 function pushItem(items, sourceId, providerMessageId, body, createdAtMs) {
 	let item = historyItem(sourceId, providerMessageId, body, createdAtMs);
 	if (jsonBytes(item) > MAX_HISTORY_ITEM_BYTES) {
@@ -337,12 +373,22 @@ function contentBlocks(message) {
  * they are such a window, `"compaction"` when they start at the provider's
  * compaction, or null. `sourceOffsets` (message uuid → byte offset) places the
  * boundary in the transcript. `writtenRecords` names the user messages Claude
- * Code wrote itself, which stay evidence. */
+ * Code wrote itself, which stay evidence. `summaries` names its summaries of
+ * a compacted conversation, each with what set its compaction off and the
+ * `/compact` the person typed for it, when known: a summary is a row of its
+ * own, and that command's record (`typedCommands`) is part of the row, kept
+ * as evidence under its own id, where a later history meets the timeline. */
 export function normalizeClaudeHistoryMessages(
 	messages,
 	{ cwd, providerSessionId },
 	timestamps = new Map(),
-	{ precededBy = null, sourceOffsets = new Map(), writtenRecords = new Set() } = {},
+	{
+		precededBy = null,
+		sourceOffsets = new Map(),
+		summaries = new Map(),
+		typedCommands = new Set(),
+		writtenRecords = new Set(),
+	} = {},
 ) {
 	if (!Array.isArray(messages)) return incomplete("history_unavailable");
 	if (typeof cwd !== "string" || !path.isAbsolute(cwd) || cwd.includes("\0")) {
@@ -379,6 +425,24 @@ export function normalizeClaudeHistoryMessages(
 				// A user message's provider id is its uuid: the one Dure sent a
 				// Chat prompt with, so the timeline can tell the prompt it holds.
 				// What Claude Code wrote stays evidence under the same id.
+				// A summary's own command is part of the summary's row.
+				if (typedCommands.has(sourceId)) {
+					const content = jsonValue(source.message.content);
+					if (content === null) return incomplete("history_payload_invalid");
+					push(`${sourceId}:evidence:0`, sourceId, evidence("user", { content }));
+					continue;
+				}
+				const recordedSummary = summaries.has(sourceId)
+					? messageText(source.message.content)
+					: null;
+				if (recordedSummary !== null) {
+					const summary = conversationSummary({
+						...summaries.get(sourceId),
+						markdown: claudeSummaryText(recordedSummary),
+					});
+					items.push(summaryItem(sourceId, summary, createdAtMs));
+					continue;
+				}
 				const written = writtenRecords.has(sourceId);
 				if (typeof source.message.content === "string") {
 					const content = source.message.content;
@@ -626,10 +690,21 @@ function readOnlySessionStore(
 				const parents = new Map();
 				const offsets = new Map();
 				const compactions = new Set();
+				const summaries = new Map();
+				const typedCommands = new Set();
 				const written = new Set();
+				// What set off the compaction whose summary comes next: its
+				// boundary names it, and records of Claude Code's own may stand
+				// between them.
+				let trigger;
+				// The summary of a compaction the person asked for, until the
+				// record after it says whether it is their /compact.
+				let typedFor = null;
 				sourceState.parents = parents;
 				sourceState.offsets = offsets;
 				sourceState.compactions = compactions;
+				sourceState.summaries = summaries;
+				sourceState.typedCommands = typedCommands;
 				sourceState.written = written;
 				let entries = [];
 				const keepNewestEntries = () => {
@@ -639,6 +714,8 @@ function readOnlySessionStore(
 						parents.delete(entry.uuid);
 						offsets.delete(entry.uuid);
 						compactions.delete(entry.uuid);
+						summaries.delete(entry.uuid);
+						typedCommands.delete(entry.uuid);
 						written.delete(entry.uuid);
 					}
 					entries = entries.slice(dropped);
@@ -688,6 +765,36 @@ function readOnlySessionStore(
 						compactions.add(entry.uuid);
 					}
 					if (writtenRecord(entry)) written.add(entry.uuid);
+					// A compaction's boundary names what set it off; its summary
+					// follows it. One made from the rewind menu says how it was
+					// made instead, and no command led to it.
+					if (entry.type === "system" && entry.subtype === "compact_boundary") {
+						trigger = compactionTrigger(entry.compactMetadata?.trigger);
+					}
+					if (entry.type === "user" && entry.isCompactSummary === true) {
+						const set = entry.summarizeMetadata === undefined ? trigger : undefined;
+						trigger = undefined;
+						summaries.set(entry.uuid, set === undefined ? {} : { trigger: set });
+						typedFor = set === "manual" ? entry.uuid : null;
+					} else if (
+						typedFor !== null &&
+						(entry.type === "user" || entry.type === "assistant") &&
+						!writtenRecord(entry)
+					) {
+						// Claude Code records the /compact the person typed right
+						// after its summary, with only its own note between. The
+						// SDK's chain may put messages the compaction kept between
+						// them, so the transcript's order decides.
+						const command =
+							entry.type === "user"
+								? compactCommand(localCommand(messageText(entry.message?.content) ?? "")?.input)
+								: undefined;
+						if (command) {
+							summaries.set(typedFor, { ...summaries.get(typedFor), command });
+							typedCommands.add(entry.uuid);
+						}
+						typedFor = null;
+					}
 					offsets.set(entry.uuid, offset);
 					// Trim in batches so a long transcript stays linear.
 					if (entries.length >= 2 * MAX_STORE_ENTRIES) keepNewestEntries();
@@ -750,6 +857,8 @@ export function createClaudeAgentSdkHistoryReader({
 			offsets: new Map(),
 			parents: new Map(),
 			present: false,
+			summaries: new Map(),
+			typedCommands: new Set(),
 			windowed: false,
 			written: new Set(),
 		};
@@ -767,6 +876,8 @@ export function createClaudeAgentSdkHistoryReader({
 			return normalizeClaudeHistoryMessages(messages, binding, timestamps, {
 				precededBy: chainContinuation(messages, sourceState),
 				sourceOffsets: sourceState.offsets,
+				summaries: sourceState.summaries,
+				typedCommands: sourceState.typedCommands,
 				writtenRecords: sourceState.written,
 			});
 		} catch {

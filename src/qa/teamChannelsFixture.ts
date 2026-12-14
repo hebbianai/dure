@@ -3,6 +3,7 @@
 // shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
+import { withRestore } from "@/qa/teamRestoreFixture";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -34,6 +35,12 @@ export type TeamChannelsScenario =
 	| "host-missing"
 	| "host-private-owner"
 	| "host-members-owner"
+	| "host-restored"
+	| "host-restored-owner"
+	| "host-restored-unknown"
+	| "host-restored-shorter"
+	| "host-restored-many"
+	| "host-restored-ended"
 	| "owner"
 	| "unsent"
 	| "refused";
@@ -608,6 +615,12 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "host-missing" ||
 		value === "host-private-owner" ||
 		value === "host-members-owner" ||
+		value === "host-restored" ||
+		value === "host-restored-owner" ||
+		value === "host-restored-unknown" ||
+		value === "host-restored-shorter" ||
+		value === "host-restored-many" ||
+		value === "host-restored-ended" ||
 		value === "owner" ||
 		value === "unsent" ||
 		value === "refused"
@@ -833,6 +846,18 @@ function written(scenario: TeamChannelsScenario): Written {
 			return otherwiseFixture("private", true);
 		case "host-members-owner":
 			return otherwiseFixture("members", true);
+		case "host-restored":
+			return withRestore(fewFixture(), "lost", { viewer: VIEWER, people: PEOPLE });
+		case "host-restored-owner":
+			return withRestore(fewFixture(), "lost", { viewer: VIEWER, people: PEOPLE, owner: true });
+		case "host-restored-unknown":
+			return withRestore(fewFixture(), "unknown", { viewer: VIEWER, people: PEOPLE });
+		case "host-restored-shorter":
+			return withRestore(fewFixture(), "shorter", { viewer: VIEWER, people: PEOPLE });
+		case "host-restored-many":
+			return withRestore(fewFixture(), "many", { viewer: VIEWER, people: PEOPLE, owner: true });
+		case "host-restored-ended":
+			return withRestore(fewFixture(), "ended", { viewer: VIEWER, people: PEOPLE });
 		case "unsent":
 			return unsentFixture();
 		case "refused":

@@ -1,7 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { AppControlClientError, requestAppControl } from "./app-control-client.mjs";
+import {
+  AppControlClientError,
+  appCapabilityFeature,
+  requestAppControl,
+} from "./app-control-client.mjs";
 import { APP_SSH_HOST_ADVICE } from "./app-ssh-hosts.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import {
@@ -37,14 +41,14 @@ import {
 } from "./backend-transport.mjs";
 import { readOwnerFile, replaceOwnerStateFile } from "./local-backend.mjs";
 import { localBackendErrorReport } from "./local-backend-error.mjs";
-import {
-  fileKnownHostsLinesUnder,
-  knownHostsName,
-  readKnownHostsLines,
-} from "./ssh-known-hosts.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
 const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
+const TRUSTED_KEYS_FEATURE = "trusted_keys_v1";
+// What a known_hosts line may carry for a key: no space or line break.
+const KEY_TYPE = /^[a-z0-9][a-z0-9@.-]{0,63}$/;
+const KEY_BLOB = /^[A-Za-z0-9+/]{16,16384}={0,2}$/;
+const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const MAX_KNOWN_HOSTS_BYTES = 64 * 1024;
 const MAX_REMOTE_DESCRIPTOR_BYTES = 64 * 1024;
 const PROBE_DEADLINE_MS = 15_000;
@@ -81,12 +85,13 @@ export function parseBackendProfileAddArguments(args) {
   return { profileId: positional[0], hostId };
 }
 
-/** Read one registered host from the app that owns the SSH host registry. */
+/** Read one registered host from the app that owns the SSH host registry,
+ * with `trust`: the keys the app trusts for it, or why there are none. */
 export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
-  if (descriptor && !descriptor.capabilities?.includes(HOST_LOOKUP_CAPABILITY)) {
+  if (descriptor && !appCapabilityFeature(descriptor, HOST_LOOKUP_CAPABILITY, TRUSTED_KEYS_FEATURE)) {
     throw new AppControlClientError(
       "client_capability_missing",
-      `Update the running Dure app; ${HOST_LOOKUP_CAPABILITY} is required.`,
+      `Update the running Dure app; ${HOST_LOOKUP_CAPABILITY} with ${TRUSTED_KEYS_FEATURE} is required.`,
     );
   }
   const payload = await requestAppControl({
@@ -102,31 +107,44 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
       "The Dure app returned a different SSH host than the one requested.",
     );
   }
-  return payload.host;
+  if (!validTrust(payload.trust)) {
+    throw new AppControlClientError(
+      "client_response_invalid",
+      "The Dure app did not say which keys it trusts for that SSH host.",
+    );
+  }
+  return { ...payload.host, trust: payload.trust };
 }
 
-/** The known_hosts lines of the keys the user already trusts for a registered
- * host. They are looked up under the name the app checks its key under (its
- * SSH config alias's `HostKeyAlias` when it follows one that sets it) and
- * filed under the address the profile dials, since a profile's SSH reads no
- * SSH config. */
-function trustedKnownHosts(host, readKnownHostKeys) {
-  const dialled = knownHostsName(host.host, host.port);
-  const saved = typeof host.knownHostsName === "string" ? host.knownHostsName.trim() : "";
-  const name = saved || dialled;
-  const found = readKnownHostKeys(name);
-  const lines = fileKnownHostsLinesUnder(found, { from: name, to: dialled });
-  const trustsAKey = (candidates) =>
-    candidates.some((line) => !line.trimStart().startsWith("@revoked"));
-  if (!trustsAKey(lines)) {
-    // What was found and left out is a certificate authority, which is kept
-    // only under the name it was found under.
-    const [code, detail] = trustsAKey(found)
-      ? ["backend_profiles_add_host_key_certified_only", "nothing else is trusted"]
-      : ["backend_profiles_add_host_key_unknown", "no key is trusted"];
-    fail(code, { detail: `${detail} under ${name}` });
+const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
+
+/** Whether `trust` is an answer this CLI can pin keys from, or pass on. */
+function validTrust(trust) {
+  if (trust?.state === "trusted") {
+    return Array.isArray(trust.keys) && trust.keys.every((key) =>
+      matches(KEY_TYPE, key?.keyType) &&
+      matches(KEY_BLOB, key?.blob) &&
+      matches(FINGERPRINT, key?.fingerprint));
   }
-  return `${lines.join("\n")}\n`;
+  return trust?.state === "untrusted" && typeof trust.advice === "string";
+}
+
+/** The known_hosts lines a profile pins: the keys the app trusts for the Host
+ * where its connections look them up (the alias's `HostKeyAlias`, the files
+ * `ssh -G` names, revoked keys), filed under the address the profile dials,
+ * since the profile's ssh reads no SSH config. No certificate authority is
+ * among them. */
+function pinnedKnownHosts({ host, port, trust }) {
+  if (trust.state !== "trusted" || trust.keys.length === 0) {
+    fail(
+      trust.refusal?.reason === "certificateAuthority"
+        ? "backend_profiles_add_host_key_certified_only"
+        : "backend_profiles_add_host_key_unknown",
+      { detail: trust.advice },
+    );
+  }
+  const name = port === 22 ? host.toLowerCase() : `[${host.toLowerCase()}]:${port}`;
+  return trust.keys.map(({ keyType, blob }) => `${name} ${keyType} ${blob}\n`).join("");
 }
 
 function profileAuth(profileId, host, homeDirectory) {
@@ -378,8 +396,6 @@ export async function withRegisteredSshHost(
     homeDirectory = homedir(),
     loadCatalog,
     lookupHost,
-    readKnownHostKeys = (name) =>
-      readKnownHostsLines(name, join(homeDirectory, ".ssh", "known_hosts")),
     sshExchange = exchangeSshBackendRequest,
   },
   step,
@@ -401,7 +417,7 @@ export async function withRegisteredSshHost(
   );
   parseBackendProfiles(catalogSource([draft]));
   assertDestinationAvailable(await loadCatalog(), draft);
-  const knownHosts = trustedKnownHosts(host, readKnownHostKeys);
+  const knownHosts = pinnedKnownHosts(host);
 
   const catalogPath = resolveBackendProfilesPath({ environment });
   const root = dirname(catalogPath);

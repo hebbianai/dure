@@ -48,7 +48,11 @@ const DEB = `Dure_${VERSION}_amd64.deb`;
 const GENERATION = "local-v1-0123456789abcdef0123456789abcdef";
 const SOCKET_PATH = "/home/dure/.dure/backend/control-plane.sock";
 const CAPABILITIES = ["backend.transport.ssh_gateway", "projects.list", "sessions.list"];
-const KNOWN_HOST = "vm.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfixture";
+const TRUSTED_KEY = {
+  keyType: "ssh-ed25519",
+  blob: "AAAAC3NzaC1lZDI1NTE5AAAAIfixture",
+  fingerprint: `SHA256:${"f".repeat(43)}`,
+};
 const HOST = { id: "host-vm1", name: "VM", host: "vm.example.test", port: 22, user: "dure", auth: "auto" };
 const BUILD_ID = "0.2.88+8c934ba45c70709e";
 const INSTALL_ROOT = "/home/dure/.local/share/hebbian-ide-cli";
@@ -470,8 +474,7 @@ describe("dure backend install", () => {
           {
             environment,
             loadCatalog: async () => loadBackendProfiles({ environment }),
-            lookupHost: async () => HOST,
-            readKnownHostKeys: () => [KNOWN_HOST],
+            lookupHost: async () => ({ ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } }),
             sshExchange: host.sshExchange,
             packageVersion: VERSION,
             allowDowngrade,

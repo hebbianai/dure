@@ -34,6 +34,8 @@ export const BACKEND_FEATURES = {
   sshConfigAliasRoute: "ssh.config-alias-route-v1",
   /** The parts of a refused host key, for the app to word. */
   sshHostRefusal: "ssh.host-refusal-v1",
+  /** A Host's trusted keys, and the key its server shows (#1787). */
+  sshHostTrust: "ssh.host-trust-v1",
   remoteGitCheckoutHelper: "git.remote-checkout-helper-v1",
 } as const;
 
