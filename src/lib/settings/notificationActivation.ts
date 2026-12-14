@@ -2,38 +2,71 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
 	NOTIFICATION_ACTIVATION_AVAILABLE_EVENT,
 	type NotificationActivation,
+	type NotificationConversationTarget,
+	type NotificationPaneTarget,
+	type NotificationTarget,
 	notificationActivationTake,
 } from "@/lib/ipc/notifications";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { resolveNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
+import { openTeamConversation } from "@/lib/team/openTeamConversation";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { useStore } from "@/store";
 
-/** 현재 pane 소유권을 다시 검증한 뒤 메인 창과 정확한 pane을 앞으로 가져온다. */
-export async function focusNotificationActivation(
-	activation: NotificationActivation,
-): Promise<boolean> {
-	const window = getCurrentWindow();
-	if (
-		activation.paneTarget.windowLabel &&
-		activation.paneTarget.windowLabel !== window.label
-	) {
-		return false;
-	}
-	const state = useStore.getState();
-	const target = resolveNotificationPaneTarget(
-		activation.paneTarget.panelId,
-		activation.paneTarget.desktopId,
-		state.layouts,
-		mountedDockviewEntries(),
-	);
-	if (!target) return false;
+type CurrentWindow = ReturnType<typeof getCurrentWindow>;
+
+async function bringForward(window: CurrentWindow): Promise<void> {
 	await window.show().catch(() => {});
 	await window.unminimize().catch(() => {});
 	await window.setFocus().catch(() => {});
-	if (target) navigateToPanel(target.desktopId, target.panelId);
+}
+
+/** 현재 pane 소유권을 다시 검증한 뒤 메인 창과 정확한 pane을 앞으로 가져온다. */
+async function openPane(
+	target: NotificationPaneTarget,
+	window: CurrentWindow,
+): Promise<boolean> {
+	if (target.windowLabel && target.windowLabel !== window.label) return false;
+	const state = useStore.getState();
+	const resolved = resolveNotificationPaneTarget(
+		target.panelId,
+		target.desktopId,
+		state.layouts,
+		mountedDockviewEntries(),
+	);
+	if (!resolved) return false;
+	await bringForward(window);
+	navigateToPanel(resolved.desktopId, resolved.panelId);
 	return true;
+}
+
+/** A team message: this window shows its conversation. */
+async function openConversation(
+	target: NotificationConversationTarget,
+	window: CurrentWindow,
+): Promise<boolean> {
+	await bringForward(window);
+	openTeamConversation(target);
+	return true;
+}
+
+type Opener<T> = (target: T, window: CurrentWindow) => Promise<boolean>;
+
+/** What opens each kind of target. */
+const OPENERS: {
+	[K in NotificationTarget["kind"]]: Opener<
+		Extract<NotificationTarget, { kind: K }>
+	>;
+} = { pane: openPane, conversation: openConversation };
+
+/** Opens what a clicked notification names, in this window. */
+export async function focusNotificationActivation(
+	activation: NotificationActivation,
+): Promise<boolean> {
+	const { target } = activation;
+	const open = OPENERS[target.kind] as Opener<typeof target>;
+	return open(target, getCurrentWindow());
 }
 
 /**
@@ -63,7 +96,10 @@ export function installNotificationActivationHandler(): () => void {
 				}
 			} while (!disposed && drainAgain);
 		} catch (error) {
-			console.warn("[notification] failed to open notification click target", error);
+			console.warn(
+				"[notification] failed to open notification click target",
+				error,
+			);
 		} finally {
 			draining = false;
 		}
