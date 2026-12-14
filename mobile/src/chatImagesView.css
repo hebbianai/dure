@@ -65,10 +65,12 @@
   -webkit-touch-callout: none;
 }
 
-/* An image that cannot be shown keeps its place in the row as its chip. */
+/* An image that cannot be shown keeps its place in the row as its chip,
+   a place the row can come to rest on like a thumbnail. */
 .chat__images-row > .chat__file {
   flex: none;
   align-self: center;
+  scroll-snap-align: start;
 }
 
 /* A message of only pictures: they stand on the page without the bubble's
