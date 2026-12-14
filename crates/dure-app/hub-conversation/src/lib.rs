@@ -23,9 +23,14 @@
 //! (where its providers keep their transcripts), and what it writes: the
 //! desktop's prompts, approval answers and background work stay there.
 
+mod attached_picture;
 mod observed;
 mod transcript;
 
+pub use attached_picture::{
+    ATTACHED_PICTURES_BUDGET, Picture, attached_pictures_answer, each_attached_picture,
+    read_attached_picture,
+};
 pub use observed::{
     ObservedAgent, ObservedConversation, ObservedRuntime, health_refusal, serves_conversation,
 };
