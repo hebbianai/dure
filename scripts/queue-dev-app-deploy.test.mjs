@@ -836,7 +836,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   for (const group of fixtureGroups.splice(0)) {
-    // A failed spawn is the test's own failure; it was reported there.
+    // Nothing here may stop the cleanup below. A failed spawn was already
+    // reported by the test itself.
     await group.end().catch(() => {});
   }
   for (const child of ownedDevLaunchFixtures.splice(0)) {
