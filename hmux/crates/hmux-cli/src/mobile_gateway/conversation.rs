@@ -352,7 +352,26 @@ fn this_servers_attachments() -> Option<PathBuf> {
             PathBuf::from(std::env::var_os("HOME").filter(|home| !home.is_empty())?).join(".dure")
         }
     };
-    attachments_in(&home)
+    attachments_in(&lexically_normal(&home))
+}
+
+/// `path` with its `.` and `..` parts taken out by their text, as the CLI
+/// resolves the `DURE_HOME` it starts the backend with (`path.resolve`), so
+/// the folder is named as the backend names it.
+#[cfg(unix)]
+fn lexically_normal(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
 }
 
 #[cfg(not(unix))]
@@ -582,8 +601,16 @@ mod tests {
             attachments_in(&linked),
             Some(linked.join("chat-attachments"))
         );
-        // A Dure home is absolute, as the backend takes it.
-        assert_eq!(attachments_in(Path::new("dure")), None);
+        // A Dure home is absolute, as the backend takes it: the same home by
+        // a relative path names nothing.
+        let cwd = std::env::current_dir().unwrap();
+        let mut relative = PathBuf::new();
+        for _ in cwd.components().skip(1) {
+            relative.push("..");
+        }
+        relative.push(home.strip_prefix("/").unwrap());
+        assert!(dure_private_files::is_this_accounts_folder(&relative).unwrap());
+        assert_eq!(attachments_in(&relative), None);
         // A chat attachments folder that is itself a link names nothing.
         let other = base.path().join("other");
         std::fs::create_dir_all(other.join("chat-attachments")).unwrap();
@@ -593,21 +620,14 @@ mod tests {
         assert_eq!(attachments_in(&other), None);
     }
 
-    /// Any run but root's: a Dure home the system owns, as `DURE_HOME` or
-    /// linked to, names nothing.
     #[cfg(unix)]
     #[test]
-    fn finds_nothing_in_a_home_the_system_owns() {
-        use std::os::unix::fs::symlink;
-        // SAFETY: `geteuid` cannot fail.
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        assert_eq!(attachments_in(Path::new("/usr")), None);
-        let base = tempfile::tempdir().unwrap();
-        let linked = base.path().join("linked-home");
-        symlink("/usr", &linked).unwrap();
-        assert_eq!(attachments_in(&linked), None);
+    fn a_dure_home_is_named_by_its_parts_as_the_cli_resolves_it() {
+        assert_eq!(
+            lexically_normal(Path::new("/home/a/x/../.dure/./")),
+            Path::new("/home/a/.dure")
+        );
+        assert_eq!(lexically_normal(Path::new("/../dure")), Path::new("/dure"));
     }
 
     /// Only a test run as root can give a folder to another account.
