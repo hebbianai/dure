@@ -26,7 +26,9 @@ import type {
   ConversationCursor,
   ConversationRefusal,
   ConversationTranscriptAnswer,
+  HubProbeSession,
 } from "./ipc";
+import type { PromptPicture } from "./promptPictures";
 import type { RemoteSession } from "./sessions";
 
 export type SessionView = "chat" | "terminal";
@@ -57,6 +59,20 @@ const SERVER_CHAT_CAPABILITIES = [
   "provider_conversation_identity_v1",
   "agent_prompt_v1",
 ] as const;
+
+/**
+ * What a computer's catalog row offers the chat besides a prompt at an idle
+ * agent: one during a turn (`prompt_while_working`), and pictures with it
+ * (`prompt_images`; `unavailable` lets a pasted picture say why it cannot go).
+ */
+export function hubChatOffers(
+  session: Partial<Pick<HubProbeSession, "prompt_while_working" | "prompt_images">>,
+): { readonly promptWhileWorking: boolean; readonly pictures: "offered" | "unavailable" } {
+  return {
+    promptWhileWorking: session.prompt_while_working === true,
+    pictures: session.prompt_images === true ? "offered" : "unavailable",
+  };
+}
 
 /**
  * Whether a session on a server this phone reaches over SSH opens on Chat: a
@@ -349,6 +365,8 @@ export interface SentPrompt {
   readonly conversationId?: string;
   /** Written during a turn: the agent takes it up at its next step. */
   readonly whileWorking?: true;
+  /** The pictures it went with, shown in its bubble until a read shows it. */
+  readonly pictures?: readonly PromptPicture[];
 }
 
 /** Whitespace is not what tells two prompts apart. */
@@ -357,9 +375,14 @@ function sameText(left: string, right: string): boolean {
   return squash(left) === squash(right);
 }
 
+/**
+ * The person's messages with these words. A message's attachment lines are
+ * not its words: a prompt sent with pictures comes back with a line naming
+ * each (`splitPromptAttachments`).
+ */
 function userMatches(transcript: ChatTranscript | undefined, text: string): number {
   return (transcript?.entries ?? []).filter(
-    (entry) => entry.role === "user" && sameText(entry.text, text),
+    (entry) => entry.role === "user" && sameText(splitPromptAttachments(entry.text).body, text),
   ).length;
 }
 
@@ -383,6 +406,7 @@ export function sentPrompt(
   transcript: ChatTranscript | undefined,
   turns: number | undefined,
   admission: PromptAdmission = "idle",
+  pictures?: readonly PromptPicture[],
 ): SentPrompt {
   const current = transcript?.cursor !== undefined && turns !== undefined &&
     transcript.cursor.turn_completed_count === turns;
@@ -392,6 +416,7 @@ export function sentPrompt(
     ...(turns !== undefined ? { turnsAtSend: turns } : {}),
     ...(transcript?.conversationId ? { conversationId: transcript.conversationId } : {}),
     ...(admission === "while_working" ? { whileWorking: true as const } : {}),
+    ...(pictures && pictures.length > 0 ? { pictures } : {}),
   };
 }
 
@@ -421,19 +446,57 @@ export interface ChatRow {
   readonly truncated: boolean;
   /** The images the person attached, which stand where their tokens were. */
   readonly images: readonly ConversationImage[];
-  /** The files the person attached on the computer, by name. */
-  readonly files: readonly string[];
+  /** The files the person attached: on the computer, or pictures from a phone. */
+  readonly files: readonly ChatFile[];
+}
+
+/** A file a person's message names: where the computer saved it, and its own name. */
+export interface ChatFile {
+  readonly path: string;
+  readonly name: string;
+}
+
+/**
+ * The computer numbers a message's files in order (`<index>-<name>`); the
+ * number is not part of their name, so it never reaches the screen.
+ */
+function attachedFiles(attachments: readonly { readonly path: string; readonly fileName: string }[]): ChatFile[] {
+  const numbered = attachments.every(({ fileName }, index) => fileName.startsWith(`${index}-`));
+  return attachments.map(({ path, fileName }, index) => ({
+    path,
+    name: numbered ? fileName.slice(`${index}-`.length) : fileName,
+  }));
+}
+
+/**
+ * Where the computer saved a sent prompt's pictures, read from the message
+ * that settled it. Only when that message can be told for sure: the
+ * conversation shows exactly one more of the person's messages with these
+ * words than when it was sent (`matchesAtSend`), the newest of them, with as
+ * many attached files as it had pictures. A prompt settled by its turn or by
+ * another conversation names no message.
+ */
+export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): readonly string[] | undefined {
+  const count = sent.pictures?.length ?? 0;
+  if (count === 0 || sent.matchesAtSend === undefined) return undefined;
+  const matches = transcript.entries.flatMap((entry) => {
+    if (entry.role !== "user") return [];
+    const { body, attachments } = splitPromptAttachments(entry.text);
+    return sameText(body, sent.text) ? [attachments] : [];
+  });
+  const newest = matches[matches.length - 1];
+  if (matches.length !== sent.matchesAtSend + 1 || newest?.length !== count) return undefined;
+  return newest.map(({ path }) => path);
 }
 
 /**
  * Entries become rows one for one; empty messages are left out. A compaction
  * is a row whatever its text, which is then the command the person typed for
- * it (`ConversationEntry::summary`). A person's
- * message shows the images it names in place of their `[Image #N]` tokens
- * (`presentImages`), and names the files a computer's composer attached by
- * path, whose reference lines leave its text (`splitPromptAttachments`, the
- * computer's own rule). The phone cannot read those files, so each one,
- * image or not, shows by name.
+ * it (`ConversationEntry::summary`). A person's message shows the images it
+ * names in place of their `[Image #N]` tokens (`presentImages`), and names
+ * the files a computer's composer attached by path, whose reference lines
+ * leave its text (`splitPromptAttachments`, the computer's own rule). The
+ * phone cannot read those files, so each one, image or not, shows by name.
  */
 export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
   return entries
@@ -446,7 +509,7 @@ export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
       if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
       const { body, attachments } = splitPromptAttachments(entry.text);
       const { text, images } = presentImages(body, entry.images);
-      return { role: "user", text, truncated, images, files: attachments.map(({ fileName }) => fileName) };
+      return { role: "user", text, truncated, images, files: attachedFiles(attachments) };
     })
     .filter((row) => row.summary || row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
 }

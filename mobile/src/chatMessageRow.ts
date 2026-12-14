@@ -86,14 +86,21 @@ export function messageRow(
   return row;
 }
 
-/** The files a person attached on the computer, each by name under the
- * pictures, as quiet chips marked image or file as the computer's are
- * (`isShownImageFile`). */
+/** A picture whose name the person never chose: what a paste is called. */
+const PASTED_PICTURE = /^image\.(?:png|jpe?g|gif|webp)$/i;
+
+/** The files a person attached, each by name under the pictures, as quiet
+ * chips marked image or file as the computer's are (`isShownImageFile`). A
+ * pasted picture reads as its place among the message's pictures. */
 function attachedFiles(files: readonly string[]): HTMLElement {
   const list = element("ul", "chat__files");
+  let pictures = 0;
   for (const name of files) {
+    const picture = isShownImageFile(name);
+    if (picture) pictures += 1;
+    const label = picture && PASTED_PICTURE.test(name) ? t("chat.pictures.picture", { n: pictures }) : name;
     const item = element("li", "chat__file");
-    item.append(glyph(isShownImageFile(name) ? iconImage : iconFile, 12), element("span", "chat__file-name", name));
+    item.append(glyph(picture ? iconImage : iconFile, 12), element("span", "chat__file-name", label));
     list.append(item);
   }
   return list;
