@@ -11,12 +11,15 @@
 //! (`ConversationAttachmentV1`) are kept the same way ([`RecordWords`]), so
 //! all of a message's pictures cost one read of its record too.
 //!
-//! What is kept is the last record read, for [`KEPT_FOR`], then dropped. A
+//! What is kept is the last record read, for [`KEPT_FOR`], then dropped by
+//! the cache's one dropper thread, which runs while something is kept. A
 //! request for a record another request is reading waits for that read
 //! instead of starting its own, so the phone's two reads at once share one.
 //! A failed read is not kept: the next request tries again.
 
 use dure_provider_profile::transcript::TranscriptImage;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -46,6 +49,8 @@ pub type RecordWords = RecordCache<String>;
 struct State<T> {
     kept: Option<(RecordKey, Instant, Arc<T>)>,
     reading: Vec<RecordKey>,
+    /// Whether the dropper thread runs.
+    dropping: bool,
 }
 
 impl<T> Default for State<T> {
@@ -53,6 +58,7 @@ impl<T> Default for State<T> {
         Self {
             kept: None,
             reading: Vec::new(),
+            dropping: false,
         }
     }
 }
@@ -81,6 +87,9 @@ pub struct RecordCache<T> {
     state: Mutex<State<T>>,
     read_done: Condvar,
     kept_for: Duration,
+    /// How many dropper threads were started.
+    #[cfg(test)]
+    droppers: AtomicUsize,
 }
 
 impl<T: Send + Sync + 'static> RecordCache<T> {
@@ -90,6 +99,8 @@ impl<T: Send + Sync + 'static> RecordCache<T> {
             state: Mutex::new(State::default()),
             read_done: Condvar::new(),
             kept_for,
+            #[cfg(test)]
+            droppers: AtomicUsize::new(0),
         })
     }
 
@@ -131,7 +142,9 @@ impl<T: Send + Sync + 'static> RecordCache<T> {
         }
         if let Ok(value) = &read {
             state.kept = Some((key.clone(), Instant::now(), Arc::clone(value)));
-            self.drop_later(Arc::downgrade(self));
+            if !state.dropping {
+                state.dropping = self.start_dropper(Arc::downgrade(self));
+            }
         }
         drop(state);
         self.read_done.notify_all();
@@ -139,24 +152,48 @@ impl<T: Send + Sync + 'static> RecordCache<T> {
     }
 
     /// Drop what was kept once it is stale, whether or not another request
-    /// comes: a record's images can be tens of megabytes.
-    fn drop_later(&self, this: Weak<Self>) {
+    /// comes: a record's images can be tens of megabytes. One thread does
+    /// it while anything is kept, sleeping until what is kept now goes
+    /// stale, and ends once nothing is; whether it started is returned.
+    fn start_dropper(&self, this: Weak<Self>) -> bool {
         let kept_for = self.kept_for;
-        let _ = std::thread::Builder::new()
-            .name("hub-record-images".into())
+        let started = std::thread::Builder::new()
+            .name("hub-record-cache".into())
             .spawn(move || {
-                std::thread::sleep(kept_for);
-                if let Some(this) = this.upgrade() {
-                    this.lock().drop_stale(Instant::now(), kept_for);
+                loop {
+                    let Some(cache) = this.upgrade() else {
+                        return;
+                    };
+                    let wait = {
+                        let mut state = cache.lock();
+                        let now = Instant::now();
+                        state.drop_stale(now, kept_for);
+                        match &state.kept {
+                            Some((_, at, _)) => {
+                                kept_for.saturating_sub(now.saturating_duration_since(*at))
+                            }
+                            None => {
+                                state.dropping = false;
+                                return;
+                            }
+                        }
+                    };
+                    drop(cache);
+                    std::thread::sleep(wait);
                 }
-            });
+            })
+            .is_ok();
+        #[cfg(test)]
+        if started {
+            self.droppers.fetch_add(1, Ordering::SeqCst);
+        }
+        started
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
     fn key(record: u64) -> RecordKey {
@@ -226,6 +263,25 @@ mod tests {
             });
         }
         assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    /// Many records read in turn start one dropper, which ends once nothing
+    /// is kept; the next record read starts it again.
+    #[test]
+    fn one_dropper_runs_while_anything_is_kept() {
+        let images = RecordImages::new(Duration::from_millis(200));
+        for record in 0..10 {
+            let _ = images.get(&key(record), || -> Result<_, ()> { Ok(png()) });
+        }
+        assert_eq!(images.droppers.load(Ordering::SeqCst), 1);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while images.lock().dropping {
+            assert!(Instant::now() < deadline, "the dropper ends");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(images.lock().kept.is_none());
+        let _ = images.get(&key(99), || -> Result<_, ()> { Ok(png()) });
+        assert_eq!(images.droppers.load(Ordering::SeqCst), 2);
     }
 
     /// Two thumbnails of one message asked at once share the one read.
