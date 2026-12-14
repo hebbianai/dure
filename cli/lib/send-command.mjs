@@ -7,7 +7,7 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
 import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
-import { extractToClient, formatToClient } from "./client-outbox-send.mjs";
+import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
 import { findUnlistedTarget, sendToUnlistedTarget } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
@@ -359,7 +359,7 @@ export async function runSendCommand(
   args,
   {
     parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, requestBackend, sendTracked,
-    sendDelivery, findSuccessor, sendToClient, fail,
+    sendDelivery, findSuccessor, sendToClient = sendToClientOutbox, fail,
     environment = process.env,
   },
 ) {
@@ -373,7 +373,7 @@ export async function runSendCommand(
   } catch (error) {
     return fail(error.message);
   }
-  if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, sendToClient, fail });
+  if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient, fail });
   let sender;
   let replaceKey;
   let parsed;
@@ -511,7 +511,7 @@ const NOT_FOR_CLIENT = ["--track", "--from", "--replaces", "--workspace", "--bac
   "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key"];
 
 /** `dure send --to-client AGENT [--client ID] <text...>`. */
-async function runSendToClient({ toClient, clientId, remaining }, { parseOptions, sendToClient, fail }) {
+async function runSendToClient({ toClient, clientId, remaining }, { parseOptions, targetBackend, sendToClient, fail }) {
   let parsed;
   try {
     parsed = extractSource(remaining);
@@ -541,7 +541,9 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
   if (!text) return fail("Input text must not be empty");
   let receipt;
   try {
-    receipt = await sendToClient({ agent: toClient, text, clientId });
+    // The outbox is this host's own backend's, where a target with no runtime
+    // binding is, whichever profile is selected.
+    receipt = await sendToClient({ agent: toClient, text, clientId, backend: await targetBackend() });
   } catch (error) {
     return fail(error.message);
   }

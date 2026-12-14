@@ -1281,7 +1281,7 @@ function writeScreenRead({ text, notice }) {
 /** The backend that owns a `dure send` target: an SSH Agent's host, or the
  * local backend for a local Agent or an exact local Session. */
 function sendTargetBackend(agent) {
-  const binding = typeof agent === "string" ? null : agent.runtimeBinding;
+  const binding = typeof agent === "string" ? null : agent?.runtimeBinding;
   return backendProfileQueryContext({ backendSpecified: true, backend: binding?.source === "ssh" ? binding.hostId : "local" });
 }
 
@@ -4752,11 +4752,6 @@ async function main() {
       },
       sendDelivery: async (agent) => (await import("./lib/send-delivery.mjs"))
         .sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent) }),
-      // The outbox is this host's own backend's, whichever profile is selected.
-      sendToClient: async (message) => {
-        const { sendToClient } = await import("./lib/client-outbox-send.mjs");
-        return sendToClient({ ...message, backend: await appBackendContext() });
-      },
       fail,
     });
   }
