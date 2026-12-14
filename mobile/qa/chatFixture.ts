@@ -13,7 +13,8 @@ import type { AgentRuntimeState } from "../src/agentRuntimeState";
 import type { BackgroundWorkAnswer, BackgroundWorkItem } from "../src/backgroundWork";
 import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
 import type { ChatViewOptions } from "../src/chatView";
-import type { ConversationCursor, ConversationEntry, WatchNotice } from "../src/ipc";
+import type { ConversationEntry } from "../src/conversationEntryWire";
+import type { ConversationCursor, WatchNotice } from "../src/ipc";
 
 const PROMPT = "Fix the failing build on main";
 
@@ -112,7 +113,16 @@ export interface ChatFixtureOptions {
 	/** The computer takes a message during the turn (`prompt_while_working`);
 	 * without it a message sent then waits on the phone. */
 	readonly whileWorking?: boolean;
+	/** Two compactions before this turn: one the provider ran by itself, then
+	 * a typed `/compact` (#1731). */
+	readonly compacted?: boolean;
 }
+
+/** The summaries of `compacted`, as Claude Code writes them. */
+const SUMMARIES = [
+	"**Request**\n1. Go through the release checklist\n\n**Done**\n- Steps 1 and 2 pass",
+	"**Request**\n1. Go through the release checklist\n2. Keep the release notes short\n\n**Files**\n- `CHANGELOG.md`: one line per change\n\n**Next**\n- Rebuild the image and link it",
+];
 
 export interface ChatFixture {
 	readonly options: Pick<
@@ -130,11 +140,21 @@ export function createChatFixture({
 	held = 0,
 	work = "none",
 	whileWorking = true,
+	compacted = false,
 }: ChatFixtureOptions = {}): ChatFixture {
 	const entries: ConversationEntry[] = Array.from({ length: history }, (_, index): ConversationEntry[] => [
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
 		{ role: "agent", text: `Step ${index + 1} is done: the checks pass and nothing needs a change.` },
 	]).flat();
+	if (compacted) {
+		const minutesAgo = (minutes: number) => Date.now() - minutes * 60_000;
+		entries.push(
+			{ role: "user", text: "", summary: { text: SUMMARIES[0], automatic: true, at_ms: minutesAgo(48) } },
+			{ role: "user", text: "Keep the release notes short" },
+			{ role: "agent", text: "Done: one line per change in `CHANGELOG.md`." },
+			{ role: "user", text: "/compact keep the release work", summary: { text: SUMMARIES[1], at_ms: minutesAgo(21) } },
+		);
+	}
 	entries.push({ role: "user", text: PROMPT });
 	let turnOpen = true;
 	let completed = 0;

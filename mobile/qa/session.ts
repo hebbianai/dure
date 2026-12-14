@@ -63,6 +63,8 @@ let prompt = "";
 // sent then waits on the phone, `&draft=<text>` types text into the field
 // without sending it, and `&say=<text>` types and sends text after the
 // agent's first message, or after the error when the turn fails.
+// `&compacted` puts two compactions before the turn, and `&summary-open`
+// opens the last one's row once the turn's steps have run.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
@@ -73,6 +75,7 @@ const chatFixture = createChatFixture({
 	held: Number(query.get("held") ?? 0),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
+	compacted: query.has("compacted"),
 });
 const chat = createChatView({
 	queueKey: "session-qa",
@@ -231,6 +234,17 @@ if (view === "chat" && query.has("work-open")) {
 		if (rows) rows.scrollTop = rows.scrollHeight;
 	};
 	openWork();
+}
+if (view === "chat" && query.has("summary-open")) {
+	// Once the turn's steps have run, so following the newest row no longer
+	// moves the log.
+	setTimeout(() => {
+		const rows = document.querySelectorAll<HTMLDetailsElement>("details.chat__summary");
+		const row = rows[rows.length - 1];
+		if (!row) return;
+		row.open = true;
+		row.scrollIntoView({ block: "start" });
+	}, Number(query.get("step") ?? 2_500) * 8);
 }
 const draft = query.get("draft");
 if (view === "chat" && draft !== null) {

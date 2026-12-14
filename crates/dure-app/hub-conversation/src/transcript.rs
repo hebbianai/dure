@@ -106,9 +106,9 @@ fn appended_answer(
     HubConversationTranscriptResult::appended_within(parts, limit, max_bytes)
 }
 
-/// One read of the transcript as the phone's messages, with the cursor naming
-/// where the read ended. Tool calls, and what is no message
-/// ([`hub::conversation_entry`]), stay with the reader.
+/// One read of the transcript as the phone's messages
+/// ([`hub::conversation_entry`]), with the cursor naming where the read
+/// ended. Tool calls stay with the reader.
 fn transcript_parts(
     conversation: &ObservedConversation,
     cursor: &ConversationCursor,
@@ -125,7 +125,7 @@ fn transcript_parts(
             .transcript
             .entries
             .into_iter()
-            .filter_map(hub::conversation_entry)
+            .map(hub::conversation_entry)
             .collect(),
         final_response: page.transcript.final_response,
         history_complete: page.transcript.history_complete,

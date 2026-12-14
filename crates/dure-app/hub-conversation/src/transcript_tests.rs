@@ -245,9 +245,10 @@ fn a_working_agents_transcript_is_read_on_from_the_phones_position() {
 }
 
 /// The provider compacts the conversation while the agent works: its summary
-/// is no message, so the phone keeps what it shows and reads on past it.
+/// is appended as one entry the phone draws as a row. Its text is empty, so
+/// an older phone draws nothing for it.
 #[test]
-fn a_conversation_summary_is_no_message_of_the_phones() {
+fn a_conversation_summary_is_appended_as_its_row() {
     let mut compacted = page(&[(ConversationTurnRole::Agent, "Summary")], Some(180));
     compacted.transcript.entries[0].origin = Some(TranscriptEntryOrigin::ConversationSummary {
         recorded_at: None,
@@ -255,7 +256,16 @@ fn a_conversation_summary_is_no_message_of_the_phones() {
         command: None,
     });
     let result = read_on(|_, _, _| Ok(compacted.clone()));
-    assert_eq!(result.outcome, TranscriptOutcome::Unchanged);
+    assert_eq!(result.outcome, TranscriptOutcome::Appended);
+    assert_eq!(result.entries.len(), 1);
+    assert_eq!(result.entries[0].text, "");
+    assert_eq!(
+        result.entries[0]
+            .summary
+            .as_ref()
+            .map(|summary| summary.text.as_str()),
+        Some("Summary")
+    );
     assert_eq!(
         result.cursor.and_then(|cursor| cursor.transcript),
         Some(position(180))

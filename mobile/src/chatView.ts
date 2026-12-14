@@ -88,6 +88,7 @@ import {
   saveReturnedDraft,
   settleDelivery,
 } from "./chatQueue";
+import { chatLogRow } from "./chatLogRow";
 import { messageRow } from "./chatMessageRow";
 import { agentDot, element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
@@ -362,6 +363,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const images = createChatImages({ ask: options.readImage, root: frame.scroll, holdBack: options.holdBack });
 
+  const openedSummaries = new Set<string>();
   // An appended message adds its row and, with the window full, takes the
   // oldest off the front; every other row stays as drawn, images and all.
   const paintRows = () =>
@@ -369,26 +371,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
       older.hidden = !transcript || transcript.historyComplete;
       const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
       frame.showRows(
-        chatRows(transcript?.entries ?? []).map((row) => ({
-          // Images are named by their place in one conversation's transcript.
-          key: JSON.stringify([
-            row.role,
-            row.text,
-            row.truncated,
-            row.images,
-            row.images.length > 0 ? conversationId : undefined,
-            row.files,
-          ]),
-          draw: () =>
-            messageRow(
-              row.role,
-              row.text,
-              row.truncated,
-              options.copyText,
-              row.images.length > 0 ? images.render(conversationId, row.images) : undefined,
-              row.files,
-            ),
-        })),
+        chatRows(transcript?.entries ?? []).map((row) =>
+          chatLogRow(row, { copyText: options.copyText, images, conversationId, opened: openedSummaries }),
+        ),
       );
       images.prune();
     });

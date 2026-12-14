@@ -29,8 +29,7 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
                 paste_id: Some(2),
             },
         )],
-    ))
-    .expect("the person's message");
+    ));
     assert_eq!(entry.role, ConversationRole::User);
     // The phone decides which tokens stand for an image it shows; an
     // unmatched one stays as text.
@@ -53,23 +52,63 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
         ConversationTurnRole::Agent,
         "All green.".into(),
         Vec::new(),
-    ))
-    .expect("the agent's reply");
+    ));
     assert_eq!(reply.role, ConversationRole::Agent);
     assert!(reply.images.is_empty());
 
     let mut summary = ProviderTranscriptEntry::conversation_summary(
         "Summary".into(),
-        None,
-        Some(CompactionTrigger::Manual),
+        Some("2026-12-13T21:20:49.123Z".into()),
+        Some(CompactionTrigger::Auto),
     );
-    assert_eq!(conversation_entry(summary.clone()), None);
-    assert!(take_command(&mut summary, "/compact"));
-    let typed = conversation_entry(summary).expect("the person's command");
+    // An automatic compaction: a row of its own, and nothing an older phone
+    // draws.
+    let automatic = conversation_entry(summary.clone());
     assert_eq!(
-        (typed.role, typed.text.as_str()),
-        (ConversationRole::User, "/compact")
+        (
+            automatic.role,
+            automatic.text.as_str(),
+            automatic.images.len()
+        ),
+        (ConversationRole::User, "", 0)
     );
+    assert_eq!(
+        automatic.summary,
+        Some(ConversationSummary {
+            text: "Summary".into(),
+            truncated: false,
+            automatic: true,
+            at_ms: Some(1_797_196_849_123),
+        })
+    );
+    // A typed one: the command once, as the text an older phone shows.
+    assert!(take_command(&mut summary, "/compact"));
+    let typed = conversation_entry(summary);
+    assert_eq!(typed.text, "/compact");
+    assert!(
+        typed
+            .summary
+            .is_some_and(|summary| summary.text == "Summary")
+    );
+}
+
+/// A summary's time reads from any RFC 3339 offset, and is left out when it
+/// doesn't read.
+#[test]
+fn a_summary_time_reads_from_the_providers_rfc_3339() {
+    let at = |recorded_at: &str| {
+        conversation_entry(ProviderTranscriptEntry::conversation_summary(
+            String::new(),
+            Some(recorded_at.into()),
+            None,
+        ))
+        .summary
+        .and_then(|summary| summary.at_ms)
+    };
+    assert_eq!(at("2026-12-14T06:20:49+09:00"), Some(1_797_196_849_000));
+    assert_eq!(at("2026-12-13T21:20:49Z"), Some(1_797_196_849_000));
+    assert_eq!(at("yesterday"), None);
+    assert_eq!(at("1969-12-31T23:59:59Z"), None);
 }
 
 /// A message's images are read within what one image answer carries, so an
