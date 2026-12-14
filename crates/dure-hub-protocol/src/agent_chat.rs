@@ -689,8 +689,9 @@ fn bound_item(item: &mut AgentChatItem) {
             ..
         } => {
             *truncated |= truncate_on_char_boundary(text, MAX_AGENT_CHAT_TEXT_BYTES);
+            // Cut as the message it stands for is, so the two still match.
             if let Some(command) = command {
-                truncate_on_char_boundary(command, MAX_AGENT_CHAT_LABEL_BYTES);
+                truncate_on_char_boundary(command, MAX_AGENT_CHAT_TEXT_BYTES);
             }
         }
         AgentChatItem::Status { .. } | AgentChatItem::Unknown => {}
@@ -988,7 +989,7 @@ mod tests {
             automatic: true,
             command: Some(format!(
                 "/compact {}",
-                "x".repeat(MAX_AGENT_CHAT_LABEL_BYTES)
+                "x".repeat(MAX_AGENT_CHAT_TEXT_BYTES)
             )),
             client_message_id: None,
             at_ms: None,
@@ -1004,11 +1005,32 @@ mod tests {
                 assert!(*truncated);
                 assert!(text.len() <= MAX_AGENT_CHAT_TEXT_BYTES);
                 assert!(command.as_ref().is_some_and(|command| {
-                    command.len() <= MAX_AGENT_CHAT_LABEL_BYTES && command.starts_with("/compact ")
+                    command.len() == MAX_AGENT_CHAT_TEXT_BYTES && command.starts_with("/compact ")
                 }));
             }
             other => panic!("not a summary: {other:?}"),
         }
+    }
+
+    /// A command with long instructions crosses whole, like the message it
+    /// stands for, so the phone still finds that message.
+    #[test]
+    fn a_summary_keeps_a_command_as_long_as_its_message() {
+        let command = format!("/compact {}", "keep the tests. ".repeat(200));
+        let summary = AgentChatItem::ConversationSummary {
+            sequence: 1,
+            text: "Summary".to_string(),
+            truncated: false,
+            automatic: false,
+            command: Some(command.clone()),
+            client_message_id: Some("prompt-1".to_string()),
+            at_ms: None,
+        };
+        let result = HubAgentChatTimelineResult::timeline(timeline(vec![summary]));
+        assert!(matches!(
+            &result.timeline.expect("a timeline").items[0],
+            AgentChatItem::ConversationSummary { command: Some(kept), .. } if *kept == command
+        ));
     }
 
     #[test]
