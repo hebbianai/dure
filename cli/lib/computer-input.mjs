@@ -1,3 +1,9 @@
+/** Whether `bundleIdentifier` is a Dure app's: the release, a channel or a
+ * worktree build. `dure computer` sends no input to Dure's own windows. */
+export function isDureAppBundle(bundleIdentifier) {
+  return /^io\.hebbian\.ade(?:\.|$)/.test(String(bundleIdentifier || ""));
+}
+
 // One input transaction, also executed inside osascript's JavaScript runtime.
 // Keep this function self-contained so fixtures exercise the exact native flow.
 export function performComputerInput(request, desktop) {
@@ -8,10 +14,33 @@ export function performComputerInput(request, desktop) {
     error.code = code;
     throw error;
   }
+  // As isDureAppBundle. Checked on every observation, so a process that
+  // becomes another program on the way is judged again.
+  function requireNotDure(app) {
+    // Only a read answer counts: a process whose responsible app can't be
+    // read gets nothing.
+    if (typeof app.bundle !== "string" || typeof app.ownerBundle !== "string") {
+      refuse("computer_identity_unavailable", "The app's process identity could not be verified.");
+    }
+    var dure = /^io\.hebbian\.ade(?:\.|$)/;
+    if (dure.test(app.bundle)) {
+      refuse("computer_target_refused", "dure computer sends no input to Dure's own windows; ask the person to answer them.");
+    }
+    if (/^com\.apple\.WebKit\./.test(app.bundle)) {
+      refuse("computer_target_refused", "dure computer sends input to an app, not to a WebKit helper process; select the app.");
+    }
+    // A process Dure is responsible for that is not an app of its own, such
+    // as a view service drawing into Dure's window. An app a Dure terminal
+    // started is a regular app (activation policy 0), bundled or not.
+    if (dure.test(app.ownerBundle) && app.policy !== 0) {
+      refuse("computer_target_refused", "dure computer sends no input to Dure's own windows; ask the person to answer them.");
+    }
+  }
   function requireTarget(target, observation) {
     if (!observation || observation.pid !== target.pid || observation.generation !== target.generation) {
       refuse("computer_target_changed", "The selected app exited or its process changed.");
     }
+    requireNotDure(observation);
     return observation;
   }
   function requireInputTarget(target) {
@@ -30,6 +59,7 @@ export function performComputerInput(request, desktop) {
     }
     var target = candidates[0];
     if (!target.generation) refuse("computer_identity_unavailable", "The app's process identity could not be verified.");
+    requireNotDure(target);
     requireTarget(target, desktop.observe(target.pid));
     if (foreground) {
       var deadline = desktop.now() + 5000;
