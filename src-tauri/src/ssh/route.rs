@@ -427,6 +427,9 @@ fn dial(endpoint: &SshEndpoint, limit: Duration) -> Result<TcpStream, String> {
         match TcpStream::connect_timeout(&address, left) {
             Ok(tcp) => {
                 tcp.set_nodelay(true).ok();
+                // Without it the session still works; a link that goes quiet
+                // is then noticed only when the OS's retransmissions give up.
+                super::liveness::bound_unacknowledged(&tcp).ok();
                 return Ok(tcp);
             }
             Err(error) => failure = error.to_string(),
