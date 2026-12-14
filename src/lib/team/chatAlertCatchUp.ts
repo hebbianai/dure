@@ -109,6 +109,9 @@ export interface CatchUpPorts {
 	stored(organization: OrganizationId): KeptAlertMarks | undefined;
 	/** Lets go the marks of the workspaces this computer no longer has. */
 	prune(joined: ReadonlySet<OrganizationId>): void;
+	/** Team chat was just turned on again: each workspace's first catch-up
+	 * only marks, so nothing from before or meanwhile alerts. */
+	marksFirst?: boolean;
 	notifier: {
 		marks(organization: OrganizationId): AlertMarks;
 		catchUp(
@@ -133,6 +136,8 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 	 * catch-up after the reread decides. */
 	const interrupted = new Set<OrganizationId>();
 	const retries = new Map<OrganizationId, ReturnType<typeof setTimeout>>();
+	/** Caught up once since this started. */
+	const marked = new Set<OrganizationId>();
 	let stopped = false;
 
 	/** Catches up the workspace again in a while. */
@@ -163,8 +168,11 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 		const stored = ports.stored(organization);
 		const found: ChatAlertCandidate[] = [];
 		let rest: UncountedAlerts = { messages: 0, conversations: 0 };
-		// None kept, or lost: a first run, which only marks.
-		if (stored !== undefined && ports.wanted()) {
+		// None kept, or lost: a first run, which only marks. So does the first
+		// once team chat is on again.
+		const marksOnly = ports.marksFirst === true && !marked.has(organization);
+		marked.add(organization);
+		if (stored !== undefined && ports.wanted() && !marksOnly) {
 			const alerted = new Set(
 				stored.alerted.map(({ conversation, seq }) =>
 					JSON.stringify([conversation, seq]),

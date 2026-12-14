@@ -304,6 +304,28 @@ describe("startChatAlertCatchUp", () => {
 		);
 	});
 
+	it("once team chat is on again, only marks at first, and reads after the next gap", async () => {
+		const reading = { ...listed(dm("dm-ray", 9, 3)), stale: true };
+		const { ports, pages, set } = harness([listed(dm("dm-ray", 9, 3))], {
+			stored: vi.fn(() => kept(["dm-ray", 5])),
+			marksFirst: true,
+		});
+		pages.set("dm-ray", page(...from(4, 9)));
+		await settled();
+		expect(ports.query).not.toHaveBeenCalled();
+		expect(ports.notifier.catchUp).toHaveBeenLastCalledWith(
+			"studio",
+			[],
+			none,
+			new Map([["dm-ray", 9]]),
+			new Map(),
+		);
+		set(reading);
+		set({ ...reading, stale: false });
+		await settled();
+		expect(ports.query).toHaveBeenCalledTimes(1);
+	});
+
 	it("catches up once the workspace is read whole, and again after a gap is read again", async () => {
 		const reading = { ...listed(dm("dm-ray", 9, 3)), stale: true };
 		const { ports, set } = harness([reading]);

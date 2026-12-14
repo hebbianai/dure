@@ -13,14 +13,26 @@ import {
 import { createChatAlertNotifier } from "@/lib/team/chatAlertNotifier";
 import { senderName } from "@/lib/team/chatAlerts";
 import { listenChatViews, windowChatViews } from "@/lib/team/chatViews";
+import { isPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
+
+/** Whether team chat was off in this window since its alerts last ran. */
+let offMeanwhile = false;
 
 export function installChatAlerts(
 	store: TeamClientStore,
 	client: Pick<TeamClient, "query">,
 ): () => void {
+	// Off, nothing alerts. On again, nothing from before or meanwhile
+	// alerts (#1853): the first catch-up only marks.
+	if (isPausedTeamClient(client)) {
+		offMeanwhile = true;
+		return () => {};
+	}
+	const marksFirst = offMeanwhile;
+	offMeanwhile = false;
 	const stopViews = listenChatViews(windowChatViews);
 	const wanted = () => {
 		const prefs = notifyPrefs();
@@ -59,6 +71,7 @@ export function installChatAlerts(
 		wanted,
 		stored: (organization) => readAlertMarks(organization),
 		prune: (joined) => pruneAlertMarks(joined),
+		marksFirst,
 		notifier,
 	});
 	return () => {
