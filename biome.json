@@ -5,6 +5,7 @@
       "src/**/*.ts",
       "src/**/*.tsx",
       "vite.config.ts",
+      "vite.frontend.config.ts",
       "vitest.config.ts"
     ]
   },
