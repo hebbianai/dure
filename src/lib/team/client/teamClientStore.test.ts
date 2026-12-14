@@ -1528,7 +1528,12 @@ describe("a host that shows something else than this app held", () => {
 				return { ...answer, items: answer.items.filter((item) => item.conversation.id !== "cnv-ray") };
 			},
 		};
-		const store = createTeamClientStore(client, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		const store = createTeamClientStore(client, {
+			retryMs: 5,
+			busyMs: 1,
+			relistMs: 5,
+			visibility: windowShown().visibility,
+		});
 		await store.start();
 		const before = lists;
 		await store.send("org-studio", { do: "open_dm", with: "prn-ray", via: "cnv-design" });

@@ -18,7 +18,7 @@ import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/
 import { createPeopleReads } from "@/lib/team/client/peopleReads";
 import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
-import { createRelists, RELIST_MS } from "@/lib/team/client/groundRelists";
+import { createRelists, OPENED_MS, RELIST_MS } from "@/lib/team/client/groundRelists";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import { anew, carried, type JoinedList, readJoined } from "@/lib/team/client/joinedList";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
@@ -614,7 +614,8 @@ export function createTeamClientStore(
 	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
 		const reply = await command(organization, change);
 		await unsent.after(organization, change, reply);
-		if (reply && "reply" in reply && reply.reply === "conversation") relistUnless(organization, reply.id);
+		if (reply && "reply" in reply && reply.reply === "conversation")
+			relists.opened(organization, () => !!state.workspaces.get(organization)?.listed.has(reply.id));
 		return outcomeOf(reply);
 	};
 	/** A take-down's outcome, as the view takes it. */
@@ -649,10 +650,7 @@ export function createTeamClientStore(
 		maxRetryMs: MAX_RETRY_MS,
 	});
 	const relist = (organization: OrganizationId) => enqueue(organization, { conversations: true, people: false, roots: [] });
-	const relists = createRelists(relist, options.relistMs ?? RELIST_MS);
-	/** A conversation opened that is not listed, as one Dure did not show (D0 8.3): the list says it now. */
-	const relistUnless = (organization: OrganizationId, listed: ConversationId) =>
-		state.workspaces.get(organization)?.listed.has(listed) || relist(organization);
+	const relists = createRelists(relist, options.relistMs ?? RELIST_MS, options.relistMs ?? OPENED_MS);
 
 	const store = {
 		getState: () => state,

@@ -45,4 +45,26 @@ describe("createRelists", () => {
 		vi.advanceTimersByTime(5_000);
 		expect(list).not.toHaveBeenCalled();
 	});
+
+	it("reads the list for a conversation the person opened only if the watch has not told of it by then", () => {
+		const list = vi.fn();
+		const relists = createRelists(list, 20_000, 2_000);
+		let listed = false;
+		relists.opened("org", () => listed);
+		vi.advanceTimersByTime(1_999);
+		expect(list).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(list).toHaveBeenCalledTimes(1);
+		// Told of meanwhile: nothing more is read.
+		relists.opened("org", () => listed);
+		listed = true;
+		vi.advanceTimersByTime(2_000);
+		expect(list).toHaveBeenCalledTimes(1);
+		// Nor once stopped.
+		listed = false;
+		relists.opened("org", () => listed);
+		relists.stop();
+		vi.advanceTimersByTime(2_000);
+		expect(list).toHaveBeenCalledTimes(1);
+	});
 });
