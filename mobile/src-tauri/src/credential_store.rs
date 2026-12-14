@@ -117,7 +117,8 @@ impl fmt::Display for CredentialError {
             ),
             Self::KeyMissing => write!(
                 formatter,
-                "the {STORE_NAME} no longer has the key the credentials were sealed with"
+                "the {STORE_NAME} no longer has the key the credentials were sealed with; \
+                 Reset device in Settings, then pair again"
             ),
         }
     }

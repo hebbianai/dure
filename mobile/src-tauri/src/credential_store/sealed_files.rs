@@ -13,7 +13,9 @@
 //! key would leave every file unopenable, and a keystore that only failed to
 //! answer would lose them all. For the same reason a sealer that fails beside
 //! sealed files is refused, never "not available", which would leave the
-//! run to plain files beside them ([`super::platform`]).
+//! run to plain files beside them ([`super::platform`]). Listing and removing
+//! need no key, so a sweep, an unpairing or a clear still removes the files
+//! of a lost key, and once none is left the next write makes a new one.
 
 use super::{CredentialError, CredentialKind, CredentialStore};
 use std::fs;
@@ -84,7 +86,7 @@ impl<S: Sealer> SealedFiles<S> {
             };
             for entry in entries {
                 let entry = entry.map_err(|error| refused(&error))?;
-                if entry.file_name().to_string_lossy().ends_with(SEALED_SUFFIX) {
+                if entry.file_name().to_str().and_then(name_of).is_some() {
                     return Ok(true);
                 }
             }
@@ -221,9 +223,13 @@ impl<S: Sealer> CredentialStore for SealedFiles<S> {
     }
 
     /// Also the ask at start ([`super::platform`]): with no key and none to
-    /// be made, there is no store this run.
+    /// be made, there is no store this run. A missing key still lists, so
+    /// the files sealed under it can be removed.
     fn names(&self, kind: CredentialKind) -> Result<Vec<String>, CredentialError> {
-        self.prepare()?;
+        match self.prepare() {
+            Ok(()) | Err(CredentialError::KeyMissing) => {}
+            Err(error) => return Err(error),
+        }
         let entries = match fs::read_dir(self.kind_folder(kind)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -498,16 +504,13 @@ mod tests {
         .unwrap();
         store.sealer.lose_key();
 
-        // Listed, read or written: the store says the key is missing, and
-        // makes none.
+        // Read or written: the store says the key is missing, and makes
+        // none. Listing needs no key.
         assert_eq!(
             store.names(CredentialKind::SshKey),
-            Err(CredentialError::KeyMissing)
+            Ok(vec!["pairing-identity.key".to_string()])
         );
-        assert_eq!(
-            store.names(CredentialKind::ComputerToken),
-            Err(CredentialError::KeyMissing)
-        );
+        assert_eq!(store.names(CredentialKind::ComputerToken), Ok(Vec::new()));
         assert_eq!(
             store.read(CredentialKind::SshKey, "pairing-identity.key"),
             Err(CredentialError::KeyMissing)
@@ -530,6 +533,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*store.sealer.made.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_lost_keys_files_are_cleared_like_any_and_then_a_new_key_seals() {
+        let folder = tempfile::tempdir().unwrap();
+        let credentials: &'static SealedFiles<GcmSealer> =
+            Box::leak(Box::new(store(folder.path())));
+        keep(
+            credentials,
+            CredentialKind::ComputerToken,
+            "SHA256:a",
+            b"token-a",
+        )
+        .unwrap();
+        keep(
+            credentials,
+            CredentialKind::SshKey,
+            "pairing-identity.key",
+            b"key",
+        )
+        .unwrap();
+        credentials.sealer.lose_key();
+
+        // The run keeps to the store, and a reset's clear removes what the
+        // lost key sealed, though nothing of it can be read.
+        let _store = testing::use_store(credentials);
+        assert!(platform(CredentialKind::SshKey).is_some());
+        let config = folder.path().join("config");
+        assert_eq!(crate::credential_store::forget_all(&config), Ok(()));
+        assert!(every_file(&folder.path().join("credentials")).is_empty());
+
+        keep(
+            credentials,
+            CredentialKind::ComputerToken,
+            "SHA256:b",
+            b"token-b",
+        )
+        .unwrap();
+        assert_eq!(*credentials.sealer.made.lock().unwrap(), 2);
+        assert_eq!(
+            credentials.read(CredentialKind::ComputerToken, "SHA256:b"),
+            Ok(Some(b"token-b".to_vec()))
+        );
     }
 
     #[test]
