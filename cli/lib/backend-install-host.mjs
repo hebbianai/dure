@@ -13,6 +13,26 @@ import { LINUX_DEB_DURE_CLI_PAYLOAD } from "./release-assets.mjs";
 const STEP_MARKER = "dure-backend-install step ";
 const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
 const ROLLBACK = "$HOME/.cache/dure-backend-install-rollback";
+/** Held while one computer installs or updates the host, so another can't
+ * interleave with it. The install, its rollback and the readiness check that
+ * follows each hold it, and the rollback and the check act only on the run
+ * that wrote the backup, by the token the client gave it. */
+const HOST_LOCK = "$HOME/.cache/dure-backend-install.lock";
+const RUN_TOKEN = /^[0-9a-f]{32}$/;
+/** What each script that follows the install starts with: its run, then the
+ * lock, which it waits for while another computer installs. */
+function lockedFor(token, waitSeconds) {
+  if (!RUN_TOKEN.test(token ?? "")) throw new Error("backend_install_run_invalid");
+  return `run=${token}
+mkdir -p "$HOME/.cache"
+exec 9>"${HOST_LOCK}"
+flock -w ${waitSeconds} 9 || exit 1`;
+}
+/** How often the activate step asks again while the backend answers
+ * `recovering`, and how long it rests in between: a staged backend that is
+ * still migrating the store answers later than activate waits (#1751). */
+const ACTIVATE_TRIES = 10;
+const ACTIVATE_REST_SECONDS = 3;
 const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const MAX_TEXT_CHARS = 800;
 /** Host words quoted after our own sentence, which must not be cut off. */
@@ -59,8 +79,12 @@ printf 'machine=%s\\n' "$(uname -m)"
 printf 'longBit=%s\\n' "$(getconf LONG_BIT 2>/dev/null)"
 printf 'libc=%s\\n' "$( (getconf GNU_LIBC_VERSION 2>/dev/null || ldd --version 2>&1) | head -n 1)"
 printf 'freeKiB=%s\\n' "$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+printf 'flock=%s\\n' "$(command -v flock)"
 if [ -x "$HOME/.local/bin/dure" ]; then
   printf 'installed=%s\\n' "$("$HOME/.local/bin/dure" --version --json </dev/null 2>/dev/null | tr -d '\\n')"
+fi
+if [ -r "$HOME/.dure/backend/control-plane.json" ]; then
+  printf 'running=%s\\n' "$(sed -n 's|.*"controlPlaneIdentity":{"executablePath":"\\([^"]*\\)".*|\\1|p' "$HOME/.dure/backend/control-plane.json" | head -n 1)"
 fi
 `;
 
@@ -82,17 +106,35 @@ function installedVersion(text) {
   }
 }
 
+/** The release of the backend running there, from its executable's path in
+ * the install root (`versions/<release>+<build>/bin/dure-control-plane`). */
+function runningVersion(executablePath) {
+  const version = /\/versions\/([^/+]+)\+[^/]+\/bin\/dure-control-plane$/.exec(executablePath ?? "")?.[1];
+  return RELEASE_VERSION.test(version ?? "") ? version : null;
+}
+
+/** The newer of two releases, either of which may be unknown. */
+function newerRelease(left, right) {
+  if (left === null || right === null) return left ?? right;
+  return comparePackageVersions(left, right) >= 0 ? left : right;
+}
+
 function refusal(code, detail) {
   return { refusal: { code, detail } };
 }
 
 /**
  * Whether this release can go on the host: Linux on x86_64 or ARM64 with a
- * 64-bit userland and glibc of at least MINIMUM_GLIBC, and no newer release
- * installed unless the caller allows a downgrade. Returns `{ arch,
- * installedVersion, freeKiB }` or `{ refusal: { code, detail } }`.
+ * 64-bit userland, glibc of at least MINIMUM_GLIBC and `flock`, and no newer
+ * release installed or running unless the caller allows a downgrade, which
+ * the refusal says `downgradeFlag` does when there is one. Returns
+ * `{ arch, installedVersion, runningVersion, freeKiB }` or
+ * `{ refusal: { code, detail } }`.
  */
-export function assessHost(facts, { packageVersion, allowDowngrade = false }) {
+export function assessHost(
+  facts,
+  { packageVersion, allowDowngrade = false, downgradeFlag = "--allow-downgrade" },
+) {
   const system = facts.system ?? "";
   const machine = facts.machine ?? "";
   if (system === "Darwin") {
@@ -126,19 +168,24 @@ export function assessHost(facts, { packageVersion, allowDowngrade = false }) {
       `that host runs a ${facts.longBit || "non-64"}-bit userland on its ${machine} kernel`,
     );
   }
+  if (!facts.flock) {
+    return refusal(
+      "backend_install_host_unsupported",
+      "that host has no flock, which keeps two computers from installing there at once",
+    );
+  }
   const installed = installedVersion(facts.installed);
-  if (
-    installed !== null &&
-    comparePackageVersions(installed, packageVersion) > 0 &&
-    !allowDowngrade
-  ) {
+  const running = runningVersion(facts.running);
+  const newest = newerRelease(installed, running);
+  if (newest !== null && comparePackageVersions(newest, packageVersion) > 0 && !allowDowngrade) {
+    const anyway = downgradeFlag ? `; pass ${downgradeFlag} to install ${packageVersion} there anyway` : "";
     return refusal(
       "backend_install_downgrade_refused",
-      `that host has Dure ${installed}, newer than this computer's ${packageVersion}; pass --allow-downgrade to install ${packageVersion} there anyway`,
+      `that host has Dure ${newest}, newer than this computer's ${packageVersion}${anyway}`,
     );
   }
   const freeKiB = /^\d{1,15}$/.test(facts.freeKiB ?? "") ? Number(facts.freeKiB) : null;
-  return { arch, installedVersion: installed, freeKiB };
+  return { arch, installedVersion: installed, runningVersion: running, freeKiB };
 }
 
 /** Room to stage the payload and install it, with the Claude chat runtime:
@@ -160,9 +207,16 @@ export function spaceRefusal(freeKiB, installedSizeKiB) {
  * Steps the host runs in order, under `set -e`, with the package's data
  * archive on stdin. Each step names itself first, so a failure names the step
  * and what it printed. Steps that `rollsBack` can change the global commands;
- * a failure there restores what `backup` kept.
+ * a failure there restores what `backup` kept. A step with its own `failure`
+ * code is refused with it instead of failing.
  */
 const INSTALL_STEPS = Object.freeze([
+  {
+    name: "lock",
+    rollsBack: false,
+    failure: "backend_install_host_busy",
+    commands: [`exec 9>"${HOST_LOCK}"`, "flock -n 9"],
+  },
   {
     name: "extract",
     rollsBack: false,
@@ -174,6 +228,7 @@ const INSTALL_STEPS = Object.freeze([
     commands: [
       `rm -rf "${ROLLBACK}"`,
       `mkdir -p "${ROLLBACK}"`,
+      `echo "$1" > "${ROLLBACK}/run"`,
       "i=0",
       `for path in ${REPLACED_PATHS.map((path) => `"${path}"`).join(" ")}; do i=$((i + 1)); echo "$path" >> "${ROLLBACK}/paths"; if [ -e "$path" ] || [ -L "$path" ]; then cp -P "$path" "${ROLLBACK}/$i"; fi; done`,
     ],
@@ -183,13 +238,20 @@ const INSTALL_STEPS = Object.freeze([
     rollsBack: true,
     commands: [
       `payload="$staging/${LINUX_DEB_DURE_CLI_PAYLOAD}/current"`,
-      '"$payload/bin/node" "$payload/bin/dure.mjs" install --global --json </dev/null 2>&1',
+      '"$payload/bin/node" "$payload/bin/dure.mjs" install --global --json </dev/null 2>&1 9>&-',
     ],
   },
   {
+    // Only the last answer is printed, so the step reads as one activation.
     name: "activate",
     rollsBack: true,
-    commands: [`"\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json" </dev/null 2>&1`],
+    commands: [
+      "tries=0",
+      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
+      'printf %s "$answer"',
+      "echo",
+      '[ "$status" -eq 0 ]',
+    ],
   },
   {
     name: "running",
@@ -201,7 +263,8 @@ const INSTALL_STEPS = Object.freeze([
 /**
  * One line for `/bin/sh -c '…'`, which the host's login shell passes on
  * unchanged: no single quote, backslash or newline. The staging directory
- * lives under the home, not a possibly noexec /tmp.
+ * lives under the home, not a possibly noexec /tmp. `$1` is the run's token.
+ * What the install starts keeps no copy of the lock's descriptor.
  */
 export const HOST_INSTALL_SCRIPT = [
   "set -eu",
@@ -214,12 +277,21 @@ export const HOST_INSTALL_SCRIPT = [
   ...INSTALL_STEPS.flatMap((step) => [`echo "${STEP_MARKER}${step.name}"`, ...step.commands]),
 ].join("; ");
 
-export const HOST_INSTALL_COMMAND = `/bin/sh -c '${HOST_INSTALL_SCRIPT}'`;
+/** The install for one run, by the token the client makes for it. */
+export function hostInstallCommand(token) {
+  if (!RUN_TOKEN.test(token ?? "")) throw new Error("backend_install_run_invalid");
+  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token}`;
+}
 
-/** Puts back every replaced path as `backup` kept it; prints `restored`. */
-export const HOST_ROLLBACK_SCRIPT = `# dure-backend-install rollback
+/** Puts back every replaced path as the `backup` of run `token` kept it and
+ * prints `restored`; prints `superseded` and changes nothing when another run
+ * has backed up since. */
+export function hostRollbackScript(token) {
+  return `# dure-backend-install rollback
+${lockedFor(token, 60)}
 rollback="${ROLLBACK}"
 [ -f "$rollback/paths" ] || exit 0
+[ "$(cat "$rollback/run" 2>/dev/null)" = "$run" ] || { echo superseded; exit 0; }
 i=0
 while IFS= read -r path; do
   i=$((i + 1))
@@ -229,19 +301,23 @@ done < "$rollback/paths"
 rm -rf "$rollback"
 echo restored
 `;
+}
 
-/** After the profile is pinned: the start at boot, the Claude chat runtime,
- * then what is missing. */
-export const HOST_READINESS_SCRIPT = `# dure-backend-install readiness
-rm -rf "${ROLLBACK}"
+/** After run `token`'s profile is pinned: its backup goes, then the start at
+ * boot, the Claude chat runtime, then what is missing. */
+export function hostReadinessScript(token) {
+  return `# dure-backend-install readiness
+${lockedFor(token, 600)}
+[ "$(cat "${ROLLBACK}/run" 2>/dev/null)" = "$run" ] && rm -rf "${ROLLBACK}"
 echo "${STEP_MARKER}boot"
 ${BOOT_SERVICE_SCRIPT}
 echo "${STEP_MARKER}prepare"
-"$HOME/.local/bin/dure" backend prepare --json </dev/null 2>&1
+"$HOME/.local/bin/dure" backend prepare --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}check"
-"$HOME/.local/bin/dure" doctor --json </dev/null 2>&1
+"$HOME/.local/bin/dure" doctor --json </dev/null 2>&1 9>&-
 exit 0
 `;
+}
 
 /** What the host printed, split by step, and the step it reached last. */
 export function hostSteps(stdout) {
@@ -261,6 +337,11 @@ export function hostSteps(stdout) {
 /** Whether a failure in `step` may have changed the global commands. */
 export function stepRollsBack(step) {
   return INSTALL_STEPS.some((candidate) => candidate.name === step && candidate.rollsBack);
+}
+
+/** The refusal a failure in `step` means, or undefined for a plain failure. */
+export function stepRefusal(step) {
+  return INSTALL_STEPS.find((candidate) => candidate.name === step)?.failure;
 }
 
 /** What a step printed, for a person reading a failure. */

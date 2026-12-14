@@ -14,7 +14,7 @@ description = "Saving the files a person hands to an agent, privately, for the D
 
 [target.'cfg(unix)'.dependencies]
 # The open flags, `openat` and `fchmod` the start-time pass walks by
-# (`tighten.rs`).
+# (`tighten.rs`), and the walk that opens a person's file (`open_under.rs`).
 libc = "0.2"
 
 [dev-dependencies]

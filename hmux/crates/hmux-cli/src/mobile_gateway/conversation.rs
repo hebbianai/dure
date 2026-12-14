@@ -196,6 +196,8 @@ pub(super) fn conversation_transcript(
                 request.limit,
                 request.after.as_ref(),
                 FrameLimits::default().max_frame_bytes,
+                // A server reads no pictures attached as files yet (#1749).
+                None,
                 read_this_users_transcript,
             ),
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
@@ -423,6 +425,7 @@ mod tests {
             None,
             None,
             FrameLimits::default().max_frame_bytes,
+            None,
             |_, _, _| Ok(transcript(&texts).into()),
         );
         let mut written = Vec::new();

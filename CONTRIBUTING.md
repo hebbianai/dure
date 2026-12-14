@@ -345,6 +345,9 @@ independently, and every reader refuses a list longer than its own limit.
   readers learn the larger limit first, and builds advertise more only once those
   readers are in use. The pull request that raises it names the oldest release
   that breaks.
+- A change that an older reader can't read adds a compatibility note to
+  `scripts/lib/release-notes.mjs`. The first release that has the change then
+  says in its notes who must restart or update.
 - A new subsystem takes one capability and negotiates its finer features inside
   its own contract, as `phone_hub.v1` does and the planned `team.v1` will. A new
   feature of an existing operation takes its own capability only when an older
