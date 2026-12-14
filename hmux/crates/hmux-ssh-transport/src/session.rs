@@ -19,7 +19,8 @@ use crate::route::{
 };
 use russh::client::{Handle, Msg};
 use russh::keys::{
-    Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
+    Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
+    decode_secret_key,
 };
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use std::borrow::Cow;
@@ -149,6 +150,42 @@ pub enum SshAuthentication {
     /// Sign through the agent selected by `SSH_AUTH_SOCK`.
     Agent,
     Password(String),
+}
+
+/// Which credential a connection authenticates with, without its secret: the
+/// public key's fingerprint for a private key, the method otherwise.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum CredentialIdentity {
+    PublicKey(String),
+    /// A key this transport cannot read. Its open fails before it can
+    /// authenticate, so it never leaves a connection to share.
+    UnreadableKey,
+    Agent,
+    Password,
+}
+
+impl SshAuthentication {
+    /// Which credential this is. An OpenSSH key keeps its public half in the
+    /// clear, so even an encrypted one is read without its passphrase; a key
+    /// in another format is decoded for it.
+    pub(crate) fn identity(&self) -> CredentialIdentity {
+        match self {
+            Self::PrivateKey {
+                openssh_pem,
+                passphrase,
+            } => PrivateKey::from_openssh(openssh_pem)
+                .map(|key| key.public_key().clone())
+                .or_else(|_| {
+                    decode_secret_key(openssh_pem, passphrase.as_deref())
+                        .map(|key| key.public_key().clone())
+                })
+                .map_or(CredentialIdentity::UnreadableKey, |key| {
+                    CredentialIdentity::PublicKey(key.fingerprint(HashAlg::Sha256).to_string())
+                }),
+            Self::Agent => CredentialIdentity::Agent,
+            Self::Password(_) => CredentialIdentity::Password,
+        }
+    }
 }
 
 impl fmt::Debug for SshAuthentication {
@@ -1042,6 +1079,54 @@ mod tests {
             SshAuthentication::Password("test-only".to_string()),
             HostKeyPolicy::pinned(["SHA256:test".to_string()]),
         )
+    }
+
+    fn private_key() -> (SshAuthentication, String) {
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("client key");
+        let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+        let openssh_pem = key
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .expect("client key encodes")
+            .to_string();
+        (
+            SshAuthentication::PrivateKey {
+                openssh_pem,
+                passphrase: None,
+            },
+            fingerprint,
+        )
+    }
+
+    /// A key is known by its public fingerprint alone; a credential without a
+    /// key, by its method.
+    #[test]
+    fn a_credential_is_identified_by_its_public_key_or_its_method() {
+        let (first, fingerprint) = private_key();
+        let (second, _) = private_key();
+        assert_eq!(first.identity(), CredentialIdentity::PublicKey(fingerprint));
+        assert_eq!(first.identity(), first.clone().identity());
+        assert_ne!(first.identity(), second.identity());
+
+        assert_eq!(
+            SshAuthentication::PrivateKey {
+                openssh_pem: "not a key".to_string(),
+                passphrase: None,
+            }
+            .identity(),
+            CredentialIdentity::UnreadableKey
+        );
+        assert_eq!(
+            SshAuthentication::Agent.identity(),
+            CredentialIdentity::Agent
+        );
+        assert_eq!(
+            SshAuthentication::Password("one".to_string()).identity(),
+            SshAuthentication::Password("two".to_string()).identity()
+        );
+        assert_ne!(
+            SshAuthentication::Agent.identity(),
+            SshAuthentication::Password("one".to_string()).identity()
+        );
     }
 
     #[test]

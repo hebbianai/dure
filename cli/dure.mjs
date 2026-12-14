@@ -14,20 +14,21 @@ import {
   mkdirSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, dirname, isAbsolute, relative, sep, resolve as resolvePath } from "node:path";
+import { basename, join, dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
+import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { hasLaunchSelection, invalidLaunchSelection, RUN_LAUNCH_SELECTION_HELP } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
-import { agentDisplayName, agentPlacement, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
@@ -1127,137 +1128,6 @@ async function sendText(
 }
 
 // ---------- 명령 ----------
-
-/** A managed Session is authoritative; hints cannot replace an unknown owner. */
-function resolveSelf(reg, opts) {
-  const managed = process.env.HMUX_SESSION_ID;
-  const legacy = process.env.HEBBIAN_SESSION;
-  if (managed && legacy && managed !== legacy) {
-    failWhoami("dure_whoami_session_conflict", "Managed and legacy session identities disagree. Inspect the current session; no agent was selected.", opts.json);
-  }
-  const sess = managed || legacy;
-  const unique = (matches, source) => {
-    if (matches.length !== 1) {
-      failWhoami(`dure_whoami_${source}_${matches.length === 0 ? "unregistered" : "ambiguous"}`,
-        `Could not identify one agent from ${source}. Check dure diagnostics --json and dure ls; no other identity was substituted.`, opts.json);
-    }
-    return { agent: matches[0], source };
-  };
-  if (sess) {
-    return unique(agentsInSession(reg, sess), "session");
-  }
-  if (opts.agent) return unique(matchingAgents(reg, opts.agent), "explicit_agent");
-  if (process.env.HEBBIAN_AGENT) {
-    return unique(reg.agents.filter(
-      (x) =>
-        x.name === process.env.HEBBIAN_AGENT ||
-        agentDisplayName(x) === process.env.HEBBIAN_AGENT,
-    ), "legacy_agent");
-  }
-  const cwd = process.cwd();
-  const candidates = reg.agents.filter((agent) => {
-    if (typeof agent.worktree !== "string" || !isAbsolute(agent.worktree)) return false;
-    const child = relative(agent.worktree, cwd);
-    return child === "" || (!isAbsolute(child) && child !== ".." && !child.startsWith(`..${sep}`));
-  });
-  const depth = Math.max(...candidates.map((agent) => resolvePath(agent.worktree).length));
-  return unique(candidates.filter((agent) => resolvePath(agent.worktree).length === depth), "worktree");
-}
-
-function failWhoami(code, message, json) {
-  if (json) {
-    process.stderr.write(
-      `${JSON.stringify({ schemaVersion: 1, code, message })}\n`,
-    );
-    throw new CommandExit(1);
-  }
-  fail(`${code}: ${message}`);
-}
-
-function resolveStrictSessionIdentity(reg, sessionId, json) {
-  if (
-    typeof sessionId !== "string" ||
-    sessionId !== sessionId.trim() ||
-    !sessionId ||
-    Buffer.byteLength(sessionId, "utf8") > 512 ||
-    /[\u0000-\u001f\u007f]/.test(sessionId) ||
-    !Array.isArray(reg?.agents)
-  ) {
-    failWhoami(
-      "dure_whoami_strict_session_invalid",
-      "strict whoami requires one canonical session ID and a valid registry",
-      json,
-    );
-  }
-  const matches = reg.agents.filter((agent) => agent?.sessionId === sessionId);
-  // No match means this session is not an agent at all — a plain shell pane,
-  // or a terminal the user opened. That is a different answer from "more than
-  // one agent claims this session", and only the latter is unsafe to resolve.
-  if (matches.length === 0) {
-    failWhoami(
-      "dure_whoami_strict_session_unregistered",
-      `no registry agent owns this session: ${sessionId}`,
-      json,
-    );
-  }
-  if (matches.length !== 1) {
-    failWhoami(
-      "dure_whoami_strict_session_ambiguous",
-      `strict whoami requires exactly one registry session: ${sessionId}`,
-      json,
-    );
-  }
-  const agent = matches[0];
-  if (agent.kind !== "pty") {
-    failWhoami(
-      "dure_whoami_strict_transport_unsupported",
-      "strict whoami only accepts a local pty agent identity",
-      json,
-    );
-  }
-  if (
-    typeof agent.id !== "string" ||
-    !/^agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(agent.id) ||
-    reg.agents.filter((candidate) => candidate?.id === agent.id).length !== 1
-  ) {
-    failWhoami(
-      "dure_whoami_strict_agent_id_invalid",
-      "strict whoami requires one unique canonical stable agent ID",
-      json,
-    );
-  }
-  return agent;
-}
-
-function cmdWhoami(reg, opts) {
-  const strict = opts.strictSession !== undefined;
-  const { agent, source } = strict
-    ? { agent: resolveStrictSessionIdentity(reg, opts.strictSession, opts.json), source: "strict_session" }
-    : resolveSelf(reg, opts);
-  const displayName = agentDisplayName(agent);
-  if (opts.json) {
-    process.stdout.write(
-      JSON.stringify(
-        {
-          id: agent.id ?? null,
-          displayName,
-          name: agent.name,
-          project: agent.project,
-          provider: agent.provider,
-          sessionId: agent.sessionId,
-          worktree: agent.worktree,
-          branch: agent.branch,
-          source,
-          ...(strict ? { kind: agent.kind } : {}),
-        },
-        null,
-        2,
-      ) + "\n",
-    );
-    return;
-  }
-  process.stdout.write(displayName + "\n");
-}
 
 // A blank screen is a successful read, but empty output alone cannot be told
 // apart from an unreadable session. Hmux names the blank screen's geometry;
@@ -4176,25 +4046,6 @@ done resolves the exact generation of the current managed Hmux worker Session an
 show reads existing receipts without inferring Hmux Session state.
 done and show accept no Session or provider identities as flags.`;
 
-const WHOAMI_HELP = `dure whoami — print the current agent's latest IDE identity
-
-Usage:
-  dure whoami              Print only the latest display name
-  dure whoami --json       Print display name and stable identity fields
-  dure whoami --agent NAME Resolve an agent explicitly when run outside its pane
-  dure whoami --json --strict-session ID
-                           Require one unique local registry session and stable ID
-
-The command identifies the current agent by HMUX_SESSION_ID (or the legacy
-HEBBIAN_SESSION), then reads the latest Dure registry. A missing or ambiguous
-session owner fails; it never substitutes an agent from the working directory.
-Outside a session, --agent, a unique legacy name or the unique nearest worktree
-can identify an agent. JSON includes source: session, strict_session,
-explicit_agent, legacy_agent or worktree. Renaming changes only the
-display name. It does not move the worktree, rename the branch, restart the
-provider, or change the session ID. HMUX_SESSION_NAME remains the launch-time
-value because a running process environment cannot be rewritten.`;
-
 const LOGS_HELP = `dure logs — dump an agent's terminal scrollback
 
 Usage:
@@ -4847,7 +4698,7 @@ async function main() {
       break;
     case "whoami":
     case "name":
-      cmdWhoami(reg, opts);
+      runWhoamiCommand(reg, opts, { fail });
       break;
     case "skills":
       cmdSkills(reg, opts.rest[0], opts);

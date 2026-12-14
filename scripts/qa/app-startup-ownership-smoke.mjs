@@ -1,7 +1,7 @@
 // Exercise the production ownership modules without compiling or launching Tauri.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureHeadroom } from "../lib/build-storage-admission.mjs";
@@ -104,7 +104,6 @@ ${["process_liveness", "app_channel", "app_instance", "dure_backend_coordinator"
   const environment = {
     ...process.env,
     ...rustToolchainTestEnvironment(),
-    CARGO_HOME: process.env.CARGO_HOME || join(homedir(), ".cargo"),
     CARGO_TARGET_DIR: join(root, "target"),
     CARGO_TERM_PROGRESS_WHEN: "never",
     CARGO_TERM_COLOR: "never",
