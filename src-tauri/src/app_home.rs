@@ -45,6 +45,16 @@ pub fn app_root_resolution() -> Result<(PathBuf, AppRootSource), String> {
     Ok((app_root_under(&home), AppRootSource::Renamed))
 }
 
+/// Keep the app root at `path` private to this account before anything is
+/// put in it, through its one owner
+/// (`dure_session_runtime::application_home`): created owner-only when it is
+/// missing, made owner-only when this account owns it, refused when another
+/// account does, and a link left to its target.
+pub(crate) fn ensure_app_root(path: &Path) -> std::io::Result<()> {
+    dure_session_runtime::application_home::ensure_application_home(path)?;
+    Ok(())
+}
+
 /// The app root this account has when nothing overrides it: under the home
 /// directory the system records for the account, not under `$HOME`. A test
 /// root sets `HOME` as well as `DURE_HOME`, so only the account's own record

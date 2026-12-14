@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { requestAppControl } from "../cli/lib/app-control-client.mjs";
 import { parseClientPresentationCommand } from "../cli/lib/client-presentation-command.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
+import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { dispatchCliPaneActionRequest } from "../src/lib/cli/cliPaneActions";
 import { dispatchCliDesktopPaneRequest } from "../src/lib/cli/cliDesktopPaneLifecycle";
 import { chatPaneActionEntry } from "../src/lib/workspace/pane/chatPaneActions";
@@ -618,6 +621,43 @@ describe("Dure connected-client project registration", () => {
     expect(text.code).toBe(1);
     expect(text.stdout).toContain("requested but not performed");
     expect(text.stdout).toContain(report.backendProject.registerCommand);
+  });
+
+  it("--register-backend registers an SSH folder through the backend profile that reaches its app host", async () => {
+    const path = "/srv/operations";
+    const projectId = `project-${createHash("sha256").update(path).digest("hex").slice(0, 12)}`;
+    const sshRegistration = { ...registration, hostId: "ssh-1", project: { id: "proj-ssh", name: "operations", path, kind: "ssh", sshHostId: "ssh-1" } };
+    const appHost = { id: "ssh-1", name: "Build box", host: "remote.example.test", port: 22, user: "dure", auth: "key" };
+    const fixture = await fixtureClient(
+      ({ url }) => ({ status: 200, body: url === "/ssh/hosts/get" ? { ok: true, host: appHost } : { ok: true, registration: sshRegistration } }),
+      ["project_registration.add_v1", "ssh_hosts.get_v1"],
+    );
+    // The profile `dure backend install remote-build --host ssh-1` pins: the
+    // app host's destination, and an `ssh` stub answering as its backend.
+    const backend = installRemoteBackendFixture(join(fixture.home, ".dure"), [], {
+      capabilities: ["projects.register", "projects.resolve"],
+      results: {
+        "projects.resolve": { schemaVersion: 1, project: null, root: null },
+        "projects.register": { schemaVersion: 1, project: { id: projectId, displayName: "operations",
+          rootId: `root_${"0".repeat(32)}`, repositoryId: `repo_${"0".repeat(32)}` } },
+      },
+    });
+    const environment = { ...fixture.environment, PATH: `${backend.bin}:${process.env.PATH}`,
+      DURE_SESSION_REQUEST_LOG: backend.requestLog,
+      DURE_BACKEND_SSH_REFERENCE_PROFILE: "remote-build", DURE_BACKEND_KNOWN_HOSTS_FILE: backend.knownHostsFile };
+    const result = await runCli(["client", "project", "add", path, "--host", "ssh-1", "--register-backend", "--json"], environment);
+    expect(result.code, result.stderr || result.stdout).toBe(0);
+    expect(fixture.requests.map(({ url, body }) => [url, body])).toEqual([
+      ["/project/add", { hostId: "ssh-1", path }],
+      ["/ssh/hosts/get", { hostId: "ssh-1" }],
+    ]);
+    const backendRequests = readFileSync(backend.requestLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(backendRequests.map(({ operation }) => operation)).toEqual(["projects.resolve", "projects.register", "projects.resolve"]);
+    expect(backendRequests[1].body).toEqual({ schemaVersion: 1, projectId, displayName: "operations", root: path });
+    expect(JSON.parse(result.stdout).backendProject).toEqual({
+      state: "registered", backendProfileId: "remote-build", executionHost: "local", projectId, root: path,
+      registration: "created", scheduleArguments: ["--project", projectId, "--backend", "remote-build"],
+    });
   });
 
   it("leaves the default path untouched: no flag means no backend write and exit 0", async () => {

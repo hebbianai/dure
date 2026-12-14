@@ -68,19 +68,18 @@ export function TeamFlowsSource({
 		return () => made.dispose();
 	}, [joinCalls]);
 	const workspaceCalls = calls?.workspace;
+	// The store now: what the hub hosts stays listed while another comes.
+	const current = useRef(store);
+	current.current = store;
 	const half = useMemo(
 		() =>
-			store && workspaceCalls
-				? createWorkspaceHalf(
-						workspaceCalls,
-						(organization) => void store.refresh(organization),
-					)
-				: undefined,
-		[workspaceCalls, store],
+			workspaceCalls &&
+			createWorkspaceHalf(workspaceCalls, (organization) => void current.current?.refresh(organization)),
+		[workspaceCalls],
 	);
 	useEffect(() => {
-		void half?.refresh();
-	}, [half]);
+		if (store) void half?.refresh();
+	}, [half, store]);
 
 	const joined = useSyncExternalStore(
 		useCallback(
@@ -100,12 +99,12 @@ export function TeamFlowsSource({
 	const workspaces = useMemo(
 		() =>
 			state
-				? flowsWorkspaces(state.workspaces).map((workspace) => ({
+				? flowsWorkspaces(state.workspaces, hosting?.hosted).map((workspace) => ({
 						...workspace,
 						stranded: hosting?.forgettable.get(workspace.id),
 					}))
 				: [],
-		[state, hosting?.forgettable],
+		[state, hosting?.forgettable, hosting?.hosted],
 	);
 
 	// A join that ended in a workspace the store does not hold yet: the

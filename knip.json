@@ -32,8 +32,6 @@
 				"ditto",
 				"hdiutil",
 				"osacompile",
-				"osascript",
-				"screencapture",
 				"rustc",
 				"rustup",
 				"cc",

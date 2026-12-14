@@ -379,9 +379,11 @@ usage limit or signed out leaves it unread. When you need to know, send it with
 `--track` and wait for the read (Track a sent message, below) instead of asking
 for a "received" reply or sending twice.
 
-Every `send` starts with a header the CLI builds from the Session it runs in:
-`[dure send · from AGENT]` inside a registered Agent's managed Session, and
-`[dure send · unregistered]` anywhere else. It cannot be turned off; `--from
+Every `send` starts with a header the CLI builds from the Agent it runs for:
+`[dure send · from AGENT]` in an Agent's managed Session or a Chat agent's tool
+shell, and `[dure send · unregistered]` anywhere else. AGENT is the name the app's
+Agent list shows; where no app lists Agents, as on a backend without the app, it is
+the name of the Run that started the Agent, when its backend has one. It cannot be turned off; `--from
 NAME` only adds a self-chosen ` · label NAME` inside it. A `--track` message
 carries the header as its title and keeps its body exact. A provider command
 such as `/compact`, input whose first word is `/name`, is sent exactly as
@@ -505,6 +507,9 @@ When the target's wake is held, the JSON adds `diagnostic` with the same note
 the text output prints; the message stays in the inbox, so do not resend.
 A refusal naming `session_dispatch_unassigned` means the target is live but has
 not opened its durable inbox yet; nothing was sent, so reach it without `--track`.
+A Chat agent found by Run name or Agent ID has no inbox either: `--track` and
+`--replaces` refuse it. A plain send's receipt says sent, steered or queued; read
+the reply with `dure transcript AGENT_ID`.
 A send whose backend stored the message but answered too late, or not at all, is
 read back once and reported accepted. A send the backend refused without storing
 the message fails with `message_submission_refused` and its refusal code, keeps no

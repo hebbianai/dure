@@ -50,6 +50,7 @@ pub enum ProviderRuntimeIntegrationContractErrorV1 {
     InvalidNotificationCommand,
     InvalidSettingsPath,
     InvalidWrapperPath,
+    InvalidHookExecutable,
 }
 
 const CODEX_SESSION_START_MATCHER: &str = "startup|resume|clear";
@@ -64,6 +65,9 @@ impl fmt::Display for ProviderRuntimeIntegrationContractErrorV1 {
             Self::InvalidNotificationCommand => "provider runtime notification command is invalid",
             Self::InvalidSettingsPath => "provider runtime settings path is invalid",
             Self::InvalidWrapperPath => "provider runtime wrapper path is invalid",
+            Self::InvalidHookExecutable => {
+                "managed provider hook executables must be absolute UTF-8 paths without control characters"
+            }
         })
     }
 }
@@ -155,6 +159,104 @@ pub fn codex_lifecycle_hook_arguments_v1(
     ])
 }
 
+/// The managed Claude settings: every hook event runs `hook_command`, which
+/// hands the event to the Host's state-report broker. The app and a backend
+/// without one publish the same settings, each with its own hook.
+pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value {
+    let hook_group = || {
+        serde_json::json!([{ "hooks": [{
+            "type": "command",
+            "command": hook_command,
+            "args": ["claude", "--managed-direct", "--terminal-events"],
+            "timeout": 3,
+        }] }])
+    };
+    serde_json::json!({
+        "hooks": {
+            "SessionStart": hook_group(),
+            "UserPromptSubmit": hook_group(),
+            "PreToolUse": hook_group(),
+            // The permission prompt's content: tool, input and offered
+            // answers. It only reports; it never answers the prompt.
+            "PermissionRequest": hook_group(),
+            "Stop": hook_group(),
+            // A turn that ends on an API error fires StopFailure instead of
+            // Stop; a failed sign-in is the one the Host must show.
+            "StopFailure": hook_group(),
+            "Notification": hook_group(),
+        },
+    })
+}
+
+/// The hook Claude runs on a Unix host: the control plane at `control_plane`,
+/// told which `hmux-runtime` broker decides its events (#1277). The runtime
+/// goes in its own line so the `exec` line stays the one readers of this file
+/// match. It needs no `PATH`.
+pub fn claude_native_hook_shim_v1(
+    control_plane: &Path,
+    hmux_runtime: &Path,
+) -> Result<Vec<u8>, ProviderRuntimeIntegrationContractErrorV1> {
+    Ok(format!(
+        "#!/bin/sh\nexport DURE_HMUX_RUNTIME_EXECUTABLE={}\nexec {} managed-claude-hook\n",
+        crate::shell_words::quote(absolute_executable(hmux_runtime)?),
+        crate::shell_words::quote(absolute_executable(control_plane)?),
+    )
+    .into_bytes())
+}
+
+/// The file of the app's managed Codex notify hook. A person's own notify
+/// chain read from Codex's config never includes it.
+pub const CODEX_NOTIFY_SCRIPT_FILE_V1: &str = "managed-codex-notify.sh";
+
+/// The owner-only wrapper that runs a person's own Codex `notify` argv after
+/// the managed reporter, with the original Codex JSON as its last argument.
+/// The argv stays out of the launch command and Host discovery records.
+pub const CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1: &str = "#!/bin/sh\n# Dure managed Codex user notify chain — content addressed\nexec __DURE_NOTIFY_ARGV__ \"$@\"\n";
+
+/// The user notify wrapper for `chain`, and its content address, which names
+/// its file so that different chains never race on one path.
+pub fn codex_user_notify_wrapper_v1(chain: &[String]) -> (String, Vec<u8>) {
+    use sha2::{Digest, Sha256};
+    let serialized = serde_json::to_vec(chain).expect("a string list serializes");
+    let digest = format!("{:x}", Sha256::digest(&serialized));
+    let argv = crate::shell_words::join(chain);
+    let contents = CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1.replacen("__DURE_NOTIFY_ARGV__", &argv, 1);
+    (digest, contents.into_bytes())
+}
+
+/// The launcher a native Codex terminal starts through on a Unix host. It
+/// receives the provider executable first, keeping the pinned program, and
+/// runs it under the control plane's Codex driver, which reports lifecycle to
+/// the `hmux-runtime` broker. Codex's `notify` carries only the person's own
+/// chain, through its wrapper. The app and a backend without one publish the
+/// same launcher, each with its own executables.
+pub fn codex_native_launcher_v1(
+    control_plane: &Path,
+    hmux_runtime: &Path,
+    user_notify: Option<&Path>,
+) -> Result<Vec<u8>, ProviderRuntimeIntegrationContractErrorV1> {
+    let notify = user_notify
+        .map(absolute_executable)
+        .transpose()?
+        .into_iter()
+        .collect::<Vec<_>>();
+    let notification = serde_json::to_string(&notify)
+        .map_err(|_| ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)?;
+    Ok(format!(
+        "#!/bin/sh\nprovider_executable=$1\nshift\nexec {} codex-native-driver --runtime {} -- \"$provider_executable\" -c {} \"$@\"\n",
+        crate::shell_words::quote(absolute_executable(control_plane)?),
+        crate::shell_words::quote(absolute_executable(hmux_runtime)?),
+        crate::shell_words::quote(&format!("notify={notification}")),
+    )
+    .into_bytes())
+}
+
+fn absolute_executable(path: &Path) -> Result<&str, ProviderRuntimeIntegrationContractErrorV1> {
+    path.to_str()
+        .filter(|path| valid_bounded_value(path) && Path::new(path).is_absolute())
+        .ok_or(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
+}
+
 /// Whether `value` names an app channel, which is also a directory name.
 pub fn is_app_channel_name_v1(value: &str) -> bool {
     !value.is_empty()
@@ -234,6 +336,54 @@ mod tests {
             document.validate(),
             Err(ProviderRuntimeIntegrationContractErrorV1::InvalidNotificationCommand)
         );
+    }
+
+    #[test]
+    fn claude_settings_send_every_managed_event_to_the_one_hook() {
+        let settings = claude_managed_hook_settings_v1("/managed/hook.sh");
+        let hooks = settings["hooks"].as_object().unwrap();
+        assert_eq!(
+            hooks.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "Notification",
+                "PermissionRequest",
+                "PreToolUse",
+                "SessionStart",
+                "Stop",
+                "StopFailure",
+                "UserPromptSubmit",
+            ]
+        );
+        for group in hooks.values() {
+            assert_eq!(group[0]["hooks"][0]["command"], "/managed/hook.sh");
+            assert_eq!(group[0]["hooks"][0]["timeout"], 3);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_hook_shim_quotes_both_executables_and_refuses_relative_ones() {
+        let shim = claude_native_hook_shim_v1(
+            Path::new("/opt/dure's/bin/dure-control-plane"),
+            Path::new("/opt/dure's/bin/hmux-runtime"),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(shim).unwrap(),
+            "#!/bin/sh\n\
+             export DURE_HMUX_RUNTIME_EXECUTABLE='/opt/dure'\"'\"'s/bin/hmux-runtime'\n\
+             exec '/opt/dure'\"'\"'s/bin/dure-control-plane' managed-claude-hook\n"
+        );
+        for (control_plane, hmux_runtime) in [
+            ("relative/dure-control-plane", "/bin/hmux-runtime"),
+            ("/bin/dure-control-plane", "relative/hmux-runtime"),
+            ("/bin/dure-control-plane", "/bin/hmux\nruntime"),
+        ] {
+            assert_eq!(
+                claude_native_hook_shim_v1(Path::new(control_plane), Path::new(hmux_runtime)),
+                Err(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
+            );
+        }
     }
 
     #[test]

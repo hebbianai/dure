@@ -1,0 +1,117 @@
+/**
+ * What the chat says about its states, in the person's language: why it
+ * waits or falls back to the terminal, what the agent raised, and the
+ * composer's one line of feedback (a problem with the prompt or a picture,
+ * or why a prompt came back).
+ */
+
+import type { AttentionNotice, ChatFallback, ChatWait } from "./chat";
+import type { PromptProblem, ReturnReason } from "./chatQueue";
+import type { ComposerPictureProblem } from "./composerPictures";
+import { t } from "./i18n";
+import { MAX_PROMPT_PICTURES } from "./promptPictures";
+
+export type ComposerNote =
+  | { readonly kind: "problem"; readonly problem: PromptProblem }
+  | { readonly kind: "picture"; readonly problem: ComposerPictureProblem }
+  | { readonly kind: "returned"; readonly reason: ReturnReason };
+
+export const WAIT_TEXT: Record<ChatWait, string> = {
+  conversation_unknown: "chat.wait.conversationUnknown",
+  transcript_unavailable: "chat.wait.transcriptUnavailable",
+  probe_timeout: "chat.wait.unreachable",
+  unavailable: "chat.wait.unreachable",
+  unreachable: "chat.wait.unreachable",
+  no_answer: "chat.wait.noAnswer",
+  session_not_found: "chat.wait.sessionNotFound",
+  unknown: "chat.wait.unknown",
+};
+
+/** The fallback's one line, also shown by the caller as it switches to Terminal. */
+export const FALLBACK_TEXT: Record<ChatFallback, string> = {
+  update_phone: "chat.fallback.updatePhone",
+  update_server: "chat.fallback.updateServer",
+  not_available: "chat.fallback.notAvailable",
+};
+
+function returnedText(reason: ReturnReason): string {
+  switch (reason) {
+    case "identity_changed":
+      return t("chat.returned.identityChanged");
+    case "input_draft_pending":
+      return t("chat.returned.inputDraftPending");
+    case "uncertain":
+      return t("chat.returned.uncertain");
+    case "unsupported_runtime":
+    case "remote_unsupported":
+      return t("chat.fallback.notAvailable");
+    case "unavailable":
+    case "session_not_found":
+      return t("chat.returned.unavailable");
+    case "conversation_unknown":
+      return t("chat.returned.conversationUnknown");
+    case "invalid_request":
+      return t("chat.returned.invalid");
+    case "pictures_lost":
+      return t("chat.returned.picturesLost");
+    case "uncertain_pictures_lost":
+      return t("chat.returned.uncertainPicturesLost");
+    default:
+      return t("chat.returned.notSent");
+  }
+}
+
+/** Why a picture was not added to the composer. */
+function pictureProblemText(problem: ComposerPictureProblem): string {
+  switch (problem) {
+    case "type":
+      return t("chat.pictures.problem.type");
+    case "size":
+      return t("chat.pictures.problem.size");
+    case "count":
+      return t("chat.problem.pictures", { limit: MAX_PROMPT_PICTURES });
+    case "unreadable":
+      return t("chat.pictures.problem.unreadable");
+    case "unavailable":
+      return t("chat.pictures.unavailable");
+  }
+}
+
+export function noteText(note: ComposerNote | undefined): string {
+  if (!note) return "";
+  switch (note.kind) {
+    case "problem":
+      return problemText(note.problem);
+    case "picture":
+      return pictureProblemText(note.problem);
+    case "returned":
+      return returnedText(note.reason);
+  }
+}
+
+/** The line above the composer for what the agent raised in its terminal. */
+export function attentionNoticeText(notice: AttentionNotice): string {
+  switch (notice.kind) {
+    case "error":
+      return t("chat.attention.error");
+    case "held_prompts":
+      return notice.count === 1
+        ? t("chat.attention.heldPrompts.one")
+        : t("chat.attention.heldPrompts.other", { n: notice.count });
+    case "asking":
+      return t("chat.attention.asking");
+  }
+}
+
+function problemText(problem: PromptProblem): string {
+  switch (problem.kind) {
+    case "empty":
+      return "";
+    case "control":
+      return t("chat.problem.control");
+    case "too_long":
+      return t("chat.problem.tooLong", { bytes: problem.bytes, limit: problem.limit });
+    case "pictures":
+      return t("chat.problem.pictures", { limit: problem.limit });
+  }
+}

@@ -22,6 +22,7 @@ pub mod alerts;
 mod allow;
 pub mod app_host;
 mod attach;
+mod attached_pictures;
 pub mod attention;
 pub mod catalog;
 pub mod conversation;

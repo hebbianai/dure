@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.121"
+version = "0.2.123"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -116,6 +116,8 @@ dure-private-files = { path = "../crates/dure-app/private-files" }
 # follows its conversation views and the hub share (`src/conv`). The app
 # library is Unix-only, so Windows does not compile them.
 dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
+# Reading backend profiles and reaching their backends (`src/dure_backend_transport.rs`).
+dure-backend-client = { path = "../crates/dure-app/backend-client" }
 dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
@@ -181,11 +183,16 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 objc2-user-notifications = "0.3.2"
 
 [dev-dependencies]
-# The team space's end-to-end test runs a relay of its own (team/e2e_tests.rs).
+# The team space's tests run a relay of their own (team/e2e_tests.rs and
+# team/core_host.rs), and a host on it: `memory` is the team core's own store in
+# memory, and the rest of that host is dure-team-qa's.
 dure-relay = { path = "../crates/dure-relay" }
+dure-team = { path = "../crates/dure-app/team", features = ["memory"] }
+dure-team-qa = { path = "../crates/dure-team-qa" }
 tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(unix)'.dev-dependencies]
+dure-backend-client = { path = "../crates/dure-app/backend-client", features = ["test-support"] }
 hmux-host = { path = "../hmux/crates/hmux-host", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]

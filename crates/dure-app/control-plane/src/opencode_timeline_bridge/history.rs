@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::sync::Mutex as StdMutex;
 
 use dure_provider_profile::transcript::{
-    BackendActivityPage, ConversationRecord, ConversationTurnRole, Prepended,
+    BackendActivityPage, CompactionTrigger, ConversationRecord, ConversationTurnRole, Prepended,
     ProviderConversationActivity, ProviderToolState, ProviderTranscriptEntry, ToolEvent,
     bounded_input,
 };
@@ -351,6 +351,11 @@ pub(super) async fn history_page(
         if let (Some(oldest), Some(cursor)) = (read.messages.first(), pages.next_cursor()) {
             lock(places).record(created_at_ms(oldest)?, cursor);
         }
+        // A page is read newest first, so a summary comes before the message
+        // that says what set its compaction off.
+        for message in &read.messages {
+            turns.note_compaction(message);
+        }
         for message in read.messages.iter().rev() {
             let created = created_at_ms(message)?;
             if newer.is_some_and(|newer| created > newer) {
@@ -398,7 +403,8 @@ fn cursor(place: Option<i64>) -> Result<Option<u64>, CommandError> {
 }
 
 /// What one message says that a history page shows, from the same projection
-/// that turns it into timeline rows: its text and its tool calls, in order.
+/// that turns it into timeline rows: its text, its tool calls and a
+/// compaction's summary, in order.
 fn message_records(
     message: &Value,
     turns: &mut Turns,
@@ -406,6 +412,23 @@ fn message_records(
     Ok(message_items(message, turns)?
         .into_iter()
         .filter_map(|item| match item.body {
+            AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                if kind == AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1 =>
+            {
+                let summary = serde_json::from_value::<AgentConversationSummaryV1>(value).ok()?;
+                Some(ConversationRecord {
+                    entry: Some(ProviderTranscriptEntry::conversation_summary(
+                        summary.markdown,
+                        chrono::DateTime::from_timestamp_millis(item.created_at_ms)
+                            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+                        summary.trigger.map(|trigger| match trigger {
+                            AgentCompactionTriggerV1::Manual => CompactionTrigger::Manual,
+                            AgentCompactionTriggerV1::Auto => CompactionTrigger::Auto,
+                        }),
+                    )),
+                    tool_events: Vec::new(),
+                })
+            }
             AgentTimelineItemBodyV1::Message { role, markdown } if !markdown.trim().is_empty() => {
                 Some(ConversationRecord {
                     entry: Some(ProviderTranscriptEntry::new(

@@ -68,6 +68,7 @@ use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
 use provider_prompt::{AskedRequest, ProviderPrompt};
+use reported_prompt::PromptRequest;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
 
@@ -1873,7 +1874,7 @@ impl TerminalReplay {
         };
         // Where the program decides, a prompt it shows no request for has
         // none.
-        let asked = match seen.approval_request.as_ref() {
+        let asked = match seen.request() {
             None if prompt_shown.is_none() || seen.attention == AgentRuntimeAttention::None => {
                 AskedRequest::Continued
             }
@@ -2250,7 +2251,7 @@ impl TerminalReplay {
     fn fold_agent_runtime_observation_with_request(
         &mut self,
         observation: AgentRuntimeObservation,
-        asked: AskedRequest<'_>,
+        asked: AskedRequest,
         turn_completed: bool,
         acknowledges_input: bool,
         now: Instant,
@@ -2260,15 +2261,6 @@ impl TerminalReplay {
             .agent_runtime_state
             .as_ref()
             .filter(|current| current.attention == observation.attention);
-        let approval_request = match observation.attention {
-            AgentRuntimeAttention::ApprovalRequired => match asked {
-                AskedRequest::Is(request) => request.cloned().map(Box::new),
-                AskedRequest::Continued => {
-                    continued.and_then(|current| current.approval_request.clone())
-                }
-            },
-            _ => None,
-        };
         // A failure belongs to the error episode it arrived with: the
         // episode's idle reports keep it, and any other attention or a new
         // turn ends both.
@@ -2286,9 +2278,17 @@ impl TerminalReplay {
         // Each request a provider reports is its own prompt, even one that
         // reads the same as the last (the same command run twice). Only a
         // report without content, such as the provider's own notice of the
-        // prompt it already described, continues the pending approval.
+        // prompt it already described, continues the pending one.
         let replaces_request = matches!(asked, AskedRequest::Is(_))
-            && continued.is_some_and(|current| current.approval_request.is_some());
+            && continued.is_some_and(|current| PromptRequest::of_projection(current).is_some());
+        // A request rides only beside the attention it asks for, and a
+        // question not beside a gate, which is its own prompt.
+        let request = match asked {
+            AskedRequest::Is(request) => request,
+            AskedRequest::Continued => continued.and_then(PromptRequest::of_projection),
+        }
+        .filter(|request| request.attention() == observation.attention && startup_gate.is_none());
+        let (approval_request, question_request) = PromptRequest::projected(request);
         let unchanged = self.agent_runtime_state.as_ref().is_some_and(|current| {
             current.lifecycle == observation.lifecycle
                 && current.activity == observation.activity
@@ -2298,6 +2298,7 @@ impl TerminalReplay {
                 && current.scheduled_only == observation.scheduled_only
                 && current.progress == progress
                 && current.approval_request == approval_request
+                && current.question_request == question_request
                 && current.turn_failure == turn_failure
                 && current.startup_gate == startup_gate
                 && !replaces_request
@@ -2362,6 +2363,7 @@ impl TerminalReplay {
             background_work: observation.background_work,
             scheduled_only: observation.scheduled_only,
             approval_request,
+            question_request,
             held_prompts: self.held_prompts_projection(observation.lifecycle),
             turn_failure,
             startup_gate,

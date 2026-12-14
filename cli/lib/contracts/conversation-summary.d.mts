@@ -14,6 +14,11 @@ export function readConversationSummary<Body extends { readonly type: string }>(
   body: Body,
 ): Body | ConversationSummaryBody;
 
+/** A command the person typed, when they told it more than its name. */
+export function commandWithInstructions(
+  command: string | undefined,
+): string | undefined;
+
 /** The fields of a timeline row's item the rule reads. */
 export interface SummarizedPromptItem {
   readonly clientMessageId: string | null;

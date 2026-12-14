@@ -1,6 +1,6 @@
 import { presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
-import { readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
+import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -536,12 +536,6 @@ const ENTRY_ORIGINS = new Map([
     },
   ],
 ]);
-
-/** `command` when the person told it more than its name, which says it all
- * otherwise. */
-export function commandWithInstructions(command) {
-  return /\S\s+\S/u.test(command ?? "") ? command.trim() : undefined;
-}
 
 /** The origin the reader names for an entry. The field is additive like the
  * attachments, so an origin this client does not know leaves the message as

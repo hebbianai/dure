@@ -24,7 +24,9 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     let application_home = home.join(".dure");
     let profile = application_home.join("accounts/claude-work");
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("claude-work.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-work.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 30.0, "resets_at": NOW_S + 600},
             "seven_day": {"used_percentage": 72.5, "resets_at": NOW_S + 6000}}}),
@@ -34,7 +36,9 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
         &json!({"oauthAccount": {"accountUuid": "account-work", "emailAddress": "a@b"}}),
     );
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("default.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("default.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 99.0, "resets_at": NOW_S - 1},
             "seven_day": {"used_percentage": 10.0, "resets_at": NOW_S + 6000}}}),
@@ -93,6 +97,47 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     assert!(observe_at(Some(&missing)).usage.is_unknown());
 }
 
+/// The statusLine readings are read where the app keeps them, in the
+/// application home (`DURE_HOME` when it is set), not under the platform
+/// home's `.dure`.
+#[test]
+fn claude_reads_the_statusline_cache_from_the_application_home() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let application_home = root.path().join("dure");
+    let reading = |used: f64| {
+        json!({"captured_at": NOW_S - 60, "rate_limits": {
+            "seven_day": {"used_percentage": used, "resets_at": NOW_S + 6000}}})
+    };
+    write(
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("default.json"),
+        &reading(25.0),
+    );
+    write(
+        &home
+            .join(".dure")
+            .join(CLAUDE_USAGE_CACHE)
+            .join("default.json"),
+        &reading(90.0),
+    );
+    let observed = observe(
+        "claude",
+        &ProviderLoginLocationV1 {
+            application_home: &application_home,
+            platform_home: &home,
+            profile_directory: None,
+            reference_ids: &[],
+        },
+        NOW_MS,
+    );
+    assert_eq!(
+        observed.usage.weekly,
+        Some(window(25.0, Some(NOW_S + 6000), NOW_S - 60))
+    );
+}
+
 /// The app's account usage check reads every window; the statusLine
 /// reading stays the fallback and wins while it is newer.
 #[test]
@@ -125,7 +170,9 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
         ]}),
     );
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("default.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("default.json"),
         &json!({"captured_at": NOW_S - 600, "rate_limits": {
             "seven_day": {"used_percentage": 70.0, "resets_at": NOW_S + 6000}}}),
     );
@@ -210,7 +257,9 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
     assert!(default.usage.model_weekly.is_empty());
     // Without a check the statusLine reading still answers.
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("claude-other.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-other.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "seven_day": {"used_percentage": 55.0, "resets_at": NOW_S + 6000}}}),
     );
@@ -240,7 +289,9 @@ fn a_newer_status_line_reading_gives_the_windows_over_every_model() {
         ]}),
     );
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("claude-busy.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-busy.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 64.0, "resets_at": NOW_S + 3600},
             "seven_day": {"used_percentage": 33.0, "resets_at": NOW_S + 6000}}}),
@@ -318,7 +369,9 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
         ]}),
     );
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("claude-line.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-line.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "seven_day": {"used_percentage": 100.0, "resets_at": NOW_S + 6000}}}),
     );

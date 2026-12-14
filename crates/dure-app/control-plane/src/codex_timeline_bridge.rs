@@ -6,17 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentInteractionBindingV1,
-    AgentInteractionRequestIdV1, AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1,
-    AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
-    AgentPendingSnapshotV1, AgentProviderEventCommitV1, AgentProviderEventIdentityV1,
-    AgentProviderMessageIdV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
-    AgentTimelineMessageRoleV1, AgentTimelineMutationV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore,
-    AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_TIMELINE_EVENT_MUTATIONS_V1,
-    MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentCompactionTriggerV1,
+    AgentConversationSummaryV1, AgentInteractionBindingV1, AgentInteractionRequestIdV1,
+    AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingRequestDraftV1,
+    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentPendingSnapshotV1,
+    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderMessageIdV1,
+    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
+    AgentTimelineMutationV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore, AgentTimelineTextFragmentV1,
+    AgentTimelineTextKindV1, AgentTimelineToolStateV1, AgentTurnFailureReasonV1, AgentTurnIdV1,
+    MAX_AGENT_TIMELINE_EVENT_MUTATIONS_V1, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, oneshot, watch};
@@ -1450,6 +1450,69 @@ mod tests {
                 (Some("chat-message-1".into()), failure.clone()),
                 (Some("chat-message-2".into()), failure),
             ]
+        );
+        drop(bridge);
+        drop(incoming);
+        server.abort();
+    }
+
+    /// Codex 0.177.4 compacts by itself as a turn starts and says so with a
+    /// `contextCompaction` item that holds no summary. It is the turn's
+    /// summary row, set off automatically and with nothing to open.
+    #[tokio::test]
+    async fn a_compaction_is_a_summary_row_in_its_turn() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
+        let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        *bridge.active_turn.lock().await = Some(ActiveTurn {
+            turn_id: AgentTurnIdV1::new("chat-turn-1").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("chat-message-1").unwrap(),
+            provider_turn_id: Some("provider-turn-1".into()),
+            limit_resets_at_ms: None,
+        });
+        // What Codex 0.177.4 sends, item for item.
+        let compaction = |completed: Option<i64>| {
+            json!({ "threadId": "thread-history", "turnId": "provider-turn-1", "item": {
+                "type": "contextCompaction", "id": "01a27158-e833-7f10-97d3-7712de48d750",
+                "startedAtMs": 1_797_197_981_747_i64, "completedAtMs": completed,
+            }})
+        };
+        for (method, params) in [
+            ("item/started", compaction(None)),
+            ("item/completed", compaction(Some(1_797_197_981_760))),
+        ] {
+            bridge
+                .handle_incoming(JsonRpcSocketIncomingV1 {
+                    method: method.into(),
+                    id: None,
+                    params,
+                })
+                .await
+                .unwrap();
+        }
+        let rows = timeline_rows(&service, &binding)
+            .await
+            .into_iter()
+            .map(|row| {
+                (
+                    row.item.turn_id.map(|id| id.as_str().to_owned()),
+                    row.item.client_message_id.map(|id| id.as_str().to_owned()),
+                    row.item.body,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [(
+                Some("chat-turn-1".into()),
+                Some("chat-message-1".into()),
+                AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace: "provider.codex".into(),
+                    kind: dure_app::AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1.into(),
+                    value: json!({ "markdown": "", "trigger": "auto" }),
+                },
+            )]
         );
         drop(bridge);
         drop(incoming);

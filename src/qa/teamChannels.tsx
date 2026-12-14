@@ -1,6 +1,6 @@
 // Development-only root for the Channels view (#1394): the real sidebar
 // column and main area over an in-memory organization, at
-// `?qaTeamChannels=empty|few|many|memory|memory-unbound|owner|host-private|host-direct|host-open|host-members|host-missing`, with
+// `?qaTeamChannels=empty|few|many|memory|memory-unbound|owner|host-private|host-direct|host-open|host-members|host-missing|host-restored|host-restored-owner|host-restored-unknown|host-restored-shorter|host-restored-many|host-restored-ended`, with
 // `&qaTeamRefuse=<reason>` to have a reset or a take-down refused. main.tsx mounts it under
 // import.meta.env.DEV only, so release builds leave it out. Everything a
 // person does here changes the fixture the way the host would answer.

@@ -231,6 +231,7 @@ fn report_state(
         hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
         hmux_client::AgentStateReport {
             approval_request,
+            question_request: None,
             progress: None,
             identity_only: false,
             activity,

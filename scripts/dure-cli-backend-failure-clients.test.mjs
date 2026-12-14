@@ -256,7 +256,7 @@ it.each([
     "integration_document_missing",
     "managed-provider-integrations-v1.json",
     "Failed check: integration_document_missing for managed-provider-integrations-v1.json in that host's Dure home " +
-      "(no Dure app has published it). dure doctor on that host reports the same check.",
+      "(neither a Dure app nor the backend has published it). dure doctor on that host reports the same check.",
   ],
   [
     "integration_provider_unpublished",
@@ -298,7 +298,48 @@ it.each([
   });
   expect(report.error.message).toContain(named);
   expect(report.error.message).toContain("Open the Dure app on that host once");
+  // Updating helps only where no document exists: the backend never adds to an app's.
+  expect(report.error.message.includes("The backend of this Dure release publishes Claude's and Codex's when it starts"))
+    .toBe(requirement === "integration_document_missing");
   expect(formatAgentSpawnQuery(report)).toContain(named);
+});
+
+it.each([
+  ["claude", undefined, true],
+  ["claude", "integration_document_missing", true],
+  ["codex", "integration_document_missing", true],
+  ["codex", undefined, true],
+  ["pi", "integration_document_missing", false],
+  ["codex", "integration_provider_unpublished", true],
+  ["claude", "integration_provider_unpublished", false],
+])("says a current backend publishes the integration of %s (requirement %s): %s", async (providerId, requirement, said) => {
+  const report = await collectAgentSpawnQuery({
+    action: "preview",
+    projectId: "dure",
+    providerId,
+    agentName: `${providerId}-1`,
+    idempotencyKey: "spawn-request-1",
+    worktree: { kind: "dedicated", branch: `agent/${providerId}-1` },
+    interactionPreference: "native_cli",
+    backend: backend(),
+    requestBackend: async () => {
+      throw new BackendTransportError("backend_transport_remote_error", {
+        details: {
+          code: "agent_spawn_provider_preflight_failed",
+          reasonCode: "provider_runtime_integration_unavailable",
+          ...(requirement === undefined ? {} : { requirement }),
+          disposition: "retry_same",
+        },
+      });
+    },
+  });
+  expect(report.error.message.includes(
+    "The backend of this Dure release publishes Claude's and Codex's when it starts: update Dure on that host, " +
+      "or restart its backend if it already runs this release.",
+  )).toBe(said);
+  expect(report.error.message.includes("A backend that cannot read the Codex config there leaves Codex out"))
+    .toBe(said && providerId === "codex");
+  expect(report.error.message).toContain("run it with --runtime chat");
 });
 
 it.each([

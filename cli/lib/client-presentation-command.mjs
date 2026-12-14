@@ -1,6 +1,7 @@
-import { clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "./client-project-backend.mjs";
+import { CLIENT_PROJECT_BACKEND_HELP, clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "./client-project-backend.mjs";
 import {
   AppControlClientError,
+  requestAppSshHost,
   publicAppControlIdentity,
   requestAppControl,
 } from "./app-control-client.mjs";
@@ -69,14 +70,7 @@ After an uncertain response, get its current visibility before requesting anothe
 Project add registers a shared app location; Space is request context, not ownership.
 It creates no pane/session/worktree. Local PATH defaults to CLI cwd; SSH PATH is required.
 Existing GUI folder inspection, canonical repository identity and trust behavior apply.
-The receipt includes the canonical local backend project ID or a projects register command.
---register-backend also registers an unregistered local folder on the local backend in the
-same step (projects.register under a path-derived ID), so dure run --path works right away.
-It is opt-in because it writes a durable backend project; without it the app registration
-leaves the backend untouched and the receipt prints the register command. When requested
-but not performed, backendProject.registration is "failed" with a reason and the exit code is 1.
-For SSH projects, run the printed registration command on the owning host, or run the printed
-dure profiles add command to use a Dure backend already running on that host from here.
+${CLIENT_PROJECT_BACKEND_HELP}
 ${CLIENT_HOST_ADD_HELP}
 Open mobile reuses the mobile simulator pane in the explicitly selected Space.
 Use its returned panelId with pane state to discover device, profile, preview and report actions.
@@ -638,6 +632,7 @@ export async function runClientPresentationCommand(
       client: clientIdentity(descriptor), registration: member,
       backendProject: await clientProjectBackendGuidance(member, {
         environment, registerBackend: command.registerBackend === true,
+        lookupHost: async (hostId) => (await requestAppSshHost(hostId, { descriptor, fetchImpl })).host,
       }),
     };
   }
