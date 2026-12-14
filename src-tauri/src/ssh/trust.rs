@@ -390,6 +390,17 @@ impl Local {
             };
             return Ok(given_answer(now, given, outcome, None, Some(name)));
         }
+        // A Host removed while its key was checked: its line would be trust
+        // no row shows. Removal marks it before taking its lines out under
+        // this lock.
+        let host_id = question.host_id.as_deref().unwrap_or_default();
+        if locked.host_removed(host_id) {
+            let mut answer = given_answer(now, given, GivenOutcome::Refused, None, Some(name));
+            answer.given.advice =
+                "The SSH Host was removed while its key was checked, so nothing was trusted."
+                    .to_string();
+            return Ok(answer);
+        }
         let at = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let line = match AcceptedLine::new(
@@ -399,7 +410,7 @@ impl Local {
             given,
             Via::Fingerprint,
             &at,
-            question.host_id.as_deref(),
+            host_id,
         ) {
             Ok(line) => line,
             Err(failure) => {

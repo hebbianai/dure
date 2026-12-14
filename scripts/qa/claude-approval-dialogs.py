@@ -305,10 +305,12 @@ def record_in(root, case, executable, version):
     name = base64.b64decode(re.search(rb'msg=([^:]*)', claude.status()).group(1)).decode()
     events = claude.asked_for()
     event = next((event for event in events if str(event['tool_input'].get('command')) in name), events[0])
+    kept = lambda event: {field: event[field] for field in (
+        'hook_event_name', 'session_id', 'agent_id', 'agent_type', 'cwd', 'tool_name', 'tool_input') if field in event}
+    # What the other agents asked, which the Host knows of too.
+    others = [kept(other) for other in events if other is not event]
     return {'claude': version, 'case': case, 'takesKeys': rest.get('takes', True), 'rows': ROWS, 'columns': columns,
-            'event': {field: event[field] for field in (
-                'hook_event_name', 'session_id', 'agent_id', 'agent_type', 'cwd', 'tool_name', 'tool_input') if field in event},
-            'output': claude.output.decode()}
+            'event': kept(event), **({'otherEvents': others} if others else {}), 'output': claude.output.decode()}
 
 
 def main():

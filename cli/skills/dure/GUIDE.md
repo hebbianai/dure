@@ -661,7 +661,9 @@ dure schedule create --project operations --backend local --no-worktree \
 ```
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
-keeping its conversation for `dure runtime wake`. `dure runtime idle disable` does
+keeping its conversation for `dure runtime wake`. A `dure send` that reaches a
+hibernated chat-runtime agent through its backend, as where no app runs, wakes it
+that way first. `dure runtime idle disable` does
 not cover scheduled agents. Once a scheduled agent has stopped, its `automation-*`
 worktree is removed only when it has no uncommitted or untracked changes and every
 commit on it is on the default branch; ignored files go with it. Otherwise it is
@@ -854,7 +856,15 @@ hold none for that host, never covers a jump host, and their revoked keys hold
 for it too.
 `profiles add` and `backend install` pin exactly the keys the app trusts for
 the Host, looked up as its connections look them up, and stop with the same
-advice when there are none.
+advice when there are none. A profile for a Host that follows its SSH config
+alias follows it too: each connection takes only the `HostName` and `Port` that
+`ssh -G <alias>` gives now, still logs in as the saved user with no other SSH
+config, and accepts only the pinned keys. So when the alias moves to another
+address of the same server, the profile keeps working, and a server with
+another key there is refused. A profile added before this follows nothing until
+`profiles add` runs again with the same ID and `--host`. A failed connection
+names the `user@host:port` it dialled, the alias it came from and how ssh
+exited.
 
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and
@@ -1246,10 +1256,11 @@ When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
 
 An agent the app does not list, such as one on a backend without the app, is
-found in its backend's records: `dure send <name>` or `dure send <agent-id>`.
+found in its backend's records: `dure send <name>`, `dure send <project>/<name>`
+(the project's name in `dure projects list`) or `dure send <agent-id>`.
 Of agents that share a name, only those that exist now count, and the one in
 your own project is selected; otherwise nothing is sent and each candidate is
-listed with its `dure send <agent-id>`. A terminal agent gets the text in the Session it runs
+listed with the `dure send <project>/<name>` (or `<agent-id>`) that selects it. A terminal agent gets the text in the Session it runs
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.
@@ -1364,7 +1375,8 @@ waiting on. Do not notify:
 A message is 1 to 280 characters. Line breaks are kept; other control
 characters, invisible characters and characters that reorder text are refused
 with exit 2. Each sender may send 3 at once, then 1 every 20 seconds, and at
-most 30 an hour; a rate-limited message is not shown and its receipt carries
+most 30 an hour; while 256 senders have each sent within the hour, a new sender
+waits. A rate-limited message is not shown and its receipt carries
 `retryAfterMs`. The command exits 0 only when the message was shown, and 1 when
 nothing was (notifications off, the person muted you, rate limited, failed, or
 no running app). A muted agent's messages are not shown: its receipt says

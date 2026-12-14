@@ -3,8 +3,8 @@ import { NATIVE_SESSION_RESOLVE_CAPABILITY as NATIVE_SESSION_RESOLVE } from "../
 import { hmuxSession } from "../lib/dure-session-test-fixture.mjs";
 
 // A backend as `dure send` asks it about a target the app's Agent list does
-// not name: its Run records, each Agent's runtime, the Agents bound to a
-// Session, a Session's row and a Chat agent's conversation.
+// not name: its Run records, its projects' names, each Agent's runtime, the
+// Agents bound to a Session, a Session's row and a Chat agent's conversation.
 
 export const SHOW = "sessions.show";
 
@@ -13,14 +13,27 @@ export const binding = {
   runtime: { runtimeGeneration: "claude-runtime-1", providerEpoch: "claude-query-1" },
 };
 
+/** Where a dormant runtime stopped: the operation and journal revision a
+ * wake is fenced to. */
+export const SLEEP = { operationId: "sleep-1", journalRevision: 2 };
+
 /** `agent_runtime.projection.inspect` for `agentId`, shaped as a current
  * backend answers it. `agent` says how the Agent runs now: in Chat
- * (`structured_protocol`), in a terminal Session (`native_cli`), closed, or
- * not at all (undefined). */
+ * (`structured_protocol`), in a terminal Session (`native_cli`), dormant in
+ * either (`state: "dormant"`, stopped at SLEEP and waiting for a wake),
+ * closed, or not at all (undefined). */
 export function runtimeOf(agentId, agent) {
   if (!agent) return { schemaVersion: 1, state: "unmanaged", agentId };
   if (agent.state === "closed") return { schemaVersion: 1, state: "closed", agentId, operationId: "close-1", stage: "stopped" };
   const { interactionProfile, projectId = "qa", workspaceId = "workspace-chat", sessionId } = agent;
+  const projectionContext = { schemaVersion: 1, identity: { kind: "registered" },
+    agent: { agentId, providerId: "claude", workspaceId },
+    workspace: { workspaceId, projectId, rootPath: "/repo" }, project: { projectId, rootPath: "/repo" } };
+  if (agent.state === "dormant") {
+    return { schemaVersion: 1, state: "transitioning", agentId, ...SLEEP, stage: "source_stopped",
+      targetInteractionProfile: interactionProfile, targetExecutionProfile: { kind: "provider_default" },
+      deferredTarget: { state: "waiting" }, projectionContext };
+  }
   const authority = interactionProfile === "native_cli"
     ? { interactionProfile, authority: { binding: { agentId, sessionId, runtimeKindId: "runtime.hmux" },
       runtimeWorkspaceId: workspaceId } }
@@ -29,15 +42,21 @@ export function runtimeOf(agentId, agent) {
     receipt: { schemaVersion: 1, agentId, selectionRevision: 1, providerId: "claude",
       executionProfile: { kind: "provider_default" }, permissionMode: "skip_permissions",
       providerConversationRef: null, launchIdempotencyKey: null, authority },
-    projectionContext: { schemaVersion: 1, identity: { kind: "registered" },
-      agent: { agentId, providerId: "claude", workspaceId },
-      workspace: { workspaceId, projectId, rootPath: "/repo" }, project: { projectId, rootPath: "/repo" } } };
+    projectionContext };
 }
 
 /** A Run record as `agent_spawn.list` lists it. */
 export function runOf({ agentId, name, projectId = "qa", workspaceId = "workspace-chat", operationId, ...rest }) {
   return { agentId, operationId: operationId ?? `op-${agentId}`, name, providerId: "claude", workspaceId, projectId,
     launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1, ...rest };
+}
+
+/** `projects.list` for `names` (project ID → name), as the backend's
+ * project records answer it. */
+export function projectsOf(names) {
+  const identity = (prefix, id) => `${prefix}_${Buffer.from(id).toString("hex").padEnd(32, "0").slice(0, 32)}`;
+  return { schemaVersion: 1, complete: true, projects: Object.keys(names).sort().map((id) =>
+    ({ id, displayName: names[id], rootId: identity("root", id), repositoryId: identity("repo", id) })) };
 }
 
 /** The backend's row of the live Session `sessionId`, with the Chat runtime
@@ -96,16 +115,18 @@ export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupport
 /**
  * A backend whose Chat agent is `agent-chat`, and whose Chat runtime runs in
  * Session `claude-chat-relay`. `agents` adds Agents by how they run now (see
- * runtimeOf), `runs` lists Run records and `owners` names the Agents bound to
- * each Session. `answers` overrides what an operation returns (a value, or an
- * Error to throw). Like the store, it keeps every input it recorded by
- * message ID (`inputs`): a started or steered message keeps its turn effect
- * even when the provider refused it, so that ID cannot be queued again, and
+ * runtimeOf), `runs` lists Run records, `projects` names the projects by ID
+ * (none by default) and `owners` names the Agents bound to each Session; a
+ * wake at a dormant Agent's SLEEP makes it run again.
+ * `answers` overrides what an operation returns (a value, or an Error to
+ * throw). Like the store, it keeps every input it recorded by message ID
+ * (`inputs`): a started or steered message keeps its turn effect even when
+ * the provider refused it, so that ID cannot be queued again, and
  * inspect_input reads what became of an ID. `timeline` holds the
  * conversation's rows and running turn; a started turn becomes the running one.
  */
 export function sendBackend({
-  agents = {}, runs = [], owners = {}, answers = {}, timeline = { rows: [], activeTurn: null },
+  agents = {}, runs = [], projects = {}, owners = {}, answers = {}, timeline = { rows: [], activeTurn: null },
 } = {}) {
   const running = { "agent-chat": { interactionProfile: "structured_protocol" }, ...agents };
   const requests = [];
@@ -123,7 +144,15 @@ export function sendBackend({
     "agent_spawn.list": (request) => ({ schemaVersion: 1, nextCursor: null,
       runs: runs.filter((entry) => [entry.name, entry.agentId, entry.operationId].includes(request.body.selector))
         .sort((left, right) => (left.operationId < right.operationId ? -1 : 1)) }),
+    "projects.list": () => projectsOf(projects),
     "agent_runtime.projection.inspect": (request) => runtimeOf(request.body.agentId, running[request.body.agentId]),
+    "agent_runtime.wake": ({ body: { agentId, operationId, expectedJournalRevision } }) => {
+      const agent = running[agentId];
+      if (agent?.state !== "dormant" || operationId !== SLEEP.operationId ||
+          expectedJournalRevision !== SLEEP.journalRevision) return refusal("agent_runtime_transition_conflict");
+      running[agentId] = { ...agent, state: undefined };
+      return runtimeOf(agentId, running[agentId]);
+    },
     [NATIVE_SESSION_RESOLVE]: (request) => ({ schemaVersion: 1, sessionId: request.body.sessionId, complete: true,
       agents: (owners[request.body.sessionId] ?? []).map((agentId) =>
         ({ agentId, workspaceId: "workspace-chat", bindingGeneration: 1 })) }),

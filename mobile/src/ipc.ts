@@ -12,6 +12,7 @@ import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
+import type { PhoneUpdateWire } from "./phoneUpdate";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -82,7 +83,7 @@ export interface HubOfferPreview {
 }
 
 /** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */
-export interface HubProbe {
+export interface HubProbe extends PhoneUpdateWire {
   /** `HubRow.id`와 같은 값(인증서 지문). 방금 저장된 줄을 목록에서 찾는 열쇠다. */
   id: string;
   box_label: string;
@@ -114,7 +115,6 @@ export interface HubProbe {
   unreachable: string[];
 }
 
-/** Rust `SourceControlOutcomeFile` — 바뀐 파일 하나. */
 export interface LaunchOfferTarget {
   id: string;
   space_label: string;
@@ -1072,8 +1072,8 @@ export const ipc = {
    * of the record at byte `record`, in order, each in the shape of
    * `hubConversationImage`, or the one refusal.
    */
-  sshConversationImages: (serverId: string, session: RemoteSession, conversationId: string, record: number) =>
-    invoke<ConversationImageAnswer[]>("ssh_conversation_images", { serverId, session, conversationId, record }),
+  sshConversationImages: (serverId: string, session: RemoteSession, conversationId: string, record: number, attached = false) =>
+    invoke<(ConversationImageAnswer & { index?: number | null })[]>("ssh_conversation_images", { serverId, session, conversationId, record, attached }),
 
   /**
    * 세션 하나가 무엇을 바꿔 놓았는지 그 상자에 직접 묻는다.

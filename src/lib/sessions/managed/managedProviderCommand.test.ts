@@ -55,7 +55,9 @@ describe("managedProviderCommand", () => {
 			conversationId: "conversation-exact",
 		});
 		const before = structuredClone(agent);
-		expect(managedProviderCommand(agent)).toBe("qwen --resume conversation-exact");
+		expect(managedProviderCommand(agent)).toBe(
+			"qwen --approval-mode=default --resume conversation-exact",
+		);
 		expect(agent).toEqual(before);
 	});
 

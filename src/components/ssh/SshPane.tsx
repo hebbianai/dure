@@ -32,6 +32,8 @@ import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
 import { RemotePortsDialog } from "@/components/ssh/RemotePortsDialog";
 import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
+import { SshAcceptedKeyMark } from "@/components/ssh/SshAcceptedKeyMark";
+import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import { useSshPaneState } from "@/components/ssh/useSshPaneState";
 import {
   SectionHeaderRow,
@@ -152,6 +154,7 @@ export function SshPane() {
     projects,
     activeDesktopId,
   } = useSshPaneState();
+  const acceptedKeys = useDureAcceptedKeys();
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   /** 구획 접힘 — 기본은 전부 펼침이고 사용자가 접은 것만 기억한다. 시안이
@@ -326,7 +329,10 @@ export function SshPane() {
       <SidebarScrollArea
         edgeFade
         className="min-h-0 flex-1"
-        viewportClassName="px-2 pb-3"
+        // Rows are as wide as the pane, so a long name is cut before its key
+        // mark rather than pushing the row wider (Radix sizes its content
+        // box to the widest row otherwise).
+        viewportClassName="px-2 pb-3 [&>div]:block! [&>div]:min-w-0"
       >
         <GroupRow
           label={t("ssh.hosts.title")}
@@ -377,16 +383,26 @@ export function SshPane() {
             // summary (what gets cleaned up, what stays) joins the question.
             const plan = confirmingRemoveHost;
             const sessionCount = sshHostRemovalSessionCount(plan);
+            const cleansUp =
+              plan.projectIds.length + plan.agents.length + sessionCount > 0;
             return (
               <InlineConfirmRow
                 key={h.id}
                 question={[
-                  t("ssh.removeHost.confirm", { name: h.name }),
-                  t("ssh.removeHost.cleanupSummary", {
-                    projects: plan.projectIds.length,
-                    agents: plan.agents.length,
-                    sessions: sessionCount,
-                  }),
+                  // A key accepted in Dure goes with its Host: the question
+                  // says so in its first words, inside the two-line clamp.
+                  acceptedKeys.has(h.id)
+                    ? t("ssh.removeHost.confirmWithKey", { name: h.name })
+                    : t("ssh.removeHost.confirm", { name: h.name }),
+                  ...(cleansUp
+                    ? [
+                        t("ssh.removeHost.cleanupSummary", {
+                          projects: plan.projectIds.length,
+                          agents: plan.agents.length,
+                          sessions: sessionCount,
+                        }),
+                      ]
+                    : []),
                   t("ssh.removeHost.keepsRemoteData"),
                 ].join(" ")}
                 confirmLabel={t("ssh.removeHost.confirmLabel")}
@@ -438,7 +454,12 @@ export function SshPane() {
                   >
                     <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
                     <OverflowRevealText text={h.name}
+                      // The key mark stands right after the name.
+                      inline={acceptedKeys.has(h.id)}
                       className="min-w-0 text-xs leading-none text-sidebar-foreground" />
+                    {acceptedKeys.has(h.id) && (
+                      <SshAcceptedKeyMark keys={acceptedKeys.get(h.id) ?? []} />
+                    )}
                     {/* The fold chevron stands after the name and shows while the row
                         is hovered — every sidebar folder row's one idiom (owner call
                         2026-09-10); it used to lead the row at 14px. */}

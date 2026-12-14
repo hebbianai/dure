@@ -125,6 +125,7 @@ describe("providerInstallCommand", () => {
 			"pi",
 			"hermes",
 			"qwen-code",
+			"antigravity",
 		]);
 		for (const provider of INSTALLABLE_PROVIDER_IDS) {
 			expect(providerInstallCommand(provider, "windows")).toBeDefined();
@@ -144,6 +145,19 @@ describe("providerInstallCommand", () => {
 			"curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
 		);
 	});
+
+	it.each(["macos", "linux"] as const)(
+		"installs Antigravity with its official script and checks the agy it placed on %s",
+		(platform) => {
+			const command = providerInstallCommand("antigravity", platform) ?? "";
+			expect(command).toBe(
+				"curl -fsSL https://antigravity.google/cli/install.sh | bash",
+			);
+			expect(
+				providerInstallExecutionCommand("antigravity", command, platform),
+			).toContain(`| bash && "$HOME/.local/bin/agy" --version;`);
+		},
+	);
 
 	it("keeps the displayed command unchanged and preserves the Windows exit receipt", () => {
 		const command = providerInstallCommand("pi", "windows");
@@ -205,6 +219,7 @@ describe("providerInstallCommand", () => {
 			"hermes",
 			'"%LOCALAPPDATA%\\hermes\\bin\\hermes.exe" --version ^>nul',
 		],
+		["antigravity", '"%LOCALAPPDATA%\\agy\\bin\\agy.exe" --version'],
 	] as const)("verifies %s before treating its Windows install as successful", (provider, verification) => {
 		const command = providerInstallCommand(provider, "windows") ?? "";
 		expect(providerInstallExecutionCommand(provider, command, "windows")).toContain(

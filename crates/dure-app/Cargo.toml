@@ -15,6 +15,7 @@ members = [
     "git-checkout",
     "hub-conversation",
     "phone-hub",
+    "presence",
     "private-files",
     "protocol",
     "provider-adapter",

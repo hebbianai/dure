@@ -686,8 +686,9 @@ async fn ssh_conversation_transcript(
 
 /// The images of one message a server's transcript answer named, asked of
 /// the server itself over this phone's SSH connection, from the conversation
-/// that answer was from (#951): one answer per image, in order. The attach
-/// key, as for the transcript.
+/// that answer was from (#951), or with `attached` its pictures attached as
+/// files (#1749): each answer by its place or line. The attach key, as for
+/// the transcript.
 #[tauri::command]
 async fn ssh_conversation_images(
     app: AppHandle,
@@ -695,12 +696,17 @@ async fn ssh_conversation_images(
     session: RemoteSession,
     conversation_id: String,
     record: u64,
-) -> Result<Vec<dure_hub_protocol::conversation::HubConversationImageResult>, CommandError> {
+    attached: Option<bool>,
+) -> Result<Vec<dure_hub_protocol::conversation::AttachedPictureAnswer>, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let key = identity_store::load(&keys, &entry.id, KeyRole::Attach)?;
         let config = relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
-        server_conversation::images(config, &session, conversation_id, record)
+        if attached == Some(true) {
+            server_conversation::attachments(config, &session, conversation_id, record)
+        } else {
+            server_conversation::images(config, &session, conversation_id, record)
+        }
     })
     .await
     .map_err(|error| CommandError {
@@ -2779,6 +2785,8 @@ fn describe(
             .map(|box_| format!("{}: {}", box_.box_label, box_.detail))
             .collect(),
         push_registration: catalog.push_registration,
+        newer_phone_feature: Some(ack.newest_phone_feature)
+            .filter(|&feature| feature > dure_hub_protocol::hello::NEWEST_PHONE_FEATURE),
     }
 }
 
@@ -2874,6 +2882,11 @@ pub struct HubProbe {
     /// The screen has no use for it.
     #[serde(skip)]
     pub push_registration: Option<u16>,
+    /// The newest phone feature this computer serves, while this phone shows
+    /// less ([`dure_hub_protocol::hello::NEWEST_PHONE_FEATURE`]). The screen
+    /// then says once that Dure should be updated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newer_phone_feature: Option<u16>,
 }
 
 /// 세션 하나가 사이드바에서 앉아 있는 자리.
@@ -3332,6 +3345,7 @@ mod tests {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         let probe = describe("hub-1", "Laptop", false, ack, &catalog);
         assert_eq!(probe.sessions.len(), 1);
@@ -3343,6 +3357,46 @@ mod tests {
         let value = serde_json::to_value(row).expect("serializes");
         assert_eq!(value["agent_chat"], true);
         assert_eq!(value["session_id"], "agent-1");
+    }
+
+    /// A computer whose hub serves a newer phone feature than this phone
+    /// shows tells the screen so; one at this phone's feature or older, or
+    /// one that predates the number, tells it nothing.
+    #[test]
+    fn a_computer_that_serves_newer_phone_features_says_so() {
+        use dure_hub_protocol::hello::{HubHelloAck, HUB_HELLO_VERSION, NEWEST_PHONE_FEATURE};
+        let catalog = dure_hub_protocol::catalog::HubCatalog {
+            hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            sessions: Vec::new(),
+            unreachable: Vec::new(),
+            layout: None,
+            push_registration: None,
+            chat_sessions: Vec::new(),
+        };
+        let newer = |newest_phone_feature| {
+            let ack = HubHelloAck {
+                hub_hello_version: HUB_HELLO_VERSION,
+                device_id: "device-1".into(),
+                device_label: "phone".into(),
+                newest_phone_feature,
+            };
+            let probe = describe("hub-1", "Laptop", false, ack, &catalog);
+            let value = serde_json::to_value(&probe).expect("serializes");
+            (
+                probe.newer_phone_feature,
+                value.get("newer_phone_feature").cloned(),
+            )
+        };
+        assert_eq!(
+            newer(NEWEST_PHONE_FEATURE + 1),
+            (
+                Some(NEWEST_PHONE_FEATURE + 1),
+                Some(serde_json::json!(NEWEST_PHONE_FEATURE + 1))
+            )
+        );
+        for quiet in [NEWEST_PHONE_FEATURE, 0] {
+            assert_eq!(newer(quiet), (None, None), "{quiet}");
+        }
     }
 
     /// Home's relations and needs-person cards read what the computer said:
@@ -3408,6 +3462,7 @@ mod tests {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         let probe = describe("hub-1", "Laptop", false, ack, &catalog);
         let [session, chat] = &probe.sessions[..] else {

@@ -55,6 +55,7 @@ impl AccountUsageReader for CodexUsage {
     type Context = CodexUsageContext;
     /// The profile's `auth.json`, which App Server signs in with.
     type Login = StoredLoginStamp;
+    type Renewal = ();
 
     fn default_directory(home: &Path) -> PathBuf {
         home.join(".codex")
@@ -646,6 +647,7 @@ printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":21,"rese
             captured_at: Some(100),
             attempted_at: Some(100),
             error: None,
+            renewal: None,
             reading: CodexUsageReading {
                 rate_limit_resets_available: None,
                 rate_limits: vec![CodexPolledRateLimit {

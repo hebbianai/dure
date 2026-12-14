@@ -88,23 +88,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("shows the initial Hub catalog while direct SSH is pending and keeps the census single-flight", async () => {
+it("ends the refresh when the Hub answers while direct SSH is pending, and keeps the direct census single-flight", async () => {
   const ssh = deferred<ServerReport[]>();
   native.takeSessionCensus.mockReturnValueOnce(ssh.promise);
   await launch();
 
   expect(button('[data-session-id="existing"]').disabled).toBe(false);
+  expect(root.querySelector(".home__pull--busy")).toBeNull();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+
+  const release = holdHub();
+  button(".home__refresh").click();
+  await settle();
   expect(root.querySelector(".home__pull--busy")).not.toBeNull();
-  await vi.advanceTimersByTimeAsync(25_000);
-  expect(native.hubOpen).toHaveBeenCalledTimes(1);
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
+  release();
+  await settle();
+  expect(root.querySelector(".home__pull--busy")).toBeNull();
+  expect(button('[data-session-id="desktop-created"]').disabled).toBe(false);
 
   ssh.resolve([]);
   await settle();
   expect(root.querySelector(".home__pull--busy")).toBeNull();
   expect(button('[data-session-id="existing"]').disabled).toBe(false);
-  await vi.advanceTimersByTimeAsync(2_000);
-  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
 });
 
 it.each(["startup", "automatic"])("publishes each Hub independently during %s, including empty and unreachable results", async (mode) => {
@@ -309,13 +317,13 @@ it("stops startup after teardown instead of launching a census for a retired app
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("queues exactly one full manual census behind an automatic Hub-only read", async () => {
+it("starts the direct census at once and queues exactly one Hub read behind an automatic one", async () => {
   await launch();
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
   button(".home__refresh").click();
   expect(root.querySelector(".home__pull--busy")).not.toBeNull();
-  expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
+  expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(45_000);
   expect(native.hubOpen).toHaveBeenCalledTimes(2);
   release();

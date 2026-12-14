@@ -1,0 +1,66 @@
+// The one error a backend request fails with, and the words each code says.
+// Its own module so that the steps of a request each can throw it without
+// importing the whole transport.
+
+const MAX_TOKEN_LENGTH = 128;
+const TOKEN = /^[a-z0-9](?:[a-z0-9._:-]{0,126}[a-z0-9])?$/;
+
+/** A capability, requirement or reason code a refusal may name. */
+export function validTransportToken(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= MAX_TOKEN_LENGTH &&
+    TOKEN.test(value)
+  );
+}
+
+const MESSAGES = Object.freeze({
+  backend_transport_aborted: "the backend request was aborted",
+  backend_transport_backend_mismatch:
+    "the backend identity does not match the selected profile",
+  backend_transport_backend_stale:
+    "the backend handshake is older than the allowed freshness window",
+  backend_transport_capability_missing:
+    "the backend does not provide a required capability",
+  backend_transport_endpoint_unsupported:
+    "the backend endpoint is not supported by this transport",
+  backend_transport_generation_mismatch:
+    "the backend generation does not match the selected profile",
+  backend_transport_invalid_request: "the backend request is invalid",
+  backend_transport_malformed_response: "the backend response is malformed",
+  backend_transport_output_limit:
+    "the backend response exceeded its byte bound",
+  backend_transport_peer_untrusted: "the local backend peer is not trusted",
+  backend_transport_profile_capability_missing:
+    "the selected backend profile does not declare a required capability",
+  backend_transport_protocol_incompatible:
+    "the backend protocol is incompatible with the selected profile",
+  backend_transport_reference_unavailable:
+    "the backend transport reference could not be resolved",
+  backend_transport_remote_error: "the backend rejected the request",
+  backend_transport_ssh_failed: "the SSH backend transport failed",
+  backend_transport_ssh_route_unresolved:
+    "the SSH config alias this backend profile follows names no host to connect to",
+  backend_transport_ssh_unavailable: "the SSH executable is unavailable",
+  backend_transport_timeout: "the backend request exceeded its deadline",
+  backend_transport_unavailable: "the backend endpoint is unavailable",
+});
+
+export class BackendTransportError extends Error {
+  constructor(code, options = {}) {
+    super(transportErrorMessage(code, options.details), options);
+    this.code = code;
+    this.details = options.details;
+    this.name = "BackendTransportError";
+  }
+}
+
+/** A refusal over one capability names it, so text output says what JSON
+ * output does. Besides a capability token, only what the CLI itself dialled
+ * and how ssh ended are named, never ssh's own output. */
+function transportErrorMessage(code, details) {
+  const message = MESSAGES[code] ?? "backend transport operation failed";
+  if (validTransportToken(details?.capability)) return `${message} (${details.capability})`;
+  return typeof details?.context === "string" ? `${message}: ${details.context}` : message;
+}

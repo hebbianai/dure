@@ -673,9 +673,10 @@ impl TerminalReplay {
     }
 
     /// Republishes the agent projection after a fact from the terminal side
-    /// changed: the program's own status, the prompts unsent input holds, or
-    /// a person-wait the Host raises (see `person_wait`) coming due or
-    /// ending. Only those and the ordering fields move. Nothing the provider
+    /// changed: the program's own status, the prompts unsent input holds, a
+    /// person-wait the Host raises (see `person_wait`) coming due or ending,
+    /// or whether a raised approval's dialog takes an answer from outside the
+    /// terminal (`answerable_dialog`). Only those and the ordering fields move. Nothing the provider
     /// reported about the turn has changed, so every revision-fenced decision
     /// (a settling turn completion, a working lease) moves to the new
     /// revision instead of being superseded by it. Semantic idle age stays
@@ -693,6 +694,7 @@ impl TerminalReplay {
         if current.program_status == program_status
             && current.held_prompts == held_prompts
             && !wait_changes
+            && !self.offered_dialog_changes()
         {
             return Ok(None);
         }
