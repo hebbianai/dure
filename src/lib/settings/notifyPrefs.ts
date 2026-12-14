@@ -16,6 +16,8 @@ export interface NotifyPrefs {
   agentExited: boolean;
   /** An agent or a command sent the person a message with `dure notify`. */
   agentMessage: boolean;
+  /** A teammate sent the person a direct message or mentioned them. */
+  teamMessages: boolean;
   /** 백그라운드 터미널이 벨(BEL)을 울렸을 때 */
   terminalBell: boolean;
   /** 알림 사운드 선택값 (시스템 기본음/무음 sentinel 또는 macOS 사운드 이름) */
@@ -55,6 +57,7 @@ export const DEFAULT_NOTIFY_PREFS: NotifyPrefs = {
   approvalRequired: true,
   agentExited: true,
   agentMessage: true,
+  teamMessages: true,
   terminalBell: true,
   sound: NOTIFICATION_SOUND_SYSTEM,
   suppressWhenVisible: true,

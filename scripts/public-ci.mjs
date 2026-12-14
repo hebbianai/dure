@@ -38,6 +38,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { readGhosttyProofCacheStale } from "./lib/ghostty-proof-cache.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
 import { macosRequest, onlyMacCanCheck } from "./lib/pull-request-macos-checks.mjs";
@@ -213,6 +214,8 @@ export function planPublicCi({
   head,
   // Why somebody wants the macOS checks on this pull request (macosRequest).
   macosRequested = null,
+  // Whether main has no Ghostty proof cache for the current inputs (lib/ghostty-proof-cache.mjs).
+  ghosttyProofCacheStale = false,
   cwd = process.cwd(),
   environment = process.env,
 }) {
@@ -248,6 +251,10 @@ export function planPublicCi({
     const rustJobs = Object.fromEntries(
       Object.entries(RUST_JOB_SCOPES).map(([job, consumed]) => [job, consumed.some((scope) => scopes.includes(scope))]),
     );
+    // main's Ghostty proof cache is saved only by main's runs of the Hmux job: a
+    // push whose cache key has no cache yet runs it once more (#1598).
+    const refill = eventName === "push" && ghosttyProofCacheStale && !rustJobs.runHmuxChecks;
+    if (refill) rustJobs.runHmuxChecks = true;
     const needsMacos = HOSTED_MACOS_JOBS.some((job) => rustJobs[job]);
     const onlyMac = paths.find(onlyMacCanCheck);
     const macosHere = macosRequested ?? (onlyMac ? `it changes ${onlyMac}, which only a Mac can check` : null);
@@ -264,7 +271,9 @@ export function planPublicCi({
       runLinuxLints,
       ...(eventName === "pull_request" && needsMacos && macosHere ? { macosHere } : {}),
       comparisonBase: base.toLowerCase(),
-      reason: checkedByQueue
+      reason: refill && (checkedByQueue || scopes.length === 0)
+        ? "ghostty-proof-cache-refill"
+        : checkedByQueue
         ? "checked-in-merge-queue"
         : scopes.length > 0
           ? "code-or-shared-inputs"
@@ -305,6 +314,7 @@ function main() {
       base: process.env.CI_BASE_SHA,
       head: process.env.CI_HEAD_SHA,
       macosRequested: process.env.CI_MACOS_REQUEST || null,
+      ghosttyProofCacheStale: process.env.CI_GHOSTTY_CACHE_STALE === "true",
     });
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     appendFileSync(
@@ -333,11 +343,25 @@ function main() {
     });
     appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\n`);
     console.log(JSON.stringify({ head, base, checked }));
+  } else if (command === "ghostty-cache") {
+    // Only an optimization: when it can't tell, the Hmux job stays as planned.
+    if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    let stale = false;
+    try {
+      const found = readGhosttyProofCacheStale({
+        cwd: process.cwd(), head: process.env.CI_HEAD_SHA, repository: process.env.GITHUB_REPOSITORY, api: gitHubApi,
+      });
+      stale = found.stale;
+      console.log(JSON.stringify(found));
+    } catch (error) {
+      console.log(`Could not tell whether main's Ghostty proof cache is current: ${error.message}`);
+    }
+    appendFileSync(process.env.GITHUB_OUTPUT, `stale=${stale}\n`);
   } else if (command === "check") {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|plan|push-base|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|plan|push-base|ghostty-cache|check>");
   }
 }
 

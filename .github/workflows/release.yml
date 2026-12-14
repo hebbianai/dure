@@ -331,6 +331,9 @@ jobs:
         needs.host-preflight.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Holds the deploy key that pushes the release tag (RELEASE_TAG_KEY); only
+    # main may use it. Without the key the step pushes with the run's token (#1598).
+    environment: release-tags
     defaults:
       run:
         working-directory: source
@@ -365,6 +368,7 @@ jobs:
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_KEY: ${{ secrets.RELEASE_TAG_KEY }}
         run: node ../scripts/release-public.mjs version "$RUNNER_TEMP/release-candidate"
       - name: Request exact-tag public CI
         env:

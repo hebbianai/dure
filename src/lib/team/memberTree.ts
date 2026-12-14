@@ -1,7 +1,7 @@
 // A conversation's members as its member list shows them: people, then
 // agents as a tree under their managers (#1286 design v2, 9.1 and 9.8).
 import type {
-	ConversationId,
+	ConversationKey,
 	OrganizationId,
 	PrincipalId,
 	TeamAgent,
@@ -82,7 +82,7 @@ export function memberTree(
  * the people are read. */
 export function membersShown(
 	snapshot: Pick<TeamChannelsSnapshot, "directory" | "members" | "moreMembers">,
-	conversation: ConversationId,
+	conversation: ConversationKey,
 ): { count: number; more: boolean } | undefined {
 	const members = snapshot.members.get(conversation);
 	if (!members) return undefined;
@@ -98,7 +98,7 @@ export function membersShown(
 export function membersLeftOut(
 	snapshot: Pick<TeamChannelsSnapshot, "directory" | "members" | "moreMembers" | "organizationMembers">,
 	organization: OrganizationId,
-	conversation: ConversationId,
+	conversation: ConversationKey,
 ): "page" | "unnamed" | undefined {
 	if (!snapshot.organizationMembers.get(organization)?.length) return undefined;
 	if (snapshot.moreMembers?.has(conversation)) return "page";

@@ -11,28 +11,41 @@ mod chained;
 mod client;
 mod command;
 pub(crate) mod commands;
+#[cfg(test)]
+mod core_host;
 mod held;
 #[cfg(all(test, unix))]
 mod e2e_tests;
 pub(crate) mod hosting;
+#[cfg(test)]
+mod hostile_host_tests;
+#[cfg(test)]
+mod hostile_join_tests;
 mod join;
 mod join_record;
 mod kept_log;
 mod keys;
 mod keystore;
+#[cfg(test)]
+mod log_host;
 mod management;
 mod membership;
 mod membership_changes;
 mod messages;
 mod moderation;
+#[cfg(test)]
+mod newer_host_tests;
 mod pending;
 mod presence;
 mod reading;
 mod record;
 mod seal;
 #[cfg(test)]
+mod test_flows;
+#[cfg(test)]
 mod test_host;
 mod watch;
+mod went_back;
 
 pub use client::{Answered, ClientError, DeviceClient};
 pub use command::Attested;

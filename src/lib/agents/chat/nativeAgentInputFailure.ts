@@ -3,9 +3,9 @@ import {
 	type BackendFailureContext,
 	backendFailureCause,
 	backendFailureOver,
+	type OlderBackend,
 } from "@/lib/agents/chat/backendFailure";
 import { t } from "@/lib/i18n";
-import type { OlderBackendRelease } from "@/lib/platform/backendReleaseWatch";
 
 /** A refused or failed send: the typed token, the message the error carried
  * (already translated for refusals raised in the client), and when it
@@ -96,7 +96,7 @@ const ACTIVATE_COMMAND = "dure backend activate";
 
 /** A backend on an older release, and the command that starts the current
  * one instead (#1724). */
-function olderBackendSentence(older: OlderBackendRelease | undefined): string {
+function olderBackendSentence(older: OlderBackend | undefined): string {
 	return older?.version
 		? t("agents.nativeChat.error.backendOlder", {
 				version: older.version,
@@ -114,7 +114,7 @@ function olderBackendSentence(older: OlderBackendRelease | undefined): string {
  * diagnostic detail whenever it is not already the message. */
 export function presentNativeAgentInputFailure(
 	failure: NativeAgentInputFailure,
-	older?: OlderBackendRelease,
+	older?: OlderBackend,
 ): NativeAgentInputNotice {
 	const { code, message, atMs } = failure;
 	const cause = backendFailureCause(code);

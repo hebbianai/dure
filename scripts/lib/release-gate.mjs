@@ -55,7 +55,7 @@ export function exactCiEvidenceRuns(base, runs) {
 // the required result and the code suites to have actually run and passed.
 export const RELEASE_CI_REQUIRED_JOB = "Public repository checks";
 // The frontend and script suites run as matrix jobs whose names carry a
-// shard or test-file suffix, such as "Frontend checks (shard 1)".
+// suffix for their part, such as "Frontend checks (shard 1)".
 export const RELEASE_CI_EVIDENCE_JOB_PREFIXES = Object.freeze([
   "Frontend checks",
   "Script checks",

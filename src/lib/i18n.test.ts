@@ -6,7 +6,14 @@ import { ja } from "@/locales/ja";
 import { ko } from "@/locales/ko";
 import { pt } from "@/locales/pt";
 import { zh } from "@/locales/zh";
-import { ensureLangLoaded, type Lang, resolveLang, setLang, t } from "./i18n";
+import {
+	ensureLangLoaded,
+	type Lang,
+	resolveLang,
+	resolveText,
+	setLang,
+	t,
+} from "./i18n";
 
 describe("i18n", () => {
 	afterEach(() => setLang("ko"));
@@ -22,6 +29,29 @@ describe("i18n", () => {
 	it("keeps the Korean source string when a translation is missing", () => {
 		setLang("en");
 		expect(t("아직 등록되지 않은 번역 키")).toBe("아직 등록되지 않은 번역 키");
+	});
+});
+
+describe("resolveText", () => {
+	afterEach(() => setLang("ko"));
+
+	it("draws a kept message in the language of each draw, not of when it was kept", async () => {
+		await ensureLangLoaded("ja");
+		const kept = [
+			{ key: "platform.updater.versionReady", vars: { version: "0.2.119" } },
+			" → ",
+			"0.2.119",
+		];
+		for (const lang of ["en", "ja"] as const) {
+			setLang(lang);
+			expect(resolveText(kept)).toBe(
+				`${t("platform.updater.versionReady", { version: "0.2.119" })} → 0.2.119`,
+			);
+		}
+		setLang("en");
+		const english = resolveText(kept);
+		setLang("ja");
+		expect(resolveText(kept)).not.toBe(english);
 	});
 });
 

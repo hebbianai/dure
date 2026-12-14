@@ -243,6 +243,7 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
         target_launch_selection: None,
         workspace_move: None,
         requested_at_ms: 20,
+        pending_scheduled_prompts: None,
     };
     state
         .store
@@ -394,6 +395,7 @@ async fn requested_native_wake(
         target_launch_selection: None,
         workspace_move: None,
         requested_at_ms: 20,
+        pending_scheduled_prompts: None,
     };
     state
         .store

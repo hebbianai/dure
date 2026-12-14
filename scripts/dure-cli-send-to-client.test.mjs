@@ -12,6 +12,7 @@ const backend = (capabilities = [CLIENT_OUTBOX_CAPABILITY]) => ({
 const insideChatAgent = { DURE_AGENT_ID: "agent-work" };
 const insideTerminalAgent = { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" };
 const receipt = { schemaVersion: 1, entryId: "0".repeat(32), clientId: "computer-0123456789", state: "queued" };
+const hostBackend = { profile: { id: "local" } };
 
 function remote(code) {
   return new BackendTransportError("backend_transport_remote_error", { details: { code } });
@@ -104,6 +105,7 @@ describe("dure send --to-client", () => {
       sendExactSession: vi.fn(),
       sendTracked: vi.fn(),
       sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => hostBackend),
       sendToClient: vi.fn(async () => receipt),
       fail: (message) => { failures.push(message); },
       failures,
@@ -115,7 +117,11 @@ describe("dure send --to-client", () => {
     const c = collaborators();
     await runSendCommand(["--to-client", "claude-1", "the", "build", "is", "green", "--json"], c);
     expect(c.failures).toEqual([]);
-    expect(c.sendToClient).toHaveBeenCalledWith({ agent: "claude-1", text: "the build is green", clientId: undefined });
+    // The outbox is this host's own backend's: the one a target with no
+    // runtime binding is on, whichever profile is selected.
+    expect(c.targetBackend).toHaveBeenCalledWith();
+    expect(c.sendToClient).toHaveBeenCalledWith({ agent: "claude-1", text: "the build is green", clientId: undefined,
+      backend: hostBackend });
     expect(c.loadRegistry).not.toHaveBeenCalled();
     expect(c.send).not.toHaveBeenCalled();
     expect(JSON.parse(output.mock.calls[0][0])).toEqual({ schemaVersion: 1, kind: "dure.send.to_client", agent: "claude-1", receipt });

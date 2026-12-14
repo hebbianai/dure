@@ -15,7 +15,9 @@ vi.mock("./components/AppErrorBoundary", () => ({
 	AppErrorBoundary: ({ children }: { children: unknown }) => children,
 	RenderFailure: () => null,
 }));
-vi.mock("@/lib/persistence/persistStorage", () => ({
+// The rest stays real: stores the entry's imports create at load use it.
+vi.mock("@/lib/persistence/persistStorage", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/persistence/persistStorage")>()),
 	removeRetiredInteractionInboxProjection: vi.fn(),
 }));
 vi.mock("@/lib/platform/staleModuleReload", () => ({
@@ -33,6 +35,9 @@ vi.mock("./qa/designModeProbe", () => ({
 }));
 vi.mock("@/lib/cli/cliServer", () => ({
 	startCliServer: mocks.startCliServer,
+}));
+vi.mock("@/lib/team/teamWindowServices", () => ({
+	attachTeamWindowServices: vi.fn(() => () => {}),
 }));
 
 describe("WebView entry services", () => {

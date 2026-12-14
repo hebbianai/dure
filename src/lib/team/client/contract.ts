@@ -13,10 +13,14 @@ import type {
 	TeamAttachment,
 	TeamConversation,
 	TeamListedConversation,
+	TeamLostChange,
 	TeamMessage,
+	TeamNamed,
 	TeamNotDelivered,
 	TeamNotice,
+	TeamNotificationPref,
 	TeamPrincipal,
+	TeamRestored,
 	TeamRole,
 	TeamReaction,
 } from "@/lib/team/teamModel";
@@ -159,13 +163,21 @@ export interface TeamMessagePage {
 export type TeamAnswer =
 	| {
 			answer: "conversations";
-			items: readonly Omit<TeamListedConversation, "granted">[];
+			items: readonly Omit<TeamListedConversation, "granted" | "key">[];
 			next?: ConversationId;
 			checked?: TeamChecked;
 	  }
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
-	| { answer: "people"; people: readonly TeamPrincipal[]; checked?: TeamChecked }
+	| {
+			answer: "people";
+			people: readonly TeamPrincipal[];
+			checked?: TeamChecked;
+			restored?: TeamRestored;
+			/** `people` come from the log this app kept while the host is
+			 * behind: for display only, and maybe out of date. */
+			outOfDate?: true;
+	  }
 	/** A page of who is in a conversation; `next` while more may follow. */
 	| { answer: "channel_members"; members: readonly PrincipalId[]; next?: PrincipalId }
 	| { answer: "unknown" };
@@ -286,16 +298,29 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	};
 }
 
-function readListed(value: unknown): Omit<TeamListedConversation, "granted"> | undefined {
+const LEVELS: ReadonlySet<string> = new Set(["all", "mentions", "none"]);
+
+/** What the reader chose for a conversation. A level this build has no word
+ * for was still chosen by someone, so it reads as `unknown`, never as all. */
+function readNotificationPref(value: unknown): TeamNotificationPref | undefined {
+	const doc = record(value);
+	if (!doc) return undefined;
+	const level = text(doc.level) && LEVELS.has(doc.level) ? (doc.level as TeamNotificationPref["level"]) : "unknown";
+	return { level, ...(moment(doc.mutedUntilMs) ? { mutedUntilMs: doc.mutedUntilMs } : {}) };
+}
+
+function readListed(value: unknown): Omit<TeamListedConversation, "granted" | "key"> | undefined {
 	const doc = record(value);
 	const conversation = readConversation(doc?.conversation);
 	if (!doc || !conversation) return undefined;
 	const lastReadSeq = count(doc.lastReadSeq) ? doc.lastReadSeq : 0;
+	const notifications = readNotificationPref(doc.notifications);
 	return {
 		conversation,
 		lastReadSeq,
 		unread: count(doc.unread) ? doc.unread : Math.max(0, conversation.lastSeq - lastReadSeq),
 		mentions: count(doc.mentions) ? doc.mentions : 0,
+		...(notifications ? { notifications } : {}),
 	};
 }
 
@@ -487,13 +512,59 @@ const ROLES: ReadonlyMap<string, TeamRole> = new Map([
  * their roles there, and whoever is gone: what they wrote still names them. */
 export function readPeople(value: unknown): Extract<TeamAnswer, { answer: "people" }> {
 	const doc = record(value);
+	const restored = readRestored(doc?.restored);
 	return {
 		answer: "people",
 		people: each(doc?.people, readPerson),
 		...(typeof doc?.membershipConflict === "boolean"
 			? { checked: { membershipConflict: doc.membershipConflict } }
 			: {}),
+		...(restored ? { restored } : {}),
+		...(doc?.outOfDate === true ? { outOfDate: true as const } : {}),
 	};
+}
+
+const LOST_KINDS = new Set(["removal", "admission", "leave"]);
+const LOST_ACTIONS = new Set(["remove", "invite"]);
+
+/** What a people answer tells of a host that went back; nothing where it
+ * tells nothing this build reads. */
+function readRestored(value: unknown): TeamRestored | undefined {
+	const doc = record(value);
+	if (!doc) return undefined;
+	const restored: TeamRestored = {
+		lost: each(doc.lost, readLost),
+		...(doc.cannotTell === true ? { cannotTell: true as const } : {}),
+		...(doc.sending === true ? { sending: true as const } : {}),
+		...(doc.setAsideRefused === true ? { setAsideRefused: true as const } : {}),
+	};
+	const tells = restored.lost.length > 0 || restored.cannotTell || restored.sending || restored.setAsideRefused;
+	return tells ? restored : undefined;
+}
+
+function readLost(item: unknown): TeamLostChange | undefined {
+	const doc = record(item);
+	const person = readNamed(doc?.person);
+	if (!doc || !person || !text(doc.kind) || !LOST_KINDS.has(doc.kind)) return undefined;
+	const by = readNamed(doc.by);
+	// Only a leave is its own person's: a removal or an admission says who.
+	if (!by && doc.kind !== "leave") return undefined;
+	return {
+		kind: doc.kind as TeamLostChange["kind"],
+		person,
+		...(by ? { by } : {}),
+		...(text(doc.action) && LOST_ACTIONS.has(doc.action)
+			? { action: doc.action as NonNullable<TeamLostChange["action"]> }
+			: {}),
+	};
+}
+
+const filled = (value: unknown): value is string => text(value) && value.length > 0;
+
+function readNamed(value: unknown): TeamNamed | undefined {
+	const doc = record(value);
+	if (!doc || !filled(doc.principal) || !filled(doc.handle)) return undefined;
+	return { principal: doc.principal, handle: doc.handle, ...(filled(doc.name) ? { name: doc.name } : {}) };
 }
 
 function readPerson(item: unknown): TeamPrincipal | undefined {
@@ -581,6 +652,28 @@ export interface TeamUnsentChange {
 	thread?: number;
 	/** A post's or edit's body. */
 	body?: string;
+	/** Whom a post mentions. */
+	mentions?: readonly PrincipalId[];
+}
+
+/** What the device keeps of a change until the host answers it: nothing of
+ * one that is no message's. */
+export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
+	if (command.do === "post") {
+		const { conversation, clientId: message, thread, body, mentions } = command;
+		return {
+			conversation,
+			change: "post",
+			message,
+			...(thread === undefined ? {} : { thread }),
+			body,
+			...(mentions.length ? { mentions } : {}),
+		};
+	}
+	if (command.do !== "edit" && command.do !== "delete") return undefined;
+	const { conversation, seq, target } = command;
+	const kept = { conversation, change: command.do, message: target.clientId, seq };
+	return command.do === "edit" ? { ...kept, body: command.body } : kept;
 }
 
 export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
@@ -588,6 +681,7 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 		const doc = record(item);
 		if (!doc || !text(doc.conversation) || !text(doc.message)) return undefined;
 		if (doc.change !== "post" && doc.change !== "edit" && doc.change !== "delete") return undefined;
+		const mentions = each(doc.mentions, (id) => (text(id) ? id : undefined));
 		return {
 			conversation: doc.conversation,
 			change: doc.change,
@@ -595,6 +689,7 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 			...(count(doc.seq) ? { seq: doc.seq } : {}),
 			...(count(doc.thread) ? { thread: doc.thread } : {}),
 			...(text(doc.body) ? { body: doc.body } : {}),
+			...(mentions.length ? { mentions } : {}),
 		};
 	});
 }
@@ -602,14 +697,18 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 /** What trying every kept change again came to. */
 export interface TeamAgain {
 	answered: number;
-	refused: number;
+	/** The messages whose change the host refused, kept no longer, and why. */
+	refused: readonly { message: string; notice: TeamNotice }[];
 	/** Those still not sent: the first got no answer, and the rest wait. */
 	unsent: number;
 }
 
 export function readAgain(value: unknown): TeamAgain | TeamRefused {
 	const doc = record(value);
-	return doc && count(doc.answered) && count(doc.refused) && count(doc.unsent)
-		? { answered: doc.answered, refused: doc.refused, unsent: doc.unsent }
-		: UNREADABLE;
+	if (!doc || !count(doc.answered) || !Array.isArray(doc.refused) || !count(doc.unsent)) return UNREADABLE;
+	const refused = each(doc.refused, (item) => {
+		const message = record(item)?.message;
+		return text(message) ? { message, notice: readTeamError(item).refused } : undefined;
+	});
+	return { answered: doc.answered, refused, unsent: doc.unsent };
 }

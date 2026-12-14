@@ -14,7 +14,7 @@ use super::super::keys::OrganizationKeys;
 use super::super::membership::{Reading, Why};
 use super::super::record::tests::stopping_at;
 use super::super::test_host::{
-    client, conversation, lost, opens, page, page_of, principal, refused, revoked, signed,
+    client, conversation, exactly, lost, opens, page, page_of, principal, refused, revoked, signed,
     Organization, TestHost, OWNER,
 };
 use super::KeptLog;
@@ -257,14 +257,19 @@ fn a_host_with_another_entry_at_the_newest_number_is_found_after_a_restart() {
     let other = [organization.log[0].clone(), another_second(&organization)];
     host.then(opens(2, page(&other)));
     let again = client(&organization.member, &host);
+    // The app follows the history the host took (D0 4.1 rule 4), and tells
+    // what it lost: Theo's own admission.
     assert_eq!(
         again.follow(&organization.member.kept),
-        Ok(Reading::Broken {
-            head: 2,
-            why: Why::Behind
-        })
+        Ok(Reading::Read { head: 2 })
     );
-    assert_eq!(progress(&organization).head, organization.head());
+    let hash = other[1].hash(organization.id()).unwrap();
+    assert_eq!(progress(&organization).head, LogHead { seq: 2, hash });
+    let restored = again.restored(&organization.member.kept).unwrap().unwrap();
+    assert!(restored
+        .lost
+        .iter()
+        .any(|lost| lost.person.handle == "theo"));
 }
 
 /// The lead's check: with the kept log's files gone, the newest entry the
@@ -527,7 +532,7 @@ fn a_log_that_grows_past_its_bound_keeps_what_was_read_in_memory() {
         client.follow(&organization.member.kept),
         Ok(Reading::Read { head })
     );
-    assert_eq!(asked_after(&host), [0, 2, head]);
+    assert_eq!(asked_after(&host), [0, 1, head - 1]);
 }
 
 /// A certificate of a member's device that a page lacked is asked for again
@@ -674,9 +679,9 @@ fn a_kept_log_short_of_the_record_s_newest_entry_is_not_saved_over_until_one_rea
 /// After a restart, a host put back from an older copy (it lost entry 4)
 /// on which the owner removed Mina, as its own entry 4. The app reads that
 /// log from its first entry with what it has seen: Mina is gone from then
-/// on, as before the log was kept. It signs on the host's log, so a post is
-/// taken there; the kept files and the newest entry the record followed
-/// stay as they were.
+/// on, as before the log was kept. The app follows that history from now on,
+/// its own entry 4 kept beside it, and tells what was lost; a post names the
+/// host's newest entry and is taken there.
 #[test]
 fn after_a_restart_a_host_that_went_back_is_read_from_its_first_entry_and_signed_on() {
     use dure_team::host::Command;
@@ -712,18 +717,21 @@ fn after_a_restart_a_host_that_went_back_is_read_from_its_first_entry_and_signed
     let again = client(&organization.member, &host);
     assert_eq!(
         again.follow(&organization.member.kept),
-        Ok(Reading::Broken {
-            head: 4,
-            why: Why::Behind
-        })
+        Ok(Reading::Read { head: 4 })
     );
     let after = progress(&organization);
     assert!(after.seen.gone().any(|key| key == &mina));
-    assert_eq!(after.log, mark);
-    assert_eq!(after.head, followed_to);
+    assert_ne!(after.log, mark);
+    assert_ne!(after.head, followed_to);
+    let hash = theirs[3].hash(organization.id()).unwrap();
+    assert_eq!(after.head, LogHead { seq: 4, hash });
+    let restored = again.restored(&organization.member.kept).unwrap().unwrap();
+    assert!(restored
+        .lost
+        .iter()
+        .any(|lost| lost.person.handle == "xena"));
 
     // A post names the host's own newest entry.
-    host.then(opens(4, certified(&organization, &theirs[3..])));
     let post = Command::Post {
         conversation: dure_team::id::ResourceId::new("general").unwrap(),
         thread: None,
@@ -748,9 +756,8 @@ fn after_a_restart_a_host_that_went_back_is_read_from_its_first_entry_and_signed
     else {
         panic!("{signed:?}");
     };
-    let hash = theirs[3].hash(organization.id()).unwrap();
     assert_eq!(signed.log, LogHead { seq: 4, hash });
-    assert_eq!(asked_after(&host), [0, 2, 0, 3]);
+    assert_eq!(asked_after(&host), [0, 2, 0]);
 }
 
 /// After a restart, the kept log alone verifies no message: the log is read
@@ -769,7 +776,7 @@ fn after_a_restart_the_kept_log_alone_verifies_no_message() {
     quit(&organization.member.organizations);
     let channel = conversation(ConversationKind::Channel);
     let message = signed(&organization, &channel, organization.head(), 1, "hi", None);
-    host.then(opens(2, page(&[])));
+    host.then(opens(2, exactly(page(&[]))));
     host.then(opens(3, certified(&organization, &organization.log[..1])));
     let again = client(&organization.member, &host);
     let checked = again
@@ -843,7 +850,7 @@ fn a_message_is_judged_after_a_reading_also_when_the_first_one_failed() {
     // The host went back to before Theo's entry.
     let channel = conversation(ConversationKind::Channel);
     let message = signed(&organization, &channel, organization.head(), 1, "hi", None);
-    host.then(opens(2, page(&[])));
+    host.then(opens(2, exactly(page(&[]))));
     host.then(opens(3, certified(&organization, &organization.log[..1])));
     let checked = again
         .check_messages(&organization.member.kept, &channel, vec![message], None)
@@ -900,7 +907,7 @@ fn a_log_another_program_saved_is_checked_again_against_the_host() {
     );
 
     // The host then went back to entry 2: this process finds it.
-    host.then(opens(3, page(&[])));
+    host.then(opens(3, exactly(page(&[]))));
     host.then(opens(4, certified(&organization, &two)));
     assert_eq!(
         this.follow(&organization.member.kept),
@@ -1006,7 +1013,7 @@ fn a_failed_reading_of_a_host_behind_leaves_the_kept_log_as_it_is() {
     let mark = progress(&organization).log;
 
     quit(&organization.member.organizations);
-    host.then(opens(2, page(&[])));
+    host.then(opens(2, exactly(page(&[]))));
     host.then(opens(3, page_of(&organization.log[..1], true)));
     host.then(lost());
     let again = client(&organization.member, &host);
@@ -1215,7 +1222,7 @@ fn a_revoked_first_answer_after_a_start_is_no_check() {
     // Xena's removal, after the app's newest entry, as the refusal's proof.
     let removal = organization.next(organization.removal_of("prn-xena", xena));
     quit(&organization.member.organizations);
-    host.then(refused(2, revoked(removal, Vec::new())));
+    host.then(refused(2, exactly(revoked(removal, Vec::new()))));
     host.then(opens(3, certified(&organization, &organization.log[..2])));
     assert_eq!(
         client(&organization.member, &host).follow(&organization.member.kept),
@@ -1261,7 +1268,9 @@ fn a_removal_whose_refusal_first_brings_only_entries_held_is_found() {
         .find(organization.id())
         .unwrap()
         .is_none());
-    assert_eq!(asked_after(&host), [0, 0, 2, 3]);
+    // Nothing lies between the last entry it brought and the removal: it is
+    // not asked for more.
+    assert_eq!(asked_after(&host), [0, 0, 2]);
 }
 
 /// The first reading after a start fails, as when the app starts offline:
@@ -1306,7 +1315,7 @@ fn a_host_s_log_read_while_it_is_behind_keeps_the_certificates_held() {
         .unwrap();
 
     quit(&organization.member.organizations);
-    host.then(opens(2, page(&[])));
+    host.then(opens(2, exactly(page(&[]))));
     host.then(opens(3, certified(&organization, &organization.log[..1])));
     let again = client(&organization.member, &host);
     assert_eq!(
@@ -1342,7 +1351,7 @@ fn a_refusal_that_shows_nothing_is_asked_again_for_its_proof() {
 
     quit(&organization.member.organizations);
     for uses in 2..5 {
-        host.then(refused(uses, revoked(removal.clone(), Vec::new())));
+        host.then(refused(uses, exactly(revoked(removal.clone(), Vec::new()))));
     }
     // The proof follows no log the host shows: it removes nobody, and the
     // host shows another membership.
@@ -1376,7 +1385,7 @@ fn certificates_come_once_when_a_host_behind_has_its_entries_again() {
     for start in 0..2_u64 {
         let uses = 2 + 3 * start;
         quit(&organization.member.organizations);
-        host.then(opens(uses, page(&[])));
+        host.then(opens(uses, exactly(page(&[]))));
         host.then(opens(
             uses + 1,
             certified(&organization, &organization.log[..1]),
@@ -1404,9 +1413,10 @@ fn certificates_come_once_when_a_host_behind_has_its_entries_again() {
     assert_eq!(plain.devices(&organization.member.kept).unwrap().len(), 2);
 }
 
-/// The host went another way and the app went by that; then the first copy
-/// is back while the app is open. The reading from the first entry reaches
-/// the newest entry the record followed: the host is not behind (K2's trial).
+/// The host went another way and the app followed it; then the first copy
+/// is back while the app is open. Every reading checks the newest entry, so
+/// the next one finds it, and the app follows the first copy again (K2's
+/// trial).
 #[test]
 fn a_host_that_went_another_way_and_came_back_is_read_through() {
     let organization = Organization::new();
@@ -1425,10 +1435,7 @@ fn a_host_that_went_another_way_and_came_back_is_read_through() {
     let again = client(&organization.member, &host);
     assert_eq!(
         again.follow(&organization.member.kept),
-        Ok(Reading::Broken {
-            head: 2,
-            why: Why::Behind
-        })
+        Ok(Reading::Read { head: 2 })
     );
 
     host.then(opens(4, page(&organization.log[1..])));
@@ -1437,5 +1444,7 @@ fn a_host_that_went_another_way_and_came_back_is_read_through() {
         again.follow(&organization.member.kept),
         Ok(Reading::Read { head: 2 })
     );
+    let hash = organization.log[1].hash(organization.id()).unwrap();
+    assert_eq!(progress(&organization).head, LogHead { seq: 2, hash });
     assert_eq!(asked_after(&host), [0, 1, 0, 1, 0]);
 }

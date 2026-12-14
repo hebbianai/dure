@@ -7,16 +7,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
     AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1,
-    AgentHeldHistoryEndV1, AgentHistoryHydrationDispositionV1, AgentHistorySnapshotV1,
-    AgentInteractionBindingV1, AgentInteractionRequestIdV1, AgentInteractionSessionIdV1,
-    AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingRequestDraftV1,
-    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentPendingSnapshotV1, AgentPromptStateV1,
-    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderGapV1,
-    AgentProviderMessageIdV1, AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineStore,
-    AgentTimelineStreamIdV1, AgentTimelineTextFragmentV1, AgentTimelineTextKindV1,
-    AgentTimelineToolStateV1, AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
+    AgentConversationSummaryV1, AgentHeldHistoryEndV1, AgentHistoryHydrationDispositionV1,
+    AgentHistorySnapshotV1, AgentInteractionBindingV1, AgentInteractionRequestIdV1,
+    AgentInteractionSessionIdV1, AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1,
+    AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
+    AgentPendingSnapshotV1, AgentPromptStateV1, AgentProviderEventCommitV1,
+    AgentProviderEventIdentityV1, AgentProviderGapV1, AgentProviderMessageIdV1,
+    AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMutationV1, AgentTimelineStore, AgentTimelineStreamIdV1,
+    AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
+    AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -654,6 +655,10 @@ where
         })
     }
 
+    fn steers(&self) -> bool {
+        true
+    }
+
     fn steer_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
@@ -1269,6 +1274,34 @@ fn map_event(
                         detail: Some(event.payload.to_string()),
                     },
                     None,
+                    None,
+                    observed_at_ms,
+                )?,
+            });
+        }
+        "conversation_summary" => {
+            // Claude compacted the conversation: its summary stands where the
+            // compaction happened, in the turn it happened in, and in place
+            // of the prompt that asked for it ([`AgentConversationSummaryV1`]).
+            let reason = "conversation_summary_invalid";
+            let summary: AgentConversationSummaryV1 =
+                serde_json::from_value(payload.get("summary").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| ClaudeTimelineBridgeError::new(reason))?;
+            let prompt = match payload.get("clientMessageId") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(client_message_id(string(
+                    payload,
+                    "clientMessageId",
+                    reason,
+                )?)?),
+            };
+            mutations.push(AgentTimelineMutationV1::Append {
+                item: item(
+                    identity,
+                    event.sequence,
+                    "conversation-summary",
+                    summary.into_body("provider.claude"),
+                    prompt,
                     None,
                     observed_at_ms,
                 )?,

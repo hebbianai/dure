@@ -24,7 +24,7 @@ import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgen
 import { openSharedAgentConversation } from "@/lib/agents/chat/sharedAgentConversation";
 import { readSharedConversationActivity } from "@/lib/agents/chat/sharedConversationActivity";
 import { t } from "@/lib/i18n";
-import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type { DureBackendProfileChoice } from "@/lib/ipc/dureBackendProfiles";
 import {
 	type DureBackendRouteAuthorityV1,
 	sameDureBackendRouteAuthority,
@@ -77,7 +77,7 @@ function TagTasks({
 	onSelectServer,
 }: {
 	profileId: string;
-	profiles: DureBackendProfileSummary[];
+	profiles: DureBackendProfileChoice[];
 	onSelectServer: (id: string) => void;
 }) {
 	const [client] = useState(() => createSlackConnectorClient({ profileId }));

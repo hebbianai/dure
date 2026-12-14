@@ -676,6 +676,15 @@ describe("exact runtime account switch", () => {
       error: { code: "agent_runtime_target_exited" } });
     expect(report.error.message).toContain("dure runs resume agent-1 --confirm-restart --backend local");
     expect(formatAgentRuntimeCommand(report)).toContain("agent_runtime_target_exited: The switch was saved");
+    // Neither that session nor a Chat one takes the first prompt that says
+    // what was scheduled.
+    const scheduled = { ...report.result, receipt: { ...report.result.receipt, scheduledBeforeRestart: [] } };
+    expect(formatAgentRuntimeCommand(report)).not.toContain("was not told");
+    expect(formatAgentRuntimeCommand({ ...report, result: scheduled })).toContain("the new session was not told");
+    const started = (interactionProfile) => formatAgentRuntimeCommand({ ...report, ok: true, targetExited: undefined,
+      result: { ...scheduled, receipt: { ...scheduled.receipt, authority: { interactionProfile } } } });
+    expect(started("structured_protocol")).toContain("the new session was not told");
+    expect(started("native_cli")).not.toContain("was not told");
   });
 
   it.each([

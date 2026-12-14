@@ -3579,6 +3579,7 @@ async fn admit_structured_to_native_transition(state: &ServiceState) -> (AgentId
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -3651,6 +3652,7 @@ async fn admit_structured_credential_transition(
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -4086,6 +4088,7 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -4298,6 +4301,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -4395,6 +4399,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 21,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -4625,6 +4630,7 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         target_launch_selection: None,
         workspace_move: None,
         requested_at_ms: 20,
+        pending_scheduled_prompts: None,
     };
     // As in production, the Agent's lock keeps recovery, which rescans on its
     // own interval, off the journal until the target is recorded.

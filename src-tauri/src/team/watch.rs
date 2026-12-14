@@ -87,8 +87,8 @@ pub(super) enum Waited {
 }
 
 impl WatchStop {
-    /// Tells a watch that its host may be back, which the app learns only of
-    /// this computer's own hub. One that waits to try a lost connection again
+    /// Tells a watch that its host may be back: this computer's own hub hosts
+    /// again, or the host took something the person did. One that waits to try a lost connection again
     /// tries at once, and one that is trying, or whose stream is dead and not
     /// yet known to be, does so once when that ends.
     /// A wait the host asked for, and the one after its silence, stay as long

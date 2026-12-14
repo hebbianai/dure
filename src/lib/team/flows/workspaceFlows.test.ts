@@ -14,7 +14,7 @@ import {
 	joinStatusKey,
 	waitingInOrder,
 } from "@/lib/team/flows/workspaceFlows";
-import type { TeamListedConversation } from "@/lib/team/teamModel";
+import { conversationKey, type TeamListedConversation } from "@/lib/team/teamModel";
 import { noticeKey } from "@/lib/team/teamNotices";
 
 function listed(
@@ -24,6 +24,7 @@ function listed(
 	name = id,
 ): TeamListedConversation {
 	return {
+		key: conversationKey("o", id),
 		conversation: { id, kind, visibility: "open", name, lastSeq: 0 },
 		lastReadSeq: 0,
 		unread: 0,

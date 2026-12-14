@@ -1,8 +1,9 @@
 //! Where a Message the backend writes reaches the Agent or Session that
 //! started a Run. A terminal Session receives one durable Message through the
 //! same path as `dure send --track` and is woken to read it. A Chat Agent
-//! receives the text as queued input in its conversation, which starts its
-//! next turn once no turn is running, so a running turn is never interrupted.
+//! receives the text as input in its conversation: a running turn takes it at
+//! the provider's next step, and otherwise it starts the next turn. A running
+//! turn is never interrupted.
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
@@ -12,12 +13,10 @@
 
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
-    AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1, DomainStoreErrorV1, ProviderIdV1,
+    AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1,
     WorkflowSessionGenerationV1,
 };
 
-use crate::agent_conversation::AgentConversationErrorV1;
-use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
@@ -41,7 +40,7 @@ pub(crate) struct InboxMessageIds {
 pub(crate) enum AgentInbox {
     /// A terminal Session's durable inbox; the Session is woken to read it.
     Session(WorkflowSessionGenerationV1),
-    /// A Chat conversation's queued input, which starts its next turn.
+    /// A Chat conversation, which takes the Message as its agent's input.
     Conversation(AgentInteractionBindingV1),
 }
 
@@ -93,7 +92,7 @@ impl AgentInbox {
     }
 
     /// Sends one Message: `title` and `markdown` to a Session's inbox, or
-    /// `markdown` alone as a conversation's next input.
+    /// `markdown` alone as a conversation's input.
     pub(crate) async fn deliver(
         self,
         state: &ServiceState,
@@ -106,7 +105,7 @@ impl AgentInbox {
                 open_message(state, session, ids.interaction_id, title, markdown).await
             }
             Self::Conversation(binding) => {
-                queue_input(state, &binding, ids.input_id, markdown).await
+                deliver_input(state, &binding, ids.input_id, markdown).await
             }
         }
     }
@@ -196,9 +195,9 @@ async fn open_message(
     }
 }
 
-/// Queues the Message as the next input of the conversation. Its queue starts
-/// it as a turn once no turn is running and no request waits for an answer.
-async fn queue_input(
+/// Gives the conversation's agent one Message, which it hears at its next
+/// step ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`]).
+async fn deliver_input(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     id: String,
@@ -215,15 +214,11 @@ async fn queue_input(
         requested_at_ms: now_ms()
             .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
     };
-    match state.agent_conversations.enqueue_turn_intent(&intent).await {
-        Ok(_) => Ok(()),
-        // A replay carries a new request time, so the same input ID is a
-        // conflict: the stable ID already queued this Message.
-        Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
-            ..
-        })) => Ok(()),
-        Err(error) => Err(AgentConversationApiErrorV1::from(error).code().into()),
-    }
+    state
+        .agent_conversations
+        .deliver_input(&intent)
+        .await
+        .map_err(|error| error.code().into())
 }
 
 /// A replay carries a new open time, so the same key is a conflict rather

@@ -1,8 +1,12 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { AppControlClientError, requestAppControl } from "./app-control-client.mjs";
+import {
+  AppControlClientError,
+  appCapabilityFeature,
+  requestAppControl,
+} from "./app-control-client.mjs";
+import { APP_SSH_HOST_ADVICE } from "./app-ssh-hosts.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import {
   BACKEND_PROFILES_KIND,
@@ -39,6 +43,11 @@ import { localBackendErrorReport } from "./local-backend-error.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
 const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
+const TRUSTED_KEYS_FEATURE = "trusted_keys_v1";
+// What a known_hosts line may carry for a key: no space or line break.
+const KEY_TYPE = /^[a-z0-9][a-z0-9@.-]{0,63}$/;
+const KEY_BLOB = /^[A-Za-z0-9+/]{16,16384}={0,2}$/;
+const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const MAX_KNOWN_HOSTS_BYTES = 64 * 1024;
 const MAX_REMOTE_DESCRIPTOR_BYTES = 64 * 1024;
 const PROBE_DEADLINE_MS = 15_000;
@@ -75,12 +84,13 @@ export function parseBackendProfileAddArguments(args) {
   return { profileId: positional[0], hostId };
 }
 
-/** Read one registered host from the app that owns the SSH host registry. */
+/** Read one registered host from the app that owns the SSH host registry,
+ * with `trust`: the keys the app trusts for it, or why there are none. */
 export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
-  if (descriptor && !descriptor.capabilities?.includes(HOST_LOOKUP_CAPABILITY)) {
+  if (descriptor && !appCapabilityFeature(descriptor, HOST_LOOKUP_CAPABILITY, TRUSTED_KEYS_FEATURE)) {
     throw new AppControlClientError(
       "client_capability_missing",
-      `Update the running Dure app; ${HOST_LOOKUP_CAPABILITY} is required.`,
+      `Update the running Dure app; ${HOST_LOOKUP_CAPABILITY} with ${TRUSTED_KEYS_FEATURE} is required.`,
     );
   }
   const payload = await requestAppControl({
@@ -88,6 +98,7 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
     path: "/ssh/hosts/get",
     body: { hostId },
     fetchImpl,
+    advice: APP_SSH_HOST_ADVICE,
   });
   if (payload.host?.id !== hostId) {
     throw new AppControlClientError(
@@ -95,23 +106,44 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
       "The Dure app returned a different SSH host than the one requested.",
     );
   }
-  return payload.host;
+  if (!validTrust(payload.trust)) {
+    throw new AppControlClientError(
+      "client_response_invalid",
+      "The Dure app did not say which keys it trusts for that SSH host.",
+    );
+  }
+  return { ...payload.host, trust: payload.trust };
 }
 
-/** Only keys the user already trusts, found the way the app finds them. */
-function readKnownHostKeysFromUserFile(host, port, homeDirectory) {
-  const lookup = port === 22 ? host : `[${host}]:${port}`;
-  let output;
-  try {
-    output = execFileSync(
-      "ssh-keygen",
-      ["-F", lookup, "-f", join(homeDirectory, ".ssh", "known_hosts")],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-    );
-  } catch {
-    return [];
+const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
+
+/** Whether `trust` is an answer this CLI can pin keys from, or pass on. */
+function validTrust(trust) {
+  if (trust?.state === "trusted") {
+    return Array.isArray(trust.keys) && trust.keys.every((key) =>
+      matches(KEY_TYPE, key?.keyType) &&
+      matches(KEY_BLOB, key?.blob) &&
+      matches(FINGERPRINT, key?.fingerprint));
   }
-  return output.split("\n").filter((line) => line && !line.startsWith("#"));
+  return trust?.state === "untrusted" && typeof trust.advice === "string";
+}
+
+/** The known_hosts lines a profile pins: the keys the app trusts for the Host
+ * where its connections look them up (the alias's `HostKeyAlias`, the files
+ * `ssh -G` names, revoked keys), filed under the address the profile dials,
+ * since the profile's ssh reads no SSH config. No certificate authority is
+ * among them. */
+function pinnedKnownHosts({ host, port, trust }) {
+  if (trust.state !== "trusted" || trust.keys.length === 0) {
+    fail(
+      trust.refusal?.reason === "certificateAuthority"
+        ? "backend_profiles_add_host_key_certified_only"
+        : "backend_profiles_add_host_key_unknown",
+      { detail: trust.advice },
+    );
+  }
+  const name = port === 22 ? host.toLowerCase() : `[${host.toLowerCase()}]:${port}`;
+  return trust.keys.map(({ keyType, blob }) => `${name} ${keyType} ${blob}\n`).join("");
 }
 
 function profileAuth(profileId, host, homeDirectory) {
@@ -363,8 +395,6 @@ export async function withRegisteredSshHost(
     homeDirectory = homedir(),
     loadCatalog,
     lookupHost,
-    readKnownHostKeys = (host, port) =>
-      readKnownHostKeysFromUserFile(host, port, homeDirectory),
     sshExchange = exchangeSshBackendRequest,
   },
   step,
@@ -386,12 +416,10 @@ export async function withRegisteredSshHost(
   );
   parseBackendProfiles(catalogSource([draft]));
   assertDestinationAvailable(await loadCatalog(), draft);
-  const keys = readKnownHostKeys(host.host, host.port);
-  if (keys.length === 0) fail("backend_profiles_add_host_key_unknown");
+  const knownHosts = pinnedKnownHosts(host);
 
   const catalogPath = resolveBackendProfilesPath({ environment });
   const root = dirname(catalogPath);
-  const knownHosts = `${keys.join("\n")}\n`;
   const probeDirectory = mkdtempSync(join(root, ".backend-ssh-probe-"));
   try {
     const candidateKnownHosts = join(probeDirectory, "known_hosts");

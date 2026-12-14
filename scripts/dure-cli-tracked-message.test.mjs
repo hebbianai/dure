@@ -236,6 +236,8 @@ test("a deferred wake explains why no prompt was written, without implying a res
   expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("for up to 24 hours after that");
   expect(deferredWake(queued("superseded_by_repeat"))).toMatchObject({ wakeReasonCode: "superseded_by_repeat", message: expect.stringContaining("The newer copy carries the wake") });
   expect(deferredWake(queued("superseded_by_replacement"))).toMatchObject({ wakeReasonCode: "superseded_by_replacement", message: expect.stringContaining("same --replaces key") });
+  expect(deferredWake(queued("earlier_wake_unread"))).toMatchObject({ wakeReasonCode: "earlier_wake_unread", message: expect.stringContaining("returns this message too") });
+  expect(deferredWake(queued("earlier_wake_unread")).message).toContain("only if that read leaves this message unread");
   expect(deferredWake(queued("constructor")).message).toContain("prompt was not taking input");
   expect(deferredWake([{ wake: { state: "triggered", effectRef: "effect" } }])).toBeNull();
   expect(deferredWake(undefined)).toBeNull();
@@ -252,6 +254,10 @@ test("a Session reading its own inbox learns why its messages have no wake line 
   expect(one).toContain("A message you acknowledge gets no wake line");
   expect(one).toContain("limit: 1");
   expect(inboxReadWakeNotice([busy, queued("hmux_input_draft_pending")])).toMatch(/^2 of these messages have /);
+  for (const carried of ["earlier_wake_unread", "superseded_by_repeat", "superseded_by_replacement"]) {
+    expect(inboxReadWakeNotice([queued(carried)]), carried).toBeUndefined();
+  }
+  expect(inboxReadWakeNotice([busy, queued("earlier_wake_unread")])).toMatch(/^1 of these messages has /);
   expect(inboxReadWakeNotice([{ wake: { state: "triggered", effectRef: "effect" } }, { state: "observed" }])).toBeUndefined();
   expect(inboxReadWakeNotice([])).toBeUndefined();
   expect(inboxReadWakeNotice(undefined)).toBeUndefined();

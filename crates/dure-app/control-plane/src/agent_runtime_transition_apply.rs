@@ -51,7 +51,10 @@ mod source_background_work;
 mod workspace;
 use admission::{load_or_admit, validate_replay};
 use replacement::corrected_successor_intent;
-use source_background_work::{refuse_busy_structured_source, source_busy_refusal};
+use source_background_work::{
+    only_scheduled_prompts, refuse_busy_structured_source, scheduled_prompts_notice,
+    source_busy_refusal,
+};
 pub(crate) use workspace::{
     RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,
 };
@@ -138,6 +141,11 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     launch_idempotency_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transition_lineage: Option<AgentRuntimeTransitionLineageV1>,
+    /// What the previous provider had scheduled to run later when this
+    /// transition ended it (`pending_scheduled_prompts`), so a client can say
+    /// so where the target was not told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scheduled_before_restart: Option<Vec<dure_app::AgentRuntimeScheduledPromptV1>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -679,6 +687,8 @@ fn runtime_receipt(
             operation_id: record.intent.operation_id.clone(),
             predecessor_operation_id: record.predecessor_operation_id.clone(),
         }),
+        scheduled_before_restart: transition
+            .and_then(|record| record.intent.pending_scheduled_prompts.clone()),
     })
 }
 

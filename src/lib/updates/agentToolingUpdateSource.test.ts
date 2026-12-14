@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentToolingEnvironmentSnapshot } from "@/lib/agents/agentToolingEnvironment";
-import { setLang } from "@/lib/i18n";
+import { resolveText, setLang } from "@/lib/i18n";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { projectAgentToolingUpdateNotice } from "@/lib/updates/agentToolingUpdateSource";
 import {
@@ -139,6 +139,11 @@ function cliSnapshot(state: "current" | "outdated") {
 	} satisfies AgentToolingEnvironmentSnapshot;
 }
 
+/** The notice's details as its card draws them. */
+function drawnDetails() {
+	return resolveText(updateNoticeSnapshot().notices[0]?.details ?? "");
+}
+
 describe("agent tooling update source", () => {
 	afterEach(() => {
 		resetUpdateNotices();
@@ -157,9 +162,12 @@ describe("agent tooling update source", () => {
 			unresolvedCount: 1,
 			notices: [
 				{
-					title: "Agent tooling needs to be updated.",
+					title: { key: "common.agentToolingUpdateRequired" },
 					details: expect.stringContaining("codex orchestration integration"),
-					primaryAction: { label: "Open Settings", completion: "retain" },
+					primaryAction: {
+						label: { key: "common.openSettings" },
+						completion: "retain",
+					},
 				},
 			],
 		});
@@ -184,9 +192,12 @@ describe("agent tooling update source", () => {
 					// "install", not "update": a missing skill cannot be repaired by
 					// `dure skills update --all --global`, which leaves removed skills
 					// removed on purpose.
-					title: "Agent tooling needs to be installed.",
+					title: { key: "common.agentToolingInstallRequired" },
 					details: "Dure skills · dure skills install --global",
-					primaryAction: { label: "Open Settings", completion: "retain" },
+					primaryAction: {
+						label: { key: "common.openSettings" },
+						completion: "retain",
+					},
 				},
 			],
 		});
@@ -272,7 +283,7 @@ describe("agent tooling update source", () => {
 		]);
 		expect(updateNoticeSnapshot()).toMatchObject({
 			unresolvedCount: 1,
-			notices: [{ primaryAction: { label: "설정 열기" } }],
+			notices: [{ primaryAction: { label: { key: "common.openSettings" } } }],
 		});
 	});
 
@@ -289,13 +300,14 @@ describe("agent tooling update source", () => {
 			unresolvedCount: 1,
 			notices: [
 				{
-					impact:
-						"Installs the verified CLI build bundled with the running Dure channel. Running sessions remain active.",
-					details: `v1 · ${"a".repeat(64)} · /cli/v1 → v2 · ${"b".repeat(64)} · /cli/v2`,
-					primaryAction: { label: "Update", completion: "retain" },
+					impact: { key: "updates.agentTooling.installDescription" },
+					primaryAction: { label: { key: "common.update" }, completion: "retain" },
 				},
 			],
 		});
+		expect(drawnDetails()).toBe(
+			`v1 · ${"a".repeat(64)} · /cli/v1 → v2 · ${"b".repeat(64)} · /cli/v2`,
+		);
 
 		await performUpdateNoticeAction("dure.agent-tooling");
 
@@ -329,13 +341,9 @@ describe("agent tooling update source", () => {
 		projectAgentToolingUpdateNotice(relocated);
 
 		expect(updateNoticeSnapshot()).toMatchObject({
-			notices: [
-				{
-					dismissed: false,
-					details: expect.stringContaining("/cli/v2-relocated"),
-				},
-			],
+			notices: [{ dismissed: false }],
 		});
+		expect(drawnDetails()).toContain("/cli/v2-relocated");
 		expect(updateNoticeSnapshot().notices[0]?.revision).not.toBe(firstRevision);
 	});
 });

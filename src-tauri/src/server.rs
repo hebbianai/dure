@@ -47,6 +47,10 @@ const HMUX_REMOTE_SHELL_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(
 // Adding an SSH project must reach the host first; its TCP connect alone may
 // take 10s. Stays under the CLI's 60s deadline so the real outcome is reported.
 const PROJECT_ADD_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+// Reading a Host's trusted keys runs `ssh -G` and `ssh-keygen`; adding one also
+// opens its route and reads the key its server shows, with a connection's 20 s
+// for the key exchange.
+const SSH_HOST_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(50);
 const SPAWN_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 const WORKSPACE_IMPORT_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 // Admission plus the OS notification request, which first reads the
@@ -107,14 +111,28 @@ const SERVER_CAPABILITIES: &[&str] = &[
 /// Features negotiated inside a listed capability's own contract, so a
 /// feature takes no capability slot (#1289). A CLI uses one only when the
 /// capability is listed as well.
-const SERVER_CAPABILITY_FEATURES: CapabilityFeatures = CapabilityFeatures(&[(
-    "agent.run_background_v1",
-    // A Run pane presentation may carry `workerColumnFloor: true`: a new
-    // worker whose lead's column has no readable cell left then continues
-    // without a pane, and the answer carries the registered Agent with
-    // `reason: "worker_column_full"` (#1304).
-    &["worker_column_floor_v1"],
-)]);
+const SERVER_CAPABILITY_FEATURES: CapabilityFeatures = CapabilityFeatures(&[
+    (
+        "agent.run_background_v1",
+        // A Run pane presentation may carry `workerColumnFloor: true`: a new
+        // worker whose lead's column has no readable cell left then continues
+        // without a pane, and the answer carries the registered Agent with
+        // `reason: "worker_column_full"` (#1304).
+        &["worker_column_floor_v1"],
+    ),
+    (
+        "ssh_hosts.get_v1",
+        // The answer carries `trust`: the keys OpenSSH trusts for the Host,
+        // or why there are none (#1787).
+        &["trusted_keys_v1"],
+    ),
+    (
+        "ssh_hosts.add_v1",
+        // The receipt carries `trust`: the key the Host's server showed and
+        // whether it is trusted (#1787).
+        &["key_check_v1"],
+    ),
+]);
 
 /// Each capability with its features, serialized as one JSON object.
 #[derive(Clone, Copy)]
@@ -138,6 +156,7 @@ fn claimed_request_timeout(action: &str) -> Duration {
         "agent.input" | "hmux.input" => HMUX_INPUT_CLAIMED_REQUEST_TIMEOUT,
         "hmux.remote-shell" => HMUX_REMOTE_SHELL_CLAIMED_REQUEST_TIMEOUT,
         "project.add" => PROJECT_ADD_CLAIMED_REQUEST_TIMEOUT,
+        "ssh.host.add" | "ssh.host.get" => SSH_HOST_CLAIMED_REQUEST_TIMEOUT,
         "spawn" => SPAWN_CLAIMED_REQUEST_TIMEOUT,
         "agent.notify" => AGENT_NOTIFY_CLAIMED_REQUEST_TIMEOUT,
         "sessions.recent"
@@ -2106,6 +2125,16 @@ mod tests {
     }
 
     #[test]
+    fn a_claimed_ssh_host_request_outlasts_a_key_check_and_answers_before_the_cli_gives_up() {
+        for action in ["ssh.host.add", "ssh.host.get"] {
+            let budget = claimed_request_timeout(action);
+            // `ssh -G`, a 10 s connect and a 20 s key exchange.
+            assert!(budget > Duration::from_secs(40), "{action}");
+            assert!(REQUEST_TIMEOUT + budget < Duration::from_secs(60), "{action}");
+        }
+    }
+
+    #[test]
     fn unopened_visibility_is_correlated_non_destructive_app_control() {
         let route = frontend_route(&Method::Post, "/agents/unopened/visibility").unwrap();
         assert_eq!(route.action, "agents.unopened.visibility");
@@ -2141,7 +2170,11 @@ mod tests {
         }
         assert_eq!(
             serde_json::to_value(SERVER_CAPABILITY_FEATURES).unwrap(),
-            serde_json::json!({ "agent.run_background_v1": ["worker_column_floor_v1"] })
+            serde_json::json!({
+                "agent.run_background_v1": ["worker_column_floor_v1"],
+                "ssh_hosts.get_v1": ["trusted_keys_v1"],
+                "ssh_hosts.add_v1": ["key_check_v1"],
+            })
         );
     }
 
@@ -2664,7 +2697,11 @@ mod tests {
         );
         assert_eq!(
             contents["capabilityFeatures"],
-            serde_json::json!({ "agent.run_background_v1": ["worker_column_floor_v1"] })
+            serde_json::json!({
+                "agent.run_background_v1": ["worker_column_floor_v1"],
+                "ssh_hosts.get_v1": ["trusted_keys_v1"],
+                "ssh_hosts.add_v1": ["key_check_v1"],
+            })
         );
         std::fs::remove_dir_all(directory).unwrap();
     }

@@ -208,12 +208,12 @@ describe("multi-window performance diagnostics", () => {
 
 	it("reports content-free animation ownership for the current window", async () => {
 		const target = document.createElement("span");
-		target.className = "chat-shimmer user-secret-class";
+		target.className = "agent-status-dot user-secret-class";
 		target.textContent = "user secret draft";
 		document.body.append(target);
 		const getAnimations = vi.fn(() => [
 			{
-				animationName: "chat-shimmer-sweep",
+				animationName: "agent-status-breathe",
 				effect: {
 					getTiming: () => ({ duration: 2_400, iterations: Infinity }),
 					target,
@@ -233,7 +233,7 @@ describe("multi-window performance diagnostics", () => {
 				focusedEditable: false,
 				groups: [
 					{
-						category: "chat-shimmer",
+						category: "agent-breath",
 						count: 1,
 						maxDurationMs: 2_400,
 						minDurationMs: 2_400,
@@ -666,7 +666,7 @@ describe("multi-window performance diagnostics", () => {
 				focusedEditable: true,
 				groups: [
 					{
-						category: "chat-shimmer",
+						category: "agent-breath",
 						className: "remote-secret-class",
 						count: 2,
 						maxDurationMs: 2_400,
@@ -704,7 +704,7 @@ describe("multi-window performance diagnostics", () => {
 					animations: {
 						groups: [
 							{
-								category: "chat-shimmer",
+								category: "agent-breath",
 								count: 2,
 								maxDurationMs: 2_400,
 								minDurationMs: 2_400,

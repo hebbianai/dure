@@ -27,7 +27,6 @@ const STARTUP_FAILED = failed(
 	"the local backend could not start; check the CLI installation and retry",
 );
 const OLDER = {
-	profileId: "local",
 	version: "0.2.99",
 	appVersion: "0.2.116",
 } as const;

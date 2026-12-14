@@ -55,6 +55,22 @@ pub(super) struct OldKey {
     forget: Option<String>,
 }
 
+impl HostRefusal {
+    /// The command that shows the person the key to accept, where accepting
+    /// one is the way on. A revoked key, or one that can't be read, has none.
+    pub(super) fn connect(&self) -> Option<&str> {
+        match &self.reason {
+            Reason::Unknown { connect }
+            | Reason::CertificateAuthority { connect }
+            | Reason::KnownHostsCommand { connect }
+            | Reason::NotKept { connect }
+            | Reason::AnotherType { connect, .. }
+            | Reason::Changed { connect, .. } => Some(connect),
+            Reason::Revoked | Reason::ShownRevoked | Reason::Unreadable { .. } => None,
+        }
+    }
+}
+
 impl From<OtherHostKey> for HostRefusal {
     fn from(case: OtherHostKey) -> Self {
         let (name, reason) = match case {
@@ -100,7 +116,7 @@ fn find(message: &str) -> Option<HostRefusal> {
 }
 
 /// `None` where there is nothing to do about it.
-fn rejected(case: RejectedKey) -> Option<HostRefusal> {
+pub(super) fn rejected(case: RejectedKey) -> Option<HostRefusal> {
     Some(match case {
         RejectedKey::Other(other) => other.into(),
         RejectedKey::Untrusted { known_host, why } => untrusted(&known_host, false, &why),

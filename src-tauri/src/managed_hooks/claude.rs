@@ -30,7 +30,7 @@ pub(super) fn claude_hook_script_path(control_dir: &Path) -> PathBuf {
 }
 
 pub(crate) fn claude_settings(script_path: &Path) -> Value {
-    crate::managed_hook_rendering::claude_settings(&script_path.to_string_lossy())
+    dure_app::claude_managed_hook_settings_v1(&script_path.to_string_lossy())
 }
 
 /// Publish Claude's managed settings and hook. The hook hands each event to
@@ -63,27 +63,10 @@ pub(crate) fn publish_claude_settings(
 }
 
 /// The hook Claude runs: the control-plane companion `runtime`, told which
-/// `hmux-runtime` broker decides its events. The runtime goes in its own line
-/// so the `exec` line stays the one readers of this file match.
+/// `hmux-runtime` broker decides its events (#1277).
 #[cfg(unix)]
 pub(super) fn native_hook_shim(runtime: &Path, hmux_runtime: &Path) -> std::io::Result<Vec<u8>> {
-    let runtime = absolute_utf8(runtime, "managed Claude native runtime")?;
-    let hmux_runtime = absolute_utf8(hmux_runtime, "managed Claude Hmux runtime")?;
-    Ok(format!(
-        "#!/bin/sh\nexport DURE_HMUX_RUNTIME_EXECUTABLE={}\nexec {} managed-claude-hook\n",
-        crate::shell_words::quote(hmux_runtime),
-        crate::shell_words::quote(runtime)
-    )
-    .into_bytes())
-}
-
-#[cfg(unix)]
-fn absolute_utf8<'a>(path: &'a Path, label: &str) -> std::io::Result<&'a str> {
-    if !path.is_absolute() {
-        return Err(std::io::Error::other(format!("{label} must be absolute")));
-    }
-    path.to_str()
-        .ok_or_else(|| std::io::Error::other(format!("{label} path must be UTF-8")))
+    dure_app::claude_native_hook_shim_v1(runtime, hmux_runtime).map_err(std::io::Error::other)
 }
 
 pub(super) fn publish_claude_settings_from(

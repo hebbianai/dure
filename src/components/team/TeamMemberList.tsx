@@ -11,7 +11,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { t } from "@/lib/i18n";
 import { type AgentNode, memberTree, membersLeftOut, subtreeStates } from "@/lib/team/memberTree";
 import { nameInWords } from "@/lib/team/principalLine";
-import { principalName, type TeamChannelsActions, type TeamNotice, type TeamPrincipal } from "@/lib/team/teamModel";
+import { type ConversationKey, principalName, type TeamChannelsActions, type TeamNotice, type TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState, settle } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
 
@@ -159,7 +159,7 @@ export function TeamMemberList({
 	title,
 	onClose,
 }: {
-	conversation: string;
+	conversation: ConversationKey;
 	title: string;
 	onClose(): void;
 }) {

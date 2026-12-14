@@ -9,7 +9,7 @@ import {
 	type AgentToolingGuidance,
 	type AgentToolingGuidanceAction,
 } from "@/lib/agents/agentToolingGuidance";
-import { t } from "@/lib/i18n";
+import type { DeferredText } from "@/lib/i18n";
 import { installDureCli } from "@/lib/ipc/system";
 import {
 	clearMaintenanceLaneInterval,
@@ -83,18 +83,19 @@ function actionRevision(
 function actionDetails(
 	action: AgentToolingGuidanceAction,
 	snapshot: AgentToolingEnvironmentSnapshot,
-): string {
+): DeferredText {
 	if (action.target === "cli") {
 		const installed = snapshot.cliInstallStatus?.installed;
 		const available = snapshot.cliInstallStatus?.available;
 		return [
 			installed
 				? `${installed.version} · ${installed.digest} · ${installed.installRoot}`
-				: t("common.notInstalled"),
+				: { key: "common.notInstalled" },
+			" → ",
 			available
 				? `${available.version} · ${available.digest} · ${available.installRoot}`
-				: t("common.unverified"),
-		].join(" → ");
+				: { key: "common.unverified" },
+		];
 	}
 	if (action.target === "integration") {
 		return [
@@ -114,16 +115,22 @@ function actionDetails(
 	return `${action.dependency.label} · ${action.dependency.id}`;
 }
 
-function guidanceTitle(guidance: AgentToolingGuidance): string {
-	return guidance.nextAction.operation === "update"
-		? t("common.agentToolingUpdateRequired")
-		: t("common.agentToolingInstallRequired");
+function guidanceTitle(guidance: AgentToolingGuidance): DeferredText {
+	return {
+		key:
+			guidance.nextAction.operation === "update"
+				? "common.agentToolingUpdateRequired"
+				: "common.agentToolingInstallRequired",
+	};
 }
 
-function guidanceImpact(action: AgentToolingGuidanceAction): string {
-	return action.target === "cli"
-		? t("updates.agentTooling.installDescription")
-		: t("updates.agentTooling.reviewInSettings");
+function guidanceImpact(action: AgentToolingGuidanceAction): DeferredText {
+	return {
+		key:
+			action.target === "cli"
+				? "updates.agentTooling.installDescription"
+				: "updates.agentTooling.reviewInSettings",
+	};
 }
 
 /** Project doctor-owned lifecycle guidance without executing its command. */
@@ -189,9 +196,15 @@ function reconcileAgentToolingUpdateNotice(
 	const primaryAction =
 		action.target === "cli"
 			? {
-					label: action.operation === "update" ? t("common.update") : t("common.install"),
-					progressLabel:
-						action.operation === "update" ? t("common.updating") : t("common.installing"),
+					label: {
+						key: action.operation === "update" ? "common.update" : "common.install",
+					},
+					progressLabel: {
+						key:
+							action.operation === "update"
+								? "common.updating"
+								: "common.installing",
+					},
 					completion: "retain" as const,
 					run: async () => {
 						await installCli();
@@ -202,8 +215,8 @@ function reconcileAgentToolingUpdateNotice(
 					},
 				}
 			: {
-					label: t("common.openSettings"),
-					progressLabel: t("updates.agentTooling.openingSettings"),
+					label: { key: "common.openSettings" },
+					progressLabel: { key: "updates.agentTooling.openingSettings" },
 					completion: "retain" as const,
 					run: () => openSettings("agentTooling"),
 				};
