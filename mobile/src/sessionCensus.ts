@@ -31,7 +31,6 @@ function createFlight(options: {
   epoch: () => number;
   live: () => boolean;
   run: () => Promise<void>;
-  settled?: () => void;
 }): { request: () => Promise<void>; busy: () => boolean } {
   let done: Promise<void> | undefined;
   let runningEpoch = 0;
@@ -51,7 +50,6 @@ function createFlight(options: {
     })().finally(() => {
       done = undefined;
       queued = false;
-      options.settled?.();
     });
     return done;
   }
@@ -97,7 +95,13 @@ export function createSessionCensus(options: {
   detached: () => void;
   publish: (patch: Partial<CensusState>, background: boolean, visible: boolean) => void;
   reconcile: (publish: (patch: Partial<CensusState>) => void) => Promise<void>;
-}): { refresh: () => Promise<void>; hubs: () => Promise<void>; sync: () => void; dispose: () => void } {
+}): {
+  refresh: () => Promise<void>;
+  /** The Hubs only; `fresh` after this phone changed something there. */
+  hubs: (read?: { fresh?: boolean }) => Promise<void>;
+  sync: () => void;
+  dispose: () => void;
+} {
   const page = options.root.ownerDocument;
   const viewport = window;
   let disposed = false;
@@ -169,15 +173,15 @@ export function createSessionCensus(options: {
   }
 
   /**
-   * Joins a Hub's ask begun under `JOIN_MS` ago, or asks it again. One that
-   * failed or answered is not out any more, and one dated after now (the
-   * clock stepped back) is not joined.
+   * Joins a Hub's ask begun under `JOIN_MS` ago, unless the read is `fresh`,
+   * or asks it again. One that failed or answered is not out any more, and one
+   * dated after now (the clock stepped back) is not joined.
    */
-  function ask(hubId: string): HubAsk {
+  function ask(hubId: string, fresh: boolean): HubAsk {
     const epochAsks = asked();
     const begun = epochAsks.out.get(hubId);
     const age = begun ? Date.now() - begun.at : Number.POSITIVE_INFINITY;
-    if (begun && age >= 0 && age < JOIN_MS) return begun;
+    if (!fresh && begun && age >= 0 && age < JOIN_MS) return begun;
     const next: HubAsk = {
       order: epochAsks.next++,
       at: Date.now(),
@@ -193,24 +197,54 @@ export function createSessionCensus(options: {
     return next;
   }
 
-  /** One read of every Hub; `explicit` decides only how its answers are published. */
-  async function readHubs(explicit: boolean): Promise<void> {
+  /**
+   * One read of every Hub. `explicit` decides how its answers are published;
+   * a `fresh` read, after this phone changed something, joins no ask begun
+   * before it.
+   */
+  async function readHubs(explicit: boolean, fresh = false): Promise<void> {
     hubReads += 1;
     try {
-      await readEveryHub(explicit);
+      await readEveryHub(explicit, fresh);
     } finally {
       hubReads -= 1;
       sync();
     }
   }
 
-  async function readEveryHub(explicit: boolean): Promise<void> {
+  async function readEveryHub(explicit: boolean, fresh: boolean): Promise<void> {
     const { valid, publish } = fence(explicit);
     const { shown } = asked();
     const reconciles: Array<() => void> = [];
     const reconciling: Promise<void>[] = [];
+    try {
+      await readEach(explicit, fresh, { valid, publish, shown, reconciles, reconciling });
+      if (valid() && reconciles.length > 0) {
+        // Pairing reconciliation runs after every Hub has settled, so no late
+        // catalog can restore one the native authority has revoked. The native
+        // refusal already revoked its paired records; read that authority
+        // again. Hand-entered SSH hosts and preferences stay intact.
+        await options.reconcile(publish);
+        publish({ hubSessions: {}, banner: t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다") });
+      }
+    } finally {
+      // Whatever happened to this read, the reads that wait on its reconcile end.
+      for (const settle of reconciles) settle();
+    }
+    await Promise.all(reconciling);
+  }
+
+  /** Each Hub's answer in this read, published as it lands. */
+  async function readEach(explicit: boolean, fresh: boolean, read: {
+    valid: () => boolean;
+    publish: (patch: Partial<CensusState>) => void;
+    shown: Map<string, number>;
+    reconciles: Array<() => void>;
+    reconciling: Promise<void>[];
+  }): Promise<void> {
+    const { valid, publish, shown, reconciles, reconciling } = read;
     await Promise.all(options.current().hubs.map(async (hub) => {
-      const asking = ask(hub.id);
+      const asking = ask(hub.id, fresh);
       const { probe, failure } = await asking.answer;
       // A refusal is the native authority's whatever its order: one read
       // reconciles it, and every read that saw it waits for that.
@@ -225,7 +259,8 @@ export function createSessionCensus(options: {
       // A completed Hub is authoritative on its own. Publish it without waiting
       // for another Hub or the direct SSH census, merging into the latest state
       // so a later answer cannot overwrite an earlier source's result.
-      const current = options.current();      let sessions = current.hubSessions;
+      const current = options.current();
+      let sessions = current.hubSessions;
       let layouts = current.hubLayouts;
       if (!probe) {
         const remembered = sessions[hub.id];
@@ -240,19 +275,6 @@ export function createSessionCensus(options: {
         hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
     }));
-    try {
-      if (valid() && reconciles.length > 0) {
-        // Pairing reconciliation runs after every Hub has settled, so no late
-        // catalog can restore one the native authority has revoked. The native
-        // refusal already revoked its paired records; read that authority
-        // again. Hand-entered SSH hosts and preferences stay intact.
-        await options.reconcile(publish);
-        publish({ hubSessions: {}, banner: t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다") });
-      }
-    } finally {
-      for (const settle of reconciles) settle();
-    }
-    await Promise.all(reconciling);
   }
 
   async function readServers(): Promise<void> {
@@ -276,7 +298,7 @@ export function createSessionCensus(options: {
    * phone without a Hub; the spinner ends with the epoch's last such read. A
    * direct census already asking is joined rather than asked twice.
    */
-  function read(direct: boolean): Promise<void> {
+  function read(direct: boolean, fresh = false): Promise<void> {
     const hubs = options.current().hubs.length > 0;
     if (disposed || (!hubs && !direct)) return Promise.resolve();
     clearTimer();
@@ -285,7 +307,7 @@ export function createSessionCensus(options: {
     if (reading.epoch !== epoch) reading = { epoch, count: 0 };
     reading.count += 1;
     const servers = direct ? serverFlight.request() : Promise.resolve();
-    const answered = hubs ? readHubs(true) : servers;
+    const answered = hubs ? readHubs(true, fresh) : servers;
     // After the reads start: this publish redraws, and a redraw with no Hub
     // read running would arm the background poll's timer.
     options.publish({ censusBusy: true, banner: undefined }, false, active());
@@ -315,5 +337,5 @@ export function createSessionCensus(options: {
     viewport.removeEventListener("pagehide", hide);
     viewport.removeEventListener("pageshow", show);
   }
-  return { refresh: () => read(true), hubs: () => read(false), sync, dispose };
+  return { refresh: () => read(true), hubs: (hubs) => read(false, hubs?.fresh), sync, dispose };
 }

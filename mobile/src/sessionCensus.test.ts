@@ -310,3 +310,19 @@ it("orders a Hub's answers by when they were asked for, not by the clock", async
   await census.refresh();
   expect(state.hubSessions.fast.sessions.map((row) => row.session_id)).toEqual(["later"]);
 });
+
+it("asks the Hubs again for a read after this phone changed something, joining no earlier ask", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  const before = deferred<HubProbe>();
+  native.hubOpen
+    .mockReturnValueOnce(before.promise)
+    .mockResolvedValueOnce({ ...probe, sessions: [{ ...session, session_id: "changed" }] });
+  void census.refresh();
+  await settle();
+  await census.hubs({ fresh: true });
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  expect(state.hubSessions.fast.sessions.map((row) => row.session_id)).toEqual(["changed"]);
+  before.resolve(probe);
+  await settle();
+  expect(state.hubSessions.fast.sessions.map((row) => row.session_id)).toEqual(["changed"]);
+});
