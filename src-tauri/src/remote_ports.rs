@@ -258,15 +258,18 @@ pub(crate) async fn remote_port_forward_open(
 
 /// Closes the forward and every connection it carries.
 #[tauri::command]
-pub(crate) fn remote_port_forward_close(
+pub(crate) async fn remote_port_forward_close(
     forwards: State<'_, RemotePortForwards>,
     request: RemotePortForwardCloseRequest,
-) {
+) -> Result<(), String> {
     let closed = forwards
         .lock()
         .remove(&(request.host_id, request.remote_port));
-    // Joins the forward's thread outside the lock.
-    drop(closed);
+    // Dropping joins the forward's thread: outside the lock, and off the
+    // thread that answers commands.
+    tauri::async_runtime::spawn_blocking(move || drop(closed))
+        .await
+        .map_err(|error| format!("remote_port_forward_task_failed: {error}"))
 }
 
 /// `code: message`, the shape every remote command's error has.
