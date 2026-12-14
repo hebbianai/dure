@@ -563,8 +563,8 @@ anonymously once the release is public, after every anonymous file matched the
 verified digests and signatures. Installed clients read that feed: a Linux
 client takes the entry for its architecture and package, such as
 `linux-x86_64-appimage` or `linux-aarch64-deb`, and its updater replaces an
-AppImage in place or installs a `.deb` with `dpkg -i` through `pkexec` (or a
-`sudo` password prompt where `pkexec` is missing).
+AppImage in place or installs a `.deb` with `dpkg -i` through `pkexec`, falling
+back to a `sudo` password prompt when `pkexec` does not succeed.
 
 The package jobs' smoke does not install the `.deb` or update from an earlier
 release. For a change to packaging or the updater, accept the packages natively

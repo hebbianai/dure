@@ -45,7 +45,7 @@ Linux 版 Dure 是面向 glibc 2.35 及以上的 x86_64、arm64 计算机（如 
    - arm64：`Dure_<version>_arm64.deb` 或 `Dure_<version>_aarch64.AppImage`
 2. 安装。
    - **Debian 软件包**（Ubuntu、Debian 及基于它们的发行版）：在下载文件夹中运行 `sudo apt install ./Dure_<version>_amd64.deb`，文件名换成你下载的文件。然后从应用程序菜单打开 **Dure**，或运行 `dure-desktop`。
-   - **AppImage**（其他发行版）：移到你自己拥有的文件夹，如 `~/Applications`，用 `chmod +x` 赋予执行权限后打开。
+   - **AppImage**（其他发行版）：移到你自己拥有的文件夹，如 `~/Applications`，用 `chmod +x` 赋予执行权限后打开。它需要 FUSE 3（`fusermount3`）以及桌面发行版自带的 GTK 和图形库。
 
 版本发布页会显示每个文件的 SHA-256 摘要；用 `sha256sum <文件>` 输出下载文件的摘要进行比对。
 
@@ -55,7 +55,7 @@ Dure 首次启动时会把命令行工具安装到你的主目录，在 Dure 自
 
 - Linux 版 Dure 已在虚拟显示下的 Ubuntu 22.04、24.04 和 Debian 12 上检查过。尚未在 arm64 台式电脑、带 GPU 的桌面或 Wayland 会话中检查。
 - 团队聊天的通知在其消息删除后仍会留在系统通知列表中。在 macOS 上，Dure 会撤回通知。
-- 聊天智能体背后的 Claude 进程可能在两轮对话之间结束。聊天会显示它已结束，你发送下一条消息时 Dure 会重新启动它。
+- 聊天智能体背后的 Claude 进程可能在两轮对话之间结束。此时聊天会显示会话已结束，你输入的内容会保留为草稿；选择 **Resume** 会在同一对话中重新启动它。
 
 ## 准备一个编码智能体
 
