@@ -212,10 +212,10 @@ describe("account limit lines after a reset", () => {
 			resetWindows: [
 				reset("seven_day", true, null, "weekly", nowSec - 3_600),
 				reset("seven_day_fable_5_1", false, "Fable 5.1", "weekly", nowSec - 3_600),
-				reset("seven_day_lantern", false, "seven_day_lantern", null, nowSec - 86_400),
+				reset("seven_day_lantern", false, null, null, nowSec - 86_400),
 			],
 		});
-		expect(accountLimitLines(together, "Separate model", nowSec, "en")).toEqual({
+		expect(accountLimitLines(together, "Another limit", nowSec, "en")).toEqual({
 			generalReset: {
 				id: "seven_day seven_day_fable_5_1",
 				label: `Weekly limits reset ${at(nowSec - 3_600)}`,
@@ -223,24 +223,40 @@ describe("account limit lines after a reset", () => {
 			},
 			separate: [
 				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2d", pct: 30 },
-				{ id: "seven_day_lantern", label: `seven_day_lantern · reset ${at(nowSec - 86_400)}`, pct: null },
+				{ id: "seven_day_lantern", label: `Another limit · reset ${at(nowSec - 86_400)}`, pct: null },
 			],
 		});
 		// Windows of different periods that reset together say "Limits".
 		const mixed = meter({
 			resetWindows: [
 				reset("five_hour", true, null, "5h", nowSec - 60),
-				reset("seven_day_lantern", false, "seven_day_lantern", null, nowSec - 60),
+				reset("seven_day_lantern", false, null, null, nowSec - 60),
 			],
 		});
-		expect(accountLimitLines(mixed, "Separate model", nowSec, "en").generalReset?.label).toBe(
+		expect(accountLimitLines(mixed, "Another limit", nowSec, "en").generalReset?.label).toBe(
 			`Limits reset ${at(nowSec - 60)}`,
 		);
+		// A current window Dure does not know reads as another limit too.
+		const unknown = meter({
+			separate: [
+				{
+					...sonnet,
+					limitId: "seven_day_lantern",
+					limitName: null,
+					window: null,
+					weeklyPct: null,
+					weeklyResetLabel: null,
+				},
+			],
+		});
+		expect(accountLimitLines(unknown, "Another limit", nowSec, "en").separate).toEqual([
+			{ id: "seven_day_lantern", label: "Another limit · resets in 2d", pct: 30 },
+		]);
 		// One window alone keeps its own name.
 		const alone = meter({
 			resetWindows: [reset("seven_day_fable_5_1", false, "Fable 5.1", "weekly", nowSec - 7_200)],
 		});
-		expect(accountLimitLines(alone, "Separate model", nowSec, "en")).toEqual({
+		expect(accountLimitLines(alone, "Another limit", nowSec, "en")).toEqual({
 			generalReset: null,
 			separate: [
 				{ id: "seven_day_fable_5_1", label: `Weekly · Fable 5.1 · reset ${at(nowSec - 7_200)}`, pct: null },
@@ -249,13 +265,14 @@ describe("account limit lines after a reset", () => {
 		const fiveHour = meter({
 			resetWindows: [reset("five_hour", true, null, "5h", nowSec - 60)],
 		});
-		expect(accountLimitLines(fiveHour, "Separate model", nowSec, "en").generalReset?.label).toBe(
+		expect(accountLimitLines(fiveHour, "Another limit", nowSec, "en").generalReset?.label).toBe(
 			`5-hour limit · reset ${at(nowSec - 60)}`,
 		);
 	});
 
 	it("says since when an account's usage was not checked, and what renews it", () => {
-		const hint = "Updates when this account is next used on this computer.";
+		const hint =
+			"While Dure is open, it asks Claude Code to renew this login every few hours. Using the account on this computer renews it at once.";
 		expect(uncheckedUsageNote({ since: nowSec - 3 * 86_400 }, nowSec, "en")).toEqual({
 			label: `Not checked since ${at(nowSec - 3 * 86_400)}`,
 			hint,

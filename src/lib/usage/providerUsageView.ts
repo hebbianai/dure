@@ -233,7 +233,7 @@ function claudeTip(facts: ClaudeFacts): string {
 		headline,
 		...separateLimitTipLines(
 			facts.separateMeters,
-			t("usage.limit.separateModel"),
+			t("usage.limit.another"),
 		),
 		t("usage.tokens.breakdown", {
 			input: fmtTokens(usage.input),
@@ -301,7 +301,7 @@ function claudeLimits(
 			nowSec,
 			weekdayResetLabel(usage.weeklyResetsAt, nowSec, language),
 		),
-		...separateLimitRows(facts.separateMeters, t("usage.limit.separateModel")),
+		...separateLimitRows(facts.separateMeters, t("usage.limit.another")),
 		...claudeResetRows(facts, nowSec, language),
 	];
 }

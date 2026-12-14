@@ -130,8 +130,9 @@ export function applyClaudeSnapshot(
 }
 
 /** The Claude check's windows beyond the two over every model: each model's
- * own weekly window, then windows Dure does not know, by the response's
- * name. Only the check reports them; a failed check keeps the last ones. */
+ * own weekly window, then windows Dure does not know, with no name to show
+ * (the response's identifier is not one). Only the check reports them; a
+ * failed check keeps the last ones. */
 export function claudeSeparateMeters(
 	snapshot: ClaudeUsageSnapshot | undefined,
 	nowSec: number,
@@ -143,7 +144,7 @@ export function claudeSeparateMeters(
 				return [
 					{
 						limitId: window.id,
-						limitName: window.model ?? window.id,
+						limitName: window.model,
 						pct: window.usedPercent,
 						window: "weekly",
 						resetLabel,
@@ -156,7 +157,7 @@ export function claudeSeparateMeters(
 				return [
 					{
 						limitId: window.id,
-						limitName: window.id,
+						limitName: null,
 						pct: window.usedPercent,
 						window: null,
 						resetLabel,
@@ -173,9 +174,9 @@ export function claudeSeparateMeters(
 /** A window of the check's last reading whose reset has passed. The
  * account's use started over then and no reading since says how much, so it
  * carries when it reset and never a share used. `general` marks the 5-hour
- * and weekly windows over every model; `name` is a separate limit's (a
- * model's own budget, or a window Dure does not know, by the response's
- * name). */
+ * and weekly windows over every model; `name` is the model a model's own
+ * window limits, null otherwise: a window Dure does not know is shown by a
+ * label of its own, never by the response's identifier. */
 export interface ResetWindow {
 	id: string;
 	general: boolean;
@@ -205,7 +206,7 @@ export function claudeResetWindows(
 			{
 				id: window.id,
 				general,
-				name: general ? null : (window.model ?? window.id),
+				name: window.model,
 				window:
 					window.kind === "fiveHour"
 						? "5h"
