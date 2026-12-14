@@ -333,6 +333,7 @@ export const team: Record<string, string> = {
 	"team.flows.settings.forget": "Olvidar en este ordenador",
 	"team.flows.settings.forgetQuestion": "¿Olvidar {name} en este ordenador? Esta app borra sus claves y mensajes de él. Puede seguir existiendo para las demás personas que están en él.",
 	"team.flows.settings.silentSince": "El ordenador que lo aloja no responde desde el {day}",
+	"team.flows.settings.maybeRestored": "Puede que haya vuelto a una copia anterior. Un propietario puede volver a añadirte.",
 	"team.flows.settings.hostedElsewhere": "Alojado en un servidor que este ordenador ya no ejecuta",
 	"team.flows.hosting.startOver": "Los compañeros de {names} pierden el acceso a este ordenador y no pueden volver hasta que se les invite otra vez.",
 	"team.notice.lastOwner": "Un espacio de trabajo necesita un propietario. Invita a otro propietario antes de que este se vaya.",

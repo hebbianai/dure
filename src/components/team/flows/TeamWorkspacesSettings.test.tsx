@@ -469,6 +469,14 @@ describe("Settings → Workspaces", () => {
 		});
 		expect(screen.getByText(t("team.notice.lastOwner"))).toBeTruthy();
 	});
+
+	it("says a host that hasn't answered for a week may have gone back to an older copy", () => {
+		show(snapshot({ workspaces: [{ ...HARBOR, stranded: { because: "silent", sinceMs: 1 } }] }));
+		expect(within(section("Harbor")).getByText(t("team.flows.settings.maybeRestored"))).toBeTruthy();
+		cleanup();
+		show(snapshot({ workspaces: [{ ...HARBOR, stranded: { because: "hosted_elsewhere" } }] }));
+		expect(within(section("Harbor")).queryByText(t("team.flows.settings.maybeRestored"))).toBeNull();
+	});
 });
 
 describe("Settings → Mobile's Start over", () => {

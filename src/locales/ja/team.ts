@@ -333,6 +333,7 @@ export const team: Record<string, string> = {
 	"team.flows.settings.forget": "このコンピュータで忘れる",
 	"team.flows.settings.forgetQuestion": "このコンピュータで {name} を忘れますか？このアプリはそのキーとメッセージを削除します。ほかのメンバーにはまだ残っている可能性があります。",
 	"team.flows.settings.silentSince": "{day} 以降、ホストするコンピュータが応答していません",
+	"team.flows.settings.maybeRestored": "以前のコピーに戻った可能性があります。オーナーがあなたを追加し直せます。",
 	"team.flows.settings.hostedElsewhere": "このコンピュータがもう実行していないサーバーでホスト",
 	"team.flows.hosting.startOver": "{names} のチームメイトはこのコンピュータに接続できなくなり、招待し直されるまで戻れません。",
 	"team.notice.lastOwner": "ワークスペースにはオーナーが必要です。このオーナーが抜ける前に、別のオーナーを招待してください。",

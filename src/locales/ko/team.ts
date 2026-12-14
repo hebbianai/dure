@@ -333,6 +333,7 @@ export const team: Record<string, string> = {
 	"team.flows.settings.forget": "이 컴퓨터에서 잊기",
 	"team.flows.settings.forgetQuestion": "이 컴퓨터에서 ‘{name}’ 워크스페이스를 잊을까요? 이 앱이 키와 메시지를 지웁니다. 다른 멤버에게는 아직 있을 수 있습니다.",
 	"team.flows.settings.silentSince": "{day} 이후 호스팅하는 컴퓨터가 응답하지 않음",
+	"team.flows.settings.maybeRestored": "이전 사본으로 돌아갔을 수 있습니다. 소유자가 나를 다시 추가할 수 있습니다.",
 	"team.flows.settings.hostedElsewhere": "이 컴퓨터가 더 이상 실행하지 않는 서버에서 호스팅",
 	"team.flows.hosting.startOver": "{names}의 팀원들은 이 컴퓨터로 연결할 수 없게 되고, 다시 초대받기 전까지 돌아올 수 없습니다.",
 	"team.notice.lastOwner": "워크스페이스에는 소유자가 필요합니다. 이 소유자가 나가기 전에 다른 소유자를 초대하세요.",

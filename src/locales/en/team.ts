@@ -334,6 +334,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.flows.settings.forget": "Forget on this computer",
 	"team.flows.settings.forgetQuestion": "Forget {name} on this computer? This app drops its keys and messages for it. It may still exist for the others in it.",
 	"team.flows.settings.silentSince": "Its host hasn't answered since {day}",
+	"team.flows.settings.maybeRestored": "It may have gone back to an older copy. An owner can add you back.",
 	"team.flows.settings.hostedElsewhere": "Hosted at a server this computer no longer runs",
 	"team.flows.hosting.startOver": "Teammates in {names} lose their way to this computer, and can't come back until they're invited again.",
 	"team.notice.lastOwner": "A workspace needs an owner. Invite another owner before this one goes.",
