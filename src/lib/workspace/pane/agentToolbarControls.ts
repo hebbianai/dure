@@ -50,7 +50,8 @@ type AgentToolbarLargeWindowRule =
 
 export interface AgentToolbarControlDescriptorV1 {
 	readonly id: AgentToolbarControlId;
-	/** Lowest interface mode that shows the control by default. */
+	/** Lowest interface mode that shows the control; Basic never shows a
+	 * Pro-tier control, whatever the attention signal. */
 	readonly tier: InterfaceMode;
 	/** i18n key for a short neutral control name (hide menu, restore list). */
 	readonly labelKey: string;
