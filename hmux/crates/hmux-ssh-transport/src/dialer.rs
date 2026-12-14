@@ -188,6 +188,11 @@ impl ConnectionKey {
     }
 }
 
+/// The phase a [`SshTransportError::Timeout`] names when its caller ran out of
+/// time queued behind another caller's handshake to the same box: it never
+/// dialed the box itself.
+pub const SHARED_HANDSHAKE_WAIT: &str = "waiting for the shared SSH connection";
+
 /// One handshake per target. Waiters share its result while keeping their own
 /// deadlines; no slot lock is held across network I/O.
 #[derive(Default)]
@@ -223,7 +228,7 @@ impl ConnectionSlot {
         let mut state = self.lock();
         let waited_for = state.connecting.then_some(state.attempts);
         while state.connecting {
-            let remaining = deadline.remaining("waiting for the shared SSH connection")?;
+            let remaining = deadline.remaining(SHARED_HANDSHAKE_WAIT)?;
             state = self
                 .changed
                 .wait_timeout(state, remaining)

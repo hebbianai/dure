@@ -618,15 +618,15 @@ async fn discover_sessions(
         let key = identity_store::load(&keys, &entry.id, KeyRole::List)?;
         let config = relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
         let listing = relay::list_sessions(config)?;
-        Ok::<_, CommandError>(catalog::worth_listing(listing.sessions))
+        Ok(catalog::worth_listing(listing.sessions))
     })
     .await
     .map_err(|error| CommandError {
         code: "discover_join_failed".to_string(),
         message: error.to_string(),
-    })??;
-    census_answered(&app, &target);
-    Ok(sessions)
+    })?;
+    census_dial_again(&app, &target);
+    sessions
 }
 
 fn discovered_resolution(
@@ -824,7 +824,7 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
                         detail: target.server_label.clone(),
                     };
                 };
-                memory.ask(&relay_target(entry).address(), left, || {
+                memory.ask(&relay_target(entry).address(), || {
                     probe_server(&keys, entry, left)
                 })
             },
@@ -837,16 +837,16 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
     })
 }
 
-/// A server that just answered the person is dialed again by the next census,
-/// whatever it missed before.
-fn census_answered(app: &AppHandle, target: &RelayTarget) {
+/// The person just dialed this server themselves. Whatever it answered, that
+/// is newer than a census miss, so the next census dials it again.
+fn census_dial_again(app: &AppHandle, target: &RelayTarget) {
     app.state::<census::CensusMemory>()
         .forget(&target.address());
 }
 
 /// One server's listing, classified, inside the census's `left` and its
 /// shorter connect bound.
-fn probe_server(keys: &std::path::Path, entry: &ServerEntry, left: Duration) -> ProbeOutcome {
+fn probe_server(keys: &std::path::Path, entry: &ServerEntry, left: Duration) -> census::Dialed {
     let key = match identity_store::load(keys, &entry.id, KeyRole::List) {
         Ok(key) => key,
         // A missing key is the phone's problem, not the server's, and it is
@@ -856,7 +856,8 @@ fn probe_server(keys: &std::path::Path, entry: &ServerEntry, left: Duration) -> 
             return ProbeOutcome::NotConfigured {
                 code: projected.code,
                 detail: projected.message,
-            };
+            }
+            .into();
         }
     };
     let listing = relay::ssh_config(&relay_target(entry), key, None, relay::gateway_command())
@@ -868,8 +869,9 @@ fn probe_server(keys: &std::path::Path, entry: &ServerEntry, left: Duration) -> 
         Ok(listing) => ProbeOutcome::Listed {
             sessions: catalog::worth_listing(listing.sessions),
             forced_command_applied: listing.forced_command_applied,
-        },
-        Err(error) => census::classify(&error),
+        }
+        .into(),
+        Err(error) => census::Dialed::failed(&error, left),
     }
 }
 
@@ -3133,8 +3135,9 @@ async fn attach_session(
     .map_err(|error| CommandError {
         code: "attach_join_failed".to_string(),
         message: error.to_string(),
-    })??;
-    census_answered(&app, &target);
+    })?;
+    census_dial_again(&app, &target);
+    let attachment = attachment?;
 
     terminal_attach::activate_terminal_surface(&state, request, session_id, access, attachment)
 }

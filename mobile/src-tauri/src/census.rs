@@ -41,6 +41,7 @@
 
 use crate::catalog::DiscoveredSession;
 use crate::relay::{RelayError, DEFAULT_LIST_BUDGET};
+use hmux_ssh_transport::{SshTransportError, SHARED_HANDSHAKE_WAIT};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -141,25 +142,52 @@ impl ProbeOutcome {
     pub fn answered(&self) -> bool {
         matches!(self, Self::Listed { .. })
     }
+}
 
-    /// Whether this is a miss worth not dialing again for a while: the dial
-    /// ran out of time although it had every bound the census gives a server,
-    /// the connect bound for the open and the whole budget for the listing.
-    /// One the census's own deadline (`left`) cut short says nothing about
-    /// the server, and a refusal or a failed connection answers at once, so
-    /// asking again costs nothing.
-    fn missed(&self, left: Duration) -> bool {
-        match self {
-            Self::TimedOut { .. } => left >= DEFAULT_LIST_BUDGET,
-            Self::Unreachable { code, .. } => code == CONNECT_TIMED_OUT && left >= CONNECT_TIMEOUT,
-            _ => false,
+/// What one census dial reported, and whether it was a miss worth not
+/// dialing again for a while ([`CensusMemory`]).
+#[derive(Clone, Debug)]
+pub struct Dialed {
+    pub outcome: ProbeOutcome,
+    pub missed: bool,
+}
+
+impl From<ProbeOutcome> for Dialed {
+    /// An outcome that settled something without the dial running out of time.
+    fn from(outcome: ProbeOutcome) -> Self {
+        Self {
+            outcome,
+            missed: false,
         }
     }
 }
 
-/// The transport's code for an open that ran out of time
-/// (`SshTransportError::Timeout`).
-const CONNECT_TIMED_OUT: &str = "hmux_ssh_timed_out";
+impl Dialed {
+    /// A census dial that failed with `error`, with `left` of the census.
+    #[must_use]
+    pub fn failed(error: &RelayError, left: Duration) -> Self {
+        Self {
+            outcome: classify(error),
+            missed: missed(error, left),
+        }
+    }
+}
+
+/// Whether a failed dial ran out of time although it had every bound the
+/// census gives a server: the connect bound for the open, the whole budget for
+/// the listing. One the census's own deadline (`left`) cut short says nothing
+/// about the server, nor does one that only waited behind another caller's
+/// handshake to it; a refusal or a failed connection answers at once, so
+/// asking again costs nothing.
+fn missed(error: &RelayError, left: Duration) -> bool {
+    match error {
+        RelayError::TimedOut { .. } => left >= DEFAULT_LIST_BUDGET,
+        RelayError::Ssh(SshTransportError::Timeout { phase, .. }) => {
+            *phase != SHARED_HANDSHAKE_WAIT && left >= CONNECT_TIMEOUT
+        }
+        _ => false,
+    }
+}
 
 /// Classifies a relay failure into what the user should do about it.
 ///
@@ -281,9 +309,9 @@ where
 /// how long the answer takes, never whether the server is in the list.
 ///
 /// A miss belongs to the address that was dialed (`RelayTarget::address`), so
-/// a server whose address is edited or re-paired is dialed at once. An answer
-/// to the census or to the person, or this device moving to other networks,
-/// ends the wait, because each is a reason the next dial may land.
+/// a server whose address changes is dialed at once. An answer to the census,
+/// the person dialing the server themselves, or this device moving to other
+/// networks ends the wait, because each is a reason the next dial may land.
 #[derive(Default)]
 pub struct CensusMemory {
     state: Mutex<Recalled>,
@@ -303,19 +331,14 @@ struct Miss {
 
 impl CensusMemory {
     /// Asks `probe` unless `address` is waiting out a miss, and remembers what
-    /// it answered within the census's `left`.
-    pub fn ask(
-        &self,
-        address: &str,
-        left: Duration,
-        probe: impl FnOnce() -> ProbeOutcome,
-    ) -> ProbeOutcome {
+    /// it answered.
+    pub fn ask(&self, address: &str, probe: impl FnOnce() -> Dialed) -> ProbeOutcome {
         if let Some(outcome) = self.recall(address, Instant::now()) {
             return outcome;
         }
-        let outcome = probe();
-        self.note(address, &outcome, left, Instant::now());
-        outcome
+        let dialed = probe();
+        self.note(address, &dialed, Instant::now());
+        dialed.outcome
     }
 
     /// Starts a census on the networks this device is on now. Any other set
@@ -328,7 +351,7 @@ impl CensusMemory {
         }
     }
 
-    /// Forgets an address's misses: it just answered the person.
+    /// Forgets an address's misses: the person just dialed it themselves.
     pub fn forget(&self, address: &str) {
         self.lock().misses.remove(address);
     }
@@ -343,9 +366,9 @@ impl CensusMemory {
 
     /// A miss lengthens the address's wait, or starts a new run of them when
     /// the last wait ended long ago; any other outcome ends it.
-    fn note(&self, address: &str, outcome: &ProbeOutcome, left: Duration, now: Instant) {
+    fn note(&self, address: &str, dialed: &Dialed, now: Instant) {
         let mut state = self.lock();
-        if !outcome.missed(left) {
+        if !dialed.missed {
             state.misses.remove(address);
             return;
         }
@@ -359,7 +382,7 @@ impl CensusMemory {
         state.misses.insert(
             address.to_string(),
             Miss {
-                outcome: outcome.clone(),
+                outcome: dialed.outcome.clone(),
                 streak,
                 until: now + wait,
             },
@@ -380,7 +403,6 @@ mod tests {
     use super::*;
     use crate::catalog::RemoteSession;
     use hmux_client::ClientError;
-    use hmux_ssh_transport::SshTransportError;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn targets(count: usize) -> Vec<CensusTarget> {
@@ -613,51 +635,60 @@ mod tests {
     /// Every bound a census gives one server, as at the start of a census.
     const FULL: Duration = CENSUS_BUDGET;
 
-    fn ssh(error: SshTransportError) -> ProbeOutcome {
-        classify(&RelayError::Ssh(error))
-    }
-
-    fn timed_out() -> ProbeOutcome {
-        ssh(SshTransportError::Timeout {
-            phase: "the SSH handshake",
+    fn ssh_timeout(phase: &'static str) -> RelayError {
+        RelayError::Ssh(SshTransportError::Timeout {
+            phase,
             after: CONNECT_TIMEOUT,
         })
     }
 
-    /// Only a dial that spent its whole bound waiting is worth not repeating.
-    /// A refusal or a failed connection answers at once, and a dial the
-    /// census's own deadline cut short says nothing about the server.
+    /// A dial that ran out of its whole connect bound.
+    fn timed_out() -> Dialed {
+        Dialed::failed(&ssh_timeout("the SSH handshake"), FULL)
+    }
+
+    /// Only a dial that spent its whole bound waiting on the box is worth not
+    /// repeating. A refusal or a failed connection answers at once, a dial the
+    /// census's own deadline cut short says nothing about the server, and one
+    /// that only waited behind another caller's handshake never dialed it.
     #[test]
     fn only_a_timeout_with_every_bound_is_a_miss() {
-        let listing_timed_out = classify(&RelayError::TimedOut {
+        let handshake = ssh_timeout("the SSH handshake");
+        let listing = RelayError::TimedOut {
             after: DEFAULT_LIST_BUDGET,
-        });
-        assert!(timed_out().missed(FULL));
-        assert!(listing_timed_out.missed(FULL));
+        };
+        assert!(missed(&handshake, FULL));
+        assert!(missed(&listing, FULL));
 
-        assert!(!timed_out().missed(CONNECT_TIMEOUT - Duration::from_millis(1)));
-        assert!(!listing_timed_out.missed(DEFAULT_LIST_BUDGET - Duration::from_millis(1)));
+        assert!(!missed(
+            &handshake,
+            CONNECT_TIMEOUT - Duration::from_millis(1)
+        ));
+        assert!(!missed(
+            &listing,
+            DEFAULT_LIST_BUDGET - Duration::from_millis(1)
+        ));
+        assert!(!missed(&ssh_timeout(SHARED_HANDSHAKE_WAIT), FULL));
 
         let answered = [
-            ssh(SshTransportError::Connect {
+            RelayError::Ssh(SshTransportError::Connect {
                 target: "seung@10.0.0.2:22".to_string(),
                 detail: "connection refused".to_string(),
             }),
-            ssh(SshTransportError::HostKeyRejected {
+            RelayError::Ssh(SshTransportError::HostKeyRejected {
                 target: "seung@10.0.0.2:22".to_string(),
                 fingerprint: "SHA256:other".to_string(),
                 advice: None,
             }),
-            ssh(SshTransportError::Authentication {
+            RelayError::Ssh(SshTransportError::Authentication {
                 user: "seung".to_string(),
             }),
-            classify(&RelayError::Gateway {
+            RelayError::Gateway {
                 detail: "bash: hmux: command not found".to_string(),
-            }),
-            ProbeOutcome::NotAttempted,
+            },
         ];
         assert!(
-            !answered.iter().any(|outcome| outcome.missed(FULL)),
+            !answered.iter().any(|error| missed(error, FULL)),
             "{answered:?}"
         );
     }
@@ -667,7 +698,7 @@ mod tests {
         let memory = CensusMemory::default();
         let start = Instant::now();
 
-        memory.note("srv", &timed_out(), FULL, start);
+        memory.note("srv", &timed_out(), start);
         assert!(memory
             .recall("srv", start + RECALL_FIRST - Duration::from_secs(1))
             .is_some());
@@ -675,12 +706,12 @@ mod tests {
         assert!(memory.recall("other", start).is_none());
 
         let again = start + RECALL_FIRST;
-        memory.note("srv", &timed_out(), FULL, again);
+        memory.note("srv", &timed_out(), again);
         assert!(memory.recall("srv", again + RECALL_FIRST).is_some());
         assert!(memory.recall("srv", again + RECALL_FIRST * 2).is_none());
 
         for _ in 0..20 {
-            memory.note("srv", &timed_out(), FULL, again);
+            memory.note("srv", &timed_out(), again);
         }
         assert!(memory
             .recall("srv", again + RECALL_CAP - Duration::from_secs(1))
@@ -689,7 +720,7 @@ mod tests {
 
         // Long after that wait, a miss starts a new run.
         let later = again + RECALL_CAP * 3;
-        memory.note("srv", &timed_out(), FULL, later);
+        memory.note("srv", &timed_out(), later);
         assert!(memory.recall("srv", later + RECALL_FIRST).is_none());
     }
 
@@ -699,14 +730,13 @@ mod tests {
         let now = Instant::now();
         memory.on_networks(vec!["en0 192.168.0.5".to_string()]);
 
-        memory.note("srv", &timed_out(), FULL, now);
+        memory.note("srv", &timed_out(), now);
         memory.note(
             "srv",
-            &ProbeOutcome::Listed {
+            &Dialed::from(ProbeOutcome::Listed {
                 forced_command_applied: None,
                 sessions: Vec::new(),
-            },
-            FULL,
+            }),
             now,
         );
         assert!(
@@ -714,14 +744,11 @@ mod tests {
             "an answer to the census"
         );
 
-        memory.note("srv", &timed_out(), FULL, now);
+        memory.note("srv", &timed_out(), now);
         memory.forget("srv");
-        assert!(
-            memory.recall("srv", now).is_none(),
-            "an answer to the person"
-        );
+        assert!(memory.recall("srv", now).is_none(), "the person dialed it");
 
-        memory.note("srv", &timed_out(), FULL, now);
+        memory.note("srv", &timed_out(), now);
         memory.on_networks(vec!["en0 192.168.0.5".to_string()]);
         assert!(memory.recall("srv", now).is_some(), "the same networks");
         memory.on_networks(vec![
@@ -742,13 +769,13 @@ mod tests {
             timed_out()
         };
 
-        let first = memory.ask("seung@10.0.0.2:22", FULL, probe);
-        let second = memory.ask("seung@10.0.0.2:22", FULL, probe);
+        let first = memory.ask("seung@10.0.0.2:22", probe);
+        let second = memory.ask("seung@10.0.0.2:22", probe);
         assert_eq!(dials.load(Ordering::SeqCst), 1);
         assert_eq!(format!("{first:?}"), format!("{second:?}"));
 
         // The same server, edited to another address, is dialed at once.
-        memory.ask("seung@100.64.0.9:22", FULL, probe);
+        memory.ask("seung@100.64.0.9:22", probe);
         assert_eq!(dials.load(Ordering::SeqCst), 2);
     }
 
