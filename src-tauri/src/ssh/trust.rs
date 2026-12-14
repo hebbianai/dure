@@ -19,10 +19,13 @@
 use super::accepted::{is_sha256_fingerprint, AcceptedLine, Said, Via};
 use super::known_hosts;
 use super::refusal::{rejected, HostRefusal};
-use super::route::{open_stream, saved_host, Local, Located};
+use super::route::{
+    asked_key_types, open_stream, open_stream_for_type, saved_host, Local, Located,
+};
 use super::SESSION_TIMEOUT_MS;
 use hmux_ssh_transport::{
-    trusted_keys, HostKey, RejectedKey, SavedHost, ShownKey, SshEndpoint, Untrusted,
+    superseded_in_dure, trusted_keys, HostKey, KnownHost, RejectedKey, RouteProcess, SavedHost,
+    ShownKey, SshEndpoint, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -239,10 +242,21 @@ impl Local {
                 }
             }
         };
+        self.retire_superseded(&located.known_host);
         match trusted_on_file(&located) {
             Ok(keys) => {
                 let fingerprints = keys.iter().map(|key| key.fingerprint.clone()).collect::<Vec<_>>();
-                self.remember(&located.known_host.entry, Said::Trusted(&fingerprints));
+                // Never printed without a record of them.
+                if !self.remember(&located.known_host.entry, Said::Trusted(&fingerprints)) {
+                    return TrustedKeys::Untrusted {
+                        advice: format!(
+                            "Dure could not keep a record of the keys trusted for {}, so none are \
+                             given.",
+                            located.known_host.entry
+                        ),
+                        refusal: None,
+                    };
+                }
                 TrustedKeys::Trusted {
                     keys: keys.into_iter().map(TrustedKey::from).collect(),
                 }
@@ -258,10 +272,17 @@ impl Local {
     /// before anything logs in, and whether it is trusted.
     pub(crate) fn check_key(&self, question: &KeyQuestion) -> KeyCheck {
         let Inspected { check, seen } = self.inspect(question);
-        if let (Some(seen), Some(said)) = (&seen, check.said()) {
-            self.remember(&seen.located.known_host.entry, said);
+        match (&seen, check.said()) {
+            // Never printed without a record of it.
+            (Some(seen), Some(said)) if !self.remember(seen.name(), said) => KeyCheck::unchecked(
+                format!(
+                    "Dure could not keep a record of the key {} showed, so it is not shown.",
+                    question.name()
+                ),
+                None,
+            ),
+            _ => check,
         }
-        check
     }
 
     /// [`Self::check_key`], then the key the server showed is trusted from now
@@ -276,7 +297,18 @@ impl Local {
         let Some(keys) = &self.dure_keys else {
             return given_answer(check, given, GivenOutcome::Refused, None, Some(seen.name()));
         };
-        match keys.lock().and_then(|locked| self.take_given(&locked, check, &seen, question, given)) {
+        // The server shows one key of its own choosing; the one given may be
+        // another of its types.
+        let (check, seen, also_read) = match &check {
+            KeyCheck::Unknown { .. } if seen.key.fingerprint != given => {
+                self.key_of_another_type(question, given, check, seen)
+            }
+            _ => (check, seen, Vec::new()),
+        };
+        let taken = keys
+            .lock()
+            .and_then(|locked| self.take_given(&locked, check, &seen, &also_read, question, given));
+        match taken {
             Ok(answer) => answer,
             Err(failure) => {
                 // Where Dure keeps its files is not for an agent to act on.
@@ -298,6 +330,7 @@ impl Local {
         locked: &super::accepted::Locked<'_>,
         check: KeyCheck,
         seen: &Seen,
+        also_read: &[String],
         question: &KeyQuestion,
         given: &str,
     ) -> Result<GivenKeyCheck, String> {
@@ -308,6 +341,9 @@ impl Local {
         let shown = &seen.key.fingerprint;
         if let Some(said) = check.said() {
             locked.keep(&mut record, name, said)?;
+        }
+        for read in also_read {
+            locked.keep(&mut record, name, Said::Shown(read))?;
         }
         let outcome = match &check {
             KeyCheck::Known { fingerprint, .. } if fingerprint == given => GivenOutcome::AlreadyTrusted,
@@ -349,17 +385,22 @@ impl Local {
                 return Ok(answer);
             }
         };
+        // Kept as trusted first, so a failure from here on errs closed.
+        locked.keep(&mut record, name, Said::Trusted(&[given.to_string()]))?;
         let before = locked.add_line(&line)?;
         // Read back as every connection reads it, or taken out again.
         let read_back = trusted_on_file(&seen.located)
             .is_ok_and(|keys| keys.iter().any(|key| key.fingerprint == given));
         if !read_back {
-            locked.restore(&before)?;
+            if let Err(failure) = locked.restore(&before) {
+                // Never answered while the line stays: take out every line under
+                // the name, which counted for nothing before.
+                locked.retire(name).map_err(|again| format!("{failure}; then {again}"))?;
+            }
             return Err(format!(
                 "the key for {name} was written to Dure's known_hosts but does not read back as trusted"
             ));
         }
-        locked.keep(&mut record, name, Said::Trusted(&[given.to_string()]))?;
         let known = KeyCheck::Known {
             fingerprint: seen.key.fingerprint.clone(),
             key_type: seen.key.key_type.clone(),
@@ -367,15 +408,90 @@ impl Local {
         Ok(given_answer(known, given, GivenOutcome::Accepted, Some(at), Some(name)))
     }
 
-    /// Keeps what an answer said about `name`. A connection never fails for
-    /// it: what is not kept only takes a fingerprint from the command line
-    /// where none should be, which the next answer's keeping refuses again.
-    pub(super) fn remember(&self, name: &str, said: Said<'_>) {
-        if let Some(keys) = &self.dure_keys {
-            if let Err(failure) = keys.remember(name, said) {
+    /// Keeps what an answer said about `name`, and answers whether it did. An
+    /// answer whose fingerprints were not kept doesn't print them. A process
+    /// that keeps no record (no Dure home) takes no fingerprint either.
+    pub(super) fn remember(&self, name: &str, said: Said<'_>) -> bool {
+        let Some(keys) = &self.dure_keys else {
+            return true;
+        };
+        match keys.remember(name, said) {
+            Ok(()) => true,
+            Err(failure) => {
                 eprintln!("[ssh] Dure's SSH key record was not updated: {failure}");
+                false
             }
         }
+    }
+
+    /// Takes a key a person accepted in Dure out of its file once the person's
+    /// own files hold a key for the name: it never fills a gap again when
+    /// theirs goes. It stays in the record as trusted.
+    pub(super) fn retire_superseded(&self, known_host: &KnownHost) {
+        let Some(keys) = &self.dure_keys else {
+            return;
+        };
+        if !superseded_in_dure(known_host).unwrap_or(false) {
+            return;
+        }
+        let retired = keys.lock().and_then(|locked| {
+            // Again under the lock, with the files as they are now.
+            match superseded_in_dure(known_host) {
+                Ok(true) => locked.retire(&known_host.entry),
+                _ => Ok(false),
+            }
+        });
+        if let Err(failure) = retired {
+            eprintln!("[ssh] a key Dure kept for {} was not retired: {failure}", known_host.entry);
+        }
+    }
+
+    /// The check of a key of another type than the one `seen` read, where that
+    /// one isn't `given`: each type this client can ask for is asked for alone,
+    /// through the route again, within a bound. Answers the key that is
+    /// `given`, or `check` as it was with the fingerprints of the others read.
+    fn key_of_another_type(
+        &self,
+        question: &KeyQuestion,
+        given: &str,
+        check: KeyCheck,
+        seen: Seen,
+    ) -> (KeyCheck, Seen, Vec<String>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let endpoint = question.endpoint();
+        let saved = question.saved(&endpoint);
+        let mut also_read = Vec::new();
+        for key_type in asked_key_types() {
+            if key_type == seen.key.key_type || std::time::Instant::now() >= deadline {
+                continue;
+            }
+            let Ok(mut located) = self.locate(saved, question.ssh_config_alias.as_deref()) else {
+                break;
+            };
+            let opened = |session: &mut Session, located: &mut Located| {
+                open_stream_for_type(session, &mut located.destination, key_type)
+            };
+            let Ok((key, asked)) = read_key(&mut located, opened) else {
+                continue;
+            };
+            if key.fingerprint != given {
+                also_read.push(key.fingerprint);
+                continue;
+            }
+            let trusted = trusted_on_file(&located).unwrap_or_default();
+            let check = if trusted.contains(&key) {
+                KeyCheck::Known {
+                    fingerprint: key.fingerprint.clone(),
+                    key_type: key.key_type.clone(),
+                }
+            } else {
+                let case =
+                    RejectedKey::of(&located.known_host, &ShownKey::from(key.clone()), &asked);
+                classify(case, key.clone(), &located.known_host.entry)
+            };
+            return (check, Seen { located, key, asked }, Vec::new());
+        }
+        (check, seen, also_read)
     }
 
     /// [`Self::check_key`], keeping what it saw.
@@ -399,6 +515,7 @@ impl Local {
         if let Some(check) = self.stopped_at_jump_host(question, &located) {
             return unseen(check);
         }
+        self.retire_superseded(&located.known_host);
         let trusted = trusted_on_file(&located).unwrap_or_default();
         let known_types = trusted.iter().map(|key| key.key_type.clone()).collect::<Vec<_>>();
         let (key, asked) = match shown_key(&mut located, &known_types) {
@@ -451,7 +568,11 @@ impl Local {
                 ))
             }
         };
-        let advice = format!("{}.", known_hosts::reason(&jump_host, true, &why));
+        let advice = format!(
+            "{}.{}",
+            known_hosts::reason(&jump_host, true, &why),
+            self.jump_host_note(&jump_host)
+        );
         Some(match why {
             Untrusted::Unreadable(_) | Untrusted::Revoked => KeyCheck::unchecked(advice, None),
             _ => {
@@ -512,8 +633,8 @@ fn given_answer(
     let name = name.unwrap_or("the Host");
     let advice = match outcome {
         GivenOutcome::Accepted => format!(
-            "Dure trusts this key for {name} now. It is kept in Dure's own known_hosts, not in \
-             ~/.ssh."
+            "Dure's connections and backend profiles trust this key for {name} now. It is kept \
+             in Dure's own known_hosts, not in ~/.ssh; pairing a phone doesn't read it yet."
         ),
         GivenOutcome::AlreadyTrusted => {
             format!("That key is trusted for {name} already, so nothing was added.")
@@ -566,11 +687,24 @@ fn shown_key(
     located: &mut Located,
     known_types: &[String],
 ) -> Result<(HostKey, Vec<&'static str>), Option<String>> {
+    read_key(located, |session, located| {
+        open_stream(session, &mut located.destination, known_types)
+    })
+}
+
+/// The key the server shows on a stream `open` gives the session, read by a
+/// handshake that ends before any authentication.
+fn read_key(
+    located: &mut Located,
+    open: impl FnOnce(
+        &mut Session,
+        &mut Located,
+    ) -> Result<(Option<RouteProcess>, Vec<&'static str>), String>,
+) -> Result<(HostKey, Vec<&'static str>), Option<String>> {
     let routed = located.destination.proxy().is_some();
     let detail = |failure: String| routed.then_some(failure);
     let mut session = Session::new().map_err(|error| detail(error.to_string()))?;
-    let (proxy, asked) =
-        open_stream(&mut session, &mut located.destination, known_types).map_err(detail)?;
+    let (proxy, asked) = open(&mut session, located).map_err(detail)?;
     session.set_timeout(SESSION_TIMEOUT_MS);
     let handshake = session.handshake().map_err(|error| {
         let failure = format!("handshake: {error}");

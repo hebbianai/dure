@@ -769,6 +769,8 @@ export type SshHostRefusal = { name: string; jumpHost: boolean } & (
 				keptBy?: "dure";
 			}[];
 			connect: string;
+			/** False where ssh would forget a key accepted with `connect`. */
+			keepsKeys?: boolean;
 	  }
 );
 

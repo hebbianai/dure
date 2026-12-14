@@ -829,15 +829,18 @@ host's key again and prints the same `trust`.
 When the person, or the provider that created the server, gives you the
 server's key fingerprint, pass it on the first `host add` with
 `--fingerprint SHA256:...` (as `ssh-keygen -l` prints it). If the server shows
-exactly that key and nothing is on file for it, Dure trusts it from then on,
-in its own known_hosts (never in `~/.ssh`), and `trust.given.outcome` is
-`accepted`. Otherwise nothing is trusted, the command exits 1, and the outcome
+exactly that key and nothing is on file for it, Dure's connections and backend
+profiles trust it from then on, from its own known_hosts (never `~/.ssh`), and
+`trust.given.outcome` is `accepted`. Pairing a phone doesn't read it yet. A
+server with several host keys shows one of its choosing; a fingerprint of
+another of its keys is asked for by its type. Otherwise nothing is trusted, the command exits 1, and the outcome
 says why:
 - `mismatch`: the server showed another key;
 - `shownBefore`: Dure printed that fingerprint before it was given, so never
   pass back one from a receipt;
 - `replaced`: another key was trusted or reported changed for that host
-  before, and only a person accepts its replacement;
+  before, and only a person accepts its replacement. Every host already
+  registered when this Dure first kept its record counts as such;
 - `notUnknown`: the key is not unknown, for example changed, behind an
   untrusted jump host, or unreachable;
 - `refused`: Dure could not keep it.

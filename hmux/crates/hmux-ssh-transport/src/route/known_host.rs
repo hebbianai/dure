@@ -253,6 +253,9 @@ pub enum OtherHostKey {
         on_file: Vec<OnFile>,
         /// The command that shows the new key to accept.
         connect: String,
+        /// Whether `ssh` keeps a key accepted with `connect`
+        /// ([`KnownHost::remembers_accepted_keys`]).
+        keeps_keys: bool,
     },
 }
 
@@ -285,6 +288,7 @@ impl OtherHostKey {
                 })
                 .collect(),
             connect: known_host.connect.to_string(),
+            keeps_keys: known_host.remembers_accepted_keys(),
         }
     }
 
@@ -344,6 +348,7 @@ impl OtherHostKey {
                 name,
                 on_file,
                 connect,
+                keeps_keys,
             } => {
                 // A key the person accepted in Dure counts only while no file of
                 // theirs holds one, so accepting the new key with `ssh` is
@@ -364,6 +369,16 @@ impl OtherHostKey {
                     })
                     .collect::<Vec<_>>()
                     .join(" and");
+                if removal.is_empty() && !keeps_keys {
+                    return format!(
+                        "{name} showed a different host key than the one on file. Ask whoever \
+                         runs the server whether it was changed. The SSH config keeps no \
+                         known_hosts file for {name}, so a key accepted with ssh would be \
+                         forgotten: only if they confirm it, put a real file first in its \
+                         UserKnownHostsFile, then connect once with `{connect}`, and check and \
+                         accept the new key."
+                    );
+                }
                 if removal.is_empty() {
                     return format!(
                         "{name} showed a different host key than the one on file. Ask whoever \

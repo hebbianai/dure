@@ -172,7 +172,8 @@ export function sshRefusalView(
 				steps: [
 					{ text: t("ssh.refusal.askWhetherChanged") },
 					// A key the person accepted in Dure counts only while no file of
-					// theirs holds one, so accepting the new key is enough there.
+					// theirs holds one, so accepting the new key is enough there,
+					// where ssh keeps it.
 					...refusal.onFile
 						.filter(({ keptBy }) => keptBy !== "dure")
 						.map(({ file, lines, forget }) => {
@@ -181,6 +182,9 @@ export function sshRefusalView(
 								? { text: t("ssh.refusal.removeOld", place), command: forget }
 								: { text: t("ssh.refusal.managedFile", place) };
 						}),
+					...(refusal.keepsKeys === false
+						? [{ text: t("ssh.refusal.keepKeys") }]
+						: []),
 					{ text: t("ssh.refusal.acceptNew"), command: refusal.connect },
 				],
 			};

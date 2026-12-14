@@ -56,12 +56,13 @@ pub use presented::Place;
 use proxy::PendingProxy;
 #[cfg(unix)]
 pub use proxy::{ProxyStream, RouteProcess};
-pub(crate) use rejected::report_rejected;
+pub(crate) use rejected::keep_rejected;
 pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_keys_to};
 pub use resolve::{JumpHost, PrintedConfig};
 pub use trusted::{
     HostKey, Untrusted, keys_of_one_machine, trusted_fingerprints, trusted_keys, types_of,
 };
+pub use trusted::{filed_in, superseded_in_dure};
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
 #[cfg(not(unix))]

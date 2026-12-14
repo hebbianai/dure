@@ -229,6 +229,43 @@ fn accepted_in_dure(
     Ok(keys)
 }
 
+/// Whether Dure's file holds keys for `known_host` that the person's own files
+/// stand in for now: a key of theirs is filed under the same name, once
+/// revoked keys are taken out. Such a line is retired, never to fill a gap
+/// again when theirs goes.
+pub fn superseded_in_dure(known_host: &KnownHost) -> Result<bool, Untrusted> {
+    let Some(file) = known_host
+        .accepted_in_dure
+        .as_ref()
+        .filter(|file| file.is_file())
+    else {
+        return Ok(false);
+    };
+    if Entries::in_files(&known_host.entry, [file])?
+        .keys
+        .is_empty()
+    {
+        return Ok(false);
+    }
+    let Entries {
+        mut keys, revoked, ..
+    } = Entries::of(&known_host.entry, known_host)?;
+    if let Some(list) = &known_host.revoked_keys {
+        let listed = listed_as_revoked(&keys, list).map_err(Untrusted::Unreadable)?;
+        keys.retain(|key| !listed.contains(key));
+    }
+    keys.retain(|key| !revoked.contains(key));
+    Ok(!keys.is_empty())
+}
+
+/// Whether `file` holds a key filed under `name`.
+#[must_use]
+pub fn filed_in(name: &str, file: &Path) -> bool {
+    file.is_file()
+        && Entries::in_files(name, [&file.to_path_buf()])
+            .is_ok_and(|entries| !entries.keys.is_empty())
+}
+
 /// The keys filed under `name` in the files that are read for `now`, where
 /// they can all be one machine's: with two keys of one type, as for a pool of
 /// servers, they are not. A key filed without its port says nothing about the

@@ -501,7 +501,7 @@ pub(crate) async fn connect_authenticated(
             return Err(match offered {
                 Some(offered) => SshTransportError::HostKeyRejected {
                     target,
-                    fingerprint: offered.fingerprint,
+                    fingerprint: kept_fingerprint(config, &offered).await,
                     advice: advice_for_rejected_key(config, offered.shown, deadline).await,
                 },
                 None => SshTransportError::Connect {
@@ -576,6 +576,31 @@ impl Saved {
     }
 }
 
+/// The fingerprint of the refused key `offered`, once it is kept beside the
+/// Dure file the pins were read with; empty where it could not be kept, so the
+/// refusal never prints one that is not.
+async fn kept_fingerprint(config: &SshExecConfig, offered: &OfferedKey) -> String {
+    let fingerprint = offered.fingerprint.clone();
+    let accepted_keys = config
+        .host_key
+        .openssh
+        .as_ref()
+        .and_then(OpenSsh::accepted_keys)
+        .map(Path::to_path_buf);
+    let Some(accepted_keys) = accepted_keys.filter(|_| !config.host_key.accepts(&fingerprint))
+    else {
+        return fingerprint;
+    };
+    let name = Saved::of(config).host().name();
+    let printed = fingerprint.clone();
+    let kept = tokio::task::spawn_blocking(move || {
+        crate::route::keep_rejected(&accepted_keys, &name, &printed)
+    })
+    .await
+    .unwrap_or(false);
+    if kept { fingerprint } else { String::new() }
+}
+
 /// What the person does about the rejected key `shown`, from what OpenSSH has on
 /// file for the endpoint. `None` where no OpenSSH enrolled the pins, and
 /// when it does not say in time.
@@ -591,9 +616,7 @@ async fn advice_for_rejected_key(
     let limit = deadline.saturating_duration_since(Instant::now()) / 2;
     let advice = tokio::task::spawn_blocking(move || {
         let (_, known_host) = openssh.locate(saved.host(), alias.as_deref(), limit).ok()?;
-        let case = RejectedKey::of(&known_host, &shown, &asked);
-        crate::route::report_rejected(&known_host, &shown, &case);
-        Some(case.advice())
+        Some(RejectedKey::of(&known_host, &shown, &asked).advice())
     });
     // The refusal itself must not wait for files that are slow to read.
     tokio::time::timeout(limit, advice).await.ok()?.ok()?

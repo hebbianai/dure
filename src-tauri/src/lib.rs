@@ -2025,9 +2025,9 @@ pub fn run() {
     // Room for the phone hub's links beside everything else this app opens.
     // macOS starts an app with 256, which the hub alone can use up.
     dure_phone_hub::open_files::raise_at_startup();
-    // A key a remote Hmux connection refused is kept, as libssh2's are, so a
-    // fingerprint printed in that refusal never stands for one a person gave.
-    hmux_ssh_transport::report_rejected_keys_to(ssh::accepted::remember_rejected);
+    // A key a remote Hmux connection refused is kept before the refusal prints
+    // it, as libssh2's are, so it never stands for one a person gave.
+    hmux_ssh_transport::report_rejected_keys_to(ssh::accepted::keep_rejected_key);
     // A retained backup copy must not claim the channel or republish shared
     // integration files from its own bundle; the installed app owns them.
     #[cfg(target_os = "macos")]

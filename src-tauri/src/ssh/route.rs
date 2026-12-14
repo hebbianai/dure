@@ -11,8 +11,8 @@ use super::accepted::{DureKeys, Said};
 use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, Destination, HostKey, KnownHost, OpenSsh, Place, RejectedKey,
-    RouteProcess, SavedHost, ShownKey, SshEndpoint, SshTransportError, Untrusted,
+    ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, OpenSsh, Place,
+    RejectedKey, RouteProcess, SavedHost, ShownKey, SshEndpoint, SshTransportError, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -149,8 +149,10 @@ impl Local {
     /// host `ssh` would refuse is named first, with the command that enrols it.
     fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
         if let Some((jump_host, why)) = self.untrusted_jump_host(&located.destination)? {
-            return Err(known_hosts::refusal(&jump_host, true, &why));
+            let refusal = known_hosts::refusal(&jump_host, true, &why);
+            return Err(format!("{refusal}{}", self.jump_host_note(&jump_host)));
         }
+        self.retire_superseded(&located.known_host);
         let pins = match &located.same_machine {
             Some(keys) => keys.clone(),
             None => known_hosts::fingerprints(&located.known_host)?,
@@ -159,6 +161,21 @@ impl Local {
         // replaced by a fingerprint from the command line.
         self.remember(&located.known_host.entry, Said::Trusted(&pins));
         Ok(pins)
+    }
+
+    /// What a refusal at `jump_host` adds where Dure's file holds a key under
+    /// its name: that key never covers a hop.
+    pub(super) fn jump_host_note(&self, jump_host: &KnownHost) -> &'static str {
+        let kept = self
+            .dure_keys
+            .as_ref()
+            .is_some_and(|keys| filed_in(&jump_host.entry, &keys.known_hosts()));
+        if kept {
+            " A key accepted in Dure doesn't cover a jump host; ssh checks it against your own \
+             known_hosts."
+        } else {
+            ""
+        }
     }
 
     /// The keys a Host's endpoint must offer. The russh trust command and
@@ -221,13 +238,19 @@ impl Attached {
         // The pins may come from a lookup that known_hosts has changed since.
         let shown = HostKey::from_wire(key).map_or_else(ShownKey::default, ShownKey::from);
         let case = RejectedKey::of(&self.known_host, &shown, &self.asked);
-        super::accepted::remember_rejected(&self.known_host, &shown, &case);
+        // Kept before it is printed; left out where it could not be kept.
+        let printed = match &self.known_host.accepted_in_dure {
+            Some(file) if !matches!(case, RejectedKey::OnFile { .. }) => {
+                super::accepted::keep_rejected_key(file, &self.known_host.entry, &fingerprint)
+            }
+            _ => true,
+        };
         if let RejectedKey::Untrusted { known_host, why } = &case {
             return Err(known_hosts::refusal(known_host, false, why));
         }
         let rejected = SshTransportError::HostKeyRejected {
             target: self.target.clone(),
-            fingerprint,
+            fingerprint: if printed { fingerprint } else { String::new() },
             advice: Some(case.advice()),
         };
         Err(format!("ssh host key rejected: {rejected}"))
@@ -304,13 +327,58 @@ pub(super) fn open_stream(
 ) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
     let mut preference = HOST_KEY_PREFERENCE;
     ask_for_known_types_first(&mut preference, known_types);
+    open_asking(session, destination, &preference)
+}
+
+/// [`open_stream`] asking only for host keys of `key_type`, such as
+/// `ssh-rsa`. None where this client can't ask for that type.
+pub(super) fn open_stream_for_type(
+    session: &mut Session,
+    destination: &mut Destination,
+    key_type: &str,
+) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
+    let preference = HOST_KEY_PREFERENCE
+        .into_iter()
+        .filter(|algorithm| algorithm_key_type(algorithm) == key_type)
+        .collect::<Vec<_>>();
+    if preference.is_empty() {
+        return Err(format!("Dure can't ask for a {key_type} host key"));
+    }
+    open_asking(session, destination, &preference)
+}
+
+/// The key types this client can ask for, in its order.
+pub(super) fn asked_key_types() -> Vec<&'static str> {
+    let mut types = Vec::new();
+    for algorithm in HOST_KEY_PREFERENCE {
+        let key_type = algorithm_key_type(algorithm);
+        if !types.contains(&key_type) {
+            types.push(key_type);
+        }
+    }
+    types
+}
+
+fn algorithm_key_type(algorithm: &'static str) -> &'static str {
+    match algorithm {
+        "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
+        other => other,
+    }
+}
+
+fn open_asking(
+    session: &mut Session,
+    destination: &mut Destination,
+    preference: &[&'static str],
+) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
     session
         .method_pref(ssh2::MethodType::HostKey, &preference.join(","))
         .map_err(|error| format!("host key preference: {error}"))?;
     // Not every build of the library asks for each of them.
     let supported = session.supported_algs(ssh2::MethodType::HostKey);
     let asked = preference
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|name| supported.as_ref().map_or(true, |names| names.contains(name)))
         .collect();
     let proxy = match destination.open().map_err(|error| error.to_string())? {
