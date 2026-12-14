@@ -38,7 +38,7 @@ export function SshRefusalNotice({
 	// An unknown key of a Host the app lists can wait on the main window's
 	// card instead.
 	const filed = useSshHostFiledUnder(refusal.askName);
-	const cardHost = reachable && isMainWindow() ? filed : undefined;
+	const cardHost = filed && reachable && isMainWindow() ? filed : undefined;
 	return (
 		<div
 			role={titled ? undefined : "alert"}
