@@ -5,13 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   OnboardingFolderStart,
 } from "@/components/onboarding/OnboardingFolderStart";
-import { ProviderInstallCommandRow } from "@/components/agents/ProviderInstallCommandRow";
+import { ProviderInstallList } from "@/components/agents/ProviderInstallCommandRow";
 
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 
 afterEach(() => useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS } }));
 
-describe("ProviderInstallCommandRow", () => {
+describe("ProviderInstallList", () => {
   it("shows the provider logo and runs the visible installer on click", () => {
     const onInstall = vi.fn();
     const entry = {
@@ -20,7 +20,7 @@ describe("ProviderInstallCommandRow", () => {
     };
 
     const { container } = render(
-      <ProviderInstallCommandRow entry={entry} onInstall={onInstall} />,
+      <ProviderInstallList entries={[entry]} onInstall={onInstall} />,
     );
 
     const install = screen.getByRole("button", { name: "Claude Code 설치" });

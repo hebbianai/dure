@@ -104,7 +104,38 @@ in [building a local app](#build-and-install-a-local-app).
 
 On an Apple Silicon Mac, continue with [running the development app](#run-the-development-app).
 For a standalone `.app`, follow [building and installing a local app](#build-and-install-a-local-app).
-Windows/Linux and mobile setup are described in their platform sections.
+Windows/Linux and mobile setup are described in their platform sections. UI and
+copy changes need none of them: see [the frontend in a browser](#frontend-in-a-browser).
+
+### Frontend in a browser
+
+On macOS, Windows or Linux, after the shared setup above:
+
+```sh
+pnpm dev:frontend
+```
+
+It serves the app at the address it prints (port 5173, or the next free one),
+with canned answers in place of the desktop app's native side: no projects,
+agents or terminals run, and your edits show as you save them. Unlike
+`pnpm dev` and `pnpm app:dev`, it builds no native components.
+
+For the images a visible change needs, install the browser once, then capture:
+
+```sh
+pnpm exec playwright install chromium
+pnpm ui:capture app --before
+```
+
+`pnpm ui:capture <fixture>` renders the app, or one of the pages
+`pnpm ui:capture --list` names, in English, light and dark. `--before` also
+renders it from the commit where your branch left `main` (or from
+`--before <ref>`) in a temporary checkout, so the images show the change before
+and after. They are written to `output/playwright/ui-capture/`. To show a
+component the empty app does not reach, add a fixture page beside the others in
+[scripts/qa/](scripts/qa/) and an entry for it in
+[ui-capture-plan.mjs](scripts/qa/lib/ui-capture-plan.mjs); a page new on your
+branch has no before, so capture it without `--before`.
 
 ## Repository map
 
@@ -238,8 +269,9 @@ The launcher prepares the development Hmux runtime and Dure CLI, starts the
 frontend and native app, and prints its log path after readiness. The first
 launch compiles native components and can take longer than later launches.
 There is no separate global Hmux or Dure CLI installation step for this workflow.
-Use the full launcher for desktop development; `pnpm dev` starts the frontend
-preparation/server and does not launch the native app by itself.
+Use the full launcher for desktop development. `pnpm dev` builds the
+development Hmux runtime and CLI, then serves the frontend without launching the
+native app; for frontend work alone, use [`pnpm dev:frontend`](#frontend-in-a-browser).
 
 Each checkout gets a development app channel. The supervisor continues running
 independently of the launching terminal, so closing that terminal does not stop
@@ -412,7 +444,8 @@ same unsigned packages for any commit from the
 [Linux package workflow](.github/workflows/linux-desktop.yml) instead.
 
 The source entrypoints do not yet constitute a verified standalone Windows/Linux
-bootstrap; report missing prerequisites with the target and commit. Use the
+bootstrap; report missing prerequisites with the target and commit. Use
+[the frontend in a browser](#frontend-in-a-browser) and the
 [public source checks](#checks-and-review) for frontend and shared-code contributions
 that do not require a native desktop build.
 
@@ -609,12 +642,10 @@ pnpm verify:push:hmux-core
 pnpm app:verify
 ```
 
-`verify:frontend` checks the dependency installation, architecture fitness,
-design token coverage, types, lint, dependency graph and unused code, runs
-frontend tests and builds the web UI; CI splits the frontend tests across three
-shards. The architecture baseline only shrinks: when a change removes debt it
-lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
-rejects growth of a file over 900 lines relative to the change's base.
+`verify:frontend` checks the dependency installation, [architecture
+fitness](#architecture-fitness), design token coverage, types, lint, dependency
+graph and unused code, runs frontend tests and builds the web UI; CI splits the
+frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
 suites with the repository's existing project boundaries; CI runs them in one
 job, and the files whose project requires an invocation of their own in a few
@@ -635,7 +666,9 @@ QA runners. A separate app channel alone does not isolate runtime data.
 
 Behavior changes need tests that exercise the actual behavior. For a visible UI
 change, include before/after images or a short video and describe the interaction
-checks. Cosmetic text or styling changes do not need a new regression test.
+checks. Light and dark captures from [`pnpm ui:capture`](#frontend-in-a-browser)
+are accepted; maintainers take native app captures when a change needs them.
+Cosmetic text or styling changes do not need a new regression test.
 
 CI also checks whitespace and local documentation links. To run the link check with
 [lychee](https://github.com/lycheeverse/lychee), use:
@@ -837,6 +870,40 @@ Contributors remain responsible for everything they submit, including work
 prepared with AI tools. Check the diff, verify claims, and describe any testing
 limits. Maintainers may request a smaller scope or further evidence before
 accepting a change.
+
+### Architecture fitness
+
+`pnpm architecture:check`, part of `verify:frontend`, holds the code to the
+committed [baseline](scripts/architecture-fitness-baseline.json), which only
+shrinks. When a change removes debt the baseline lists, run
+`pnpm architecture:ratchet` to drop the allowance it no longer needs.
+
+A hand-written source file over 900 lines (`.ts`, `.tsx` or `.mjs` under `src`,
+`mobile/src`, `scripts` or `cli`, tests excluded) is debt the baseline lists,
+and a change may not add lines to it. The check counts one more line than
+`wc -l`, so a file that `wc -l` puts at 900 is already over. Move what the
+change adds into a module of its own instead:
+
+- a `dure` command goes in `cli/lib/<name>-command.mjs`, as
+  `cli/lib/send-command.mjs` does, not in `cli/dure.mjs`;
+- a phone view or flow goes in its own `mobile/src/<name>.ts`, as
+  `mobile/src/censusView.ts` does, not in `mobile/src/app.ts`;
+- anything else goes in a module beside the code that calls it.
+
+CI compares the line counts with the commit the pull request is based on.
+Locally, the check compares them with the commit where your branch left the
+`main` of the remote whose URL is `hebbianai/dure`, and otherwise with
+`origin/main`. In a clone of a fork, add that remote once, and fetch it now and
+then, so the local check matches CI:
+
+```sh
+git remote add upstream https://github.com/hebbianai/dure.git
+git fetch upstream
+```
+
+The check prints the commit it compared with. To compare with another commit,
+set `DURE_ARCHITECTURE_BASE_SHA` to its SHA or to a ref such as `upstream/main`;
+an empty value skips the comparison.
 
 ## Terms used in this guide
 

@@ -5,7 +5,7 @@
 //! a backend by its profile. This app signs in to both, as it does for its own
 //! views (`desktop_host`).
 
-use super::desktop_host::{gateway_within, ThisDesktop};
+use super::desktop_host::{gateway_within, remembered_boxes};
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_phone_hub::agent_chat::ChatBackend;
 use dure_phone_hub::host::RemoteBoxes;
@@ -58,7 +58,7 @@ impl Answers for ScreenAnswers {
     }
 
     fn remote_rows(&self, host_id: &str, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
-        ThisDesktop.catalog(&self.remote_host(host_id)?, within)
+        remembered_boxes().catalog(&self.remote_host(host_id)?, within)
     }
 
     fn terminal_widths(&self, snapshot: Snapshot) {

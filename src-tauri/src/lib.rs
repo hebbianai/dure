@@ -27,6 +27,7 @@ mod screen_capture;
 mod webview_storage;
 mod desktop_notification;
 mod diff;
+mod review_budget;
 mod forge;
 mod diff_review_store;
 mod discover;
@@ -950,8 +951,10 @@ fn ssh_exec_once(
     opts: ssh::SshOptions,
     cmd: String,
     stdin: Option<String>,
+    budget: Option<ssh::ExecBudgetName>,
 ) -> Result<ssh::ExecResult, String> {
-    ssh::exec_once_with_stdin(&opts, &cmd, stdin.as_deref())
+    let budget = budget.map_or(ssh::ExecBudget::DEFAULT, ssh::ExecBudgetName::budget);
+    ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
 }
 
 // ---------- git / fs ----------
@@ -2350,6 +2353,7 @@ pub fn run() {
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,
             dure_cli_install::backend_update::dure_backend_update,
+            dure_cli_install::backend_update::dure_backend_repin,
             run_shell,
             provision_worktree,
             provision_worktree_command,
@@ -2419,6 +2423,7 @@ pub fn run() {
             usage_recent,
             usage_recent_snapshot,
             account_usage_collector::account_usage_profiles_sync,
+            account_usage_collector::account_usage_check_behind,
             agent_naming::agent_name_suggestion,
             session_credentials::credential_session_bindings,
             claude_collector::claude_collector_status,
