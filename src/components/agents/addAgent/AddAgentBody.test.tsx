@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
 	invoke: vi.fn(),
 	openAgentPanelOnDesktop: vi.fn(),
 	openCommandTerminalOn: vi.fn(),
+	openCommandTerminalPanel: vi.fn(),
 	withDesktopDockview: vi.fn(),
 	openTerminal: vi.fn(),
 	requireProjectProvider: vi.fn(),
@@ -74,6 +75,7 @@ vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
 vi.mock("@/lib/workspace/dock/openCommandTerminal", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/dock/openCommandTerminal")>()),
 	openCommandTerminalOn: mocks.openCommandTerminalOn,
+	openCommandTerminalPanel: mocks.openCommandTerminalPanel,
 }));
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
@@ -660,7 +662,7 @@ describe("managed runtime creation", () => {
 			create.reject(new Error("remote create failed"));
 		});
 
-		await screen.findByText("Error: remote create failed");
+		await screen.findByText("remote create failed");
 		expect(onClose).not.toHaveBeenCalled();
 		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
 		if (onCreated) expect(onCreated).not.toHaveBeenCalled();
@@ -784,6 +786,8 @@ describe("canonical backend Run", () => {
 			await waitForSubmitEnabled();
 			await act(async () => { fireEvent.click(submitButton()); });
 			expect(document.body.textContent).toContain(t("ipc.dureRun.providerNotFound"));
+			// The error's message reaches people, not its class name.
+			expect(document.body.textContent).not.toContain("DureAgentRunError");
 			const guide = screen.getByText(t("agents.add.installationGuide"));
 			fireEvent.click(guide);
 			const command = providerInstallCommand("claude", "macos")!;
@@ -796,6 +800,7 @@ describe("canonical backend Run", () => {
 			fireEvent.click(guide);
 			expect(onClose).not.toHaveBeenCalled();
 			expect(mocks.openCommandTerminalOn).not.toHaveBeenCalled();
+			expect(mocks.openCommandTerminalPanel).not.toHaveBeenCalled();
 			expect(mocks.presentManagedRun).not.toHaveBeenCalled();
 			expect(applyBodies).toHaveLength(1);
 			unavailable = false;
@@ -807,6 +812,47 @@ describe("canonical backend Run", () => {
 		} finally {
 			if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
 			else Reflect.deleteProperty(navigator, "clipboard");
+			platform.mockRestore();
+		}
+	});
+
+	it("installs the missing CLI in a pane of the target Space, then closes so the pane is usable", async () => {
+		const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+		const originalInvoke = invokeMock.getMockImplementation()!;
+		let preview: unknown;
+		invokeMock.mockImplementation(async (command, args) => {
+			const request = args as { operation?: string };
+			if (command === "dure_backend_request") {
+				if (request.operation === "agent_spawn.status") return preview;
+				if (request.operation === "agent_spawn.apply") throw {
+					code: "agent_spawn_provider_unavailable",
+					message: "Provider executable not found.",
+					details: { reasonCode: "provider_executable_not_found", disposition: "retry_same" },
+				};
+			}
+			const result = await originalInvoke(command, args);
+			if (request.operation === "agent_spawn.preview") preview = result;
+			return result;
+		});
+		const onClose = vi.fn();
+		try {
+			renderBody({ initialProvider: "kimi", onClose });
+			await waitForSubmitEnabled();
+			await act(async () => { fireEvent.click(submitButton()); });
+			fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
+			expect(mocks.openCommandTerminalPanel).not.toHaveBeenCalled();
+
+			fireEvent.click(screen.getByRole("button", { name: `Kimi Code ${t("common.install")}` }));
+
+			expect(mocks.openCommandTerminalPanel).toHaveBeenCalledExactlyOnceWith("desktop-1", {
+				title: `Kimi Code ${t("common.install")}`,
+				command: expect.stringContaining("https://code.kimi.com/kimi-code/install.sh"),
+				closeOnSuccess: true,
+				onExit: expect.any(Function),
+			});
+			expect(onClose).toHaveBeenCalledOnce();
+			expect(mocks.presentManagedRun).not.toHaveBeenCalled();
+		} finally {
 			platform.mockRestore();
 		}
 	});
