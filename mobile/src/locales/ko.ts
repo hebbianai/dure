@@ -200,7 +200,6 @@ export const ko: Record<string, string> = {
   "chat.image.close": "이미지 닫기",
   "chat.image.retry": "{name} 다시 불러오기",
   "chat.image.unavailable": "이미지를 불러올 수 없음",
-  "chat.image.unavailableCount": "이미지 {count}개를 불러올 수 없음",
   "chat.sent": "보냄",
   "chat.sentWhileWorking": "보냄. 에이전트가 지금 단계를 마치고 읽습니다.",
   "chat.retry": "다시 시도",

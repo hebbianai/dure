@@ -98,10 +98,12 @@ export function providerFailure(providerReceipt) {
  * the conversation's timeline ends at then and the turn running then, if
  * any; what it throws sends nothing.
  * `uncertainNext()` says what to do when the outcome is unknown.
+ * `expectedInteractionSessionId`, the conversation the app's Agent list
+ * shows, sends nothing when the agent's conversation is another one now.
  */
 export async function sendChatInput({
   agentId, text, idempotencyKey, backend, requestBackend = performBackendProfileRequest, now = Date.now,
-  beforeWrite = () => {},
+  expectedInteractionSessionId, beforeWrite = () => {},
   uncertainNext = () => `Read it with dure transcript ${agentId} before sending again with --idempotency-key ${idempotencyKey}.`,
 }) {
   const call = conversationRequest({ backend, requestBackend });
@@ -121,6 +123,11 @@ export async function sendChatInput({
       `${agentId} has no chat conversation on this backend. Nothing was sent.`);
   }
   const { interactionSessionId } = binding;
+  if (expectedInteractionSessionId !== undefined && interactionSessionId !== expectedInteractionSessionId) {
+    throw new ChatInputError("chat_conversation_changed",
+      `The conversation of ${agentId} on its backend is not the one the app's Agent list shows. Nothing was sent; ` +
+      "send again once the app lists its current one.");
+  }
   const ids = chatInputIds(idempotencyKey);
   const input = (outcome) => {
     if (outcome.refused !== undefined) {

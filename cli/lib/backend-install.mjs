@@ -154,7 +154,7 @@ async function installOnHost(run, file, data, token) {
     if (exchange?.kind !== "nonzero" || last === undefined) {
       fail("backend_install_ssh_failed", { detail: exchange?.kind ?? "unavailable" });
     }
-    const refused = stepRefusal(last);
+    const refused = stepRefusal(last, exchange.code);
     if (refused) fail(refused);
     const output = stepOutput(steps, last);
     const failure = output ? `${last} step: ${output}` : `${last} step exited with ${exchange.code}`;

@@ -82,6 +82,22 @@ describe("backend profile home cutover", () => {
       }),
     ).toBe(join(home, "portable", BACKEND_PROFILES_FILE));
   });
+
+  it("reads the app's root when the app sends an empty DURE_ORCHESTRATION_HOME", () => {
+    const home = temporaryRoot();
+    // What the app passes a CLI it runs for one of its profiles (#1751).
+    const environment = { DURE_HOME: join(home, "app"), DURE_ORCHESTRATION_HOME: "" };
+
+    expect(resolveBackendProfilesPath({ environment, homeDirectory: home })).toBe(
+      join(home, "app", BACKEND_PROFILES_FILE),
+    );
+    expect(
+      resolveBackendProfilesPath({
+        environment: { ...environment, DURE_ORCHESTRATION_HOME: join(home, "agent") },
+        homeDirectory: home,
+      }),
+    ).toBe(join(home, "agent", BACKEND_PROFILES_FILE));
+  });
 });
 
 function localProfile(overrides = {}) {

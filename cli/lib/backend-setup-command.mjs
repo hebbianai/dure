@@ -47,10 +47,28 @@ async function reportOutcome(opts, perform, { format, errorReport }) {
   }
 }
 
-/** Each stage of a long install on stderr, unless the output is JSON. */
-const progressFor = (opts) => (event) => {
-  if (!opts.json) process.stderr.write(`${PROGRESS[event.stage](event)}\n`);
+/** Each stage of a long install on stderr: a sentence, or with `--json` one
+ * JSON line per stage, so stdout keeps the single report. A reader that went
+ * away (the app that started the update quit) does not stop the install
+ * halfway, past its rollback: the failed write is dropped. */
+const progressFor = (opts) => {
+  process.stderr.on("error", () => {});
+  return (event) => {
+    process.stderr.write(
+      `${opts.json ? JSON.stringify(backendSetupProgress(event)) : PROGRESS[event.stage](event)}\n`,
+    );
+  };
 };
+
+/** The JSON line a stage prints: `stage`, and the package name while it downloads. */
+export function backendSetupProgress({ stage, name }) {
+  return {
+    schemaVersion: 1,
+    kind: "dure.backend.install.progress",
+    stage,
+    ...(name === undefined ? {} : { name }),
+  };
+}
 
 /** `context`: the CLI's `fail`, script path, app descriptor and release version.
  * `flags` are the boolean options this command takes besides `--json`. */

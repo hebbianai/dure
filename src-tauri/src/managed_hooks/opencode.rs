@@ -1,87 +1,42 @@
+//! OpenCode's and Kilo Code's managed integrations as the app publishes them
+//! into its channel: dure-app renders the files
+//! (`managed_hook_integration_v1`) and `integrations::publish_managed_hook`
+//! writes them. These tests run them.
+
 use super::write_owner_only_file;
 use crate::shell_words;
-use dure_app::ProviderRuntimeIntegrationV1;
 use serde_json::json;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-const PLUGIN: &str = include_str!("../../resources/managed-opencode-plugin.mjs");
 const RUNTIME_PLACEHOLDER: &str = "\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"";
 const PLUGIN_FILE: &str = "managed-opencode-plugin.mjs";
 
 /// A provider that loads the channel's OpenCode reporter plugin through its
 /// own inline configuration variable.
-pub(super) struct InlineConfigurationLaunch {
+struct InlineConfigurationLaunch {
+    provider: &'static str,
     variable: &'static str,
     launcher: &'static str,
 }
 
-pub(super) const OPENCODE: InlineConfigurationLaunch = InlineConfigurationLaunch {
+const OPENCODE: InlineConfigurationLaunch = InlineConfigurationLaunch {
+    provider: "opencode",
     variable: "OPENCODE_CONFIG_CONTENT",
     launcher: "managed-opencode-launch.sh",
 };
 
-/// Kilo Code is built on OpenCode and keeps its plugin events and inline
-/// configuration under its own variable.
-pub(super) const KILO: InlineConfigurationLaunch = InlineConfigurationLaunch {
+const KILO: InlineConfigurationLaunch = InlineConfigurationLaunch {
+    provider: "kilocode",
     variable: "KILO_CONFIG_CONTENT",
     launcher: "managed-kilo-launch.sh",
 };
 
-/// The provider merges its inline configuration over the person's, so each
-/// launch loads the channel's reporter plugin without any provider
-/// configuration being written. A value the person set stays theirs: that
-/// launch runs without activity reporting rather than losing their settings.
-pub(super) fn publish(
+fn publish(
     control_dir: &Path,
     runtime: &Path,
     launch: &InlineConfigurationLaunch,
-) -> std::io::Result<ProviderRuntimeIntegrationV1> {
-    if !runtime.is_absolute() {
-        return Err(std::io::Error::other(
-            "managed OpenCode runtime must be absolute",
-        ));
-    }
-    let plugin = control_dir.join(PLUGIN_FILE);
-    let runtime = serde_json::to_string(runtime).map_err(std::io::Error::other)?;
-    let contents = PLUGIN.replacen(RUNTIME_PLACEHOLDER, &runtime, 1);
-    write_owner_only_file(control_dir, &plugin, contents.as_bytes(), 0o600)?;
-    for (name, bytes) in [
-        (
-            "managed-opencode-state.mjs",
-            include_bytes!("../../resources/managed-opencode-state.mjs").as_slice(),
-        ),
-        (
-            "managed-hook-report.mjs",
-            include_bytes!("../../resources/managed-hook-report.mjs").as_slice(),
-        ),
-    ] {
-        write_owner_only_file(control_dir, &control_dir.join(name), bytes, 0o600)?;
-    }
-    let configuration = json!({ "plugin": [file_url(&plugin)] }).to_string();
-    let launcher = control_dir.join(launch.launcher);
-    let script = format!(
-        "#!/bin/sh\nset -eu\nprovider=$1\nshift\nif [ -z \"${{{variable}:-}}\" ]; then\n  {variable}={}\n  export {variable}\nfi\nunset DURE_OPENCODE_REPORTER_PID\nexec \"$provider\" \"$@\"\n",
-        shell_words::quote(&configuration),
-        variable = launch.variable,
-    );
-    write_owner_only_file(control_dir, &launcher, script.as_bytes(), 0o700)?;
-    Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
-        path: launcher.to_string_lossy().into_owned(),
-    })
-}
-
-fn file_url(path: &Path) -> String {
-    let mut url = String::from("file://");
-    for byte in path.as_os_str().as_bytes() {
-        match byte {
-            b'/' | b'-' | b'_' | b'.' | b'~' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => {
-                url.push(char::from(*byte));
-            }
-            _ => url.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    url
+) -> std::io::Result<dure_app::ProviderRuntimeIntegrationV1> {
+    super::integrations::publish_managed_hook(control_dir, runtime, launch.provider)
 }
 
 #[cfg(test)]
@@ -255,7 +210,11 @@ mod tests {
             &mut plan,
         )
         .unwrap();
-        let expected = json!({ "plugin": [file_url(&control.join(PLUGIN_FILE))] }).to_string();
+        let expected = json!({ "plugin": [format!(
+            "file://{}/channel%20with%20%27spaces/{PLUGIN_FILE}",
+            control.parent().unwrap().display()
+        )] })
+        .to_string();
         for mut command in [
             {
                 let mut shell = Command::new("/bin/sh");

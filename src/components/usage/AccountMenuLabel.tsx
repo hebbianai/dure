@@ -1,38 +1,47 @@
 import { Titled } from "@/components/ui/tooltip";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
 import {
-	separateLimitPhrases,
+	type AccountLimitLine,
+	accountLimitLines,
+	uncheckedUsageNote,
 	usageDurationLabel,
 	usageResetLabel,
 } from "@/lib/usage/usageLabels";
-
-/** A separate limit in use on the account, such as a model's own weekly
- * window: what it is and when it resets in one phrase, and its use. */
-interface AccountMenuSeparateLimit {
-	id: string;
-	label: string;
-	pct: number;
-}
 
 export interface AccountMenuLimit {
 	pct: number | null;
 	reset: string | null;
 	credits?: readonly string[];
-	separate?: readonly AccountMenuSeparateLimit[];
+	/** Separate limits, such as a model's own weekly window. */
+	separate?: readonly AccountLimitLine[];
+	/** Why the numbers are not current, under them, and what renews them,
+	 * as its tooltip. */
+	note?: { label: string; hint: string };
 }
 
+const percent = (pct: number) => `${Math.round(pct)}%`;
+
 /** An account's meter as its menu row shows it. `fallbackName` names a
- * separate limit the provider gave no name. */
+ * separate limit the provider gave no name. A general window that reset
+ * with no reading since takes the reset phrase's place, without a share. */
 export function accountMenuLimit(
 	meter: AccountUsageMeter | null,
+	nowSec: number,
 	fallbackName = t("usage.limit.separateModel"),
 ): AccountMenuLimit | null {
 	if (!meter) return null;
+	const language = currentLang();
+	const lines = accountLimitLines(meter, fallbackName, nowSec, language);
 	return {
 		pct: meter.pct,
-		reset: usageResetLabel(usageDurationLabel(meter.resetLabel)),
-		separate: separateLimitPhrases(meter.separate, fallbackName),
+		reset:
+			lines.generalReset?.label ??
+			usageResetLabel(usageDurationLabel(meter.resetLabel)),
+		separate: lines.separate,
+		...(meter.unchecked
+			? { note: uncheckedUsageNote(meter.unchecked, nowSec, language) }
+			: {}),
 	};
 }
 
@@ -42,11 +51,15 @@ export function accountMenuLimitDescription(
 ): string {
 	return [
 		limit?.reset,
-		limit?.pct != null ? `${Math.round(limit.pct)}%` : null,
-		...(limit?.separate ?? []).map(
-			(separate) => `${separate.label} ${Math.round(separate.pct)}%`,
+		limit?.pct != null ? percent(limit.pct) : null,
+		...(limit?.separate ?? []).map((separate) =>
+			separate.pct == null
+				? separate.label
+				: `${separate.label} ${percent(separate.pct)}`,
 		),
 		...(limit?.credits ?? []),
+		limit?.note?.label,
+		limit?.note?.hint,
 	]
 		.filter((value): value is string => value != null)
 		.join(" · ");
@@ -79,7 +92,7 @@ export function AccountMenuLabel({
 					</span>
 					{!detail && limit?.pct != null && (
 						<span className="shrink-0 font-mono tabular-nums">
-							{Math.round(limit.pct)}%
+							{percent(limit.pct)}
 						</span>
 					)}
 				</span>
@@ -94,9 +107,11 @@ export function AccountMenuLabel({
 						<span className="min-w-0 whitespace-normal break-words">
 							{separate.label}
 						</span>
-						<span className="shrink-0 font-mono tabular-nums">
-							{Math.round(separate.pct)}%
-						</span>
+						{separate.pct != null && (
+							<span className="shrink-0 font-mono tabular-nums">
+								{percent(separate.pct)}
+							</span>
+						)}
 					</span>
 				))}
 			{!detail && limit?.credits && (
@@ -105,6 +120,16 @@ export function AccountMenuLabel({
 						<span key={credit}>{credit}</span>
 					))}
 				</span>
+			)}
+			{!detail && limit?.note && (
+				<Titled title={limit.note.hint}>
+					<span
+						data-slot="account-menu-usage-note"
+						className="truncate text-meta leading-snug text-muted-foreground"
+					>
+						{limit.note.label}
+					</span>
+				</Titled>
 			)}
 		</span>
 	);

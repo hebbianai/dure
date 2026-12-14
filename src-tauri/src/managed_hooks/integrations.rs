@@ -34,24 +34,8 @@ pub(crate) fn publish_native_runtimes(
     #[cfg(unix)]
     {
         let mut integrations = BTreeMap::new();
-        for (provider, result) in [
-            ("pi", super::pi::publish(control_dir, &runtime)),
-            ("gemini", super::gemini::publish(control_dir, &runtime)),
-            ("qwen-code", super::qwen::publish(control_dir, &runtime)),
-            (
-                "openclaude",
-                super::openclaude::publish(control_dir, &runtime),
-            ),
-            (
-                "opencode",
-                super::opencode::publish(control_dir, &runtime, &super::opencode::OPENCODE),
-            ),
-            (
-                "kilocode",
-                super::opencode::publish(control_dir, &runtime, &super::opencode::KILO),
-            ),
-        ] {
-            match result {
+        for provider in dure_app::MANAGED_HOOK_PROVIDERS_V1 {
+            match publish_managed_hook(control_dir, &runtime, provider) {
                 Ok(integration) => {
                     integrations.insert(
                         ProviderIdV1::new(provider).expect("static provider ID"),
@@ -67,6 +51,30 @@ pub(crate) fn publish_native_runtimes(
     }
     #[cfg(not(unix))]
     BTreeMap::new()
+}
+
+/// Write `provider`'s managed integration, as dure-app renders it for the
+/// channel's directory, and return the entry the document lists for it.
+#[cfg(unix)]
+pub(super) fn publish_managed_hook(
+    control_dir: &Path,
+    runtime: &Path,
+    provider: &str,
+) -> std::io::Result<ProviderRuntimeIntegrationV1> {
+    let rendered = dure_app::managed_hook_integration_v1(provider, control_dir, runtime)
+        .map_err(std::io::Error::other)?
+        .ok_or_else(|| {
+            std::io::Error::other(format!("{provider} has no managed hook integration"))
+        })?;
+    for file in &rendered.files {
+        write_owner_only_file(
+            control_dir,
+            &control_dir.join(file.name),
+            &file.contents,
+            file.mode,
+        )?;
+    }
+    Ok(rendered.integration)
 }
 
 pub(super) fn provider_runtime_integrations_document(

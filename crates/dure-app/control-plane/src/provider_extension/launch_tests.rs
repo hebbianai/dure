@@ -156,66 +156,76 @@ fn pi_native_settings_launch_installs_the_reporter_and_keeps_the_exact_selection
 struct NativeWrapperIntegration;
 
 #[test]
-fn gemini_fresh_and_exact_resume_share_the_published_native_hook() {
+fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
     let registry = test_local_agent_provider_registry();
-    let provider = ProviderIdV1::new("gemini").unwrap();
-    for conversation in [None, Some(CONVERSATION)] {
-        let plan = registry
-            .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
-                provider_id: &provider,
-                permission_mode: &ProviderPermissionModeV1::AutoEdit,
-                model: Some(&AgentSpawnModelSelectionV1::parse("gemini-3.5-flash").unwrap()),
-                effort: None,
-                provider_conversation_ref: conversation,
-                conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-                account_moved: false,
-            })
-            .unwrap()
+    for (provider, executable, launcher, auto_edit, model) in [
+        (
+            "gemini",
+            "gemini",
+            "/fixture/managed-gemini-launch.sh",
+            "--approval-mode=auto_edit",
+            "gemini-3.5-flash",
+        ),
+        (
+            "qwen-code",
+            "qwen",
+            "/fixture/managed-qwen-launch.sh",
+            "--approval-mode=auto-edit",
+            "qwen3-coder-plus",
+        ),
+    ] {
+        let provider = ProviderIdV1::new(provider).unwrap();
+        for conversation in [None, Some(CONVERSATION)] {
+            let plan = registry
+                .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+                    provider_id: &provider,
+                    permission_mode: &ProviderPermissionModeV1::AutoEdit,
+                    model: Some(&AgentSpawnModelSelectionV1::parse(model).unwrap()),
+                    effort: None,
+                    provider_conversation_ref: conversation,
+                    conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                    account_moved: false,
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(plan.launch.executable, launcher);
+            assert_eq!(plan.launch.arguments[0], executable);
+            assert!(plan.launch.arguments.contains(&auto_edit.into()));
+            let recipe = ManagedRehostRecipe::new(
+                std::iter::once(plan.launch.executable)
+                    .chain(plan.resume_arguments.unwrap())
+                    .collect(),
+                None,
+            )
             .unwrap();
-        assert_eq!(plan.launch.executable, "/fixture/managed-gemini-launch.sh");
-        assert_eq!(plan.launch.arguments[0], "gemini");
-        assert!(
-            plan.launch
-                .arguments
-                .contains(&"--approval-mode=auto_edit".into())
+            let resumed = recipe.render_command(CONVERSATION).unwrap();
+            assert_eq!(&resumed[..2], [launcher, executable]);
+            assert!(
+                resumed
+                    .windows(2)
+                    .any(|pair| pair == ["--resume", CONVERSATION])
+            );
+        }
+        let missing = NativeAgentProviders::new(
+            BTreeSet::new(),
+            Arc::new(StaticProviderRuntimeIntegrationSource {
+                integrations: BTreeMap::new(),
+            }),
         );
-        let recipe = ManagedRehostRecipe::new(
-            std::iter::once(plan.launch.executable)
-                .chain(plan.resume_arguments.unwrap())
-                .collect(),
-            None,
-        )
-        .unwrap();
-        let resumed = recipe.render_command(CONVERSATION).unwrap();
         assert_eq!(
-            &resumed[..2],
-            ["/fixture/managed-gemini-launch.sh", "gemini"]
-        );
-        assert!(
-            resumed
-                .windows(2)
-                .any(|pair| pair == ["--resume", CONVERSATION])
+            missing
+                .launch_plan(
+                    &provider,
+                    &ProviderPermissionModeV1::Default,
+                    None,
+                    None,
+                    None
+                )
+                .unwrap_err()
+                .as_str(),
+            "provider_runtime_integration_unavailable"
         );
     }
-    let missing = NativeAgentProviders::new(
-        BTreeSet::new(),
-        Arc::new(StaticProviderRuntimeIntegrationSource {
-            integrations: BTreeMap::new(),
-        }),
-    );
-    assert_eq!(
-        missing
-            .launch_plan(
-                &provider,
-                &ProviderPermissionModeV1::Default,
-                None,
-                None,
-                None
-            )
-            .unwrap_err()
-            .as_str(),
-        "provider_runtime_integration_unavailable"
-    );
 }
 
 #[test]
@@ -931,6 +941,78 @@ fn only_a_moved_claude_conversation_launches_without_the_account_question() {
                 claude_settings_documents(arguments),
                 std::slice::from_ref(&expected)
             );
+        }
+    }
+}
+
+/// A launcher integration bound to a channel, as a host's published
+/// document gives it.
+struct ChannelLauncher(String);
+
+impl ProviderRuntimeIntegrationSource for ChannelLauncher {
+    fn app_channel(&self) -> Option<&str> {
+        Some("stable")
+    }
+
+    fn integration(
+        &self,
+        _: &ProviderIdV1,
+    ) -> Result<ProviderRuntimeIntegrationV1, ExtensionFailureCodeV1> {
+        Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
+            path: self.0.clone(),
+        })
+    }
+}
+
+#[test]
+fn a_provider_missing_under_its_launcher_is_refused_before_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let launcher = root.path().join("launcher.sh");
+    write_fixture_executable(&launcher, "#!/bin/sh\nexec \"$@\"\n");
+    let installed = root.path().join("codex");
+    write_fixture_executable(&installed, "#!/bin/sh\nexit 0\n");
+    let codex = ProviderIdV1::new("codex").unwrap();
+    for (executable, refused) in [
+        (installed.to_str().unwrap(), false),
+        ("dure-missing-provider-fixture", true),
+    ] {
+        let provider = BundledAgentProvider::new(
+            "test.channel.codex",
+            "Codex",
+            "codex",
+            executable,
+            Arc::new(ChannelLauncher(launcher.to_str().unwrap().into())),
+            false,
+        );
+        let launch =
+            provider.launch_plan(&codex, &ProviderPermissionModeV1::Default, None, None, None);
+        let session = provider.session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+            provider_id: &codex,
+            permission_mode: &ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        });
+        if refused {
+            assert_eq!(
+                launch.unwrap_err().as_str(),
+                "provider_executable_unavailable"
+            );
+            assert_eq!(
+                session.unwrap_err().as_str(),
+                "provider_executable_unavailable"
+            );
+        } else {
+            let launch = launch.unwrap();
+            assert!(
+                launch
+                    .arguments
+                    .contains(&launcher.to_str().unwrap().into())
+            );
+            assert!(launch.arguments.contains(&executable.into()));
+            assert!(session.is_ok());
         }
     }
 }
