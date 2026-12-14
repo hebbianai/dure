@@ -218,7 +218,14 @@ fn codexs_compaction_reads_with_or_without_its_summary() {
                 "content": [{"type": "input_text", "text": "Fix the menu"}]}]}})
     };
     assert_eq!(codex_turn(&compacted("What was done")), None);
-    let read = read("codex", &[compacted("What was done"), compacted("")]);
+    // Codex 0.177.4 writes a note to its model before a summary it made
+    // itself; when its service compacts, it keeps the summary to itself.
+    let noted = "Another language model started to solve this problem and produced a \
+        summary of its thinking process. You also have access to the state of the tools that \
+        were used by that language model. Use this to build on the work that has already been \
+        done and avoid duplicating work. Here is the summary produced by the other language \
+        model, use the information in this summary to assist with your own analysis:\nWhat was done";
+    let read = read("codex", &[compacted(noted), compacted("")]);
     let shown: Vec<_> = read
         .transcript
         .entries

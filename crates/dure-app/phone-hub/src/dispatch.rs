@@ -243,6 +243,28 @@ pub(super) fn serve(
             )),
             "the image",
         ),
+        HubRequest::ConversationAttachmentV1 {
+            box_id,
+            workspace_id,
+            session_id,
+            expected_conversation_id,
+            record,
+            index,
+        } => write_frame(
+            &mut tls,
+            dure_hub_protocol::conversation::encode_image(&conversation::answer_attachment(
+                hub.conversations,
+                hub.box_route(&box_id),
+                conversation::ImageRequest {
+                    workspace_id,
+                    session_id,
+                    expected_conversation_id,
+                    record,
+                    index,
+                },
+            )),
+            "the attached picture",
+        ),
         HubRequest::AgentBackgroundWorkV1 {
             box_id,
             workspace_id,

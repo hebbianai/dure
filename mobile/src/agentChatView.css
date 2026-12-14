@@ -47,6 +47,74 @@
   overflow-wrap: anywhere;
 }
 
+/* Where the provider summarized the conversation (`summaryRow`): one quiet
+   line, as the desktop chat draws it, as tall as the chat's other small
+   presses. Opened, the summary reads below it behind a hairline. */
+.agent-chat__summary {
+  min-width: 0;
+  margin: 0;
+  color: var(--muted-foreground);
+  font: 400 13px/18px var(--font-ui);
+}
+
+/* The icon, then the words, which wrap under themselves. */
+.agent-chat__summary-line {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 4px;
+  min-height: 32px;
+  margin: 0;
+  padding: 7px 0;
+  list-style: none;
+}
+
+.agent-chat__summary > summary {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.agent-chat__summary > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Centred on the first line (18px). */
+.agent-chat__summary-icon {
+  margin-top: 2px;
+}
+
+.agent-chat__summary-part {
+  white-space: nowrap;
+}
+
+.agent-chat__summary-chevron {
+  display: inline-block;
+  vertical-align: -1px;
+  transition: transform var(--motion-fast) ease;
+}
+
+.agent-chat__summary[open] .agent-chat__summary-chevron {
+  transform: rotate(90deg);
+}
+
+.agent-chat__summary-text {
+  margin: 0 0 4px 7px;
+  padding-left: 12px;
+  border-left: 1px solid var(--glass-hairline-soft);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.agent-chat__summary-text > * + * {
+  margin-top: 8px;
+}
+
+.agent-chat__summary-command {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
 .agent-chat__live .chat__bubble {
   opacity: 0.8;
 }

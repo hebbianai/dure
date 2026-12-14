@@ -986,7 +986,8 @@ impl PhoneHubService {
             )),
         )
         .serving_conversations(Arc::new(NudgedConversations {
-            sink: LocalConversations::new(local, self.transcripts.clone()),
+            sink: LocalConversations::new(local, self.transcripts.clone())
+                .reading_attachments_in(self.attachments.clone()),
             owner: Arc::clone(&hosting.alerts),
             nudges: self.nudges.clone(),
         }))

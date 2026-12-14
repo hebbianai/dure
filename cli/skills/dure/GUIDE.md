@@ -1034,19 +1034,22 @@ recipient, accepts edited/redacted text, and never submits the draft.
 
 `project add` registers a shared working location in the connected app and
 creates no pane, session or worktree; it is the client-side counterpart of the
-backend-only `dure projects register` above. Its `backendProject` receipt reports
-the canonical local backend project ID and schedule arguments when registered.
-Otherwise it prints a quoted `projects register ... --backend local` command,
-or, with `--register-backend`, runs that registration itself so `dure run --path`
-works right away; `backendProject.registration` then reads `created`, `existing`,
-`not_requested` or `failed` (exit 1, reason included, manual command kept). The
-flag is opt-in because it writes a durable backend project.
+backend-only `dure projects register` above. A local folder uses the local
+backend; an SSH folder uses the one backend profile that reaches its app host
+(same host, port and user). Its `backendProject` receipt reports the canonical backend
+project ID and schedule arguments when registered. Otherwise it prints a quoted
+`projects register ... --backend ID` command, or, with `--register-backend`, runs
+that registration itself so `dure run --path` works right away;
+`backendProject.registration` then reads `created`, `existing`, `not_requested`
+or `failed` (exit 1, reason included, manual command kept). The flag is opt-in
+because it writes a durable backend project.
 An unavailable/older backend is reported as unchecked, not unregistered. For an
-SSH app project, run the printed command on its owning host, or run the printed
-`dure profiles add ID --host APP_SSH_HOST_ID` to use a Dure backend already running
-there as `--backend ID`; it installs nothing and stops if none answers. It connects
-with the keys the app trusts for that Host, found as the app's own connections find
-them. On a Linux host, `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
+SSH app project that no single profile reaches, run the printed command on its owning
+host, or run the printed `dure profiles add ID --host APP_SSH_HOST_ID` to use a
+Dure backend already running there as `--backend ID`; it installs nothing and
+stops if none answers. It connects with the keys the app trusts for that Host, found
+as the app's own connections find them. On a Linux host,
+`dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
 there first, then pins the same profile and lists what the host still misses. It also
 starts the backend when the host boots, or says what to run there for that. An app host
 ID is not a backend profile ID. The app project ID is never a schedule project selector.

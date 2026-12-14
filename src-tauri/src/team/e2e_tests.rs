@@ -9,12 +9,18 @@
 //! - `DURE_QA_TEAM_E2E_ROOT`: the disposable root; `HOME` is inside it,
 //!   `DURE_HOME` inside `HOME`, and `HMUX_DISCOVERY_ROOT` is
 //!   `$HOME/hmux-discovery`;
-//! - `DURE_QA_CONTROL_PLANE`: a debug `dure-control-plane`, which offers the
-//!   team link only with `DURE_QA_TEAM_LINK=1`;
+//! - `DURE_QA_CONTROL_PLANE`: a debug `dure-control-plane`, which offers team
+//!   chat only with `DURE_QA_TEAM_LINK=1`; this turns it on as Settings does;
 //! - `DURE_QA_HMUX`, `DURE_QA_HMUX_RUNTIME`: the Hmux the backend is served
 //!   with.
 //!
 //! No deployed or shared relay is ever dialed: the relay is this process's.
+//!
+//! The scenarios about the host itself, over time, under a flood and after its
+//! database was edited, are in `e2e_host_tests.rs`.
+
+#[path = "e2e_host_tests.rs"]
+mod host;
 
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -91,9 +97,14 @@ impl Roots {
 
 /// A relay of this process's own, on a loopback port.
 fn relay() -> SocketAddr {
+    relay_with(dure_relay::RelayLimits::default())
+}
+
+/// The same, with other limits than the deployed one's.
+fn relay_with(limits: dure_relay::RelayLimits) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let relay = Arc::new(dure_relay::Relay::new());
+    let relay = Arc::new(dure_relay::Relay::with_limits(limits));
     std::thread::Builder::new()
         .name("qa-relay".into())
         .spawn(move || dure_relay::serve(&listener, &relay))
@@ -108,8 +119,12 @@ struct Backend {
 }
 
 impl Backend {
+    /// Serves a fresh home and turns team chat on, as a person does in
+    /// Settings. One served again keeps it on by itself.
     fn start(roots: &Roots) -> Self {
-        Self::serve(roots, None)
+        let backend = Self::serve(roots, None);
+        tauri::async_runtime::block_on(hub().team_link(true)).unwrap();
+        backend
     }
 
     /// Starts the backend on `roots`; for a home a backend served before, as
@@ -321,7 +336,11 @@ struct Chatting {
 /// Ada creates Harbor on this computer's backend and Zoe joins it, and both
 /// post in plans ([`test_flows::chatting`]).
 fn chatting(roots: &Roots) -> Chatting {
-    let relay = relay();
+    chatting_behind(roots, relay())
+}
+
+/// The same, behind `relay`.
+fn chatting_behind(roots: &Roots, relay: SocketAddr) -> Chatting {
     let backend = Backend::start(roots);
     let status = tauri::async_runtime::block_on(hub().enable(&relay.to_string())).unwrap();
     assert_eq!(
@@ -525,6 +544,15 @@ impl Told {
         super::lock(&self.1).iter().find_map(|(at, news)| {
             (*at >= since && matches!(news, WatchNews::KeyUse(_))).then(|| *at - since)
         })
+    }
+
+    /// How many streams opened at `since` or later.
+    fn streams_since(&self, since: Instant) -> usize {
+        let told = super::lock(&self.1);
+        let opened = |news: &WatchNews| matches!(news, WatchNews::KeyUse(_));
+        told.iter()
+            .filter(|(at, news)| *at >= since && opened(news))
+            .count()
     }
 
     /// Whether each page watched at `since` or later was a gap.

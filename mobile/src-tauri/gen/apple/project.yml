@@ -41,7 +41,7 @@ targets:
       properties:
         # iOS는 이 문장이 없으면 카메라를 요청하는 순간 앱을 종료시킨다.
         # 페어링 QR 스캔이 카메라를 쓰는 유일한 이유다.
-        NSCameraUsageDescription: "페어링 QR 코드를 읽을 때만 카메라를 씁니다. / Used only to read the pairing QR code."
+        NSCameraUsageDescription: "페어링 QR 코드를 읽을 때와 에이전트에게 보낼 사진을 찍을 때 카메라를 씁니다. / Used to read the pairing QR code and to take photos you send to an agent."
         # Face ID 역시 이 문장이 없으면 요청하는 순간 앱을 종료시킨다.
         # 승인 직전에 기기 소유자인지 확인하는 것이 유일한 이유다.
         NSFaceIDUsageDescription: "승인 전에 기기 소유자인지 확인할 때만 씁니다. / Used only to confirm it is you before an approval."

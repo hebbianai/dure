@@ -38,6 +38,7 @@ import {
   resolveBackendProfilesPath,
   selectBackendProfile,
 } from "./backend-profiles.mjs";
+import { ensureAppRoot } from "./app-control-location.mjs";
 import {
   BackendTransportError,
   performBackendProfileRequest,
@@ -178,8 +179,8 @@ function assertOwnerDirectory(path, failureCode = "local_backend_root_unsafe") {
 
 function ensureHome(environment) {
   const root = appHome(environment);
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  assertOwnerDirectory(root);
+  try { ensureAppRoot(root); } catch (error) { fail("local_backend_root_unsafe", { cause: error }); }
+  assertOwnerDirectory(root); // the backend's own admission on top: no link, owner-only
   return root;
 }
 
@@ -510,20 +511,17 @@ function executableIdentity(
   };
 }
 
+function controlPlaneIdentityAt(executablePath, environment) {
+  return executableIdentity(executablePath, environment, "local_backend_executable_missing");
+}
+
 function resolveControlPlaneIdentity(cliScriptPath, environment) {
-  return executableIdentity(
-    resolveLocalBackendExecutable(cliScriptPath, environment),
-    environment,
-    "local_backend_executable_missing",
-  );
+  const executablePath = resolveLocalBackendExecutable(cliScriptPath, environment);
+  return controlPlaneIdentityAt(executablePath, environment);
 }
 
 function validateControlPlaneIdentity(identity, environment) {
-  const observed = executableIdentity(
-    identity.executablePath,
-    environment,
-    "local_backend_executable_missing",
-  );
+  const observed = controlPlaneIdentityAt(identity.executablePath, environment);
   if (JSON.stringify(observed) !== JSON.stringify(identity)) {
     fail("local_backend_executable_changed");
   }
@@ -682,12 +680,10 @@ export function resolveHmuxToolchainIdentity(environment) {
     fail("local_backend_hmux_discovery_root_invalid");
   }
   if (explicitRoot === undefined) {
+    try { ensureAppRoot(appHome(environment)); } catch (error) { fail("local_backend_root_unsafe", { cause: error }); }
     try {
       mkdirSync(requestedRoot, { recursive: true, mode: 0o700 });
-      assertOwnerDirectory(
-        requestedRoot,
-        "local_backend_hmux_discovery_root_invalid",
-      );
+      assertOwnerDirectory(requestedRoot, "local_backend_hmux_discovery_root_invalid");
     } catch (error) {
       if (error instanceof LocalBackendError) throw error;
       fail("local_backend_hmux_discovery_root_invalid", { cause: error });
@@ -900,7 +896,7 @@ async function reconcileActivatedReplacement({
       root,
     });
     activeTarget = await waitForCurrentService(
-      root,
+      () => readDescriptor(root),
       confirmation.intent.target.generation,
       confirmation.intent.target.controlPlaneIdentity,
       confirmation.intent.target.hmuxIdentity,
@@ -985,67 +981,76 @@ function wait(durationMs) {
   return new Promise((resolve) => setTimeout(resolve, durationMs));
 }
 
-async function waitForCurrentService(
-  root,
-  generation,
-  controlPlaneIdentity,
-  hmuxIdentity,
-  expectedBuildId = CONTROL_PLANE_BUILD_ID,
-) {
+// What `observe` returns once it returns a service, or null when a service
+// that was just started is still not ready at its deadline.
+async function untilServiceReady(observe) {
   const deadline = Date.now() + SERVICE_READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
     await wait(SERVICE_POLL_MS);
-    const descriptor = readDescriptor(root);
-    if (generation && descriptor?.generation !== generation) continue;
-    if (!descriptor) continue;
-    const observation = await pingObservation(descriptor);
-    if (
-      observation &&
-      currentService(
-        descriptor,
-        observation,
-        controlPlaneIdentity,
-        hmuxIdentity,
-        expectedBuildId,
-      )
-    ) {
-      const confirmed = readDescriptor(root);
-      if (!isDeepStrictEqual(confirmed, descriptor)) continue;
-      return confirmed;
-    }
+    const service = await observe();
+    if (service) return service;
   }
   return null;
 }
 
-async function waitForStagedService(
-  root,
+// The exact service that `read` describes (at `generation`, when given), once
+// it answers with a descriptor that did not change during its handshake.
+function waitForCurrentService(
+  read,
   generation,
   controlPlaneIdentity,
   hmuxIdentity,
   expectedBuildId = CONTROL_PLANE_BUILD_ID,
 ) {
-  const deadline = Date.now() + SERVICE_READY_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    await wait(SERVICE_POLL_MS);
-    const descriptor = readCandidateDescriptor(root, generation);
-    if (!descriptor || descriptor.generation !== generation) continue;
+  return untilServiceReady(async () => {
+    const descriptor = read();
+    if (!descriptor || (generation && descriptor.generation !== generation)) return null;
     const observation = await pingObservation(descriptor);
-    if (
-      observation &&
-      currentService(
-        descriptor,
-        observation,
-        controlPlaneIdentity,
-        hmuxIdentity,
-        expectedBuildId,
-      )
-    ) {
-      const confirmed = readCandidateDescriptor(root, generation);
-      if (!isDeepStrictEqual(confirmed, descriptor)) continue;
-      return confirmed;
+    const exact = observation &&
+      currentService(descriptor, observation, controlPlaneIdentity, hmuxIdentity, expectedBuildId);
+    return exact && isDeepStrictEqual(read(), descriptor) ? descriptor : null;
+  });
+}
+
+// An owner that does not answer restarts from the installation it records, at
+// its generation, whichever bundle this CLI comes from: many releases share a
+// build, so this CLI's own may be older than the owner's (#1724). The control
+// plane refuses a generation whose process still holds its lock, so an owner
+// that is only slow is joined once it answers, never replaced.
+async function restartRecordedService(descriptor, root, options) {
+  const { claudeRuntime, controlPlaneIdentity, environment } = options;
+  const recorded = observeRecordedInstallation(descriptor, environment);
+  startService({
+    activationSourceGeneration: descriptor.activationSourceGeneration,
+    claudeRuntime: claudeRuntimeForControlPlane({
+      controlPlaneIdentity: recorded.controlPlaneIdentity,
+      currentControlPlaneIdentity: controlPlaneIdentity,
+      currentRuntime: claudeRuntime,
+      root,
+    }),
+    controlPlaneIdentity: recorded.controlPlaneIdentity,
+    environment,
+    generation: descriptor.generation,
+    hmuxIdentity: recorded.hmuxIdentity,
+    launchReason: "restart_unreachable",
+    root,
+  });
+  const restarted = await untilServiceReady(async () => {
+    const current = readDescriptor(root);
+    if (current?.generation !== descriptor.generation || !(await pingObservation(current))) {
+      return null;
     }
-  }
-  return null;
+    try {
+      return await joinCompatibleService(current, root, environment);
+    } catch (error) {
+      // A restarted service binds the generation's socket before it publishes
+      // its descriptor, so a join may have checked the stopped one's.
+      if (isDeepStrictEqual(readDescriptor(root), current)) throw error;
+      return null;
+    }
+  });
+  if (!restarted) fail("recovering");
+  return restarted;
 }
 
 function readReplacementConfirmation(root, confirmation, targetDescriptor) {
@@ -1233,6 +1238,28 @@ function activationPending(descriptor, root) {
   );
 }
 
+function observeRecordedControlPlane(descriptor, environment) {
+  return controlPlaneIdentityAt(descriptor.controlPlaneIdentity.executablePath, environment);
+}
+
+// The installation a descriptor records, as its files are now. Until it
+// answers, the service may be one a reboot stopped, which restarts from the
+// same installation although a remount gave its files other device numbers.
+function observeRecordedInstallation(descriptor, environment) {
+  const controlPlaneIdentity = observeRecordedControlPlane(descriptor, environment);
+  const hmuxIdentity = resolveHmuxToolchainIdentity({
+    ...environment,
+    DURE_HMUX_BIN: descriptor.hmuxExecutablePath,
+    DURE_HMUX_RUNTIME_BIN: descriptor.hmuxRuntimeExecutablePath,
+    HMUX_DISCOVERY_ROOT:
+      environment.HMUX_DISCOVERY_ROOT ?? defaultHmuxDiscoveryRoot(environment),
+  });
+  validateRecordedInstallation(descriptor, controlPlaneIdentity, hmuxIdentity, {
+    running: false,
+  });
+  return { controlPlaneIdentity, hmuxIdentity };
+}
+
 // A compatible owner may serve this client's versioned protocol and capabilities.
 // Connection does not activate the caller's payload. Explicit updates and
 // unavailable-service recovery retain the exact lifecycle contract below.
@@ -1243,25 +1270,7 @@ async function joinCompatibleService(descriptor, root, environment) {
   if (activationPending(descriptor, root)) {
     fail("recovering");
   }
-  const observeControlPlane = () =>
-    executableIdentity(
-      descriptor.controlPlaneIdentity.executablePath,
-      environment,
-      "local_backend_executable_missing",
-    );
-  const controlPlaneIdentity = observeControlPlane();
-  const hmuxIdentity = resolveHmuxToolchainIdentity({
-    ...environment,
-    DURE_HMUX_BIN: descriptor.hmuxExecutablePath,
-    DURE_HMUX_RUNTIME_BIN: descriptor.hmuxRuntimeExecutablePath,
-    HMUX_DISCOVERY_ROOT:
-      environment.HMUX_DISCOVERY_ROOT ?? defaultHmuxDiscoveryRoot(environment),
-  });
-  // Until it answers, the service may be one a reboot stopped, which the
-  // recovery owner restarts when its endpoint is unavailable.
-  validateRecordedInstallation(descriptor, controlPlaneIdentity, hmuxIdentity, {
-    running: false,
-  });
+  const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
   const response = await performBackendProfileRequest(
     profileForDescriptor(descriptor),
     { body: { schemaVersion: 1 }, operation: "backend.ping" },
@@ -1269,7 +1278,8 @@ async function joinCompatibleService(descriptor, root, environment) {
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
   }
-  validateRecordedInstallation(descriptor, observeControlPlane(), hmuxIdentity, {
+  const controlPlaneIdentity = observeRecordedControlPlane(descriptor, environment);
+  validateRecordedInstallation(descriptor, controlPlaneIdentity, hmuxIdentity, {
     running: true,
   });
   if (!isDeepStrictEqual(readDescriptor(root), descriptor)) {
@@ -1374,35 +1384,22 @@ async function ensureService(options) {
     ) {
       return existingDescriptor;
     }
+    // An owner of this build that does not answer restarts where it is
+    // installed; only an activation puts another installation in its place.
     if (
       !observation &&
-      currentServiceAuthority(
-        existingDescriptor,
-        { capabilities: LOCAL_CAPABILITIES },
-        controlPlaneIdentity,
-        hmuxIdentity,
-        { running: false },
-      )
+      (reuseCompatible ||
+        currentServiceAuthority(
+          existingDescriptor,
+          { capabilities: LOCAL_CAPABILITIES },
+          controlPlaneIdentity,
+          hmuxIdentity,
+          { running: false },
+        ))
     ) {
-      startService({
-        ...options,
-        activationSourceGeneration:
-          existingDescriptor.activationSourceGeneration,
-        controlPlaneIdentity,
-        claudeRuntime,
-        generation: existingDescriptor.generation,
-        launchReason: "restart_unreachable",
-        hmuxIdentity,
-        root,
+      return restartRecordedService(existingDescriptor, root, {
+        claudeRuntime, controlPlaneIdentity, environment: options.environment,
       });
-      const restarted = await waitForCurrentService(
-        root,
-        existingDescriptor.generation,
-        controlPlaneIdentity,
-        hmuxIdentity,
-      );
-      if (restarted) return restarted;
-      fail("recovering");
     }
     const replacementIntent = guardedReplacementIntent({
       root,
@@ -1422,8 +1419,8 @@ async function ensureService(options) {
       root,
       staged: true,
     });
-    const staged = await waitForStagedService(
-      root,
+    const staged = await waitForCurrentService(
+      () => readCandidateDescriptor(root, replacementIntent.target.generation),
       replacementIntent.target.generation,
       replacementIntent.target.controlPlaneIdentity,
       replacementIntent.target.hmuxIdentity,
@@ -1458,7 +1455,7 @@ async function ensureService(options) {
     root,
   });
   const descriptor = await waitForCurrentService(
-    root,
+    () => readDescriptor(root),
     undefined,
     controlPlaneIdentity,
     hmuxIdentity,

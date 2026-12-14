@@ -22,6 +22,8 @@ pub mod census;
 mod clipboard;
 #[cfg(target_os = "ios")]
 mod clipboard_ios;
+pub mod credential_store;
+mod device_backup;
 pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
@@ -65,7 +67,7 @@ use relay::{RelayError, RelayTarget};
 use serde::Serialize;
 use server_store::{ServerDocument, ServerEntry, ServerStoreError};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use terminal_attach::{AttachedSession, LiveAttach};
 
@@ -247,7 +249,12 @@ fn pairing_identity(app: &AppHandle) -> Result<device_key::DeviceKeypair, Comman
 }
 
 fn key_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
-    Ok(config_root(app)?.join("identities"))
+    Ok(identities_dir(&config_root(app)?))
+}
+
+/// Where the SSH keys are kept, in the configuration directory `root`.
+fn identities_dir(root: &Path) -> PathBuf {
+    root.join("identities")
 }
 
 /// 페어링한 허브 목록. SSH 서버 목록(`servers.json`)과 다른 파일이다 — 담는
@@ -557,12 +564,18 @@ fn server_public_key(app: AppHandle, id: String) -> Result<String, CommandError>
 #[tauri::command]
 async fn reset_device(app: AppHandle) -> Result<(), CommandError> {
     let roots = [config_root(&app)?, push_root(&app)?];
+    let config = roots[0].clone();
     tauri::async_runtime::spawn_blocking(move || device_reset::reset(&roots))
         .await
         .map_err(|error| CommandError {
             code: "device_reset_join_failed".to_string(),
             message: error.to_string(),
         })??;
+    // The folder went with its exclusion; what a pairing writes next must
+    // stay out of backups as well.
+    if let Err(error) = device_backup::exclude_from_backup(&config) {
+        eprintln!("A device backup may still copy this phone's data: {error}");
+    }
     Ok(())
 }
 
@@ -2724,6 +2737,7 @@ fn describe(
                 chat_watch: entry.conversation_watch,
                 approval_answer: entry.approval_answer,
                 prompt_while_working: entry.prompt_while_working,
+                prompt_images: entry.prompt_images,
                 box_id: entry.box_id.clone(),
                 box_label: entry.box_label.clone(),
                 presentation: entry.presentation.clone(),
@@ -2800,6 +2814,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         chat_watch: entry.watch,
         approval_answer: false,
         prompt_while_working: false,
+        prompt_images: false,
         box_id: entry.box_id.clone(),
         box_label: entry.box_label.clone(),
         presentation: entry.presentation.clone(),
@@ -2921,6 +2936,10 @@ pub struct HubProbeSession {
     /// computer, from a Host that predates it and for providers whose prompt
     /// takes input only when idle.
     pub prompt_while_working: bool,
+    /// The computer takes pictures with a prompt for this session
+    /// (`HubCatalogEntry::prompt_images`, `AgentPromptV2`). False from an
+    /// older computer and for every row it does not offer them for.
+    pub prompt_images: bool,
     pub box_id: String,
     pub box_label: String,
     /// 세션의 hmux 이름. `session.session_name` 은 노트북 사이드바 제목이 있으면
@@ -3194,7 +3213,25 @@ pub fn run() {
             if let Err(error) = push_ios::install_response_delegate(app.handle()) {
                 eprintln!("Alert taps will open the app without their agent: {error}");
             }
-            let _ = app;
+            // At every start: nothing this phone keeps goes into a device
+            // backup, and credentials an older build kept in files move into
+            // the platform's credential store.
+            if let Ok(own) = app.path().app_config_dir() {
+                let root = shared_config::config_root(own.clone());
+                // No configuration folder yet: a fresh install, which keeps
+                // nothing an earlier install of the app left in the Keychain.
+                let fresh = !root.exists() && !own.exists();
+                device_backup::keep_out_of_backups(&own, &root);
+                if let Err(error) = credential_store::start_clear(&root, fresh) {
+                    eprintln!("An earlier install's credentials are cleared later: {error}");
+                }
+                if let Err(error) = hub_store::move_tokens(&root.join(hub_store::HUB_STORE_FILE)) {
+                    eprintln!("Paired computers' tokens stay in their file for now: {error}");
+                }
+                if let Err(error) = identity_store::move_keys(&identities_dir(&root)) {
+                    eprintln!("SSH keys stay in their files for now: {error}");
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -3349,7 +3386,7 @@ mod tests {
                 approval_answer: false,
                 conversation_watch: false,
                 prompt_while_working: true,
-                prompt_images: false,
+                prompt_images: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
@@ -3381,6 +3418,8 @@ mod tests {
         assert_eq!(chat.failure, None);
         assert!(session.prompt_while_working);
         assert!(!chat.prompt_while_working);
+        assert!(session.prompt_images);
+        assert!(!chat.prompt_images);
         let value = serde_json::to_value(session).expect("serializes");
         assert_eq!(value["presentation"]["agentId"], "agent-worker");
         assert_eq!(value["presentation"]["managerAgentId"], "agent-lead");

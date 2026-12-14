@@ -9,7 +9,9 @@
 //! The push key ([`crate::push_key`]) lives in a folder of its own, outside
 //! the configuration directory that may move into the App Group. The reset
 //! takes that folder the same way, right after, so "device keys will be
-//! deleted" stays true for it too.
+//! deleted" stays true for it too. The tokens and keys the platform's
+//! credential store keeps ([`crate::credential_store`]) go once the
+//! configuration folder that named them has left its path.
 
 use std::ffi::OsString;
 use std::fs;
@@ -83,27 +85,61 @@ pub(crate) fn mutation_guard(
 /// paths already read as empty, and the next call finishes removing that
 /// quarantine before attempting another reset. A root that fails does not
 /// keep the next one: each is attempted, and the first failure is returned.
+///
+/// The credentials go once the configuration folder has left its path,
+/// whatever became of deleting it or the other folders: a pairing after it
+/// starts from an empty folder and must not find the old ones. A folder
+/// still in place keeps them with it.
 pub fn reset(roots: &[PathBuf]) -> Result<(), DeviceResetError> {
     let _guard = config_guard();
-    let result = roots
-        .iter()
-        .map(|root| reset_root(root))
-        .fold(Ok(()), Result::and);
+    let mut result = Ok(());
+    let mut config_left = false;
+    for (place, root) in roots.iter().enumerate() {
+        let (left, outcome) = reset_root(root);
+        config_left |= place == 0 && left;
+        result = result.and(outcome);
+    }
+    if let (true, Some(config)) = (config_left, roots.first()) {
+        result = result.and(forget_credentials(config));
+    }
     CONFIG_GENERATION.fetch_add(1, Ordering::AcqRel);
     result
 }
 
-fn reset_root(root: &Path) -> Result<(), DeviceResetError> {
-    let quarantine = quarantine_path(root)?;
-    remove_snapshot(&quarantine)?;
-    match fs::rename(root, &quarantine) {
-        Ok(()) => remove_snapshot(&quarantine),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(DeviceResetError::Io {
-            operation: "quarantine device configuration",
-            source,
-        }),
+/// Move `root` out of its path and delete it: whether it left its path (it
+/// was moved, or nothing was there), and how the whole of it went.
+fn reset_root(root: &Path) -> (bool, Result<(), DeviceResetError>) {
+    let quarantine = match quarantine_path(root) {
+        Ok(quarantine) => quarantine,
+        Err(error) => return (false, Err(error)),
+    };
+    if let Err(error) = remove_snapshot(&quarantine) {
+        return (false, Err(error));
     }
+    match fs::rename(root, &quarantine) {
+        Ok(()) => (true, remove_snapshot(&quarantine)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (true, Ok(())),
+        Err(source) => (
+            false,
+            Err(DeviceResetError::Io {
+                operation: "quarantine device configuration",
+                source,
+            }),
+        ),
+    }
+}
+
+/// Forget every credential the platform's store keeps for this phone, with
+/// its mark in the emptied configuration folder `config` until that is
+/// done, so a pairing after the reset never finds one ([`credential_store`]).
+/// A failure is returned; the clear finishes before the store is next used.
+///
+/// [`credential_store`]: crate::credential_store
+fn forget_credentials(config: &Path) -> Result<(), DeviceResetError> {
+    crate::credential_store::forget_all(config).map_err(|error| DeviceResetError::Io {
+        operation: "delete the device's credentials",
+        source: io::Error::other(error),
+    })
 }
 
 fn config_guard() -> MutexGuard<'static, ()> {
@@ -186,6 +222,100 @@ mod tests {
         // Then
         assert!(!quarantine.exists());
         assert!(!root.exists());
+    }
+
+    mod with_a_credential_store {
+        use super::*;
+        use crate::credential_store::memory::MemoryStore;
+        use crate::credential_store::{testing, CredentialKind, CredentialStore};
+
+        fn holding_a_key() -> &'static MemoryStore {
+            let store: &'static MemoryStore = Box::leak(Box::default());
+            store
+                .write(CredentialKind::SshKey, "pairing-identity.key", b"key")
+                .unwrap();
+            store
+        }
+
+        #[cfg(unix)]
+        fn set_mode(path: &Path, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn forgets_once_the_folder_left_its_path_though_deleting_it_failed() {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("dev.hebbian.ide.mobile");
+            let locked_in = root.join("identities");
+            fs::create_dir_all(&locked_in).unwrap();
+            fs::write(locked_in.join("server.attach.key"), b"key").unwrap();
+            // Its contents cannot be deleted, so removing the quarantine fails.
+            set_mode(&locked_in, 0o555);
+            let credentials = holding_a_key();
+            let _store = testing::use_store(credentials);
+
+            let result = reset(std::slice::from_ref(&root));
+            set_mode(&quarantine_path(&root).unwrap().join("identities"), 0o755);
+            if result.is_ok() {
+                // Run as root, which deletes it anyway: nothing to show here.
+                return;
+            }
+            assert!(credentials
+                .names(CredentialKind::SshKey)
+                .unwrap()
+                .is_empty());
+            // Done: the emptied folder keeps no mark.
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn keeps_the_credentials_while_the_folder_is_in_place() {
+            let directory = tempfile::tempdir().unwrap();
+            let parent = directory.path().join("config");
+            let root = parent.join("dev.hebbian.ide.mobile");
+            fs::create_dir_all(&root).unwrap();
+            // The folder cannot be moved out of the way.
+            set_mode(&parent, 0o555);
+            let credentials = holding_a_key();
+            let _store = testing::use_store(credentials);
+
+            let result = reset(std::slice::from_ref(&root));
+            set_mode(&parent, 0o755);
+            if result.is_ok() {
+                return;
+            }
+            assert!(root.exists());
+            assert_eq!(
+                credentials.names(CredentialKind::SshKey).unwrap(),
+                ["pairing-identity.key"]
+            );
+        }
+
+        #[test]
+        fn resets_without_a_store_and_marks_its_clear_for_when_there_is_one() {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("dev.hebbian.ide.mobile");
+            fs::create_dir_all(root.join("identities")).unwrap();
+            let credentials = holding_a_key();
+            *credentials.unavailable.lock().unwrap() = true;
+            let _store = testing::use_store(credentials);
+            reset(std::slice::from_ref(&root)).unwrap();
+            assert!(!root.join("identities").exists());
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+
+            // The next run with a store clears it before anything is read.
+            drop(_store);
+            *credentials.unavailable.lock().unwrap() = false;
+            let _store = testing::use_store(credentials);
+            crate::credential_store::start_clear(&root, false).unwrap();
+            assert!(credentials
+                .names(CredentialKind::SshKey)
+                .unwrap()
+                .is_empty());
+        }
     }
 
     #[test]

@@ -289,10 +289,14 @@ function ConversationSection({
  * the conversations, for whoever mounts the view to compose in. */
 export function TeamChannelsPane({
 	className,
+	paused = false,
 	menu,
 	rows: aboveConversations,
 }: {
 	className?: string;
+	/** Team chat is off on this computer: only the workspaces are named. The
+	 * main area says it, and turns it on. */
+	paused?: boolean;
 	menu?: ReactNode;
 	rows?: ReactNode;
 }) {
@@ -347,7 +351,7 @@ export function TeamChannelsPane({
 			>
 				{aboveConversations}
 				{/* Before any workspace there is nothing to section. */}
-				{organization && (
+				{organization && !paused && (
 					<div className="px-1.5">
 						<ConversationSection
 							label={t("team.sidebar.channels")}

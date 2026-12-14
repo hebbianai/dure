@@ -12,6 +12,7 @@ import { RowTermination } from "@/contracts/terminalStateProtocol";
 import { publishTranscriptLift } from "../src/transcriptLift";
 import { createChatView } from "../src/chatView";
 import type { SessionView } from "../src/chat";
+import { CHAT_QUEUE_STORAGE_KEY } from "../src/chatQueue";
 import { createChatFixture } from "./chatFixture";
 import { applyQaLanguage } from "./language";
 
@@ -63,6 +64,11 @@ let prompt = "";
 // sent then waits on the phone, `&draft=<text>` types text into the field
 // without sending it, and `&say=<text>` types and sends text after the
 // agent's first message, or after the error when the turn fails.
+// `&attach=<n>` pastes n synthetic pictures into the field, made ready as the
+// app makes them (and sent by `&say`); `&pictures=unavailable` is a computer
+// that takes none; `&history-pictures` puts earlier messages with attached
+// files above; `&lost=<text>` is a message with two pictures queued before
+// the app closed, whose pictures were not kept.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
@@ -73,11 +79,21 @@ const chatFixture = createChatFixture({
 	held: Number(query.get("held") ?? 0),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
+	historyPictures: query.has("history-pictures"),
 });
+const lost = query.get("lost");
+if (lost !== null) {
+	const target = { terminalEpoch: "terminal-qa" };
+	const entry = { kind: "queued", text: lost, target, queuedAtMs: Date.now(), pictures: 2 };
+	localStorage.setItem(CHAT_QUEUE_STORAGE_KEY, JSON.stringify({ version: 1, prompts: { "session-qa": entry } }));
+}
 const chat = createChatView({
 	queueKey: "session-qa",
 	terminalEpoch: "terminal-qa",
 	...chatFixture.options,
+	pictures: query.get("pictures") === "unavailable" ? "unavailable" : "offered",
+	// Only the scene that seeds a stored message reads storage, so no scene leaves one for the next.
+	...(lost !== null ? { storage: localStorage } : {}),
 	copyText: async () => true,
 	openTerminal: () => {},
 	fallBack: () => {},
@@ -240,6 +256,8 @@ if (view === "chat" && draft !== null) {
 		input.dispatchEvent(new Event("input", { bubbles: true }));
 	}
 }
+const attach = Number(query.get("attach") ?? 0);
+if (view === "chat" && attach > 0) void pastePictures(attach);
 const say = query.get("say");
 if (view === "chat" && say !== null) {
 	setTimeout(() => {
@@ -288,3 +306,34 @@ const dispose = () => {
 };
 window.addEventListener("pagehide", dispose, { once: true });
 import.meta.hot?.dispose(dispose);
+
+/** Paste `count` synthetic pictures into the chat's field, as one paste. */
+async function pastePictures(count: number): Promise<void> {
+	const hues = [212, 28, 148, 280, 350, 90];
+	const files = await Promise.all(
+		Array.from({ length: count }, (_, index) => {
+			const canvas = document.createElement("canvas");
+			canvas.width = index % 2 === 0 ? 1600 : 900;
+			canvas.height = 1200;
+			const context = canvas.getContext("2d")!;
+			const hue = hues[index % hues.length];
+			const fill = context.createLinearGradient(0, 0, canvas.width, canvas.height);
+			fill.addColorStop(0, `hsl(${hue} 45% 62%)`);
+			fill.addColorStop(1, `hsl(${hue + 40} 40% 28%)`);
+			context.fillStyle = fill;
+			context.fillRect(0, 0, canvas.width, canvas.height);
+			context.fillStyle = "rgb(255 255 255 / 0.85)";
+			context.fillRect(canvas.width * 0.12, canvas.height * 0.18, canvas.width * 0.5, canvas.height * 0.08);
+			context.fillRect(canvas.width * 0.12, canvas.height * 0.34, canvas.width * 0.7, canvas.height * 0.05);
+			context.fillRect(canvas.width * 0.12, canvas.height * 0.44, canvas.width * 0.6, canvas.height * 0.05);
+			return new Promise<File>((resolve) =>
+				canvas.toBlob((blob) => resolve(new File([blob!], `qa-${index}.png`, { type: "image/png" })), "image/png"),
+			);
+		}),
+	);
+	const input = document.querySelector<HTMLTextAreaElement>(".chat__input");
+	if (!input) return;
+	const paste = new Event("paste", { cancelable: true });
+	Object.defineProperty(paste, "clipboardData", { value: { files, types: ["Files"] } });
+	input.dispatchEvent(paste);
+}
