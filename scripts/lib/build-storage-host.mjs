@@ -11,6 +11,19 @@ const SHARED_BUILD_HOST_ENV = "DURE_SHARED_BUILD_HOST";
 /** A whole number of GiB that replaces the host's floor for every build. */
 const BUILD_FLOOR_ENV = "DURE_BUILD_FLOOR_GIB";
 
+/** `1` keeps a shared host from reclaiming other outputs for this build. */
+const PRESERVE_CACHES_ENV = "DURE_BUILD_PRESERVE_CACHES";
+
+/** Every variable that decides a build's storage policy. A launcher that
+ *  starts a build with an allowlisted environment passes these on, so the
+ *  build is admitted under the same policy as its parent. */
+export const BUILD_STORAGE_POLICY_ENV_KEYS = Object.freeze([
+  "RUNNER_ENVIRONMENT",
+  SHARED_BUILD_HOST_ENV,
+  BUILD_FLOOR_ENV,
+  PRESERVE_CACHES_ENV,
+]);
+
 const HOST_POLICY_FILE = "build-storage-host.json";
 
 /** The host-wide policy file, `{"host": "shared"}` or `{"host": "personal"}`.
@@ -69,8 +82,8 @@ function floorOverrideBytes(environment) {
 
 /** The free-space policy one build is admitted under: its host's floor for
  *  its class (or `DURE_BUILD_FLOOR_GIB`), the free space a reclaim aims for,
- *  and whether admission may reclaim other worktrees' outputs or reserve
- *  space at all. */
+ *  whether admission may reclaim other worktrees' outputs or reserve space at
+ *  all, and whether this build asked to preserve caches. */
 export function buildStoragePolicy({
   buildClass,
   environment = process.env,
@@ -86,5 +99,6 @@ export function buildStoragePolicy({
     goalBytes: Math.max(host.goalBytes, floorBytes),
     reclaims: host.reclaims,
     reserves: host.reserves,
+    preservesCaches: environment[PRESERVE_CACHES_ENV] === "1",
   });
 }

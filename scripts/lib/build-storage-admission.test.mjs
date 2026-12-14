@@ -29,10 +29,11 @@ const observeProcesses = (pids) => ({
   })),
 });
 
-/** Every fixture names its host, so a build host policy on the machine that
- * runs these tests never decides their floor or reclamation. */
-const SHARED_HOST = Object.freeze({ DURE_SHARED_BUILD_HOST: "1" });
-const PERSONAL_HOST = Object.freeze({ DURE_SHARED_BUILD_HOST: "0" });
+/** Every fixture names its host and clears the floor override, so a build
+ * host policy or variable on the machine that runs these tests never decides
+ * their floor or reclamation. */
+const SHARED_HOST = Object.freeze({ DURE_SHARED_BUILD_HOST: "1", DURE_BUILD_FLOOR_GIB: "" });
+const PERSONAL_HOST = Object.freeze({ DURE_SHARED_BUILD_HOST: "0", DURE_BUILD_FLOOR_GIB: "" });
 
 describe("build storage admission", () => {
   it("keeps no floor and reserves nothing only on a disposable GitHub-hosted runner", () => {
@@ -114,6 +115,8 @@ describe("build storage admission", () => {
     const environment = withoutLocalGitOverrides({
       ...process.env,
       ...SHARED_HOST,
+      DURE_BUILD_PRESERVE_CACHES: "",
+      RUNNER_ENVIRONMENT: "",
       HOME: join(root, "home"),
       DURE_HOME: join(root, "dure-home"),
       HMUX_DISCOVERY_ROOT: join(root, "hmux-discovery"),

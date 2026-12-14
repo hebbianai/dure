@@ -103,13 +103,19 @@ describe("build storage policy", () => {
         goalBytes: 120 * GIB,
         reclaims: true,
         reserves: true,
+        preservesCaches: false,
       });
     }
   });
 
   it("gives a personal machine a small floor and no automatic reclamation", () => {
     expect(buildStoragePolicy({ ...personal, buildClass: "frontend" })).toEqual({
-      kind: "personal", floorBytes: 5 * GIB, goalBytes: 20 * GIB, reclaims: false, reserves: true,
+      kind: "personal",
+      floorBytes: 5 * GIB,
+      goalBytes: 20 * GIB,
+      reclaims: false,
+      reserves: true,
+      preservesCaches: false,
     });
     expect(buildStoragePolicy({ ...personal, buildClass: "full" })).toMatchObject({
       floorBytes: 10 * GIB, reclaims: false,
@@ -129,6 +135,14 @@ describe("build storage policy", () => {
     });
     expect(override({ ...personal, environment: { RUNNER_ENVIRONMENT: "github-hosted" } }, "3"))
       .toMatchObject({ kind: "disposable", floorBytes: 3 * GIB, reserves: false });
+  });
+
+  it("records a request to preserve caches only for exactly 1", () => {
+    for (const [value, preservesCaches] of [["1", true], ["0", false], ["true", false]]) {
+      expect(buildStoragePolicy({
+        ...shared, environment: { ...shared.environment, DURE_BUILD_PRESERVE_CACHES: value },
+      }).preservesCaches).toBe(preservesCaches);
+    }
   });
 
   it.each(["-1", "1.5", "10GiB", " 10", "123456"])(

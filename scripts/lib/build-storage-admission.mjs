@@ -190,7 +190,7 @@ export function ensureHeadroom({
   const root = volume.root;
   const reclaimBlocker =
     volume.reclaimBlocker ??
-    (environment.DURE_BUILD_PRESERVE_CACHES === "1" ? CACHES_PRESERVED : null) ??
+    (policy.preservesCaches ? CACHES_PRESERVED : null) ??
     (policy.reclaims ? null : RECLAIM_NOT_AUTOMATIC);
   const request = storageRequest({
     buildClass,

@@ -162,7 +162,8 @@ need, then retry, rather than repeatedly rerunning the refused command.
 A machine where many worktrees build at the same time can opt in as a shared
 build host: set `DURE_SHARED_BUILD_HOST=1` in the build's environment, or write
 `{"host": "shared"}` to `~/.dure/build-storage-host.json` for every build of
-that account. A shared build host keeps a 60 GiB floor for every build, so a
+that account. The variable reaches only the builds that inherit it; the file
+also covers builds that a background process starts. A shared build host keeps a 60 GiB floor for every build, so a
 fresh `pnpm build:app` there needs 110 GiB. When a build is short, admission
 first removes the build outputs of landed, clean, idle worktrees, then checks
 again. `DURE_SHARED_BUILD_HOST=0` treats the machine as personal for one build.
