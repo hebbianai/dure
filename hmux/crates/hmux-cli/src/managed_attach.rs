@@ -664,6 +664,7 @@ mod tests {
         assert_eq!(args.identity_file, Some(PathBuf::from("/private/key")));
         assert!(!args.ssh_agent);
         assert_eq!(args.expected_fence_json, "{}");
+        assert_eq!(args.host_key_alias, None);
 
         let cli = Cli::try_parse_from([
             "hmux",
@@ -682,6 +683,8 @@ mod tests {
             "--ssh-agent",
             "--known-hosts-file",
             "/private/known_hosts",
+            "--host-key-alias",
+            "[192.0.2.1]:2222",
             "--expected-fence-json",
             "{}",
         ])
@@ -691,6 +694,7 @@ mod tests {
         };
         assert!(args.identity_file.is_none());
         assert!(args.ssh_agent);
+        assert_eq!(args.host_key_alias.as_deref(), Some("[192.0.2.1]:2222"));
     }
 
     #[test]
