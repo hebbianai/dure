@@ -242,6 +242,15 @@ async fn conversation(
                 Some(markdown.clone())
             }
             AgentTimelineItemBodyV1::Message { .. } => Some("clipped answer".into()),
+            AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                if kind == dure_app::AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1 =>
+            {
+                Some(format!(
+                    "summarized {}: {}",
+                    value["trigger"].as_str().unwrap_or("-"),
+                    value["markdown"].as_str().unwrap()
+                ))
+            }
             _ => None,
         })
         .collect()
@@ -1227,7 +1236,7 @@ async fn a_turn_goes_on_through_a_compaction() {
     assert!(bridge.projection.lock().await.turns.running.is_none());
     assert_eq!(
         conversation(&service, &binding).await,
-        ["Prompt 0", "Answer 0", "Summary", "Answer"],
+        ["Prompt 0", "Answer 0", "summarized auto: Summary", "Answer"],
         "OpenCode's own messages are no prompts of the person"
     );
 }
@@ -1381,7 +1390,9 @@ async fn a_summary_under_the_next_prompt_does_not_end_its_turn() {
 #[tokio::test]
 async fn an_imported_compaction_ends_with_its_summary() {
     let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
-    let server = FakeOpenCode::start(compaction()[..2].to_vec(), 100).await;
+    let mut asked = compaction();
+    asked[0]["parts"][0]["auto"] = json!(false);
+    let server = FakeOpenCode::start(asked[..2].to_vec(), 100).await;
 
     bridge(&server, &binding, &service)
         .await
@@ -1392,6 +1403,33 @@ async fn an_imported_compaction_ends_with_its_summary() {
     let page = newest_page(&service, &binding).await;
     assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnCompleted"]);
     assert!(page.active_turn.is_none());
+    assert_eq!(
+        conversation(&service, &binding).await,
+        ["summarized manual: Summary"]
+    );
+}
+
+/// In a turn the person started in OpenCode itself, the prompt OpenCode
+/// writes to go on after it compacted is not the person's either.
+#[tokio::test]
+async fn an_imported_turn_goes_on_without_opencodes_own_prompt() {
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let server = FakeOpenCode::start(
+        [turn_answered(1, "Answer 1".into()), compaction().into()].concat(),
+        100,
+    )
+    .await;
+
+    bridge(&server, &binding, &service)
+        .await
+        .hydrate()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        conversation(&service, &binding).await,
+        ["Prompt 1", "Answer 1", "summarized auto: Summary", "Answer"]
+    );
 }
 
 /// A turn OpenCode took from its own message is released too, when a restart
@@ -1529,5 +1567,65 @@ async fn a_stopped_turn_an_earlier_version_recorded_does_not_end_twice() {
     assert_eq!(
         turn_boundaries(&newest_page(&service, &binding).await),
         ["TurnStarted", "TurnFailed", "TurnStarted", "TurnCompleted"]
+    );
+}
+
+/// A compaction behind the window shows on the earlier page it is on as the
+/// same summary, not as nothing.
+#[tokio::test]
+async fn an_earlier_page_shows_a_compaction_as_its_summary() {
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let mut messages = turns(0..2);
+    let mut asked = compaction();
+    asked[0]["parts"][0]["auto"] = json!(false);
+    messages.extend(asked[..2].iter().cloned());
+    messages.extend(turns(4..10));
+    // Pages of four hold the compaction's request and its summary together.
+    let server = FakeOpenCode::start(messages, 4).await;
+    let bridge = bridge(&server, &binding, &service).await;
+    bridge.hydrate_within(small_window(6)).await.unwrap();
+    let place = window_place(&service, &binding).await.unwrap();
+    let mut summaries = Vec::new();
+    let mut before = Some(u64::try_from(place).unwrap());
+    while let Some(cursor) = before {
+        let page = bridge.read_history(&binding, cursor, 0).await.unwrap();
+        before = page.get("olderCursor").and_then(Value::as_u64);
+        summaries.extend(
+            page["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry["origin"]["kind"] == "conversation_summary")
+                .map(|entry| (entry["text"].clone(), entry["origin"]["trigger"].clone())),
+        );
+    }
+    assert_eq!(summaries, [(json!("Summary"), json!("manual"))]);
+}
+
+/// A comment the person left on a file in OpenCode's app is sent as text
+/// OpenCode marks `synthetic`, with the comment in its metadata. It stays the
+/// person's.
+#[tokio::test]
+async fn a_comment_from_opencodes_app_stays_the_persons() {
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let mut messages = turns(0..1);
+    messages[0]["parts"] = json!([{
+        "id": "prt_comment", "sessionID": SESSION, "messageID": "msg_user0000", "type": "text",
+        "synthetic": true,
+        "text": "The user made the following comment regarding a.ts: rename it",
+        "metadata": {"opencodeComment": {"path": "src/menu.ts", "comment": "rename it"}},
+    }]);
+    let server = FakeOpenCode::start(messages, 100).await;
+    bridge(&server, &binding, &service)
+        .await
+        .hydrate()
+        .await
+        .unwrap();
+    assert_eq!(
+        conversation(&service, &binding).await,
+        [
+            "The user made the following comment regarding a.ts: rename it",
+            "Answer 0"
+        ]
     );
 }

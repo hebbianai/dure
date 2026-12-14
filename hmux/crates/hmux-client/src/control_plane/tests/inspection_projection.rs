@@ -32,6 +32,7 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
             }),
             agent_runtime_state: Some(AgentRuntimeStateDescriptor {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 terminal_epoch: "terminal-001".into(),
                 revision: "3".into(),

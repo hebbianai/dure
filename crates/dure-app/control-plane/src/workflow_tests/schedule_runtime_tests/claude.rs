@@ -122,6 +122,7 @@ async fn claude_schedule_run_uses_real_hmux() {
                 .unwrap(),
             hmux_client::AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity,

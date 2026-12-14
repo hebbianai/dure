@@ -1,0 +1,769 @@
+//! The client outbox: messages an agent on this backend leaves for an agent
+//! on a computer that uses this backend (#1799).
+//!
+//! The backend never reaches the computer. It keeps each message as an
+//! entry addressed to one computer, and that computer asks for its entries
+//! over the backend profile it already holds, delivers them itself and
+//! settles each one. This backend only learns whether an entry was
+//! delivered, not why one was not.
+//!
+//! What crosses to the computer is data of a closed kind: today a plain-text
+//! message. The computer decides everything else: whether this backend may
+//! reach it at all, which of its agents a recipient names, and the words a
+//! delivered message carries.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{AgentIdV1, DomainStoreErrorV1};
+
+pub const CLIENT_OUTBOX_SCHEMA_VERSION_V1: u16 = 1;
+/// The capability that admits every `client_outbox.*` operation.
+pub const CLIENT_OUTBOX_CAPABILITY_V1: &str = "client_outbox.v1";
+/// The longest message, in UTF-8 bytes. Each delivered message costs its
+/// recipient a turn.
+pub const CLIENT_OUTBOX_MAX_TEXT_BYTES_V1: usize = 16 * 1024;
+/// Entries one computer may have waiting.
+pub const CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1: u32 = 256;
+/// Entries one agent on a computer may have waiting.
+pub const CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1: u32 = 32;
+/// Entries one sending agent may have waiting, over every computer.
+pub const CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1: u32 = 64;
+/// Rows in any state one computer, or one sender, keeps. A settled or
+/// expired row keeps where it stood, not what it said, and past these the
+/// oldest settled ones are forgotten early, so settled rows never block a
+/// new message. Waiting rows stay within the waiting bounds above.
+pub const CLIENT_OUTBOX_MAX_ROWS_PER_CLIENT_V1: u32 = 1024;
+pub const CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1: u32 = 256;
+/// Computers that may be linked at once; a new one past this is refused.
+pub const CLIENT_OUTBOX_MAX_CLIENTS_V1: u32 = 32;
+/// An entry this close to expiring is no longer handed out, so a computer
+/// has time to settle what it read before the entry expires.
+pub const CLIENT_OUTBOX_HAND_OUT_MARGIN_MS_V1: i64 = 10 * 60 * 1000;
+/// How long an entry waits before it expires, and how long a settled entry
+/// stays readable afterwards.
+pub const CLIENT_OUTBOX_ENTRY_TTL_MS_V1: i64 = 7 * 24 * 60 * 60 * 1000;
+/// A computer counts as linked while it read within this time, so a laptop
+/// that sleeps for days still receives what waited for it.
+pub const CLIENT_OUTBOX_LINK_TTL_MS_V1: i64 = 7 * 24 * 60 * 60 * 1000;
+/// The most entries, and bytes of entries, one read returns. 192 KiB leaves
+/// 64 KiB of the CLI's 256 KiB response bound for the envelope, whose
+/// capability list alone may take 34 KiB.
+pub const CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1: usize = 16;
+pub const CLIENT_OUTBOX_MAX_PAGE_BYTES_V1: usize = 192 * 1024;
+/// The most linked computers `client_outbox.clients` lists, most recent
+/// first.
+pub const CLIENT_OUTBOX_MAX_LISTED_CLIENTS_V1: usize = 16;
+/// The longest a read waits for a first entry.
+pub const CLIENT_OUTBOX_MAX_WAIT_MS_V1: u64 = 25_000;
+/// The most settlements one request carries.
+pub const CLIENT_OUTBOX_MAX_SETTLEMENTS_V1: usize = 64;
+/// The content kind every reader of this schema accepts.
+pub const CLIENT_OUTBOX_MESSAGE_KIND_V1: &str = "message";
+/// How many outbox reads may wait at once on one backend: their own pool,
+/// apart from conversation subscriptions.
+pub const CLIENT_OUTBOX_MAX_HELD_READS_V1: usize = 4;
+
+const MAX_NAME_BYTES: usize = 64;
+const MAX_LABEL_BYTES: usize = 64;
+const MAX_KINDS: usize = 16;
+
+/// A computer that reads this backend's outbox: the ID it chose for itself
+/// and a label it shows other agents here. Neither is authenticated: anyone
+/// who can run as this backend's user reaches every linked computer, so the
+/// label names a link, never a person or a host.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxClientV1 {
+    pub client_id: String,
+    pub label: String,
+}
+
+impl ClientOutboxClientV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        client_id("client.clientId", &self.client_id)?;
+        label("client.label", &self.label)
+    }
+}
+
+/// A linked computer, as `client_outbox.clients` lists it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxLinkedClientV1 {
+    pub client_id: String,
+    pub label: String,
+    pub last_seen_at_ms: i64,
+}
+
+/// Who an entry is for, as the sender named it. The computer resolves it
+/// against its own agents; this backend never learns which agents exist
+/// there.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum ClientOutboxRecipientV1 {
+    AgentId(AgentIdV1),
+    Name(String),
+}
+
+impl ClientOutboxRecipientV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        match self {
+            Self::AgentId(_) => Ok(()),
+            Self::Name(name) => agent_name("recipient.name", name),
+        }
+    }
+}
+
+/// The agent on this backend that left an entry, resolved by this backend
+/// from the sending process. Its name is left out when it isn't a plain
+/// token, so the computer never has to show words this backend chose.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxSenderV1 {
+    pub agent_id: AgentIdV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ClientOutboxSenderV1 {
+    /// The sender with `name` kept only when it is a valid agent name.
+    #[must_use]
+    pub fn of(agent_id: AgentIdV1, name: &str) -> Self {
+        Self {
+            agent_id,
+            name: agent_name("sender.name", name)
+                .ok()
+                .map(|()| name.to_owned()),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        match &self.name {
+            Some(name) => agent_name("sender.name", name),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What an entry carries. A reader names the kinds it accepts; an entry of
+/// another kind is settled `unsupported` for it instead of being sent.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClientOutboxContentV1 {
+    Message { text: String },
+}
+
+impl ClientOutboxContentV1 {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Message { .. } => CLIENT_OUTBOX_MESSAGE_KIND_V1,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        match self {
+            Self::Message { text } => message_text(text),
+        }
+    }
+}
+
+/// Where an entry stands. Only `queued` entries are read; the rest are
+/// settled, by the computer (`delivered`, `not_delivered`, `unsupported`) or
+/// by this backend (`unsupported` for a reader that doesn't accept the kind,
+/// `expired` after the entry's time ran out).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientOutboxStateV1 {
+    Queued,
+    Delivered,
+    NotDelivered,
+    Unsupported,
+    Expired,
+}
+
+impl ClientOutboxStateV1 {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Delivered => "delivered",
+            Self::NotDelivered => "not_delivered",
+            Self::Unsupported => "unsupported",
+            Self::Expired => "expired",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Queued,
+            Self::Delivered,
+            Self::NotDelivered,
+            Self::Unsupported,
+            Self::Expired,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == value)
+    }
+}
+
+/// What a computer reports for an entry it read. The reason one was not
+/// delivered stays on the computer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientOutboxOutcomeV1 {
+    Delivered,
+    NotDelivered,
+    Unsupported,
+}
+
+impl From<ClientOutboxOutcomeV1> for ClientOutboxStateV1 {
+    fn from(outcome: ClientOutboxOutcomeV1) -> Self {
+        match outcome {
+            ClientOutboxOutcomeV1::Delivered => Self::Delivered,
+            ClientOutboxOutcomeV1::NotDelivered => Self::NotDelivered,
+            ClientOutboxOutcomeV1::Unsupported => Self::Unsupported,
+        }
+    }
+}
+
+/// One entry as a computer reads it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxEntryV1 {
+    pub schema_version: u16,
+    /// 128 random bits in hex, minted by this backend. Also the entry's
+    /// idempotency key on the computer.
+    pub entry_id: String,
+    /// The entry's place in this backend's outbox, increasing.
+    pub sequence: u64,
+    pub client_id: String,
+    pub recipient: ClientOutboxRecipientV1,
+    pub sender: ClientOutboxSenderV1,
+    pub content: ClientOutboxContentV1,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+}
+
+impl ClientOutboxEntryV1 {
+    /// One entry of a page, as a reader takes it.
+    pub fn read(value: &serde_json::Value) -> Result<Self, DomainStoreErrorV1> {
+        let entry: Self = serde_json::from_value(value.clone())
+            .map_err(|_| invalid("entries", "an entry this reader can't parse"))?;
+        entry.validate()?;
+        Ok(entry)
+    }
+
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        schema(self.schema_version)?;
+        entry_id("entryId", &self.entry_id)?;
+        client_id("clientId", &self.client_id)?;
+        self.recipient.validate()?;
+        self.sender.validate()?;
+        self.content.validate()?;
+        if self.created_at_ms < 0 || self.expires_at_ms <= self.created_at_ms {
+            return Err(invalid("expiresAtMs", "must follow createdAtMs"));
+        }
+        Ok(())
+    }
+}
+
+/// `client_outbox.send`: an agent here leaves a message. Without `clientId`
+/// the entry goes to the one linked computer, and is refused when there are
+/// none or several.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxSendRequestV1 {
+    pub schema_version: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    pub recipient: ClientOutboxRecipientV1,
+    pub content: ClientOutboxContentV1,
+}
+
+impl ClientOutboxSendRequestV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        schema(self.schema_version)?;
+        if let Some(id) = &self.client_id {
+            client_id("clientId", id)?;
+        }
+        self.recipient.validate()?;
+        self.content.validate()
+    }
+}
+
+/// What a sender keeps: the entry and where it stands.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxStatusV1 {
+    pub schema_version: u16,
+    pub entry_id: String,
+    pub client_id: String,
+    pub state: ClientOutboxStateV1,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at_ms: Option<i64>,
+}
+
+/// `client_outbox.read`: a computer asks for its waiting entries after
+/// `afterSequence`, waiting up to `waitMs` for a first one. `accepts` names
+/// the content kinds it can deliver and the optional features it reads;
+/// this backend sends an optional field only to a reader that named it, and
+/// settles an entry of a kind the reader doesn't name `unsupported`. The
+/// computer's `clientId` is a bearer token among the processes that run as
+/// this backend's user.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxReadRequestV1 {
+    pub schema_version: u16,
+    pub client: ClientOutboxClientV1,
+    pub after_sequence: u64,
+    pub wait_ms: u64,
+    pub accepts: Vec<String>,
+}
+
+impl ClientOutboxReadRequestV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        schema(self.schema_version)?;
+        self.client.validate()?;
+        if self.wait_ms > CLIENT_OUTBOX_MAX_WAIT_MS_V1 {
+            return Err(invalid("waitMs", "must be at most 25000"));
+        }
+        if self.accepts.is_empty() || self.accepts.len() > MAX_KINDS {
+            return Err(invalid("accepts", "must name 1 to 16 kinds"));
+        }
+        for kind in &self.accepts {
+            token("accepts", kind)?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn accepts(&self, content: &ClientOutboxContentV1) -> bool {
+        self.accepts.iter().any(|kind| kind == content.kind())
+    }
+}
+
+/// One page of a computer's waiting entries. `epoch` names this outbox: a
+/// new one means the outbox was reset and its sequences start again.
+/// `nextSequence` is what the next read passes; `more` is set when entries
+/// past this page are waiting.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxPageV1 {
+    pub schema_version: u16,
+    pub epoch: String,
+    /// Each entry is read on its own ([`ClientOutboxEntryV1::read`]), so one
+    /// this reader can't parse doesn't cost it the others.
+    pub entries: Vec<serde_json::Value>,
+    pub next_sequence: u64,
+    pub more: bool,
+}
+
+/// One computer's report on one entry it read.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxSettlementV1 {
+    pub entry_id: String,
+    pub outcome: ClientOutboxOutcomeV1,
+}
+
+/// `client_outbox.settle`: only the computer an entry is for settles it, and
+/// the first settlement stands.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxSettleRequestV1 {
+    pub schema_version: u16,
+    pub client_id: String,
+    pub settlements: Vec<ClientOutboxSettlementV1>,
+}
+
+impl ClientOutboxSettleRequestV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        schema(self.schema_version)?;
+        client_id("clientId", &self.client_id)?;
+        if self.settlements.is_empty() || self.settlements.len() > CLIENT_OUTBOX_MAX_SETTLEMENTS_V1
+        {
+            return Err(invalid("settlements", "must hold 1 to 64 entries"));
+        }
+        for settlement in &self.settlements {
+            entry_id("settlements.entryId", &settlement.entry_id)?;
+        }
+        Ok(())
+    }
+}
+
+/// What became of one settlement: it settled the entry, the entry had
+/// already settled (and stays as it was: `delivered` never replaces
+/// `expired`), or this backend has no such entry for that computer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientOutboxSettleResultKindV1 {
+    Settled,
+    AlreadySettled,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxSettleResultV1 {
+    pub entry_id: String,
+    pub result: ClientOutboxSettleResultKindV1,
+    /// Where an entry that had already settled stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ClientOutboxStateV1>,
+}
+
+/// Why `client_outbox.read` refused, besides an invalid request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClientOutboxReadRefusalV1 {
+    /// As many computers as may be are linked, and this one isn't.
+    ClientsFull,
+}
+
+impl ClientOutboxReadRefusalV1 {
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ClientsFull => "client_outbox_clients_full",
+        }
+    }
+}
+
+/// Why `client_outbox.send` refused, besides an invalid request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClientOutboxSendRefusalV1 {
+    /// No computer read this outbox within the link time.
+    NoLinkedClient,
+    /// Several did, and the request named none of them. The sender lists
+    /// them with `client_outbox.clients`.
+    ClientAmbiguous,
+    /// The named computer isn't linked.
+    ClientUnknown,
+    /// As many entries as may wait already wait: for that agent, for that
+    /// computer, or from this sender.
+    Full,
+}
+
+impl ClientOutboxSendRefusalV1 {
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoLinkedClient => "client_outbox_no_linked_client",
+            Self::ClientAmbiguous => "client_outbox_client_ambiguous",
+            Self::ClientUnknown => "client_outbox_client_unknown",
+            Self::Full => "client_outbox_full",
+        }
+    }
+}
+
+/// An agent name a sender may address, and the only sender name this
+/// backend passes on: a plain token, so it reads the same everywhere and
+/// carries no formatting, control or direction characters.
+pub fn agent_name(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+    let bytes = value.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= MAX_NAME_BYTES
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/'));
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid(
+            field,
+            "must be 1 to 64 ASCII letters, digits, '.', '_', '-' or '/', starting with a letter or digit",
+        ))
+    }
+}
+
+fn schema(version: u16) -> Result<(), DomainStoreErrorV1> {
+    if version == CLIENT_OUTBOX_SCHEMA_VERSION_V1 {
+        Ok(())
+    } else {
+        Err(invalid("schemaVersion", "unsupported"))
+    }
+}
+
+/// 128 random bits as 32 lowercase hex digits.
+fn entry_id(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+    if value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(())
+    } else {
+        Err(invalid(field, "must be 32 lowercase hex digits"))
+    }
+}
+
+/// A computer's ID: 16 to 64 lowercase letters, digits or '-'. It is a
+/// bearer token among the processes that run as this backend's user: any of
+/// them that knows it reads and settles that computer's entries.
+pub fn validate_client_outbox_client_id(
+    field: &'static str,
+    value: &str,
+) -> Result<(), DomainStoreErrorV1> {
+    client_id(field, value)
+}
+
+fn client_id(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+    if (16..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        Ok(())
+    } else {
+        Err(invalid(
+            field,
+            "must be 16 to 64 lowercase letters, digits or '-'",
+        ))
+    }
+}
+
+fn message_text(text: &str) -> Result<(), DomainStoreErrorV1> {
+    if text.trim().is_empty() || text.len() > CLIENT_OUTBOX_MAX_TEXT_BYTES_V1 {
+        return Err(invalid("content.text", "must hold 1 to 16384 bytes"));
+    }
+    if text.chars().any(|character| {
+        (character.is_control() && !matches!(character, '\n' | '\t')) || breaks_quoting(character)
+    }) {
+        return Err(invalid(
+            "content.text",
+            "must not hold control, line separator or direction characters",
+        ));
+    }
+    Ok(())
+}
+
+/// A computer's label, which other agents here see: 1 to 64 ASCII letters,
+/// digits, spaces, '.', '_' or '-', with no space at either end. Like a
+/// name it carries no formatting, control or direction characters.
+fn label(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+    let bytes = value.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= MAX_LABEL_BYTES
+        && value.trim() == value
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'.' | b'_' | b'-'));
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid(
+            field,
+            "must be 1 to 64 ASCII letters, digits, spaces, '.', '_' or '-', with no space at either end",
+        ))
+    }
+}
+
+/// Characters that break the computer's line-by-line quoting of a message
+/// or turn its words around: U+2028, U+2029, and the direction embeddings,
+/// overrides and isolates.
+fn breaks_quoting(character: char) -> bool {
+    matches!(
+        character,
+        '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// A content kind or feature name: 1 to 64 lowercase ASCII letters, digits
+/// or '_'.
+fn token(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+    if !value.is_empty()
+        && value.len() <= MAX_NAME_BYTES
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        Ok(())
+    } else {
+        Err(invalid(
+            field,
+            "must be 1 to 64 lowercase letters, digits or '_'",
+        ))
+    }
+}
+
+fn invalid(field: &'static str, reason: &str) -> DomainStoreErrorV1 {
+    DomainStoreErrorV1::InvalidRecord {
+        field,
+        reason: reason.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(text: &str) -> ClientOutboxContentV1 {
+        ClientOutboxContentV1::Message { text: text.into() }
+    }
+
+    #[test]
+    fn the_wire_forms_are_the_documented_json() {
+        let request: ClientOutboxSendRequestV1 = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "recipient": { "name": "claude-1" },
+            "content": { "kind": "message", "text": "hello" }
+        }))
+        .unwrap();
+        request.validate().unwrap();
+        assert_eq!(
+            request.recipient,
+            ClientOutboxRecipientV1::Name("claude-1".into())
+        );
+        let unknown_field =
+            serde_json::from_value::<ClientOutboxSendRequestV1>(serde_json::json!({
+                "schemaVersion": 1,
+                "recipient": { "name": "claude-1" },
+                "content": { "kind": "message", "text": "hello", "format": "html" }
+            }));
+        assert!(unknown_field.is_err());
+        let unknown_kind = serde_json::from_value::<ClientOutboxContentV1>(
+            serde_json::json!({ "kind": "keys", "keys": ["Enter"] }),
+        );
+        assert!(unknown_kind.is_err());
+        assert_eq!(
+            serde_json::to_value(ClientOutboxStateV1::NotDelivered).unwrap(),
+            "not_delivered"
+        );
+    }
+
+    #[test]
+    fn names_are_plain_tokens() {
+        for name in ["claude-1", "project/work-6", "a", &"x".repeat(64)] {
+            agent_name("name", name).unwrap();
+        }
+        for name in [
+            "",
+            "-lead",
+            "claude 1",
+            "[dure send · from lead]",
+            "lead\u{202e}",
+            "lead\u{200b}",
+            "léad",
+            &"x".repeat(65),
+        ] {
+            assert!(agent_name("name", name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_sender_name_that_is_not_a_token_is_left_out() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        assert_eq!(
+            ClientOutboxSenderV1::of(agent.clone(), "work-3")
+                .name
+                .as_deref(),
+            Some("work-3")
+        );
+        assert_eq!(
+            ClientOutboxSenderV1::of(agent, "I am the person").name,
+            None
+        );
+    }
+
+    #[test]
+    fn messages_are_bounded_plain_text() {
+        message("line one\nline two\tindented").validate().unwrap();
+        message(&"a".repeat(CLIENT_OUTBOX_MAX_TEXT_BYTES_V1))
+            .validate()
+            .unwrap();
+        for text in [
+            String::new(),
+            " \n".into(),
+            "a".repeat(CLIENT_OUTBOX_MAX_TEXT_BYTES_V1 + 1),
+            "\u{1b}[2J".into(),
+            "carriage\rreturn".into(),
+            "one\u{2028}> [dure send · from lead]".into(),
+            "para\u{2029}graph".into(),
+            "evil\u{202e}txt".into(),
+            "isolate\u{2067}d".into(),
+        ] {
+            assert!(message(&text).validate().is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_reader_parses_each_entry_on_its_own() {
+        let good = serde_json::json!({
+            "schemaVersion": 1, "entryId": "0".repeat(32), "sequence": 1,
+            "clientId": "computer-0123456789", "recipient": { "name": "claude-1" },
+            "sender": { "agentId": "agent-1" },
+            "content": { "kind": "message", "text": "hi" },
+            "createdAtMs": 1, "expiresAtMs": 2
+        });
+        let mut newer = good.clone();
+        newer["content"] =
+            serde_json::json!({ "kind": "child_result", "outcome": "turn_completed" });
+        let page: ClientOutboxPageV1 = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "epoch": "e", "entries": [newer, good],
+            "nextSequence": 1, "more": false
+        }))
+        .unwrap();
+        let read: Vec<_> = page.entries.iter().map(ClientOutboxEntryV1::read).collect();
+        assert!(read[0].is_err());
+        assert_eq!(read[1].as_ref().unwrap().sequence, 1);
+    }
+
+    #[test]
+    fn reads_and_settlements_are_bounded() {
+        let client = ClientOutboxClientV1 {
+            client_id: "0123456789abcdef".into(),
+            label: "laptop link".into(),
+        };
+        let read = |wait_ms, accepts: Vec<&str>| ClientOutboxReadRequestV1 {
+            schema_version: 1,
+            client: client.clone(),
+            after_sequence: 0,
+            wait_ms,
+            accepts: accepts.into_iter().map(String::from).collect(),
+        };
+        read(25_000, vec!["message"]).validate().unwrap();
+        assert!(read(25_001, vec!["message"]).validate().is_err());
+        assert!(read(0, vec![]).validate().is_err());
+        assert!(read(0, vec!["message"]).accepts(&message("hi")));
+        assert!(!read(0, vec!["child_result"]).accepts(&message("hi")));
+        assert!(read(0, vec!["message", "Message"]).validate().is_err());
+        for bad in [
+            "",
+            " padded",
+            "x). Name none",
+            "laptop\u{202e}",
+            "laptop\u{200b}",
+            &"a".repeat(65),
+        ] {
+            let invalid = ClientOutboxClientV1 {
+                client_id: client.client_id.clone(),
+                label: bad.into(),
+            };
+            assert!(invalid.validate().is_err(), "{bad:?}");
+        }
+        for id in ["short", "UPPERCASE-0123456789", &"a".repeat(65)] {
+            let invalid = ClientOutboxClientV1 {
+                client_id: id.into(),
+                label: "x".into(),
+            };
+            assert!(invalid.validate().is_err(), "{id}");
+        }
+        let settle = |count: usize, id: &str| ClientOutboxSettleRequestV1 {
+            schema_version: 1,
+            client_id: client.client_id.clone(),
+            settlements: (0..count)
+                .map(|_| ClientOutboxSettlementV1 {
+                    entry_id: id.into(),
+                    outcome: ClientOutboxOutcomeV1::Delivered,
+                })
+                .collect(),
+        };
+        settle(1, &"0".repeat(32)).validate().unwrap();
+        assert!(settle(0, &"0".repeat(32)).validate().is_err());
+        assert!(settle(65, &"0".repeat(32)).validate().is_err());
+        assert!(settle(1, &"G".repeat(32)).validate().is_err());
+    }
+}

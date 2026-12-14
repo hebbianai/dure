@@ -128,6 +128,9 @@ pub struct AgentStateReportObservation {
     /// What the provider asks the person to approve; see
     /// `AgentStateReport::approval_request`.
     pub approval_request: Option<crate::local_protocol::AgentApprovalRequest>,
+    /// What the provider asks the person with a question of its own; see
+    /// `AgentStateReport::question_request`.
+    pub question_request: Option<crate::local_protocol::AgentQuestionRequest>,
     /// Why the provider's turn ended on an API error; see
     /// `AgentStateReport::turn_failure`.
     pub turn_failure: Option<AgentTurnFailure>,

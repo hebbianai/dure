@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager, Runtime, Webview};
 use super::super::client::{ClientError, DeviceClient, Failed};
 use super::super::join::{self, LinkRefused, Stage, Stepped, Stopped};
 use super::super::presence;
+use super::super::switch::Switched;
 use super::{blocking, caller, now_ms, TeamError, TeamState, NOT_ALLOWED, UNAVAILABLE};
 
 /// What a pasted link says, read before any key is made or any host dialed.
@@ -128,7 +129,7 @@ pub(super) async fn join<R: Runtime>(
         let device = state.device()?;
         let record = join::start(
             &device.client,
-            &join::Hub,
+            &Switched::new(join::Hub, state.switch.clone()),
             &state.joins,
             &link,
             &display_name,
@@ -293,10 +294,14 @@ pub(super) fn run_joins<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Asks after each join when it is due, until none waits.
+/// Asks after each join when it is due, until none waits or team chat is
+/// turned off: turned on, the joins that wait go on.
 fn asking(state: &TeamState) {
     let mut due: Vec<(String, Instant)> = Vec::new();
     loop {
+        if !state.switch.is_on() {
+            return;
+        }
         let Ok(device) = state.device() else {
             return;
         };

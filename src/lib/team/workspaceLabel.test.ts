@@ -12,7 +12,7 @@ describe("workspaceLabel", () => {
 		).toBe("Studio");
 	});
 
-	it("names a workspace by its id until the host's hello names it", () => {
-		expect(workspaceLabel({ id: "org-3" })).toBe("org-3");
+	it("says that a workspace has no name yet, never its id", () => {
+		expect(workspaceLabel({ id: "org-3" })).toBe(t("team.workspace.unnamed"));
 	});
 });
