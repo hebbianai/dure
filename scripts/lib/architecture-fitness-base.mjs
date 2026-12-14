@@ -79,6 +79,9 @@ function lineCount(source) {
   return source.toString("utf8").split(/\r?\n/).length;
 }
 
+// Current counts come from the working tree, so a rename is looked for between
+// the base and the working tree too: a move that is staged but not committed
+// yet keeps its base count. In CI the working tree is HEAD.
 function renamedBasePath(root, sha, filename, run) {
   const output = requireGit(
     root,
@@ -89,7 +92,6 @@ function renamedBasePath(root, sha, filename, run) {
       "--name-status",
       "-z",
       sha,
-      "HEAD",
       "--",
       ...GOD_FILE_PATHSPECS,
     ],

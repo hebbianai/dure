@@ -4,8 +4,11 @@ import { withoutLocalGitOverrides } from "./git-environment.mjs";
 // Every pull request is checked against the main branch of this repository.
 // A fork clone's `origin` is the fork, whose main can trail it.
 const UPSTREAM_REPOSITORY = "hebbianai/dure";
+// GitHub's HTTPS and SSH forms, including SSH over port 443 at ssh.github.com.
+// A host alias from the person's SSH config can't be told apart here; such a
+// clone compares with origin, and the check prints the ref it used.
 const GITHUB_REPOSITORY_URL =
-  /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]+@)?github\.com(?::[0-9]+)?[/:]([^/:]+\/[^/]+?)(?:\.git)?\/?$/i;
+  /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]+@)?(?:www\.|ssh\.)?github\.com(?::[0-9]+)?[/:]([^/:]+\/[^/]+?)(?:\.git)?\/?$/i;
 // Among remotes of the upstream repository, the conventional names come first.
 const PREFERRED_REMOTE_NAMES = ["upstream", "origin"];
 
@@ -45,9 +48,10 @@ function gitReader(root, environment, run) {
 }
 
 /**
- * The remote-tracking ref of the upstream main in the clone at `root`, such as
- * `upstream/main`, or null when no candidate remote has one fetched. Reads
- * only local refs; it never fetches.
+ * The remote-tracking ref of the upstream main in the clone at `root`, in full
+ * (`refs/remotes/upstream/main`) so that a local branch of the same short name
+ * can't stand in for it, or null when no candidate remote has one fetched.
+ * Reads only local refs; it never fetches.
  */
 export function upstreamMainRef(
   root,
@@ -60,9 +64,8 @@ export function upstreamMainRef(
     .filter(Boolean)
     .map((name) => ({ name, url: git(["remote", "get-url", name]) ?? "" }));
   for (const name of upstreamRemoteCandidates(remotes)) {
-    if (git(["rev-parse", "--verify", "--quiet", `refs/remotes/${name}/main^{commit}`])) {
-      return `${name}/main`;
-    }
+    const ref = `refs/remotes/${name}/main`;
+    if (git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])) return ref;
   }
   return null;
 }
@@ -84,11 +87,7 @@ export function upstreamForkPoint(
       reason: `no fetched main of a ${UPSTREAM_REPOSITORY} remote or of origin`,
     };
   }
-  const sha = gitReader(root, environment, run)([
-    "merge-base",
-    "HEAD",
-    `refs/remotes/${ref}`,
-  ]);
+  const sha = gitReader(root, environment, run)(["merge-base", "HEAD", ref]);
   return sha
     ? { ref, sha }
     : { sha: null, reason: `HEAD shares no fetched history with ${ref}` };

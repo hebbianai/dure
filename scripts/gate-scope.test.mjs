@@ -189,7 +189,7 @@ describe("gate:scope advisory", () => {
           { cwd: fixture, encoding: "utf8" },
         ),
       );
-      expect(result.base).toBe("upstream/main");
+      expect(result.base).toBe("refs/remotes/upstream/main");
       expect(result.forkPoint).toBe(forkPoint);
       expect(result.changedPaths).toEqual(["src.ts"]);
     } finally {

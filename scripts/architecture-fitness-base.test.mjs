@@ -108,7 +108,7 @@ describe("architecture fitness base", () => {
 
     expect(resolveArchitectureFitnessBase(root, withoutBaseVariable())).toEqual({
       sha: forkPoint,
-      from: "fork point of HEAD on upstream/main",
+      from: "fork point of HEAD on refs/remotes/upstream/main",
     });
 
     const { root: alone } = repositoryWithCommits("dure-architecture-alone-", 1);
@@ -182,6 +182,32 @@ describe("architecture fitness base", () => {
     expect(
       readGodFileLinesAtRevision(root, base, ["src/domain/big.ts"]),
     ).toEqual({ "src/domain/big.ts": 101 });
+  });
+
+  test("carries a god-file line count across a move that is staged, not committed", () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), "dure-architecture-staged-rename-"),
+    );
+    temporaryDirectories.push(root);
+    git(root, "init", "--initial-branch=main");
+    git(root, "config", "user.name", "Architecture Test");
+    git(root, "config", "user.email", "architecture@example.com");
+    fs.mkdirSync(path.join(root, "scripts"));
+    const lines = Array.from(
+      { length: 100 },
+      (_, index) => `export const v${index} = ${index};`,
+    );
+    fs.writeFileSync(path.join(root, "scripts/big.mjs"), `${lines.join("\n")}\n`);
+    git(root, "add", "scripts/big.mjs");
+    git(root, "commit", "-m", "base");
+    const base = git(root, "rev-parse", "HEAD");
+
+    fs.mkdirSync(path.join(root, "scripts/domain"));
+    git(root, "mv", "scripts/big.mjs", "scripts/domain/big.mjs");
+
+    expect(
+      readGodFileLinesAtRevision(root, base, ["scripts/domain/big.mjs"]),
+    ).toEqual({ "scripts/domain/big.mjs": 101 });
   });
 
   test("reads every god-file root and refuses paths the ratchet does not count", () => {
@@ -318,7 +344,7 @@ describe("architecture fitness base", () => {
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(
-      `God-file growth is compared with ${base.slice(0, 12)} (fork point of HEAD on upstream/main).`,
+      `God-file growth is compared with ${base.slice(0, 12)} (fork point of HEAD on refs/remotes/upstream/main).`,
     );
     expect(result.stderr).toContain(
       "godFileGrowth: src/big.ts grew from 902 to 903 line(s) in this change — move the added responsibility into its own module beside its callers (the count is one more than wc -l; see CONTRIBUTING.md#architecture-fitness)",

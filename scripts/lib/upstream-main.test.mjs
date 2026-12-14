@@ -60,8 +60,10 @@ describe("upstream main", () => {
         { name: "origin", url: FORK_URL },
         { name: "canonical", url: "ssh://git@github.com:22/hebbianai/dure/" },
         { name: "upstream", url: "https://user@github.com/hebbianai/dure" },
+        { name: "port443", url: "ssh://git@ssh.github.com:443/hebbianai/dure.git" },
+        { name: "www", url: "https://www.github.com/hebbianai/dure" },
       ]),
-    ).toEqual(["upstream", "canonical", "mirror", "origin"]);
+    ).toEqual(["upstream", "canonical", "mirror", "port443", "www", "origin"]);
     expect(
       upstreamRemoteCandidates([{ name: "origin", url: "github.com:hebbianai/dure" }]),
     ).toEqual(["origin"]);
@@ -82,13 +84,13 @@ describe("upstream main", () => {
     const head = commit("base");
     addRemote("origin", FORK_URL, head);
     addRemote("upstream", UPSTREAM_URL, null);
-    expect(upstreamMainRef(root)).toBe("origin/main");
+    expect(upstreamMainRef(root)).toBe("refs/remotes/origin/main");
 
     const other = repository();
     const otherHead = other.commit("base");
     other.addRemote("origin", FORK_URL, otherHead);
     other.addRemote("upstream", UPSTREAM_URL, otherHead);
-    expect(upstreamMainRef(other.root)).toBe("upstream/main");
+    expect(upstreamMainRef(other.root)).toBe("refs/remotes/upstream/main");
   });
 
   test("finds where HEAD left the upstream main, not the main tip", () => {
@@ -100,7 +102,17 @@ describe("upstream main", () => {
     addRemote("upstream", UPSTREAM_URL, movedMain);
     addRemote("origin", FORK_URL, forkPoint);
 
-    expect(upstreamForkPoint(root)).toEqual({ ref: "upstream/main", sha: forkPoint });
+    expect(upstreamForkPoint(root)).toEqual({
+      ref: "refs/remotes/upstream/main",
+      sha: forkPoint,
+    });
+
+    // A local branch with the remote ref's short name does not stand in for it.
+    git("branch", "upstream/main", "HEAD");
+    expect(upstreamForkPoint(root)).toEqual({
+      ref: "refs/remotes/upstream/main",
+      sha: forkPoint,
+    });
   });
 
   test("says why there is no fork point", () => {
@@ -116,7 +128,7 @@ describe("upstream main", () => {
     addRemote("upstream", UPSTREAM_URL, unrelated);
     expect(upstreamForkPoint(root)).toEqual({
       sha: null,
-      reason: "HEAD shares no fetched history with upstream/main",
+      reason: "HEAD shares no fetched history with refs/remotes/upstream/main",
     });
   });
 });
