@@ -96,8 +96,10 @@ function quoted(text) {
 
 const buttonContaining = (text) =>
   `//*[(self::button or @role='menuitem' or @role='button' or @role='tab' or self::a)][contains(normalize-space(.), ${quoted(text)})]`;
+// A rail tab's name carries what it counts ("Channels · 2 unread"), so a
+// name followed by its count is the same button.
 const button = (text) =>
-  `//*[(self::button or @role='menuitem' or @role='button' or @role='tab' or self::a)][normalize-space(.)=${quoted(text)} or @aria-label=${quoted(text)}]`;
+  `//*[(self::button or @role='menuitem' or @role='button' or @role='tab' or self::a)][normalize-space(.)=${quoted(text)} or @aria-label=${quoted(text)} or starts-with(@aria-label, ${quoted(`${text} · `)})]`;
 const containing = (text) => `//*[contains(normalize-space(.), ${quoted(text)}) and not(.//*[contains(normalize-space(.), ${quoted(text)})])]`;
 const field = (label) =>
   `(//label[normalize-space(.)=${quoted(label)}]/following::*[self::input or self::textarea][1])`;

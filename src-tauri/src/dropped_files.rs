@@ -1,22 +1,18 @@
 use crate::shell_words;
 use base64::Engine;
+use dure_private_files::{
+    check_file_names, create_unique_directory, PrivateFiles, MAX_BYTES as MAX_DROPPED_BYTES,
+    MAX_FILE_NAME_BYTES, MAX_FILES as MAX_DROPPED_FILES,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_DROPPED_FILES: usize = 5;
-const MAX_DROPPED_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ENCODED_FILE_BYTES: usize = MAX_DROPPED_BYTES.div_ceil(3) * 4;
-const MAX_FILE_NAME_BYTES: usize = 255;
-const MAX_STORED_NAME_BYTES: usize = 160;
 const PUBLISH_DIRECTORY_PREFIX: &str = ".dure-file-drop-";
 const REMOTE_PUBLISH_DIRECTORY_PREFIX: &str = ".dure-file-drop.";
 const REMOTE_DROP_DIRECTORY_PREFIX: &str = "dure-drop.";
-static NEXT_DROP_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -79,100 +75,8 @@ fn decode_payloads_with_limits(
     Ok(decoded)
 }
 
-fn safe_file_name(file_name: &str) -> String {
-    let mut safe = String::new();
-    for character in file_name.chars() {
-        let replacement = if character.is_alphanumeric()
-            || character == '.'
-            || character == '-'
-            || character == '_'
-        {
-            character
-        } else {
-            '_'
-        };
-        if safe.len() + replacement.len_utf8() > MAX_STORED_NAME_BYTES {
-            break;
-        }
-        safe.push(replacement);
-    }
-    if safe.is_empty() {
-        "file".to_string()
-    } else {
-        safe
-    }
-}
-
-fn stored_file_name(index: usize, file_name: &str) -> String {
-    format!("{index}-{}", safe_file_name(file_name))
-}
-
-fn private_directory_create(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    #[cfg(not(unix))]
-    let builder = fs::DirBuilder::new();
-    builder.create(path)
-}
-
-fn create_owned_drop_directory(root: &Path) -> Result<PathBuf, String> {
-    for _ in 0..32 {
-        let sequence = NEXT_DROP_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let path = root.join(format!(
-            "agent-ide-drop-{}-{nanos:x}-{sequence:x}",
-            std::process::id()
-        ));
-        match private_directory_create(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(format!("dropped_files_directory_create_failed: {error}"));
-            }
-        }
-    }
-    Err("dropped_files_directory_collision: could not allocate a unique directory".to_string())
-}
-
 fn create_owned_publish_directory(root: &Path) -> Result<PathBuf, String> {
-    for _ in 0..32 {
-        let sequence = NEXT_DROP_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let path = root.join(format!(
-            "{PUBLISH_DIRECTORY_PREFIX}{}-{nanos:x}-{sequence:x}",
-            std::process::id()
-        ));
-        match private_directory_create(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(format!("dropped_files_directory_create_failed: {error}"));
-            }
-        }
-    }
-    Err("dropped_files_directory_collision: could not allocate a unique directory".to_string())
-}
-
-fn private_file_create(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
+    create_unique_directory(root, PUBLISH_DIRECTORY_PREFIX)
 }
 
 fn publish_staging_file_create(path: &Path) -> std::io::Result<std::fs::File> {
@@ -186,54 +90,20 @@ fn publish_staging_file_create(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
-fn write_decoded_files_to_owned_directory(
-    directory: &Path,
-    files: Vec<DecodedDroppedFile>,
-) -> Result<Vec<String>, String> {
-    let result = files
-        .into_iter()
-        .enumerate()
-        .map(|(index, file)| {
-            let path = directory.join(stored_file_name(index, &file.file_name));
-            let mut destination = private_file_create(&path)
-                .map_err(|error| format!("dropped_file_create_failed: {error}"))?;
-            destination
-                .write_all(&file.data)
-                .map_err(|error| format!("dropped_file_write_failed: {error}"))?;
-            destination
-                .sync_all()
-                .map_err(|error| format!("dropped_file_sync_failed: {error}"))?;
-            Ok(path.to_string_lossy().into_owned())
-        })
-        .collect::<Result<Vec<_>, String>>();
-
-    if result.is_err() {
-        let _ = fs::remove_dir_all(directory);
-    }
-    result
-}
-
 fn save_local_files(files: Vec<DecodedDroppedFile>) -> Result<Vec<String>, String> {
-    let directory = create_owned_drop_directory(&std::env::temp_dir())?;
-    write_decoded_files_to_owned_directory(&directory, files)
+    let paths = PrivateFiles::create(&std::env::temp_dir(), "agent-ide-drop-")?.write_all(
+        files
+            .iter()
+            .map(|file| (file.file_name.as_str(), file.data.as_slice())),
+    )?;
+    Ok(paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
 }
 
 fn validate_publish_file_names(files: &[DecodedDroppedFile]) -> Result<(), String> {
-    let mut names = HashSet::with_capacity(files.len());
-    for file in files {
-        let name = file.file_name.as_str();
-        if name == "."
-            || name == ".."
-            || name.contains('/')
-            || name.chars().any(|character| character.is_control())
-        {
-            return Err(format!("dropped_file_name_invalid: {name:?}"));
-        }
-        if !names.insert(name) {
-            return Err(format!("dropped_file_name_duplicate: {name}"));
-        }
-    }
-    Ok(())
+    check_file_names(files.iter().map(|file| file.file_name.as_str()))
 }
 
 #[cfg(unix)]
@@ -673,9 +543,7 @@ pub(crate) fn save_quick_dispatch_attachments(
         return Err("quick_dispatch_intent_id_invalid".to_string());
     }
     let (root, _) = crate::app_home::app_root_resolution()?;
-    let dir = root.join("quick-dispatch").join(&intent_id);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    save_files_to_existing_directory(&dir, decode_payloads(files)?)
+    save_attachments(&root.join(QUICK_DISPATCH_FOLDER).join(&intent_id), files)
 }
 
 /// Persists chat-composer attachments under
@@ -693,9 +561,67 @@ pub(crate) fn save_chat_attachments(
         return Err("chat_attachment_session_id_invalid".to_string());
     }
     let (root, _) = crate::app_home::app_root_resolution()?;
-    let dir = root.join("chat-attachments").join(&interaction_session_id);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    save_files_to_existing_directory(&dir, decode_payloads(files)?)
+    save_attachments(&root.join(CHAT_ATTACHMENTS_FOLDER).join(&interaction_session_id), files)
+}
+
+/// Where the app keeps the files a person attaches to a message: a composer's
+/// (and the phone's pictures) and Quick dispatch's, under the app root.
+const CHAT_ATTACHMENTS_FOLDER: &str = "chat-attachments";
+const QUICK_DISPATCH_FOLDER: &str = "quick-dispatch";
+
+/// Save a message's files in `folder`, a conversation's or a task's, private
+/// to this account and under the person's own names: the delivered text
+/// names them by path, and the conversation reads its thumbnails back from
+/// there (`read_chat_attachment`).
+fn save_attachments(folder: &Path, files: Vec<DroppedFilePayload>) -> Result<Vec<String>, String> {
+    let files = decode_payloads(files)?;
+    let paths = PrivateFiles::in_folder(folder)?.write_all(
+        files
+            .iter()
+            .map(|file| (file.file_name.as_str(), file.data.as_slice())),
+    )?;
+    Ok(paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
+}
+
+/// Keep the app's attachment folders private at each start, off the main
+/// thread: the group and other bits of each folder and file this account
+/// owns are cleared, walking by descriptor and never through a link
+/// (`dure_private_files::tighten`), and partial files a stopped writer left
+/// are removed. Says what it changed, and nothing when there was nothing to
+/// change. A folder that is a link is left to its target, and said so.
+#[cfg(unix)]
+pub(crate) fn keep_attachment_folders_private() {
+    let Ok((root, _)) = crate::app_home::app_root_resolution() else {
+        return;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("attachment-modes".into())
+        .spawn(move || {
+            for folder in [CHAT_ATTACHMENTS_FOLDER, QUICK_DISPATCH_FOLDER] {
+                let path = root.join(folder);
+                if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
+                    eprintln!("[attachments] {folder} is a link; its target keeps its own modes");
+                    continue;
+                }
+                let tightened = dure_private_files::tighten(&path);
+                if tightened != dure_private_files::Tightened::default() {
+                    eprintln!(
+                        "[attachments] {folder}: made {} folders and {} files private; left {} files that have other links; removed {} partial files; {} could not be changed",
+                        tightened.folders,
+                        tightened.files,
+                        tightened.linked_files,
+                        tightened.reaped,
+                        tightened.failed
+                    );
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("[attachments] could not start the attachment mode check: {error}");
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -838,69 +764,6 @@ mod tests {
             read_chat_attachment_under(&attachments, Path::new("relative.png")).unwrap_err(),
             "chat_attachment_path_invalid"
         );
-    }
-
-    #[test]
-    fn safe_names_preserve_unicode_and_remove_path_or_shell_syntax() {
-        assert_eq!(
-            stored_file_name(2, "../hello world-한글'$(x).txt"),
-            "2-.._hello_world-한글___x_.txt"
-        );
-    }
-
-    #[test]
-    fn local_batch_is_private_and_rolls_back_after_a_late_failure() {
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("owned");
-        private_directory_create(&directory).unwrap();
-        fs::create_dir(directory.join(stored_file_name(1, "second.txt"))).unwrap();
-        let files = vec![
-            DecodedDroppedFile {
-                data: b"first".to_vec(),
-                file_name: "first.txt".to_string(),
-            },
-            DecodedDroppedFile {
-                data: b"second".to_vec(),
-                file_name: "second.txt".to_string(),
-            },
-        ];
-
-        assert!(write_decoded_files_to_owned_directory(&directory, files).is_err());
-        assert!(!directory.exists());
-    }
-
-    #[test]
-    fn local_batch_keeps_order_and_distinct_duplicate_names() {
-        let root = tempfile::tempdir().unwrap();
-        let directory = create_owned_drop_directory(root.path()).unwrap();
-        let files = vec![
-            DecodedDroppedFile {
-                data: b"first".to_vec(),
-                file_name: "same name.txt".to_string(),
-            },
-            DecodedDroppedFile {
-                data: b"second".to_vec(),
-                file_name: "same name.txt".to_string(),
-            },
-        ];
-
-        let paths = write_decoded_files_to_owned_directory(&directory, files).unwrap();
-        assert_eq!(fs::read(&paths[0]).unwrap(), b"first");
-        assert_eq!(fs::read(&paths[1]).unwrap(), b"second");
-        assert_ne!(paths[0], paths[1]);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
-            assert_eq!(
-                fs::metadata(&paths[0]).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
     }
 
     #[test]
@@ -1047,13 +910,59 @@ mod tests {
         // matching `app_root_resolution`'s `AppRootSource::EnvOverride` branch.
         // Canonicalize the expected prefix too: on macOS the tempdir root lives
         // under a `/var` -> `/private/var` symlink, and the destination path
-        // returned by `save_files_to_existing_directory` is already canonical.
+        // returned by `save_attachments` is already canonical.
         let expected_prefix = fs::canonicalize(temporary.path())
             .unwrap()
             .join("quick-dispatch")
             .join("qd_test-intent");
         assert!(saved.starts_with(&expected_prefix));
         assert_eq!(fs::read(saved).unwrap(), b"hello attachment");
+    }
+
+    /// A conversation's attachments keep its folder and the person's names,
+    /// private to this account; a name already there is never replaced, and
+    /// the next file of that name gets a free one.
+    #[test]
+    fn chat_attachments_are_private_and_never_replace_one_another() {
+        let temporary = tempfile::tempdir().unwrap();
+        let _environment = TestEnvironment::set([("DURE_HOME", temporary.path())]);
+
+        let first = save_chat_attachments(
+            "conversation-1".to_string(),
+            vec![payload("shot 1.png", b"one")],
+        )
+        .unwrap();
+        let second = save_chat_attachments(
+            "conversation-1".to_string(),
+            vec![payload("notes.txt", b"two")],
+        )
+        .unwrap();
+        let folder = fs::canonicalize(temporary.path())
+            .unwrap()
+            .join("chat-attachments")
+            .join("conversation-1");
+        assert_eq!(first, [folder.join("shot 1.png").to_string_lossy()]);
+        assert_eq!(second, [folder.join("notes.txt").to_string_lossy()]);
+        let third = save_chat_attachments(
+            "conversation-1".to_string(),
+            vec![payload("shot 1.png", b"three")],
+        )
+        .unwrap();
+        assert_eq!(third, [folder.join("shot 1-2.png").to_string_lossy()]);
+        assert_eq!(fs::read(folder.join("shot 1.png")).unwrap(), b"one");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(folder.parent().unwrap()), 0o700);
+            assert_eq!(mode(&folder), 0o700);
+            assert_eq!(mode(&folder.join("notes.txt")), 0o600);
+        }
+        // The conversation reads its thumbnails back from there.
+        let image = read_chat_attachment_under(folder.parent().unwrap(), &folder.join("shot 1.png"))
+            .unwrap();
+        assert_eq!(image.mime, "image/png");
     }
 
     #[test]

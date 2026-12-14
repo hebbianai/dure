@@ -68,6 +68,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-capability-accept-limit.json",
   "app-ssh-hosts.mjs",
   "backend-ssh-options.mjs",
+  "orchestration-compact-read.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.

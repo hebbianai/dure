@@ -13,7 +13,7 @@ import {
   planBetaMetadataUpdate,
 } from "./lib/beta-release-metadata.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { publishedReleaseFloor } from "./lib/published-release-floor.mjs";
+import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
 import {
   RELEASE_CANDIDATE_FILES,
   releaseCargoWorkspacesAt,
@@ -166,18 +166,16 @@ const output = (values) => {
 
 function admission(source, current) {
   const log = (line) => console.error(`release version: ${line}; the next version comes from main's files`);
-  const readSelection = (runId) => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-selection-"));
-    gh("run", "download", runId, "--repo", RELEASE_REPOSITORY, "--name", "release-selection", "--dir", directory);
-    assert.deepEqual(fs.readdirSync(directory), ["selection.json"], "release_selection_mismatch");
-    return JSON.parse(fs.readFileSync(path.join(directory, "selection.json")));
-  };
-  const published = publishedReleaseFloor({
+  const readSelection = releaseSelectionReader((runId, directory) =>
+    gh("run", "download", runId, "--repo", RELEASE_REPOSITORY, "--name", "release-selection", "--dir", directory));
+  const published = releaseVersionFloor({
     api: (route) => api(route, { absent: true }),
     readSelection,
     repository: RELEASE_REPOSITORY,
     sourceSha: source,
     workflowSha: process.env.GITHUB_SHA,
+    // Only a rerun of the version step can find the tag it pushed before.
+    currentRunId: command === "version" && Number(process.env.GITHUB_RUN_ATTEMPT || 1) > 1 ? process.env.GITHUB_RUN_ID : null,
     // The version step runs after the long verification: wait out more of a GitHub outage.
     attempts: command === "version" ? 6 : 3,
     log,

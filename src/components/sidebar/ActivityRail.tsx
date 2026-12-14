@@ -16,6 +16,7 @@ import { PluginMark } from "@/components/plugins/PluginMark";
 import { usePluginPermissionWorkspace } from "@/components/plugins/usePluginPermissionWorkspace";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { Titled, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { resolveLang, t } from "@/lib/i18n";
 import {
@@ -164,6 +165,20 @@ export function ActivityRail({
 	const attentionTab = railTabs.some((tab) => tab.id === "work")
 		? "work"
 		: "spaces";
+	// Unread direct messages and mentions: what alerts the person in
+	// Channels, counted where they are elsewhere.
+	const channelsUnread = useTeamUnread((state) => state.count);
+	// What each tab counts for the person, in its badge and its name.
+	const railCounts: Partial<Record<string, { count: number; label: string }>> = {
+		[attentionTab]: {
+			count: attentionCount,
+			label: t("spaces.rail.needsAttention", { n: attentionCount }),
+		},
+		channels: {
+			count: channelsUnread,
+			label: t("team.rail.unread", { count: channelsUnread }),
+		},
+	};
 	const language = useStore((state) => state.language);
 	const lang = resolveLang(language);
 	const updateNotices = useUpdateNoticeSnapshot();
@@ -224,10 +239,9 @@ export function ActivityRail({
 				// 그대로 남는다.
 				const selected = sidebarTab === id;
 				const labelText = label();
-				const attentionLabel =
-					id === attentionTab && attentionCount > 0
-						? `${labelText} · ${t("spaces.rail.needsAttention", { n: attentionCount })}`
-						: labelText;
+				const counted = railCounts[id];
+				const badge = counted && counted.count > 0 ? counted : undefined;
+				const attentionLabel = badge ? `${labelText} · ${badge.label}` : labelText;
 				// Clicking the item you are already on toggles the sidebar rather
 				// than switching to it, so on that item the tooltip says what the
 				// click does. `aria-expanded` below already told assistive tech;
@@ -262,12 +276,12 @@ export function ActivityRail({
 								}}
 							>
 								<Icon className={RAIL_ICON_SIZE} />
-								{id === attentionTab && attentionCount > 0 ? (
+								{badge ? (
 									<span
 										className="absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-status-blocked px-1 text-center text-[9px] leading-3.5 font-semibold text-status-blocked-foreground"
 										aria-hidden="true"
 									>
-										{Math.min(attentionCount, 99)}
+										{Math.min(badge.count, 99)}
 									</span>
 								) : null}
 							</button>

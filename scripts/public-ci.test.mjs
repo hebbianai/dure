@@ -773,14 +773,15 @@ describe("public CI workflow wiring", () => {
     // The same workspaces as those two jobs' lints, and the lockfiles they use.
     const manifests = (text) =>
       [...new Set([...text.matchAll(/cargo clippy --locked --manifest-path (\S+)/g)].map((match) => match[1]))].sort();
-    const gates = ["hmux:clippy", "verify:push:desktop"].map((name) => packageScripts[name]).join("\n");
+    const gates = ["hmux:clippy", "verify:push:desktop", "desktop:windows"].map((name) => packageScripts[name]).join("\n");
     expect(manifests(commands)).toEqual(["hmux/Cargo.toml", "src-tauri/Cargo.toml"]);
+    expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     expect(manifests(commands)).toEqual(manifests(gates));
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
     // The commands of the gates themselves, except the one that builds the Ghostty
     // core.
     const here = commands.split("\n").filter((line) => line.startsWith("cargo "));
-    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows"].flatMap((name) => packageScripts[name].split(" && "));
+    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"].flatMap((name) => packageScripts[name].split(" && "));
     const ghostty = gate.filter((command) => command.includes("--features terminal-state-stream"));
     expect(ghostty).toHaveLength(1);
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
@@ -1363,8 +1364,8 @@ describe("public CI change planning", () => {
           expect(lints(path, { eventName }), `${path}: ${eventName}`).toBe(true);
         }
       }
-      // The shared protocol is linted on Linux by its own job.
-      for (const path of ["crates/dure-team-qa/tests/against_fakes.rs", "src/app.ts", "README.md"]) expect(lints(path), path).toBe(false);
+      // Rust that neither Hmux nor the desktop builds is linted by its own job.
+      for (const path of ["mobile/src-tauri/src/lib.rs", "src/app.ts", "README.md"]) expect(lints(path), path).toBe(false);
     });
 
     it("all run when the change can't be compared", () => {
@@ -1630,14 +1631,38 @@ describe("Rust job inputs", () => {
       const name = parseToml(read(path)).package?.name;
       if (name) crateFolders.set(name, [...(crateFolders.get(name) ?? []), posix.dirname(path)]);
     }
+    // A workspace's manifest builds every crate of its lock. A member's
+    // manifest builds that crate and its path dependencies, with the lock of
+    // the workspace above it.
     const workspace = posix.dirname(manifest);
-    const lock = posix.join(workspace, "Cargo.lock");
-    const folders = parseToml(read(lock))
-      .package.filter((entry) => !entry.source)
-      .map(({ name }) => {
-        expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
-        return crateFolders.get(name)[0];
-      });
+    let lockFolder = workspace;
+    while (!files.includes(posix.join(lockFolder, "Cargo.lock"))) lockFolder = posix.dirname(lockFolder);
+    const lock = posix.join(lockFolder, "Cargo.lock");
+    const pathClosure = (start) => {
+      const reached = [start];
+      for (const folder of reached) {
+        const tables = Object.entries(parseToml(read(`${folder}/Cargo.toml`)));
+        const dependencies = tables.flatMap(([key, table]) =>
+          key === "target"
+            ? Object.values(table).flatMap((platform) => Object.entries(platform).filter(([name]) => name.endsWith("dependencies")).map(([, deps]) => deps))
+            : key.endsWith("dependencies") ? [table] : []);
+        for (const deps of dependencies) {
+          for (const dependency of Object.values(deps)) {
+            const target = dependency?.path && posix.normalize(posix.join(folder, dependency.path));
+            if (target && !reached.includes(target)) reached.push(target);
+          }
+        }
+      }
+      return reached;
+    };
+    const folders = lockFolder === workspace
+      ? parseToml(read(lock))
+        .package.filter((entry) => !entry.source)
+        .map(({ name }) => {
+          expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
+          return crateFolders.get(name)[0];
+        })
+      : pathClosure(workspace);
     const found = { crates: folders, inputs: [lock], compiled: [], opened: [], unresolved: [], unresolvedOpened: [] };
     for (const folder of folders) {
       const own = folder === workspace || folder.startsWith(`${workspace}/`);

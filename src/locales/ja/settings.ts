@@ -540,6 +540,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.suppressFocused.desc": "通知の発生元パネルを既に表示している場合は通知をスキップします。",
 	"settings.notifications.appIconBadge.title": "Dock バッジ",
 	"settings.notifications.appIconBadge.desc": "通知をオフにしていても、要対応の agent の数を Dock の Dure アイコンに表示します。",
+	"settings.notifications.appIconBadge.descWithTeam": "通知をオフにしていても、要対応の agent の数と、未読のダイレクトメッセージとメンションの数を Dock の Dure アイコンに表示します。",
 	"settings.providers.capability.resumeById": "特定の会話を再開",
 	"settings.appearance.scheme.import.readFailedCheckPath": "ファイルを読み取れません — パスを確認してください",
 	"settings.general.minimap.desc": "ファイルを編集する際にミニマップの概要を表示します。",

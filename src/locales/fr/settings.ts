@@ -541,6 +541,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.suppressFocused.desc": "Ignore la notification si vous consultez déjà le pane qui l'a déclenchée.",
 	"settings.notifications.appIconBadge.title": "Pastille dans le Dock",
 	"settings.notifications.appIconBadge.desc": "Affiche sur l'icône de Dure dans le Dock le nombre d'agents à traiter, même si les notifications sont désactivées.",
+	"settings.notifications.appIconBadge.descWithTeam": "Affiche sur l'icône de Dure dans le Dock le nombre d'agents à traiter et vos messages directs et mentions non lus, même si les notifications sont désactivées.",
 	"settings.providers.capability.resumeById": "Reprendre une conversation",
 	"settings.appearance.scheme.import.readFailedCheckPath": "Impossible de lire le fichier — vérifiez le chemin",
 	"settings.general.minimap.desc": "Affiche un aperçu minimap lors de l'édition de fichiers.",

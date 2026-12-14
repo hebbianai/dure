@@ -541,6 +541,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.suppressFocused.desc": "Omite la notificación si ya está viendo el panel que la activó.",
 	"settings.notifications.appIconBadge.title": "Globo en el Dock",
 	"settings.notifications.appIconBadge.desc": "Muestra en el icono de Dure del Dock cuántos agentes requieren tu atención, incluso con las notificaciones desactivadas.",
+	"settings.notifications.appIconBadge.descWithTeam": "Muestra en el icono de Dure del Dock cuántos agentes requieren tu atención y tus mensajes directos y menciones sin leer, incluso con las notificaciones desactivadas.",
 	"settings.providers.capability.resumeById": "Reanudar una conversación",
 	"settings.appearance.scheme.import.readFailedCheckPath": "No se pudo leer el archivo — verifique la ruta",
 	"settings.general.minimap.desc": "Muestra una vista general en miniatura al editar archivos.",
