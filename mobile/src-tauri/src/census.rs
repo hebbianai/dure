@@ -421,26 +421,34 @@ pub struct HubCoverage {
     by_computer: Mutex<HashMap<String, Covered>>,
 }
 
+/// What a computer's latest ask said, dated by when that ask began: asks can
+/// finish out of order, and an older one landing late must not undo a newer.
 struct Covered {
-    at: Instant,
+    asked: Instant,
     boxes: Vec<String>,
 }
 
 impl HubCoverage {
-    /// `computer` answered, listing `boxes`.
-    pub fn answered(&self, computer: &str, boxes: Vec<String>) {
-        self.lock().insert(
-            computer.to_string(),
-            Covered {
-                at: Instant::now(),
-                boxes,
-            },
-        );
+    /// `computer`, asked at `asked`, answered listing `boxes`.
+    pub fn answered(&self, computer: &str, asked: Instant, boxes: Vec<String>) {
+        self.record(computer, asked, boxes);
     }
 
-    /// `computer` did not answer: it covers nothing until it does.
-    pub fn failed(&self, computer: &str) {
-        self.lock().remove(computer);
+    /// `computer`, asked at `asked`, did not answer, or was forgotten: it
+    /// covers nothing until a later ask answers.
+    pub fn failed(&self, computer: &str, asked: Instant) {
+        self.record(computer, asked, Vec::new());
+    }
+
+    fn record(&self, computer: &str, asked: Instant, boxes: Vec<String>) {
+        let mut by_computer = self.lock();
+        if by_computer
+            .get(computer)
+            .is_some_and(|newer| newer.asked > asked)
+        {
+            return;
+        }
+        by_computer.insert(computer.to_string(), Covered { asked, boxes });
     }
 
     /// Whether a computer that granted the server `server_id` lists its box.
@@ -454,7 +462,7 @@ impl HubCoverage {
             .iter()
             .filter_map(|computer| by_computer.get(computer))
             .any(|covered| {
-                now.saturating_duration_since(covered.at) < COVERAGE_FRESH
+                now.saturating_duration_since(covered.asked) < COVERAGE_FRESH
                     && covered.boxes.iter().any(|id| id == server_id)
             })
     }
@@ -877,7 +885,11 @@ mod tests {
     fn a_server_is_covered_only_by_a_computer_that_granted_it_and_lists_it() {
         let coverage = HubCoverage::default();
         let now = Instant::now();
-        coverage.answered("laptop", vec!["box-a".to_string(), "box-b".to_string()]);
+        coverage.answered(
+            "laptop",
+            now,
+            vec!["box-a".to_string(), "box-b".to_string()],
+        );
 
         assert!(coverage.covers_at("box-a", &granted(&["laptop"]), now));
         assert!(!coverage.covers_at("box-c", &granted(&["laptop"]), now));
@@ -896,9 +908,34 @@ mod tests {
     #[test]
     fn a_computer_that_failed_covers_nothing() {
         let coverage = HubCoverage::default();
-        coverage.answered("laptop", vec!["box-a".to_string()]);
-        coverage.failed("laptop");
+        let now = Instant::now();
+        coverage.answered("laptop", now, vec!["box-a".to_string()]);
+        coverage.failed("laptop", now + Duration::from_millis(1));
 
         assert!(!coverage.covers("box-a", &granted(&["laptop"])));
+    }
+
+    /// Asks finish out of order. Only a later ask's outcome replaces an
+    /// earlier one's, so an old answer landing late cannot cover a box a newer
+    /// ask found gone, nor bring back a computer that failed or was forgotten.
+    #[test]
+    fn an_older_ask_landing_late_does_not_replace_a_newer_outcome() {
+        let coverage = HubCoverage::default();
+        let older = Instant::now();
+        let newer = older + Duration::from_millis(5);
+        let laptop = granted(&["laptop"]);
+
+        coverage.failed("laptop", newer);
+        coverage.answered("laptop", older, vec!["box-a".to_string()]);
+        assert!(!coverage.covers_at("box-a", &laptop, newer));
+
+        coverage.answered(
+            "laptop",
+            newer + Duration::from_millis(5),
+            vec!["box-a".to_string()],
+        );
+        assert!(coverage.covers_at("box-a", &laptop, newer));
+        coverage.answered("laptop", older, Vec::new());
+        assert!(coverage.covers_at("box-a", &laptop, newer));
     }
 }

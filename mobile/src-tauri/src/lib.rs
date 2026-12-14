@@ -1087,6 +1087,7 @@ async fn hub_probe(
     scanned: String,
     device_label: String,
 ) -> Result<HubProbe, CommandError> {
+    let asked = std::time::Instant::now();
     let generation = device_reset::current_generation();
     let offer = dure_hub_protocol::offer::decode(&scanned).map_err(|error| CommandError {
         code: "hub_offer".to_string(),
@@ -1110,7 +1111,7 @@ async fn hub_probe(
 
     let mut probe = remember_layout(&app, probe, generation);
     app.state::<census::HubCoverage>()
-        .answered(&probe.id, probe.covered.clone());
+        .answered(&probe.id, asked, probe.covered.clone());
     if let Some(payload) = direct_pairing_payload {
         let attempt = PairFromScanAttempt {
             scanned: payload,
@@ -1132,13 +1133,14 @@ async fn hub_probe(
 /// 저장된 컴퓨터 하나로 다시 붙는다. 재스캔 없이.
 #[tauri::command]
 async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> {
+    let asked = std::time::Instant::now();
     let opened = open_hub(&app, &id).await;
     // What this computer lists is what the census leaves to it; one that did
     // not answer leaves its servers to the census ([`census::HubCoverage`]).
     let coverage = app.state::<census::HubCoverage>();
     match &opened {
-        Ok(probe) => coverage.answered(&id, probe.covered.clone()),
-        Err(_) => coverage.failed(&id),
+        Ok(probe) => coverage.answered(&id, asked, probe.covered.clone()),
+        Err(_) => coverage.failed(&id, asked),
     }
     opened
 }
@@ -2677,7 +2679,8 @@ async fn hub_forget(app: AppHandle, id: String) -> Result<bool, CommandError> {
     }
     let _guard = device_reset::mutation_guard(generation)?;
     // A forgotten computer lists nothing for this phone any more.
-    app.state::<census::HubCoverage>().failed(&id);
+    app.state::<census::HubCoverage>()
+        .failed(&id, std::time::Instant::now());
     unpair::unpair_hub(&pairing_stores(&app)?, &id)
 }
 
