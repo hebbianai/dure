@@ -80,8 +80,7 @@ const MESSAGES = Object.freeze({
   backend_profiles_add_host_key_certified_only:
     "only a certificate authority vouches for that SSH host, and a backend profile " +
     "needs the host's own key",
-  backend_profiles_add_host_key_unknown:
-    "that SSH host's key is not in known_hosts",
+  backend_profiles_add_host_key_unknown: "no key is trusted for that SSH host",
   backend_profiles_add_key_unavailable:
     "that SSH host's key file is missing or is not an owner-only regular file",
   backend_profiles_add_no_backend:
@@ -99,9 +98,6 @@ export const BACKEND_SETUP_GUIDE =
 /** What to do about a refusal. It follows the message and its detail, so the
  * reason is read first and the remedy last. */
 const NEXT_STEPS = Object.freeze({
-  backend_profiles_add_host_key_certified_only:
-    "Add the host's own key to ~/.ssh/known_hosts under that name, then retry",
-  backend_profiles_add_host_key_unknown: "Connect to it once with ssh, then retry",
   backend_profiles_add_no_backend:
     "Start one there: on a Linux host, run `dure backend install` from this computer " +
     "with the same ID and --host, which installs this computer's release there and adds " +
