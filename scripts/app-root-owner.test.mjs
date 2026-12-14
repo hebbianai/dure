@@ -19,7 +19,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { appRootDependency, ensureAppRoot } from "../cli/lib/app-control-location.mjs";
+import {
+  appRootDependency,
+  ensureAppRoot,
+  insideWindowsFolder,
+} from "../cli/lib/app-control-location.mjs";
 import { recordingOutput } from "../cli/lib/browser-recording-output.mjs";
 import { defaultBrowserStateOutput } from "../cli/lib/browser-state-files.mjs";
 import { loadOrCreateFeedbackDeviceId } from "../cli/lib/feedback-command.mjs";
@@ -142,30 +146,117 @@ describe.skipIf(!unix)("ensureAppRoot", () => {
   });
 });
 
+/**
+ * Windows, with its programs answered here: `whoami`, `icacls` and the
+ * PowerShell owner read. Each folder stands at a Windows path of its own
+ * (`realpath`), in this account's profile or outside it.
+ */
 describe("ensureAppRoot on Windows", () => {
-  const user = { status: 0, stdout: '"desk\\\\person","S-1-5-21-1-2-3-1001"\r\n' };
+  const person = "S-1-5-21-1-2-3-1001";
+  const another = "S-1-5-21-1-2-3-1002";
+  const user = { status: 0, stdout: `"desk\\\\person","${person}"\r\n` };
   const whoami = "C:\\Windows\\System32\\whoami.exe";
   const icacls = "C:\\Windows\\System32\\icacls.exe";
-  const windows = (run) => ({ platform: "win32", run, systemRoot: "C:\\Windows" });
-  const granting = (calls) => (command, args) => {
-    calls.push([command, args]);
-    return command === whoami ? user : { status: 0, stdout: "" };
+  const powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+  const profile = "C:\\Users\\person";
+  const acl = ["/inheritance:r", "/grant:r", `*${person}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F"];
+  // The owner read is kept for the process, so each test's folders are new.
+  let shared = 0;
+  const outside = () => `D:\\shared\\${++shared}\\dure`;
+  const at = (paths) => (path) => {
+    if (path === profile) return profile;
+    const real = paths.get(path);
+    if (real === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+    return real;
+  };
+  const windows = (run, paths = new Map()) => ({
+    platform: "win32",
+    run,
+    systemRoot: "C:\\Windows",
+    profile,
+    realpath: at(paths),
+  });
+  /** Answers each program; the owner read says `owner` owns what it is asked about. */
+  const answering = (calls, owner = person) => (command, args, options) => {
+    calls.push([command, command === powershell ? options.env.DURE_OWNER_PATH : args]);
+    if (command === whoami) return user;
+    if (command === powershell) return { status: 0, stdout: `${person} ${owner}` };
+    return { status: 0, stdout: "" };
+  };
+  const never = () => {
+    throw new Error("not asked");
   };
 
-  it("gives each folder it creates a protected ACL for the owner and SYSTEM before it takes its name", () => {
+  it("compares a path with the profile as Windows does, with no prefix taken for a folder", () => {
+    expect(insideWindowsFolder("C:\\Users\\me\\.dure", "C:\\Users\\me")).toBe(true);
+    expect(insideWindowsFolder("c:\\users\\ME\\x\\..\\.dure", "C:\\Users\\me\\")).toBe(true);
+    expect(insideWindowsFolder("\\\\?\\C:\\Users\\me\\.dure", "C:\\Users\\me")).toBe(true);
+    expect(insideWindowsFolder("C:\\Users\\me", "C:\\Users\\me")).toBe(true);
+    expect(insideWindowsFolder("C:\\Users\\me2\\.dure", "C:\\Users\\me")).toBe(false);
+    expect(insideWindowsFolder("C:\\Users\\me\\..\\other", "C:\\Users\\me")).toBe(false);
+    expect(insideWindowsFolder("D:\\Users\\me\\.dure", "C:\\Users\\me")).toBe(false);
+    expect(insideWindowsFolder("\\\\server\\share\\me", "C:\\Users\\me")).toBe(false);
+  });
+
+  it("gives each folder it creates a protected ACL, inherited inside, and checks it before it takes its name", () => {
     const parent = join(scratch(), "profile");
     const root = join(parent, "dure");
     const calls = [];
-    expect(ensureAppRoot(root, windows(granting(calls)))).toBe("created");
-    const acl = ["/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"];
+    expect(ensureAppRoot(root, windows(answering(calls)))).toBe("created");
+    const staged = (name) => expect.stringMatching(new RegExp(`${name}\\.dure-new-[0-9a-f]{12}$`));
     expect(calls).toEqual([
       [whoami, ["/user", "/fo", "csv", "/nh"]],
-      [icacls, [expect.stringMatching(/profile\.dure-new-[0-9a-f]{12}$/), ...acl]],
+      [icacls, [staged("profile"), ...acl]],
+      [powershell, staged("profile")],
       [whoami, ["/user", "/fo", "csv", "/nh"]],
-      [icacls, [expect.stringMatching(/dure\.dure-new-[0-9a-f]{12}$/), ...acl]],
+      [icacls, [staged("dure"), ...acl]],
+      [powershell, staged("dure")],
     ]);
     expect(readdirSync(dirname(parent))).toEqual(["profile"]);
     expect(readdirSync(parent)).toEqual(["dure"]);
+  });
+
+  it("reads the owner in PowerShell from its environment, never from the command", () => {
+    const root = join(scratch(), "it's $(dure)");
+    const commands = [];
+    const run = (command, args, options) => {
+      if (command === powershell) commands.push({ args, options });
+      return answering([])(command, args, options);
+    };
+    ensureAppRoot(root, windows(run));
+    const [{ args, options }] = commands;
+    expect(args.slice(0, 4)).toEqual(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+    expect(args.join(" ")).not.toContain("dure)");
+    expect(options.env.DURE_OWNER_PATH).toContain("it's $(dure).dure-new-");
+  });
+
+  it("refuses a staged folder something was put in, or another account took, and leaves what was put there", () => {
+    const planted = join(scratch(), "dure");
+    const planting = (command, args, options) => {
+      if (command === icacls) writeFileSync(join(args[0], "theirs"), "");
+      return answering([])(command, args, options);
+    };
+    expect(() => ensureAppRoot(planted, windows(planting))).toThrow(
+      expect.objectContaining({ code: "dure_root_protect_failed" }),
+    );
+    expect(existsSync(planted)).toBe(false);
+    const [left] = readdirSync(dirname(planted));
+    expect(left).toMatch(/^dure\.dure-new-/);
+    expect(readdirSync(join(dirname(planted), left))).toEqual(["theirs"]);
+
+    const taken = join(scratch(), "dure");
+    expect(() => ensureAppRoot(taken, windows(answering([], another)))).toThrow(
+      expect.objectContaining({ code: "dure_root_protect_failed" }),
+    );
+    expect(readdirSync(dirname(taken))).toEqual([]);
+
+    const unread = join(scratch(), "dure");
+    const failing = (command, args, options) =>
+      command === powershell ? { status: 1, stdout: "" } : answering([])(command, args, options);
+    expect(() => ensureAppRoot(unread, windows(failing))).toThrow(
+      expect.objectContaining({ code: "dure_root_protect_failed" }),
+    );
+    expect(readdirSync(dirname(unread))).toEqual([]);
   });
 
   it("leaves no folder when it could not protect one, and tries again next time", () => {
@@ -176,15 +267,109 @@ describe("ensureAppRoot on Windows", () => {
     );
     expect(readdirSync(dirname(root))).toEqual([]);
     const calls = [];
-    expect(ensureAppRoot(root, windows(granting(calls)))).toBe("created");
-    expect(calls).toHaveLength(2);
+    expect(ensureAppRoot(root, windows(answering(calls)))).toBe("created");
+    expect(calls).toHaveLength(3);
   });
 
-  it("leaves an existing root's ACL as it is", () => {
-    const never = () => {
-      throw new Error("not asked");
-    };
-    expect(ensureAppRoot(openRoot(), windows(never))).toBe("kept");
+  it("does not read the owner of a root in this account's profile, through a junction too", () => {
+    const root = openRoot();
+    const paths = new Map([[root, "C:\\Users\\person\\.dure"]]);
+    expect(ensureAppRoot(root, windows(never, paths))).toBe("kept");
+    const link = join(scratch(), ".dure");
+    symlinkSync(root, link);
+    paths.set(link, "c:\\USERS\\PERSON\\AppData\\Local\\dure");
+    expect(ensureAppRoot(link, windows(never, paths))).toBe("linked");
+  });
+
+  it("reads the owner of a root outside the profile once, and refuses another account's", () => {
+    const root = openRoot();
+    // Only begins like the profile.
+    const real = "C:\\Users\\person2\\.dure";
+    const paths = new Map([[root, real]]);
+    const calls = [];
+    expect(ensureAppRoot(root, windows(answering(calls), paths))).toBe("kept");
+    expect(ensureAppRoot(root, windows(answering(calls), paths))).toBe("kept");
+    expect(calls).toEqual([[powershell, real]]);
+
+    const theirs = openRoot();
+    paths.set(theirs, outside());
+    expect(() => ensureAppRoot(theirs, windows(answering([], another), paths))).toThrow(
+      expect.objectContaining({ code: "dure_root_foreign_owner" }),
+    );
+    const link = join(scratch(), ".dure");
+    symlinkSync(theirs, link);
+    paths.set(link, paths.get(theirs));
+    expect(() => ensureAppRoot(link, windows(never, paths))).toThrow(
+      expect.objectContaining({ code: "dure_root_foreign_owner" }),
+    );
+
+    for (const system of ["S-1-5-18", "S-1-5-32-544"]) {
+      const kept = openRoot();
+      paths.set(kept, outside());
+      expect(ensureAppRoot(kept, windows(answering([], system), paths))).toBe("kept");
+    }
+  });
+
+  it("refuses a root outside the profile whose owner cannot be read", () => {
+    for (const answer of [{ status: 1, stdout: "" }, { status: 0, stdout: "Access is denied." }]) {
+      const root = openRoot();
+      const paths = new Map([[root, outside()]]);
+      const failing = (command) => (command === powershell ? answer : never());
+      expect(() => ensureAppRoot(root, windows(failing, paths))).toThrow(
+        expect.objectContaining({ code: "dure_root_owner_unread" }),
+      );
+      // Once per process, a failed read too.
+      expect(() => ensureAppRoot(root, windows(never, paths))).toThrow(
+        expect.objectContaining({ code: "dure_root_owner_unread" }),
+      );
+    }
+  });
+
+  it("leaves a link to nothing, and refuses a link to a file", () => {
+    const dangling = join(scratch(), ".dure");
+    symlinkSync(join(dangling, "..", "gone"), dangling);
+    expect(ensureAppRoot(dangling, windows(never))).toBe("linked");
+
+    const file = join(scratch(), "file");
+    writeFileSync(file, "");
+    const link = join(scratch(), ".dure");
+    symlinkSync(file, link);
+    const paths = new Map([[link, "C:\\Users\\person\\file"]]);
+    expect(() => ensureAppRoot(link, windows(never, paths))).toThrow(
+      expect.objectContaining({ code: "dure_root_not_a_folder" }),
+    );
+  });
+
+  it("is the row dure doctor shows", () => {
+    const options = (run, paths) => ({ ...windows(run, paths) });
+    const missing = join(scratch(), "dure");
+    expect(appRootDependency({ DURE_HOME: missing }, options(never))).toMatchObject({
+      ok: true,
+      details: [{ path: missing, state: "missing" }],
+    });
+    const inProfile = openRoot();
+    const paths = new Map([[inProfile, "C:\\Users\\person\\.dure"]]);
+    expect(appRootDependency({ DURE_HOME: inProfile }, options(never, paths))).toMatchObject({
+      ok: true,
+      details: [{ state: "profile" }],
+    });
+    const mine = openRoot();
+    paths.set(mine, outside());
+    expect(appRootDependency({ DURE_HOME: mine }, options(answering([]), paths))).toMatchObject({
+      ok: true,
+      details: [{ state: "this-account" }],
+    });
+    const theirs = openRoot();
+    paths.set(theirs, outside());
+    const foreign = appRootDependency({ DURE_HOME: theirs }, options(answering([], another), paths));
+    expect(foreign).toMatchObject({ ok: false, details: [{ state: "another-account" }] });
+    expect(foreign.guidance).toContain("another account on this computer owns");
+    const unread = openRoot();
+    paths.set(unread, outside());
+    const failing = () => ({ status: 1, stdout: "" });
+    const row = appRootDependency({ DURE_HOME: unread }, options(failing, paths));
+    expect(row).toMatchObject({ ok: false, details: [{ state: "owner-unread" }] });
+    expect(row.guidance).toContain("cannot be read");
   });
 });
 
@@ -196,7 +381,7 @@ describe.skipIf(!unix)("dure doctor's Dure folder row", () => {
     expect(appRootDependency({ DURE_HOME: root })).toMatchObject({ id: "app-root", ok: true });
   });
 
-  it("says when another account owns the root, when it cannot be read, and that Windows is not checked", () => {
+  it("says when another account owns the root, and when it cannot be read", () => {
     const root = join(scratch(), "dure");
     ensureAppRoot(root);
     const foreign = appRootDependency({ DURE_HOME: root }, { geteuid: () => process.geteuid() + 1 });
@@ -207,10 +392,6 @@ describe.skipIf(!unix)("dure doctor's Dure folder row", () => {
     expect(appRootDependency({ DURE_HOME: dangling })).toMatchObject({
       ok: false,
       details: [{ path: dangling, state: "unreadable" }],
-    });
-    expect(appRootDependency({ DURE_HOME: dangling }, { platform: "win32" })).toMatchObject({
-      ok: true,
-      details: [{ state: "not-checked" }],
     });
   });
 
