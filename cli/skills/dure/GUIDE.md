@@ -144,8 +144,12 @@ dure run --project project-id --provider codex "implement feature X"
 dure run --path /workspace/project "run the full test suite"
 
 # Open in one connected-client Space. ID is preferred; an exact unique name
-# is also accepted.
+# is also accepted. dure spaces list prints each Space's ID and name.
 dure run --space Build "investigate the failing test"
+
+# Start the provider on a model and reasoning effort other than the ones its
+# own configuration selects, as dure schedule create --model/--effort does.
+dure run --provider codex --model MODEL --effort EFFORT --name migration-review "review the migration"
 
 # Lead a team toward one goal: the prompt is the goal and the CLI prepends
 # the bundled lead brief (dure skills get dure-lead).
@@ -197,7 +201,11 @@ Work view's **Move under** does; `--no-parent` puts it at the top level, also
 out from under a recorded parent, and `--run-parent` puts it back under that
 parent. Both sides are named as for `--parent`, or by exact Agent ID. The
 backend that runs them records the choice (`agent_manager.v1`), so it works
-while the app is closed and the app and the phone show it. The backend refuses
+while the app is closed and the app and the phone show it. The Work view places
+only agents the app lists: for a side the app's Agent list does not hold, such
+as an agent a schedule started, the command says so (`listed: false` in
+`--json`) and prints the `dure runs open` command that opens it in a Space.
+`dure runs show` prints who manages an agent now. The backend refuses
 the agent itself, a manager below it and a manager on another backend; a
 manager in another project is refused by the CLI when the app's Agent list names
 both. Its Run keeps the parent it was started with, which `dure wait
@@ -1375,7 +1383,8 @@ waiting on. Do not notify:
 A message is 1 to 280 characters. Line breaks are kept; other control
 characters, invisible characters and characters that reorder text are refused
 with exit 2. Each sender may send 3 at once, then 1 every 20 seconds, and at
-most 30 an hour; a rate-limited message is not shown and its receipt carries
+most 30 an hour; while 256 senders have each sent within the hour, a new sender
+waits. A rate-limited message is not shown and its receipt carries
 `retryAfterMs`. The command exits 0 only when the message was shown, and 1 when
 nothing was (notifications off, the person muted you, rate limited, failed, or
 no running app). A muted agent's messages are not shown: its receipt says

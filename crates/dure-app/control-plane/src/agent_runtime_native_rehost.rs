@@ -15,6 +15,7 @@ use hmux_client::{
 };
 use serde::Deserialize;
 
+use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::structured_provider_runtime::retire_transition_replacement_source;
 use crate::{BackendDispatchError, HmuxStopFence, ServiceState, provider_permission};
 
@@ -552,7 +553,7 @@ async fn verify_resolved_hmux(
 async fn verify_resume_target(
     state: &ServiceState,
     body: &AgentRuntimeNativeResumeBodyV1,
-) -> Result<(), BackendDispatchError> {
+) -> Result<HmuxSessionInspection, BackendDispatchError> {
     body.target.validate().map_err(|_| conflict())?;
     if !super::valid_token(&body.provider_conversation_ref) {
         return Err(conflict());
@@ -580,7 +581,7 @@ async fn verify_resume_target(
     {
         return Err(conflict());
     }
-    Ok(())
+    Ok(target)
 }
 
 fn resume_replays_selected_target(
@@ -618,7 +619,7 @@ pub(crate) async fn apply_resume(
     // Verification belongs inside the projection CAS. Otherwise an older
     // target can verify, wait behind a newer Resume, and then overwrite the
     // newer backend projection after Hmux has already retired it.
-    verify_resume_target(state, &body).await?;
+    let target_inspection = verify_resume_target(state, &body).await?;
     let source_projection::NativeSourceProjection {
         selection,
         authority,
@@ -638,7 +639,14 @@ pub(crate) async fn apply_resume(
         .map_err(|_| conflict());
     }
 
-    let target_execution_profile = body.target_credential.execution_profile();
+    let target_execution_profile = state
+        .credential_profiles
+        .login_at_start(
+            &body.provider_id,
+            &body.target_credential.execution_profile(),
+            target_inspection.created_unix_ms(),
+        )
+        .await;
     let committed_at_ms = super::now_ms()
         .map_err(|error| Stage::Clock.unavailable(error.to_string()))?
         .max(selection.updated_at_ms)

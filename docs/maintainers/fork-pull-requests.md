@@ -32,14 +32,14 @@ author has a merged pull request.
 
 ## 2. Run its macOS checks when it needs them
 
-A pull request leaves its macOS checks to the merge queue unless it changes what
-only a Mac can check ([rule](../../CONTRIBUTING.md#checks-and-review)). A change
-in `src-tauri` or `hmux` should pass them before it is queued, because a failure
-in the queue takes it out and starts everything behind it again. When the author
-can't run the local gate on a Mac, set the label `ci: macos`, then rerun all jobs
-of the pull request's `Public repository` run and of its `Windows desktop
-installer` run. Runs read the label when they start: setting it starts nothing,
-and a rerun of the failed jobs keeps the run's plan.
+A pull request leaves its macOS checks to the merge queue unless it has the label
+`ci: macos` ([rule](../../CONTRIBUTING.md#checks-and-review)). Its queue entry
+runs them, and a failure there takes it out and starts everything behind it
+again. When a change is particular to macOS and the author can't run the local
+gate on a Mac, set the label `ci: macos`, then rerun all jobs of the pull
+request's `Public repository` run and of its `Windows desktop installer` run.
+Runs read the label when they start: setting it starts nothing, and a rerun of
+the failed jobs keeps the run's plan.
 
 ```sh
 gh pr edit <number> --repo hebbianai/dure --add-label "ci: macos"

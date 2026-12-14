@@ -26,8 +26,8 @@
 // that skipped the queue stops it there, and the push run checks the rest.
 //
 // A pull request leaves the checks that need a hosted macOS runner to its merge
-// queue entry, unless it touches what only a Mac can check or somebody asks for
-// them (lib/pull-request-macos-checks.mjs). Only pull requests do: their runs are
+// queue entry, unless somebody asks for them with a label
+// (lib/pull-request-macos-checks.mjs). Only pull requests do: their runs are
 // evidence for no commit of main, and every other event runs all it selects.
 // Linux formats and lints the same code on the pull request (runLinuxLints), and in
 // every other run, so that a commit is never released past a lint nobody ran.
@@ -41,7 +41,7 @@ import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { readGhosttyProofCacheStale } from "./lib/ghostty-proof-cache.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
-import { howToAskForMacosChecks, macosRequest, onlyMacCanCheck } from "./lib/pull-request-macos-checks.mjs";
+import { howToAskForMacosChecks, macosRequest } from "./lib/pull-request-macos-checks.mjs";
 import {
   classifyChangedPaths,
   gitDiffNameOnlyArgs,
@@ -256,8 +256,7 @@ export function planPublicCi({
     const refill = eventName === "push" && ghosttyProofCacheStale && !rustJobs.runHmuxChecks;
     if (refill) rustJobs.runHmuxChecks = true;
     const needsMacos = HOSTED_MACOS_JOBS.some((job) => rustJobs[job]);
-    const onlyMac = paths.find(onlyMacCanCheck);
-    const macosHere = macosRequested ?? (onlyMac ? `it changes ${onlyMac}, which only a Mac can check` : null);
+    const macosHere = macosRequested;
     const macosInQueue = eventName === "pull_request" && needsMacos && !macosHere;
     const runLinuxLints = LINUX_LINTED_JOBS.some((job) => rustJobs[job]);
     if (macosInQueue) {

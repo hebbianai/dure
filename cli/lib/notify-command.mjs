@@ -1,7 +1,18 @@
 import { parseArgs } from "node:util";
 import { requestAppControl } from "./app-control-client.mjs";
+import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
 const NOTIFY_CAPABILITY = "agent.notify_v1";
+/** The backend's phone hub, which takes notices once it lists `notices.v1`
+ * (crates/dure-app/control-plane/src/phone_hub/notices.rs). */
+const PHONE_HUB_CAPABILITY = "phone_hub.v1";
+/** What a backend answers while it does not take notices, or is busy: the
+ * app's path is then the one that reaches the person. */
+const BACKEND_STEPS_ASIDE = new Set(["backend_operation_unsupported", "recovering", "backend_busy"]);
+/** How long this host's backend may take: it waits up to 3 s for the apps it
+ * told, and a backend that does not answer by then is not waited for. */
+const BACKEND_DEADLINE_MS = 6_000;
 const MAX_CODE_POINTS = 280;
 const MAX_SESSION_ID_LENGTH = 512;
 /** Where reaching the person from a host without the app is tracked. */
@@ -19,8 +30,8 @@ nothing reaches the person yet: ${BACKEND_HOST_ISSUE}
 Words are joined with spaces. The message is 1 to 280 characters; line breaks
 are kept, and other control characters, invisible characters and characters that
 reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
-and at most 30 an hour. Settings > Notifications > Messages from agents turns
-them off.
+and at most 30 an hour. While 256 senders have each sent within the hour, a new
+sender waits. Settings > Notifications > Messages from agents turns them off.
 
 Exit 0 when the message was shown, 1 when nothing was shown (notifications
 off, rate limited, failed, or no running app), 2 for a usage error.
@@ -30,7 +41,7 @@ off, rate limited, failed, or no running app), 2 for a usage error.
  *  once. The app applies them again and its answer is the one that counts. */
 function noticeTextProblem(text) {
   const characters = [...text];
-  if (text.trim() === "") return { reason: "empty", message: "The message is empty." };
+  if (trimWhiteSpace(text) === "") return { reason: "empty", message: "The message is empty." };
   if (characters.length > MAX_CODE_POINTS) {
     return { reason: "too_long", message: `The message is longer than ${MAX_CODE_POINTS} characters.` };
   }
@@ -43,8 +54,15 @@ function noticeTextProblem(text) {
   return null;
 }
 
+/** `text` without white space at either end, as Unicode and the app's Rust
+ *  `trim` count it: `String.prototype.trim` also strips U+FEFF, which the app
+ *  refuses, and keeps U+0085, which it counts as white space. */
+function trimWhiteSpace(text) {
+  return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
 /** Characters nobody sees or that reorder text: the set of
- *  `invisible_format_character` in `src-tauri/src/agent_notice.rs`. */
+ *  `is_unseen_character` in `crates/dure-hub-protocol/src/notice.rs`. */
 const UNSEEN_CHARACTERS = [
   [0x00ad, 0x00ad], [0x034f, 0x034f], [0x061c, 0x061c], [0x115f, 0x1160], [0x17b4, 0x17b5],
   [0x180b, 0x180f], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0x2800, 0x2800],
@@ -83,16 +101,76 @@ function describeNotifyReceipt(receipt) {
   return `${outcome} from ${sender}: desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}.`;
 }
 
+/** This host's own backend as its catalog records it, or null. Reading it
+ * never starts the service. */
+async function recordedBackend() {
+  const { recordedLocalBackend } = await import("./session-query-collector.mjs");
+  return recordedLocalBackend();
+}
+
+/** The remote code of a backend's refusal, if the backend answered at all. */
+function backendRefusal(error) {
+  if (!(error instanceof BackendTransportError)) return undefined;
+  return backendTransportErrorReport(error).error.remoteCode;
+}
+
 /**
- * Runs `dure notify` and returns its exit code. The app owns the text rules,
- * the rate limit and the receipt; this checks the rules early and prints.
+ * This host's backend's receipt for `message`, or undefined when the app's
+ * path should reach the person instead: no backend, one that does not take
+ * notices, one this process cannot reach, or one that is busy. The backend
+ * names the sender from the agent this process runs as.
+ */
+async function noticeFromBackend({ loadBackend, message, environment, requestBackend }) {
+  // Reading the recorded profile neither starts nor fails: no backend is null.
+  const backend = await loadBackend?.();
+  if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return undefined;
+  const sender = callerClaim(environment);
+  try {
+    const response = await requestBackend(backend.profile, {
+      operation: "phone_hub.notify",
+      body: { schemaVersion: 1, text: message, ...(sender ? { sender } : {}) },
+      requiredCapabilities: [PHONE_HUB_CAPABILITY],
+    }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS });
+    // A receipt reads as the app's does.
+    return { ok: true, ...response.result };
+  } catch (error) {
+    const code = backendRefusal(error);
+    if (code === undefined || BACKEND_STEPS_ASIDE.has(code)) return undefined;
+    throw Object.assign(new Error(code === "phone_hub_notice_invalid"
+      ? "This host's backend refused the message. Nothing was shown."
+      : `This host's backend could not take the message (${code}). Nothing was shown.`), { code });
+  }
+}
+
+/** The app's desktop part beside the backend's phone part, for a backend
+ * that told no app: an app from before the notice feed shows it itself. */
+function withAppDesktop(backend, app) {
+  const shown = app.desktop?.status === "shown";
+  const queued = backend.phone?.status === "queued";
+  const merged = {
+    ...app,
+    notice: backend.notice ?? app.notice,
+    agent: app.agent ?? backend.agent,
+    phone: backend.phone,
+    status: shown || queued ? "delivered" : app.status,
+  };
+  if (merged.status === "delivered") delete merged.retryAfterMs;
+  return merged;
+}
+
+/**
+ * Runs `dure notify` and returns its exit code. This host's backend owns the
+ * text rules, the budgets and the receipt when it takes notices; otherwise
+ * the app does. This checks the rules early and prints.
  */
 export async function runNotifyCommand(args, {
   loadDescriptor,
+  loadBackend = recordedBackend,
   environment = process.env,
   stdout = (text) => process.stdout.write(text),
   stderr = (text) => process.stderr.write(text),
   request = requestAppControl,
+  requestBackend = performBackendProfileRequest,
 }) {
   let values;
   let positionals;
@@ -117,13 +195,42 @@ export async function runNotifyCommand(args, {
     refuse("notify_usage", `A message is required.\n\n${NOTIFY_HELP}`);
     return 2;
   }
-  const message = positionals.join(" ").trim();
+  const message = trimWhiteSpace(positionals.join(" "));
   const problem = noticeTextProblem(message);
   if (problem) {
     refuse("notify_message_invalid", problem.message, { reason: problem.reason });
     return 2;
   }
+  let fromBackend;
+  try {
+    fromBackend = await noticeFromBackend({ loadBackend, message, environment, requestBackend });
+  } catch (error) {
+    refuse(error.code, error.message);
+    return error.code === "phone_hub_notice_invalid" ? 2 : 1;
+  }
+  const print = (receipt) => {
+    stdout(`${values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt)}\n`);
+    return receipt.status === "delivered" ? 0 : 1;
+  };
+  // Shown, queued for a phone, rate limited, or told to an app that did not
+  // answer in time: the backend's receipt is the answer.
+  if (fromBackend && fromBackend.desktop?.reason !== "no_app") return print(fromBackend);
   const descriptor = loadDescriptor();
+  const appTakesNotices = Array.isArray(descriptor?.capabilities) && descriptor.capabilities.includes(NOTIFY_CAPABILITY);
+  // The backend told no app. A phone it queued the message for is the answer
+  // when no app can show it; the receipt goes with any refusal.
+  if (fromBackend && !appTakesNotices) {
+    if (fromBackend.phone?.status === "queued") return print(fromBackend);
+    if (descriptor) {
+      refuse("client_outdated",
+        "Please update the running Dure app: it does not support dure notify yet. Nothing was shown.",
+        { receipt: fromBackend });
+    } else {
+      refuse("client_unavailable",
+        "No running Dure app could show the message, and no phone could be sent it.", { receipt: fromBackend });
+    }
+    return 1;
+  }
   if (!descriptor) {
     refuse("client_unavailable",
       "No running Dure app was found on this computer, so nothing was shown. dure notify shows " +
@@ -141,10 +248,10 @@ export async function runNotifyCommand(args, {
   try {
     receipt = await request({ descriptor, path: "/agent/notify", body: { message, ...(sessionId ? { sessionId } : {}) } });
   } catch (error) {
+    if (fromBackend?.phone?.status === "queued") return print(fromBackend);
     const code = typeof error?.code === "string" ? error.code : "client_request_failed";
-    refuse(code, error instanceof Error ? error.message : String(error));
+    refuse(code, error instanceof Error ? error.message : String(error), fromBackend ? { receipt: fromBackend } : {});
     return code === "notify_message_invalid" ? 2 : 1;
   }
-  stdout(`${values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt)}\n`);
-  return receipt.status === "delivered" ? 0 : 1;
+  return print(fromBackend ? withAppDesktop(fromBackend, receipt) : receipt);
 }

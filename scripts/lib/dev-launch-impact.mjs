@@ -53,6 +53,7 @@ export const DEV_PARENT_SOURCE_PATHS = Object.freeze([
   "scripts/lib/backend-runtime-fingerprint.mjs",
   "scripts/lib/build-storage-admission.mjs",
   "scripts/lib/build-storage-diagnostics.mjs",
+  "scripts/lib/build-storage-host.mjs",
   "scripts/lib/build-storage-reservation.mjs",
   "scripts/lib/corepack-install.mjs",
   "scripts/lib/daily-driver.mjs",

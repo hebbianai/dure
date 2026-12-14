@@ -29,9 +29,8 @@ import { backgroundCpuPriorityCommand } from "./background-cpu-priority.mjs";
 import { appRoot } from "./dure-home.mjs";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
 import {
+  BUILD_HOSTS,
   buildOutputEligibility,
-  DEFAULT_FLOOR_BYTES,
-  DEFAULT_GOAL_BYTES,
   DEFAULT_LOCAL_CACHE_BUDGET_BYTES,
   formatBytes,
   isBuildOutputPath,
@@ -390,8 +389,8 @@ export function reclaim({
   apply = false,
   aggressive = false,
   all = false,
-  floorBytes = DEFAULT_FLOOR_BYTES,
-  goalBytes = DEFAULT_GOAL_BYTES,
+  floorBytes = BUILD_HOSTS.shared.floorBytes,
+  goalBytes = BUILD_HOSTS.shared.goalBytes,
   cacheBudgetBytes = DEFAULT_LOCAL_CACHE_BUDGET_BYTES,
   protect = [],
   worktree = null,
