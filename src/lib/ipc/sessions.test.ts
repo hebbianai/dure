@@ -25,6 +25,7 @@ import {
 	sshCredentialClaimReconcile,
 	sshCredentialClaimRetire,
 	sshCredentialClaimStage,
+	sshExecOnce,
 	sshSecretCopy,
 } from "@/lib/ipc/sessions";
 
@@ -571,5 +572,22 @@ describe("remote managed create chain-stop IPC", () => {
 				},
 			},
 		);
+	});
+});
+
+describe("sshExecOnce", () => {
+	beforeEach(() => mocks.invoke.mockReset().mockResolvedValue({ stdout: "", stderr: "", code: 0 }));
+
+	it("names a budget only when the caller asks for one", async () => {
+		const opts = hostToOpts({ id: "host-remote", name: "remote", host: "remote.test", port: 22, user: "agent", auth: "auto" });
+		await sshExecOnce(opts, "git status");
+		await sshExecOnce(opts, "sh -c review", "git_read");
+
+		expect(mocks.invoke).toHaveBeenNthCalledWith(1, "ssh_exec_once", { opts, cmd: "git status" });
+		expect(mocks.invoke).toHaveBeenNthCalledWith(2, "ssh_exec_once", {
+			opts,
+			cmd: "sh -c review",
+			budget: "git_read",
+		});
 	});
 });

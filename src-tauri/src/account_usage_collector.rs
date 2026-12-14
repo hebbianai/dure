@@ -41,6 +41,10 @@ use crate::usage_recent_runtime::UsageRefreshProvider;
 const CACHE_SCHEMA_VERSION: u32 = 1;
 const POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MAX_POLL_JITTER: Duration = Duration::from_secs(60);
+/// A scheduled round checks every account at least this often while it is
+/// neither backing off nor retrying.
+const CHECKED_WITHIN: Duration =
+    Duration::from_secs(POLL_INTERVAL.as_secs() + MAX_POLL_JITTER.as_secs());
 /// A round that could not reach the service runs again this soon, without
 /// growing the backoff.
 const UNREACHABLE_RETRY: Duration = Duration::from_secs(60);
@@ -367,6 +371,25 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         let mut inner = self.inner.lock().unwrap();
         self.load_if_needed(&mut inner);
         inner.snapshots.values().cloned().collect()
+    }
+
+    /// Whether the newest check of any account is older than a scheduled
+    /// round's interval, or no account was checked yet: the schedule fell
+    /// behind, as across a sleep (its timer does not run then) or a
+    /// backoff. A catalog without accounts is never behind.
+    fn behind(&self, now: u64) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        self.load_if_needed(&mut inner);
+        if inner.accounts.is_empty() {
+            return false;
+        }
+        let newest = inner
+            .snapshots
+            .values()
+            .filter_map(|snapshot| snapshot.attempted_at)
+            .max();
+        newest
+            .is_none_or(|attempted_at| now.saturating_sub(attempted_at) > CHECKED_WITHIN.as_secs())
     }
 
     /// Check every account now. A refresh requested while one is running
@@ -734,6 +757,15 @@ impl AccountUsageCollector {
         }
     }
 
+    /// Whether a provider's account readings are behind its schedule.
+    fn behind(&self, provider: UsageRefreshProvider) -> bool {
+        let now = now_secs();
+        match provider {
+            UsageRefreshProvider::Codex => self.shared.codex.behind(now),
+            UsageRefreshProvider::Claude => self.shared.claude.behind(now),
+        }
+    }
+
     /// Put every provider's latest account readings on a usage report.
     pub(crate) fn attach_snapshots(&self, report: &mut UsageReport) {
         report.codex_account_snapshots = self.shared.codex.snapshots();
@@ -787,6 +819,17 @@ impl AccountUsageCollector {
         tauri::async_runtime::spawn(async move { shared.claude.run(&shared.signals()).await });
         true
     }
+}
+
+/// Whether the provider's account readings are behind the check's schedule,
+/// so that showing them can start a check. Off the main thread: it waits for
+/// the readings while a check records one.
+#[tauri::command(async)]
+pub fn account_usage_check_behind(
+    state: tauri::State<'_, AccountUsageCollector>,
+    provider: UsageRefreshProvider,
+) -> bool {
+    state.behind(provider)
 }
 
 #[tauri::command(async)]
@@ -1063,6 +1106,36 @@ mod tests {
                 ..CollectorShared::default()
             }),
         }
+    }
+
+    /// Readings are behind the schedule when no account was checked yet or
+    /// the newest check is older than one round's interval; an empty
+    /// catalog never is.
+    #[test]
+    fn readings_are_behind_when_the_newest_check_is_older_than_a_round() {
+        let root = tempfile::tempdir().unwrap();
+        let accounts = ProviderAccounts::<ClaudeUsage>::with_cache_path(
+            root.path().join("claude-usage-snapshots.json"),
+        );
+        assert!(!accounts.behind(10_000));
+        let account = |id: &str| UsageAccount {
+            credential_id: Some(id.into()),
+            directory: Some(root.path().join(id)),
+        };
+        let (a, b) = (account("acc-a"), account("acc-b"));
+        let catalog = [&a, &b].map(|account| {
+            let key = credential_key(account.credential_id.as_deref());
+            (key, account.clone())
+        });
+        accounts.sync(BTreeMap::from(catalog)).1.unwrap();
+        assert!(accounts.behind(10_000));
+
+        let within = CHECKED_WITHIN.as_secs();
+        accounts.record_result(&a, 1_000, Ok(reading(10.0)));
+        accounts.record_result(&b, 2_000, Err("claude_usage_unreachable"));
+        // The newest check, failed or not, counts.
+        assert!(!accounts.behind(2_000 + within));
+        assert!(accounts.behind(2_000 + within + 1));
     }
 
     /// A usage report carries every provider's account readings, each window

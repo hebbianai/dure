@@ -147,6 +147,45 @@ describe("home relations", () => {
 		expect(agentOf(unlisted, "worker")?.path).toBeUndefined();
 	});
 
+	it("keeps a result another agent reads out of Has a result", () => {
+		const titles = (sessions: HubProbeSession[]) =>
+			recentlyFinished(rowsOf(sessions), now).map((card) => card.view.row.title);
+		// The founder's case: a lead's worker finished a turn, and so did the
+		// person's own agent. Only the person's keeps a card.
+		expect(
+			titles([
+				session("lead", "working", undefined, { session_name: "dure lead" }),
+				session("worker", "waiting", "lead", { session_name: "roadmap-1804" }),
+				session("mine", "waiting", undefined, { session_name: "Fix the home cards" }),
+			]),
+		).toEqual(["Fix the home cards"]);
+		// Deeper down too, and the lead's own result is the person's.
+		expect(
+			titles([
+				session("coordinator", "working"),
+				session("lead", "waiting", "coordinator", { presentation: { activityAt: now - 1_000 } }),
+				session("worker", "waiting", "lead"),
+			]),
+		).toEqual([]);
+		expect(titles([session("lead", "waiting"), session("worker", "waiting", "lead")])).toEqual([
+			"Agent lead",
+		]);
+		// An agent a plain shell started reports to the person in that shell,
+		// and one whose manager this phone does not list reports to no agent here.
+		expect(
+			titles([
+				session("shell", "working", undefined, {
+					session_name: "Shell",
+					presentation: { agentId: undefined, kind: "term" },
+				}),
+				session("started", "waiting", undefined, {
+					presentation: { managerSessionId: "session-shell" },
+				}),
+				session("orphan", "waiting", "elsewhere"),
+			]),
+		).toEqual(["Agent orphan", "Agent started"]);
+	});
+
 	it("keeps an agent a person is needed for out of Has a result", () => {
 		const exited = session("crashed", "waiting", undefined, {
 			failure: { code: "provider_exited", terminal_epoch: "epoch-crashed", occurred_unix_ms: String(now) },

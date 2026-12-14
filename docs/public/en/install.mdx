@@ -1,9 +1,9 @@
 ---
 title: "Install and update Dure"
-description: "Download the current Mac beta, prepare your agent, and keep Dure up to date."
+description: "Download the current Mac or Linux beta, prepare your agent, and keep Dure up to date."
 ---
 
-Dure's public beta is available for **macOS on Apple silicon**. Bring an installed coding-agent CLI and its provider account; Dure does not include a model subscription.
+Dure's public beta is available for **macOS on Apple silicon** and **Linux on x86_64 and arm64**. Bring an installed coding-agent CLI and its provider account; Dure does not include a model subscription.
 
 ## Install the Mac app
 
@@ -36,6 +36,27 @@ Homebrew loads casks from a tap outside its own repositories only after you trus
 
 Dure has its own update flow, described below, so a plain `brew upgrade` skips it. To update through Homebrew instead, name the cask: `brew upgrade --cask hebbianai/tap/dure`.
 
+## Install on Linux
+
+Dure for Linux is a public beta for x86_64 and arm64 computers with glibc 2.35 or later, such as Ubuntu 22.04 or later and Debian 12. Every release has a Debian package and an AppImage for both architectures.
+
+1. Download the file for your computer. `uname -m` prints `x86_64` or `aarch64`. These links always give the newest release; Dure's [releases](https://github.com/hebbianai/dure/releases) list every file.
+   - x86_64: [Debian package](https://www.dureai.dev/download/linux/x86_64/deb/) or [AppImage](https://www.dureai.dev/download/linux/x86_64/appimage/)
+   - arm64 (`aarch64`): [Debian package](https://www.dureai.dev/download/linux/arm64/deb/) or [AppImage](https://www.dureai.dev/download/linux/arm64/appimage/)
+2. Install it.
+   - **Debian package** (Ubuntu, Debian and distributions based on them): run `sudo apt install ./Dure_<version>_amd64.deb` in the download folder, with your file's name. Then open **Dure** from your applications menu, or run `dure-desktop`.
+   - **AppImage** (other distributions): move it to a folder you own, such as `~/Applications`, run `chmod +x` on it and open it. It needs FUSE 3 (`fusermount3`) and the GTK and graphics libraries that desktop distributions include.
+
+The release page shows each file's SHA-256 digest; `sha256sum <file>` prints the digest of your download to compare.
+
+When it first starts, Dure installs its command-line tool in your home, and `dure` works in Dure's own terminals. To use `dure` in your other terminals, run `~/.local/share/hebbian-ide-cli/current/bin/dure install --global` once. It adds `dure` to `~/.local/bin`, which most distributions put on your `PATH` when you next log in.
+
+### Linux beta limits
+
+- Dure for Linux has been checked on Ubuntu 22.04 and 24.04 and on Debian 12, under a virtual display. It has not yet been checked on an arm64 desktop computer, or on a desktop with a GPU or a Wayland session.
+- A team chat notification stays in the system's notification list after its message is deleted. On macOS, Dure withdraws it.
+- The Claude process behind a Chat agent can end between turns. The chat then shows that the session ended and keeps what you write as a draft; **Resume** starts it again on the same conversation.
+
 ## Prepare one coding agent
 
 Install and sign in to the agent you want to use. Check that its command starts in your regular terminal, for example `claude`, `codex` or `kimi`. In Dure, **Settings → Agent CLI** shows detected tools and available setup actions.
@@ -46,7 +67,9 @@ Provider subscriptions, model access and usage charges remain separate from Dure
 
 Open **Settings → General** to see the installed version and choose **Check for updates**. When a newer beta is available, review the notice and choose its download and installation actions. Checking alone does not install an update or restart the app.
 
-Older betas without this update flow need one manual replacement: download the current DMG, quit the old app and replace Dure in Applications. Then reopen it. Review unfinished work and [session state](/en/session-model) before an update; recovery is different from continuing the same running process.
+On Linux, **Install and restart** updates the copy you installed. An AppImage is replaced in place and keeps its file name, so keep it in a folder you can write to. A Debian package is installed after your system asks for your password, as when you install a package yourself. Agents keep running while Dure restarts.
+
+Older Mac betas without this update flow need one manual replacement: download the current DMG, quit the old app and replace Dure in Applications. Then reopen it. Review unfinished work and [session state](/en/session-model) before an update; recovery is different from continuing the same running process.
 
 <Accordion title="macOS reports a security or damaged-app warning">
   Confirm that the file came from the official download link above. If the warning reports a damaged app, download a fresh copy and compare the release information. Follow [Apple's guidance](https://support.apple.com/en-us/102445) for the specific warning. Do not disable macOS security protections or force open a file reported as malware.

@@ -81,6 +81,7 @@ mod managed_create_reconcile_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_session_lookup_tests;
+mod notice_tests;
 mod orchestration_completion_tests;
 mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;
@@ -1455,6 +1456,7 @@ async fn fixture_with_source_launch_authority(
         projects_catalog_path: root.path().join("backend-projects.json"),
         home: root.path().to_path_buf(),
         consent_asking: crate::client_link::ConsentAsking::Terminal,
+        consent_keys: crate::client_link::ConsentKeys::in_folder(root.path()),
         agent_providers: Arc::new(provider_extension::test_agent_provider_registry(
             provider.to_str().unwrap(),
         )),
@@ -1749,6 +1751,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         projects_catalog_path: state.projects_catalog_path.clone(),
         home: state.home.clone(),
         consent_asking: state.consent_asking.clone(),
+        consent_keys: state.consent_keys.clone(),
         agent_providers: Arc::clone(&state.agent_providers),
         provider_runtime_integrations: Arc::clone(&state.provider_runtime_integrations),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
@@ -5226,9 +5229,7 @@ async fn explicit_source_permission_overrides_provider_default_and_replays_once(
                 expected_revision: 0,
                 defaults: BTreeMap::from([(
                     ProviderIdV1::new("codex").unwrap(),
-                    ProviderLaunchDefaultV1 {
-                        permission_mode: ProviderLaunchPermissionModeV1::RequireApprovals,
-                    },
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
                 )]),
             },
             999,

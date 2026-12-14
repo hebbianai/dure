@@ -35,10 +35,10 @@ export function isSshDestination(destination) {
  * own pinned keys, which `HostKeyAlias` looks up under the saved name:
  * another machine at that address is refused as before.
  */
-async function resolveSshDestination(
+export async function resolveSshDestination(
   profile,
   references,
-  { deadlineMs = Infinity, signal, sshCommand, sshExchange },
+  { deadlineMs = Infinity, signal, sshCommand = "ssh", sshExchange },
 ) {
   const saved = savedSshDestination(profile);
   const alias = references?.route?.sshConfigAlias;

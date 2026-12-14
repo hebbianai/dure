@@ -81,8 +81,6 @@ export function chatComposerSessionFixture(
 		resumeProvider: vi.fn(async () => {}),
 		dismissActionError: vi.fn(),
 		loadMoreQueued: vi.fn(async () => {}),
-		queueMessage: vi.fn(),
-		steerOrQueue: vi.fn(async () => "queued" as const),
 		dequeueMessage: vi.fn(async () => ""),
 	};
 }

@@ -1,8 +1,8 @@
 /* The images of a person's message, above its words in their bubble: one
    row of thumbnails, starting where the words start, that scrolls sideways
    when it does not fit, so pictures never take more than one line. Each
-   one keeps the box `THUMBNAIL_LAYOUT.phone` gives it: 6rem tall, 4rem to
-   16rem wide, rounded, with a hairline. */
+   one keeps the box `THUMBNAIL_LAYOUT.phone` gives it: 96px tall, 64px to
+   256px wide, rounded, with a hairline. */
 .chat__images {
   display: flex;
   flex-direction: column;

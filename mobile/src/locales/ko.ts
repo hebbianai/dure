@@ -257,6 +257,7 @@ export const ko: Record<string, string> = {
   "home.needsYou.unexpectedExit": "예기치 않게 종료됨",
   "home.needsYou.signInExit": "로그인 화면에서 종료됨. 컴퓨터에서 다시 로그인하세요",
   "home.finished.title": "결과 있음",
+  "home.finished.dismiss": "{agent}의 결과 닫기",
   "home.row.manages": "{n}개 관리",
   "home.row.managedNeedYou": "주의 필요 {n}개",
   "home.row.managedWorking": "작업 중 {n}개",

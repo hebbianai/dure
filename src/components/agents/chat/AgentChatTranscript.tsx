@@ -37,6 +37,7 @@ export function AgentChatTranscript({
 	onReady,
 	shimmer = true,
 	recovery,
+	offersModelPicker = false,
 	children,
 }: {
 	session: AgentChatSessionView;
@@ -51,6 +52,9 @@ export function AgentChatTranscript({
 	shimmer?: boolean;
 	/** Credential recoveries the pane offers under a failed turn. */
 	recovery?: ChatTurnFailureRecovery;
+	/** Whether the composer below can open a model picker, so a failure that
+	 * asks for another model may offer it. */
+	offersModelPicker?: boolean;
 	children?: ReactNode;
 }) {
 	const readyReported = useRef(false);
@@ -171,7 +175,10 @@ export function AgentChatTranscript({
 					{t("agents.chat.reconnecting")}
 				</LoadingRow>
 			)}
-			<ChatTurnFailureSurfaceProvider recovery={recovery}>
+			<ChatTurnFailureSurfaceProvider
+				recovery={recovery}
+				offersModelPicker={offersModelPicker}
+			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<TranscriptContents
 						page={page}

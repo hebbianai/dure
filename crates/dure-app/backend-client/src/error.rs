@@ -3,6 +3,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
+/// The code a replaced backend fails a request with.
+pub const BACKEND_REPLACED_CODE: &str = "backend_transport_generation_mismatch";
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DureBackendTransportError {
@@ -19,6 +22,16 @@ impl DureBackendTransportError {
             message: message.into(),
             details: None,
         }
+    }
+
+    /// The backend the profile pins was replaced on its host by another
+    /// generation (#1932): the host's gateway said so, or the same backend
+    /// answered at another generation. The CLI gives the same code.
+    pub fn backend_replaced() -> Self {
+        Self::new(
+            BACKEND_REPLACED_CODE,
+            "the backend this profile pins was replaced on its host",
+        )
     }
 
     /// The backend's or the transport's code, for a native caller to branch on.

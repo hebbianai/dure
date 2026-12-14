@@ -637,6 +637,13 @@ pub(super) async fn start_target(
         }
         None => false,
     };
+    // The launch defaults as they stand when the process starts: a resumed
+    // session takes up a feature a person turned on or off since.
+    let provider_defaults = state
+        .store
+        .provider_launch_defaults()
+        .await
+        .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
     let request = dure_app::AgentProviderSessionLaunchRequestV1 {
         provider_id: &source.provider_id,
         permission_mode: &permission_mode,
@@ -645,6 +652,7 @@ pub(super) async fn start_target(
         provider_conversation_ref: transition.intent.provider_conversation_ref.as_option(),
         conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
         account_moved,
+        launch_features: provider_defaults.launch_features(&source.provider_id),
     };
     let provider = match &transition.intent.workspace_move {
         Some(movement) => state.agent_providers.project_move_session_launch_plan(

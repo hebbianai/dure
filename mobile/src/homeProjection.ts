@@ -148,7 +148,7 @@ export interface NeedsYouCard {
 	readonly approval?: PendingApproval;
 }
 
-/** One agent with a result from the last day, in home's Has a result section. */
+/** One agent's result for the person, in home's Has a result section. */
 export interface FinishedCard {
 	readonly view: HomeRow;
 	/** The computer that serves the agent's conversation: its answer is read there. */
@@ -162,10 +162,25 @@ export const RECENTLY_FINISHED_LIMIT = 3;
 
 /**
  * The phone's has-a-result window: a result from the last 24 hours, measured
- * from the agent's last activity. The desktop's Next up uses "not looked at
- * yet" instead; the phone has no record of what was looked at.
+ * from the agent's last activity, that the person is not done with yet
+ * (`seenResults.ts`). The desktop's Next up uses "not looked at yet" alone;
+ * what its windows looked at stays on the desktop.
  */
 export const RECENTLY_FINISHED_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The results the person is done with, by card key (`FinishedCard.key`): the
+ * moment up to which they saw each agent's results with its screen up, or
+ * dismissed its card. This phone keeps it (`seenResults.ts`).
+ */
+export type SeenResults = ReadonlyMap<string, number>;
+
+/** Whether the person is done with the result whose turn ended at `turnAt`:
+ * the agent's next turn ends later, and brings its card back. */
+export function seenResult(seen: SeenResults, key: string, turnAt: number): boolean {
+	const done = seen.get(key);
+	return done !== undefined && done >= turnAt;
+}
 
 /**
  * Newest first, by when each card's wait or result began. The desktop lists
@@ -258,16 +273,30 @@ function hasResultSince(
 }
 
 /**
- * The agents with a result from the last day, newest first.
+ * Whether the row's agent reports to another agent: its computer names an
+ * Agent as its display manager, and home's relation forest keeps that manager
+ * above it (`agent.path`). Its result is that agent's to read. An agent a
+ * plain shell started, or whose manager this phone does not list, reports to
+ * the person.
+ */
+function reportsToAgent(view: HomeRow): boolean {
+	return view.managerAgentId !== undefined && (view.agent?.path?.length ?? 0) > 0;
+}
+
+/**
+ * The results for the person from the last day, newest first.
  *
  * Read across every group and filter, as Needs you is: a result in another
  * Space is still the result the person came for (`hasResultSince`). An
- * agent with no answer yet shows no card. Only agents whose conversation the
- * computer serves (`conversation`) are listed: the answer is read from there.
+ * agent's result that another agent reads (`reportsToAgent`), or that the
+ * person is done with (`seen`), has no card. An agent with no answer yet
+ * shows none either. Only agents whose conversation the computer serves
+ * (`conversation`) are listed: the answer is read from there.
  */
 export function recentlyFinished(
 	rows: readonly HomeRow[],
 	now: number,
+	seen: SeenResults = new Map(),
 ): FinishedCard[] {
 	const cards: FinishedCard[] = [];
 	for (const view of rows) {
@@ -277,15 +306,14 @@ export function recentlyFinished(
 			!source.reachable ||
 			!source.session.ready ||
 			source.session.conversation !== true ||
+			view.activityAt === undefined ||
+			reportsToAgent(view) ||
 			!hasResultSince(view, now - RECENTLY_FINISHED_WINDOW_MS)
 		)
 			continue;
 		const session = source.session;
-		cards.push({
-			view,
-			source,
-			key: queueKey(source.hubId, session.box_id, session.workspace_id, session.session_id),
-		});
+		const key = queueKey(source.hubId, session.box_id, session.workspace_id, session.session_id);
+		if (!seenResult(seen, key, view.activityAt)) cards.push({ view, source, key });
 	}
 	return cards
 		.sort(newestFirst((card) => card.view.activityAt))
@@ -608,7 +636,7 @@ function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
 }
 
 export function projectHome(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "rests">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "rests" | "seenResults">,
 	options: SpacesViewOptions,
 	now: number,
 ) {
@@ -652,6 +680,6 @@ export function projectHome(
 		choices: spacesFilterChoices(universe.rows, options.filters),
 		hidden: universe.hidden,
 		needsYou: needsYou(universe.rows),
-		finished: recentlyFinished(universe.rows, now),
+		finished: recentlyFinished(universe.rows, now, model.seenResults),
 	};
 }

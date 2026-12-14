@@ -259,7 +259,7 @@ export function SettingsDialog({
             {page === "backends" && <BackendsPage />}
             {page === "usage" && <StatsPage />}
             {page === "agentTooling" && <AgentToolingPage />}
-            {page === "providers" && <ProvidersPage />}
+            {page === "providers" && <ProvidersPage onClose={onClose} />}
             {page === "notifications" && <NotificationsPage />}
             {macPlatform && page === "macos" && <MacosPermsPage />}
             {page === "mobile" && <MobileConnectivityPage />}
