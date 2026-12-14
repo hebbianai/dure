@@ -2294,15 +2294,32 @@ describe("dure runs show prints the agent's manager", () => {
     expect(linkRequests(older)).toEqual([]);
   });
 
-  it("refuses a link that is not the one asked for", async () => {
+  it("costs only the manager line when the link can't be read or is not the one asked for", async () => {
+    const failing = managed();
+    const others = failing.requestBackend.getMockImplementation();
+    failing.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_manager.links") {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_manager_unavailable" } });
+      }
+      return others(profile, request);
+    });
+    const unavailable = await collectRunsCommand(failing);
+    expect(unavailable).toMatchObject({ ok: true, runtime: failing.runtime,
+      managerLinkError: { code: "backend_transport_remote_error", remoteCode: "agent_manager_unavailable" } });
+    expect(unavailable).not.toHaveProperty("manager");
+    expect(formatRunsCommand(unavailable).split("\n")).toContain("Manager: not read now (agent_manager_unavailable)");
+
     for (const answer of [
       { schemaVersion: 1, links: [{ agentId: "agent-other", managerChoice: { topLevel: true } }], unread: [] },
       { schemaVersion: 1, links: [{ agentId: fixture().entry.agentId }], unread: [] },
       { schemaVersion: 1, links: [{ agentId: fixture().entry.agentId, managerChoice: { agentId: "" } }], unread: [] },
       { schemaVersion: 2, links: [], unread: [] },
     ]) {
-      expect(await collectRunsCommand(managed({ answer })), JSON.stringify(answer))
-        .toMatchObject({ ok: false, error: { code: "agent_manager_response_invalid" } });
+      const report = await collectRunsCommand(managed({ answer }));
+      expect(report, JSON.stringify(answer)).toMatchObject({ ok: true,
+        managerLinkError: { code: "agent_manager_response_invalid" } });
+      expect(formatRunsCommand(report)).toContain("Manager: not read now (agent_manager_response_invalid)");
     }
   });
 });

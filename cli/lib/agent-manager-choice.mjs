@@ -3,6 +3,7 @@
 // under) and the parent its Run recorded. `dure runs parent` records the
 // choice; `dure runs show` reads the link.
 import { randomUUID } from "node:crypto";
+import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
@@ -185,7 +186,7 @@ function answeredLink(result, agentId) {
  * when recorded. Undefined when the backend predates manager links, or can't
  * read the Agent's Run record now.
  */
-export async function readAgentManagerLink({ agentId, backend, requestBackend }) {
+async function readAgentManagerLink({ agentId, backend, requestBackend }) {
   if (!keepsManagerLinks(backend)) return undefined;
   const response = await requestBackend(backend.profile, {
     requestId: randomUUID(),
@@ -203,21 +204,43 @@ export async function readAgentManagerLink({ agentId, backend, requestBackend })
  * recorded, which is that Agent or the Agent bound to its Session, else the
  * plain shell Session itself. Null when nothing manages it.
  */
-export function currentAgentManager({ managerChoice, runParent }) {
+function currentAgentManager({ managerChoice, runParent }) {
   if (managerChoice?.agentId) return { agentId: managerChoice.agentId };
   if (managerChoice?.topLevel || !runParent) return null;
   const agentId = runParent.agentId ?? runParent.leadAgentId;
   return agentId ? { agentId } : { sessionId: runParent.sessionId, workspaceId: runParent.workspaceId };
 }
 
-/** The line `dure runs show` prints for an Agent's manager: `manager` is
- * currentAgentManager's answer, with the `selector` the app's Agent list
- * names its Agent by. */
-export function formatAgentManager({ managerChoice }, manager) {
-  if (manager?.agentId) {
-    return `Manager: ${manager.selector ?? manager.agentId}, ` +
-      (managerChoice?.agentId ? "where a person put it" : "the parent its Run recorded");
+/**
+ * The manager facts `dure runs show` prints beside an Agent's other facts:
+ * the backend's link (`managerLink`) and who manages the Agent now
+ * (`manager`, an Agent with the selector `named` gives it), or why the link
+ * could not be read (`managerLinkError`), which costs only these facts.
+ * Nothing from a backend that predates manager links or can't read the
+ * Agent's Run record now.
+ */
+export async function collectAgentManager({ agentId, backend, requestBackend, named }) {
+  let managerLink;
+  try {
+    managerLink = await readAgentManagerLink({ agentId, backend, requestBackend });
+  } catch (error) {
+    return { managerLinkError: error instanceof AgentManagerError ? { code: error.code, message: error.message }
+      : backendRequestFailure(error, backend.profile) };
   }
-  if (manager) return `Manager: the shell in Session ${manager.sessionId} --workspace ${manager.workspaceId}`;
-  return managerChoice?.topLevel ? "Manager: none; a person put it at the top level" : "Manager: none";
+  if (!managerLink) return {};
+  const manager = currentAgentManager(managerLink);
+  return { managerLink, manager: manager?.agentId ? named(manager) : manager };
+}
+
+/** The line `dure runs show` prints for collectAgentManager's facts, if any. */
+export function formatAgentManager({ managerLink, manager, managerLinkError }) {
+  if (managerLinkError) return [`Manager: not read now (${managerLinkError.remoteCode ?? managerLinkError.code})`];
+  if (!managerLink) return [];
+  const { managerChoice } = managerLink;
+  if (manager?.agentId) {
+    return [`Manager: ${manager.selector ?? manager.agentId}, ` +
+      (managerChoice?.agentId ? "where a person put it" : "the parent its Run recorded")];
+  }
+  if (manager) return [`Manager: the shell in Session ${manager.sessionId} --workspace ${manager.workspaceId}`];
+  return [managerChoice?.topLevel ? "Manager: none; a person put it at the top level" : "Manager: none"];
 }

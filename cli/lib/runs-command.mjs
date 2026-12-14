@@ -11,8 +11,8 @@ import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
-import { collectAgentManagerChoice, currentAgentManager, formatAgentManager, formatAgentManagerChoice,
-  readAgentManagerLink } from "./agent-manager-choice.mjs";
+import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, formatAgentManagerChoice }
+  from "./agent-manager-choice.mjs";
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
 import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel, withSelector } from "./run-agent-selection.mjs";
 import { collectRunConversationResume, formatRunConversationResume } from "./run-conversation-resume.mjs";
@@ -49,8 +49,8 @@ IDs and commands.
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
 (opened, merged; pullRequests in --json) and name any repository it cannot ask.
-Show also prints the agent's manager: where a person put it, otherwise the parent its
-Run recorded (managerLink and manager in --json).
+Show also prints the agent's manager when its backend keeps manager links: where a
+person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 launchState describes the original launch, not current process liveness. List is
 bounded to 64 records; continue with nextCursor until null. A name shared by
 several listed Agents, or by several Runs when no listed Agent has it, is refused
@@ -167,7 +167,7 @@ under the parent their Run recorded; --run-parent puts them back under that pare
 Each side is named as dure run --parent names it, through the app's last Agent
 list, or by exact Agent ID. The backend that runs the agents records the choice, so
 it works while the app is closed. The Work view shows it once the app lists both
-sides; text names each side the app's Agent list does not hold, with the command
+sides; text names each side the app's last Agent list does not hold, with the command
 that opens it in a Space, and --json marks it listed: false. The backend refuses a
 manager on another backend, one of the agents, or one below them; a manager in
 another project is refused when the app's Agent list names both. Each Run keeps the
@@ -334,11 +334,10 @@ export async function collectRunsCommand({
     }
     if (action === "show") {
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
-      const managerLink = await readAgentManagerLink({ agentId: selected.agentId, backend, requestBackend });
-      const manager = managerLink && currentAgentManager(managerLink);
+      const manager = await collectAgentManager({ agentId: selected.agentId, backend, requestBackend,
+        named: (entry) => withSelector(registry, entry) });
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...(managerLink ? { managerLink, manager: manager?.agentId ? withSelector(registry, manager) : manager } : {}),
-        runtime: runtime.result };
+        ...manager, runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
     const report = await collectAgentSpawnQuery({ action: "status", operationId: selected.operationId,
@@ -423,7 +422,8 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   return formatRun(report, reference, nowMs).join("\n");
 }
 
-function formatRun({ run, runtime, parentSelector, managerLink, manager }, reference, nowMs) {
+function formatRun(report, reference, nowMs) {
+  const { run, runtime, parentSelector } = report;
   const source = runtime.receipt?.authority?.authority;
   return withAgentId([
     `${reference.name}: ${runtimeStateLabel(runtime)} runtime selection`,
@@ -436,7 +436,7 @@ function formatRun({ run, runtime, parentSelector, managerLink, manager }, refer
       ...(run.parent ? [`Parent session: ${run.parent.sessionId} --workspace ${run.parent.workspaceId}`] : []),
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),
     ] : ["No Run record: launched, resumed or imported by the app."]),
-    ...(managerLink ? [formatAgentManager(managerLink, manager)] : []),
+    ...formatAgentManager(report),
     `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
     `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
     `Recover: ${runCommandLine(reference, "resume")}`,
