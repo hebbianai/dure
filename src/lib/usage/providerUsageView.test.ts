@@ -332,7 +332,8 @@ describe("claudeUsageView limits and metrics", () => {
 				reset: t("usage.reset.passedStandalone", { time: at(NOW - 3600) }),
 			},
 		]);
-		// A current reading of a window leaves out its reset row.
+		// A newer reading of the general windows describes them instead: the
+		// check's older 5-hour reset is not shown beside it.
 		const current = claude(
 			report({
 				claude: usage({ usedPercentWeekly: 12, weeklyResetsAt: NOW + 86400, usedPercentCapturedAt: NOW - 60 }),
@@ -351,7 +352,6 @@ describe("claudeUsageView limits and metrics", () => {
 		);
 		expect(current.limits.map(({ id, value }) => ({ id, value }))).toEqual([
 			{ id: "claude-weekly", value: "12%" },
-			{ id: "claude-reset-five_hour", value: null },
 		]);
 	});
 

@@ -121,7 +121,11 @@ export function claudeAccountMeter(
 	return accountMeter(
 		claudeMeter(observed.usage, nowSec),
 		claudeSeparateMeters(observed.snapshot, nowSec),
-		claudeResetWindows(observed.snapshot, nowSec),
+		claudeResetWindows(
+			observed.snapshot,
+			nowSec,
+			observed.usage.usedPercentCapturedAt,
+		),
 		uncheckedUsage(observed.snapshot, observed.usage.usedPercentCapturedAt),
 	);
 }

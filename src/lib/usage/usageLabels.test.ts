@@ -230,10 +230,10 @@ describe("account limit lines after a reset", () => {
 
 	it("says since when an account's usage was not checked", () => {
 		expect(uncheckedUsageLabel({ since: nowSec - 3 * 86_400 }, nowSec, "en")).toBe(
-			`Usage not checked since ${at(nowSec - 3 * 86_400)}. Updates when this account is next used.`,
+			`Usage not checked since ${at(nowSec - 3 * 86_400)}. Updates when this account is next used on this computer.`,
 		);
 		expect(uncheckedUsageLabel({ since: null }, nowSec, "en")).toBe(
-			"Usage not checked yet. Updates when this account is next used.",
+			"Usage not checked yet. Updates when this account is next used on this computer.",
 		);
 	});
 });

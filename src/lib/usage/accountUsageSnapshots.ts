@@ -154,18 +154,23 @@ export interface ResetWindow {
 	resetAt: number;
 }
 
-/** The check's windows that have reset since its last reading. A separate
- * window counts only when it was in use at the reading: one at 0% says no
- * more after its reset than before it. */
+/** The check's windows that have reset since its last reading.
+ * `generalReadAt` is when the 5-hour and weekly windows were last read, by
+ * the check or the statusLine collector: a newer reading describes them
+ * instead, so the check's general resets count only while it is the newest.
+ * A separate window counts only when it was in use at the reading: one at
+ * 0% says no more after its reset than before it. */
 export function claudeResetWindows(
 	snapshot: ClaudeUsageSnapshot | undefined,
 	nowSec: number,
+	generalReadAt: number | null,
 ): ResetWindow[] {
 	if (!snapshot?.capturedAt) return [];
+	const newest = claudeCheckIsNewer(snapshot, generalReadAt);
 	return snapshot.windows.flatMap((window): ResetWindow[] => {
 		if (window.resetsAt == null || window.resetsAt > nowSec) return [];
 		const general = window.kind === "fiveHour" || window.kind === "weekly";
-		if (!general && !(window.usedPercent > 0)) return [];
+		if (general ? !newest : !(window.usedPercent > 0)) return [];
 		return [
 			{
 				id: window.id,

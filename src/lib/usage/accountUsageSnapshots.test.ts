@@ -207,13 +207,17 @@ describe("accountUsageSnapshots", () => {
 				{ id: "weekly_all", kind: "other", model: null, usedPercent: 5, resetsAt: null },
 			],
 		});
-		expect(claudeResetWindows(snapshot(10), 100)).toEqual([
+		expect(claudeResetWindows(snapshot(10), 100, 10)).toEqual([
 			{ id: "five_hour", general: true, name: null, window: "5h", resetAt: 50 },
 			{ id: "seven_day_fable", general: false, name: "Fable", window: "weekly", resetAt: 100 },
 		]);
+		// A newer reading of the general windows describes them instead.
+		expect(claudeResetWindows(snapshot(10), 100, 20).map(({ id }) => id)).toEqual([
+			"seven_day_fable",
+		]);
 		// Without a reading there is nothing to have reset.
-		expect(claudeResetWindows(snapshot(null), 100)).toEqual([]);
-		expect(claudeResetWindows(undefined, 100)).toEqual([]);
+		expect(claudeResetWindows(snapshot(null), 100, null)).toEqual([]);
+		expect(claudeResetWindows(undefined, 100, null)).toEqual([]);
 	});
 
 	it("lists a general reset only while that window has no current reading, the weekly alone once both reset", () => {

@@ -268,7 +268,12 @@ function claudeResetRows(
 	language: Lang,
 ): UsageLimitRow[] {
 	const { usage } = facts;
-	return shownResetWindows(claudeResetWindows(facts.snapshot, nowSec), {
+	const resets = claudeResetWindows(
+		facts.snapshot,
+		nowSec,
+		usage.usedPercentCapturedAt,
+	);
+	return shownResetWindows(resets, {
 		fiveHour: usage.usedPercent != null,
 		weekly: usage.usedPercentWeekly != null,
 	}).map((reset) => {
