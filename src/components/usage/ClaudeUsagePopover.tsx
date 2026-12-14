@@ -45,7 +45,7 @@ export function ClaudeUsagePopover({
 				nowSec,
 			),
 			nowSec,
-			t("usage.limit.separateModel"),
+			t("usage.limit.another"),
 		);
 
 	return (

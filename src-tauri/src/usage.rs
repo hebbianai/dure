@@ -51,8 +51,43 @@ pub struct AccountUsageSnapshot<R> {
     pub captured_at: Option<u64>,
     pub attempted_at: Option<u64>,
     pub error: Option<String>,
+    /// The latest time the provider's own program was asked to renew the
+    /// login, after a check it could not make until then, and how it went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal: Option<LoginRenewal>,
     #[serde(flatten)]
     pub reading: R,
+}
+
+/// How one renewal of an account's login went.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoginRenewalOutcome {
+    /// Asked for and not finished: still running, or the app stopped.
+    Started,
+    /// The check read the account right after it.
+    Renewed,
+    /// The program ran, and the login was still expired after it.
+    StillExpired,
+    /// The program could not run or finish, or the check after it failed
+    /// for another reason; `error` says which.
+    Failed,
+    /// An outcome a newer app recorded.
+    #[serde(other)]
+    Other,
+}
+
+/// One renewal of an account's login by the provider's own program.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginRenewal {
+    pub requested_at: u64,
+    pub outcome: LoginRenewalOutcome,
+    /// The program's exit code, when it exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
