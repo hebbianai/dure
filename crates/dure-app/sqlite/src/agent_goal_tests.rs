@@ -256,8 +256,10 @@ async fn canceling_a_waiting_goal_write_does_not_poison_the_next_goal_write() {
 
 #[tokio::test]
 async fn a_completed_turn_does_not_hide_a_failed_or_canceled_tool_from_the_goal() {
-    let long_name = "mcp__server__".repeat(20);
-    let clipped = format!("tool_failed: {}…", &long_name[..128]);
+    let at_limit = "한".repeat(128);
+    let past_limit = "한".repeat(129);
+    let at_limit_detail = format!("tool_failed: {at_limit}");
+    let clipped = format!("tool_failed: {at_limit}…");
     for (state, name, expected, detail) in [
         (
             dure_app::AgentTimelineToolStateV1::Failed,
@@ -271,10 +273,16 @@ async fn a_completed_turn_does_not_hide_a_failed_or_canceled_tool_from_the_goal(
             AgentGoalStatusV1::Paused,
             "tool_canceled: mcpToolCall",
         ),
-        // A name past any provider's own limit stays a short line.
+        // A name is clipped by characters, and only past the limit.
         (
             dure_app::AgentTimelineToolStateV1::Failed,
-            long_name.as_str(),
+            at_limit.as_str(),
+            AgentGoalStatusV1::Failed,
+            at_limit_detail.as_str(),
+        ),
+        (
+            dure_app::AgentTimelineToolStateV1::Failed,
+            past_limit.as_str(),
             AgentGoalStatusV1::Failed,
             clipped.as_str(),
         ),

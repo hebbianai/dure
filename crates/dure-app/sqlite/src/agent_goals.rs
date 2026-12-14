@@ -167,9 +167,9 @@ const STOP_TOOL_NAME_CHARS: usize = 128;
 
 /// How the failed or canceled timeline row with `state` stops a goal: a
 /// cancellation pauses it, anything else fails it. The detail names the
-/// row's state and, for a tool, the tool, so a reader can find the call
-/// that stopped the goal before resuming it.
-fn stop(state: &str, tool: Option<&str>) -> (AgentGoalStatusV1, String) {
+/// row's state and, for a tool, the tool as its row names it, so a reader
+/// can tell which tool stopped the goal before resuming it.
+fn stopped_by(state: &str, tool: Option<&str>) -> (AgentGoalStatusV1, String) {
     let status = if matches!(state, "turn_canceled" | "canceled") {
         AgentGoalStatusV1::Paused
     } else {
@@ -246,7 +246,7 @@ async fn prepare_on(
         .bind(goal.activation_cursor.sequence).fetch_optional(&mut *connection).await
         .map_err(|error| map_sqlx("read_goal_terminal_boundary", error))?;
     if let Some((state, tool)) = failure {
-        let (status, detail) = stop(&state, tool.as_deref());
+        let (status, detail) = stopped_by(&state, tool.as_deref());
         settle_on(
             connection,
             goal,
