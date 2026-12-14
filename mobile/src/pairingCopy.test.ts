@@ -65,6 +65,18 @@ describe("pairedNotice", () => {
     });
   });
 
+  /** Asking again won't read a list from a newer computer: only an update of this phone does. */
+  it("says to update the phone when the computer lists in a newer format", () => {
+    speak("en");
+    expect(
+      pairedNotice({ ...paired, list_error: { code: "hub_phone_outdated", message: "newer" } }),
+    ).toEqual({
+      tone: "neutral",
+      title: "Studio is paired. Update Dure on this phone to see its sessions",
+      detail: "hub_phone_outdated",
+    });
+  });
+
   /** One lost connection often costs both, and only the list comes back on its own. */
   it("says the servers that were not added before a list that will load", () => {
     expect(

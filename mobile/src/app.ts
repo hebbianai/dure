@@ -2618,7 +2618,7 @@ export function startApp(root: HTMLElement): () => void {
         foldsOpen: state.homeFoldsOpen,
         opening: state.opening,
         selectedSessionId: selectedTerminal(state.screen)?.session.session_id,
-        awaiting: unread.awaiting,
+        unread,
         // Not having asked and having asked and found nothing are different
         // facts, and so is "no server answered". `census.ts` owns that
         // distinction; this passes its answer through.

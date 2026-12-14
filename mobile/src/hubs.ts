@@ -59,22 +59,47 @@ const LOST: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The paired computers that have not listed their sessions since the app
- * started. Nothing is known about what runs on them, so a list without their
- * rows is unread, not empty.
- *
- * `awaiting` names those that can still answer, and the app keeps asking them.
- * `lost` says whether one of them never will, as `errors` (each computer's last
- * failure, by code) tells.
+ * The failure only an update of this phone ends: the computer lists its
+ * sessions in a newer format than this version reads (`HubClientError::
+ * PhoneOutdated`). Asking again changes nothing, and neither does pairing again.
+ */
+export const PHONE_OUTDATED = "hub_phone_outdated";
+
+/** What Home knows about the paired computers whose sessions it can't list. */
+export interface UnreadHubs {
+  /** Those not listed since the app started that can still answer; the app keeps asking them. */
+  readonly awaiting: readonly string[];
+  /** Whether one not listed since the app started never will until it is paired again. */
+  readonly lost: boolean;
+  /**
+   * Those whose last answer was a list this version can't read, listed before
+   * or not (`phoneUpdate.ts`).
+   */
+  readonly outdated: readonly { readonly hubId: string; readonly hubLabel: string }[];
+}
+
+/**
+ * The paired computers whose sessions Home can't list. Nothing is known about
+ * what runs on one that has not listed them since the app started, so a list
+ * without its rows is unread, not empty. `errors` holds each computer's last
+ * failure, by code.
  */
 export function unreadHubs(
   hubs: readonly HubRow[],
   answered: Readonly<Record<string, unknown>>,
   errors: Readonly<Record<string, string>>,
-): { awaiting: string[]; lost: boolean } {
-  const unread = sortHubs(hubs).filter((hub) => !(hub.id in answered));
-  const awaited = unread.filter((hub) => !LOST.has(errors[hub.id]));
-  return { awaiting: awaited.map(hubTitle), lost: awaited.length < unread.length };
+): UnreadHubs {
+  const sorted = sortHubs(hubs);
+  const unread = sorted.filter((hub) => !(hub.id in answered));
+  return {
+    awaiting: unread
+      .filter((hub) => !LOST.has(errors[hub.id]) && errors[hub.id] !== PHONE_OUTDATED)
+      .map(hubTitle),
+    lost: unread.some((hub) => LOST.has(errors[hub.id])),
+    outdated: sorted
+      .filter((hub) => errors[hub.id] === PHONE_OUTDATED)
+      .map((hub) => ({ hubId: hub.id, hubLabel: hubTitle(hub) })),
+  };
 }
 
 /**

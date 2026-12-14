@@ -4,20 +4,27 @@ import type { HubSessions } from "./allSessions";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import { phoneUpdateSource } from "./appStore";
-import { type PhoneUpdateNotice, phoneUpdateMessage, phoneUpdateNotice } from "./phoneUpdate";
+import type { UnreadHubs } from "./hubs";
+import {
+	type DismissiblePhoneUpdate,
+	type PhoneUpdateNotice,
+	phoneUpdateMessage,
+	phoneUpdateNotice,
+} from "./phoneUpdate";
 import "./phoneUpdateView.css";
 
 export interface PhoneUpdateActions {
 	/** Hands a link to the system browser. Without it, the line offers no Update. */
 	readonly openLink?: (url: string) => void;
 	/** Puts the line away until one of its computers serves something newer. */
-	readonly dismissPhoneUpdate?: (notice: PhoneUpdateNotice) => void;
+	readonly dismissPhoneUpdate?: (notice: DismissiblePhoneUpdate) => void;
 }
 
 /**
  * The line (#1923), in the quiet type of the silent computer's
  * (`renderSilentComputerNotice`): which computers have what this version
- * can't show, Update where this phone has a store, and a close.
+ * can't show, Update where this phone has a store, and a close unless it says
+ * why a computer is missing.
  */
 function renderPhoneUpdateNotice(
 	notice: PhoneUpdateNotice,
@@ -37,7 +44,7 @@ function renderPhoneUpdateNotice(
 		words.append(" ", update);
 	}
 	line.append(mark, words);
-	if (dismissPhoneUpdate) {
+	if (dismissPhoneUpdate && notice.kind === "features") {
 		const close = element("button", "phone-update__close");
 		close.type = "button";
 		close.setAttribute("aria-label", t("common.close"));
@@ -48,12 +55,16 @@ function renderPhoneUpdateNotice(
 	return line;
 }
 
-/** Home's line for the paired computers that have features this version can't show, if any. */
+/**
+ * Home's line for the paired computers that have features this version can't
+ * show, or whose lists it can't read, if any.
+ */
 export function renderPhoneUpdateLine(
 	hubs: readonly HubSessions[],
+	outdated: UnreadHubs["outdated"],
 	actions: PhoneUpdateActions,
 ): HTMLElement | undefined {
 	const source = phoneUpdateSource();
-	const notice = phoneUpdateNotice(hubs, source);
+	const notice = phoneUpdateNotice(hubs, outdated, source);
 	return notice && renderPhoneUpdateNotice(notice, source.page, actions);
 }

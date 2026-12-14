@@ -791,17 +791,17 @@ describe("empty home", () => {
       renderHomeScreen(model(overrides), noActions).querySelector(".home__empty");
     const title = (block: Element | null) => block?.querySelector(".home__empty-title")?.textContent;
 
-    const alone = waiting({ awaiting: ["studio"] });
+    const alone = waiting({ unread: { awaiting: ["studio"], outdated: [] } });
     expect(title(alone)).toBe(t("home.awaiting.one", { computer: "studio" }));
     expect(alone?.querySelector(".dure-loader")).not.toBeNull();
     expect(alone?.querySelector(".home__empty-body")?.textContent).toBe(t("home.awaiting.body"));
 
-    const beside = waiting({ ...CONNECTED, awaiting: ["studio"] });
+    const beside = waiting({ ...CONNECTED, unread: { awaiting: ["studio"], outdated: [] } });
     expect(title(beside)).toBe(t("home.awaiting.one", { computer: "studio" }));
     expect(beside?.textContent).toContain(t("{hub}에 연결됨.", { hub: "mac-studio.local" }));
     expect(beside?.textContent).toContain(t("+를 눌러 에이전트를 시작하세요."));
 
-    expect(title(waiting({ awaiting: ["studio", "lab"] }))).toBe(
+    expect(title(waiting({ unread: { awaiting: ["studio", "lab"], outdated: [] } }))).toBe(
       t("home.awaiting.many", { count: 2 }),
     );
   });
@@ -813,7 +813,7 @@ describe("empty home", () => {
       filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, status: ["working" as const] },
     };
     const text = (overrides: Partial<CensusModel>) =>
-      renderHomeScreen(model({ viewOptions, awaiting: ["studio"], ...overrides }), noActions)
+      renderHomeScreen(model({ viewOptions, unread: { awaiting: ["studio"], outdated: [] }, ...overrides }), noActions)
         .querySelector(".home__empty")?.textContent;
 
     expect(text({})).toContain(t("home.awaiting.one", { computer: "studio" }));
@@ -993,12 +993,40 @@ describe("phone update line", () => {
     screen.querySelector<HTMLButtonElement>(".phone-update__close")?.click();
 
     expect(opened).toEqual(["https://apps.apple.com/app/id6813029287"]);
-    expect(dismissed).toEqual([{ computers: [{ hubId: "h1", computer: "Studio", feature: 2 }] }]);
+    expect(dismissed).toEqual([{ kind: "features", computers: [{ hubId: "h1", computer: "Studio", feature: 2 }] }]);
     expect(screen.querySelector(".phone-update__close")?.getAttribute("aria-label")).toBe(t("common.close"));
   });
 
   it("offers neither button without the actions behind them", () => {
     const line = renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update");
     expect(line?.querySelector("button")).toBeNull();
+  });
+
+  /**
+   * Nothing of a computer whose list this version can't read shows, so the
+   * line says why instead, on every tab and even before the store lists a newer
+   * phone, and keeps Update but not its close.
+   */
+  it("says which computers' sessions this version can't show, and stays", async () => {
+    localStorage.clear();
+    await storeLists("0.0.1");
+    const opened: string[] = [];
+    const unread = { awaiting: [], outdated: [{ hubId: "h3", hubLabel: "Mini" }] };
+    for (const desktop of ["Workspace", "Onchain"]) {
+      const screen = renderHomeScreen(model({ ...TWO_TABS, desktop, unread }), {
+        ...noActions,
+        openLink: (url) => opened.push(url),
+        dismissPhoneUpdate: () => {
+          throw new Error("this line stays");
+        },
+      });
+      const lines = screen.querySelectorAll(".phone-update");
+      expect([...lines].map((line) => line.querySelector(".phone-update__words")?.textContent)).toEqual([
+        `${t("home.phoneUpdate.unreadable.one", { computer: "Mini" })} ${t("home.phoneUpdate.update")}`,
+      ]);
+      expect(screen.querySelector(".phone-update__close")).toBeNull();
+      screen.querySelector<HTMLButtonElement>(".phone-update__update")?.click();
+    }
+    expect(opened).toEqual(["https://apps.apple.com/app/id6813029287", "https://apps.apple.com/app/id6813029287"]);
   });
 });

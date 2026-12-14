@@ -5427,6 +5427,30 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".home__empty-body")?.textContent).toContain(t("연결하지 못했습니다"));
   });
 
+  /**
+   * Its list is in a newer format than this phone reads. Only an update of the
+   * phone reads it, so Home says that, even before the store lists the update,
+   * and neither waits for the computer nor sends the person to pair again.
+   */
+  it("says to update the phone for a computer whose list it can't read", async () => {
+    hubRows = [hubRow()];
+    hubUnreachable = true;
+    hubOpenError = { code: "hub_phone_outdated", message: "newer" };
+    appStoreVersion = packageMetadata.version;
+    const root = await launch();
+
+    expect(root.textContent ?? "").not.toContain("Waiting for");
+    expect(root.querySelector(".phone-update__words")?.textContent).toBe(
+      "This version of Dure can't show the sessions on 맥북. Update",
+    );
+    expect(root.querySelector(".phone-update__close")).toBeNull();
+    // Its sessions may be running: the empty screen does not say there are none.
+    expect(root.querySelector(".home__empty-body")?.textContent).toContain(
+      "Sessions appear here once Dure on this phone is updated.",
+    );
+    expect(root.querySelector(".home__empty")?.textContent).not.toContain("No sessions are running");
+  });
+
   it("says once that a computer has features this version can't show, until it serves newer ones", async () => {
     hubRows = [hubRow()];
     hubNewerPhoneFeature = 2;

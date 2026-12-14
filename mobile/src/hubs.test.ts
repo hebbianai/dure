@@ -56,8 +56,8 @@ describe("unreadHubs", () => {
   const answered = { "SHA256:a": { sessions: [] } };
 
   it("names the paired computers that have not listed their sessions yet", () => {
-    expect(unreadHubs(hubs, answered, {})).toEqual({ awaiting: ["lab", "studio"], lost: false });
-    expect(unreadHubs([], {}, {})).toEqual({ awaiting: [], lost: false });
+    expect(unreadHubs(hubs, answered, {})).toEqual({ awaiting: ["lab", "studio"], lost: false, outdated: [] });
+    expect(unreadHubs([], {}, {})).toEqual({ awaiting: [], lost: false, outdated: [] });
   });
 
   /** Waiting for one of these would promise an answer that never comes. */
@@ -66,11 +66,30 @@ describe("unreadHubs", () => {
       expect(unreadHubs(hubs, answered, { "SHA256:b": code })).toEqual({
         awaiting: ["studio"],
         lost: true,
+        outdated: [],
       });
     }
     expect(unreadHubs(hubs, answered, { "SHA256:b": "hub_computer_offline" }).lost).toBe(false);
     // What it once answered still stands.
     expect(unreadHubs(hubs, answered, { "SHA256:a": "hub_not_this_machine" }).lost).toBe(false);
+  });
+
+  /**
+   * Its list is in a newer format than this phone reads: only an update ends
+   * that, so Home names it in the update line, never in Waiting for, and not as
+   * one to pair again. One that listed before stays listed as it was.
+   */
+  it("names a computer this version can't read for the update line instead", () => {
+    const outdated = { "SHA256:b": "hub_phone_outdated", "SHA256:a": "hub_phone_outdated" };
+
+    expect(unreadHubs(hubs, answered, outdated)).toEqual({
+      awaiting: ["studio"],
+      lost: false,
+      outdated: [
+        { hubId: "SHA256:a", hubLabel: "answered" },
+        { hubId: "SHA256:b", hubLabel: "lab" },
+      ],
+    });
   });
 });
 

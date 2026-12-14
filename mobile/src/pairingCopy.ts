@@ -1,6 +1,7 @@
 /** What the phone says about how a pairing went. */
 
 import { isCommandError } from "./commandError";
+import { PHONE_OUTDATED } from "./hubs";
 import { t } from "./i18n";
 import type { CommandError, HubProbe } from "./ipc";
 import type { Notice, ToastModel } from "./toast";
@@ -35,7 +36,8 @@ export function describePairingError(error: unknown): Notice {
  *
  * Servers that could not be added are a failure: nothing adds them later. A
  * session list that has not loaded is not one, because the app keeps asking for
- * it and Home says so too (`unreadHubs`). So a failure is said alone.
+ * it and Home says so too (`unreadHubs`). So a failure is said alone. A list
+ * this version can't read says to update the phone: asking again won't read it.
  */
 export function pairedNotice(probe: HubProbe): ToastModel | undefined {
   if (probe.direct_pairing_error) {
@@ -46,9 +48,12 @@ export function pairedNotice(probe: HubProbe): ToastModel | undefined {
     return { tone: "destructive", title: t("이 기기가 쓸 수 없는 서버 {count}대", { count: refused }) };
   }
   if (probe.list_error) {
+    const outdated = probe.list_error.code === PHONE_OUTDATED;
     return {
       tone: "neutral",
-      title: t("pairing.notice.listUnread", { computer: probe.box_label }),
+      title: t(outdated ? "pairing.notice.phoneOutdated" : "pairing.notice.listUnread", {
+        computer: probe.box_label,
+      }),
       detail: probe.list_error.code,
     };
   }
