@@ -600,6 +600,17 @@ fn start(behaviour: Behaviour) -> Fixture {
 }
 
 fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
+    let connections = if matches!(behaviour, Behaviour::CatalogWithShippedSessionFacts) {
+        2
+    } else {
+        1
+    };
+    serve(behaviour, delays, connections)
+}
+
+/// Serves `connections` connections, each until its client hangs up, at the
+/// same time as a real sshd would.
+fn serve(behaviour: Behaviour, delays: GatewayDelays, connections: usize) -> Fixture {
     let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
     let host_fingerprint = host_key
         .public_key()
@@ -650,13 +661,8 @@ fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
                     observed: server_observed,
                     delays,
                 };
-                let connection_count =
-                    if matches!(behaviour, Behaviour::CatalogWithShippedSessionFacts) {
-                        2
-                    } else {
-                        1
-                    };
-                for _ in 0..connection_count {
+                let mut sessions = tokio::task::JoinSet::new();
+                for _ in 0..connections {
                     let (stream, _peer) = listener.accept().await.expect("expected connection");
                     let session =
                         russh::server::run_stream(config.clone(), stream, server.new_client(None))
@@ -664,8 +670,11 @@ fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
                             .expect("server session");
                     // Runs until the client hangs up, which is what keeps the
                     // channel alive for the duration of the test.
-                    let _ = session.await;
+                    sessions.spawn(async move {
+                        let _ = session.await;
+                    });
                 }
+                while sessions.join_next().await.is_some() {}
             });
         })
         .expect("server thread");
@@ -763,6 +772,29 @@ fn channels_to_the_same_box_share_one_connection() {
         .expect("not a clean close");
     assert_eq!(decoded.frame(), &frame);
     assert_eq!(fixture.observed.connections.load(Ordering::Acquire), 1);
+}
+
+/// A pooled connection is reused only for the key it authenticated with: a
+/// second key to the same user on the same box opens its own connection.
+#[test]
+fn a_second_key_to_the_same_user_and_box_gets_its_own_connection() {
+    let fixture = serve(Behaviour::Echo, GatewayDelays::default(), 2);
+    let config = config_for(&fixture, &fixture.host_fingerprint);
+    let other_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("other key");
+    let mut other = config.clone();
+    other.authentication = SshAuthentication::PrivateKey {
+        openssh_pem: other_key
+            .to_openssh(ssh_key::LineEnding::LF)
+            .expect("other key encodes")
+            .to_string(),
+        passphrase: None,
+    };
+
+    let _first = SshExecDialer::open_halves(config.clone()).expect("first key's channel");
+    let _again = SshExecDialer::open_halves(config).expect("first key's second channel");
+    assert_eq!(fixture.observed.connections.load(Ordering::Acquire), 1);
+    let _second = SshExecDialer::open_halves(other).expect("second key's channel");
+    assert_eq!(fixture.observed.connections.load(Ordering::Acquire), 2);
 }
 
 #[test]
