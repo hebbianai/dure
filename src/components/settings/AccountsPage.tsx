@@ -578,7 +578,12 @@ export function AccountsPage({
 										<p className="max-w-[600px] text-xs text-muted-foreground">
 											{manageable
 												? t("settings.accounts.separationSupported")
-												: t("settings.accounts.separationUnsupported")}
+												: // Its accounts run only through Dure's POSIX launcher.
+													PROVIDERS[provider].accountsThroughDure
+													? t("settings.accounts.separationNeedsPosix", {
+															label: PROVIDERS[provider].label,
+														})
+													: t("settings.accounts.separationUnsupported")}
 										</p>
 									</div>
 									{manageable ? (

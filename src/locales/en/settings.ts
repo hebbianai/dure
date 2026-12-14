@@ -461,6 +461,7 @@ export const settingsEnglishTranslations = {
 	"settings.providers.capability.group.run": "Run",
 	"settings.providers.capability.group.setup": "Setup",
 	"settings.accounts.separationUnsupported": "This provider does not support account separation, so this device's system login is used as-is.",
+	"settings.accounts.separationNeedsPosix": "{label} accounts need macOS or Linux for now, so this device's system login is used as-is.",
 	"settings.accounts.rename": "Rename",
 	"settings.appearance.scheme.import.duplicateId": "This id is already in use: {id}. Change the id in the JSON and try again.",
 	"settings.notifications.status.alreadyHandled": "This notification event was already handled.",

@@ -458,6 +458,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.capability.group.run": "运行",
 	"settings.providers.capability.group.setup": "设置",
 	"settings.accounts.separationUnsupported": "此提供商不支持账户隔离，将直接使用此设备的系统登录。",
+	"settings.accounts.separationNeedsPosix": "{label} 账号目前仅支持 macOS 和 Linux，因此直接使用此设备的系统登录。",
 	"settings.accounts.rename": "重命名",
 	"settings.appearance.scheme.import.duplicateId": "此 id 已被使用：{id}。请修改 JSON 中的 id 后重试。",
 	"settings.notifications.status.alreadyHandled": "此通知事件已处理。",

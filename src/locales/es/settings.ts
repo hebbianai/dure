@@ -459,6 +459,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.capability.group.run": "Ejecución",
 	"settings.providers.capability.group.setup": "Configuración",
 	"settings.accounts.separationUnsupported": "Este proveedor no admite la separación de cuentas; se usa el inicio de sesión del sistema de este dispositivo tal cual.",
+	"settings.accounts.separationNeedsPosix": "Las cuentas de {label} necesitan macOS o Linux por ahora, así que se usa tal cual el inicio de sesión del sistema de este dispositivo.",
 	"settings.accounts.rename": "Cambiar nombre",
 	"settings.appearance.scheme.import.duplicateId": "Este id ya está en uso: {id}. Cambie el id en el JSON e inténtelo de nuevo.",
 	"settings.notifications.status.alreadyHandled": "Este evento de notificación ya se procesó.",

@@ -458,6 +458,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.capability.group.run": "실행",
 	"settings.providers.capability.group.setup": "설정",
 	"settings.accounts.separationUnsupported": "이 제공업체는 계정 분리를 지원하지 않아 이 기기의 시스템 로그인을 그대로 사용합니다.",
+	"settings.accounts.separationNeedsPosix": "{label} 계정은 아직 macOS와 Linux에서만 쓸 수 있어, 이 기기의 시스템 로그인을 그대로 사용합니다.",
 	"settings.accounts.rename": "이름 변경",
 	"settings.appearance.scheme.import.duplicateId": "이미 사용 중인 id입니다: {id}. JSON의 id를 바꿔 다시 시도해주세요.",
 	"settings.notifications.status.alreadyHandled": "이미 처리한 알림 이벤트입니다.",

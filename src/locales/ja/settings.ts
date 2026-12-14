@@ -458,6 +458,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.capability.group.run": "実行",
 	"settings.providers.capability.group.setup": "セットアップ",
 	"settings.accounts.separationUnsupported": "このプロバイダーはアカウント分離に対応していないため、この端末のシステムログインをそのまま使用します。",
+	"settings.accounts.separationNeedsPosix": "{label} のアカウントは現在 macOS と Linux でのみ使えるため、このデバイスのシステムログインをそのまま使います。",
 	"settings.accounts.rename": "名前を変更",
 	"settings.appearance.scheme.import.duplicateId": "この id は既に使用されています: {id}。JSON 内の id を変更して再試行してください。",
 	"settings.notifications.status.alreadyHandled": "この通知イベントは処理済みです。",
