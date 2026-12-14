@@ -355,7 +355,9 @@ impl DureBackendTransportState {
             let handshake_failed = parsed.as_ref().is_err_and(|error| {
                 matches!(
                     error.code.as_str(),
-                    "backend_transport_malformed_response" | "backend_transport_handshake_mismatch"
+                    "backend_transport_malformed_response"
+                        | "backend_transport_handshake_mismatch"
+                        | BACKEND_REPLACED_CODE
                 )
             });
             if handshake_failed {

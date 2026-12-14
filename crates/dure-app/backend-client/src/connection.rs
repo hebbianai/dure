@@ -1,7 +1,9 @@
 //! One persistent connection to a backend: its local socket, or an SSH child
 //! running the backend's gateway, with bounded request and response frames.
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
+
+use dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -20,7 +22,39 @@ pub enum PersistentConnection {
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
         materials: Option<ssh_references::PinnedSshReferences>,
+        /// Whether the child runs the host's gateway, whose exit status can
+        /// say that the backend the profile pins was replaced.
+        gateway: bool,
     },
+}
+
+/// How long an SSH child that closed its output has to report how it ended.
+const ENDED_STATUS_WAIT: Duration = Duration::from_secs(1);
+
+/// The error for an SSH child that ended with `status`, when it is known: the
+/// gateway's own status for a replaced backend, or a failed connection.
+fn ssh_ended(
+    status: Option<ExitStatus>,
+    gateway: bool,
+    message: &str,
+) -> DureBackendTransportError {
+    if gateway
+        && status.and_then(|status| status.code()) == Some(BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1)
+    {
+        DureBackendTransportError::backend_replaced()
+    } else {
+        DureBackendTransportError::new("backend_transport_ssh_failed", message)
+    }
+}
+
+/// How `child` ended, once it has.
+fn ended_status(child: &mut Child) -> Result<Option<ExitStatus>, DureBackendTransportError> {
+    child.try_wait().map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_ssh_failed",
+            "the SSH backend process could not be observed",
+        )
+    })
 }
 
 pub fn verify_local_backend_peer_uid(uid: u32) -> Result<(), DureBackendTransportError> {
@@ -116,7 +150,7 @@ impl PersistentConnection {
                 verify_local_backend_peer(&stream)?;
                 Ok(Self::Local(BufReader::new(stream)))
             }
-            ProfileTransport::Ssh { .. } => {
+            ProfileTransport::Ssh { endpoint, .. } => {
                 let references = selected.ssh_references.as_ref().ok_or_else(|| {
                     DureBackendTransportError::new(
                         "backend_transport_reference_unavailable",
@@ -161,6 +195,7 @@ impl PersistentConnection {
                     stdin,
                     stdout: BufReader::new(stdout),
                     materials: Some(materials),
+                    gateway: matches!(endpoint, ProfileEndpoint::UnixSocket { .. }),
                 })
             }
             _ => Err(DureBackendTransportError::new(
@@ -203,19 +238,16 @@ impl PersistentConnection {
                     )
                 })
             }
-            Self::Ssh { child, stdin, .. } => {
-                if child
-                    .try_wait()
-                    .map_err(|_| {
-                        DureBackendTransportError::new(
-                            "backend_transport_ssh_failed",
-                            "the SSH backend process could not be observed",
-                        )
-                    })?
-                    .is_some()
-                {
-                    return Err(DureBackendTransportError::new(
-                        "backend_transport_ssh_failed",
+            Self::Ssh {
+                child,
+                stdin,
+                gateway,
+                ..
+            } => {
+                if let Some(status) = ended_status(child)? {
+                    return Err(ssh_ended(
+                        Some(status),
+                        *gateway,
                         "the SSH backend process exited",
                     ));
                 }
@@ -242,36 +274,36 @@ impl PersistentConnection {
                 child,
                 stdin: _,
                 stdout,
+                gateway,
                 ..
             } => {
-                if child
-                    .try_wait()
-                    .map_err(|_| {
-                        DureBackendTransportError::new(
-                            "backend_transport_ssh_failed",
-                            "the SSH backend process could not be observed",
-                        )
-                    })?
-                    .is_some()
-                {
-                    return Err(DureBackendTransportError::new(
-                        "backend_transport_ssh_failed",
+                if let Some(status) = ended_status(child)? {
+                    return Err(ssh_ended(
+                        Some(status),
+                        *gateway,
                         "the SSH backend process exited",
                     ));
                 }
-                read_bounded_line(stdout).await.map_err(|error| {
-                    if matches!(
-                        error.code.as_str(),
-                        "backend_transport_eof" | "backend_transport_unavailable"
-                    ) {
-                        DureBackendTransportError::new(
-                            "backend_transport_ssh_failed",
+                match read_bounded_line(stdout).await {
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "backend_transport_eof" | "backend_transport_unavailable"
+                        ) =>
+                    {
+                        // Its output closed: wait briefly for how it ended.
+                        let status = tokio::time::timeout(ENDED_STATUS_WAIT, child.wait())
+                            .await
+                            .ok()
+                            .and_then(Result::ok);
+                        Err(ssh_ended(
+                            status,
+                            *gateway,
                             "the SSH backend connection ended unexpectedly",
-                        )
-                    } else {
-                        error
+                        ))
                     }
-                })
+                    read => read,
+                }
             }
         }
     }

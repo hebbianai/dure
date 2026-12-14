@@ -132,7 +132,8 @@ fn one_update_of_a_backend_at_a_time() {
 fn the_profile_id_is_one_token() {
     for id in ["", "-x", "vm 1", "vm;1", &"v".repeat(129)] {
         assert_eq!(
-            update_command(
+            backend_command(
+                BackendAction::Update,
                 Path::new("/bin/dure"),
                 "stable",
                 Path::new("/app/.dure"),
@@ -145,19 +146,29 @@ fn the_profile_id_is_one_token() {
             "{id}"
         );
     }
-    let command = update_command(
-        Path::new("/bin/dure"),
-        "beta",
-        Path::new("/app/.dure"),
-        "vm-1",
-    )
-    .unwrap();
-    assert_eq!(command.arguments(), ["backend", "update", "vm-1", "--json"]);
+    for (action, subcommand) in [
+        (BackendAction::Update, "update"),
+        (BackendAction::Repin, "repin"),
+    ] {
+        let command = backend_command(
+            action,
+            Path::new("/bin/dure"),
+            "beta",
+            Path::new("/app/.dure"),
+            "vm-1",
+        )
+        .unwrap();
+        assert_eq!(
+            command.arguments(),
+            ["backend", subcommand, "vm-1", "--json"]
+        );
+    }
 }
 
 #[test]
 fn the_cli_reads_the_catalog_the_app_shows() {
-    let command = update_command(
+    let command = backend_command(
+        BackendAction::Repin,
         Path::new("/bin/dure"),
         "beta",
         Path::new("/app/.dure"),
@@ -198,4 +209,38 @@ fn a_stage_line_split_across_reads_is_passed_on_once_whole() {
         }]
     );
     assert_eq!(result.unwrap_err().code, "backend_install_host_failed");
+}
+
+#[test]
+fn a_repin_answers_once_the_profile_pins_the_backend_running_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.repin","destination":"dure@vm:22","previousGeneration":"local-v1-a","profile":{}}"#;
+    assert_eq!(repin_backend(&fake_cli(dir.path(), "", report, 0)), Ok(()));
+}
+
+#[test]
+fn a_repin_refusal_keeps_the_cli_code_and_a_mismatched_answer_is_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_repin_other_backend","message":"that host now runs another backend"}}"#;
+    assert_eq!(
+        repin_backend(&fake_cli(dir.path(), "", refused, 2)),
+        Err(refusal(
+            "backend_profiles_repin_other_backend",
+            "that host now runs another backend"
+        ))
+    );
+    let pinned = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.repin","profile":{}}"#;
+    for (stdout, code) in [
+        (pinned, 2),
+        (refused, 0),
+        ("Usage: dure backend repin <ID> [--json]", 1),
+    ] {
+        assert_eq!(
+            repin_backend(&fake_cli(dir.path(), "", stdout, code))
+                .unwrap_err()
+                .code,
+            "backend_update_failed",
+            "{stdout}"
+        );
+    }
 }
