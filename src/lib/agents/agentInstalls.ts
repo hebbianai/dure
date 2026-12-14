@@ -78,6 +78,20 @@ export async function detectInstalledProviders(
   return PROVIDER_IDS.filter((id) => found.has(id));
 }
 
+let latestRefresh = 0;
+
+/** Detect again and publish the result app-wide — menus, Add Agent and
+ *  Settings all read it. Only the newest refresh publishes, so a slow one
+ *  started before an install cannot overwrite what the install added; a failed
+ *  one keeps the last published list. */
+export async function refreshInstalledProviders(): Promise<void> {
+  const refresh = ++latestRefresh;
+  const providers = await detectInstalledProviders().catch(() => undefined);
+  if (providers && refresh === latestRefresh) {
+    useStore.getState().setInstalledAgents(providers);
+  }
+}
+
 /** The rollout catalog includes uninstalled providers for SSH and setup offers. */
 export function visibleProviders(): Provider[] {
   return providersForInterfaceMode(

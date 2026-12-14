@@ -2,10 +2,15 @@ import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
-import type { ProviderInstallCommand } from "@/lib/agents/providerInstallCommand";
+import {
+	NODE_NPM_INSTALL_GUIDE,
+	type ProviderInstallCommand,
+	providerInstallUsesNpm,
+} from "@/lib/agents/providerInstallCommand";
 import { Disclosure } from "@/components/ui/disclosure";
 import { t } from "@/lib/i18n";
 import { errorMessage } from "@/lib/payloadGuards";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { PROVIDERS } from "@/types";
 
 const writeToClipboard = (text: string) => navigator.clipboard.writeText(text);
@@ -17,8 +22,10 @@ export interface ProviderSetupFailure {
 
 export function ProviderInstallGuidance({
 	failure,
+	onInstall,
 }: {
 	failure: ProviderSetupFailure | null;
+	onInstall?: (entry: ProviderInstallCommand) => void;
 }) {
 	if (!failure) return null;
 	return (
@@ -37,14 +44,56 @@ export function ProviderInstallGuidance({
 					<p className="text-muted-foreground">
 						{t("agents.add.installationGuideHint")}
 					</p>
-					<ProviderInstallCommandRow entry={failure.guide} />
+					<ProviderInstallList entries={[failure.guide]} onInstall={onInstall} />
 				</Disclosure>
 			)}
 		</div>
 	);
 }
 
-/** The same command can be copied in a retained form or executed by onboarding. */
+/** Install rows for missing CLIs, with the Node.js and npm note when one of
+ *  them installs through npm. Onboarding, Add Agent and Settings render this. */
+export function ProviderInstallList({
+	entries,
+	onInstall,
+}: {
+	entries: readonly ProviderInstallCommand[];
+	onInstall?: (entry: ProviderInstallCommand) => void;
+}) {
+	const npmProviders = entries
+		.filter((entry) => providerInstallUsesNpm(entry.provider))
+		.map((entry) => PROVIDERS[entry.provider].label);
+	return (
+		<div className="flex w-full flex-col gap-1" data-selectable>
+			{entries.map((entry) => (
+				<ProviderInstallCommandRow
+					key={entry.provider}
+					entry={entry}
+					onInstall={onInstall}
+				/>
+			))}
+			{npmProviders.length > 0 && (
+				<div className="flex flex-wrap items-center gap-x-2 pt-2 text-xs text-muted-foreground">
+					<p>
+						{t("onboarding.install.npmRequired", {
+							providers: npmProviders.join(", "),
+						})}
+					</p>
+					<Button
+						variant="link"
+						size="sm"
+						className="h-auto px-0 text-xs"
+						onClick={() => void openExternalUrl(NODE_NPM_INSTALL_GUIDE)}
+					>
+						{t("onboarding.install.nodeSetup")}
+					</Button>
+				</div>
+			)}
+		</div>
+	);
+}
+
+/** The same command can be copied, or run in a visible pane with `onInstall`. */
 export function ProviderInstallCommandRow({
 	entry,
 	onInstall,

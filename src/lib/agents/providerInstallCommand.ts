@@ -170,6 +170,20 @@ const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 	"qwen-code": { npmPackage: "@qwen-code/qwen-code@latest" },
 };
 
+/** The verified installers for shown providers whose CLI was not detected —
+ *  the "install another agent" list onboarding and Settings render. */
+export function missingProviderInstallCommands(
+	visible: readonly Provider[],
+	installed: readonly Provider[],
+	platform: DesktopPlatform = detectDesktopPlatform(),
+): ProviderInstallCommand[] {
+	return INSTALLABLE_PROVIDER_IDS.flatMap((provider) => {
+		if (!visible.includes(provider) || installed.includes(provider)) return [];
+		const command = providerInstallCommand(provider, platform);
+		return command ? [{ provider, command }] : [];
+	});
+}
+
 export function providerInstallUsesNpm(provider: Provider): boolean {
 	return COMMANDS[provider]?.npmPackage !== undefined;
 }

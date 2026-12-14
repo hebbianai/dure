@@ -363,6 +363,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.status.title": "系统发送状态",
 	"settings.stats.activity.agentsStarted": "已启动的代理",
 	"settings.providers.cli.unusable": "无法运行",
+	"settings.providers.install.title": "其他智能体",
+	"settings.providers.install.desc": "在此电脑上未找到。点击“安装”会在终端 pane 中运行其官方安装程序。",
 	"settings.providers.cliUpdate.unknownChannel": "有可用更新（{version}），但未能识别安装方式，不会自动执行。请按官方文档手动更新：",
 	"settings.providers.cliUpdate.unchanged": "命令执行成功，但检测到的版本仍是 {version}。可能该渠道尚未发布新版本，或有另一个安装在 PATH 中遮盖了它：",
 	"settings.providers.cliUpdate.planChanged": "自上次检查后安装状态已变化 — 请确认刷新后的命令并重试。",

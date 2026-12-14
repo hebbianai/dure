@@ -28,7 +28,7 @@ import {
   openAgentPanelOnDesktop,
   withDesktopDockview,
 } from "@/lib/workspace/dock";
-import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
+import { openCommandTerminalOn, openCommandTerminalPanel } from "@/lib/workspace/dock/openCommandTerminal";
 import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { presentingWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { planSetupLaunch, setupShellCommand, type SetupLaunch } from "@/lib/agents/setupRun";
@@ -66,7 +66,8 @@ import {
 import { spawnFailureMessage } from "@/lib/sessions/launch/spawnFailure";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { ProviderInstallGuidance, type ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
-import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
+import { type ProviderInstallCommand, providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
+import { providerInstallPane } from "@/lib/agents/providerInstallPane";
 import { HostRail } from "./HostRail";
 import { LocationSection } from "./LocationSection";
 import { Button } from "@/components/ui/button";
@@ -654,6 +655,12 @@ export function AddAgentBody({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // The installer pane must be usable, not hidden behind this modal.
+  const installProvider = (entry: ProviderInstallCommand) => {
+    openCommandTerminalPanel(desktopId ?? activeSpaceId, providerInstallPane(entry));
+    onClose();
+  };
+
   const loginCreation = isRemoteCredentialUnavailable(error)
     ? directCreationRef.current
     : null;
@@ -862,7 +869,7 @@ export function AddAgentBody({
                 {t("agents.account.loginOnHost")}
               </Button>
             </div>
-          ) : <ProviderInstallGuidance failure={failure} />}
+          ) : <ProviderInstallGuidance failure={failure} onInstall={installProvider} />}
         </div>
 
         {/* 2256:29082 — 오른쪽 정렬 기본 버튼 + ⌘↵ */}

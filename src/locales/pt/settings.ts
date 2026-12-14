@@ -364,6 +364,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.status.title": "Status de entrega do sistema",
 	"settings.stats.activity.agentsStarted": "Agents iniciados",
 	"settings.providers.cli.unusable": "Não é possível executar",
+	"settings.providers.install.title": "Outros agentes",
+	"settings.providers.install.desc": "Não encontrados neste computador. Instalar executa o instalador oficial em um pane de terminal.",
 	"settings.providers.cliUpdate.unknownChannel": "Atualização disponível ({version}), mas o método de instalação não foi reconhecido — atualize manualmente pela documentação oficial:",
 	"settings.providers.cliUpdate.unchanged": "O comando terminou bem, mas a versão detectada continua {version}. O canal pode ainda não ter a nova versão, ou outra instalação a esconde no PATH:",
 	"settings.providers.cliUpdate.planChanged": "A instalação mudou desde a verificação — revise o comando atualizado e tente novamente.",

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   availableProviders,
   detectInstalledProviders,
+  refreshInstalledProviders,
   useAvailableProviders,
   useQuickStartProviders,
 } from "@/lib/agents/agentInstalls";
@@ -130,6 +131,44 @@ describe("detectInstalledProviders", () => {
 
     await expect(detectInstalledProviders("linux")).resolves.toContain("codex");
     expect(mocks.runShell).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("refreshInstalledProviders", () => {
+  const readyFor = (ready: readonly Provider[]) =>
+    mocks.providerPreflight.mockImplementation(async ({ provider }) => ({
+      provider,
+      executable: ready.includes(provider),
+      ready: ready.includes(provider),
+    }));
+
+  it("publishes a fresh detection to every surface that reads the store", async () => {
+    readyFor(["codex", "gemini"]);
+    await refreshInstalledProviders();
+    expect(useStore.getState().installedAgents).toEqual(["codex", "gemini"]);
+  });
+
+  it("lets only the newest refresh publish, so an older one cannot undo an install", async () => {
+    let releaseOlder!: (home: string) => void;
+    mocks.homeDir.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        releaseOlder = resolve;
+      }),
+    );
+    const older = refreshInstalledProviders();
+    readyFor(["codex", "gemini"]);
+    await refreshInstalledProviders();
+    readyFor(["codex"]);
+    releaseOlder("C:\\Users\\me");
+    await older;
+    expect(useStore.getState().installedAgents).toEqual(["codex", "gemini"]);
+  });
+
+  it("keeps the last published list when detection fails", async () => {
+    useStore.setState({ installedAgents: ["codex"] });
+    mocks.homeDir.mockRejectedValueOnce(new Error("no home"));
+    await refreshInstalledProviders();
+    expect(useStore.getState().installedAgents).toEqual(["codex"]);
   });
 });
 

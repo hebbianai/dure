@@ -8,19 +8,14 @@ import {
 import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { ProviderInstallCommandRow } from "@/components/agents/ProviderInstallCommandRow";
+import { ProviderInstallList } from "@/components/agents/ProviderInstallCommandRow";
 import { AgentLaunchPreferences } from "@/components/settings/AgentLaunchPreferences";
 import { OnboardingHero } from "@/components/onboarding/OnboardingHero";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-	NODE_NPM_INSTALL_GUIDE,
-	type ProviderInstallCommand,
-	providerInstallUsesNpm,
-} from "@/lib/agents/providerInstallCommand";
+import type { ProviderInstallCommand } from "@/lib/agents/providerInstallCommand";
 import { t } from "@/lib/i18n";
 import type { OnboardingStep } from "@/lib/onboarding/onboardingSteps";
-import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 
@@ -133,9 +128,6 @@ export function OnboardingFolderStart({
 		? installedProviders
 		: installedProviders.slice(0, COLLAPSED_AGENT_BADGES);
 	const hiddenCount = installedProviders.length - shownProviders.length;
-	const npmProviders = missingCommands
-		.filter((entry) => providerInstallUsesNpm(entry.provider))
-		.map((entry) => PROVIDERS[entry.provider].label);
 
 	const actionBar = (
 		<div className="flex items-center justify-between gap-4">
@@ -247,34 +239,10 @@ export function OnboardingFolderStart({
 									</div>
 								) : null}
 								{missingCommands.length > 0 ? (
-									<div className="flex w-full flex-col gap-1" data-selectable>
-										{missingCommands.map((entry) => (
-											<ProviderInstallCommandRow
-												key={entry.provider}
-												entry={entry}
-												onInstall={onInstallProvider}
-											/>
-										))}
-										{npmProviders.length > 0 && (
-											<div className="flex flex-wrap items-center gap-x-2 pt-2 text-xs text-muted-foreground">
-												<p>
-													{t("onboarding.install.npmRequired", {
-														providers: npmProviders.join(", "),
-													})}
-												</p>
-												<Button
-													variant="link"
-													size="sm"
-													className="h-auto px-0 text-xs"
-													onClick={() =>
-														void openExternalUrl(NODE_NPM_INSTALL_GUIDE)
-													}
-												>
-													{t("onboarding.install.nodeSetup")}
-												</Button>
-											</div>
-										)}
-									</div>
+									<ProviderInstallList
+										entries={missingCommands}
+										onInstall={onInstallProvider}
+									/>
 								) : null}
 							</div>
 						) : null}

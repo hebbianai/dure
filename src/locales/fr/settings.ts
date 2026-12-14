@@ -364,6 +364,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.status.title": "État de livraison du système",
 	"settings.stats.activity.agentsStarted": "Agents démarrés",
 	"settings.providers.cli.unusable": "Impossible à exécuter",
+	"settings.providers.install.title": "Autres agents",
+	"settings.providers.install.desc": "Introuvables sur cet ordinateur. Installer exécute leur programme d’installation officiel dans un pane de terminal.",
 	"settings.providers.cliUpdate.unknownChannel": "Mise à jour disponible ({version}), mais la méthode d'installation n'a pas été reconnue — mettez à jour manuellement via la documentation officielle :",
 	"settings.providers.cliUpdate.unchanged": "La commande a réussi, mais la version détectée reste {version}. Le canal n'a peut-être pas encore la nouvelle version, ou une autre installation la masque dans PATH :",
 	"settings.providers.cliUpdate.planChanged": "L'installation a changé depuis la vérification — vérifiez la commande actualisée et réessayez.",
