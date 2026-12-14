@@ -2353,6 +2353,9 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     command.env(HMUX_HOST_INSTANCE_ID_ENV, &host_instance_id);
     command.env(HMUX_TERMINAL_EPOCH_ENV, &terminal_epoch);
     provider_exit_diagnostic::offer(exit_diagnostic_file.as_ref(), &mut command);
+    // Made before the provider, so failing to make it leaves no provider to
+    // clean up. Its pipe is close-on-exec, so the provider does not keep it.
+    let pty_input_serial = pty_io::InputSerial::new()?;
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
     if let Some(gate) = provider_gate.as_mut() {
@@ -2546,7 +2549,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         pty_fd,
         pty_io: Mutex::new(pty_io::PtyIo::new(reader, writer)),
         terminal_mutation_stopped: AtomicBool::new(false),
-        pty_input_serial: Mutex::new(()),
+        pty_input_serial,
         controller_submit: Mutex::new(controller_input::SubmitScanner::default()),
         pty_master: Mutex::new(master),
         controller: Mutex::new(None),
@@ -3002,7 +3005,7 @@ struct ServerState {
     /// The terminal model failed an output mutation in this provider epoch:
     /// later PTY output is drained without it.
     terminal_mutation_stopped: AtomicBool,
-    pty_input_serial: Mutex<()>,
+    pty_input_serial: pty_io::InputSerial,
     /// Tracks accepted controller input for submit keystrokes: only a submit
     /// asserts working(ControllerInput). A typed-but-unsubmitted draft used to
     /// pin activity=working with no TTL and no demotion path (the same-seq
@@ -3265,7 +3268,8 @@ impl ServerState {
         // or conversation-fenced stop can cancel that input at its next step.
         let input = if expected_quiescence.is_some() {
             Some(
-                pty_io::try_lock_input(&self.pty_input_serial)
+                self.pty_input_serial
+                    .try_lock()
                     .ok_or(OperationReceiptReason::AgentRuntimeChanged)?,
             )
         } else {
@@ -3981,7 +3985,7 @@ impl ServerState {
         // The main loop receives termination before this barrier. A
         // nonblocking PTY write observes the state transition and releases
         // promptly even when the provider stopped reading.
-        let _input = self.pty_input_serial.lock();
+        let _input = self.pty_input_serial.lock("termination barrier");
         let _writer = self.pty_io.lock();
         let _master = self.pty_master.lock();
         let _host = self.host.lock();

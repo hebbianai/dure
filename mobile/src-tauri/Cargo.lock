@@ -1270,8 +1270,8 @@ dependencies = [
  "hmux-host",
  "hmux-ssh-transport",
  "jni",
+ "libc",
  "ndk-context",
- "nix",
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
@@ -2964,7 +2964,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
- "memoffset",
 ]
 
 [[package]]
