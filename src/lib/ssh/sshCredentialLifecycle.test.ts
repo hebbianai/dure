@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	sshSecretCopy: vi.fn(),
 	sshSecretSet: vi.fn(),
 	takeBackSshHostKeys: vi.fn(async (_hostId: string, _how: { removed: boolean }) => 0),
+	markSshHostRegistered: vi.fn(async (_hostId: string) => {}),
 }));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
@@ -27,6 +28,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 vi.mock("@/lib/ssh/sshHostTrust", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ssh/sshHostTrust")>()),
 	takeBackSshHostKeys: mocks.takeBackSshHostKeys,
+	markSshHostRegistered: mocks.markSshHostRegistered,
 }));
 vi.mock("@/lib/persistence/currentDurableProjectionRecovery", () => ({
 	recoverCurrentDurableStoreProjection:
@@ -145,6 +147,9 @@ describe("SSH credential lifecycle", () => {
 		expect(first.host.id).toBe(second.host.id);
 		expect([first.created, second.created]).toEqual([true, false]);
 		expect(durableHosts()).toHaveLength(1);
+		// Only the Host that was created is marked registered: an alias's Host
+		// gets the ID it had before it was removed.
+		expect(mocks.markSshHostRegistered.mock.calls).toEqual([[first.host.id]]);
 	});
 
 	beforeEach(() => {
