@@ -1727,6 +1727,22 @@ mod tests {
         profile_path.join(marker::PROFILE_GENERATION_FILE_NAME.to_str().unwrap())
     }
 
+    /// Returns once a file under `home` changed now is stamped no earlier than
+    /// `unix_ms`, so a marker written or renewed next is too. It asks the file
+    /// system, whose stamps can lag the wall clock.
+    async fn wait_for_file_times_to_reach(home: &Path, unix_ms: u64) {
+        let probe = home.join("file-time-probe");
+        loop {
+            let file = fs::File::create(&probe).unwrap();
+            file.set_modified(std::time::SystemTime::now()).unwrap();
+            let stamped = marker::changed_unix_ms(&file.metadata().unwrap());
+            if u64::try_from(stamped).unwrap() >= unix_ms {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+
     #[tokio::test]
     async fn provider_default_launch_does_not_require_an_ambient_platform_home() {
         let temporary = tempfile::tempdir().unwrap();
@@ -2397,8 +2413,8 @@ mod tests {
         };
         let id_alone = login("acc-profile-a", None);
         let changed_at_ms = || {
-            let marker = fs::metadata(profile_generation_path(&profile_path)).unwrap();
-            u64::try_from(marker.ctime() * 1000 + marker.ctime_nsec() / 1_000_000).unwrap()
+            let metadata = fs::metadata(profile_generation_path(&profile_path)).unwrap();
+            u64::try_from(marker::changed_unix_ms(&metadata)).unwrap()
         };
 
         let first = register().await;
@@ -2433,6 +2449,7 @@ mod tests {
         fs::rename(&profile_path, home.join("accounts/claude-retired")).unwrap();
         owner_directory_at(&profile_path);
         assert_eq!(at_start(&id_alone, Some(started)).await, id_alone);
+        wait_for_file_times_to_reach(home, started).await;
         let second = register().await;
         assert_ne!(second, first);
         assert_eq!(
@@ -2451,6 +2468,7 @@ mod tests {
         // times; registering it again gives the ID the old generation anew.
         fs::rename(&profile_path, home.join("accounts/claude-second")).unwrap();
         fs::rename(home.join("accounts/claude-retired"), &profile_path).unwrap();
+        wait_for_file_times_to_reach(home, restarted).await;
         assert_eq!(register().await, first);
         assert_eq!(
             at_start(&id_alone, Some(restarted)).await,
