@@ -343,21 +343,28 @@ describe("dure send to an Agent its backend found", () => {
       expect(c.f.writes()).toEqual([]);
     });
 
-  it("refuses a Chat agent whose Run chose inbox delivery, which it has no inbox for now", async () => {
-    const c = await command(["chatty", "hello"], { delivery: "inbox" });
-    expect(c.failures).toEqual(["chatty takes dure send only through its durable inbox, as chosen when its Run " +
-      "started, and it runs as a Chat agent now, which has no inbox. Nothing was sent."]);
-    expect(c.sendTracked).not.toHaveBeenCalled();
-    expect(c.f.writes()).toEqual([]);
-  });
+  it.each([["without --track", []], ["with --track", ["--track"]]])(
+    "refuses a Chat agent whose Run chose inbox delivery, which it has no inbox for now, %s", async (_case, track) => {
+      const environment = scratchHome();
+      const c = await command(["chatty", ...track, "hello"], { delivery: "inbox", environment });
+      expect(c.failures).toEqual(["chatty takes dure send only through its durable inbox, as chosen when its Run " +
+        "started, and it runs as a Chat agent now, which has no inbox. Nothing was sent."]);
+      expect(c.sendDelivery).toHaveBeenCalledTimes(1);
+      expect(c.sendTracked).not.toHaveBeenCalled();
+      expect(c.f.writes()).toEqual([]);
+      expect(fs.existsSync(path.join(environment.DURE_HOME, "message-receipts"))).toBe(false);
+    });
 
-  it.each([["chatty"], ["worker"]])("offers --track after %s's delivery choice could not be read", async (target) => {
-    const c = await command([target, "hello"], { delivery: new Error("backend_transport_timeout") });
-    expect(c.failures).toEqual([`Could not read how ${target} takes dure send input: backend_transport_timeout. ` +
-      "Nothing was sent. Retry, or send with --track."]);
-    expect(c.sendTracked).not.toHaveBeenCalled();
-    expect(c.f.writes()).toEqual([]);
-  });
+  it.each([
+    ["chatty", [], "Retry."], ["chatty", ["--track"], "Retry."], ["worker", [], "Retry, or send with --track."],
+  ])("offers --track after %s's delivery choice could not be read only where it skips that read (%j)",
+    async (target, track, advice) => {
+      const c = await command([target, ...track, "hello"], { delivery: new Error("backend_transport_timeout") });
+      expect(c.failures).toEqual([`Could not read how ${target} takes dure send input: backend_transport_timeout. ` +
+        `Nothing was sent. ${advice}`]);
+      expect(c.sendTracked).not.toHaveBeenCalled();
+      expect(c.f.writes()).toEqual([]);
+    });
 
   it("keeps no tracking file for a tracked message the backend refused", async () => {
     const environment = scratchHome();

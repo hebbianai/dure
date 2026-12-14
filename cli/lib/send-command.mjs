@@ -109,9 +109,10 @@ Tracked send cannot be combined with --no-enter, --idempotency-key, --window-lab
 An Agent whose Run was started with 'dure run --send-delivery inbox' takes dure send only
 through its durable inbox: every send to it is a tracked message, as with --track. Those
 terminal-only options and provider commands such as /compact are refused for it, a target
-without an inbox refuses, and nothing falls back to terminal input. Before each send without
---track, the CLI reads the target's Run records from its backend; if it cannot, nothing is
-sent. The choice belongs to the Run and nothing changes it later. dure send-keys still
+without an inbox refuses, a Chat agent also with --track, and nothing falls back to terminal
+input. Before each send without --track, and each tracked send to a Chat agent, the CLI
+reads the target's Run records from its backend; if it cannot, nothing is sent. The choice
+belongs to the Run and nothing changes it later. dure send-keys still
 writes keys to a terminal.
 When the target's wake is held (unsubmitted input or a turn in progress), the output says
 why; --json reports it as diagnostic. The message stays in the inbox; do not resend.
@@ -304,8 +305,9 @@ function printDelivery(agent, input, opts) {
  * target whose Run chose inbox delivery when it started (send-delivery.mjs).
  * That choice never falls back to terminal input: what has no inbox form is
  * refused, and so is a send whose target's choice cannot be read. A Chat agent
- * its backend found has no inbox: --track sends it conversation input, tracked
- * there (chat-input-tracking.mjs), and what needs an inbox is refused. */
+ * its backend found has no inbox: what needs one is refused, tracked or not, and
+ * otherwise --track sends it conversation input, tracked there
+ * (chat-input-tracking.mjs). */
 async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendDelivery }) {
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
   const chat = typeof agent !== "string" && agent.chat === true;
@@ -314,17 +316,18 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
       `inbox for --replaces. Send without --replaces; dure transcript ${agent.id} shows the conversation. ` +
       "Nothing was sent." };
   }
-  if (track) return chat ? { inbox: false, chatTracked: true } : { inbox: true };
+  if (track && !chat) return { inbox: true };
   let delivery;
   try {
     delivery = await sendDelivery(agent);
   } catch (error) {
-    // --track needs the same backend, so only a readable backend leaves it open.
+    // --track to an inbox needs the same backend, so only a readable backend
+    // leaves it open; a Chat agent's --track reads the same choice.
     if (isSendBackendUnavailable(error)) return { refusal: error.message };
     return { refusal: `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
-      "Retry, or send with --track." };
+      (chat ? "Retry." : "Retry, or send with --track.") };
   }
-  if (delivery !== "inbox") return { inbox: false };
+  if (delivery !== "inbox") return { inbox: false, chatTracked: chat && track };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
   if (chat) return { refusal: `${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.` };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
