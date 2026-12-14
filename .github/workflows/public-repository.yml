@@ -564,9 +564,7 @@ jobs:
     name: Desktop checks
     needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_desktop_checks == 'true' }}
-    # The gate stages the product Hmux runtime sidecar the desktop crate
-    # bundles, and that build links the exact-pin Ghostty core, so it runs on
-    # the same host as the Hmux checks.
+    # The app's macOS code only compiles and runs on a Mac.
     runs-on: macos-15
     # A green run takes about 14 minutes, at most 23; a hang stops here, as in
     # the Hmux job.
@@ -590,47 +588,32 @@ jobs:
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Restore the finished Ghostty VT proof
-        # Building it takes two minutes. The key covers the pin, the recipe and
-        # the builder. The script compares every restored file with the proof's
-        # receipt, and Cargo does so again, headers included, before linking it.
-        id: ghostty-proof
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dure-ghostty-vt/artifacts
-            ${{ runner.temp }}/dure-ghostty-vt/targets
-          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-ghostty-vt-proof.mjs', 'hmux/crates/terminal-core-ghostty/**') }}
-      - name: Restore the pinned Ghostty VT build inputs
-        # The proof script hash-checks these inputs on every run; the cache only
-        # saves the anonymous release download, which times out under load.
-        if: steps.ghostty-proof.outputs.cache-hit != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
-          key: hmux-ghostty-vt-provenance-v2-${{ runner.os }}-${{ runner.arch }}
-      - name: Prepare the pinned Ghostty VT proof
-        # The proof builder compiles with its reviewed Rust baseline.
-        env:
-          DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
+      - name: Stand in for the staged Hmux programs
+        # tauri-build only copies the two programs the app bundles, and no
+        # check here runs them, so CI skips building the runtime (3 minutes).
+        # Each stand-in leaves a mark and fails, and the last step fails on a
+        # mark. `pnpm verify:push:desktop` stages the real programs.
         run: |
-          rustup toolchain install 1.85.0 --profile minimal
-          proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-apple-darwin)"
-          test -d "$proof"
-          printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
-      - name: Keep the finished Ghostty VT proof
-        # Only main's caches are visible to every other run; a copy for each
-        # merge queue entry would push the Rust caches out. On main this job runs
-        # for a direct push, such as the one after a release, and for a dispatch.
-        if: github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dure-ghostty-vt/artifacts
-            ${{ runner.temp }}/dure-ghostty-vt/targets
-          key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
+          runs="$RUNNER_TEMP/hmux-stand-in-runs"
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          test -n "$triple"
+          mkdir -p "$runs" src-tauri/binaries
+          for name in hmux hmux-runtime; do
+            program="src-tauri/binaries/$name-$triple"
+            printf '#!/bin/sh\n: > "%s/%s"\nexit 97\n' "$runs" "$name" > "$program"
+            chmod 755 "$program"
+          done
+          printf 'HMUX_STAND_IN_RUNS=%s\n' "$runs" >> "$GITHUB_ENV"
       - name: Verify the desktop app
-        run: pnpm verify:push:desktop
+        run: pnpm desktop:verify:ci
+      - name: Check that no check ran a stand-in
+        if: ${{ success() || failure() }}
+        run: |
+          ran="$(ls -A "$HMUX_STAND_IN_RUNS")"
+          if [ -n "$ran" ]; then
+            echo "::error::A desktop check ran the stand-in for: $ran. Give that check the real program (pnpm hmux:runtime:stage:dev), or keep it from running one."
+            exit 1
+          fi
 
   relay:
     name: Relay checks
