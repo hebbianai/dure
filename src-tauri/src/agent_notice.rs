@@ -1,38 +1,22 @@
-//! Admission for `dure notify`: the one owner of a notice's text rules and of
-//! each sender's rate limit. The CLI checks the same rules so a mistake is
-//! reported at once; this check is the authoritative one. The limiter lives
-//! for the app process, so reloading the WebView does not reset it.
+//! Admission for `dure notify`: the one owner of a notice's admission in the
+//! app. The text rules are the protocol's (`dure_hub_protocol::notice`) and
+//! each sender's budget is the hub's (`dure_phone_hub::notice`). The CLI checks
+//! the same rules so a mistake is reported at once; this check is the
+//! authoritative one. The limiter lives for the app process, so reloading the
+//! WebView does not reset it.
 //!
 //! A sender is self-declared within the same OS user, as with `dure send`:
 //! the WebView names it by the agent's seat key, or `person` for a command run
 //! outside an agent.
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use dure_hub_protocol::notice::{check_notice_text, NoticeTextRefusal};
+use dure_phone_hub::notice::SenderBudgets;
 use serde::Serialize;
 
-/// The longest notice, in Unicode code points.
-pub const MAX_NOTICE_CODE_POINTS: usize = 280;
-/// Notices a sender may send at once before the refill paces it.
-const BURST: u32 = 3;
-/// One more notice is allowed this long after the last one was spent.
-const REFILL_INTERVAL: Duration = Duration::from_secs(20);
-/// No sender exceeds this many notices in any rolling hour.
-const HOURLY_LIMIT: usize = 30;
-const HOUR: Duration = Duration::from_secs(60 * 60);
 const MAX_SENDER_CHARACTERS: usize = 512;
-
-/// Why a notice's text was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NoticeTextRefusal {
-    Empty,
-    TooLong,
-    ControlCharacter,
-    FormatCharacter,
-}
 
 /// The outcome of asking to send one notice.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -44,61 +28,11 @@ pub enum NoticeTextRefusal {
 pub enum NoticeAdmission {
     /// The notice may be shown; `notice` is its opaque identity.
     Admitted { notice: String },
-    /// The sender spent its budget; nothing is shown.
+    /// The sender spent its budget, or too many others have one; nothing is
+    /// shown.
     RateLimited { retry_after_ms: u64 },
     /// The text breaks a rule; nothing is shown and no budget is spent.
     Invalid { reason: NoticeTextRefusal },
-}
-
-/// A character nobody sees or one that reorders text: Unicode's default
-/// ignorable ones, the line and paragraph separators, the annotation marks and
-/// the empty Braille cell. The variation selectors U+FE00 to U+FE0F and
-/// U+E0100 to U+E01EF stay, since the look of an emoji or a kanji depends on
-/// them. `cli/lib/notify-command.mjs` refuses the same set.
-fn invisible_format_character(character: char) -> bool {
-    matches!(
-        character,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{180B}'..='\u{180F}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{2800}'
-            | '\u{3164}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF0}'..='\u{FFFB}'
-            | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0000}'..='\u{E00FF}'
-            | '\u{E01F0}'..='\u{E0FFF}'
-    )
-}
-
-/// The text rules: 1 to [`MAX_NOTICE_CODE_POINTS`] code points with something
-/// besides whitespace, no control character other than a line feed, and no
-/// character that nobody sees or that reorders text.
-pub fn check_notice_text(text: &str) -> Result<(), NoticeTextRefusal> {
-    if text.trim().is_empty() {
-        return Err(NoticeTextRefusal::Empty);
-    }
-    if text.chars().count() > MAX_NOTICE_CODE_POINTS {
-        return Err(NoticeTextRefusal::TooLong);
-    }
-    if text
-        .chars()
-        .any(|character| character.is_control() && character != '\n')
-    {
-        return Err(NoticeTextRefusal::ControlCharacter);
-    }
-    if text.chars().any(invisible_format_character) {
-        return Err(NoticeTextRefusal::FormatCharacter);
-    }
-    Ok(())
 }
 
 fn valid_sender(sender: &str) -> bool {
@@ -107,85 +41,10 @@ fn valid_sender(sender: &str) -> bool {
         && !sender.chars().any(char::is_control)
 }
 
-/// One sender's budget: a token bucket for bursts and a rolling hour cap.
-struct SenderBudget {
-    tokens: u32,
-    /// The instant the next token is earned from.
-    refill_from: Instant,
-    /// When each notice in the last hour was admitted, oldest first.
-    admitted: VecDeque<Instant>,
-}
-
-impl SenderBudget {
-    fn new(now: Instant) -> Self {
-        Self {
-            tokens: BURST,
-            refill_from: now,
-            admitted: VecDeque::new(),
-        }
-    }
-
-    fn settle(&mut self, now: Instant) {
-        while self
-            .admitted
-            .front()
-            .is_some_and(|&at| now.saturating_duration_since(at) >= HOUR)
-        {
-            self.admitted.pop_front();
-        }
-        if self.tokens >= BURST {
-            self.refill_from = now;
-            return;
-        }
-        let elapsed = now.saturating_duration_since(self.refill_from);
-        let earned = elapsed.as_millis() / REFILL_INTERVAL.as_millis();
-        if earned == 0 {
-            return;
-        }
-        let earned = u32::try_from(earned).unwrap_or(u32::MAX);
-        let tokens = self.tokens.saturating_add(earned);
-        if tokens >= BURST {
-            self.tokens = BURST;
-            self.refill_from = now;
-        } else {
-            self.tokens = tokens;
-            self.refill_from += REFILL_INTERVAL * earned;
-        }
-    }
-
-    /// A budget as full as a new one, so forgetting it changes nothing.
-    fn is_fresh(&self) -> bool {
-        self.tokens >= BURST && self.admitted.is_empty()
-    }
-
-    /// Spends one notice at `now`, or says how long until one is allowed.
-    fn spend(&mut self, now: Instant) -> Result<(), Duration> {
-        self.settle(now);
-        let token_wait = if self.tokens > 0 {
-            Duration::ZERO
-        } else {
-            (self.refill_from + REFILL_INTERVAL).saturating_duration_since(now)
-        };
-        let hour_wait = match self.admitted.front() {
-            Some(&oldest) if self.admitted.len() >= HOURLY_LIMIT => {
-                (oldest + HOUR).saturating_duration_since(now)
-            }
-            _ => Duration::ZERO,
-        };
-        let wait = token_wait.max(hour_wait);
-        if !wait.is_zero() {
-            return Err(wait);
-        }
-        self.tokens -= 1;
-        self.admitted.push_back(now);
-        Ok(())
-    }
-}
-
 /// Every sender's budget for the app process.
 #[derive(Default)]
 pub struct AgentNoticeLimiter {
-    senders: Mutex<HashMap<String, SenderBudget>>,
+    senders: Mutex<SenderBudgets>,
 }
 
 impl AgentNoticeLimiter {
@@ -201,16 +60,7 @@ impl AgentNoticeLimiter {
             .senders
             .lock()
             .map_err(|_| "The notice limiter is unavailable".to_string())?;
-        // Budgets that have fully recovered are the same as new ones; dropping
-        // them keeps the table to the senders active in the last hour.
-        senders.retain(|_, budget| {
-            budget.settle(now);
-            !budget.is_fresh()
-        });
-        let budget = senders
-            .entry(sender.to_string())
-            .or_insert_with(|| SenderBudget::new(now));
-        if let Err(wait) = budget.spend(now) {
+        if let Err(wait) = senders.spend(sender, now) {
             let retry_after_ms = u64::try_from(wait.as_millis().max(1)).unwrap_or(u64::MAX);
             return Ok(NoticeAdmission::RateLimited { retry_after_ms });
         }
@@ -233,6 +83,13 @@ pub fn agent_notice_admit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    /// Today's numbers, pinned here so the shared budget cannot change them
+    /// unnoticed.
+    const REFILL_INTERVAL: Duration = Duration::from_secs(20);
+    const HOURLY_LIMIT: usize = 30;
+    const HOUR: Duration = Duration::from_secs(60 * 60);
 
     fn admitted(outcome: &NoticeAdmission) -> bool {
         matches!(outcome, NoticeAdmission::Admitted { .. })
@@ -246,60 +103,34 @@ mod tests {
     }
 
     #[test]
-    fn text_rules_match_the_cli() {
-        assert_eq!(check_notice_text("Build is green"), Ok(()));
-        assert_eq!(check_notice_text("line one\nline two"), Ok(()));
-        assert_eq!(check_notice_text(&"한".repeat(280)), Ok(()));
-        assert_eq!(check_notice_text(""), Err(NoticeTextRefusal::Empty));
-        assert_eq!(check_notice_text(" \n "), Err(NoticeTextRefusal::Empty));
+    fn a_text_the_rules_refuse_is_invalid() {
+        let limiter = AgentNoticeLimiter::default();
         assert_eq!(
-            check_notice_text(&"한".repeat(281)),
-            Err(NoticeTextRefusal::TooLong)
+            limiter
+                .admit("seat-a", "rm -rf\u{202E}gpj.exe", Instant::now())
+                .unwrap(),
+            NoticeAdmission::Invalid {
+                reason: NoticeTextRefusal::FormatCharacter
+            }
         );
-        for control in ["\t", "\r", "\u{1b}[31m", "\u{7f}", "\u{85}"] {
-            assert_eq!(
-                check_notice_text(&format!("a{control}b")),
-                Err(NoticeTextRefusal::ControlCharacter),
-                "{control:?}"
-            );
-        }
     }
 
-    /// The table `scripts/dure-cli-notify.test.mjs` reads too.
     #[test]
-    fn a_character_nobody_sees_is_refused_and_no_other() {
-        #[derive(serde::Deserialize)]
-        struct Table {
-            refused: Vec<(String, String)>,
-            kept: Vec<String>,
-        }
-        let table: Table = serde_json::from_str(include_str!(
-            "../tests/fixtures/notice-unseen-characters-v1.json"
-        ))
-        .unwrap();
-        let code = |hex: &String| u32::from_str_radix(hex, 16).unwrap();
-        let refused: Vec<(u32, u32)> = table
-            .refused
-            .iter()
-            .map(|(first, last)| (code(first), code(last)))
-            .collect();
-        for character in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
-            let listed = refused
-                .iter()
-                .any(|(first, last)| (*first..=*last).contains(&u32::from(character)));
-            assert_eq!(
-                invisible_format_character(character),
-                listed,
-                "{character:?}"
-            );
+    fn a_new_sender_waits_while_two_hundred_and_fifty_six_others_have_budgets() {
+        let limiter = AgentNoticeLimiter::default();
+        let start = Instant::now();
+        for sender in 0..256 {
+            assert!(admitted(
+                &limiter
+                    .admit(&format!("seat-{sender}"), "hi", start)
+                    .unwrap()
+            ));
         }
         assert_eq!(
-            check_notice_text("rm -rf\u{202E}gpj.exe"),
-            Err(NoticeTextRefusal::FormatCharacter)
+            retry_after(&limiter.admit("person", "hi", start).unwrap()),
+            Some(3_600_000)
         );
-        for text in table.kept {
-            assert_eq!(check_notice_text(&text), Ok(()), "{text:?}");
-        }
+        assert!(admitted(&limiter.admit("seat-0", "hi", start).unwrap()));
     }
 
     #[test]

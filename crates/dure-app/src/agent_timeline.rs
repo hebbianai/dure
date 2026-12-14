@@ -123,6 +123,32 @@ impl AgentExecutionProfileV1 {
         }
     }
 
+    /// The account ID, when the profile names it alone: which generation of
+    /// its login the runtime has is not recorded.
+    #[must_use]
+    pub fn unclaimed_reference_id(&self) -> Option<&str> {
+        match self {
+            Self::CredentialReference {
+                reference_id,
+                credential_generation: None,
+            } => Some(reference_id),
+            _ => None,
+        }
+    }
+
+    /// The profile with the generation `generation_of` gives its account ID,
+    /// when it names the ID alone.
+    #[must_use]
+    pub fn claiming(&self, generation_of: impl FnOnce(&str) -> Option<String>) -> Self {
+        match self.unclaimed_reference_id() {
+            Some(reference_id) => Self::CredentialReference {
+                reference_id: reference_id.into(),
+                credential_generation: generation_of(reference_id),
+            },
+            None => self.clone(),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         match self {
             Self::ProviderDefault => Ok(()),

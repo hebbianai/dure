@@ -120,6 +120,13 @@ describe("push-gate-scope", () => {
     expect(
       classifyChangedPaths(["crates/dure-app/backend-client/testdata/ssh-reference-failures.json"]),
     ).toEqual(["app-core", "desktop", "frontend", "script-tests"]);
+    // The CLI's notify test reads the notice rules' table.
+    expect(
+      classifyChangedPaths(["crates/dure-hub-protocol/testdata/notice-text-v1.json"]),
+    ).toContain("script-tests");
+    expect(classifyChangedPaths(["crates/dure-hub-protocol/src/push.rs"])).not.toContain(
+      "script-tests",
+    );
     // `hmux mobile-gateway` and the runtime's state-report broker read with
     // these, so Hmux is a consumer too.
     for (const path of [

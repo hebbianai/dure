@@ -42,7 +42,7 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
-import { hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
+import { hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
 import {
   actionIdFor,
   emptyForm,
@@ -165,6 +165,7 @@ import { element, glyph } from "./dom";
 import iconPlusLarge from "./assets/icon-plus-lg.svg";
 import packageMetadata from "../package.json";
 import { HELP_URL, feedbackUrl, openExternal } from "./openExternal";
+import { savePhoneUpdateDismissal } from "./phoneUpdate";
 import { languageName, renderSettingsScreen } from "./settingsView";
 import { renderSettingsChoiceScreen } from "./settingsChoiceView";
 import {
@@ -1050,15 +1051,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** 방금 받은 세션 목록을 "세션" 화면이 쓸 수 있게 둔다. */
   function rememberSessions(hub: HubRow, probe: HubProbe): Record<string, HubSessions> {
-    return {
-      ...state.hubSessions,
-      [hub.id]: {
-        hubId: hub.id,
-        hubLabel: hubTitle(hub),
-        reachable: true,
-        sessions: probe.sessions,
-      },
-    };
+    return { ...state.hubSessions, [hub.id]: hubListing(hub, probe) };
   }
 
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" ||
@@ -2658,6 +2651,8 @@ export function startApp(root: HTMLElement): () => void {
         readFinished: (cards) => finalResponses.observe(cards),
         setFoldOpen: (fold, open) =>
           setState({ homeFoldsOpen: (open ? withKey : withoutKey)(state.homeFoldsOpen ?? [], fold) }),
+        openLink: (url) => void openLink(url),
+        dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
       },
     );
   }

@@ -342,8 +342,11 @@ export class AgentChatSessionController {
 		}
 	}
 
-	async send(input: string): Promise<void> {
-		await this.submissions.send(input);
+	async send(
+		input: string,
+		restore?: (input: string, error: unknown) => void,
+	): Promise<void> {
+		await this.submissions.send(input, restore);
 	}
 
 	deliverFromSender(input: string): Promise<AgentInputDelivery> {
@@ -352,10 +355,6 @@ export class AgentChatSessionController {
 
 	resumeProvider(): Promise<void> {
 		return resumeExitedProvider(this.port);
-	}
-
-	steerOrQueue(input: string): Promise<"steered" | "queued"> {
-		return this.submissions.steerOrQueue(input);
 	}
 
 	async queueMessage(input: string): Promise<void> {

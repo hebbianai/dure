@@ -57,6 +57,7 @@
   "scripts/lib/windows-process-job.mjs",
   "scripts/lib/build-storage-admission.mjs",
   "scripts/lib/build-storage-diagnostics.mjs",
+  "scripts/lib/build-storage-host.mjs",
   "scripts/lib/build-storage-reservation.mjs",
   "scripts/lib/owner-only-state.mjs",
   "scripts/lib/disk-space.mjs",
