@@ -155,7 +155,9 @@ export function askByRecord(read: AskRecordImages, { keptMs = 10_000 } = {}): As
       const forget = () => {
         if (reads.get(key) === reading) reads.delete(key);
       };
-      reading.then((record) => (refusal(record) ? forget() : setTimeout(forget, keptMs)), forget);
+      // A refusal, of the record or of one picture, is asked about again.
+      const refused = (record: readonly PlacedAnswer[]) => record.some((each) => each.outcome === "refused");
+      reading.then((record) => (refused(record) ? forget() : setTimeout(forget, keptMs)), forget);
     }
     return answers.then((record) => {
       const answer = refusal(record) ?? record.find((each) => each.index === image.index) ?? NOT_THERE;

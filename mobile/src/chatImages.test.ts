@@ -229,26 +229,49 @@ describe("askByRecord", () => {
     ]);
   });
 
-  it("asks no more this run for what a server could not show, but asks again after a refusal", async () => {
+  it("asks no more this run for what a server could not show", async () => {
     vi.useFakeTimers();
     try {
       const c = conversation();
-      const late = at(1, { outcome: "refused", code: "probe_timeout" });
-      const read = vi.fn(async () => [at(0, UNAVAILABLE), late]);
+      const read = vi.fn(async () => [at(0, UNAVAILABLE), at(1, PNG)]);
       await askByRecord(read, { keptMs: 1 })(c, { record: 64, index: 0, attached: true });
       await vi.advanceTimersByTimeAsync(10);
       // Another chat of the same run: unavailable stays so, unread.
       const again = askByRecord(read, { keptMs: 1 });
       expect(await again(c, { record: 64, index: 0, attached: true })).toEqual(UNAVAILABLE);
       expect(read).toHaveBeenCalledTimes(1);
-      // A picture the server did not reach in time is asked for again.
-      expect(await again(c, { record: 64, index: 1, attached: true })).toEqual(late);
-      await vi.advanceTimersByTimeAsync(10);
-      await again(c, { record: 64, index: 1, attached: true });
-      expect(read).toHaveBeenCalledTimes(3);
+      // An inline image unavailable at that place keeps no attached picture from showing.
+      expect(await again(c, { record: 64, index: 1, attached: true })).toEqual(at(1, PNG));
+      const inline = vi.fn(async (_: string, __: number, attached: boolean) =>
+        attached ? [at(0, PNG)] : [at(0, UNAVAILABLE)],
+      );
+      const d = conversation();
+      const both = askByRecord(inline, { keptMs: 1 });
+      expect(await both(d, image(0))).toEqual(at(0, UNAVAILABLE));
+      expect(await both(d, { record: 4_096, index: 0, attached: true })).toEqual(at(0, PNG));
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("asks again at once for a picture the server did not reach in time, without refusing the rest", async () => {
+    const c = conversation();
+    const late = at(0, { outcome: "refused", code: "probe_timeout" });
+    const read = vi
+      .fn<(conversationId: string, record: number, attached: boolean) => Promise<readonly ConversationImageAnswer[]>>()
+      .mockResolvedValueOnce([late, at(1, PNG)])
+      .mockResolvedValue([at(0, PNG), at(1, PNG)]);
+    // The default keep time: a refused picture's next ask still reaches the server.
+    const ask = askByRecord(read);
+    // One read for both: a refusal at line 0 is that picture's, not the record's.
+    const first = await Promise.all([
+      ask(c, { record: 64, index: 1, attached: true }),
+      ask(c, { record: 64, index: 0, attached: true }),
+    ]);
+    expect(first).toEqual([at(1, PNG), late]);
+    await flush();
+    expect(await ask(c, { record: 64, index: 0, attached: true })).toEqual(at(0, PNG));
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("answers every image with a refusal, and does not keep it or a failed read", async () => {
