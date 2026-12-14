@@ -65,6 +65,7 @@ export const INSTALLABLE_PROVIDER_IDS = [
 	"pi",
 	"hermes",
 	"qwen-code",
+	"antigravity",
 ] as const satisfies readonly Provider[];
 
 /** Some Windows execution policies allow an exact uv-managed Python binary but
@@ -168,6 +169,23 @@ const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 		},
 	},
 	"qwen-code": { npmPackage: "@qwen-code/qwen-code@latest" },
+	// The installer places agy in ~/.local/bin (%LOCALAPPDATA%\agy\bin on
+	// Windows) and exits 0 when agy is already there.
+	antigravity: {
+		posixScript: {
+			url: "https://antigravity.google/cli/install.sh",
+			shell: "bash",
+		},
+		platforms: {
+			windows:
+				'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://antigravity.google/cli/install.ps1 | iex"',
+		},
+		verificationPlatforms: {
+			macos: '"$HOME/.local/bin/agy" --version',
+			linux: '"$HOME/.local/bin/agy" --version',
+			windows: '"%LOCALAPPDATA%\\agy\\bin\\agy.exe" --version',
+		},
+	},
 };
 
 export function providerInstallUsesNpm(provider: Provider): boolean {
