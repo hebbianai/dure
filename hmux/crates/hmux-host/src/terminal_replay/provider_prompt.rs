@@ -368,9 +368,9 @@ impl TerminalReplay {
     /// Whether `key` typed now answers the raised approval: its dialog takes
     /// an answer (`answerable_dialog`), the key is one of its answers, and the
     /// screen is not in the middle of an update.
-    /// An option that saves a rule takes its key at `now` only while it
-    /// shows the rule "Always allow" is offered with (`answerable_always`).
-    pub(super) fn takes_answer(&self, key: &str, now: Instant) -> bool {
+    /// An option that saves a rule takes its key only while it shows the
+    /// rule that had settled there by `settled_by` (`answerable_always`).
+    pub(super) fn takes_answer(&self, key: &str, settled_by: Instant) -> bool {
         if self.synchronized_update.is_open() {
             return false;
         }
@@ -381,17 +381,17 @@ impl TerminalReplay {
             return false;
         };
         drawing.keys.iter().any(|answer| answer == key)
-            || drawing
-                .always
-                .as_ref()
-                .is_some_and(|always| always.key == key && self.answerable_always(now).is_some())
+            || drawing.always.as_ref().is_some_and(|always| {
+                always.key == key && self.answerable_always(settled_by).is_some()
+            })
     }
 
-    /// What allowing the raised approval always saves at `now`, as the
-    /// provider writes it: the rule its dialog's option shows while the
-    /// dialog takes an answer, once it has stood unchanged for
-    /// `ALWAYS_RULE_SETTLE` (`AlwaysRule`).
-    pub(super) fn answerable_always(&self, now: Instant) -> Option<AgentApprovalAlways> {
+    /// What allowing the raised approval always saves, as the provider
+    /// writes it: the rule its dialog's option shows now while the dialog
+    /// takes an answer, if it had stood unchanged there for
+    /// `ALWAYS_RULE_SETTLE` by `settled_by` (`AlwaysRule`). Its time starts
+    /// again whenever the dialog shows another rule.
+    pub(super) fn answerable_always(&self, settled_by: Instant) -> Option<AgentApprovalAlways> {
         let (dialog, shown) = self.answerable_reading()?;
         let attention_id = self.raised_attention_id()?;
         let shown = shown.always?;
@@ -402,8 +402,9 @@ impl TerminalReplay {
         let always = AgentApprovalAlways {
             rule: dialog.drawing.as_deref()?.always.as_ref()?.saved(&shown),
         };
-        (now.saturating_duration_since(followed.since) >= ALWAYS_RULE_SETTLE && always.is_valid())
-            .then_some(always)
+        (settled_by.saturating_duration_since(followed.since) >= ALWAYS_RULE_SETTLE
+            && always.is_valid())
+        .then_some(always)
     }
 
     /// Follows, at `now`, the rule the raised approval's dialog shows for

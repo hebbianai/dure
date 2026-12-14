@@ -216,3 +216,43 @@ fn the_rule_goes_with_the_answers_when_a_key_reaches_the_terminal() {
     assert_eq!(offered_rule(&replay), None);
     assert!(!replay.takes_answer("2", later));
 }
+
+/// An answer names only its attention: the rule it saves is the one that had
+/// settled when it reached the Host, and any rule drawn while it waits starts
+/// over, so it is never the one written for.
+#[test]
+fn an_answer_saves_only_the_rule_that_had_settled_when_it_arrived() {
+    let mut replay = asked_with(&saves("command 2"));
+    let arrived = settled();
+    tick_at(&mut replay, arrived);
+    assert_eq!(offered_rule(&replay).as_deref(), Some("Bash(command 2)"));
+    let answer = AttentionResponse {
+        expected_attention_id: replay
+            .agent_runtime_state()
+            .unwrap()
+            .attention_id
+            .clone()
+            .unwrap(),
+        key: Some("2".into()),
+        arrived_at: arrived,
+    };
+    let admitted = |replay: &TerminalReplay, answer: &AttentionResponse, at| {
+        replay.attention_response_admitted(answer, ProgramStatusRead::Settled, at)
+    };
+    assert!(admitted(&replay, &answer, arrived + APPROVAL_ANSWER_DELAY));
+
+    // Another rule is drawn while it waits, and settles before it is written.
+    replay
+        .ingest_output_at(&dialog_with(2, &saves("command *")), arrived)
+        .unwrap();
+    let written = arrived + 2 * ALWAYS_RULE_SETTLE;
+    tick_at(&mut replay, written);
+    assert_eq!(offered_rule(&replay).as_deref(), Some("Bash(command *)"));
+    assert!(!admitted(&replay, &answer, written));
+    // An answer that came once it was offered saves it.
+    let fresh = AttentionResponse {
+        arrived_at: written,
+        ..answer
+    };
+    assert!(admitted(&replay, &fresh, written));
+}

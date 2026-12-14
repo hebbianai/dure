@@ -2351,7 +2351,12 @@ fn offered_approval<'a>(
         .filter(|request| request.offers(choice))
         .filter(|request| {
             choice != hmux_session_protocol::AgentApprovalChoice::ApproveAlways
-                || request.always.as_ref().map(|always| always.rule.as_str()) == always_rule
+                || always_rule.is_some_and(|shown| {
+                    request
+                        .always
+                        .as_ref()
+                        .is_some_and(|always| always.rule == shown)
+                })
         })
 }
 

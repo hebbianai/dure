@@ -147,6 +147,7 @@ fn admitted_keys_at(replay: &TerminalReplay, now: Instant) -> Vec<&'static str> 
             let response = AttentionResponse {
                 expected_attention_id: attention_id.clone(),
                 key: Some((*key).into()),
+                arrived_at: now,
             };
             replay.attention_response_admitted(&response, ProgramStatusRead::Settled, now)
         })

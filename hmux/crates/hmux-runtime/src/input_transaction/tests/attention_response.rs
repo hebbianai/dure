@@ -435,6 +435,7 @@ fn an_answer_to_a_dialog_drawn_a_moment_ago_waits_for_it() {
     let response = hmux_host::terminal_replay::AttentionResponse {
         expected_attention_id: attention_id,
         key: Some("1".into()),
+        arrived_at: before,
     };
     assert!(
         host.attention_response_waits(&fence(), &response, before)

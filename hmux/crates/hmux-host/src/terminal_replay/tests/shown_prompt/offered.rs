@@ -162,6 +162,7 @@ fn answer_of(replay: &TerminalReplay, key: &str) -> AttentionResponse {
             .clone()
             .unwrap(),
         key: Some(key.into()),
+        arrived_at: Instant::now(),
     }
 }
 
