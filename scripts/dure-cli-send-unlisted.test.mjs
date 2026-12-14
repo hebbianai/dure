@@ -39,7 +39,19 @@ const termWrite = ["session-term", "hello", expect.objectContaining({ workspace:
 /** `chatty` (agent-chat), a Chat agent whose runtime hibernated at SLEEP. */
 const dormantChat = () => ({ interactionProfile: "structured_protocol", state: "dormant" });
 const WAKE = "agent_runtime.wake";
-const wakeChatty = "dure runtime wake agent-chat --operation-id sleep-1 --expected-revision 2";
+const wakeChatty = "dure runtime wake agent-chat --operation-id sleep-1 --expected-revision 2 --backend local";
+
+/** A dormant chatty whose wake answers `answer` (a runtime, or an Error to
+ * throw), after which its runtime reads as `after`. */
+function wakeLeaves(answer, after) {
+  let woken = false;
+  return headless({ agents: { "agent-chat": dormantChat() }, answers: {
+    [WAKE]: () => { woken = true; return answer; },
+    "agent_runtime.projection.inspect": ({ body: { agentId } }) => (agentId !== "agent-chat" ? runtimeOf(agentId)
+      : woken ? after : runtimeOf(agentId, dormantChat())),
+  } });
+}
+const asleep = runtimeOf("agent-chat", dormantChat());
 
 describe("dure send to an Agent that only its backend names", () => {
   it.each([["its Run name", "worker"], ["its Agent ID", "agent-term"], ["its Run operation ID", "op-agent-term"]])(
@@ -112,41 +124,51 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
     expect(f.writes()).toHaveLength(1);
   });
 
-  it("sends once when another sender woke it first, which refused this wake", async () => {
-    const sleeper = dormantChat();
-    const f = headless({ agents: { "agent-chat": sleeper }, answers: { [WAKE]: () => {
-      sleeper.state = undefined;
-      return refusal("agent_runtime_transition_conflict");
-    } } });
+  it("sends once, without saying it woke it, when another sender woke it first and this wake was refused", async () => {
+    const f = wakeLeaves(refusal("agent_runtime_transition_conflict"),
+      runtimeOf("agent-chat", { interactionProfile: "structured_protocol" }));
     const { input, refusal: refused } = await unlisted("chatty", [], f);
     expect(refused).toBeUndefined();
-    expect(input.receipt.delivery).toBe("sent");
+    expect(input.receipt).toEqual({ kind: "structured_chat", delivery: "sent" });
     expect(f.writes()).toHaveLength(1);
   });
 
-  it("sends nothing when its backend refuses the wake, and names why and the command that wakes it", async () => {
-    const f = headless({ agents: { "agent-chat": dormantChat() },
-      answers: { [WAKE]: refusal("agent_runtime_target_start_failed") } });
+  const starting = { ...asleep, stage: "target_starting", deferredTarget: { state: "requested" }, journalRevision: 3 };
+  const unrepaired = { ...asleep, stage: "repair_required", journalRevision: 4 };
+  it.each([
+    ["refuses it and it stays dormant", refusal("recovering"), asleep,
+      `(recovering). Nothing was sent. Wake it with ${wakeChatty}, then send again.`],
+    ["answers with a runtime still starting", starting, starting,
+      "(transitioning:target_starting). Nothing was sent. A runtime transition is in progress (operation sleep-1, " +
+      "stage target_starting). Inspect it with dure runtime get agent-chat before another action."],
+    ["fails to start its provider", refusal("agent_runtime_repair_required"), unrepaired,
+      "(agent_runtime_repair_required). Nothing was sent. A runtime change, such as an account switch, did not start " +
+      "its provider (operation sleep-1), so nothing is running. Preview restarting this Agent as it was before that " +
+      "change with dure runs resume agent-chat."],
+    ["refuses it because it was stopped meanwhile", refusal("agent_runtime_transition_conflict"),
+      runtimeOf("agent-chat", { state: "closed" }),
+      "(agent_runtime_transition_conflict). Nothing was sent. See it with dure runs show agent-chat."],
+  ])("sends nothing when its backend %s, and names why and what to do next", async (_case, answer, after, tail) => {
+    const f = wakeLeaves(answer, after);
     const { refusal: refused } = await unlisted("chatty", [], f);
-    expect(refused).toBe("chatty is dormant, and its backend did not wake it (agent_runtime_target_start_failed). " +
-      `Nothing was sent. Wake it with ${wakeChatty}, then send again.`);
+    expect(refused).toBe(`chatty was dormant, and its backend did not wake it ${tail}`);
     expect(f.writes()).toEqual([]);
   });
 
-  it("sends nothing when the runtime the wake answers with is not running yet, and says what it is doing", async () => {
-    const starting = { ...runtimeOf("agent-chat", dormantChat()), stage: "target_starting",
-      deferredTarget: { state: "requested" }, journalRevision: 3 };
-    let woken = false;
-    const f = headless({ agents: { "agent-chat": dormantChat() }, answers: {
-      [WAKE]: () => { woken = true; return starting; },
-      "agent_runtime.projection.inspect": (request) => (woken && request.body.agentId === "agent-chat" ? starting
-        : runtimeOf(request.body.agentId, request.body.agentId === "agent-chat" ? dormantChat() : undefined)),
-    } });
-    const { refusal: refused } = await unlisted("agent-chat", [], f);
-    expect(refused).toBe("chatty is dormant, and its backend did not wake it (transitioning:target_starting). " +
-      "Nothing was sent. A runtime transition is in progress (operation sleep-1, stage target_starting). " +
-      "Inspect it with dure runtime get agent-chat before another action.");
+  it("sends nothing when the wake's answer is lost, and does not say it was not woken", async () => {
+    const f = wakeLeaves(new BackendTransportError("backend_transport_timeout"), asleep);
+    const { refusal: refused } = await unlisted("chatty", [], f);
+    expect(refused).toBe("Dure could not confirm whether the backend woke chatty (backend_transport_timeout). " +
+      "Nothing was sent. Check it with dure runtime get agent-chat --backend local, then send again.");
     expect(f.writes()).toEqual([]);
+  });
+
+  it("sends once when a wake whose answer was lost woke it after all", async () => {
+    const f = wakeLeaves(new BackendTransportError("backend_transport_timeout"),
+      runtimeOf("agent-chat", { interactionProfile: "structured_protocol" }));
+    const { input } = await unlisted("chatty", [], f);
+    expect(input.receipt).toEqual({ kind: "structured_chat", delivery: "sent" });
+    expect(f.writes()).toHaveLength(1);
   });
 
   it.each([["--no-enter"], ["--window-label", "main"]])("wakes nothing for %s, which it refuses", async (...flag) => {
@@ -163,7 +185,8 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
     ["a dormant terminal Agent, naming the command that wakes it", "worker",
       { "agent-term": { ...terminal("term"), state: "dormant" } },
       "worker has no running chat or terminal on this backend (transitioning:source_stopped). Nothing was sent. " +
-      "Wake it with dure runtime wake agent-term --operation-id sleep-1 --expected-revision 2, then send again."],
+      "Wake it with dure runtime wake agent-term --operation-id sleep-1 --expected-revision 2 --backend local, " +
+      "then send again."],
   ])("still refuses %s and wakes nothing", async (_case, target, agents, message) => {
     const f = headless({ agents });
     const { refusal: refused, sendExactSession } = await unlisted(target, [], f);

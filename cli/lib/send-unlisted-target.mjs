@@ -5,7 +5,7 @@ import { ChatInputError, sendChatInput } from "./chat-input.mjs";
 import {
   agentRuntimeChatBinding, agentRuntimeSourceUnavailableReason, agentRuntimeTerminalSession, agentRuntimeWakeTarget,
 } from "./contracts/agent-runtime.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import {
@@ -74,13 +74,25 @@ async function chatRuntimeAgent(target, workspaceId, scope) {
   throw unreadable(target, shown.error);
 }
 
-const wakeCommand = (agentId, wake) => `Wake it with ${dureCommandLine(runtimeWakeArgs(agentId, wake))}, then send again.`;
+/** A printed command for `backend`, the one this send asked. */
+const commandOn = (args, backend) => dureCommandLine([...args,
+  ...(isDureBackendProfileIdV1(backend?.profile?.id) ? ["--backend", backend.profile.id] : [])]);
+
+/** What to do about an Agent whose runtime takes no input now: wake it where
+ * it sleeps, follow the runtime change it is in (or restart one that did not
+ * start), or look at its Run. */
+function nextStep(agentId, observation, backend) {
+  const wake = agentRuntimeWakeTarget(observation);
+  if (wake) return `Wake it with ${commandOn(runtimeWakeArgs(agentId, wake), backend)}, then send again.`;
+  if (observation?.state === "transitioning") return agentRuntimeSourceUnavailableReason(observation);
+  return `See it with dure runs show ${agentId}.`;
+}
 
 /** Where a named Agent takes input now: its conversation, or the Session
  * its terminal runs in. A Chat agent whose runtime is dormant takes it in its
  * conversation once its backend wakes it from where it stopped (`dormant`).
  * An Agent that runs neither now gets nothing. */
-function inputTarget({ agentId, name, observation }) {
+function inputTarget({ agentId, name, observation }, backend) {
   if (agentRuntimeChatBinding(observation)) return { id: agentId, name, chat: true };
   const session = agentRuntimeTerminalSession(observation);
   if (session) return { id: agentId, name, runtimeBinding: session };
@@ -90,7 +102,7 @@ function inputTarget({ agentId, name, observation }) {
   }
   throw new TargetRefusal(
     `${name} has no running chat or terminal on this backend (${runtimeStateLabel(observation)}). Nothing was sent. ` +
-    (dormant ? wakeCommand(agentId, dormant) : `See it with dure runs show ${agentId}.`));
+    nextStep(agentId, observation, backend));
 }
 
 /**
@@ -110,7 +122,7 @@ export async function findUnlistedTarget(target, { workspace }, {
   const scope = { backend, requestBackend };
   try {
     const named = await namedAgent(target, scope, environment);
-    if (named) return { agent: inputTarget(named) };
+    if (named) return { agent: inputTarget(named, backend) };
     const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
     return { agent: chatAgentId ? { id: chatAgentId, name: chatAgentId, chat: true,
       runtimeBinding: { sessionId: target, workspaceId: workspace } } : target };
@@ -121,28 +133,36 @@ export async function findUnlistedTarget(target, { workspace }, {
 }
 
 /** Wakes a dormant Chat agent through its backend's runtime wake, so that
- * its conversation takes input again. Returns why nothing may be sent when
- * the backend did not wake it, or nothing. Another sender may have woken it
- * first, which refuses this wake; the runtime read after it shows that. */
-async function wakeForInput({ id, name, dormant }, scope) {
+ * its conversation takes input again: `{ woke: true }` when this wake resumed
+ * it; `{ woke: false }` when it runs Chat again without this wake confirming
+ * it (another sender woke it first, which refuses this wake, or this wake's
+ * answer was lost); or `{ refusal }` when nothing may be sent. */
+async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) {
   let failure;
   try {
-    await wakeAgentRuntime({ agentId: id, ...dormant, ...scope });
-    return undefined;
+    await wakeAgentRuntime({ agentId: id, ...dormant, backend, requestBackend });
+    return { woke: true };
   } catch (error) {
     failure = error;
   }
-  const { observation } = await inspectAgentRuntime(scope, id);
-  if (agentRuntimeChatBinding(observation)) return undefined;
-  const why = failure instanceof ManagedRuntimeRecoveryIncompleteError
-    ? runtimeStateLabel(failure.observation) : refusalLabel(failure) ?? "request_failed";
-  const still = agentRuntimeWakeTarget(observation);
-  return `${name} is dormant, and its backend did not wake it (${why}). Nothing was sent. ` +
-    (still ? wakeCommand(id, still) : agentRuntimeSourceUnavailableReason(observation));
+  const { observation } = await inspectAgentRuntime({ backend, requestBackend }, id);
+  if (agentRuntimeChatBinding(observation)) return { woke: false };
+  // Only the backend's own answer says it did not wake the agent: a refusal,
+  // or a runtime that is not running yet. A wake whose answer was lost may
+  // still finish.
+  const incomplete = failure instanceof ManagedRuntimeRecoveryIncompleteError;
+  if (!incomplete && failure?.code !== "backend_transport_remote_error") {
+    return { refusal: `Dure could not confirm whether the backend woke ${name} (${failure?.code ?? "request_failed"}). ` +
+      `Nothing was sent. Check it with ${commandOn(["runtime", "get", id], backend)}, then send again.` };
+  }
+  const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure);
+  return { refusal: `${name} was dormant, and its backend did not wake it (${why}). Nothing was sent. ` +
+    nextStep(id, observation, backend) };
 }
 
 /** A Chat agent's receipt, or the refusal that sent nothing or left the
- * outcome unknown. A dormant one is woken first and its receipt says so. */
+ * outcome unknown. A dormant one is woken first; the receipt says so when
+ * this send's wake resumed it. */
 async function sendToChatAgent(agent, text, opts, scope) {
   for (const [used, flag, reason] of [
     [!opts.enter, "--no-enter", "edits a chat draft in the app"],
@@ -153,13 +173,13 @@ async function sendToChatAgent(agent, text, opts, scope) {
         "backend. Nothing was sent." };
     }
   }
-  const refusal = agent.dormant && await wakeForInput(agent, scope);
-  if (refusal) return { refusal };
+  const wake = agent.dormant ? await wakeForInput(agent, scope) : {};
+  if (wake.refusal) return { refusal: wake.refusal };
   try {
     const input = await sendChatInput({
       agentId: agent.id, text, idempotencyKey: opts.idempotencyKey ?? randomUUID(), ...scope,
     });
-    return { agent, input: agent.dormant ? { ...input, receipt: { ...input.receipt, woke: true } } : input };
+    return { agent, input: wake.woke ? { ...input, receipt: { ...input.receipt, woke: true } } : input };
   } catch (error) {
     if (error instanceof ChatInputError) return { refusal: error.message };
     throw error;
