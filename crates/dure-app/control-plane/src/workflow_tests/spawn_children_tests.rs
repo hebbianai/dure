@@ -370,12 +370,13 @@ async fn a_chat_child_whose_session_ended_reads_exited_until_it_starts_again() {
 }
 
 /// A parent that waits on a chat child across the child's resume (#1992).
-/// The child's session ends inside a turn, and the resume replaces its
+/// The child's session ends inside a long turn, and the resume replaces its
 /// runtime, which closes that turn as `runtime_replaced`. Once the relaunched
-/// provider is up, the child settles on the turn it finished before: the
-/// outcome the parent already read. So the parent reads no finished turn for
-/// the lost one, and nothing holds the child in error. The lost message stays
-/// in the conversation, beside the row that says why its turn failed.
+/// provider is up, the child settles on the turn it finished before, however
+/// far back: the outcome the parent already read. So the parent reads no
+/// finished turn for the lost one, and nothing holds the child in error or
+/// keeps it working. The lost message stays in the conversation, beside the
+/// row that says why its turn failed.
 #[tokio::test]
 async fn a_parent_reads_no_new_outcome_for_the_turn_a_chat_child_lost_to_its_resume() {
     let (_root, state, _launcher, _prompt_deliverer) =
@@ -409,6 +410,20 @@ async fn a_parent_reads_no_new_outcome_for_the_turn_a_chat_child_lost_to_its_res
         ],
     )
     .await;
+    // The lost turn runs long enough that its finished predecessor falls
+    // behind the tail an outcome reads.
+    for batch in 0..8 {
+        let progress = (0..10)
+            .map(|step| {
+                chat.message(
+                    &format!("progress-{batch}-{step}"),
+                    AgentTimelineMessageRoleV1::Assistant,
+                    "Still working",
+                )
+            })
+            .collect();
+        chat.commit(&state, progress).await;
+    }
     let status = json!({ "reason": "sdk_stream_failed:tool_result_without_start" });
     chat.commit(&state, vec![chat.session_ended("exited-1", status)])
         .await;
@@ -458,7 +473,7 @@ async fn a_parent_reads_no_new_outcome_for_the_turn_a_chat_child_lost_to_its_res
         .unwrap();
     assert_eq!((activity.activity, activity.attention), ("waiting", "none"));
 
-    let page = crate::agent_conversation_outcome::read_tail(&state.store, &chat.binding, 64)
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &chat.binding, 128)
         .await
         .unwrap()
         .unwrap();
