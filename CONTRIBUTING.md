@@ -304,6 +304,36 @@ pull request so a maintainer can coordinate it. Translation corrections for one
 language are also welcome. Do not claim availability for unreleased source,
 platforms or features.
 
+## Changing UI text
+
+The app's words live in translation catalogs, not in components. English is
+canonical, and it is the only language a pull request needs: maintainers add
+the other six after merge, and until then the app shows the English text.
+
+- Show text with `t()` and a semantic ID: dotted lowerCamel segments named
+  after the feature, such as `t("agents.heldPrompts.send")`. Values fill
+  placeholders: `t("agents.chat.draftMovePending", { name })` with `{name}` in
+  the text. Never use English sentences or Korean text as a key.
+- Add an ID with `pnpm i18n:add <id> "<English text>"`. It writes the entry
+  into the file under `src/locales/en/` that holds the ID's nearest neighbours
+  and lists the ID in `src/locales/pending-translations.json`, which the checks
+  accept in place of the other six catalogs. When no file has an ID with the
+  same first segment yet, name one with `--file src/locales/en/<file>.ts`.
+- Edit an entry's English in its file to reword it. When the meaning changes,
+  add a new ID instead and remove the old one, so no language keeps the old
+  meaning.
+- Remove an ID nothing uses any more with `pnpm i18n:remove <id>`. It deletes
+  the ID from all seven catalogs and from the pending list.
+- The phone app keeps its English and Korean in `mobile/src/locales/`; add
+  `--phone` to either command.
+- Check the catalogs with `pnpm exec vitest run --project src src/locales`, and
+  the phone's with `pnpm --dir mobile exec vitest run src/locales`. A failure
+  names the file to edit and the command to run.
+
+If you write one of the other languages, add its entries in the same pull
+request. An ID stays in the pending list until every language has it; the check
+tells you when to take it out.
+
 ## Code design
 
 Flexibility and extensibility are primary design goals. Keep structures simple

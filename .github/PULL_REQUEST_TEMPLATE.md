@@ -13,4 +13,4 @@ preview, links and affected translations. Describe anything you could not verify
 - [ ] I read [CONTRIBUTING.md](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md).
 - [ ] The change contains no credentials, private conversations or personal data.
 - [ ] I preserved relevant copyright and third-party license notices.
-- [ ] I updated affected translations or identified which ones need help.
+- [ ] New UI text has English entries, and IDs still waiting for other languages are in `pending-translations.json` ([Changing UI text](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#changing-ui-text)). For documentation, I updated the translations or named the ones that need help.
