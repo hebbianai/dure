@@ -74,7 +74,29 @@ fn pointer(rows: &[String]) -> (u16, u16) {
 }
 
 fn takes(dialog: &AgentApprovalDialogDrawing, rows: &[String]) -> bool {
-    takes_keys(dialog, &screen(rows), pointer(rows))
+    takes_keys(dialog, &screen(rows), pointer(rows), None)
+}
+
+/// A dialog that counts more requests waiting than the Host knows of may
+/// take its answer for one the Host does not know.
+#[test]
+fn a_dialog_takes_keys_only_for_as_many_requests_as_are_known() {
+    let test = asks_for(&["cargo test"]);
+    for (head, known, takes) in [
+        (" Bash command", Some(1), true),
+        (" Bash command                     1 of 2", Some(2), true),
+        (" Bash command                     2 of 3", Some(4), true),
+        (" Bash command                     1 of 2", Some(1), false),
+        (" Bash command                     1 of 3", Some(2), false),
+        (" Bash command                     1 of 3", None, true),
+    ] {
+        let rows = drawn(&[head], &[" cargo test"]);
+        assert_eq!(
+            takes_keys(&test, &screen(&rows), pointer(&rows), known),
+            takes,
+            "{head:?} {known:?}"
+        );
+    }
 }
 
 #[test]
@@ -94,7 +116,10 @@ fn a_dialog_takes_keys_where_it_is_drawn_whole() {
         assert_eq!(takes(&test, &rows), plain, "{head:?}");
     }
     let rows = drawn(&[" Bash command"], &[" cargo test"]);
-    assert!(!takes_keys(&test, &screen(&rows), (0, 0)), "the cursor");
+    assert!(
+        !takes_keys(&test, &screen(&rows), (0, 0), None),
+        "the cursor"
+    );
     for (case, at, row) in [
         ("another title", 3, " Read file"),
         ("another command", 6, " cargo test --all"),
@@ -243,7 +268,10 @@ fn a_screen_too_small_for_it_shows_no_dialog() {
     for columns in 0..COLUMNS {
         let rows: Vec<_> = whole.iter().map(|row| row[..columns].to_vec()).collect();
         for count in 0..=rows.len() {
-            assert!(!takes_keys(&dialog, &rows[..count], (12, 1)), "{columns}");
+            assert!(
+                !takes_keys(&dialog, &rows[..count], (12, 1), None),
+                "{columns}"
+            );
         }
     }
 }

@@ -4,6 +4,7 @@
 //! does not persist PTY bytes, terminal epochs or sequences, controller leases,
 //! process liveness, or any other live Hmux runtime fact.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,9 +25,9 @@ use dure_app::{
     PluginNativeOwnershipReceiptV2, PluginNativePhysicalTargetBindingV2, ProjectIdV1,
     ProjectRecordV1, ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
     ProviderLaunchDefaultsPutReceiptV1, ProviderLaunchDefaultsPutRequestV1,
-    ProviderLaunchDefaultsV1, ReviewIdV1, ReviewTargetRecordV1, ReviewTargetRetentionPolicyV1,
-    ReviewTargetRootSnapshotV1, ReviewTargetSweepReceiptV1, SessionBindingRecordV1,
-    StoreSchemaInfoV1, TaskIdV1, WorkflowEffectiveLaunchRepairRequestV1,
+    ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1, ReviewIdV1, ReviewTargetRecordV1,
+    ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1, ReviewTargetSweepReceiptV1,
+    SessionBindingRecordV1, StoreSchemaInfoV1, TaskIdV1, WorkflowEffectiveLaunchRepairRequestV1,
     WorkflowPromptDeliveryClaimV1, WorkflowStore, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use sqlx::SqlitePool;
@@ -51,6 +52,7 @@ mod browser_profiles;
 mod checkpoint_bindings;
 mod checkpoints;
 mod child_result_policies;
+mod client_link_consents;
 mod client_outbox;
 mod client_views;
 mod conversation_account;
@@ -277,18 +279,20 @@ impl SqliteDomainStore {
         agent_runtime_rehost::receipt(&self.pool, agent_id).await
     }
 
-    pub async fn provider_launch_defaults(
-        &self,
-    ) -> Result<ProviderLaunchDefaultsV1, DomainStoreErrorV1> {
-        provider_launch_defaults::read(&self.pool).await
-    }
-
     pub async fn put_provider_launch_defaults(
         &self,
         request: &ProviderLaunchDefaultsPutRequestV1,
         updated_at_ms: i64,
     ) -> Result<ProviderLaunchDefaultsPutReceiptV1, DomainStoreErrorV1> {
         provider_launch_defaults::put(&self.pool, request, updated_at_ms).await
+    }
+
+    /// The launch features Run `operation_id`'s plan resolved.
+    pub async fn agent_spawn_launch_features(
+        &self,
+        operation_id: &OperationIdV1,
+    ) -> Result<BTreeSet<ProviderLaunchFeatureIdV1>, DomainStoreErrorV1> {
+        agent_spawn::launch_features(&self.pool, operation_id).await
     }
 
     pub async fn append_agent_spawn_plan_resolving_provider_defaults<F>(
@@ -831,6 +835,10 @@ impl ProviderCredentialProfileStore for SqliteDomainStore {
 impl DomainStore for SqliteDomainStore {
     fn schema_info(&self) -> &StoreSchemaInfoV1 {
         &self.schema_info
+    }
+
+    fn provider_launch_defaults(&self) -> DomainStoreFuture<'_, ProviderLaunchDefaultsV1> {
+        Box::pin(provider_launch_defaults::read(&self.pool))
     }
 
     fn upsert_project<'a>(&'a self, record: &'a ProjectRecordV1) -> DomainStoreFuture<'a, ()> {

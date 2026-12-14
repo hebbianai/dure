@@ -3,10 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { waitForHostResources } from "./lib/host-resource-admission.mjs";
-import {
-  disposableRunnerAdmission,
-  ensureHeadroom,
-} from "./lib/build-storage-admission.mjs";
+import { ensureHeadroom } from "./lib/build-storage-admission.mjs";
 import { exposeBuildStorageReservation } from "./lib/build-storage-reservation.mjs";
 import { waitForReleaseHostLease } from "./lib/release-host-lease.mjs";
 import {
@@ -15,7 +12,8 @@ import {
 } from "./lib/disk-space.mjs";
 
 // Storage frees when a peer build ends or lands, so a re-check needs no
-// tighter cadence; each refused attempt also runs the safe reclaim again.
+// tighter cadence; on a shared build host each refused attempt also runs the
+// safe reclaim again.
 const STORAGE_RETRY_INTERVAL_MS = 60_000;
 
 function sleepSync(milliseconds) {
@@ -80,7 +78,6 @@ export function runWithBuildStorage(
       environment,
       label,
       buildClass: command.kind,
-      ...disposableRunnerAdmission(environment),
     }),
     { label, sleep, log, now },
   );

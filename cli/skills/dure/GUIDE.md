@@ -24,10 +24,13 @@ Browser guide owns discovery, recovery, and returning control to the pane.
 ## Check who's around
 
 `dure whoami --json` returns the current registry identity and its `source`.
-An explicit managed Session must have exactly one registry owner; missing or
-ambiguous owners fail instead of selecting another agent from the same folder.
-Outside a managed Session, `--agent NAME` can select a target explicitly. The
-working-directory fallback requires one agent in the nearest matching worktree.
+In a Chat agent's tool shell it is the Agent the backend names there
+(`DURE_AGENT_ID`, source `caller_agent`). Otherwise an explicit managed
+Session must have exactly one registry owner; missing or ambiguous owners fail
+instead of selecting another agent from the same folder. Outside a managed
+Session and a Chat tool shell, `--agent NAME` can select a target explicitly.
+The working-directory fallback requires one agent in the nearest matching
+worktree.
 `dure logs --help` explains scrollback reads and works without a running app.
 
 ```sh
@@ -144,8 +147,12 @@ dure run --project project-id --provider codex "implement feature X"
 dure run --path /workspace/project "run the full test suite"
 
 # Open in one connected-client Space. ID is preferred; an exact unique name
-# is also accepted.
+# is also accepted. dure spaces list prints each Space's ID and name.
 dure run --space Build "investigate the failing test"
+
+# Start the provider on a model and reasoning effort other than the ones its
+# own configuration selects, as dure schedule create --model/--effort does.
+dure run --provider codex --model MODEL --effort EFFORT --name migration-review "review the migration"
 
 # Lead a team toward one goal: the prompt is the goal and the CLI prepends
 # the bundled lead brief (dure skills get dure-lead).
@@ -197,7 +204,11 @@ Work view's **Move under** does; `--no-parent` puts it at the top level, also
 out from under a recorded parent, and `--run-parent` puts it back under that
 parent. Both sides are named as for `--parent`, or by exact Agent ID. The
 backend that runs them records the choice (`agent_manager.v1`), so it works
-while the app is closed and the app and the phone show it. The backend refuses
+while the app is closed and the app and the phone show it. The Work view places
+only agents the app lists: for a side the app's Agent list does not hold, such
+as an agent a schedule started, the command says so (`listed: false` in
+`--json`) and prints the `dure runs open` command that opens it in a Space.
+`dure runs show` prints who manages an agent now. The backend refuses
 the agent itself, a manager below it and a manager on another backend; a
 manager in another project is refused by the CLI when the app's Agent list names
 both. Its Run keeps the parent it was started with, which `dure wait
@@ -1256,10 +1267,11 @@ When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
 
 An agent the app does not list, such as one on a backend without the app, is
-found in its backend's records: `dure send <name>` or `dure send <agent-id>`.
+found in its backend's records: `dure send <name>`, `dure send <project>/<name>`
+(the project's name in `dure projects list`) or `dure send <agent-id>`.
 Of agents that share a name, only those that exist now count, and the one in
 your own project is selected; otherwise nothing is sent and each candidate is
-listed with its `dure send <agent-id>`. A terminal agent gets the text in the Session it runs
+listed with the `dure send <project>/<name>` (or `<agent-id>`) that selects it. A terminal agent gets the text in the Session it runs
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.
@@ -1374,7 +1386,8 @@ waiting on. Do not notify:
 A message is 1 to 280 characters. Line breaks are kept; other control
 characters, invisible characters and characters that reorder text are refused
 with exit 2. Each sender may send 3 at once, then 1 every 20 seconds, and at
-most 30 an hour; a rate-limited message is not shown and its receipt carries
+most 30 an hour; while 256 senders have each sent within the hour, a new sender
+waits. A rate-limited message is not shown and its receipt carries
 `retryAfterMs`. The command exits 0 only when the message was shown, and 1 when
 nothing was (notifications off, the person muted you, rate limited, failed, or
 no running app). A muted agent's messages are not shown: its receipt says

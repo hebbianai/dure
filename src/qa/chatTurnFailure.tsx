@@ -9,7 +9,10 @@ import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
-import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
+import {
+	qaChatSessionView,
+	qaLaunchSelection,
+} from "@/qa/chatSessionViewFixture";
 import { capturePhases, check, tokenColor, waitFor } from "@/qa/probeSteps";
 import { useStore } from "@/store";
 
@@ -25,6 +28,9 @@ const identity = {
 	interactionSessionId: "qa-turn-failure-conversation",
 };
 const PROMPT = "qa-turn-failure-prompt";
+// The pane's own surface: it owns the launch selection the failure's
+// "Choose another model…" opens.
+const launchSelection = qaLaunchSelection("qa-turn-failure");
 const FAILURE_ITEM = "qa-turn-failed";
 
 interface Scenario {
@@ -200,6 +206,7 @@ function ProbeSurface() {
 			<AgentChatSurface
 				session={sessionView(scenario)}
 				typography={typography}
+				launchSelection={launchSelection}
 				recovery={scenario.recovery}
 			/>
 		</div>

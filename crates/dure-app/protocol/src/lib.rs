@@ -19,9 +19,25 @@ const _: () = assert!(
     "a build must accept every capability list it may advertise",
 );
 
+/// What `dure-control-plane gateway` exits with when another generation of
+/// the backend now runs where it was sent: the backend an SSH profile pins was
+/// replaced, and the profile can be pinned to the new one. Every other gateway
+/// refusal exits 1, as it did before this status, so a client that predates
+/// it still reads it as a failed SSH connection.
+pub const BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1: i32 =
+    include!("../../../../cli/lib/backend-gateway-replaced-status.json");
+
+const _: () = assert!(
+    BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1 > 2 && BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1 < 64,
+    "the status must differ from the gateway's other exits (1, usage 2), the sysexits range \
+     (64 and up), a Rust panic (101) and the shell's and ssh's own (126 and up)",
+);
+
+mod backend_profile;
 mod domain_id;
 mod git_checkout;
 
+pub use backend_profile::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
 pub use domain_id::{DomainIdErrorV1, OperationIdV1, validate_domain_id};
 pub use git_checkout::{
     GIT_CHECKOUT_SCHEMA_VERSION_V1, GIT_CHECKOUT_USE_SCHEMA_VERSION_V1,

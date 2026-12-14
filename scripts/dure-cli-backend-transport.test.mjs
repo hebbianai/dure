@@ -33,6 +33,19 @@ import {
 const modulePath = fileURLToPath(
   new URL("../cli/lib/backend-transport.mjs", import.meta.url),
 );
+// The fixed options the app's backend client (crates/dure-app/backend-client
+// ssh.rs) passes as well.
+const sharedSshOptions = JSON.parse(
+  readFileSync(
+    fileURLToPath(
+      new URL(
+        "../crates/dure-app/backend-client/testdata/profile-ssh-options.json",
+        import.meta.url,
+      ),
+    ),
+    "utf8",
+  ),
+).options;
 const temporaryRoots = [];
 
 describe("backend capability contract", () => {
@@ -180,6 +193,44 @@ function remoteProfile(overrides = {}) {
     }),
   ).profiles[0];
 }
+
+/** An SSH profile that reaches its backend through the host's gateway, as
+ * `dure profiles add` writes them. */
+function gatewayProfile() {
+  return remoteProfile({
+    transport: {
+      kind: "ssh",
+      host: "build.example.test",
+      port: 22,
+      user: "dure_runner",
+      endpoint: {
+        kind: "unix_socket",
+        path: "/srv/dure/backend/control-plane.sock",
+      },
+      batchMode: true,
+      strictHostKeyChecking: "yes",
+      connectTimeoutMs: 750,
+    },
+    expected: {
+      backendId: "remote-backend",
+      generation: "generation-remote-7",
+      protocol: {
+        minimum: { major: 1, minor: 0 },
+        maximum: { major: 1, minor: 2 },
+      },
+      capabilities: [
+        "agent_checkpoint.read",
+        "agent_checkpoint.write",
+        "backend.transport.ssh_gateway",
+      ],
+    },
+  });
+}
+
+/** The status the gateway exits with when the pinned backend was replaced. */
+const GATEWAY_BACKEND_REPLACED_STATUS = JSON.parse(
+  readFileSync(new URL("../cli/lib/backend-gateway-replaced-status.json", import.meta.url), "utf8"),
+);
 
 function responseFor(profile, requestId, overrides = {}) {
   const backendOverrides = overrides.backend ?? {};
@@ -425,16 +476,14 @@ describe("Dure backend profile transport", () => {
       },
     );
 
-    expect(observedArgv).toContain("BatchMode=yes");
-    expect(observedArgv).toContain("StrictHostKeyChecking=yes");
-    expect(observedArgv).toContain("PasswordAuthentication=no");
-    // Only the profile's own known_hosts file vouches for the host key, and
-    // nothing is written to it.
-    expect(observedArgv.slice(0, 3)).toEqual(["ssh", "-F", "/dev/null"]);
-    expect(observedArgv).toContain("GlobalKnownHostsFile=/dev/null");
-    expect(observedArgv).toContain("VerifyHostKeyDNS=no");
-    expect(observedArgv).toContain("CheckHostIP=no");
-    expect(observedArgv).toContain("UpdateHostKeys=no");
+    const fixed = [
+      "ssh",
+      "-F",
+      "/dev/null",
+      "-T",
+      ...sharedSshOptions.flatMap((option) => ["-o", option]),
+    ];
+    expect(observedArgv.slice(0, fixed.length)).toEqual(fixed);
     expect(observedArgv).toContain("127.0.0.1:4681");
     expect(observedArgv.at(-1)).toBe("build.example.test");
     expect(JSON.stringify(observedArgv)).not.toContain(
@@ -448,34 +497,7 @@ describe("Dure backend profile transport", () => {
   });
 
   it("uses the fixed authenticated gateway for an SSH Unix endpoint", async () => {
-    const profile = remoteProfile({
-      transport: {
-        kind: "ssh",
-        host: "build.example.test",
-        port: 22,
-        user: "dure_runner",
-        endpoint: {
-          kind: "unix_socket",
-          path: "/srv/dure/backend/control-plane.sock",
-        },
-        batchMode: true,
-        strictHostKeyChecking: "yes",
-        connectTimeoutMs: 750,
-      },
-      expected: {
-        backendId: "remote-backend",
-        generation: "generation-remote-7",
-        protocol: {
-          minimum: { major: 1, minor: 0 },
-          maximum: { major: 1, minor: 2 },
-        },
-        capabilities: [
-          "agent_checkpoint.read",
-          "agent_checkpoint.write",
-          "backend.transport.ssh_gateway",
-        ],
-      },
-    });
+    const profile = gatewayProfile();
     let argv;
     let request;
     const result = await performBackendProfileRequest(
@@ -602,6 +624,57 @@ describe("Dure backend profile transport", () => {
       code,
     );
     expect(error.message).not.toContain(profile.transport.endpoint.path);
+  });
+
+  const replaced = { kind: "nonzero", code: GATEWAY_BACKEND_REPLACED_STATUS, signal: null };
+  const requestOver = (profile, exchange) =>
+    performBackendProfileRequest(
+      profile,
+      { body: {}, operation: "agent_checkpoint.read", requestId: "request-replaced" },
+      {
+        resolveSshReferences: () => sshReferences(profile),
+        sshExchange: async () => ({ ...exchange, stdout: Buffer.alloc(0) }),
+      },
+    );
+
+  it("says the backend was replaced when the gateway on its host says so, and what to run", async () => {
+    const profile = gatewayProfile();
+
+    const error = await expectErrorCode(
+      () => requestOver(profile, replaced),
+      "backend_transport_generation_mismatch",
+    );
+
+    expect(error.message).toBe(
+      "the backend this profile pins was replaced on its host. " +
+        "Run `dure backend repin remote-build` to pin the backend running there now",
+    );
+  });
+
+  it.each([
+    ["any other gateway refusal", gatewayProfile, { kind: "nonzero", code: 1, signal: null }],
+    ["ssh ended by a signal", gatewayProfile, { kind: "nonzero", code: null, signal: "SIGTERM" }],
+    ["that status from a forwarded TCP endpoint", () => remoteProfile(), replaced],
+  ])("reads %s as a failed SSH connection", async (_name, profile, exchange) => {
+    await expectErrorCode(() => requestOver(profile(), exchange), "backend_transport_ssh_failed");
+  });
+
+  it.each([
+    ["SSH", gatewayProfile, ". Run `dure backend repin remote-build` to pin the backend running there now"],
+    ["local", localProfile, ""],
+  ])("says the backend was replaced when it answers at another generation (%s profile)", async (_name, make, nextStep) => {
+    const profile = make();
+    const response = responseFor(profile, "request-other-generation", {
+      backend: { generation: "replacement-2" },
+    });
+
+    const error = await expectErrorCode(() => Promise.resolve(
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-other-generation",
+      }),
+    ), "backend_transport_generation_mismatch");
+
+    expect(error.message).toBe(`the backend this profile pins was replaced on its host${nextStep}`);
   });
 
   it.each([

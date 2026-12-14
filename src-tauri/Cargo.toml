@@ -61,6 +61,9 @@ hebbian-bounded-process = { path = "../crates/hebbian-bounded-process" }
 dure-app = { path = "../crates/dure-app" }
 dure-app-sqlite = { path = "../crates/dure-app/sqlite" }
 dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
+# The system's presence prompt before a management command is signed
+# (`src/team/presence.rs`), on every platform the team module builds on.
+dure-presence = { path = "../crates/dure-app/presence" }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
 dure-provider-profile = { path = "../crates/dure-app/provider-profile" }
 dure-session-runtime = { path = "../crates/dure-app/session-runtime" }
@@ -177,9 +180,6 @@ objc2-foundation = { version = "0.3", features = [
   "NSDictionary",
   "NSUserDefaults",
 ] }
-# The presence prompt before a management command is signed
-# (`src/team/presence_macos.rs`).
-objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 objc2-user-notifications = "0.3.2"
 
 [dev-dependencies]

@@ -9,8 +9,8 @@ import {
   sshBackendProfile,
 } from "./lib/dure-cli-ssh-fixture.mjs";
 
-// The backend's gateway, and the fixed scripts `dure backend update` and
-// `profiles add` send on stdin.
+// The backend's gateway, and the fixed scripts `dure backend update`,
+// `dure backend repin` and `profiles add` send on stdin.
 const BUILDERS = { gateway: buildBackendSshArgv, script: buildSshStdinShellArgv };
 
 it.each([

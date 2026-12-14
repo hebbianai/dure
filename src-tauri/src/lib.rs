@@ -27,6 +27,7 @@ mod screen_capture;
 mod webview_storage;
 mod desktop_notification;
 mod diff;
+mod review_budget;
 mod forge;
 mod diff_review_store;
 mod discover;
@@ -197,6 +198,8 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-trust-v1",
     // A fingerprint given on the command line trusts a first key (#1787).
     "ssh.host-given-key-v1",
+    // Keys accepted in Dure are listed, and taken back with their Host (#1787).
+    "ssh.host-accepted-keys-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -948,8 +951,10 @@ fn ssh_exec_once(
     opts: ssh::SshOptions,
     cmd: String,
     stdin: Option<String>,
+    budget: Option<ssh::ExecBudgetName>,
 ) -> Result<ssh::ExecResult, String> {
-    ssh::exec_once_with_stdin(&opts, &cmd, stdin.as_deref())
+    let budget = budget.map_or(ssh::ExecBudget::DEFAULT, ssh::ExecBudgetName::budget);
+    ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
 }
 
 // ---------- git / fs ----------
@@ -1802,6 +1807,7 @@ mod tests {
         assert!(caps.features.contains(&"ssh.host-refusal-v1"));
         assert!(caps.features.contains(&"ssh.host-trust-v1"));
         assert!(caps.features.contains(&"ssh.host-given-key-v1"));
+        assert!(caps.features.contains(&"ssh.host-accepted-keys-v1"));
     }
 
     #[test]
@@ -2174,6 +2180,7 @@ pub fn run() {
         .setup(move |app| {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
+            ssh::accepted::tell_windows_of_changes(app.handle());
             #[cfg(target_os = "macos")]
             {
                 macos_notification_center::register_app_handle(app.handle());
@@ -2335,6 +2342,9 @@ pub fn run() {
             ssh::trust::ssh_host_trusted_keys,
             ssh::trust::ssh_host_key_check,
             ssh::trust::ssh_host_key_given,
+            ssh::accepted::listing::ssh_dure_accepted_keys,
+            ssh::accepted::listing::ssh_host_key_withdraw,
+            ssh::accepted::listing::ssh_host_keys_forget,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
@@ -2412,6 +2422,7 @@ pub fn run() {
             usage_recent,
             usage_recent_snapshot,
             account_usage_collector::account_usage_profiles_sync,
+            account_usage_collector::account_usage_check_behind,
             agent_naming::agent_name_suggestion,
             session_credentials::credential_session_bindings,
             claude_collector::claude_collector_status,

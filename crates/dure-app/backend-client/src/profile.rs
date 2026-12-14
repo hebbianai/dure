@@ -261,13 +261,7 @@ pub fn effective_connect_timeout_ms(profile: &BackendProfile) -> u64 {
 }
 
 pub fn valid_profile_id(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    (1..=64).contains(&bytes.len())
-        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && (bytes[bytes.len() - 1].is_ascii_lowercase() || bytes[bytes.len() - 1].is_ascii_digit())
-        && bytes.iter().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
-        })
+    dure_app_protocol::valid_backend_profile_id(value)
 }
 
 pub fn valid_token(value: &str, maximum: usize) -> bool {
@@ -293,23 +287,11 @@ pub fn valid_capability(value: &str) -> bool {
 }
 
 pub fn valid_ssh_host(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 253
-        && value.as_bytes()[0].is_ascii_alphanumeric()
-        && value.as_bytes()[value.len() - 1].is_ascii_alphanumeric()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b':' | b'-'))
+    dure_app_protocol::valid_ssh_host(value)
 }
 
 pub fn valid_ssh_user(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    dure_app_protocol::valid_ssh_user(value)
 }
 
 pub fn validate_reference(reference: &str, prefix: &str) -> bool {

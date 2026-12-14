@@ -14,8 +14,10 @@ import {
 } from "@/lib/ssh/sshConfigRegistration";
 import {
   createSshHostDurably,
+  sshHostKeyPlaceChanged,
   updateSshHostCredentialsDurably,
 } from "@/lib/ssh/sshCredentialLifecycle";
+import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
 import { resolveSshConfigAlias, type SshAliasDestination } from "@/lib/ssh/sshConfigAliasRoute";
@@ -96,6 +98,7 @@ export function AddSshHostDialog({
   const [aliasNow, setAliasNow] = useState<SshAliasDestination>();
   const [knownHostsName, setKnownHostsName] = useState(seed?.knownHostsName);
   const [failedSaves, setFailedSaves] = useState(0);
+  const acceptedKeys = useDureAcceptedKeys(existing !== undefined);
 
   // A new Host is saved with the address the alias leads to. A saved one keeps
   // the address the person accepted while the alias reaches the same machine.
@@ -203,6 +206,23 @@ export function AddSshHostDialog({
       previous: following.knownHostsName ?? previous,
     });
   };
+
+  // Saving another place takes back the key accepted in Dure for this Host.
+  const movesAcceptedKey =
+    existing !== undefined &&
+    acceptedKeys.has(existing.id) &&
+    parsedPort.ok &&
+    sshHostKeyPlaceChanged({
+      expected: existing,
+      next: {
+        ...existing,
+        ...source,
+        knownHostsName: alias !== undefined ? knownHostsName : undefined,
+        host: host.trim(),
+        port: parsedPort.port,
+        user: user.trim(),
+      },
+    });
 
   const submit = async () => {
     if (!host.trim() || !user.trim() || !parsedPort.ok) return;
@@ -406,6 +426,11 @@ export function AddSshHostDialog({
                 </Button>
               </div>
             </FormField>
+          )}
+          {movesAcceptedKey && (
+            <p className="text-meta text-muted-foreground">
+              {t("ssh.hostDialog.forgetsKey")}
+            </p>
           )}
           {error && <ErrorText>{error}</ErrorText>}
         </div>

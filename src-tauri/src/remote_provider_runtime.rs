@@ -228,7 +228,9 @@ pub(crate) fn ensure(
         cwd,
         environment,
         settings,
-        &mut |command, stdin| crate::ssh::exec_once_with_stdin(opts, command, stdin),
+        &mut |command, stdin| {
+            crate::ssh::exec_once_within(opts, command, stdin, crate::ssh::ExecBudget::DEFAULT)
+        },
     )
 }
 

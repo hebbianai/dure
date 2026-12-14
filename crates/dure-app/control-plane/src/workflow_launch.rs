@@ -785,6 +785,7 @@ mod permission_tests {
                 provider_conversation_ref: None,
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved: false,
+                launch_features: &std::collections::BTreeSet::new(),
             })
             .unwrap()
             .unwrap();

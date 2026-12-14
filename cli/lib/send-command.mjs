@@ -53,10 +53,10 @@ own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.
 Unregistered Sessions are inspected through Hmux and input is fenced to that generation.
 An Agent that the app's list does not name, such as one on a backend without the app, is
-found in its backend's own records by Run name, Agent ID or Run operation ID. Of the Runs
-that share a name, only Agents that exist now count, and the rule above for a name several
-projects share applies. A terminal Agent takes the text in the Session its backend runs it
-in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
+found in its backend's own records by Run name, project/name (the project's name as dure
+projects list shows it), Agent ID or Run operation ID. Of the Runs that share a name, only
+Agents that exist now count, and the rule above for a name several projects share applies.
+A terminal Agent takes the text in the Session its backend runs it in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
 conversation through its backend, never in that runtime's terminal, and the receipt reports
 sent, steered or queued only when the backend confirms it; --no-enter and --window-label
 need the app. Such a Chat agent whose runtime is dormant, as after idle hibernation, is

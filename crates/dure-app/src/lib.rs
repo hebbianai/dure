@@ -23,6 +23,7 @@ mod agent_timeline;
 mod backend_observation;
 mod browser_profile;
 mod child_result_policy;
+mod client_link;
 mod client_outbox;
 mod client_view_state;
 mod codegen;
@@ -129,6 +130,7 @@ pub use browser_profile::{
     BrowserProfileStateV1, BrowserProfileStore, BrowserProfileUserAgentModeV1,
 };
 pub use child_result_policy::*;
+pub use client_link::*;
 pub use client_outbox::*;
 pub use client_view_state::{
     CLIENT_VIEW_STATE_SCHEMA_VERSION_V1, ClientIdV1, ClientInstanceIdV1, ClientViewAuthorityV1,
@@ -200,7 +202,7 @@ pub use issue_tracker_v2::{
 };
 pub use managed_provider_hooks::{
     MANAGED_HOOK_PROVIDERS_V1, ManagedHookFileV1, ManagedHookIntegrationV1,
-    managed_hook_integration_v1,
+    managed_hook_integration_required_v1, managed_hook_integration_v1,
 };
 pub use plugin_apply_compensation::{
     PluginApplyCompensationLinkV2, PluginApplyCompensationPlanErrorV2,
@@ -334,11 +336,12 @@ pub use provider_credential_profile::{
 };
 pub use provider_execution::ProviderPermissionModeV1;
 pub use provider_launch_defaults::{
-    PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, ProviderLaunchDefaultV1,
-    ProviderLaunchDefaultsContractErrorV1, ProviderLaunchDefaultsFingerprintV1,
-    ProviderLaunchDefaultsPutDispositionV1, ProviderLaunchDefaultsPutReceiptV1,
-    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchDefaultsResolutionV1,
-    ProviderLaunchDefaultsV1, ProviderLaunchPermissionModeV1, ProviderLaunchPermissionOverrideV1,
+    PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+    ProviderLaunchDefaultV1, ProviderLaunchDefaultsContractErrorV1,
+    ProviderLaunchDefaultsFingerprintV1, ProviderLaunchDefaultsPutDispositionV1,
+    ProviderLaunchDefaultsPutReceiptV1, ProviderLaunchDefaultsPutRequestV1,
+    ProviderLaunchDefaultsResolutionV1, ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1,
+    ProviderLaunchPermissionModeV1, ProviderLaunchPermissionOverrideV1,
 };
 pub use provider_recovery::*;
 pub use provider_runtime_integration::{
