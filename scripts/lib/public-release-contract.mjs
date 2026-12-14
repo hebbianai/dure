@@ -386,3 +386,41 @@ export function missingReleaseAssets(
   if (complete && missing.length) throw new Error("release_assets_incomplete");
   return missing;
 }
+
+/** What `verify`, `publish`, `metadata-only` and `recover-draft` record once
+ * every comparison passed. `assets` holds the size and SHA-256 of the bytes
+ * they compared; `verifyReceipt` names the verify receipt a publish reused. */
+export function releaseReceipt({
+  command, tag, proof, release, assets, recovery, runConclusion, verifyReceipt,
+}) {
+  return {
+    tag,
+    proof,
+    releaseId: release.id,
+    draft: release.draft,
+    assets,
+    command,
+    metadataUpdated: command !== "verify" && release.draft === false,
+    ...(recovery ? { draftRecovery: recovery, originalRunConclusion: runConclusion } : {}),
+    ...(verifyReceipt ? { verifyReceipt } : {}),
+    nativeAcceptance: "Operator prerequisite; not inferred from these integrity checks",
+  };
+}
+
+/** The assets a `verify` receipt compared byte for byte with the run's signed
+ * build, while `release` is that same draft and still holds exactly those
+ * assets by name, size and digest. A publish then needs neither download again. */
+export function verifiedReleaseAssets(receipt, { tag, proof, release, linux, recovery }) {
+  const check = (actual, expected, field) =>
+    assert.deepEqual(actual, expected, `release_verify_receipt_mismatch: ${field}`);
+  check(receipt?.command, "verify", "command");
+  check(receipt.tag, tag, "tag");
+  check(receipt.proof, proof, "proof");
+  check({ id: receipt.releaseId, draft: receipt.draft }, { id: release.id, draft: true }, "draft");
+  check(receipt.draftRecovery ?? null, recovery ?? null, "draft recovery");
+  const { assets } = receipt;
+  check(Array.isArray(assets) && assets.map((asset) => asset?.name),
+    releaseAssetNames(tag, { linux }), "assets");
+  missingReleaseAssets(assets, release.assets, { complete: true });
+  return assets;
+}

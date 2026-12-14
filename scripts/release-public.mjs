@@ -35,8 +35,10 @@ import {
   isReleaseRunJob,
   missingReleaseAssets,
   releaseProvenance,
+  releaseReceipt,
   releaseSelectionRecord,
   releaseVersion,
+  verifiedReleaseAssets,
 } from "./lib/public-release-contract.mjs";
 import {
   VERSION_FILES,
@@ -705,9 +707,55 @@ function updateMetadata(tag, files) {
   }
 }
 
+// A promotion's copies of the release files, by folder in its evidence
+// directory. All go once its receipt records each asset's size and digest.
+const COPIES = Object.freeze({
+  macos: "original", linux: "original-linux", assembled: "assembled",
+  draft: "downloaded", anonymous: "anonymous",
+});
+
+/** The run's signed build assets, compared byte for byte with a fresh
+ * download of the draft. A recovery first uploads what the draft is missing. */
+function comparedDraft({ tag, proof, current, linux, recovery, recovering, publicKey, work }) {
+  const copy = (name) => path.join(work, COPIES[name]);
+  const artifact = (name, directory) => download(
+    `${name} artifact`,
+    () => gh("run", "download", proof.runId, "--repo", RELEASE_REPOSITORY, "--name", name, "--dir", directory),
+    { reset: emptyDirectory(directory) },
+  );
+  artifact(`release-assets-${tag}`, copy("macos"));
+  let original = copy("macos");
+  if (linux) {
+    artifact(`release-linux-assets-${tag}`, copy("linux"));
+    original = assembleReleaseFiles({
+      tag, macos: original, linux: copy("linux"), output: copy("assembled"),
+    });
+  }
+  const expected = inspectReleaseFiles(original, tag, publicKey);
+  assert.equal(expected.linux, linux, "release_linux_assets_mismatch");
+  if (recovery) assert.deepEqual(recovery.assets, expected.assets, "release_recovery_asset_mismatch");
+  if (recovering) current = completeDraft(tag, original, expected.assets, proof, current);
+  else missingReleaseAssets(expected.assets, current.assets, { complete: true });
+  download(
+    `${tag} release assets`,
+    () => gh("release", "download", tag, "--repo", RELEASE_REPOSITORY, "--dir", copy("draft")),
+    { reset: emptyDirectory(copy("draft")) },
+  );
+  assert.deepEqual(
+    inspectReleaseFiles(copy("draft"), tag, publicKey).assets,
+    expected.assets,
+    "release_build_asset_mismatch",
+  );
+  return { assets: expected.assets, current };
+}
+
 function promote() {
-  assert.equal(args.length, 1, `${command} requires TAG`);
-  const [tag] = args;
+  // Only publish takes a receipt: that of a verify of this draft, to reuse.
+  assert(args.length === 1 || (command === "publish" && args.length === 2),
+    `${command} requires TAG${command === "publish" ? " [VERIFY_RECEIPT]" : ""}`);
+  const [tag, receiptPath] = args;
+  const verifiedReceipt = receiptPath === undefined ? undefined
+    : JSON.parse(fs.readFileSync(receiptPath, "utf8"));
   releaseVersion(tag);
   let current = release(tag);
   assert(current, "release_draft_missing");
@@ -822,57 +870,16 @@ function promote() {
     releaseSelectionRecord(proof, tag, proof.runId),
     "release_selection_mismatch",
   );
-  const macosOriginal = path.join(work, "original"),
-    linuxOriginal = path.join(work, "original-linux"),
-    downloaded = path.join(work, "downloaded"),
-    publicDirectory = path.join(work, "anonymous");
-  const artifact = (name, directory) => download(
-    `${name} artifact`,
-    () => gh(
-      "run",
-      "download",
-      proof.runId,
-      "--repo",
-      RELEASE_REPOSITORY,
-      "--name",
-      name,
-      "--dir",
-      directory,
-    ),
-    { reset: emptyDirectory(directory) },
-  );
-  artifact(`release-assets-${tag}`, macosOriginal);
-  let original = macosOriginal;
-  if (linux) {
-    artifact(`release-linux-assets-${tag}`, linuxOriginal);
-    original = assembleReleaseFiles({
-      tag, macos: macosOriginal, linux: linuxOriginal, output: path.join(work, "assembled"),
-    });
+  let assets;
+  if (receiptPath !== undefined) {
+    assets = verifiedReleaseAssets(verifiedReceipt, { tag, proof, release: current, linux, recovery });
+    console.log(`The draft still holds the assets verified in ${receiptPath}; ` +
+      "the run artifacts and the draft are not downloaded again.");
+  } else {
+    ({ assets, current } = comparedDraft({
+      tag, proof, current, linux, recovery, recovering, publicKey, work,
+    }));
   }
-  const expected = inspectReleaseFiles(original, tag, publicKey);
-  assert.equal(expected.linux, linux, "release_linux_assets_mismatch");
-  if (recovery) assert.deepEqual(recovery.assets, expected.assets, "release_recovery_asset_mismatch");
-  if (recovering) current = completeDraft(tag, original, expected.assets, proof, current);
-  else missingReleaseAssets(expected.assets, current.assets, { complete: true });
-  download(
-    `${tag} release assets`,
-    () => gh(
-      "release",
-      "download",
-      tag,
-      "--repo",
-      RELEASE_REPOSITORY,
-      "--dir",
-      downloaded,
-    ),
-    { reset: emptyDirectory(downloaded) },
-  );
-  const files = inspectReleaseFiles(downloaded, tag, publicKey);
-  assert.deepEqual(
-    files.assets,
-    expected.assets,
-    "release_build_asset_mismatch",
-  );
   if (recovering && !recovery) {
     recovery = {
       schemaVersion: 1,
@@ -880,7 +887,7 @@ function promote() {
       runId: proof.runId,
       operator: recoveryOperator,
       toolingSha: recoveryToolingSha,
-      assets: expected.assets,
+      assets,
     };
     const notes = path.join(work, "recovered-notes.md");
     fs.writeFileSync(notes, `${current.body}\n\nDraft upload was recovered by a repository administrator from the original successful signed build artifact. The linked build workflow retains its failed draft-job result; no rebuild or asset replacement was used. Recovery tooling: https://github.com/${RELEASE_REPOSITORY}/tree/${recoveryToolingSha}\n\n<!-- dure-draft-recovery-v1 ${JSON.stringify(recovery)} -->\n`,
@@ -894,7 +901,7 @@ function promote() {
     checkDraftIdentity(current, tag, proof);
     assert.equal(current.draft, true);
     assert.deepEqual(draftRecovery(current), recovery, "release_recovery_readback_mismatch");
-    missingReleaseAssets(expected.assets, current.assets, { complete: true });
+    missingReleaseAssets(assets, current.assets, { complete: true });
   }
   if (command === "publish") {
     try {
@@ -916,9 +923,10 @@ function promote() {
   }
   if (current.draft === false) {
     checkDraftIdentity(current, tag, proof);
-    missingReleaseAssets(expected.assets, current.assets, { complete: true });
+    missingReleaseAssets(assets, current.assets, { complete: true });
+    const publicDirectory = path.join(work, COPIES.anonymous);
     fs.mkdirSync(publicDirectory);
-    for (const asset of expected.assets) {
+    for (const asset of assets) {
       const file = path.join(publicDirectory, asset.name);
       download(
         `anonymous ${asset.name}`,
@@ -929,24 +937,15 @@ function promote() {
         { reset: () => fs.rmSync(file, { force: true }), curl: true },
       );
     }
-    assert.deepEqual(
-      inspectReleaseFiles(publicDirectory, tag, publicKey).assets,
-      expected.assets,
-    );
-    if (command !== "verify") updateMetadata(tag, files);
+    const served = inspectReleaseFiles(publicDirectory, tag, publicKey);
+    assert.deepEqual(served.assets, assets);
+    if (command !== "verify") updateMetadata(tag, served);
   }
-  const receipt = {
-    tag,
-    proof,
-    releaseId: current.id,
-    draft: current.draft,
-    assets: files.assets,
-    command,
-    metadataUpdated: command !== "verify" && current.draft === false,
-    ...(recovery ? { draftRecovery: recovery, originalRunConclusion: buildRun.conclusion } : {}),
-    nativeAcceptance:
-      "Operator prerequisite; not inferred from these integrity checks",
-  };
+  const receipt = releaseReceipt({
+    command, tag, proof, release: current, assets, recovery,
+    runConclusion: buildRun.conclusion,
+    verifyReceipt: receiptPath === undefined ? undefined : path.resolve(receiptPath),
+  });
   fs.writeFileSync(
     path.join(work, "receipt.json"),
     JSON.stringify(receipt, null, 2),
@@ -955,7 +954,7 @@ function promote() {
   // Each copy matched and the receipt keeps every asset's size and digest, so
   // drop the roughly 1 GB of downloads. Any failure above has already thrown
   // and left them in place.
-  for (const copy of [macosOriginal, linuxOriginal, original, downloaded, publicDirectory]) {
+  for (const copy of Object.values(COPIES).map((name) => path.join(work, name))) {
     try {
       fs.rmSync(copy, { recursive: true, force: true });
     } catch (error) {
@@ -972,7 +971,7 @@ try {
   else if (["verify", "publish", "metadata-only", "recover-draft"].includes(command)) promote();
   else
     throw new Error(
-      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|publish|metadata-only|recover-draft TAG",
+      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|metadata-only|recover-draft TAG | publish TAG [VERIFY_RECEIPT]",
     );
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

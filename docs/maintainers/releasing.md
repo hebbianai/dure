@@ -414,9 +414,10 @@ such as a timeout, reset or HTTP 5xx. A retry starts from an empty destination,
 and any other error, or a third transport failure, still stops the command.
 Each command prints its `Release evidence:` directory. After every comparison
 passes it writes `receipt.json`, which records each asset's size and SHA-256,
-and then deletes the downloaded copies (`original/`, `downloaded/` and
-`anonymous/`, about 1 GB). The selection record and receipt stay. A command that
-fails keeps every downloaded copy for reconciliation.
+and then deletes its copies of the release files (`original/`,
+`original-linux/`, `assembled/`, `downloaded/` and `anonymous/`). The selection
+record and receipt stay. A command that fails keeps every downloaded copy for
+reconciliation.
 
 The [release launch check](../../.github/workflows/release-launch-check.yml)
 starts the final app on macOS 15 and 26, the versions hosted runners offer for
@@ -454,13 +455,21 @@ After that explicit operator acceptance, with a GitHub CLI identity authorized
 to publish `hebbianai/dure` and update the compatibility feed:
 
 ```sh
-node scripts/release-public.mjs publish v0.2.29
+node scripts/release-public.mjs publish v0.2.29 "$EVIDENCE/receipt.json"
 ```
 
-The command publishes a prerelease/nonlatest release, downloads all four files
-anonymously, rechecks hashes/signature, then conditionally updates the existing
-`hebbianai/hebbian-releases:main/beta/latest.json`. Its URL stays unchanged for
-installed clients; the new manifest points to the immutable archive in `dure`.
+`$EVIDENCE` is the `Release evidence:` directory that `verify` printed. With
+that receipt, `publish` makes every other check again but doesn't download the
+run artifacts or the draft a second time. The receipt must name the same tag,
+build run and draft, and the draft must still hold exactly the assets it lists,
+by name, size and SHA-256 digest; otherwise `publish` stops before any write.
+Without a receipt it downloads and compares both, as `verify` does.
+
+The command publishes a prerelease/nonlatest release, downloads every file
+anonymously, rechecks hashes/signatures, then conditionally updates the existing
+`hebbianai/hebbian-releases:main/beta/latest.json` from those anonymous copies.
+Its URL stays unchanged for installed clients; the new manifest points to the
+immutable archive in `dure`.
 `raw.githubusercontent.com` caches that URL for up to five minutes, so the
 anonymous readback checks it every 20 seconds for up to six minutes before
 failing with `beta_metadata_anonymous_readback_mismatch`.
@@ -610,8 +619,9 @@ the cask in that case.
 ## Resume without replacing assets
 
 The workflow keeps the `release-selection` and `release-assets-vX.Y.Z`
-artifacts for 90 days. `verify`, `publish`, `metadata-only` and `recover-draft`
-all download them, so finish or recover a release within that window.
+artifacts for 90 days. `verify`, `metadata-only` and `recover-draft` download
+them, and so does `publish` without a verify receipt, so finish or recover a
+release within that window.
 
 Draft staging uploads only absent names. Existing names must already match the
 original size/digest; a partial upload or mismatch stops the operation. A lost

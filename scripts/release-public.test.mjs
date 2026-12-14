@@ -287,6 +287,7 @@ test("verifies the tag with its own crate inventory after main renamed a crate",
   success(value.run(toolingAfterCrateRename(value), "verify", "v0.2.29"));
 });
 
+const evidence = (result) => result.stdout.match(/^Release evidence: (.+)$/m)[1];
 const runDownloads = (value) =>
   value
     .calls()
@@ -377,8 +378,6 @@ test.each([
 test("keeps downloaded copies after a failed comparison and only the receipt after success", () => {
   const value = fixture();
   success(stage(value));
-  const evidence = (result) =>
-    result.stdout.match(/^Release evidence: (.+)$/m)[1];
   value.change({ tamperDownload: true });
   const failed = value.run(script, "publish", "v0.2.29");
   expect(failed.stderr).toContain("release_updater_signature_invalid");
@@ -1055,4 +1054,73 @@ test("a run with its Linux jobs switched off verifies exactly the four macOS fil
   success(value.run(script, "verify", "v0.2.29"));
   expect(runDownloads(value)).not.toContain("release-linux-assets-v0.2.29");
   expect(value.state().release.assets).toHaveLength(4);
+});
+
+const draftDownloads = (value) =>
+  value.calls().filter((args) => args[0] === "release" && args[1] === "download").length;
+function verifiedDraft(value) {
+  const verified = value.run(script, "verify", "v0.2.29");
+  success(verified);
+  return path.join(evidence(verified), "receipt.json");
+}
+
+test("publish reuses an unchanged verify of the same draft and still checks every public file", () => {
+  const value = fixture({ linux: true });
+  success(stageWithLinux(value));
+  const receipt = verifiedDraft(value);
+  const artifacts = runDownloads(value).length, drafts = draftDownloads(value);
+  const published = value.run(script, "publish", "v0.2.29", receipt);
+  success(published);
+  expect(published.stdout).toContain(`assets verified in ${receipt}`);
+  expect(runDownloads(value).slice(artifacts)).toEqual(["release-selection"]);
+  expect(draftDownloads(value)).toBe(drafts);
+  expect(curls(value).filter((args) => args.includes("--output"))).toHaveLength(12);
+  expect(value.state().release.draft).toBe(false);
+  expect(Buffer.from(value.state().previous.content, "base64")).toEqual(
+    fs.readFileSync(path.join(value.published, "latest.json")),
+  );
+  expect(JSON.parse(fs.readFileSync(path.join(evidence(published), "receipt.json")))).toMatchObject({
+    command: "publish",
+    draft: false,
+    metadataUpdated: true,
+    verifyReceipt: receipt,
+    assets: JSON.parse(fs.readFileSync(receipt)).assets,
+  });
+});
+
+const editReceipt = (receipt, edit) =>
+  fs.writeFileSync(receipt, JSON.stringify(edit(JSON.parse(fs.readFileSync(receipt)))));
+test.each([
+  ["an asset the draft replaced since", "release_asset_mismatch: Dure.app.tar.gz", (value) => {
+    const { release } = value.state();
+    release.assets.find((asset) => asset.name === "Dure.app.tar.gz").digest = `sha256:${"0".repeat(64)}`;
+    value.change({ release });
+  }],
+  ["another build run", "release_verify_receipt_mismatch: proof", (value, receipt) =>
+    editReceipt(receipt, (verified) => ({ ...verified, proof: { ...verified.proof, runId: "240" } }))],
+  ["a receipt that publish wrote", "release_verify_receipt_mismatch: command", (value, receipt) =>
+    editReceipt(receipt, (verified) => ({ ...verified, command: "publish" }))],
+])("publish refuses a verify receipt for %s before any write", (_, code, change) => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  change(value, receipt);
+  const before = writes(value).length;
+  const result = value.run(script, "publish", "v0.2.29", receipt);
+  expect(result.stderr).toContain(code);
+  expect(result.status).toBe(1);
+  expect(writes(value)).toHaveLength(before);
+  expect(value.state().release.draft).toBe(true);
+});
+
+test("only publish takes a receipt, and an unreadable one stops it before any download", () => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  expect(value.run(script, "verify", "v0.2.29", receipt).stderr).toContain("verify requires TAG\n");
+  const downloads = runDownloads(value).length;
+  for (const missing of ["", path.join(value.root, "missing.json")])
+    expect(value.run(script, "publish", "v0.2.29", missing).stderr).toContain("ENOENT");
+  expect(runDownloads(value)).toHaveLength(downloads);
+  expect(value.state().release.draft).toBe(true);
 });
