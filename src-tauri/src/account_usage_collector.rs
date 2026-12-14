@@ -1211,9 +1211,10 @@ mod tests {
 
         async fn renew<'a>(
             renewals: &'a Renewals,
-            directory: PathBuf,
+            prepared: PathBuf,
             _directory: &'a Path,
         ) -> RenewalRun {
+            let directory = prepared;
             renewals.0.fetch_add(1, Ordering::SeqCst);
             if !directory.join("stays-expired").exists() {
                 let _ = std::fs::remove_file(directory.join("expired"));
