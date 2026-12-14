@@ -117,6 +117,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.host.membersOwner": "The computer that hosts this workspace shows a different member history than before, as it would after restoring a backup. The people listed here may be wrong. Check who is in, and whether that computer was restored from a backup.",
 	"team.host.leftOut": "The computer that hosts this workspace now describes some conversations differently, so Dure doesn't show them. Check with an owner.",
 	"team.host.leftOutOwner": "The computer that hosts this workspace now describes some conversations differently, so Dure doesn't show them. Check that computer.",
+	"team.host.unchecked": "Some direct messages hold nothing Dure can check, so it doesn't show them. To write to someone, start a direct message.",
 	"team.restore.heading": "The computer that hosts this workspace was restored from an earlier copy.",
 	"team.restore.removal": "{by} removed {person}",
 	"team.restore.admission": "{by} admitted {person}",

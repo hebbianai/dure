@@ -116,6 +116,7 @@ export const team: Record<string, string> = {
 	"team.host.membersOwner": "El ordenador que aloja este espacio de trabajo muestra un historial de miembros distinto al de antes, como ocurriría tras restaurar una copia de seguridad. Puede que las personas que aparecen aquí no sean correctas. Comprueba quién está dentro y si ese ordenador se restauró desde una copia de seguridad.",
 	"team.host.leftOut": "El ordenador que aloja este espacio de trabajo describe ahora algunas conversaciones de otra forma, así que Dure no las muestra. Consulta con un propietario.",
 	"team.host.leftOutOwner": "El ordenador que aloja este espacio de trabajo describe ahora algunas conversaciones de otra forma, así que Dure no las muestra. Revisa ese ordenador.",
+	"team.host.unchecked": "Algunos mensajes directos no contienen nada que Dure pueda comprobar, así que no los muestra. Para escribir a alguien, empieza un mensaje directo.",
 	"team.restore.heading": "El ordenador que aloja este espacio de trabajo se restauró a partir de una copia anterior.",
 	"team.restore.removal": "{by} quitó a {person}",
 	"team.restore.admission": "{by} admitió a {person}",

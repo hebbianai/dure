@@ -116,6 +116,7 @@ export const team: Record<string, string> = {
 	"team.host.membersOwner": "L’ordinateur qui héberge cet espace de travail présente un historique des membres différent d’avant, comme après la restauration d’une sauvegarde. Les personnes affichées ici ne sont peut-être pas les bonnes. Vérifiez qui en fait partie, et si cet ordinateur a été restauré à partir d’une sauvegarde.",
 	"team.host.leftOut": "L’ordinateur qui héberge cet espace de travail décrit désormais certaines conversations autrement : Dure ne les affiche pas. Vérifiez auprès d’un propriétaire.",
 	"team.host.leftOutOwner": "L’ordinateur qui héberge cet espace de travail décrit désormais certaines conversations autrement : Dure ne les affiche pas. Vérifiez cet ordinateur.",
+	"team.host.unchecked": "Certains messages directs ne contiennent rien que Dure puisse vérifier : Dure ne les affiche pas. Pour écrire à quelqu’un, commencez un message direct.",
 	"team.restore.heading": "L’ordinateur qui héberge cet espace de travail a été restauré à partir d’une copie plus ancienne.",
 	"team.restore.removal": "{by} a retiré {person}",
 	"team.restore.admission": "{by} a admis {person}",

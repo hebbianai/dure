@@ -116,6 +116,7 @@ export const team: Record<string, string> = {
 	"team.host.membersOwner": "이 워크스페이스를 호스팅하는 컴퓨터의 멤버 기록이 이전과 다릅니다. 백업을 복원하면 이렇게 될 수 있습니다. 여기에 나오는 사람이 맞지 않을 수 있습니다. 누가 참여하고 있는지, 그 컴퓨터가 백업에서 복원되었는지 확인하세요.",
 	"team.host.leftOut": "이 워크스페이스를 호스팅하는 컴퓨터가 일부 대화를 이전과 다르게 알려 주고 있어, Dure가 그 대화를 표시하지 않습니다. 소유자에게 확인하세요.",
 	"team.host.leftOutOwner": "이 워크스페이스를 호스팅하는 컴퓨터가 일부 대화를 이전과 다르게 알려 주고 있어, Dure가 그 대화를 표시하지 않습니다. 그 컴퓨터를 확인하세요.",
+	"team.host.unchecked": "일부 다이렉트 메시지에는 Dure가 확인할 수 있는 내용이 없어, 그 대화를 표시하지 않습니다. 누군가에게 쓰려면 다이렉트 메시지를 시작하세요.",
 	"team.restore.heading": "이 워크스페이스를 호스팅하는 컴퓨터가 이전 사본으로 복원되었습니다.",
 	"team.restore.removal": "{by}님이 {person}님을 제거했습니다",
 	"team.restore.admission": "{by}님이 {person}님을 수락했습니다",

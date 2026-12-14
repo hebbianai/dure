@@ -1440,6 +1440,102 @@ describe("a host that shows something else than this app held", () => {
 		store.stop();
 	});
 
+	it("says when direct messages hold nothing it can check, and lists again while fewer are left", async () => {
+		const host = createFakeTeamHost(seed());
+		// How many each list read left unread: the third leaves as many as the
+		// second, and the reads stop there.
+		const left = [3, 1, 1, 0];
+		const lists: number[] = [];
+		let unchecked: string[] = ["cnv-hidden"];
+		const client: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				if (query.read !== "conversations" || !("answer" in answer) || answer.answer !== "conversations") {
+					return answer;
+				}
+				const unasked = left.shift() ?? 0;
+				lists.push(unasked);
+				return { ...answer, unchecked, ...(unasked ? { unasked } : {}) };
+			},
+		};
+		const store = createTeamClientStore(client, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		const organization = () => channelsSnapshot(store.getState(), "org-studio").organizations[0];
+		await vi.waitFor(() => expect(lists).toEqual([3, 1, 1]));
+		await new Promise((settle) => setTimeout(settle, 30));
+		expect(lists).toEqual([3, 1, 1]);
+		expect(organization().unchecked).toBe(true);
+		// One that is listed now shows, and is not told of.
+		unchecked = ["cnv-design"];
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(organization().unchecked).toBeUndefined());
+		store.stop();
+	});
+
+	it("lists again after a wait when a list read leaves no fewer unread, or is refused", async () => {
+		const host = createFakeTeamHost(seed());
+		// What each list read gives: how many it left unread, or a refusal.
+		const reads: (number | "refused")[] = [2, 2, "refused", 0];
+		const lists: (number | "refused")[] = [];
+		const client: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				if (query.read !== "conversations" || !("answer" in answer) || answer.answer !== "conversations") {
+					return answer;
+				}
+				const read = reads.shift() ?? 0;
+				lists.push(read);
+				if (read === "refused") return { refused: { reason: "busy" } } as TeamRefused;
+				return { ...answer, ...(read ? { unasked: read } : {}) };
+			},
+		};
+		const store = createTeamClientStore(client, {
+			retryMs: 5,
+			busyMs: 1,
+			relistMs: 5,
+			visibility: windowShown().visibility,
+		});
+		await store.start();
+		await vi.waitFor(() => expect(lists).toEqual([2, 2, "refused", 0]));
+		await new Promise((settle) => setTimeout(settle, 30));
+		expect(lists).toEqual([2, 2, "refused", 0]);
+		store.stop();
+	});
+
+	it("lists again when the person opens a direct message the list does not hold", async () => {
+		// Mina and Ray's, which Dure does not show yet: opened again, the host
+		// names it and tells of nothing new.
+		const organizations = seed();
+		organizations[0].conversations.push({
+			conversation: { id: "cnv-ray", kind: "dm", visibility: "private", lastSeq: 1, parties: ["prn-mina", "prn-ray"] },
+			members: ["prn-mina", "prn-ray"],
+			messages: [message(1, "prn-ray")],
+			lastReadSeq: 0,
+			granted: POST,
+		});
+		const host = createFakeTeamHost(organizations);
+		let lists = 0;
+		const client: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				if (query.read !== "conversations" || !("answer" in answer) || answer.answer !== "conversations") {
+					return answer;
+				}
+				lists += 1;
+				return { ...answer, items: answer.items.filter((item) => item.conversation.id !== "cnv-ray") };
+			},
+		};
+		const store = createTeamClientStore(client, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		const before = lists;
+		await store.send("org-studio", { do: "open_dm", with: "prn-ray", via: "cnv-design" });
+		await vi.waitFor(() => expect(lists).toBeGreaterThan(before));
+		store.stop();
+	});
+
 	it("says it from a page of messages too, though the list says nothing", async () => {
 		const { store, otherwise } = await checking((query) =>
 			query.read === "timeline" ? { placeConflicts: [{ id: "cnv-design", told: "private" }] } : undefined,

@@ -84,6 +84,16 @@ describe("readShown", () => {
 		expect("refused" in answer || answer.answer !== "conversations" ? [] : answer.items).toHaveLength(2);
 	});
 
+	it("reads the direct conversations Dure does not show, and how many were not read yet", () => {
+		const answer = readShown(
+			read({ ...GOLDEN.conversations, with: { ...GOLDEN.conversations.with, unchecked: ["cnv-3", 7], unasked: 2 } }),
+		);
+		expect(answer).toMatchObject({ answer: "conversations", unchecked: ["cnv-3"], unasked: 2 });
+		const none = readShown(read({ ...GOLDEN.conversations, with: { ...GOLDEN.conversations.with, unasked: -1 } }));
+		expect(none).not.toHaveProperty("unchecked");
+		expect(none).not.toHaveProperty("unasked");
+	});
+
 	it("reads what the reader chose to be alerted by, and a level it has no word for as unknown", () => {
 		const items = (with_: unknown) => {
 			const answer = readShown(read({ answer: "conversations", with: with_ }));
