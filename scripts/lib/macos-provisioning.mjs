@@ -3,6 +3,7 @@
 // pure; reading a profile is the one place that runs a command.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 
 /** The release's identifier, and its entitlements file relative to a
  * checkout of the release's source. */
@@ -154,38 +155,106 @@ function plist(command, args) {
 	});
 }
 
+/** A command's output. When it fails, an error whose message is `problem`
+ * followed by what the command itself said: plutil on macOS 15 says it on
+ * standard output. */
+function readOrRefuse(problem, command, args) {
+	try {
+		return plist(command, args);
+	} catch (error) {
+		const said =
+			[error?.stderr, error?.stdout]
+				.map((stream) => String(stream ?? "").trim())
+				.filter(Boolean)
+				.join(" ") || String(error?.message ?? error);
+		throw new Error(`${problem}: ${said}`);
+	}
+}
+
+const isStrings = (value) =>
+	Array.isArray(value) && value.every((item) => typeof item === "string");
+const isDictionary = (value) =>
+	value !== null && typeof value === "object" && !Array.isArray(value);
+
 /** The parts of a provisioning profile the release checks. `security cms`
  * takes the property list out of Apple's signed envelope; the system checks
- * that envelope again whenever the app starts. */
+ * that envelope again whenever the app starts.
+ *
+ * Each part is read in a form plutil gives on every supported macOS. plutil
+ * on macOS 15 refuses `-extract <key> json` whenever the document holds a
+ * date or data anywhere, and every profile holds both. So an array or a
+ * dictionary is taken out as a property list of its own and then converted
+ * to JSON. A date, a boolean or the certificates' data, which JSON can't
+ * hold, are read from the part's own property list, whose root must be of
+ * that type. A part that is missing, can't be read or isn't the expected type
+ * throws an error naming it: a profile is never judged on a value that wasn't
+ * read. */
 export function readProvisioningProfile(profilePath, xmlPath) {
-	plist("security", ["cms", "-D", "-i", profilePath, "-o", xmlPath]);
-	const extract = (key, format) =>
-		plist("plutil", ["-extract", key, format, "-o", "-", xmlPath]);
-	const optional = (key, format, fallback) => {
-		try {
-			return extract(key, format);
-		} catch {
-			return fallback;
-		}
-	};
-	const certificates = [
-		...extract("DeveloperCertificates", "xml1").matchAll(
-			/<data>([^<]*)<\/data>/g,
-		),
-	].map((match) =>
-		createHash("sha1")
-			.update(Buffer.from(match[1].replace(/\s+/g, ""), "base64"))
-			.digest("hex")
-			.toUpperCase(),
+	readOrRefuse(
+		"it is not a provisioning profile Apple signed: security cms could not read it",
+		"security",
+		["cms", "-D", "-i", profilePath, "-o", xmlPath],
 	);
-	return Object.freeze({
-		platforms: JSON.parse(optional("Platform", "json", "[]")),
-		provisionsAllDevices: optional("ProvisionsAllDevices", "raw", "false").trim() === "true",
-		teams: JSON.parse(optional("TeamIdentifier", "json", "[]")),
-		entitlements: JSON.parse(optional("Entitlements", "json", "{}")),
-		expiration: new Date(extract("ExpirationDate", "raw").trim()),
-		certificates,
-	});
+	const unreadable = (key) => `its ${key} could not be read`;
+	// A fragment of its own for each part, made fresh and removed after: a part
+	// is never judged on another part's fragment, even by a plutil that fails
+	// without saying so.
+	const fragments = [];
+	const collection = (key, expected, fits) => {
+		const fragment = `${xmlPath}.${fragments.length}.plist`;
+		fragments.push(fragment);
+		fs.rmSync(fragment, { force: true });
+		readOrRefuse(unreadable(key), "plutil", ["-extract", key, "xml1", "-o", fragment, xmlPath]);
+		const json = readOrRefuse(unreadable(key), "plutil", ["-convert", "json", "-o", "-", fragment]);
+		let value;
+		try {
+			value = JSON.parse(json);
+		} catch (error) {
+			throw new Error(`${unreadable(key)}: ${error.message}`);
+		}
+		if (!fits(value)) throw new Error(`${unreadable(key)}: it is not ${expected}`);
+		return value;
+	};
+	// The part's own property list, whose root must match `root`: its
+	// captures, or an error naming the part.
+	const element = (key, expected, root) => {
+		const xml = readOrRefuse(unreadable(key), "plutil", ["-extract", key, "xml1", "-o", "-", xmlPath]);
+		const match = new RegExp(`<plist version="1\\.0">\\s*(?:${root.source})\\s*</plist>`).exec(xml);
+		if (!match) throw new Error(`${unreadable(key)}: it is not ${expected}`);
+		return match;
+	};
+	try {
+		const platforms = collection("Platform", "a list of names", isStrings);
+		const teams = collection("TeamIdentifier", "a list of names", isStrings);
+		const entitlements = collection("Entitlements", "a dictionary", isDictionary);
+		const [, provisionsAllDevices] = element("ProvisionsAllDevices", "true or false", /<(true|false)\/>/);
+		const [, date] = element("ExpirationDate", "a date", /<date>([^<]+)<\/date>/);
+		const expiration = new Date(date);
+		if (Number.isNaN(expiration.getTime())) {
+			throw new Error(`${unreadable("ExpirationDate")}: it is not a date`);
+		}
+		const [, list] = element(
+			"DeveloperCertificates",
+			"a list of one or more certificates",
+			/<array>((?:\s*<data>[^<]*<\/data>)+)\s*<\/array>/,
+		);
+		const certificates = [...list.matchAll(/<data>([^<]*)<\/data>/g)].map((match) =>
+			createHash("sha1")
+				.update(Buffer.from(match[1].replace(/\s+/g, ""), "base64"))
+				.digest("hex")
+				.toUpperCase(),
+		);
+		return Object.freeze({
+			platforms,
+			provisionsAllDevices: provisionsAllDevices === "true",
+			teams,
+			entitlements,
+			expiration,
+			certificates,
+		});
+	} finally {
+		for (const fragment of fragments) fs.rmSync(fragment, { force: true });
+	}
 }
 
 /** The entitlements a file asks for, as plain values. */

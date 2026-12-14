@@ -13,6 +13,7 @@ import { BackendTransportError } from "./backend-transport.mjs";
 import { withSenderClaim } from "./orchestration-sender-claim.mjs";
 import { deferredWake, inboxReadWakeNotice } from "./deferred-wake.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
+import { compactEventRead } from "./orchestration-compact-read.mjs";
 import { runEntryPoint } from "./process-exit.mjs";
 import { completionRequestSchema } from "./contracts/orchestration-completion.mjs";
 import { answerDecisionRequestSchema, interactionOpenRequestSchema } from "./contracts/orchestration-interaction.mjs";
@@ -122,7 +123,7 @@ const tools = [
   {
     name: "orchestration_events_read",
     description:
-      "Read this managed Session's durable Events after its persisted acknowledgement cursor. Set includeInteractions to also get the Message or Decision each Event refers to, so a backlog is read in one call before acting on any of it. To triage a large backlog, set order to newest_first or sender to one sender's selector. Such a read never acknowledges or moves your position: its nextCursor stays at your acknowledged cursor, and an acknowledgement is refused while an earlier Event is still unread, so acknowledge with an ordinary in-order read.",
+      "Read this managed Session's durable Events after its persisted acknowledgement cursor. Set includeInteractions to also get the Message or Decision each Event refers to, so a backlog is read in one call before acting on any of it. Set compact to leave out the routing identifiers when you read often. To triage a large backlog, set order to newest_first or sender to one sender's selector. Such a read never acknowledges or moves your position: its nextCursor stays at your acknowledged cursor, and an acknowledgement is refused while an earlier Event is still unread, so acknowledge with an ordinary in-order read.",
     inputSchema: {
       type: "object",
       properties: {
@@ -136,6 +137,11 @@ const tools = [
           type: "boolean",
           description:
             "Also return interactions: one entry per Message or Decision the returned Events refer to, read as this Session with its own context. No orchestration_interaction_get call or copied capability is needed. A record that cannot be read is reported in its own entry; the Events and any acknowledgement still apply.",
+        },
+        compact: {
+          type: "boolean",
+          description:
+            "Return only what a reader acts on, at the same paths as a full read: each Event's cursor, kind and recordedAtMs, nextCursor, and any acknowledgement or selection; with includeInteractions, each record's kind, purpose, response, state and answer, and common id, title, descriptionMarkdown, sender, createdAtMs and revision. Targets, actors, deliveries, audiences, authors and capabilities are left out; orchestration_interaction_get returns a whole record.",
         },
         acknowledgement: {
           type: "object",
@@ -424,6 +430,7 @@ function withNotice(result, notice) {
 const EVENT_READ_KEYS = new Set([
   "limit",
   "includeInteractions",
+  "compact",
   "acknowledgement",
   "order",
   "sender",
@@ -459,7 +466,8 @@ function eventReadIntent(input) {
     throw new Error("orchestration Event read intent is invalid");
   }
   const includeInteractions = input.includeInteractions ?? false;
-  if (typeof includeInteractions !== "boolean") {
+  const compact = input.compact ?? false;
+  if (typeof includeInteractions !== "boolean" || typeof compact !== "boolean") {
     throw new Error("orchestration Event read intent is invalid");
   }
   const selection = eventSelection(input);
@@ -468,7 +476,7 @@ function eventReadIntent(input) {
   }
   const acknowledgement = input.acknowledgement;
   if (acknowledgement === undefined) {
-    return { limit, includeInteractions, ...(selection ? { selection } : {}) };
+    return { limit, includeInteractions, compact, ...(selection ? { selection } : {}) };
   }
   if (selection) {
     throw new Error(
@@ -490,7 +498,7 @@ function eventReadIntent(input) {
   ) {
     throw new Error("orchestration Event read intent is invalid");
   }
-  return { limit, includeInteractions, acknowledgement };
+  return { limit, includeInteractions, compact, acknowledgement };
 }
 
 // Event kinds name the Message or Decision they concern in one of these fields.
@@ -596,15 +604,22 @@ async function readCurrentEvents({
       );
     }
   }
-  if (!intent.includeInteractions) return response;
-  const interactions = await readEventInteractions({
-    events: response?.receipt?.events,
-    context,
-    environment,
-    dependencies,
-    endpoint,
-  });
-  return { ...response, interactions };
+  const read = intent.includeInteractions
+    ? {
+        ...response,
+        interactions: await readEventInteractions({
+          events: response?.receipt?.events,
+          context,
+          environment,
+          dependencies,
+          endpoint,
+        }),
+      }
+    : response;
+  return {
+    receipt: intent.compact ? compactEventRead(read) : read,
+    notice: inboxReadWakeNotice(response?.receipt?.deliveries),
+  };
 }
 
 export async function handleMcpRequest(
@@ -637,7 +652,7 @@ export async function handleMcpRequest(
     return toolResult(receipt);
   }
   if (name === "orchestration_events_read") {
-    const receipt = await withBackendRejectionDetails(() =>
+    const { receipt, notice } = await withBackendRejectionDetails(() =>
       readCurrentEvents({
         input,
         environment,
@@ -645,7 +660,7 @@ export async function handleMcpRequest(
         endpoint,
       }),
     );
-    return withNotice(toolResult(receipt), inboxReadWakeNotice(receipt?.receipt?.deliveries));
+    return withNotice(toolResult(receipt), notice);
   }
   const method = Object.hasOwn(ORCHESTRATION_MCP_TOOL_METHODS, name)
     ? ORCHESTRATION_MCP_TOOL_METHODS[name]

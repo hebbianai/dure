@@ -17,7 +17,7 @@ import {
 	type MilestoneTone,
 	presentMilestone,
 } from "@/lib/team/milestoneKinds";
-import { clockTime } from "@/lib/team/teamTime";
+import { clockTime } from "@/lib/ui/moment";
 import { principalName, type TeamMilestone } from "@/lib/team/teamModel";
 import { TeamExternalLink } from "@/components/team/TeamExternalLink";
 import { cn } from "@/lib/utils";

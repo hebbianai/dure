@@ -147,7 +147,7 @@ The execution service and machine must be available. Closing the app's view is d
 
 To run agents on another computer over SSH, start a Dure backend there and pin it from your computer.
 
-1. In the app, [add the computer as an SSH host](/en/remote-and-ssh) that authenticates with a key file or an SSH agent; a host that uses password authentication cannot be a backend. The app installs Hmux on it.
+1. In the app, [add the computer as an SSH host](/en/remote-and-ssh) that authenticates with a key file or an SSH agent; a host that uses password authentication cannot be a backend. The app installs Hmux on it. From the command line, `dure client host add <ssh-config-alias>` (or `--hostname <host> --user <user>`) adds it the same way while the app is running and prints its host ID.
 2. Start a backend on that host. On a Linux host, run `dure backend install <ID> --host <HOST>` from your computer, as described below; it also does step 3. On a Mac, install and open the Dure app there. On another host, or a Linux host that `dure backend install` refuses, build the Dure CLI there from the same source as yours: run `dure version --json` on your computer and note `sourceRevision` (if it has none, use the release tag `v<packageVersion>`). On the host, set up the [development installation](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation) at that commit, then run `pnpm dure:install` and `dure backend activate`.
 3. On your computer, run `dure profiles add <ID> --host <HOST>` with the app's SSH host ID, then check it with `dure profiles test <ID>`.
 4. Register each project on that backend with `dure projects register <project-id> --path <absolute path on the host> --backend <ID>`.
@@ -158,9 +158,23 @@ To set up a backend on a Linux computer (x86_64 or ARM64 with a 64-bit userland 
 
 Use `--backend` with a configured backend ID for SSH execution. The selected backend resolves the project path and needs its own provider setup. Check `dure run --help` for explicit permission overrides; keep them appropriate to the task.
 
+## Follow an agent on a remote backend
+
+A Run started with `dure run --backend <ID>` doesn't record the agent that started it as its parent, so child result messages and `dure wait --children` don't follow it. Follow it from your computer by its Agent ID:
+
+```sh
+dure wait <agent-id> --backend <ID>             # its next finished turn
+dure runs response <agent-id> --backend <ID>    # its whole last answer
+dure transcript <agent-id> --backend <ID>       # a chat agent's conversation
+```
+
+`dure send` reaches it once the app lists it. The other direction doesn't work yet: `dure send` on the remote backend reaches only that backend's own agents, so an agent there can't start a conversation with an agent on your computer. Have it put what you need in its answer.
+
 ## Update a backend
 
 `dure ls` and `dure doctor` tell you when a backend runs an older Dure release than the CLI you run them from, and name both versions. A backend is updated on its own host. Until then it behaves like its older release, whatever version the computers that use it run.
+
+In the app, **Settings → Backends** lists each SSH backend with its release and says whether it is up to date, has an update available, is outdated or can't be reached. The title bar shows **Backend outdated** only when a backend lacks something this app uses or misses a fix the app needs, and it opens that page.
 
 1. Update Dure on the backend's host. On a Mac, [update the app](/en/install#update-an-existing-installation) and open it; the app switches the host's backend to its own release when it starts. On a Linux host without the app, run `dure backend install <ID> --host <HOST>` again from a computer with the newer Dure; it installs that computer's release, activates it and refreshes that computer's profile, so step 2 is only needed on other computers. On another host without the app, install the newer Dure CLI there, then run `dure backend activate` on that host. Installing the CLI alone leaves the running backend on its older release.
 2. On each other computer that reaches the backend through an SSH profile, run `dure profiles add <ID> --host <HOST>` again with the same profile ID and SSH host. The updated backend is a new instance, so a profile added before the update is refused until you add it again.

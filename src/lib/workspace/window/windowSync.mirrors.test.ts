@@ -35,6 +35,7 @@ import { durableAppStorage } from "@/store";
 
 const RUNTIME = "dure://agent-session/mirrored-runtime";
 const RECOVERIES = "dure://pane/mirrored-recoveries";
+const BACKENDS = "dure://backend/statuses";
 const MAIN_WINDOW = { kind: "WebviewWindow", label: "main" };
 const recovery = {
 	paneHealthId: "space:agent:one",
@@ -73,7 +74,7 @@ it("publishes what only the main window knows", async () => {
 			]),
 		),
 	);
-	for (const event of [RUNTIME, RECOVERIES]) {
+	for (const event of [RUNTIME, RECOVERIES, BACKENDS]) {
 		expect(native.listeners.has(`${event}-requested`)).toBe(true);
 		expect(native.listeners.has(event)).toBe(false);
 	}
@@ -86,8 +87,8 @@ it.each(["?desktop=space", "?popout=space"])(
 	async (search) => {
 		window.history.replaceState(null, "", `/${search}`);
 		const stop = startWindowSync();
-		await vi.waitFor(() => expect(native.emitTo).toHaveBeenCalledTimes(2));
-		for (const event of [RUNTIME, RECOVERIES]) {
+		await vi.waitFor(() => expect(native.emitTo).toHaveBeenCalledTimes(3));
+		for (const event of [RUNTIME, RECOVERIES, BACKENDS]) {
 			expect(native.emitTo).toHaveBeenCalledWith(
 				MAIN_WINDOW,
 				`${event}-requested`,

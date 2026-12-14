@@ -10,7 +10,7 @@ import { RefreshButton } from "@/components/ui/refresh-button";
 import { AccountRecoverySettings } from "@/components/settings/AccountRecoverySettings";
 import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { t } from "@/lib/i18n";
-import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type { DureBackendProfileChoice } from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
 	createSlackConnectorClient,
@@ -34,7 +34,7 @@ export function SlackConnectionsPanel({
 	editOnOpen = false,
 }: {
 	client?: SlackConnectorClient;
-	profiles?: DureBackendProfileSummary[];
+	profiles?: DureBackendProfileChoice[];
 	editOnOpen?: boolean;
 }) {
 	const [api] = useState(() => client ?? createSlackConnectorClient());

@@ -50,6 +50,7 @@ export const sourceControlEnglishTranslations = {
 	"scm.graph.goToCurrentCommit": "Go to current commit",
 	"scm.graph.noBranches": "No branches",
 	"scm.graph.noCommits": "No commits",
+	"scm.hostUnreachable": "Dure couldn't reach “{host}”.",
 	"scm.pane.collapseAll": "Collapse all",
 	"scm.pane.collapseRepo": "Collapse repository",
 	"scm.pane.expandRepo": "Expand repository",

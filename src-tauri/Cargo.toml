@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.119"
+version = "0.2.121"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -106,6 +106,10 @@ sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-toki
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "zip"] }
 tauri-plugin-process = "2.3.1"
 memchr = "2.8.2"
+
+# The one writer of a message's files, shared with the phone hubs; the
+# Windows app saves pastes and drops with it too.
+dure-private-files = { path = "../crates/dure-app/private-files" }
 
 [target.'cfg(unix)'.dependencies]
 # The phone hub this app hosts (`src/hub`), and the transcript reads and

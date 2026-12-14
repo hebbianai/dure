@@ -5,13 +5,15 @@ use super::*;
 use crate::phone_hub::test_support::{Phone, operation, relay, turn_on};
 use dure_hub_protocol::conversation::{
     AgentPromptState, HubAgentPromptResult, HubConversationTranscriptResult, TranscriptOutcome,
+    read_prompt,
 };
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::prompt_image::{PromptImageHeader, write_image};
 use std::time::{Duration, Instant};
 
 /// With no app running, a phone paired with the backend's hub lists this
-/// box's agent, reads its conversation, sends it a prompt and answers its
-/// approval, through a real relay to a real Hmux Host. The provider is a
+/// box's agent, reads its conversation, sends it a prompt, one with a
+/// picture, and answers its approval, through a real relay to a real Hmux Host. The provider is a
 /// fixture that records the bytes typed into its terminal, so the test sees
 /// what reached it, and that draws the approval's dialog. The phone names the approval by the Host's attention id,
 /// as a push about it does.
@@ -128,8 +130,70 @@ exec cat > "$typed"
         })
         .await;
     assert_eq!(sent.state, AgentPromptState::WrittenToPty, "{sent:?}");
-    let after_prompt = wait_typed(&typed, |bytes| {
+    wait_typed(&typed, |bytes| {
         String::from_utf8_lossy(bytes).contains("Run the tests again")
+    });
+    // The provider takes it up and ends its turn, as Claude's hooks report:
+    // only then does the Host take the next prompt.
+    for (activity, completed) in [
+        (hmux_client::AgentRuntimeActivity::Working, false),
+        (hmux_client::AgentRuntimeActivity::Waiting, true),
+    ] {
+        state_reporter::report_conversation(
+            &hmux,
+            &source,
+            activity,
+            hmux_client::AgentRuntimeAttention::None,
+            completed,
+            Some(CONVERSATION),
+        );
+    }
+
+    // Send with a picture (#1749): saved privately with the app's chat
+    // attachments, and named in the prompt by its path, as a paste into the
+    // desktop's composer is.
+    assert!(entry.prompt_images);
+    let pictured = phone.clone();
+    let request = HubRequest::AgentPromptV2 {
+        box_id: entry.box_id.clone(),
+        workspace_id: entry.workspace_id.clone(),
+        session_id: entry.session_id.clone(),
+        text: "What is on this screen?".into(),
+        expected_terminal_epoch: entry.terminal_epoch.clone(),
+        expected_conversation_id: Some(CONVERSATION.into()),
+        images: vec![PromptImageHeader {
+            media_type: "image/png".into(),
+            bytes: PICTURE.len() as u64,
+        }],
+    };
+    let sent = tokio::task::spawn_blocking(move || {
+        let mut stream = pictured.connect(request);
+        write_image(&mut stream, PICTURE).unwrap();
+        read_prompt(&mut stream).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(sent.state, AgentPromptState::WrittenToPty, "{sent:?}");
+    let saved: Vec<_> = fs::read_dir(dure_home.join("chat-attachments"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    let picture = saved[0].join("0-image.png");
+    assert_eq!(fs::read(&picture).unwrap(), PICTURE);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&saved[0]), 0o700);
+        assert_eq!(mode(&picture), 0o600);
+    }
+    let reference = format!(
+        "Read the attached image 1 before starting: {}",
+        picture.display()
+    );
+    let after_prompt = wait_typed(&typed, |bytes| {
+        let text = String::from_utf8_lossy(bytes);
+        text.contains("What is on this screen?") && text.contains(&reference)
     });
 
     // Approve: the approval the Host names, answered with Claude's key.
@@ -195,6 +259,9 @@ exec cat > "$typed"
     hub.shutdown().await;
     hmux.stop(&source);
 }
+
+/// A 16×16 PNG's header: as much of a picture as its type and size are told by.
+const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x06\0\0\0";
 
 /// What the provider fixture has recorded, once `arrived` holds.
 fn wait_typed(path: &Path, arrived: impl Fn(&[u8]) -> bool) -> Vec<u8> {

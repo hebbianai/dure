@@ -1,84 +1,143 @@
 import { randomUUID } from "node:crypto";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { ChatInputError, sendChatInput } from "./chat-input.mjs";
+import { agentRuntimeChatBinding, agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { inspectAgentRuntime } from "./run-agent-selection.mjs";
+import {
+  formatRunCandidates, inspectAgentRuntime, liveAgentsInCallerProject, resolveRunAgent, runtimeStateLabel,
+} from "./run-agent-selection.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 
-// `dure send` to a target the app's Agent list does not name: an Agent ID or
-// an exact Session, on a backend that runs without the app or for an Agent
-// the app does not list. The backend says what the target is. A Chat agent,
-// named by its Agent ID or by the Session its Chat runtime runs in, takes the
-// text through its conversation (chat-input.mjs): that runtime's terminal
-// does not feed the conversation, so nothing is ever written there. Any other
-// target is an exact managed Session, written to as before.
+// `dure send` to a target the app's Agent list does not name: any target on a
+// backend that runs without the app, or an Agent the app does not list. The
+// backend's own records say what the target is, by the rules the app's list
+// follows (resolveRunAgent):
+// - a Run name, Agent ID or Run operation ID names that Agent. A name several
+//   Runs share selects the one Agent of them that exists now, or the one in
+//   the sender's own project, or none.
+// - a Chat agent takes the text through its conversation (chat-input.mjs),
+//   also when named by the Session its Chat runtime runs in: that runtime's
+//   terminal does not feed the conversation, so nothing is written there.
+// - a terminal Agent takes it in the Session the backend binds it to now.
+// - anything else is an exact managed Session, written to as before.
 
-const refusal = (code, message) => new ChatInputError(code, message);
+/** Why nothing was sent to a target, found before any write. */
+class TargetRefusal extends Error {}
 
 const CAPABILITY_MISSING = new Set(["backend_transport_capability_missing", "backend_transport_profile_capability_missing"]);
 
-/** The Agent whose conversation `target` reaches, or null when it is not a
- * Chat agent or its Chat runtime's Session. */
-async function chatAgentOf(target, workspaceId, scope) {
-  if (!isDureDomainIdV1(target)) return null;
-  const unreadable = (error) => refusal("dure_send_target_unreadable",
-    `Could not ask the backend what ${target} is (${error?.code ?? "request_failed"}). Nothing was sent.`);
-  const { observation, error } = await inspectAgentRuntime(scope, target);
-  // A backend that cannot read Agent runtimes runs no Chat agents to find.
-  if (CAPABILITY_MISSING.has(error?.code)) return null;
-  if (error) throw unreadable(error);
-  if (observation.state !== "unmanaged") {
-    return observation.state === "stable" &&
-      observation.receipt.authority?.interactionProfile === "structured_protocol" ? target : null;
+const unreadable = (target, error) =>
+  new TargetRefusal(`Could not ask the backend what ${target} is (${error?.code ?? "request_failed"}). Nothing was sent.`);
+
+/** The Agent a Run name, Agent ID or Run operation ID names with its runtime
+ * observation, or null when the backend has no such Agent or cannot look one
+ * up. */
+async function namedAgent(target, scope, environment) {
+  let resolved;
+  try {
+    resolved = await resolveRunAgent({
+      selector: target, retry: (agentId) => ["send", agentId], ...scope,
+      narrow: liveAgentsInCallerProject({ ...scope, environment }),
+    });
+  } catch (error) {
+    resolved = { error };
   }
-  // The backend's own row of the Session names the Chat runtime that runs
-  // there (`chatRuntime`). A Session the backend answers it cannot show is
-  // left to the exact Session lookup, which says why.
+  const { run, agent, observation, error } = resolved;
+  if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) return null;
+  if (error?.code === "run_selector_ambiguous") {
+    throw new TargetRefusal([error.message, ...formatRunCandidates(error.candidates), "Nothing was sent."].join("\n"));
+  }
+  if (error) throw unreadable(target, error);
+  if (agent) return { agentId: agent.agentId, name: agent.name ?? agent.agentId, observation };
+  const inspected = await inspectAgentRuntime(scope, run.agentId);
+  if (inspected.error) throw unreadable(target, inspected.error);
+  return { agentId: run.agentId, name: run.name, observation: inspected.observation };
+}
+
+/** The Agent whose Chat runtime runs in Session `target`, as the backend's
+ * row of it says (`chatRuntime`), or null. A Session the backend answers it
+ * cannot show is left to the exact Session lookup, which says why. */
+async function chatRuntimeAgent(target, workspaceId, scope) {
   const shown = await collectSessionQuery({
     action: "show", sessionId: target, workspaceId, backend: scope.backend, requestBackend: scope.requestBackend,
   });
   if (shown.kind === "dure.sessions.show") return shown.session.chatRuntime?.agentId ?? null;
   if (shown.error?.code === "backend_transport_remote_error" || CAPABILITY_MISSING.has(shown.error?.code)) return null;
-  throw unreadable(shown.error);
+  throw unreadable(target, shown.error);
 }
 
-/** The Chat agent's receipt, or the refusal that sent nothing or left the
+/** Where a named Agent takes input now: its conversation, or the Session
+ * its terminal runs in. An Agent that runs neither now gets nothing. */
+function inputTarget({ agentId, name, observation }) {
+  if (agentRuntimeChatBinding(observation)) return { id: agentId, name, chat: true };
+  const session = agentRuntimeTerminalSession(observation);
+  if (session) return { id: agentId, name, runtimeBinding: session };
+  throw new TargetRefusal(
+    `${name} has no running chat or terminal on this backend (${runtimeStateLabel(observation)}). Nothing was sent. ` +
+    `See it with dure runs show ${agentId}.`);
+}
+
+/**
+ * What `target` is on its backend: `{ agent }`, the Agent it names as `dure
+ * send` reaches it, or the target itself as an exact Session; or
+ * `{ refusal }` when nothing may be sent. A Chat agent is `chat: true` and
+ * takes text through its conversation; a terminal Agent has the
+ * `runtimeBinding` Session it runs in. A Chat agent named by its runtime's
+ * Session keeps that Session as its `runtimeBinding` too, where a tracked
+ * message opens. Without a usable backend there is no Agent to find, so the
+ * target is an exact Session as before.
+ */
+export async function findUnlistedTarget(target, { workspace }, {
+  backend, requestBackend = performBackendProfileRequest, environment = process.env,
+}) {
+  if (!backend?.profile || backend.error || !isDureDomainIdV1(target)) return { agent: target };
+  const scope = { backend, requestBackend };
+  try {
+    const named = await namedAgent(target, scope, environment);
+    if (named) return { agent: inputTarget(named) };
+    const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
+    return { agent: chatAgentId ? { id: chatAgentId, name: chatAgentId, chat: true,
+      runtimeBinding: { sessionId: target, workspaceId: workspace } } : target };
+  } catch (error) {
+    if (error instanceof TargetRefusal) return { refusal: error.message };
+    throw error;
+  }
+}
+
+/** A Chat agent's receipt, or the refusal that sent nothing or left the
  * outcome unknown. */
-async function sendToChatAgent(target, text, opts, scope) {
-  const agentId = await chatAgentOf(target, opts.workspace, scope);
-  if (!agentId) return null;
+async function sendToChatAgent(agent, text, opts, scope) {
   for (const [used, flag, reason] of [
     [!opts.enter, "--no-enter", "edits a chat draft in the app"],
     [opts.windowLabel !== undefined, "--window-label", "selects an app window"],
   ]) {
     if (used) {
-      throw refusal("dure_send_chat_option_unsupported",
-        `${flag} ${reason}; ${agentId} takes this message through its conversation on the backend. Nothing was sent.`);
+      return { refusal: `${flag} ${reason}; ${agent.name} takes this message through its conversation on the ` +
+        "backend. Nothing was sent." };
     }
   }
-  const input = await sendChatInput({
-    agentId, text, idempotencyKey: opts.idempotencyKey ?? randomUUID(), ...scope,
-  });
-  return { agent: { id: agentId, name: agentId }, input };
+  try {
+    const input = await sendChatInput({
+      agentId: agent.id, text, idempotencyKey: opts.idempotencyKey ?? randomUUID(), ...scope,
+    });
+    return { agent, input };
+  } catch (error) {
+    if (error instanceof ChatInputError) return { refusal: error.message };
+    throw error;
+  }
 }
 
 /**
- * Sends `text` to `target`: `{ agent, input }` for the receipt, or
- * `{ refusal }` when a Chat agent's message was not sent or its outcome is
- * unknown. Without a usable backend there is no Chat runtime to find, so the
- * target is an exact Session as before, written by `sendExactSession`.
+ * Sends `text` to what findUnlistedTarget found: `{ agent, input }` for the
+ * receipt, or `{ refusal }` when a Chat agent's message was not sent or its
+ * outcome is unknown. Terminal input goes through `sendExactSession`, which
+ * reports its own failures.
  */
-export async function sendToUnlistedTarget(target, text, opts, {
+export async function sendToUnlistedTarget(agent, text, opts, {
   backend, requestBackend = performBackendProfileRequest, sendExactSession,
 }) {
-  if (backend?.profile && !backend.error) {
-    try {
-      const sent = await sendToChatAgent(target, text, opts, { backend, requestBackend });
-      if (sent) return sent;
-    } catch (error) {
-      if (error instanceof ChatInputError) return { refusal: error.message };
-      throw error;
-    }
-  }
-  return { agent: { name: target }, input: await sendExactSession(target, text, opts) };
+  if (typeof agent === "string") return { agent: { name: agent }, input: await sendExactSession(agent, text, opts) };
+  if (agent.chat) return sendToChatAgent(agent, text, opts, { backend, requestBackend });
+  const { sessionId, workspaceId } = agent.runtimeBinding;
+  return { agent, input: await sendExactSession(sessionId, text, { ...opts, workspace: workspaceId }) };
 }

@@ -5,6 +5,7 @@ import {
   requestAppControl,
 } from "./app-control-client.mjs";
 import { observeApp } from "./app-observation.mjs";
+import { APP_SSH_HOST_ADVICE, CLIENT_HOST_ADD_HELP, formatHostRegistration, hostKeyCheck } from "./app-ssh-hosts.mjs";
 import { join, resolve } from "node:path";
 import { loadSessionClientProjection } from "./client-registry.mjs";
 import { resolveClientSpaceTarget } from "./space-selection.mjs";
@@ -24,7 +25,7 @@ const MAX_SPACE_NAME_CHARACTERS = 256;
 const MAX_PATH_CHARACTERS = 4096;
 const HELP_ARGUMENTS = new Set(["help", "-h", "--help"]);
 
-export const CLIENT_PRESENTATION_HELP = `dure client — connected Dure client presentation control
+export const CLIENT_PRESENTATION_HELP = `dure client — act through the running Dure app: Spaces, panes, files, projects and SSH hosts
 
 Usage:
   dure client observe [--json]
@@ -73,9 +74,7 @@ leaves the backend untouched and the receipt prints the register command. When r
 but not performed, backendProject.registration is "failed" with a reason and the exit code is 1.
 For SSH projects, run the printed registration command on the owning host, or run the printed
 dure profiles add command to use a Dure backend already running on that host from here.
-Host add uses the app's durable SSH registration; the returned host.id works with --host.
-An alias imports ~/.ssh/config. Explicit destinations use a key file or normal SSH authentication.
-Registration creates no session. The first terminal open installs Hmux if it is missing.
+${CLIENT_HOST_ADD_HELP}
 Open mobile reuses the mobile simulator pane in the explicitly selected Space.
 Use its returned panelId with pane state to discover device, profile, preview and report actions.
 Open file selects the Space and uses the GUI file opener, reusing an existing document pane.
@@ -373,7 +372,7 @@ function parseHostAddCommand(tail) {
     if (options.keyPath !== undefined) body.keyPath = boundedPath(options.keyPath);
   }
   if (options.name !== undefined) body.name = boundedIdentity(options.name, "name");
-  return { domain: "host", action: "add", path: "/ssh/hosts/add", body };
+  return { domain: "host", action: "add", path: "/ssh/hosts/add", body, advice: APP_SSH_HOST_ADVICE };
 }
 
 function parsePaneActCommand(tail) {
@@ -681,6 +680,7 @@ export async function runClientPresentationCommand(
     path: command.path,
     body: command.body,
     fetchImpl,
+    advice: command.advice,
   });
   const member = responseMember(payload, command);
   if (!member || typeof member !== "object" || Array.isArray(member)) {
@@ -759,7 +759,7 @@ export async function runClientPresentationCommand(
     return {
       schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION,
       kind: "dure.client_host.add", action: command.action,
-      client: clientIdentity(descriptor), registration: member,
+      client: clientIdentity(descriptor), registration: { ...member, trust: hostKeyCheck(member.trust) },
     };
   }
   if (command.domain === "workspace") {
@@ -822,9 +822,7 @@ function humanReceiptIdentity(value) {
 export function formatClientPresentationReceipt(report) {
   if (report.kind === "dure.client_pane.close_selection") return formatPaneCloseSelection(report);
   if (report.space) return `✓ Space ${report.action === "create" ? "created" : "selected"} → ${humanReceiptIdentity(report.space.spaceId) ?? "unknown"}`;
-  if (report.registration?.host) {
-    return `✓ SSH host ${report.registration.created ? "registered" : "already registered"} → ${humanReceiptIdentity(report.registration.host.id) ?? "unknown"}`;
-  }
+  if (report.registration?.host) return formatHostRegistration(report.registration);
   if (report.visibility) {
     const { agentId, hidden, placement, episode } = report.visibility;
     return `✓ ${humanReceiptIdentity(agentId) ?? "agent"}: ${placement}, ${hidden ? "hidden from list" : "not hidden from list"} (episode ${episode})`;

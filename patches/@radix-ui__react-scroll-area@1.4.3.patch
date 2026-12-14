@@ -1,0 +1,34 @@
+diff --git a/dist/index.js b/dist/index.js
+index e3ce9fa9b1127705e39e4380b390f92b0c095f32..8a3a99322a4f9f189ca98b2487b269f5f0e1dad6 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -691,7 +691,11 @@ var ScrollAreaThumbImpl = /* @__PURE__ */ React2.forwardRef(
+         }, "handleScroll");
+         onThumbPositionChange();
+         viewport.addEventListener("scroll", handleScroll);
+-        return () => viewport.removeEventListener("scroll", handleScroll);
++        return () => {
++          viewport.removeEventListener("scroll", handleScroll);
++          removeUnlinkedScrollListenerRef.current?.();
++          removeUnlinkedScrollListenerRef.current = void 0;
++        };
+       }
+     }, [scrollAreaContext.viewport, debounceScrollEnd, onThumbPositionChange]);
+     return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+diff --git a/dist/index.mjs b/dist/index.mjs
+index b78ea02ff28f878f0099ba2c673468f5cd38a1f6..a3764d435ad87d00e17162bc8033f62daa2681b2 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -645,7 +645,11 @@ var ScrollAreaThumbImpl = /* @__PURE__ */ React2.forwardRef(
+         }, "handleScroll");
+         onThumbPositionChange();
+         viewport.addEventListener("scroll", handleScroll);
+-        return () => viewport.removeEventListener("scroll", handleScroll);
++        return () => {
++          viewport.removeEventListener("scroll", handleScroll);
++          removeUnlinkedScrollListenerRef.current?.();
++          removeUnlinkedScrollListenerRef.current = void 0;
++        };
+       }
+     }, [scrollAreaContext.viewport, debounceScrollEnd, onThumbPositionChange]);
+     return /* @__PURE__ */ jsx(

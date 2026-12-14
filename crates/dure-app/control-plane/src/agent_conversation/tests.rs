@@ -86,6 +86,24 @@ impl AgentProviderCommands for FakeProvider {
         })
     }
 
+    fn steers(&self) -> bool {
+        true
+    }
+
+    /// Refuses as a provider does whose turn ended as the steer arrived.
+    fn steer_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async {
+            Err(AgentProviderCommandErrorV1::new(
+                "turn_not_running",
+                "the turn already ended",
+            ))
+        })
+    }
+
     fn answer_pending<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,

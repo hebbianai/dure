@@ -644,11 +644,12 @@ fn a_join_is_joined_only_with_its_certificate_in_the_followed_log_and_the_match_
     assert_eq!(joined.person_key, joining.person_key);
     assert_eq!(state.joined().len(), 1);
 
-    // The organization reads on from where the join's reading stopped:
-    // nothing is read twice.
+    // The organization reads on from where the join's reading stopped. Its
+    // first check in this process asks again from the first entry whose
+    // device's certificate it lacks: the join's pages came without any.
     zoe.host.then(opens(7, page(&[])));
     zoe.client.follow(&kept).unwrap();
-    assert_eq!(asked_after(&zoe.host), [organization.log.len() as u64]);
+    assert_eq!(asked_after(&zoe.host), [0]);
 }
 
 /// A join is never an organization this device belongs to before it is

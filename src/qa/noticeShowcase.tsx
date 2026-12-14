@@ -39,13 +39,13 @@ function armWindowNotices(): () => void {
 	upsertUpdateNotice({
 		sourceRef: SOURCE,
 		revision: "1",
-		title: t("updates.providerCli.title"),
-		description: t("updates.agentTooling.installDescription"),
-		impact: t("updates.providerCli.impact"),
+		title: { key: "updates.providerCli.title" },
+		description: { key: "updates.agentTooling.installDescription" },
+		impact: { key: "updates.providerCli.impact" },
 		importance: "maintenance",
 		primaryAction: {
-			label: t("common.install"),
-			progressLabel: t("common.install"),
+			label: { key: "common.install" },
+			progressLabel: { key: "common.install" },
 			completion: "retain",
 			run: noop,
 		},

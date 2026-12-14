@@ -203,7 +203,7 @@ export function TeamFlowsDialogs() {
 				/>
 			);
 		case "waiting":
-			return <TeamWaitingDialog organization={dialog.organization} />;
+			return <TeamWaitingDialog key={dialog.organization} organization={dialog.organization} />;
 		default:
 			return null;
 	}

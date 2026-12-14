@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
+import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
@@ -390,5 +391,231 @@ describe("dure transcript", () => {
     expect(result.stderr).toContain("Found 1 agent(s) with that name in other workspaces");
     expect(result.stderr).toContain("workspace=workspace-alpha");
     expect(result.stderr).not.toContain("invalid");
+  });
+});
+
+const REMOTE_CAPABILITIES = [
+  "agent_spawn.list",
+  "agent_runtime.projection.inspect",
+  "agent_conversation.inspect",
+  "agent_conversation.read.v7",
+];
+const remoteWorker = {
+  agentId: "agent-work-3",
+  operationId: "spawn-work-3",
+  name: "work-3",
+  providerId: "claude",
+  workspaceId: "workspace-remote",
+  projectId: "project-remote",
+  launchState: "succeeded",
+  createdAtMs: 1,
+  updatedAtMs: 2,
+};
+const remoteBinding = {
+  schemaVersion: 1,
+  interactionSessionId: "interaction-work-3",
+  agentId: remoteWorker.agentId,
+  providerId: "claude",
+  executionProfile: { kind: "provider_default" },
+  providerConversationRef: "conversation-work-3",
+  runtime: { runtimeGeneration: "runtime-1", providerEpoch: "provider-1" },
+  timelineEpoch: "timeline-1",
+  bindingRevision: 1,
+  historyComplete: true,
+  createdAtMs: 1,
+  updatedAtMs: 1,
+};
+
+/** An SSH backend that ran one Chat worker, work-3, and answers each request
+ * for the Agent or Run it names, as the control plane does: an Agent ID it
+ * does not know has no conversation binding. */
+function remoteWorkerBackend() {
+  const root = mkdtempSync(join(tmpdir(), "dure-remote-transcript-"));
+  temporaryRoots.push(root);
+  const fixture = installRemoteBackendFixture(root, [], {
+    capabilities: REMOTE_CAPABILITIES,
+  });
+  const page = {
+    binding: remoteBinding,
+    rows: [
+      {
+        cursor: { epoch: "timeline-1", sequence: 1 },
+        item: {
+          itemId: "item-1",
+          turnId: null,
+          clientMessageId: null,
+          providerMessageId: null,
+          body: {
+            type: "message",
+            role: "assistant",
+            markdown: "Waiting for the test run to finish.",
+          },
+          createdAtMs: 1,
+        },
+      },
+    ],
+    liveText: [],
+    pendingRequests: [],
+    activeTurn: null,
+    latestFailure: null,
+    finalCursor: { epoch: "timeline-1", sequence: 1 },
+    hasMore: false,
+  };
+  writeFileSync(
+    join(fixture.bin, "ssh"),
+    `#!/usr/bin/env node
+const { appendFileSync, readFileSync } = require("node:fs");
+const request = JSON.parse(readFileSync(0, "utf8"));
+appendFileSync(process.env.DURE_SESSION_REQUEST_LOG, JSON.stringify(request) + "\\n");
+const run = ${JSON.stringify(remoteWorker)};
+const body = request.body;
+const answers = {
+  "agent_spawn.list": () => ({ schemaVersion: 1, nextCursor: null,
+    runs: [run].filter((entry) => [entry.name, entry.agentId, entry.operationId].includes(body.selector)) }),
+  "agent_runtime.projection.inspect": () => ({ schemaVersion: 1, state: "unmanaged", agentId: body.agentId }),
+  "agent_conversation.inspect": () => ({ schemaVersion: 1,
+    binding: body.agentId === run.agentId ? ${JSON.stringify(remoteBinding)} : null }),
+  "agent_conversation.read": () => ({ schemaVersion: 1, read: { type: "page", page: ${JSON.stringify(page)} } }),
+};
+process.stdout.write(JSON.stringify({
+  schemaVersion: 1, apiVersion: "dure.backend-transport/v1", kind: "dure.backend.response",
+  requestId: request.requestId,
+  backend: { id: "remote-backend", generation: "remote-generation-1", protocol: { major: 1, minor: 0 },
+    capabilities: ${JSON.stringify(REMOTE_CAPABILITIES)}, observedAtMs: Date.now() },
+  result: answers[request.operation](),
+}));
+`,
+  );
+  const environment = {
+    ...process.env,
+    HOME: root,
+    DURE_HOME: root,
+    HMUX_DISCOVERY_ROOT: join(root, "discovery"),
+    DURE_HMUX_BIN: join(root, "must-not-start-hmux"),
+    DURE_SESSION_REQUEST_LOG: fixture.requestLog,
+    DURE_BACKEND_SSH_REFERENCE_PROFILE: "remote-build",
+    DURE_BACKEND_KNOWN_HOSTS_FILE: fixture.knownHostsFile,
+    PATH: `${fixture.bin}:${process.env.PATH}`,
+  };
+  delete environment.DURE_APP_CHANNEL;
+  delete environment.HEBBIAN_APP_CHANNEL;
+  delete environment.DURE_BACKEND_PROFILE;
+  return {
+    root,
+    environment,
+    requests: () =>
+      readFileSync(fixture.requestLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .map(({ operation, body }) => ({ operation, body })),
+  };
+}
+
+describe("dure transcript on a backend", () => {
+  it.each([
+    ["the app lists no Agent", []],
+    [
+      "the app lists a local terminal Agent with that name",
+      [
+        {
+          id: "agent-local-work-3",
+          name: "work-3",
+          provider: "claude",
+          project: "local-project",
+          sessionId: "session-local",
+          runtimeBinding: {
+            runtime: "hmux_managed_v1",
+            source: "local",
+            hostId: "local",
+            sessionId: "session-local",
+            workspaceId: "workspace-local",
+          },
+        },
+      ],
+    ],
+    [
+      "the app lists a Chat Agent with that name on another backend",
+      [
+        {
+          id: "agent-local-chat",
+          name: "work-3",
+          provider: "claude",
+          project: "local-project",
+          interactionProfile: {
+            kind: "structured_protocol",
+            backendProfileId: "local",
+            interactionSessionId: "interaction-local",
+          },
+        },
+      ],
+    ],
+  ])("reads a Run by its name when %s", async (_case, agents) => {
+    const backend = remoteWorkerBackend();
+    writeRegistry(backend.root, agents);
+
+    const result = await runCli(
+      ["transcript", "work-3", "--backend", "remote-build", "--json"],
+      backend.environment,
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      binding: { agentId: remoteWorker.agentId },
+      entries: [{ role: "assistant", text: "Waiting for the test run to finish." }],
+    });
+    expect(backend.requests().slice(0, 2)).toEqual([
+      {
+        operation: "agent_spawn.list",
+        body: { schemaVersion: 1, selector: "work-3" },
+      },
+      {
+        operation: "agent_conversation.inspect",
+        body: { schemaVersion: 1, agentId: remoteWorker.agentId },
+      },
+    ]);
+  });
+
+  it("reads a Run by its name on the default backend, as a lead with no app does", async () => {
+    const backend = remoteWorkerBackend();
+
+    const result = await runCli(["transcript", "work-3", "--json"], backend.environment);
+
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout).binding.agentId).toBe(remoteWorker.agentId);
+  });
+
+  it("still reads an exact Agent ID", async () => {
+    const backend = remoteWorkerBackend();
+
+    const result = await runCli(
+      ["transcript", remoteWorker.agentId, "--backend", "remote-build", "--json"],
+      backend.environment,
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout).binding.agentId).toBe(remoteWorker.agentId);
+  });
+
+  it("names the backend when no Agent there matches", async () => {
+    const backend = remoteWorkerBackend();
+    writeRegistry(backend.root, []);
+
+    const result = await runCli(
+      ["transcript", "work-9", "--backend", "remote-build"],
+      backend.environment,
+    );
+
+    expect(result.code).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("remote-build");
+    expect(result.stderr).toContain("work-9");
+    expect(result.stderr).not.toContain("no structured conversation transcript");
+    expect(backend.requests().map((request) => request.operation)).not.toContain(
+      "agent_conversation.inspect",
+    );
   });
 });

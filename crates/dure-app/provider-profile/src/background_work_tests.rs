@@ -635,17 +635,46 @@ fn a_one_shot_cron_job_ends_when_it_fires() {
     assert_eq!(ids(scheduled(&s, None, T0 + 61_000)), ["6933d91e"]);
 }
 
+/// Resuming a conversation brings back its recurring jobs and the one-time
+/// jobs that were not due yet, with the same ids.
 #[test]
-fn jobs_from_an_earlier_process_and_expired_recurring_jobs_are_not_listed() {
+fn a_resumed_conversation_keeps_the_jobs_claude_brings_back() {
     let mut s = Session::new();
-    cron(&mut s, T0, "tu-old", "0ld0ld00", "7 * * * *", true);
-    cron(&mut s, T0 + 50_000, "tu-new", "4e4e4e4e", "9 * * * *", true);
-    let since = Some(T0 + 10_000);
-    assert_eq!(scheduled(&s, since, T0 + 60_000)[0].id, "4e4e4e4e");
-    assert_eq!(scheduled(&s, since, T0 + 60_000).len(), 1);
-    // Claude Code deletes a recurring job seven days after it was created.
-    let expired = T0 + 50_000 + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS;
-    assert!(scheduled(&s, since, expired).is_empty());
+    cron(&mut s, T0, "tu-every", "0ld0ld00", "7 * * * *", true);
+    cron(
+        &mut s,
+        T0 + 1_000,
+        "tu-once",
+        "d6a2387a",
+        "7 12 26 10 *",
+        false,
+    );
+    let ids = |since, now| {
+        scheduled(&s, Some(since), now)
+            .into_iter()
+            .map(|prompt| prompt.id)
+            .collect::<Vec<_>>()
+    };
+    // The one-time job is due a minute after it was created.
+    assert_eq!(ids(T0 + 30_000, T0 + 40_000), ["d6a2387a", "0ld0ld00"]);
+    assert_eq!(ids(T0 + 90_000, T0 + 100_000), ["0ld0ld00"]);
+}
+
+#[test]
+fn a_recurring_job_expires_at_its_own_age_limit_or_the_default() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-default", "4e4e4e4e", "9 * * * *", true);
+    let month = 30 * 24 * 60 * 60 * 1000;
+    s.tool_use(T0 + 1_000, "tu-month", "CronCreate", json!({"cron":"7 * * * *","prompt":"p"}))
+        .tool_result(
+            T0 + 1_010,
+            "tu-month",
+            json!({"id":"fe76eb45","humanSchedule":"Every hour at :07","recurring":true,"durable":false,"nextFireAt":T0 + 60_000,"maxAgeMs":month}),
+        );
+    let count = |now| scheduled(&s, None, now).len();
+    assert_eq!(count(T0 + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS - 1), 2);
+    assert_eq!(count(T0 + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS), 1);
+    assert_eq!(count(T0 + 1_000 + month), 0);
 }
 
 #[test]

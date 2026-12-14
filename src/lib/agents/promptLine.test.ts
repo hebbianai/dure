@@ -109,4 +109,15 @@ describe("lastPrompt", () => {
 		});
 		expect(lastPrompt([prompt(wake.text)])?.kind).toBe("line");
 	});
+
+	it("is never a compaction's summary", () => {
+		const summary = {
+			...prompt("This session is being continued."),
+			origin: { kind: "conversation_summary" as const },
+		};
+		expect(lastPrompt([prompt("Fix the menu"), summary])).toEqual({
+			kind: "line",
+			line: "Fix the menu",
+		});
+	});
 });

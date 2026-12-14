@@ -106,6 +106,17 @@ export type AgentTimelineItemBodyV1 =
 			messages: number;
 	  }
 	| {
+			/** The provider compacted the conversation here, and this is the
+			 * summary the agent goes on from: empty when the provider recorded
+			 * none. A terminal agent's comes from its transcript
+			 * (`ConversationSummaryOriginV1`), a Chat agent's from the
+			 * timeline's evidence of that kind (`readConversationSummary`). */
+			type: "conversation_summary";
+			markdown: string;
+			trigger?: "manual" | "auto";
+			command?: string;
+	  }
+	| {
 			type: "queued_input";
 			state: AgentQueuedTurnStateV1;
 			/** The queued text, where the client holds it: a terminal agent's

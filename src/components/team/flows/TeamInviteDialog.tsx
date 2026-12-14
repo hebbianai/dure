@@ -38,7 +38,7 @@ import type {
 	OrganizationId,
 	TeamListedConversation,
 } from "@/lib/team/teamModel";
-import { momentLabel } from "@/lib/team/teamTime";
+import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
 /** One channel the invite can bring someone into, chosen or not. */

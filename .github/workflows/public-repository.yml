@@ -77,6 +77,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs push-base
+      # main's Ghostty proof cache is saved only by main's runs of the Hmux job,
+      # which a push skips once the merge queue checked it. A push whose cache
+      # key has no cache yet runs that job once more (#1598).
+      - name: Look for main's Ghostty proof cache
+        id: ghostty-cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_HEAD_SHA: ${{ github.sha }}
+        run: node scripts/public-ci.mjs ghostty-cache
       # A pull request leaves its macOS checks to the merge queue unless a label
       # asks for them or it changes what only a Mac can check. A dispatch on its
       # branch runs all of them, too.
@@ -95,6 +105,7 @@ jobs:
           CI_BASE_SHA: ${{ env.EVENT_BASE_SHA || steps.push-base.outputs.checked == 'true' && steps.push-base.outputs.sha || '' }}
           CI_HEAD_SHA: ${{ github.sha }}
           CI_MACOS_REQUEST: ${{ steps.macos.outputs.reason }}
+          CI_GHOSTTY_CACHE_STALE: ${{ steps.ghostty-cache.outputs.stale }}
         run: node scripts/public-ci.mjs plan
 
   documentation:
@@ -380,6 +391,10 @@ jobs:
           cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings
       - name: Lint the Windows Hmux runtime
         run: cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings
+      - name: Lint the Windows file writer
+        # `pnpm desktop:windows`: the Windows desktop app saves dropped and
+        # pasted files with it.
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p dure-private-files --target x86_64-pc-windows-msvc -- -D warnings
       - name: Lint the desktop app
         # Code that only macOS uses says so where it stands, with
         # #[cfg_attr(not(target_os = "macos"), allow(dead_code))].
@@ -466,9 +481,21 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
+      - name: Restore the finished Ghostty VT proof
+        # Building it takes two minutes. The key covers the pin, the recipe and
+        # the builder. The script compares every restored file with the proof's
+        # receipt, and Cargo does so again, headers included, before linking it.
+        id: ghostty-proof
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-ghostty-vt-proof.mjs', 'hmux/crates/terminal-core-ghostty/**') }}
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download, which times out under load.
+        if: steps.ghostty-proof.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
@@ -482,6 +509,17 @@ jobs:
           proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-apple-darwin)"
           test -d "$proof"
           printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
+      - name: Keep the finished Ghostty VT proof
+        # Only main's caches are visible to every other run; a copy for each
+        # merge queue entry would push the Rust caches out. On main this job runs
+        # for a direct push, such as the one after a release, and for a dispatch.
+        if: github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
       - name: Verify Hmux
         run: pnpm verify:push:hmux-core
 
@@ -539,9 +577,21 @@ jobs:
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Restore the finished Ghostty VT proof
+        # Building it takes two minutes. The key covers the pin, the recipe and
+        # the builder. The script compares every restored file with the proof's
+        # receipt, and Cargo does so again, headers included, before linking it.
+        id: ghostty-proof
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-ghostty-vt-proof.mjs', 'hmux/crates/terminal-core-ghostty/**') }}
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download, which times out under load.
+        if: steps.ghostty-proof.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
@@ -555,6 +605,17 @@ jobs:
           proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-apple-darwin)"
           test -d "$proof"
           printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
+      - name: Keep the finished Ghostty VT proof
+        # Only main's caches are visible to every other run; a copy for each
+        # merge queue entry would push the Rust caches out. On main this job runs
+        # for a direct push, such as the one after a release, and for a dispatch.
+        if: github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
       - name: Verify the desktop app
         run: pnpm verify:push:desktop
 
@@ -602,7 +663,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Install the pinned cargo-audit
-        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-audit@0.22.2
       - name: Audit the shipped Cargo lockfiles

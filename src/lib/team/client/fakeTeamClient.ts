@@ -7,6 +7,7 @@
 // core's reasons what the core would refuse. It is not the core: it holds
 // no policy beyond the grants it is seeded with.
 import {
+	keptChange,
 	readNews,
 	readReplied,
 	readShown,
@@ -60,7 +61,12 @@ interface Held extends FakeOrganization {
 	watchers: Set<{ after: number; send: Watcher }>;
 	/** The log began again: the next watcher answer says it missed some. */
 	gap: boolean;
+	away?: boolean;
+	/** The messages an owner took down, each by its conversation and number. */
+	takenDown?: Set<string>;
 }
+
+const NOT_SENT: TeamRefused = { refused: { reason: "not_sent" } };
 
 const lastSeq = (org: Held) => org.log[org.log.length - 1]?.seq ?? 0;
 
@@ -80,7 +86,7 @@ function sentAgain(kept: TeamUnsentChange): TeamCommand {
 				conversation: kept.conversation,
 				...(kept.thread === undefined ? {} : { thread: kept.thread }),
 				body: kept.body ?? "",
-				mentions: [],
+				mentions: kept.mentions ?? [],
 				clientId: kept.message,
 			};
 		case "edit":
@@ -148,6 +154,11 @@ export interface FakeTeamHost {
 	/** Holds every answer to a query until `release` runs, to put events
 	 * between a read and its answer. */
 	holdQueries(): () => void;
+	/** Away, the host answers no change: the device keeps it unsent, as the
+	 * real one does, until the host is back and it is sent again. */
+	away(organization: OrganizationId, away: boolean): void;
+	/** An owner takes message `seq` down: the host empties it for everyone. */
+	takeDown(organization: OrganizationId, conversation: ConversationId, seq: number): void;
 }
 
 export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamHost {
@@ -247,6 +258,8 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 				if (!where) return refused("unknown_conversation");
 				if (new TextEncoder().encode(command.body).length > MAX_BODY_BYTES)
 					return refused("invalid_body", "too_long");
+				if (command.thread !== undefined && org.takenDown?.has(`${command.conversation} ${command.thread}`))
+					return refused("unknown_message");
 				const seq = where.conversation.lastSeq + 1;
 				where.conversation.lastSeq = seq;
 				const message: TeamMessage = {
@@ -377,6 +390,8 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 	const checked = (org: Held, document: unknown): unknown => {
 		if (typeof document !== "object" || document === null || !("author" in document)) return document;
 		const author = org.people.find((person) => person.id === (document as { author: unknown }).author);
+		if ("deletedAtMs" in document && org.takenDown?.has(`${(document as TeamMessage).conversation} ${(document as TeamMessage).seq}`))
+			return { ...document, shownAs: "removed" };
 		return { ...document, shownAs: author?.kind === "agent" ? "agent" : "signed" };
 	};
 	/** A query's answer in the device client's form. People are not a read
@@ -414,6 +429,7 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			const org = held(organization);
 			const kept = org?.unsent?.find((each) => each.message === message);
 			if (!org || !kept) return null;
+			if (org.away) return NOT_SENT;
 			org.unsent = org.unsent?.filter((each) => each !== kept);
 			const reply = structuredClone(run(org, org.workspace.principal, sentAgain(kept)));
 			return isRefused(reply) ? handed(reply) : readReplied({ reply, keyUse: "own" });
@@ -422,12 +438,13 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			const org = held(organization);
 			if (!org) return handed(refused("not_in_organization"));
 			const all = (org.unsent ?? []).filter((each) => !except.includes(each.conversation));
+			if (org.away) return { answered: 0, refused: [], unsent: all.length };
 			org.unsent = org.unsent?.filter((each) => except.includes(each.conversation)) ?? [];
-			let refusedHere = 0;
-			for (const kept of all) {
-				if (isRefused(run(org, org.workspace.principal, sentAgain(kept)))) refusedHere += 1;
-			}
-			return { answered: all.length - refusedHere, refused: refusedHere, unsent: 0 };
+			const refusedHere = all.flatMap((kept) => {
+				const reply = run(org, org.workspace.principal, sentAgain(kept));
+				return isRefused(reply) ? [{ message: kept.message, notice: handed(reply).refused }] : [];
+			});
+			return { answered: all.length - refusedHere.length, refused: refusedHere, unsent: 0 };
 		},
 		hello: async (organization) => {
 			const name = held(organization)?.workspace.name;
@@ -449,6 +466,14 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		},
 		command: async (organization, command) => {
 			const org = held(organization);
+			const unsent = org?.away && keptChange(command);
+			// As the device: another change to the message waits for the one kept.
+			if (org && unsent && org.unsent?.some((each) => each.message === unsent.message))
+				return { refused: { reason: "earlier_not_sent" } };
+			if (org && unsent) {
+				org.unsent = [...(org.unsent ?? []), unsent];
+				return NOT_SENT;
+			}
 			const reply = structuredClone(
 				org ? run(org, org.workspace.principal, command) : refused("not_in_organization"),
 			);
@@ -471,6 +496,18 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		act: (organization, principal, command) => {
 			const org = held(organization);
 			return org ? run(org, principal, command) : refused("not_in_organization");
+		},
+		away: (organization, away) => {
+			const org = held(organization);
+			if (org) org.away = away;
+		},
+		takeDown: (organization, conversation, seq) => {
+			const org = held(organization);
+			const message = org && find(org, conversation)?.messages.find((each) => each.seq === seq);
+			if (!org || !message) return;
+			org.takenDown = (org.takenDown ?? new Set()).add(`${conversation} ${seq}`);
+			Object.assign(message, { body: "", mentions: [], reactions: [], deletedAtMs: Date.now() });
+			append(org, { event: "deleted", ...wireMessage(message) });
 		},
 		restartLog: (organization) => {
 			const org = held(organization);
