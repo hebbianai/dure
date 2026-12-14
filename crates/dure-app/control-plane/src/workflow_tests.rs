@@ -297,10 +297,11 @@ struct ReplacementLineageRuntime {
 }
 
 /// A Chat runtime that runs one binding in exactly one Hmux Session
-/// generation.
+/// generation, and whose launch record may name its relay Session.
 struct HostingChatRuntime {
     session: WorkflowSessionGenerationV1,
     binding: AgentInteractionBindingV1,
+    recorded_relay: Option<String>,
 }
 
 impl HostingChatRuntime {
@@ -323,7 +324,11 @@ impl HostingChatRuntime {
             created_at_ms: 1,
             updated_at_ms: 1,
         };
-        Self { session, binding }
+        Self {
+            session,
+            binding,
+            recorded_relay: None,
+        }
     }
 }
 
@@ -387,6 +392,12 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
         Option<AgentInteractionBindingV1>,
     > {
         Box::pin(async move { Ok((*session == self.session).then(|| self.binding.clone())) })
+    }
+
+    fn recorded_relay_session(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
+        self.recorded_relay
+            .clone()
+            .filter(|_| binding.same_runtime_authority(&self.binding))
     }
 }
 
