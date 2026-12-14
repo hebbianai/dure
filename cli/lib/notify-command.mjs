@@ -19,8 +19,8 @@ nothing reaches the person yet: ${BACKEND_HOST_ISSUE}
 Words are joined with spaces. The message is 1 to 280 characters; line breaks
 are kept, and other control characters, invisible characters and characters that
 reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
-and at most 30 an hour. Settings > Notifications > Messages from agents turns
-them off.
+and at most 30 an hour. While 256 senders have each sent within the hour, a new
+sender waits. Settings > Notifications > Messages from agents turns them off.
 
 Exit 0 when the message was shown, 1 when nothing was shown (notifications
 off, rate limited, failed, or no running app), 2 for a usage error.
@@ -30,7 +30,7 @@ off, rate limited, failed, or no running app), 2 for a usage error.
  *  once. The app applies them again and its answer is the one that counts. */
 function noticeTextProblem(text) {
   const characters = [...text];
-  if (text.trim() === "") return { reason: "empty", message: "The message is empty." };
+  if (trimWhiteSpace(text) === "") return { reason: "empty", message: "The message is empty." };
   if (characters.length > MAX_CODE_POINTS) {
     return { reason: "too_long", message: `The message is longer than ${MAX_CODE_POINTS} characters.` };
   }
@@ -41,6 +41,13 @@ function noticeTextProblem(text) {
     return { reason: "format_character", message: "The message contains an invisible character or one that reorders text." };
   }
   return null;
+}
+
+/** `text` without white space at either end, as Unicode and the app's Rust
+ *  `trim` count it: `String.prototype.trim` also strips U+FEFF, which the app
+ *  refuses, and keeps U+0085, which it counts as white space. */
+function trimWhiteSpace(text) {
+  return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 }
 
 /** Characters nobody sees or that reorder text: the set of
@@ -117,7 +124,7 @@ export async function runNotifyCommand(args, {
     refuse("notify_usage", `A message is required.\n\n${NOTIFY_HELP}`);
     return 2;
   }
-  const message = positionals.join(" ").trim();
+  const message = trimWhiteSpace(positionals.join(" "));
   const problem = noticeTextProblem(message);
   if (problem) {
     refuse("notify_message_invalid", problem.message, { reason: problem.reason });

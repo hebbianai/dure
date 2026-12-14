@@ -33,6 +33,8 @@
     ["zero\u200bwidth", "format_character"],
     ["npm\u2028test", "format_character"],
     ["one\u2029two", "format_character"],
-    ["\u3164", "format_character"]
+    ["\u3164", "format_character"],
+    ["\u0085", "empty"],
+    ["\ufeffhi", "format_character"]
   ]
 }

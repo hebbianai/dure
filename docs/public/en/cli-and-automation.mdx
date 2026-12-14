@@ -90,7 +90,7 @@ An agent, or any command you run, can send you a desktop notification:
 dure notify "Release notes are ready for review"
 ```
 
-From an agent's pane the notification is titled with that agent and its project, and clicking it opens the agent on macOS. From anywhere else it is titled "Message from a command". A message is up to 280 characters. Each sender can send 3 at once, then 1 every 20 seconds, and at most 30 an hour. Turn them off with **Settings → Notifications → Messages from agents**, or for one agent with **Mute notifications** in its menu. The command exits 1 when nothing was shown, and `--json` prints what happened. Messages don't reach your phone yet.
+From an agent's pane the notification is titled with that agent and its project, and clicking it opens the agent on macOS. From anywhere else it is titled "Message from a command". A message is up to 280 characters. Each sender can send 3 at once, then 1 every 20 seconds, and at most 30 an hour. While 256 senders have each sent within the hour, a new sender waits. Turn them off with **Settings → Notifications → Messages from agents**, or for one agent with **Mute notifications** in its menu. The command exits 1 when nothing was shown, and `--json` prints what happened. Messages don't reach your phone yet.
 
 The sender is self-declared: as with `dure send`, any program running as your user can send a message as one of your agents. Agents on SSH or remote hosts can't reach the app and get an error saying it isn't running.
 
