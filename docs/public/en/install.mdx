@@ -40,9 +40,9 @@ Dure has its own update flow, described below, so a plain `brew upgrade` skips i
 
 Dure for Linux is a public beta for x86_64 and arm64 computers with glibc 2.35 or later, such as Ubuntu 22.04 or later and Debian 12. Every release has a Debian package and an AppImage for both architectures.
 
-1. Open Dure's [releases](https://github.com/hebbianai/dure/releases) and, under the newest one, download the file for your computer. `uname -m` prints `x86_64` or `aarch64`.
-   - x86_64: `Dure_<version>_amd64.deb` or `Dure_<version>_amd64.AppImage`
-   - arm64: `Dure_<version>_arm64.deb` or `Dure_<version>_aarch64.AppImage`
+1. Download the file for your computer. `uname -m` prints `x86_64` or `aarch64`. These links always give the newest release; Dure's [releases](https://github.com/hebbianai/dure/releases) list every file.
+   - x86_64: [Debian package](https://www.dureai.dev/download/linux/x86_64/deb/) or [AppImage](https://www.dureai.dev/download/linux/x86_64/appimage/)
+   - arm64: [Debian package](https://www.dureai.dev/download/linux/arm64/deb/) or [AppImage](https://www.dureai.dev/download/linux/arm64/appimage/)
 2. Install it.
    - **Debian package** (Ubuntu, Debian and distributions based on them): run `sudo apt install ./Dure_<version>_amd64.deb` in the download folder, with your file's name. Then open **Dure** from your applications menu, or run `dure-desktop`.
    - **AppImage** (other distributions): move it to a folder you own, such as `~/Applications`, run `chmod +x` on it and open it. It needs FUSE 3 (`fusermount3`) and the GTK and graphics libraries that desktop distributions include.

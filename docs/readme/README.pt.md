@@ -95,7 +95,7 @@ Claude Code, Codex, OpenCode e Pi têm integrações de chat estruturado quando 
 | --- | --- |
 | macOS · Apple Silicon | [Download oficial](https://www.dureai.dev/download/mac/) |
 | Windows | Código disponível; validação nativa de desktop e instalador público pendentes. |
-| Linux · x86_64, arm64 | Beta pública: pacotes AppImage e Debian em cada [versão](https://github.com/hebbianai/dure/releases), atualizados pelo aplicativo. [Instalar no Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limites](https://docs.dureai.dev/en/install#linux-beta-limits) |
+| Linux · x86_64, arm64 | Beta pública: [baixe](https://www.dureai.dev/download/#linux) o pacote AppImage ou Debian, atualizado pelo aplicativo. [Instalar no Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limites](https://docs.dureai.dev/en/install#linux-beta-limits) |
 | iOS | Código disponível; validação em dispositivos e distribuição oficial pendentes. |
 | Android · ARM64 | [Baixar APK de prévia](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 ou posterior. Testado em emulador; validação em dispositivos físicos pendente. |
 
