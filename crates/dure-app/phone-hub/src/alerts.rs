@@ -43,6 +43,9 @@ pub enum Occasion {
     SignIn,
     /// The turn finished. `reply` is where a text reply on the alert goes.
     TurnFinished { reply: Option<PushReply> },
+    /// The agent sent a notice (`dure notify`), by its id. Only the hub's own
+    /// notices raise one, apart from every other alert.
+    Notice(PushId),
 }
 
 impl Occasion {
@@ -53,6 +56,7 @@ impl Occasion {
             Self::Approval { .. } => PushKind::Approval,
             Self::Question | Self::SignIn => PushKind::Input,
             Self::TurnFinished { .. } => PushKind::Done,
+            Self::Notice(_) => PushKind::Message,
         }
     }
 }
@@ -136,9 +140,11 @@ pub fn held_by_rules(occasion: &Occasion, facts: AgentFacts, rules: AlertRules) 
 }
 
 impl Alert {
-    /// The alert the desktop asked the hub to send.
+    /// The alert the desktop asked the hub to send. None for a `message`,
+    /// which only the hub's own notices send, and which an event read from
+    /// the desktop never is.
     #[must_use]
-    pub fn from_screen(event: &PushEvent, provider: Option<String>) -> Self {
+    pub fn from_screen(event: &PushEvent, provider: Option<String>) -> Option<Self> {
         let occasion = match event.kind() {
             PushKind::Approval => Occasion::Approval {
                 answer: event.approval().cloned(),
@@ -147,24 +153,26 @@ impl Alert {
             PushKind::Done => Occasion::TurnFinished {
                 reply: event.reply().cloned(),
             },
+            PushKind::Message => return None,
         };
-        Self {
+        Some(Self {
             event_id: event.event_id().to_string(),
             about: event.session_id().map(|key| Subject {
                 key: key.clone(),
                 provider,
             }),
             occasion,
-        }
+        })
     }
 
     /// The push event it is sent as.
     #[must_use]
     pub fn push_event(&self) -> PushEvent {
-        let (approval, reply) = match &self.occasion {
-            Occasion::Approval { answer } => (answer.clone(), None),
-            Occasion::TurnFinished { reply } => (None, reply.clone()),
-            Occasion::Question | Occasion::SignIn => (None, None),
+        let (approval, reply, notice) = match &self.occasion {
+            Occasion::Approval { answer } => (answer.clone(), None, None),
+            Occasion::TurnFinished { reply } => (None, reply.clone(), None),
+            Occasion::Notice(notice) => (None, None, Some(notice.clone())),
+            Occasion::Question | Occasion::SignIn => (None, None, None),
         };
         PushEvent::new(
             self.occasion.kind(),
@@ -172,6 +180,7 @@ impl Alert {
             self.about.as_ref().map(|subject| subject.key.clone()),
             approval,
             reply,
+            notice,
         )
     }
 
