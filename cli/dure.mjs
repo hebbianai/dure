@@ -3822,9 +3822,7 @@ async function cmdComputer(opts) {
     }
     case "menu": {
       const { menu, item } = opts;
-      osa(
-        `tell application "System Events" to tell process "${esc(app)}" to click menu item "${esc(item)}" of menu "${esc(menu)}" of menu bar 1`,
-      );
+      (await import("./lib/macos-computer-input.mjs")).clickMacMenu({ app, menu, item }, osa, fail);
       process.stdout.write(`\x1b[32m✓\x1b[0m ${app}: ${menu} > ${item}\n`);
       return;
     }
