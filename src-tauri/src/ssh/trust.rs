@@ -1133,8 +1133,8 @@ pub(crate) async fn ssh_host_key_check(question: KeyQuestion) -> Result<AskedKey
 /// Only the main window, where the card stands, answers; the CLI's control
 /// server has no way here.
 #[tauri::command]
-pub(crate) async fn ssh_host_key_answer(
-    window: tauri::WebviewWindow,
+pub(crate) async fn ssh_host_key_answer<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
     question: KeyQuestion,
     fingerprint: String,
     accept: bool,
