@@ -88,7 +88,10 @@ const DESKTOP_REASONS: [&str; 10] = [
 
 /// Whether this build takes notices.
 pub(crate) fn offered() -> bool {
-    cfg!(debug_assertions) && std::env::var_os(QA_VARIABLE).is_some_and(|set| set == "1")
+    // Tests turn them on by hand, whatever the environment says.
+    cfg!(debug_assertions)
+        && !cfg!(test)
+        && std::env::var_os(QA_VARIABLE).is_some_and(|set| set == "1")
 }
 
 /// Everything the backend keeps of notices, in memory but for the day's count.
@@ -140,7 +143,8 @@ struct ReceiptWait {
 struct Relayed {
     server: String,
     notice: String,
-    answer: Value,
+    /// None while it is being sent.
+    answer: Option<Value>,
     at: Instant,
 }
 
@@ -362,9 +366,9 @@ impl Notices {
     }
 
     /// Tell every subscribed app of `event`, without waiting on any. What it
-    /// returns counts down the apps still to answer; none when nobody was
-    /// told.
-    fn tell(&self, event: &FeedEvent) -> Option<watch::Receiver<usize>> {
+    /// returns counts down the apps still to answer, and forgets the wait
+    /// however the request ends; none when nobody was told.
+    fn tell(&self, event: &FeedEvent) -> Option<Told<'_>> {
         let mut feed = self.feed();
         let told: HashSet<String> = feed
             .subscribers
@@ -384,24 +388,25 @@ impl Notices {
                 remaining,
             },
         );
-        Some(receiver)
+        Some(Told {
+            notices: self,
+            id: event.id.clone(),
+            receiver,
+        })
     }
 
-    /// The best of what the apps told of `notice` within [`RECEIPT_WAIT`]:
-    /// one that showed it first.
-    async fn desktop(
-        &self,
-        notice: &str,
-        receiver: Option<watch::Receiver<usize>>,
-    ) -> DesktopReceipt {
-        let Some(mut receiver) = receiver else {
+    /// The best of what the apps `told` answered within [`RECEIPT_WAIT`]: one
+    /// that showed it first. `no_app` when no app was told, `no_answer` when
+    /// none answered.
+    async fn desktop(&self, told: Option<Told<'_>>) -> DesktopReceipt {
+        let Some(mut told) = told else {
             return DesktopReceipt::not_sent("no_app");
         };
-        let _ = tokio::time::timeout(RECEIPT_WAIT, receiver.wait_for(|left| *left == 0)).await;
+        let _ = tokio::time::timeout(RECEIPT_WAIT, told.receiver.wait_for(|left| *left == 0)).await;
         let answers = self
             .feed()
             .waits
-            .remove(notice)
+            .remove(&told.id)
             .map(|wait| wait.answers)
             .unwrap_or_default();
         answers
@@ -409,7 +414,7 @@ impl Notices {
             .find(|answer| answer.status == "shown")
             .or_else(|| answers.first())
             .cloned()
-            .unwrap_or_else(|| DesktopReceipt::not_sent("no_app"))
+            .unwrap_or_else(|| DesktopReceipt::not_sent("no_answer"))
     }
 
     fn receipt(&self, request: ReceiptRequest) {
@@ -423,9 +428,12 @@ impl Notices {
         }
     }
 
-    /// A subscriber joins, unless [`MAX_SUBSCRIBERS`] already have.
+    /// A subscriber joins, unless [`MAX_SUBSCRIBERS`] already have. One whose
+    /// feed closed without leaving, such as one whose subscription never
+    /// opened, counts no longer.
     pub(crate) fn join(&self) -> Result<(String, mpsc::Receiver<FeedEvent>), BackendDispatchError> {
         let mut feed = self.feed();
+        feed.subscribers.retain(|_, queue| !queue.is_closed());
         if feed.subscribers.len() >= MAX_SUBSCRIBERS {
             return Err(BackendDispatchError::retry_same(
                 "backend_subscription_capacity",
@@ -439,7 +447,7 @@ impl Notices {
     }
 
     /// A subscriber left: no notice waits for it any longer.
-    fn leave(&self, subscriber: &str) {
+    pub(crate) fn leave(&self, subscriber: &str) {
         let mut feed = self.feed();
         feed.subscribers.remove(subscriber);
         for wait in feed.waits.values_mut() {
@@ -449,33 +457,109 @@ impl Notices {
         }
     }
 
-    /// The answer to a relayed notice this hub already took, if any.
-    fn relayed_before(&self, server: &str, notice: &str, now: Instant) -> Option<Value> {
-        let mut relayed = self.relayed.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Claim the relayed notice `(server, notice)`, or say what became of the
+    /// same one: its answer, or that it is being sent now.
+    fn claim_relayed(
+        &self,
+        server: &str,
+        notice: &str,
+        now: Instant,
+    ) -> Result<RelayClaim<'_>, Value> {
+        let mut relayed = self.relayed();
         while relayed
             .front()
             .is_some_and(|old| now.saturating_duration_since(old.at) >= KEPT_FOR)
         {
             relayed.pop_front();
         }
-        relayed
+        if let Some(old) = relayed
             .iter()
             .find(|old| old.server == server && old.notice == notice)
-            .map(|old| old.answer.clone())
-    }
-
-    fn remember_relayed(&self, server: &str, notice: &str, answer: &Value, now: Instant) {
-        let mut relayed = self.relayed.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            return Err(old.answer.clone().unwrap_or_else(busy));
+        }
         relayed.push_back(Relayed {
             server: server.to_string(),
             notice: notice.to_string(),
-            answer: answer.clone(),
+            answer: None,
             at: now,
         });
         while relayed.len() > dure_phone_hub::notice::MAX_KEPT {
             relayed.pop_front();
         }
+        Ok(RelayClaim {
+            notices: self,
+            server: server.to_string(),
+            notice: notice.to_string(),
+            answered: false,
+        })
     }
+
+    fn relayed(&self) -> MutexGuard<'_, VecDeque<Relayed>> {
+        self.relayed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The apps a notice was told to, as one request waits for them. Dropped,
+/// however the request ends, the notice waits for them no longer.
+struct Told<'a> {
+    notices: &'a Notices,
+    id: String,
+    receiver: watch::Receiver<usize>,
+}
+
+impl Drop for Told<'_> {
+    fn drop(&mut self) {
+        self.notices.feed().waits.remove(&self.id);
+    }
+}
+
+/// A relayed notice being sent. Kept with its answer once one is given;
+/// forgotten if the request ends without one, so a retry sends it.
+struct RelayClaim<'a> {
+    notices: &'a Notices,
+    server: String,
+    notice: String,
+    answered: bool,
+}
+
+impl RelayClaim<'_> {
+    /// Answer every later copy of this notice with `answer`.
+    fn answered(mut self, answer: &Value) {
+        if let Some(entry) = self
+            .notices
+            .relayed()
+            .iter_mut()
+            .find(|entry| entry.server == self.server && entry.notice == self.notice)
+        {
+            entry.answer = Some(answer.clone());
+        }
+        self.answered = true;
+    }
+}
+
+impl Drop for RelayClaim<'_> {
+    fn drop(&mut self) {
+        if !self.answered {
+            self.notices
+                .relayed()
+                .retain(|entry| !(entry.server == self.server && entry.notice == self.notice));
+        }
+    }
+}
+
+/// What a copy of a relayed notice that is being sent now is answered: try
+/// again in a second, for the first one's answer. Nothing is charged.
+fn busy() -> Value {
+    let limited = DesktopReceipt::not_sent("rate_limited").json();
+    json!({
+        "schemaVersion": 1,
+        "status": "rate_limited",
+        "retryAfterMs": 1000,
+        "agent": Value::Null,
+        "desktop": limited,
+        "phone": limited,
+    })
 }
 
 impl Admission {
@@ -678,10 +762,10 @@ async fn relay(
             "phone_hub_notice_origin_refused",
         ));
     }
-    let now = Instant::now();
-    if let Some(answer) = notices.relayed_before(&origin.server, &origin.notice, now) {
-        return Ok(answer);
-    }
+    let claim = match notices.claim_relayed(&origin.server, &origin.notice, Instant::now()) {
+        Ok(claim) => claim,
+        Err(answer) => return Ok(answer),
+    };
     let key = format!("server:{}", origin.server);
     let answer = send(
         state,
@@ -691,8 +775,9 @@ async fn relay(
         Some((origin.server.clone(), origin.key.clone())),
     )
     .await?;
+    // A rate-limited one is not sent: a retry may send it.
     if answer["status"] != "rate_limited" {
-        notices.remember_relayed(&origin.server, &origin.notice, &answer, now);
+        claim.answered(&answer);
     }
     Ok(answer)
 }
@@ -798,7 +883,7 @@ async fn send(
     });
     let desktop = match server {
         Some(_) => DesktopReceipt::not_sent("relayed"),
-        None => notices.desktop(&id, told).await,
+        None => notices.desktop(told).await,
     };
     let delivered = desktop.status == "shown" || phone == PhonePart::Queued;
     Ok(json!({

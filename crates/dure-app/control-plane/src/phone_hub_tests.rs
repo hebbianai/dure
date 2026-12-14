@@ -2027,6 +2027,32 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(to_phones(&service, "n.1", None), NotSent("no_agent"));
+    // The person muted the agent, by its seat.
+    alerting.layout.set(SidebarLayout {
+        placements: [(
+            "managed_1".to_owned(),
+            dure_phone_hub::layout::SessionPlacement {
+                desktop: "Workspace".into(),
+                project: "dure".into(),
+                title: "Builder".into(),
+                order: 0,
+                branch: None,
+                presentation: Some(dure_hub_protocol::catalog::SessionPresentation {
+                    agent_id: Some("agent-1".into()),
+                    notifications_muted: Some(true),
+                    ..Default::default()
+                }),
+            },
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    });
+    assert_eq!(
+        to_phones(&service, "n.1", Some("managed_1")),
+        NotSent("muted")
+    );
+    alerting.layout.set(SidebarLayout::default());
 
     let device = alerting
         .registry
@@ -2110,4 +2136,22 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+/// A backend that takes notices says so in its status, and only then.
+#[tokio::test]
+async fn the_status_lists_notices_only_while_they_are_on() {
+    for on in [false, true] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let mut service = unhosted(dure_home.path(), PushService::new(None));
+        service.notices = notices::Notices::new(dure_home.path(), on);
+        service.host(Weak::new()).await.unwrap();
+        let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+        let listed = status["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == notices::FEATURE);
+        assert_eq!(listed, on);
+    }
 }

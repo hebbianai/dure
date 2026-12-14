@@ -278,3 +278,69 @@ async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() 
         );
     }
 }
+
+/// Gives `agent` a runtime selection, as a Run or a managed launch does.
+async fn select_runtime(state: &ServiceState, agent: &str, profile: AgentInteractionProfileV1) {
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new(agent).unwrap(),
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            interaction_profile: profile,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+}
+
+/// The key the phone lists the sender under: the bound session in a
+/// terminal, the agent's id on chat. An agent the backend manages but binds
+/// to nothing now sends as a command.
+#[tokio::test]
+async fn the_sender_is_keyed_as_the_phone_lists_it() {
+    let (_root, state) = backend().await;
+    seed_native_owner(&state, LEAD, LEAD_SESSION, WORKSPACE).await;
+    select_runtime(&state, LEAD, AgentInteractionProfileV1::NativeCli).await;
+    seed_agent(&state, "chat-agent").await;
+    select_runtime(
+        &state,
+        "chat-agent",
+        AgentInteractionProfileV1::StructuredProtocol,
+    )
+    .await;
+    seed_agent(&state, "unbound-agent").await;
+    select_runtime(
+        &state,
+        "unbound-agent",
+        AgentInteractionProfileV1::NativeCli,
+    )
+    .await;
+    for (agent, key) in [
+        (LEAD, Some(LEAD_SESSION)),
+        ("chat-agent", Some("chat-agent")),
+        ("unbound-agent", None),
+    ] {
+        let (subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+        let sent = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { notify(&state, claimed(json!({ "agentId": agent }))).await }
+        });
+        let event = events.recv().await.unwrap();
+        state.phone_hub.notices.leave(&subscriber);
+        assert_eq!(
+            event.sender.as_ref().map(|sender| sender.key.as_str()),
+            key,
+            "{agent}"
+        );
+        let answer = sent.await.unwrap();
+        let named = answer["result"]["agent"]["id"].as_str();
+        assert_eq!(named, key.map(|_| agent), "{agent}");
+    }
+}

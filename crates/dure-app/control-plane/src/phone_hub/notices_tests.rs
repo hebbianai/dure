@@ -160,7 +160,19 @@ fn a_count_that_cannot_be_written_admits_nothing() {
         admission.admit("agent-a", now, noon()),
         Err(Refused::Unavailable)
     );
-    assert_eq!(admission.senders.wait("agent-a", now), Duration::ZERO);
+    // Nothing was charged: once the count can be kept, the sender still has
+    // its three and the hub its six.
+    std::fs::create_dir(home.path().join("missing")).unwrap();
+    for _ in 0..3 {
+        assert_eq!(admission.admit("agent-a", now, noon()), Ok(()));
+    }
+    for sender in ["agent-b", "agent-c", "agent-d"] {
+        assert_eq!(admission.admit(sender, now, noon()), Ok(()), "{sender}");
+    }
+    assert!(matches!(
+        admission.admit("agent-e", now, noon()),
+        Err(Refused::RateLimited(_))
+    ));
 }
 
 #[test]
@@ -220,7 +232,7 @@ async fn every_app_is_told_once_and_the_one_that_showed_it_is_the_answer() {
     let home = tempfile::tempdir().unwrap();
     let notices = notices(home.path());
     assert_eq!(
-        notices.desktop("n.0", notices.tell(&event("n.0"))).await,
+        notices.desktop(notices.tell(&event("n.0"))).await,
         DesktopReceipt::not_sent("no_app"),
         "nobody to tell, and no wait"
     );
@@ -236,7 +248,7 @@ async fn every_app_is_told_once_and_the_one_that_showed_it_is_the_answer() {
     answered(&notices, "n.unknown", &second, "shown", None);
     answered(&notices, "n.1", &second, "shown", None);
     assert_eq!(
-        notices.desktop("n.1", told).await,
+        notices.desktop(told).await,
         DesktopReceipt {
             status: "shown".into(),
             reason: None
@@ -248,7 +260,7 @@ async fn every_app_is_told_once_and_the_one_that_showed_it_is_the_answer() {
     answered(&notices, "n.2", &first, "disabled", None);
     let started = Instant::now();
     assert_eq!(
-        notices.desktop("n.2", told).await.status,
+        notices.desktop(told).await.status,
         "disabled",
         "the app that left is not waited for"
     );
@@ -256,15 +268,15 @@ async fn every_app_is_told_once_and_the_one_that_showed_it_is_the_answer() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_app_that_never_answers_costs_three_seconds() {
+async fn an_app_that_never_answers_costs_three_seconds_and_is_named_so() {
     let home = tempfile::tempdir().unwrap();
     let notices = notices(home.path());
     let (_silent, _events) = notices.join().unwrap();
     let started = tokio::time::Instant::now();
     let told = notices.tell(&event("n.1"));
     assert_eq!(
-        notices.desktop("n.1", told).await,
-        DesktopReceipt::not_sent("no_app")
+        notices.desktop(told).await,
+        DesktopReceipt::not_sent("no_answer")
     );
     assert_eq!(started.elapsed(), RECEIPT_WAIT);
 }
@@ -280,7 +292,7 @@ async fn an_app_that_does_not_read_is_sent_nothing_more_and_not_waited_for() {
         let told = notices.tell(&event(&format!("n.{id}")));
         assert!(told.is_some());
         answered(&notices, &format!("n.{id}"), &stalled, "shown", None);
-        notices.desktop(&format!("n.{id}"), told).await;
+        notices.desktop(told).await;
     }
     assert!(notices.tell(&event("n.full")).is_none());
     assert!(notices.feed().waits.is_empty());
@@ -342,4 +354,57 @@ fn nothing_that_holds_a_notice_prints_its_text() {
     ] {
         assert!(!printed.contains(CANARY), "{printed}");
     }
+}
+
+/// A subscriber whose feed closed without leaving, such as one whose
+/// subscription never opened, does not keep the next one out.
+#[test]
+fn a_feed_that_closed_without_leaving_counts_no_longer() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    for _ in 0..MAX_SUBSCRIBERS * 2 {
+        let (_subscriber, events) = notices.join().unwrap();
+        drop(events);
+    }
+    let kept: Vec<_> = (0..MAX_SUBSCRIBERS)
+        .map(|_| notices.join().unwrap())
+        .collect();
+    assert!(notices.join().is_err());
+    drop(kept);
+}
+
+/// A request that ends while it waits for its receipts leaves no wait behind.
+#[tokio::test]
+async fn a_wait_is_forgotten_however_the_request_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let (_subscriber, _events) = notices.join().unwrap();
+    let told = notices.tell(&event("n.1"));
+    assert_eq!(notices.feed().waits.len(), 1);
+    let waiting = notices.desktop(told);
+    // Cancelled before any receipt, as a request past its deadline is.
+    let _ = tokio::time::timeout(Duration::from_millis(10), waiting).await;
+    assert!(notices.feed().waits.is_empty());
+}
+
+/// A copy of a relayed notice that is being sent now is told to try again,
+/// and charged nothing; one whose request ended without an answer is
+/// forgotten, so a retry sends it.
+#[test]
+fn a_relayed_notice_is_sent_once_also_when_its_copies_overlap() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let now = Instant::now();
+    let first = notices.claim_relayed("box", "n.r1", now).unwrap();
+    let copy = notices.claim_relayed("box", "n.r1", now).unwrap_err();
+    assert_eq!(copy["status"], "rate_limited");
+    assert_eq!(copy["retryAfterMs"], 1000);
+    drop(first);
+    let again = notices.claim_relayed("box", "n.r1", now).unwrap();
+    again.answered(&json!({ "status": "delivered" }));
+    assert_eq!(
+        notices.claim_relayed("box", "n.r1", now).unwrap_err(),
+        json!({ "status": "delivered" })
+    );
+    assert!(notices.claim_relayed("other box", "n.r1", now).is_ok());
 }
