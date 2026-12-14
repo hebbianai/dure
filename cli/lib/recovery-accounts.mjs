@@ -311,9 +311,9 @@ const CHECK_FAILURES = {
   claude_usage_rate_limited: "rate limited",
 };
 
-/** Check failures that last until the provider renews the login, which
- * Claude Code does the next time the account is used. */
-const UNTIL_NEXT_USE = new Set(["claude_usage_login_expired"]);
+/** Check failures that last until Claude Code renews the login: the next
+ * time the account is used, or when the app asks it to. */
+const UNTIL_RENEWED = new Set(["claude_usage_login_expired"]);
 
 /** How the latest check went: a failure that waits for the account's next
  * use, while no reading since shows it used, says since when its usage was
@@ -324,9 +324,9 @@ function formatCheck(usage, nowMs) {
   if (!lastCheck?.error) return observed;
   const reason = CHECK_FAILURES[lastCheck.error] ??
     (/^[a-z0-9_]{1,80}$/u.test(lastCheck.error) ? lastCheck.error : "error");
-  if (UNTIL_NEXT_USE.has(lastCheck.error) && !(observedAtMs > lastCheck.checkedAtMs)) {
+  if (UNTIL_RENEWED.has(lastCheck.error) && !(observedAtMs > lastCheck.checkedAtMs)) {
     const since = observedAtMs === null ? "not checked yet" : `not checked for ${duration(nowMs - observedAtMs)}`;
-    return [`${since} (${reason}; updates when this account is next used on this backend's host)`];
+    return [`${since} (${reason}; updates once Claude Code renews it on this backend's host)`];
   }
   return [...observed, `check failed ${duration(nowMs - lastCheck.checkedAtMs)} ago (${reason})`];
 }

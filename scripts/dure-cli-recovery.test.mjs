@@ -374,7 +374,7 @@ test("each window's pace is measured from the reading that reported it", async (
   assert.deepEqual(human.output.join("\n").split("\n").slice(1, 4), [
     "  acc-fable  claude-fable  weekly 41% (resets in 2d 2h, 8.4%/day) · weekly Fable 5.1 100% (resets in 1d 2h) · " +
       "weekly Opus 7% (reset time unknown) · another limit 3% (resets in 2h) · " +
-      "not checked for 20m (login expired; updates when this account is next used on this backend's host)",
+      "not checked for 20m (login expired; updates once Claude Code renews it on this backend's host)",
     "  acc-busy   claude-busy   5h 64% (resets in 1h, 16%/h) · weekly 33% (resets in 4d 3h, 11%/day) · " +
       "weekly Fable 80% (resets in 4d 3h, 28%/day, full in 17h 2m) · observed 1m ago",
     "  acc-line   claude-line   weekly 12% (resets in 1d 6h, 2.1%/day) · observed 2m ago",
@@ -429,8 +429,8 @@ test("an expired login says when its windows reset and how long its usage has no
   assert.equal(await human.run(), true);
   assert.deepEqual(human.output.join("\n").split("\n").slice(1, 4), [
     "  acc-idle  claude-idle  weekly limits reset 2h ago · another limit reset 3h ago · " +
-      "not checked for 4d (login expired; updates when this account is next used on this backend's host)",
-    "  acc-new   claude-new   usage unknown · not checked yet (login expired; updates when this account is next used on this backend's host)",
+      "not checked for 4d (login expired; updates once Claude Code renews it on this backend's host)",
+    "  acc-new   claude-new   usage unknown · not checked yet (login expired; updates once Claude Code renews it on this backend's host)",
     "  acc-used  claude-used  weekly 12% (resets in 3d, 3%/day) · observed 1m ago · check failed 5m ago (login expired)",
   ]);
   const json = accountsCommand({ result, home, environment, args: ["--json"] });

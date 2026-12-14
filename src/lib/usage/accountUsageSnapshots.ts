@@ -239,13 +239,13 @@ export function shownResetWindows(
 	];
 }
 
-/** Check failures that last until the provider renews the account's login,
- * which it does the next time the account is used. */
-const UNTIL_NEXT_USE: ReadonlySet<string> = new Set([
+/** Check failures that last until the provider renews the account's login:
+ * the next time the account is used, or when the app asks it to. */
+const UNTIL_RENEWED: ReadonlySet<string> = new Set([
 	"claude_usage_login_expired",
 ]);
 
-/** The check cannot read the account until the account is next used.
+/** The check cannot read the account until its login is renewed.
  * `since` is when its usage was last read, by the check or another reader
  * (null when never). Null while the check runs, and when a reading after
  * the failed attempt shows the account was used since. */
@@ -257,7 +257,7 @@ export function uncheckedUsage(
 	snapshot: AccountUsageCheck | undefined,
 	lastReadAt: number | null,
 ): UncheckedUsage | null {
-	if (!snapshot?.error || !UNTIL_NEXT_USE.has(snapshot.error)) return null;
+	if (!snapshot?.error || !UNTIL_RENEWED.has(snapshot.error)) return null;
 	if (
 		lastReadAt != null &&
 		snapshot.attemptedAt != null &&

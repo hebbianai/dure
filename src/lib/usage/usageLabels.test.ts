@@ -272,7 +272,7 @@ describe("account limit lines after a reset", () => {
 
 	it("says since when an account's usage was not checked, and what renews it", () => {
 		const hint =
-			"While Dure is open, it asks Claude Code to renew this login every few hours. Using the account on this computer renews it at once.";
+			"While Dure is open, it tries every few hours to have Claude Code renew this login. Using the account on this computer renews it at once.";
 		expect(uncheckedUsageNote({ since: nowSec - 3 * 86_400 }, nowSec, "en")).toEqual({
 			label: `Not checked since ${at(nowSec - 3 * 86_400)}`,
 			hint,

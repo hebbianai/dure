@@ -40,8 +40,9 @@ const LOGIN_EXPIRED: &str = "claude_usage_login_expired";
 /// of its commands starts, and leaves a valid one alone. Listing plugins
 /// reads local state only: no model turn, no MCP server, no session.
 const RENEWAL_COMMAND: [&str; 2] = ["plugin", "list"];
-/// One token request, then the listing.
-const RENEWAL_TIMEOUT: Duration = Duration::from_secs(30);
+/// One token request, then the listing. Generous: a renewal ended between
+/// the token endpoint's answer and Claude Code storing it would lose it.
+const RENEWAL_TIMEOUT: Duration = Duration::from_secs(60);
 const RENEWAL_OUTPUT_BYTES: usize = 64 * 1024;
 /// Keep a renewal to the login: no update check, no optional requests.
 const RENEWAL_SETTINGS: [(&str, &str); 2] = [
@@ -61,6 +62,7 @@ impl AccountUsageReader for ClaudeUsage {
     /// The stores `stored_login` reads: the credential file and, on macOS,
     /// the Keychain item.
     type Login = Vec<StoredLoginStamp>;
+    type Renewal = PreparedRenewal;
 
     /// Without CLAUDE_CONFIG_DIR, Claude Code keeps its state in `~/.claude`.
     fn default_directory(home: &Path) -> PathBuf {
@@ -108,21 +110,33 @@ impl AccountUsageReader for ClaudeUsage {
         .unwrap_or(true)
     }
 
+    async fn prepare_renewal<'a>(
+        home: &'a Path,
+        account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> Result<PreparedRenewal, &'static str> {
+        prepare_renewal(home, account, directory).await
+    }
+
     /// Claude Code renews the login itself, as one more Claude Code process
     /// on it; Dure never handles its tokens. A renewal that fails leaves the
     /// check failing as before.
     async fn renew<'a>(
         _client: &'a Self::Context,
-        home: &'a Path,
-        account: &'a UsageAccount,
+        renewal: PreparedRenewal,
         directory: &'a Path,
     ) -> RenewalRun {
-        renew_login(home, account, directory)
-            .await
-            .unwrap_or_else(|error| RenewalRun {
-                exit_code: None,
-                error: Some(error),
-            })
+        run_renewal(
+            &renewal.executable,
+            renewal.environment,
+            directory,
+            RENEWAL_TIMEOUT,
+        )
+        .await
+        .unwrap_or_else(|error| RenewalRun {
+            exit_code: None,
+            error: Some(error),
+        })
     }
 
     async fn read<'a>(
@@ -191,13 +205,19 @@ fn keychain_root(directory: &Path, scoped: bool) -> Result<Option<&str>, &'stati
         .ok_or("claude_usage_credential_unavailable")
 }
 
-/// Runs `claude plugin list` as a launch on this account would run Claude
-/// Code: the login shell's environment with the account's login selected.
-async fn renew_login(
+/// `claude plugin list` as a launch on this account would run Claude Code:
+/// the program on the login shell's PATH, with the shell's environment and
+/// the account's login selected.
+pub(crate) struct PreparedRenewal {
+    executable: PathBuf,
+    environment: BTreeMap<String, String>,
+}
+
+async fn prepare_renewal(
     home: &Path,
     account: &UsageAccount,
     directory: &Path,
-) -> Result<RenewalRun, &'static str> {
+) -> Result<PreparedRenewal, &'static str> {
     let shell_home = home.to_path_buf();
     let resolved = tauri::async_runtime::spawn_blocking(move || {
         crate::provider_preflight::resolve_login_command_environment(
@@ -208,7 +228,14 @@ async fn renew_login(
     })
     .await
     .map_err(|_| "claude_usage_renewal_environment_failed")?
-    .map_err(|_| "claude_usage_renewal_claude_unavailable")?;
+    .map_err(|error| match error {
+        crate::provider_preflight::LoginCommandEnvironmentError::Unavailable(_) => {
+            "claude_usage_renewal_claude_unavailable"
+        }
+        crate::provider_preflight::LoginCommandEnvironmentError::Failed(_) => {
+            "claude_usage_renewal_environment_failed"
+        }
+    })?;
     let home_text = home.to_str().ok_or("claude_usage_renewal_home_invalid")?;
     let directory_text = directory
         .to_str()
@@ -220,14 +247,10 @@ async fn renew_login(
         account.credential_id.as_ref().map(|_| directory_text),
     )
     .map_err(|_| "claude_usage_renewal_profile_invalid")?;
-    let environment = renewal_environment(home, resolved.environment, &selection)?;
-    run_renewal(
-        &resolved.executable,
-        environment,
-        directory,
-        RENEWAL_TIMEOUT,
-    )
-    .await
+    Ok(PreparedRenewal {
+        executable: resolved.executable,
+        environment: renewal_environment(home, resolved.environment, &selection)?,
+    })
 }
 
 /// The environment of a renewal: the shell's, with the account's login
@@ -331,20 +354,31 @@ fn claude_processes_use(selected: Option<&Path>, home: &Path) -> bool {
     })
 }
 
-/// Whether a process runs Claude Code: its native program, named `claude`,
-/// or the package's script under a runtime.
+/// Whether a process runs Claude Code: its native program, named `claude`
+/// or kept by version under a `claude/versions` directory (the native
+/// installer's, which a resolved launch runs by that path), or the package's
+/// script under a runtime.
 fn is_claude_program(
     name: &std::ffi::OsStr,
     exe: Option<&Path>,
     cmd: &[std::ffi::OsString],
 ) -> bool {
-    let named_claude = |path: &Path| path.file_name().is_some_and(|name| name == "claude");
+    fn named(path: Option<&Path>, name: &str) -> bool {
+        path.and_then(Path::file_name)
+            .is_some_and(|file| file == name)
+    }
+    let claude_program = |path: &Path| {
+        named(Some(path), "claude")
+            || (named(path.parent(), "versions")
+                && named(path.parent().and_then(Path::parent), "claude"))
+            || path.to_string_lossy().contains("claude-code")
+    };
     name == "claude"
-        || exe.is_some_and(named_claude)
-        || cmd.iter().take(2).any(|argument| {
-            let argument = Path::new(argument);
-            named_claude(argument) || argument.to_string_lossy().contains("claude-code")
-        })
+        || exe.is_some_and(claude_program)
+        || cmd
+            .iter()
+            .take(2)
+            .any(|argument| claude_program(Path::new(argument)))
 }
 
 /// Whether a Claude Code process with `environment` uses the login
@@ -359,22 +393,32 @@ fn selects_login(environment: &[std::ffi::OsString], selected: Option<&Path>, ho
     else {
         return true;
     };
-    let root = environment.iter().find_map(|entry| {
-        let (name, value) = entry.to_str()?.split_once('=')?;
-        policy
-            .state_roots()
-            .contains(&name)
-            .then(|| PathBuf::from(value))
-    });
+    let roots: Vec<(&str, PathBuf)> = environment
+        .iter()
+        .filter_map(|entry| {
+            let (name, value) = entry.to_str()?.split_once('=')?;
+            let name = policy.state_roots().iter().find(|root| **root == name)?;
+            Some((*name, PathBuf::from(value)))
+        })
+        .collect();
     let same = |left: &Path, right: &Path| match (left.canonicalize(), right.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
         _ => left == right,
     };
-    match (root, selected) {
-        (Some(root), Some(selected)) => same(&root, selected),
-        (Some(root), None) => same(&root, &ClaudeUsage::default_directory(home)),
-        (None, selected) => selected.is_none(),
-    }
+    let login = selected
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| ClaudeUsage::default_directory(home));
+    // Claude Code reads the policy's first state root, CLAUDE_CONFIG_DIR, and
+    // its default login without one; a login any state root names counts as
+    // used too, since which one a program reads is its own.
+    let reads = roots
+        .iter()
+        .find(|(name, _)| Some(name) == policy.state_roots().first())
+        .map_or_else(
+            || ClaudeUsage::default_directory(home),
+            |(_, root)| root.clone(),
+        );
+    same(&reads, &login) || roots.iter().any(|(_, root)| same(root, &login))
 }
 
 /// The stored login's OAuth access token while it is still valid.
@@ -929,6 +973,21 @@ mod tests {
                 "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"
             ])
         ));
+        // The native installer keeps each version under claude/versions.
+        let version = Path::new("/Users/qa/.local/share/claude/versions/2.1.346");
+        assert!(is_claude_program(OsStr::new("2.1.346"), Some(version), &[]));
+        assert!(is_claude_program(
+            OsStr::new("2.1.346"),
+            None,
+            &cmd(&["/Users/qa/.local/share/claude/versions/2.1.346", "plugin"])
+        ));
+        assert!(!is_claude_program(
+            OsStr::new("2.1.346"),
+            Some(Path::new(
+                "/Users/qa/.local/share/hebbian-ide-cli/versions/2.1.346"
+            )),
+            &[]
+        ));
         assert!(!is_claude_program(
             OsStr::new("zsh"),
             Some(Path::new("/bin/zsh")),
@@ -977,6 +1036,20 @@ mod tests {
             home
         ));
         assert!(selects_login(&[], Some(&work), home));
+        // Claude Code reads CLAUDE_CONFIG_DIR, wherever it sits; another
+        // state root alone leaves it on its default login.
+        let both = vec![
+            OsString::from(format!("ANTHROPIC_CONFIG_DIR={}", other.display())),
+            OsString::from(format!("CLAUDE_CONFIG_DIR={}", work.display())),
+        ];
+        assert!(selects_login(&both, Some(&work), home));
+        let anthropic_only = vec![OsString::from(format!(
+            "ANTHROPIC_CONFIG_DIR={}",
+            other.display()
+        ))];
+        assert!(selects_login(&anthropic_only, None, home));
+        assert!(selects_login(&anthropic_only, Some(&other), home));
+        assert!(!selects_login(&anthropic_only, Some(&work), home));
     }
 
     /// A running Claude Code is found by its program and the config

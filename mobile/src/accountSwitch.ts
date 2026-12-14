@@ -110,13 +110,18 @@ const SEPARATE_LIMIT_KEYS = {
 
 /**
  * "100% of the Fable 5.1 weekly limit used · resets in 1d 2h": one model's own
- * limit, under the provider's name for it, or this phone's word when it gave
- * none.
+ * limit, under the provider's name for it. A limit it gave no name to show is
+ * "another limit", whatever its window.
  */
 export function separateLimitText(limit: SessionAccountSeparateLimit): string {
-  const name = limit.name?.trim() || t("account.usage.separateModel");
-  const key = limit.window ? SEPARATE_LIMIT_KEYS[limit.window] : "account.usage.separate";
-  return withReset(t(key, { percent: limit.used_percent, name }), limit.resets_in);
+  const name = limit.name?.trim();
+  const text = !name
+    ? t("account.usage.another", { percent: limit.used_percent })
+    : t(limit.window ? SEPARATE_LIMIT_KEYS[limit.window] : "account.usage.separate", {
+        percent: limit.used_percent,
+        name,
+      });
+  return withReset(text, limit.resets_in);
 }
 
 /** At or past this, the account is at its limit for the window shown. */

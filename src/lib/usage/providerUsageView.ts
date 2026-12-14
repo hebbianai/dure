@@ -168,7 +168,7 @@ interface ClaudeFacts {
 	snapshot: ClaudeUsageSnapshot | undefined;
 	/** The limits came from the account usage check, not the statusLine. */
 	fromCheck: boolean;
-	/** The check reads the account again only once it is next used. */
+	/** The check reads the account again only once its login is renewed. */
 	unchecked: UncheckedUsage | null;
 	usage: ProviderUsage;
 	usedTokens: number;

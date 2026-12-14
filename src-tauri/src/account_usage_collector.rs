@@ -105,14 +105,26 @@ pub(crate) trait AccountUsageReader: Send + Sync + 'static {
         std::future::ready(true)
     }
 
+    /// What one renewal of an account's login runs, once prepared.
+    type Renewal: Send;
+
+    /// Everything a renewal needs before its program starts, such as the
+    /// program and its environment; why not, when it cannot run.
+    fn prepare_renewal<'a>(
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        _directory: &'a Path,
+    ) -> impl Future<Output = Result<Self::Renewal, &'static str>> + Send + 'a {
+        std::future::ready(Err("account_usage_renewal_unsupported"))
+    }
+
     /// Asks the provider's own program to renew the account's login, without
     /// starting a model turn. The collector calls it only after a
     /// `RENEWABLE` failure, while no program uses the login, at most once
     /// per `RENEWAL_INTERVAL` per account.
     fn renew<'a>(
         _context: &'a Self::Context,
-        _home: &'a Path,
-        _account: &'a UsageAccount,
+        _renewal: Self::Renewal,
         _directory: &'a Path,
     ) -> impl Future<Output = RenewalRun> + Send + 'a {
         std::future::ready(RenewalRun::default())
@@ -320,6 +332,22 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             return matches!(read, Some(Ok(())));
         }
         let requested_at = now_secs();
+        let renewal = match R::prepare_renewal(home, account, directory).await {
+            Ok(renewal) => renewal,
+            Err(error) => {
+                let failed = RenewalRun {
+                    exit_code: None,
+                    error: Some(error),
+                };
+                self.record_renewal(account, renewal_outcome::<R>(requested_at, failed, read));
+                return false;
+            }
+        };
+        // Preparing can take seconds (a login shell starts): a program that
+        // started on the login meanwhile would race the renewal.
+        if R::login_in_use(home, account, directory).await {
+            return false;
+        }
         let started = LoginRenewal {
             requested_at,
             outcome: LoginRenewalOutcome::Started,
@@ -329,7 +357,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if !self.record_renewal(account, started) {
             return false;
         }
-        let run = R::renew(context, home, account, directory).await;
+        let run = R::renew(context, renewal, directory).await;
         let read = self
             .read_and_record(context, home, account, directory)
             .await;
@@ -1013,6 +1041,7 @@ mod tests {
         type Reading = GatedReading;
         type Context = Gate;
         type Login = Option<String>;
+        type Renewal = ();
 
         fn default_directory(home: &Path) -> PathBuf {
             home.join(".gated")
@@ -1128,6 +1157,7 @@ mod tests {
         type Reading = GatedReading;
         type Context = Renewals;
         type Login = ();
+        type Renewal = PathBuf;
 
         fn default_directory(home: &Path) -> PathBuf {
             home.join(".renewing")
@@ -1164,19 +1194,27 @@ mod tests {
             directory.join("in-use").exists()
         }
 
-        async fn renew<'a>(
-            renewals: &'a Renewals,
+        async fn prepare_renewal<'a>(
             _home: &'a Path,
             _account: &'a UsageAccount,
             directory: &'a Path,
+        ) -> Result<PathBuf, &'static str> {
+            if directory.join("cannot-run").exists() {
+                return Err("renewing_usage_renewal_unavailable");
+            }
+            // A program that starts on the login while this one prepares.
+            if directory.join("starts-in-use").exists() {
+                std::fs::rename(directory.join("starts-in-use"), directory.join("in-use")).unwrap();
+            }
+            Ok(directory.to_path_buf())
+        }
+
+        async fn renew<'a>(
+            renewals: &'a Renewals,
+            directory: PathBuf,
+            _directory: &'a Path,
         ) -> RenewalRun {
             renewals.0.fetch_add(1, Ordering::SeqCst);
-            if directory.join("cannot-run").exists() {
-                return RenewalRun {
-                    exit_code: None,
-                    error: Some("renewing_usage_renewal_unavailable"),
-                };
-            }
             if !directory.join("stays-expired").exists() {
                 let _ = std::fs::remove_file(directory.join("expired"));
             }
@@ -1284,11 +1322,23 @@ mod tests {
             (LoginRenewalOutcome::StillExpired, Some(0), None)
         );
 
+        // A program that starts on the login while the renewal prepares
+        // leaves it to a later pass, as if it had been running already.
+        let before = snapshot(&restarted).renewal;
+        age_renewal(&restarted);
+        let aged = snapshot(&restarted).renewal;
+        std::fs::write(directory.join("starts-in-use"), "").unwrap();
+        assert!(!restarted.check(&renewals, root.path(), &account).await);
+        assert_eq!(renewals.count(), 3);
+        assert_eq!(snapshot(&restarted).renewal, aged);
+        assert_ne!(aged, before);
+        std::fs::remove_file(directory.join("in-use")).unwrap();
+
         // A program that cannot run is a failed renewal, with why.
         std::fs::write(directory.join("cannot-run"), "").unwrap();
         age_renewal(&restarted);
         assert!(!restarted.check(&renewals, root.path(), &account).await);
-        assert_eq!(renewals.count(), 4);
+        assert_eq!(renewals.count(), 3);
         assert_eq!(
             outcome(&restarted),
             (
@@ -1311,7 +1361,7 @@ mod tests {
         std::fs::write(directory.join("signed-out"), "").unwrap();
         age_renewal(&restarted);
         assert!(!restarted.check(&renewals, root.path(), &account).await);
-        assert_eq!(renewals.count(), 4);
+        assert_eq!(renewals.count(), 3);
     }
 
     /// A renewal outcome a newer app records reads as `Other`, and the rest

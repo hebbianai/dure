@@ -29,7 +29,7 @@ export const usage: Record<string, string> = {
 	"usage.account.active": "계정 (활성)",
 	"usage.account.makeActive": "이 계정을 활성으로 전환",
 	"usage.account.noHistoryYet": "이 계정은 아직 수집 이력이 없습니다 — 다음 응답부터 이 계정 %가 표시됩니다",
-	"usage.account.notCheckedHint": "Dure가 열려 있는 동안 몇 시간마다 Claude Code에 이 로그인 갱신을 요청합니다. 이 컴퓨터에서 계정을 사용하면 바로 갱신됩니다.",
+	"usage.account.notCheckedHint": "Dure가 열려 있는 동안 몇 시간마다 Claude Code가 이 로그인을 갱신하도록 시도합니다. 이 컴퓨터에서 계정을 사용하면 바로 갱신됩니다.",
 	"usage.account.notCheckedSince": "{time} 이후 확인 안 됨",
 	"usage.account.notCheckedYet": "아직 확인 안 됨",
 	"usage.account.selectedPane": "계정 (선택된 pane)",

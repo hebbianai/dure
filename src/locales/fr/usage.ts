@@ -29,7 +29,7 @@ export const usage: Record<string, string> = {
 	"usage.account.active": "Compte (actif)",
 	"usage.account.makeActive": "Basculer ce compte en actif",
 	"usage.account.noHistoryYet": "Aucun historique n'a encore été collecté pour ce compte — son % apparaîtra à partir de la prochaine réponse",
-	"usage.account.notCheckedHint": "Tant que Dure est ouvert, il demande à Claude Code de renouveler cette connexion toutes les quelques heures. Utiliser le compte sur cet ordinateur la renouvelle aussitôt.",
+	"usage.account.notCheckedHint": "Tant que Dure est ouvert, il tente toutes les quelques heures de faire renouveler cette connexion par Claude Code. Utiliser le compte sur cet ordinateur la renouvelle aussitôt.",
 	"usage.account.notCheckedSince": "Non vérifié depuis {time}",
 	"usage.account.notCheckedYet": "Pas encore vérifié",
 	"usage.account.selectedPane": "Compte (pane sélectionné)",

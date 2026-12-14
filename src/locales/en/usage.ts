@@ -29,7 +29,7 @@ export const usageEnglishTranslations: Record<string, string> = {
 	"usage.account.active": "Account (active)",
 	"usage.account.makeActive": "Switch to this account",
 	"usage.account.noHistoryYet": "Nothing collected for this account yet — its % appears after the next response",
-	"usage.account.notCheckedHint": "While Dure is open, it asks Claude Code to renew this login every few hours. Using the account on this computer renews it at once.",
+	"usage.account.notCheckedHint": "While Dure is open, it tries every few hours to have Claude Code renew this login. Using the account on this computer renews it at once.",
 	"usage.account.notCheckedSince": "Not checked since {time}",
 	"usage.account.notCheckedYet": "Not checked yet",
 	"usage.account.selectedPane": "Account (selected pane)",

@@ -29,7 +29,7 @@ export const usage: Record<string, string> = {
 	"usage.account.active": "アカウント（アクティブ）",
 	"usage.account.makeActive": "このアカウントをアクティブに切り替え",
 	"usage.account.noHistoryYet": "このアカウントはまだ収集履歴がありません — 次の応答からこのアカウントの % が表示されます",
-	"usage.account.notCheckedHint": "Dure の起動中は、数時間ごとに Claude Code にこのログインの更新を依頼します。このコンピューターでアカウントを使うとすぐに更新されます。",
+	"usage.account.notCheckedHint": "Dure の起動中は、数時間ごとに Claude Code にこのログインの更新を試みさせます。このコンピューターでアカウントを使うとすぐに更新されます。",
 	"usage.account.notCheckedSince": "{time} 以降未確認",
 	"usage.account.notCheckedYet": "未確認",
 	"usage.account.selectedPane": "アカウント（選択中の pane）",

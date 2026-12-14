@@ -55,6 +55,7 @@ impl AccountUsageReader for CodexUsage {
     type Context = CodexUsageContext;
     /// The profile's `auth.json`, which App Server signs in with.
     type Login = StoredLoginStamp;
+    type Renewal = ();
 
     fn default_directory(home: &Path) -> PathBuf {
         home.join(".codex")

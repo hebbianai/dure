@@ -29,7 +29,7 @@ export const usage: Record<string, string> = {
 	"usage.account.active": "账户（当前激活）",
 	"usage.account.makeActive": "切换为使用此账户",
 	"usage.account.noHistoryYet": "此账户尚无采集记录 — 从下一次响应开始将显示该账户的百分比",
-	"usage.account.notCheckedHint": "Dure 打开期间，会每隔几小时请 Claude Code 续期此登录。在此电脑上使用该账户会立即续期。",
+	"usage.account.notCheckedHint": "Dure 打开期间，会每隔几小时尝试让 Claude Code 续期此登录。在此电脑上使用该账户会立即续期。",
 	"usage.account.notCheckedSince": "自 {time} 起未检查",
 	"usage.account.notCheckedYet": "尚未检查",
 	"usage.account.selectedPane": "账户（所选窗格）",
