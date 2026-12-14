@@ -33,13 +33,15 @@ import { applyQaLanguage } from "./language";
 // `&held=none|few|many` how many have unsent text holding their messages and
 // `&recovery=none|few|many` how many wait for a limit on their own account.
 // `&open` opens every fold of the first group and `&open=idle` one of them;
-// `&at=fold`, `&at=end` or `&at=<session id>` scrolls there for a capture, and
+// `&at=fold`, `&at=end`, `&at=finished` (Has a result, or where it would
+// stand) or `&at=<session id>` scrolls there for a capture, and
 // `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
 // sets the phone's language first. `&screen=none` serves it from a hub with no
 // screen attached, which keeps no row's state, and `&agents=<n>` keeps the
 // first n rows. `&finished=founder` is the founder's Has a result case
 // (#1958); `&swipe=<px>` holds the first result card that far into a swipe,
-// and `&dismiss=all` closes every card with its close button.
+// `&dismiss=all` closes every card with its close button, and `&demo` plays
+// a swipe back, a swipe out and a close for a recording.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 const idle = (query.get("idle") ?? "none") as IdleScenario;
@@ -146,24 +148,35 @@ if (at)
 				? ".home__fold"
 				: at === "end"
 					? ".home__list > li:last-child"
-					: `[data-session-id="${CSS.escape(at)}"]`,
+					: at === "finished"
+						? root.querySelector(".finished")
+							? ".finished"
+							: ".needs-you .home-cards__list > li:last-child"
+						: `[data-session-id="${CSS.escape(at)}"]`,
 		)
 		?.scrollIntoView({ block: at === "end" ? "end" : "center" });
 
-/** A finger held partway through a leftward swipe on the first result card,
- * through the card's own touch listeners. */
-const swipe = Number(query.get("swipe"));
-const swiped = root.querySelector<HTMLElement>(".finished__card");
-if (swipe > 0 && swiped) {
-	const finger = (type: string, x: number, at: number) => {
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A finger on the first result card, through the card's own touch
+ * listeners: it travels `px` to the left in ten steps, `stepMs` apart, and
+ * lifts when `lift` is set. */
+async function swipeFirstCard(px: number, stepMs: number, lift: boolean): Promise<void> {
+	const card = root.querySelector<HTMLElement>(".finished__card");
+	if (!card) return;
+	const finger = (type: string, x: number) => {
 		const event = new Event(type, { bubbles: true, cancelable: true });
-		const touches = [{ identifier: 0, clientX: x, clientY: 40 }];
+		const touches = type === "touchend" ? [] : [{ identifier: 0, clientX: x, clientY: 40 }];
 		Object.defineProperty(event, "touches", { value: touches });
-		Object.defineProperty(event, "timeStamp", { value: at });
-		swiped.dispatchEvent(event);
+		Object.defineProperty(event, "timeStamp", { value: performance.now() });
+		card.dispatchEvent(event);
 	};
-	finger("touchstart", 300, 0);
-	for (let step = 1; step <= 10; step += 1) finger("touchmove", 300 - (swipe * step) / 10, step * 16);
+	finger("touchstart", 300);
+	for (let step = 1; step <= 10; step += 1) {
+		if (stepMs > 0) await pause(stepMs);
+		finger("touchmove", 300 - (px * step) / 10);
+	}
+	if (lift) finger("touchend", 300 - px);
 }
 
 /** Every result card closed with its close button, one after another. */
@@ -171,11 +184,26 @@ async function dismissAll(): Promise<void> {
 	let button = root.querySelector<HTMLButtonElement>(".finished__dismiss");
 	while (button) {
 		button.click();
-		await new Promise((resolve) => setTimeout(resolve, 900));
+		await pause(900);
 		button = root.querySelector<HTMLButtonElement>(".finished__dismiss");
 	}
 }
+
+/** For a recording: a short swipe that springs back, a slow one past the
+ * threshold that leaves, then the close button on the card left. */
+async function demo(): Promise<void> {
+	await pause(2_000);
+	await swipeFirstCard(70, 40, true);
+	await pause(1_200);
+	await swipeFirstCard(200, 40, true);
+	await pause(1_500);
+	await dismissAll();
+}
+
+const swipe = Number(query.get("swipe"));
+if (swipe > 0) void swipeFirstCard(swipe, 0, false);
 if (query.get("dismiss") === "all") void dismissAll();
+if (query.has("demo")) void demo();
 
 /** The long-press menu over one row, with the items `app.ts` builds for an
  * agent: open, switch account, its settings, then its info. */
