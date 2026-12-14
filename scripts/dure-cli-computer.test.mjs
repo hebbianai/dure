@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { devTreeEnvironment } from "./qa/lib/dev-tree-environment.mjs";
@@ -19,6 +19,13 @@ function run(args, fixture = {}) {
   const callsPath = join(root, "calls.jsonl");
   const inputPath = join(root, "input.jsonl");
   const preload = join(root, "desktop-stub.cjs");
+  // The CLI runs a program by its full path, found on PATH: these are what it
+  // finds, though the stub below answers before anything runs.
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  for (const name of ["osascript", "screencapture"]) {
+    writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  }
   writeFileSync(preload, `
 const cp = require("node:child_process");
 const fs = require("node:fs");
@@ -34,10 +41,11 @@ cp.spawnSync = (command, args) => {
   if (command === "/usr/bin/osascript" && fixture.sessionBundle) {
     return { status: 0, stderr: "", stdout: "7000\\n" };
   }
-  if (command !== "osascript" && command !== "screencapture") {
+  const name = require("node:path").basename(command);
+  if (command !== ${JSON.stringify(bin)} + "/" + name || (name !== "osascript" && name !== "screencapture")) {
     throw new Error("Unexpected child process: " + command);
   }
-  fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ command, args }) + "\\n");
+  fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ command: name, args }) + "\\n");
   if (args[0] === "-l") {
     let activePid = fixture.frontmostPid ?? 7;
     let postedCount = 0;
@@ -101,7 +109,7 @@ require("node:module").syncBuiltinESMExports();
   const result = spawnSync(process.execPath, ["--require", preload, cli, ...args], {
     encoding: "utf8",
     timeout: 10_000,
-    env: devTreeEnvironment(root, "computer-test"),
+    env: { ...devTreeEnvironment(root, "computer-test"), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
   });
   expect(result.error).toBeUndefined();
   const calls = existsSync(callsPath)

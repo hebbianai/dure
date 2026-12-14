@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use super::chained::{Body, Chained};
 use super::client::{ClientError, DeviceClient, Failed};
 use super::lock;
-use super::messages::Shown;
+use super::messages::{is_for, Shown};
 use super::pending::Own;
 use super::record::{Chain, HeldKey, Kept};
 
@@ -503,8 +503,16 @@ impl Held {
             .is_none_or(|held| held.place == place_of(key, conversation))
     }
 
+    /// Whether the memory holds `conversation` as this very place.
+    fn holds_place(&self, key: &HeldKey, conversation: &Conversation) -> bool {
+        self.places
+            .get(conversation.id.as_str())
+            .is_some_and(|held| held.place == place_of(key, conversation))
+    }
+
     /// Holds `conversation`'s place, once a signed message there was
-    /// admitted: a host cannot fill the memory with places of its own.
+    /// admitted, or its person opened, created or joined it: a host cannot
+    /// fill the memory with places of its own.
     fn learn_place(&mut self, key: &HeldKey, conversation: &Conversation) {
         if !known_place(conversation) || self.places.contains_key(conversation.id.as_str()) {
             return;
@@ -1262,6 +1270,9 @@ impl DeviceClient {
             .reset_chain(kept, Chain::Held)
             .map_err(ClientError::from)?;
         *memory = Memory::default();
+        drop(memory);
+        // What reading back found under the memory that went is read again.
+        self.forget_looked(kept);
         Ok(())
     }
 
@@ -1301,6 +1312,53 @@ impl DeviceClient {
             Some((held, key)) => !held.place_holds(key, conversation),
             None => true,
         })
+    }
+
+    /// Whether this app has its own ground for `conversation` (D0 8.3): its
+    /// memory holds it as this very place, learned from a message there it
+    /// verified, or from its person's opening, creating or joining it. A
+    /// memory that does not hold gives none.
+    pub(super) fn has_ground(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+    ) -> Result<bool, Failed> {
+        // Another two people's is none of this app's, whatever it holds.
+        if !is_for(conversation, &kept.joined().principal) {
+            return Ok(false);
+        }
+        let memory = self.memory(kept)?;
+        let mut memory = lock(&memory);
+        memory
+            .load(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        Ok(memory
+            .holding()
+            .is_some_and(|(held, key)| held.holds_place(key, conversation)))
+    }
+
+    /// Holds `conversation` as its person made it: opened, created or joined
+    /// it. The host gave only the id, or listed what was joined. Nothing is
+    /// learned of an id the memory holds already, or by a memory that does
+    /// not hold.
+    pub(super) fn remember_own_place(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+    ) -> Result<(), Failed> {
+        let memory = self.memory(kept)?;
+        let mut memory = lock(&memory);
+        memory
+            .load(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        let Some((held, key)) = memory.holding() else {
+            return Ok(());
+        };
+        held.learn_place(key, conversation);
+        memory
+            .save(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        Ok(())
     }
 
     /// Whether this app's memory holds `conversation` as another place. A

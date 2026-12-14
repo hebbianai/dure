@@ -551,7 +551,9 @@ fn persist_cache<T: Serialize>(path: &Path, cache: &T) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "account_usage_cache_path_invalid".to_string())?;
-    std::fs::create_dir_all(parent).map_err(|_| "account_usage_cache_unavailable".to_string())?;
+    // The cache sits in the app root, which its owner keeps private first.
+    crate::app_home::ensure_app_root(parent)
+        .map_err(|_| "account_usage_cache_unavailable".to_string())?;
     let bytes =
         serde_json::to_vec(cache).map_err(|_| "account_usage_cache_encode_failed".to_string())?;
     let temporary = path.with_extension(format!(

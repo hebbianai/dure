@@ -73,6 +73,7 @@ import {
 } from "@/lib/sidebar/windowSidebarStore";
 import {
   initialDesktopId,
+  isFullWindow,
   isMainWindow,
   rememberedMainDesktopId,
   rememberMainDesktopId,
@@ -380,9 +381,14 @@ export default function App() {
   // the full window torn out first, which also observes what they read in
   // main's place.
   useEffect(() => whileAlertingWindow(startAlertingWindowServices), []);
-  // A click on an alert reaches the window that sent it: the native side
-  // queues it for that window alone, so each window takes its own.
-  useEffect(() => installNotificationActivationHandler(), []);
+  // Every full window opens what a notification click names for it: the
+  // native side queues a click for the window that sent the alert, and a
+  // team message whose own window is gone, such as main once it is closed,
+  // for the window that asks next.
+  useEffect(() => {
+    if (!isFullWindow()) return;
+    return installNotificationActivationHandler();
+  }, []);
   // 각 창은 독립된 bounded warm set을 유지한다. 최근 Dockview와 터미널 연결을
   // 살려 재전환을 즉시 처리하고, 아직 방문하지 않은 인접 화면만 idle에 준비한다.
   // 창 최상단 한 줄이 chrome 전용이다 — 워드마크·사이드바 토글에 이어 데스크탑

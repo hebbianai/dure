@@ -1,16 +1,43 @@
-use super::backend_claude::publish_at;
+use super::backend_integration::publish_at;
 use super::*;
+use crate::ControlPlaneError;
 use crate::fixture_executable::write_fixture_executable;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use BackendClaudeIntegration::{AppPublished, Published, Unavailable};
+use BackendIntegration::{AppPublished, Published, Unavailable};
 use ProviderRuntimeIntegrationRequirement as Requirement;
 
 const CHANNEL: &str = "dev-backend-claude-fixture";
 
 fn claude() -> ProviderIdV1 {
     ProviderIdV1::new("claude").unwrap()
+}
+
+fn codex() -> ProviderIdV1 {
+    ProviderIdV1::new("codex").unwrap()
+}
+
+/// A start whose person has no Codex config, as on a fresh host.
+fn publish(
+    source: &ChannelProviderRuntimeIntegrationSource,
+    control_plane: &Path,
+    hmux_runtime: &Path,
+) -> Result<BackendIntegration, ControlPlaneError> {
+    publish_at(
+        source,
+        control_plane,
+        hmux_runtime,
+        Ok(PathBuf::from("/nonexistent/dure-fixture/.codex")),
+    )
+}
+
+/// Codex's integration as the backend published it: its launcher's path.
+fn codex_launcher(source: &ChannelProviderRuntimeIntegrationSource) -> PathBuf {
+    let Ok(ProviderRuntimeIntegrationV1::CommandWrapper { path }) = source.inspect(&codex()) else {
+        panic!("Codex's integration is a command wrapper");
+    };
+    PathBuf::from(path)
 }
 
 fn owner_directory(path: &Path) -> PathBuf {
@@ -91,10 +118,11 @@ fn a_host_without_an_app_gets_claudes_integration_from_its_backend() {
     let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
 
     assert_eq!(
-        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        publish(&source, &control_plane, &hmux_runtime).unwrap(),
         Published
     );
-    // A native Claude launch finds it now; other providers still need an app.
+    // A native Claude or Codex launch finds it now; other providers still
+    // need an app.
     let ProviderRuntimeIntegrationV1::SettingsFile { path } = source.inspect(&claude()).unwrap()
     else {
         panic!("Claude's integration is a settings file");
@@ -104,8 +132,15 @@ fn a_host_without_an_app_gets_claudes_integration_from_its_backend() {
         serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
         dure_app::claude_managed_hook_settings_v1(hook.to_str().unwrap())
     );
+    let launcher = codex_launcher(&source);
+    assert_eq!(launcher, home.join("managed-codex-backend-launch.sh"));
     assert_eq!(
-        source.inspect(&ProviderIdV1::new("codex").unwrap()),
+        fs::read(&launcher).unwrap(),
+        dure_app::codex_native_launcher_v1(&control_plane, &hmux_runtime, None).unwrap()
+    );
+    assert_eq!(mode(&launcher), 0o700);
+    assert_eq!(
+        source.inspect(&ProviderIdV1::new("pi").unwrap()),
         Err(Requirement::Provider)
     );
     // The hook hands each event to this backend's companion and broker.
@@ -127,12 +162,12 @@ fn each_start_names_the_backend_that_runs_now_and_keeps_the_document() {
     let home = owner_directory(&root.path().join("home"));
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
     let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
-    publish_at(&source, &control_plane, &hmux_runtime).unwrap();
+    publish(&source, &control_plane, &hmux_runtime).unwrap();
     let document = fs::read(home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1)).unwrap();
 
     let (updated, updated_runtime) = installation(root.path(), "1.1.0");
     assert_eq!(
-        publish_at(&source, &updated, &updated_runtime).unwrap(),
+        publish(&source, &updated, &updated_runtime).unwrap(),
         Published
     );
     assert_eq!(
@@ -151,7 +186,7 @@ fn the_backends_own_document_from_a_moved_home_is_rewritten_for_this_one() {
     let before = owner_directory(&root.path().join("before"));
     let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", before.clone());
-    publish_at(&source, &control_plane, &hmux_runtime).unwrap();
+    publish(&source, &control_plane, &hmux_runtime).unwrap();
     let home = root.path().join("home");
     fs::rename(&before, &home).unwrap();
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
@@ -159,7 +194,7 @@ fn the_backends_own_document_from_a_moved_home_is_rewritten_for_this_one() {
     assert_eq!(source.inspect(&claude()), Err(Requirement::Reference));
 
     assert_eq!(
-        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        publish(&source, &control_plane, &hmux_runtime).unwrap(),
         Published
     );
     assert_eq!(
@@ -188,7 +223,7 @@ fn an_apps_publication_is_left_as_it_is() {
 
         // Even one without Claude's: the app owns the whole document.
         assert_eq!(
-            publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+            publish(&source, &control_plane, &hmux_runtime).unwrap(),
             AppPublished
         );
         assert_eq!(
@@ -197,7 +232,80 @@ fn an_apps_publication_is_left_as_it_is() {
         );
         assert!(!home.join("managed-claude-backend-hook.sh").exists());
         assert!(!home.join("managed-claude-backend-settings.json").exists());
+        assert!(!home.join("managed-codex-backend-launch.sh").exists());
     }
+}
+
+#[test]
+fn codex_keeps_running_the_persons_own_notify_chain() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let codex_home = owner_directory(&root.path().join(".codex"));
+    fs::write(
+        codex_home.join("config.toml"),
+        "notify = [\"/usr/local/bin/notify me\", \"--done\"]\n",
+    )
+    .unwrap();
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+
+    assert_eq!(
+        publish_at(&source, &control_plane, &hmux_runtime, Ok(codex_home)).unwrap(),
+        Published
+    );
+    let chain = ["/usr/local/bin/notify me".to_string(), "--done".to_string()];
+    let (digest, wrapper) = dure_app::codex_user_notify_wrapper_v1(&chain);
+    let notify = home.join(format!("managed-codex-backend-user-notify-{digest}.sh"));
+    assert_eq!(fs::read(&notify).unwrap(), wrapper);
+    assert_eq!(mode(&notify), 0o700);
+    assert_eq!(
+        fs::read(codex_launcher(&source)).unwrap(),
+        dure_app::codex_native_launcher_v1(&control_plane, &hmux_runtime, Some(&notify)).unwrap()
+    );
+}
+
+#[test]
+fn a_codex_config_the_backend_cannot_read_leaves_codex_out_and_claude_in() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let codex_home = owner_directory(&root.path().join(".codex"));
+    fs::write(codex_home.join("config.toml"), "notify = \"one string\"\n").unwrap();
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+
+    for codex_config in [Ok(codex_home), Err("HOME is not set".to_string())] {
+        assert_eq!(
+            publish_at(&source, &control_plane, &hmux_runtime, codex_config).unwrap(),
+            Published
+        );
+        assert!(source.inspect(&claude()).is_ok());
+        assert_eq!(source.inspect(&codex()), Err(Requirement::Provider));
+    }
+}
+
+#[test]
+fn an_earlier_backends_claude_only_document_gains_codex() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+    publish(&source, &control_plane, &hmux_runtime).unwrap();
+    // What a backend that published only Claude's left.
+    let path = home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
+    let mut document: ProviderRuntimeIntegrationsV1 =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    document.integrations.remove(&codex());
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    assert_eq!(source.inspect(&codex()), Err(Requirement::Provider));
+
+    assert_eq!(
+        publish(&source, &control_plane, &hmux_runtime).unwrap(),
+        Published
+    );
+    assert_eq!(
+        codex_launcher(&source),
+        home.join("managed-codex-backend-launch.sh")
+    );
 }
 
 #[test]
@@ -209,7 +317,7 @@ fn a_channel_no_app_ran_for_gets_an_owner_only_directory() {
     let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
 
     assert_eq!(
-        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        publish(&source, &control_plane, &hmux_runtime).unwrap(),
         Published
     );
     assert_eq!(mode(&control_dir), 0o700);
@@ -231,7 +339,7 @@ fn a_document_or_directory_that_fails_its_check_is_left_for_doctor_to_name() {
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
     let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
     assert_eq!(
-        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        publish(&source, &control_plane, &hmux_runtime).unwrap(),
         Unavailable(Requirement::DocumentInvalid)
     );
     assert_eq!(fs::read(&document).unwrap(), b"not a document");
@@ -242,7 +350,7 @@ fn a_document_or_directory_that_fails_its_check_is_left_for_doctor_to_name() {
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", shared.clone());
     assert_eq!(
-        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        publish(&source, &control_plane, &hmux_runtime).unwrap(),
         Unavailable(Requirement::Directory)
     );
     assert_eq!(fs::read_dir(&shared).unwrap().count(), 0);

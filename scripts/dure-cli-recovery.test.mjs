@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "vitest";
-import { LOGIN_OBSERVATION_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
+import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 import { parseRecoveryCommand, runRecoveryCommand } from "../cli/lib/recovery-command.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "../cli/lib/recovery-pin.mjs";
 
@@ -241,7 +241,7 @@ function servedUsage({ capturedAtMs = null, fiveHour = null, weekly = null, mode
 }
 
 function accountsCommand({ result, kind = "local", home, environment, args = [], provider = "claude",
-  capabilities = ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY] }) {
+  capabilities = ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY] }) {
   const output = [];
   const requests = [];
   return { output, requests, run: () => runRecoveryCommand(["get", provider, ...args], {
@@ -286,7 +286,7 @@ test("get lists each login once with its local profile name, usage windows and r
     "  acc-unmatched  name unknown     usage unknown",
     "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
     "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
-    "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend local (see dure accounts help)",
+    "Sign claude in on this backend's host: dure accounts add claude --backend local (see dure accounts help)",
   ].join("\n"));
 
   const json = accountsCommand({ result, home, environment, args: ["--json"] });
@@ -538,6 +538,14 @@ test("unreadable or ambiguous markers and malformed observations leave the name 
   ]);
 });
 
+test("get on a backend that predates accounts add points only to registering a login", async () => {
+  const command = accountsCommand({ result: { schemaVersion: 1, policy: null, signedOut: [], profiles: [],
+    logins: [] }, capabilities: ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY] });
+  assert.equal(await command.run(), true);
+  assert.equal(command.output.join("\n").split("\n").at(-1), "Add a login signed in on this backend's host: " +
+    "dure accounts register claude --dir NAME --backend local (see dure accounts help)");
+});
+
 test("a signed-out local login is shown with how to sign its profile directory in again", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-file": "credential-v2-file", "claude-keychain": "credential-v2-keychain",
@@ -569,7 +577,7 @@ test("a signed-out local login is shown with how to sign its profile directory i
     "  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-out claude auth login",
     "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
     "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
-    "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend local (see dure accounts help)",
+    "Sign claude in on this backend's host: dure accounts add claude --backend local (see dure accounts help)",
   ].join("\n"));
   const json = accountsCommand({ result, home, environment, args: ["--json"] });
   assert.equal(await json.run(), true);

@@ -6,11 +6,11 @@ use super::super::client::quit;
 use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
+use super::super::switch::Switched;
 use super::super::test_host::{
     client, exactly, opens, page, refused, revoked, unreachable, Organization, TestHost, OWNER,
     THEO,
 };
-use super::super::switch::Switched;
 use super::super::watch::Waited;
 use super::*;
 use std::sync::{Arc, Mutex};
@@ -1549,6 +1549,8 @@ fn a_window_is_told_which_conversations_the_host_lists_otherwise() {
             next: None,
             dropped: 0,
             conflicting: conflicting.into_iter().map(Into::into).collect(),
+            unchecked: Vec::new(),
+            unasked: 0,
         })
         .unwrap()
     };

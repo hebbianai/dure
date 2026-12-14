@@ -299,7 +299,7 @@ it.each([
   expect(report.error.message).toContain(named);
   expect(report.error.message).toContain("Open the Dure app on that host once");
   // Updating helps only where no document exists: the backend never adds to an app's.
-  expect(report.error.message.includes("The backend of this Dure release publishes Claude's when it starts"))
+  expect(report.error.message.includes("The backend of this Dure release publishes Claude's and Codex's when it starts"))
     .toBe(requirement === "integration_document_missing");
   expect(formatAgentSpawnQuery(report)).toContain(named);
 });
@@ -307,8 +307,11 @@ it.each([
 it.each([
   ["claude", undefined, true],
   ["claude", "integration_document_missing", true],
-  ["codex", "integration_document_missing", false],
-  ["codex", undefined, false],
+  ["codex", "integration_document_missing", true],
+  ["codex", undefined, true],
+  ["pi", "integration_document_missing", false],
+  ["codex", "integration_provider_unpublished", true],
+  ["claude", "integration_provider_unpublished", false],
 ])("says a current backend publishes the integration of %s (requirement %s): %s", async (providerId, requirement, said) => {
   const report = await collectAgentSpawnQuery({
     action: "preview",
@@ -331,9 +334,11 @@ it.each([
     },
   });
   expect(report.error.message.includes(
-    "The backend of this Dure release publishes Claude's when it starts: update Dure on that host, " +
+    "The backend of this Dure release publishes Claude's and Codex's when it starts: update Dure on that host, " +
       "or restart its backend if it already runs this release.",
   )).toBe(said);
+  expect(report.error.message.includes("A backend that cannot read the Codex config there leaves Codex out"))
+    .toBe(said && providerId === "codex");
   expect(report.error.message).toContain("run it with --runtime chat");
 });
 

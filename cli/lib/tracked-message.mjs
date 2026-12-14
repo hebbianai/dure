@@ -51,14 +51,42 @@ async function readMessageProgress(backend, query, options, request) {
   }
 }
 
+/** A tracked send to a Chat agent: its input in the agent's conversation,
+ * which chat-input-tracking.mjs sends and reads again. */
+export const CHAT_INPUT_TRACKING = "dure.chat-input-tracking/v1";
+
+const nonEmptyStrings = (...values) => values.every((value) => typeof value === "string" && value.length > 0);
+
+function validChatInputTracking(value) {
+  return nonEmptyStrings(value.backendId, value.agentId, value.interactionSessionId, value.messageIds?.direct,
+    value.messageIds?.queued, value.cursor?.epoch) &&
+    Number.isSafeInteger(value.cursor.sequence) && Number.isSafeInteger(value.sentAtMs) &&
+    (value.runningTurn === null || nonEmptyStrings(value.runningTurn?.turnId, value.runningTurn?.clientMessageId));
+}
+
+/** The tracking file `dure send --track` kept: an inbox message's, or a
+ * Chat agent's conversation input's (apiVersion CHAT_INPUT_TRACKING). */
 export function readMessageTracking(file) {
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.size > 32768 || (process.platform !== "win32" && (stat.mode & 0o077) !== 0)) throw new Error("Message tracking requires a private regular receipt file (mode 0600).");
   const value = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (value.apiVersion === CHAT_INPUT_TRACKING && validChatInputTracking(value)) return value;
   if (value.apiVersion !== "dure.message-tracking/v1" || !value.session || !value.query ||
       typeof value.backendId !== "string" || typeof value.query.interactionId !== "string" ||
       typeof value.query.readCapability !== "string") throw new Error("Invalid message tracking file");
   return value;
+}
+
+/** Keeps a tracked send's exact read authority in a new private file (0600)
+ * among the CLI's message receipts, and returns its path. */
+export function writeMessageTracking({ environment, name, value }) {
+  const root = path.dirname(resolveBackendProfilesPath({ environment }));
+  ensureAppRoot(root);
+  const directory = path.join(root, "message-receipts");
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const receiptPath = path.join(directory, `${name}.json`);
+  fs.writeFileSync(receiptPath, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+  return receiptPath;
 }
 
 const MESSAGE_SENDER_CAPABILITY = "orchestration.interaction.sender_v1";
@@ -108,12 +136,8 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   const query = { schemaVersion: 1, authority: context.target.authority, interactionId,
     participant: context.coordinatorGrant.participant, readCapability: context.interactionCapability };
   if (!query.readCapability || !context.endpointFence?.endpointRef) throw new Error("Exact message context unavailable. Nothing was sent.");
-  const root = path.dirname(resolveBackendProfilesPath({ environment }));
-  ensureAppRoot(root);
-  const directory = path.join(root, "message-receipts");
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const receiptPath = path.join(directory, `${interactionId}.json`);
-  fs.writeFileSync(receiptPath, JSON.stringify({ apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query }), { flag: "wx", mode: 0o600 });
+  const receiptPath = writeMessageTracking({ environment, name: interactionId,
+    value: { apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query } });
   const accepted = (deliveries) => ({ sessionId: session.sessionId, workspaceId: session.workspaceId,
     receipt: { kind: "durable_message", interactionId, receiptPath, delivery: "accepted", deliveries } });
   const claim = senderClaim(backend, sender);

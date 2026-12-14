@@ -1263,6 +1263,8 @@ version = "0.1.10"
 dependencies = [
  "base64 0.23.1",
  "block2",
+ "core-foundation",
+ "core-foundation-sys",
  "dure-hub-protocol",
  "hmux-client",
  "hmux-host",

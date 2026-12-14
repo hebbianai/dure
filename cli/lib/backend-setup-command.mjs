@@ -1,4 +1,4 @@
-import { APP_SSH_HOST_ID_SOURCE, PROVIDER_SIGN_IN_NEXT } from "./app-ssh-hosts.mjs";
+import { APP_SSH_HOST_ID_SOURCE, providerSignInNext } from "./app-ssh-hosts.mjs";
 import {
   addSshBackendProfile,
   backendProfileAddErrorReport,
@@ -56,7 +56,7 @@ const progressFor = (opts) => (event) => {
  * `flags` are the boolean options this command takes besides `--json`. */
 async function runHostCommand(opts, context, usage, { perform, format, errorReport, flags = [] }) {
   const args = opts.rest.slice(1);
-  const help = `Usage: ${usage}\n${APP_SSH_HOST_ID_SOURCE}\n${PROVIDER_SIGN_IN_NEXT}`;
+  const help = `Usage: ${usage}\n${APP_SSH_HOST_ID_SOURCE}\n${providerSignInNext()}`;
   if (args.some((arg) => HELP_ARGUMENTS.has(arg))) {
     process.stdout.write(`${help}\n`);
     return;

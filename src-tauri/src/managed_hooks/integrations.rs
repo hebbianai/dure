@@ -135,7 +135,7 @@ pub(crate) fn publish_provider_runtime_integrations(
                 eprintln!("could not resolve managed Codex runtime integration: {error}");
             })
             .ok()?;
-        let chain = codex_notify_chain(&config_root)
+        let chain = dure_app::codex_notify_chain_v1(&config_root)
             .map_err(|error| {
                 eprintln!("could not read managed Codex notify chain: {error}");
             })

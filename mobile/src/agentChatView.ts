@@ -44,17 +44,14 @@ import {
   toolStateKey,
 } from "./agentChat";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
-import { momentLabelIn } from "@/lib/ui/clockMoment";
-import { commandWithInstructions } from "../../cli/lib/contracts/conversation-summary.mjs";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
-import iconChevronRight from "./assets/icon-chevron-right.svg";
-import iconFoldVertical from "./assets/icon-fold-vertical.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import { markdownBlocks, messageRow } from "./chatMessageRow";
+import { messageRow } from "./chatMessageRow";
+import { summaryRow } from "./chatSummaryRow";
 import { element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
-import { currentLanguage, t } from "./i18n";
+import { t } from "./i18n";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type {
@@ -119,61 +116,7 @@ function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
   return row;
 }
 
-type ConversationSummaryItem = Extract<AgentChatItem, { kind: "conversation_summary" }>;
-
-/**
- * Where the agent's provider summarized the conversation, as the desktop chat
- * draws it: one quiet line saying so, whether the person ran `/compact`, and
- * when. It opens onto the summary, below the command when that told it more
- * than its name; with neither, it is just the line.
- */
-function summaryRow(item: ConversationSummaryItem, copyText: CopyText, opened: Set<number>): HTMLElement {
-  // Its parts wrap whole, under the first line's words rather than the icon;
-  // a separator stays at the end of its line, the chevron with the last part.
-  const parts: HTMLElement[] = [
-    element("span", "agent-chat__summary-part", t(item.automatic ? "agentChat.summary.automatic" : "agentChat.summary.label")),
-  ];
-  if (item.command) parts.push(element("span", "agent-chat__summary-part", t("agentChat.summary.typed")));
-  if (item.at_ms) {
-    const time = element("time", "agent-chat__summary-part", momentLabelIn(currentLanguage(), item.at_ms, Date.now()));
-    time.dateTime = new Date(item.at_ms).toISOString();
-    parts.push(time);
-  }
-  const words = element("span", "agent-chat__summary-words");
-  parts.forEach((part, index) => {
-    if (index > 0) words.append(" ");
-    words.append(part);
-    if (index < parts.length - 1) {
-      const separator = element("span", undefined, "·");
-      separator.setAttribute("aria-hidden", "true");
-      part.append("\u00a0", separator);
-    }
-  });
-  const line = (tag: "p" | "summary", className: string) => {
-    const node = element(tag, className);
-    node.append(glyph(iconFoldVertical, 14, "agent-chat__summary-icon"), words);
-    return node;
-  };
-  const text = item.text ?? "";
-  const told = commandWithInstructions(item.command ?? undefined);
-  if (text.trim() === "" && !told) return line("p", "agent-chat__summary agent-chat__summary-line");
-  parts[parts.length - 1]?.append("\u00a0", glyph(iconChevronRight, 12, "agent-chat__summary-chevron"));
-  const body = element("div", "agent-chat__summary-text");
-  if (told) body.append(withMessageLang(element("p", "agent-chat__summary-command", told), told));
-  body.append(...markdownBlocks(text, copyText));
-  if (item.truncated) body.append(element("p", "chat__truncated", t("agentChat.summary.truncated")));
-  const row = element("details", "agent-chat__summary");
-  row.append(line("summary", "agent-chat__summary-line"), body);
-  // Open stays open when the log draws it again, as older rows come in.
-  row.open = opened.has(item.sequence);
-  row.addEventListener("toggle", () => {
-    if (row.open) opened.add(item.sequence);
-    else opened.delete(item.sequence);
-  });
-  return row;
-}
-
-function itemRow(item: AgentChatItem, copyText: CopyText, opened: Set<number>): LogRow | undefined {
+function itemRow(item: AgentChatItem, copyText: CopyText, opened: Set<string>): LogRow | undefined {
   const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify(item), draw });
   switch (item.kind) {
     case "message":
@@ -199,7 +142,7 @@ function itemRow(item: AgentChatItem, copyText: CopyText, opened: Set<number>): 
     case "error":
       return row(() => element("p", "agent-chat__error-row", item.message));
     case "conversation_summary":
-      return row(() => summaryRow(item, copyText, opened));
+      return row(() => summaryRow(item, copyText, opened, String(item.sequence)));
     default:
       return undefined;
   }
@@ -267,7 +210,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   let rowsDrawn = "";
   // The summaries the person opened, by sequence.
-  const openedSummaries = new Set<number>();
+  const openedSummaries = new Set<string>();
   const paintRows = () => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;

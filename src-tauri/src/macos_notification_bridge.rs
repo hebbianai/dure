@@ -6,8 +6,7 @@
 //! activations back into the same bounded queue as the signed-app delegate.
 
 use crate::desktop_notification::{
-    native_notification_sound, NativeNotificationSound, NotificationPaneTarget,
-    DURE_BUNDLE_IDENTIFIER,
+    native_notification_sound, NativeNotificationSound, NotificationTarget, DURE_BUNDLE_IDENTIFIER,
 };
 use mac_notification_sys::set_application;
 use objc2::rc::{autoreleasepool, Allocated, Retained};
@@ -165,11 +164,11 @@ pub(crate) fn dispatch(
     body: &str,
     sound: Option<&str>,
     event_id: Option<&str>,
-    pane_target: Option<&NotificationPaneTarget>,
+    target: Option<&NotificationTarget>,
 ) -> Result<(), String> {
     setup_sender()?;
     setup_notification_delegate()?;
-    let activation_identifier = pane_target
+    let activation_identifier = target
         .map(|target| {
             crate::macos_notification_center::encode_activation_identifier(event_id, target)
         })
@@ -218,20 +217,19 @@ mod tests {
 
     #[test]
     fn installed_bridge_reuses_the_versioned_activation_identifier() {
-        let target = NotificationPaneTarget {
-            window_label: Some("main".to_string()),
-            desktop_id: "space".to_string(),
-            panel_id: "pane".to_string(),
-        };
-        let identifier = crate::macos_notification_center::encode_activation_identifier(
-            Some("event"),
-            &target,
-        )
-        .expect("activation identifier");
+        let target =
+            NotificationTarget::Pane(crate::desktop_notification::NotificationPaneTarget {
+                window_label: Some("main".to_string()),
+                desktop_id: "space".to_string(),
+                panel_id: "pane".to_string(),
+            });
+        let identifier =
+            crate::macos_notification_center::encode_activation_identifier(Some("event"), &target)
+                .expect("activation identifier");
         let activation =
             crate::macos_notification_center::decode_activation_identifier(&identifier)
                 .expect("activation route");
         assert_eq!(activation.activation_id, "event");
-        assert_eq!(activation.pane_target, target);
+        assert_eq!(activation.target, target);
     }
 }

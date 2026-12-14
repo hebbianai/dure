@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { ChatInputError, sendChatInput } from "./chat-input.mjs";
+import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
 import {
   agentRuntimeChatBinding, agentRuntimeSourceUnavailableReason, agentRuntimeTerminalSession, agentRuntimeWakeTarget,
 } from "./contracts/agent-runtime.mjs";
@@ -22,10 +23,11 @@ import { collectSessionQuery } from "./session-query.mjs";
 //   Runs share selects the one Agent of them that exists now, or the one in
 //   the sender's own project, or none.
 // - a Chat agent takes the text through its conversation (chat-input.mjs),
-//   also when named by the Session its Chat runtime runs in: that runtime's
-//   terminal does not feed the conversation, so nothing is written there.
-//   One whose runtime is dormant is woken first, through the backend's
-//   runtime wake the app uses too (wakeAgentRuntime).
+//   a tracked message too (chat-input-tracking.mjs), also when named by the
+//   Session its Chat runtime runs in: that runtime's terminal does not feed
+//   the conversation, so nothing is written there. One whose runtime is
+//   dormant is woken first, through the backend's runtime wake the app uses
+//   too (wakeAgentRuntime).
 // - a terminal Agent takes it in the Session the backend binds it to now.
 // - anything else is an exact managed Session, written to as before.
 
@@ -109,11 +111,10 @@ function inputTarget({ agentId, name, observation }, backend) {
  * What `target` is on its backend: `{ agent }`, the Agent it names as `dure
  * send` reaches it, or the target itself as an exact Session; or
  * `{ refusal }` when nothing may be sent. A Chat agent is `chat: true` and
- * takes text through its conversation; a terminal Agent has the
- * `runtimeBinding` Session it runs in. A Chat agent named by its runtime's
- * Session keeps that Session as its `runtimeBinding` too, where a tracked
- * message opens. Without a usable backend there is no Agent to find, so the
- * target is an exact Session as before.
+ * takes text, tracked or not, through its conversation, however it was named;
+ * a terminal Agent has the `runtimeBinding` Session it runs in. Without a
+ * usable backend there is no Agent to find, so the target is an exact Session
+ * as before.
  */
 export async function findUnlistedTarget(target, { workspace }, {
   backend, requestBackend = performBackendProfileRequest, environment = process.env,
@@ -124,8 +125,7 @@ export async function findUnlistedTarget(target, { workspace }, {
     const named = await namedAgent(target, scope, environment);
     if (named) return { agent: inputTarget(named, backend) };
     const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
-    return { agent: chatAgentId ? { id: chatAgentId, name: chatAgentId, chat: true,
-      runtimeBinding: { sessionId: target, workspaceId: workspace } } : target };
+    return { agent: chatAgentId ? { id: chatAgentId, name: chatAgentId, chat: true } : target };
   } catch (error) {
     if (error instanceof TargetRefusal) return { refusal: error.message };
     throw error;
@@ -161,9 +161,10 @@ async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) 
 }
 
 /** A Chat agent's receipt, or the refusal that sent nothing or left the
- * outcome unknown. A dormant one is woken first; the receipt says so when
- * this send's wake resumed it. */
-async function sendToChatAgent(agent, text, opts, scope) {
+ * outcome unknown. A tracked message (`opts.track`) keeps its tracking file.
+ * A dormant one is woken first, tracked or not; the receipt says so when this
+ * send's wake resumed it. */
+async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
   for (const [used, flag, reason] of [
     [!opts.enter, "--no-enter", "edits a chat draft in the app"],
     [opts.windowLabel !== undefined, "--window-label", "selects an app window"],
@@ -176,9 +177,9 @@ async function sendToChatAgent(agent, text, opts, scope) {
   const wake = agent.dormant ? await wakeForInput(agent, scope) : {};
   if (wake.refusal) return { refusal: wake.refusal };
   try {
-    const input = await sendChatInput({
-      agentId: agent.id, text, idempotencyKey: opts.idempotencyKey ?? randomUUID(), ...scope,
-    });
+    const input = opts.track
+      ? await sendTrackedChatInput({ agentId: agent.id, text, environment, ...scope })
+      : await sendChatInput({ agentId: agent.id, text, idempotencyKey: opts.idempotencyKey ?? randomUUID(), ...scope });
     return { agent, input: wake.woke ? { ...input, receipt: { ...input.receipt, woke: true } } : input };
   } catch (error) {
     if (error instanceof ChatInputError) return { refusal: error.message };
@@ -193,10 +194,10 @@ async function sendToChatAgent(agent, text, opts, scope) {
  * reports its own failures.
  */
 export async function sendToUnlistedTarget(agent, text, opts, {
-  backend, requestBackend = performBackendProfileRequest, sendExactSession,
+  backend, requestBackend = performBackendProfileRequest, sendExactSession, environment = process.env,
 }) {
   if (typeof agent === "string") return { agent: { name: agent }, input: await sendExactSession(agent, text, opts) };
-  if (agent.chat) return sendToChatAgent(agent, text, opts, { backend, requestBackend });
+  if (agent.chat) return sendToChatAgent(agent, text, opts, { backend, requestBackend, environment });
   const { sessionId, workspaceId } = agent.runtimeBinding;
   return { agent, input: await sendExactSession(sessionId, text, { ...opts, workspace: workspaceId }) };
 }
