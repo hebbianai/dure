@@ -158,6 +158,13 @@ pub struct ConversationEntry {
     /// and shows the text as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ConversationImage>,
+    /// The pictures the person attached as files, in their message's order,
+    /// by reference: at most [`MAX_ENTRY_IMAGES`]. Each is a reference line
+    /// of the message's words that names a picture in this computer's chat
+    /// attachments. Only a side that answers `ConversationAttachmentV1`
+    /// names them; an older phone ignores them and shows the words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ConversationAttachment>,
     /// The provider compacted the conversation here: the phone draws one
     /// folded row for the entry, which nobody said, instead of its text.
     /// Absent from older desktops and gateways. An older phone ignores it
@@ -169,6 +176,15 @@ pub struct ConversationEntry {
         deserialize_with = "lenient"
     )]
     pub summary: Option<ConversationSummary>,
+}
+
+/// One picture a person attached as a file: the `index`th reference line of
+/// the message whose transcript record starts at byte `record`. A request
+/// for its bytes echoes both; no path crosses.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConversationAttachment {
+    pub record: u64,
+    pub index: u32,
 }
 
 /// A compaction: the summary the agent goes on from, and what led to it.
@@ -729,6 +745,7 @@ pub fn effective_limit(limit: Option<u32>) -> usize {
 fn bounded(mut entry: ConversationEntry) -> ConversationEntry {
     entry.truncated |= truncate_on_char_boundary(&mut entry.text, MAX_ENTRY_TEXT_BYTES);
     entry.images.truncate(MAX_ENTRY_IMAGES);
+    entry.attachments.truncate(MAX_ENTRY_IMAGES);
     if let Some(summary) = entry.summary.as_mut() {
         summary.truncated |= truncate_on_char_boundary(&mut summary.text, MAX_ENTRY_TEXT_BYTES);
     }
@@ -771,6 +788,11 @@ fn entry_json_len(entry: &ConversationEntry) -> usize {
     } else {
         r#","images":"#.len() + serialized_len(&entry.images)
     };
+    let attachments = if entry.attachments.is_empty() {
+        0
+    } else {
+        r#","attachments":"#.len() + serialized_len(&entry.attachments)
+    };
     // and, for a compaction, ,"summary":{…}, whose text can be long too
     let summary = entry.summary.as_ref().map_or(0, |summary| {
         r#","summary":"#.len() + summary_json_len(summary)
@@ -780,6 +802,7 @@ fn entry_json_len(entry: &ConversationEntry) -> usize {
         + json_string_len(&entry.text)
         + truncated
         + images
+        + attachments
         + summary
 }
 
@@ -1035,6 +1058,7 @@ mod tests {
             text: text.into(),
             truncated: false,
             images: Vec::new(),
+            attachments: Vec::new(),
             summary: None,
         }
     }
@@ -1328,10 +1352,30 @@ mod tests {
         ] {
             for role in [ConversationRole::User, ConversationRole::Agent] {
                 for truncated in [false, true] {
-                    for images in [
-                        Vec::new(),
-                        vec![image(0, 0)],
-                        vec![image(7, 0), image(7, 1)],
+                    for (images, attachments) in [
+                        (Vec::new(), Vec::new()),
+                        (vec![image(0, 0)], Vec::new()),
+                        (vec![image(7, 0), image(7, 1)], Vec::new()),
+                        (
+                            Vec::new(),
+                            vec![ConversationAttachment {
+                                record: 9,
+                                index: 0,
+                            }],
+                        ),
+                        (
+                            vec![image(7, 0)],
+                            vec![
+                                ConversationAttachment {
+                                    record: 7,
+                                    index: 0,
+                                },
+                                ConversationAttachment {
+                                    record: u64::MAX,
+                                    index: u32::MAX,
+                                },
+                            ],
+                        ),
                     ] {
                         for summary in summaries(text) {
                             let entry = ConversationEntry {
@@ -1339,6 +1383,7 @@ mod tests {
                                 text: text.to_string(),
                                 truncated,
                                 images: images.clone(),
+                                attachments: attachments.clone(),
                                 summary,
                             };
                             assert_eq!(entry_json_len(&entry), serialized_len(&entry), "{entry:?}");

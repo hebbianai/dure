@@ -22,7 +22,14 @@ fn answer(
     after: Option<ConversationCursor>,
     read: impl FnMut(&str, &str, ActivityPage) -> Result<ProviderConversationActivity, String>,
 ) -> HubConversationTranscriptResult {
-    transcript_answer(observed, None, after.as_ref(), MAX_TRANSCRIPT_BYTES, read)
+    transcript_answer(
+        observed,
+        None,
+        after.as_ref(),
+        MAX_TRANSCRIPT_BYTES,
+        None,
+        read,
+    )
 }
 
 /// One read of the transcript: its messages, and where it ended when it
@@ -347,6 +354,7 @@ fn an_appended_read_that_cannot_answer_reads_the_transcript_whole() {
         Some(1),
         started.cursor.as_ref(),
         MAX_TRANSCRIPT_BYTES,
+        None,
         |_, _, asked| match asked {
             ActivityPage::After(_) => Ok(page(
                 &[
@@ -439,7 +447,14 @@ fn a_whole_reads_answers_name_no_position() {
         );
         Ok(ProviderConversationActivity::from(transcript().transcript))
     };
-    let first = transcript_answer(&idle_agent(), Some(50), None, MAX_TRANSCRIPT_BYTES, whole);
+    let first = transcript_answer(
+        &idle_agent(),
+        Some(50),
+        None,
+        MAX_TRANSCRIPT_BYTES,
+        None,
+        whole,
+    );
     assert_eq!(first.outcome, TranscriptOutcome::Transcript);
     assert_eq!(first.entries.len(), 2);
     assert_eq!(
@@ -481,7 +496,7 @@ fn the_answer_fits_the_frame_the_side_names() {
 
     let hub = answer(&idle_agent(), None, |_, _, _| Ok(heavy(Some(100))));
     assert_eq!(hub.entries.len(), 8);
-    let fitted = transcript_answer(&idle_agent(), None, None, small, |_, _, _| {
+    let fitted = transcript_answer(&idle_agent(), None, None, small, None, |_, _, _| {
         Ok(heavy(Some(100)))
     });
     assert!(!fitted.entries.is_empty() && fitted.entries.len() < 8);
@@ -497,6 +512,7 @@ fn the_answer_fits_the_frame_the_side_names() {
             None,
             started.cursor.as_ref(),
             max_bytes,
+            None,
             |_, _, asked| {
                 pages.push(asked.clone());
                 Ok(match asked {

@@ -980,6 +980,7 @@ mod tests {
                     text: "Run the tests".to_string(),
                     truncated: false,
                     images: Vec::new(),
+                    attachments: Vec::new(),
                     summary: None,
                 }],
                 final_response: None,
