@@ -186,7 +186,7 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
       expect(reports({ event_name: "schedule" }, "success")).toBe(false);
       expect(reports({ event_name: "schedule", repository: "someone/dure" }, "failure")).toBe(false);
       expect(report.needs).toEqual(["plan", "macos-turn", "supply", "build"]);
-      expect(report.permissions).toEqual({ issues: "write" });
+      expect(report.permissions).toEqual({ contents: "read", issues: "write" });
       for (const [name, job] of Object.entries(windows.jobs)) {
         if (name !== "report") expect(JSON.stringify(job.permissions ?? {}), name).not.toContain("write");
       }

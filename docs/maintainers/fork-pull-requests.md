@@ -78,11 +78,11 @@ label](ci-switches.md#the-label-for-urgent-pull-requests) describes.
 ## 5. Conflicts
 
 GitHub starts no `pull_request` run while a pull request has conflicts. The
-author merges `main` into their branch. A maintainer can update the branch
-(`gh pr update-branch <number> --repo hebbianai/dure`) only when the author
-allows edits by maintainers, which GitHub doesn't offer for a fork that an
-organization owns. A branch that is only behind `main` needs no update: the
-merge queue checks it on top of the latest `main`.
+author merges `main` into their branch and resolves them. A maintainer can push
+that merge to the fork's branch only when the author allows edits by
+maintainers, which GitHub doesn't offer for a fork that an organization owns.
+A branch that is only behind `main` needs no update: the merge queue checks it
+on top of the latest `main`.
 
 ## 6. Queue it, and say why it came back
 

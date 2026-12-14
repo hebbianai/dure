@@ -18,10 +18,12 @@ import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { gitDiffNameOnlyArgs, parseNullDelimitedGitPaths } from "./lib/push-gate-scope.mjs";
 
 // What decides every audit's result besides its own tree: the job, with its
-// pinned tools and the exceptions it records, the npm audit it runs, and the
-// settings both tools read from the repository root.
+// pinned tools and the exceptions it records, the Node it installs (whose
+// corepack runs the npm audit), the npm audit itself, and the settings both
+// tools read from the repository root.
 export const AUDIT_DEFINITION = Object.freeze([
   ".github/workflows/dependency-advisories.yml",
+  ".node-version",
   ".cargo/audit.toml",
   ".npmrc",
   "scripts/audit-shipped-npm-packages.mjs",

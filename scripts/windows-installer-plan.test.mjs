@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { MACOS_LABEL } from "./lib/pull-request-macos-checks.mjs";
 import { windowsInstallerReason } from "./windows-installer-plan.mjs";
 
@@ -80,6 +81,12 @@ describe("the command", () => {
   });
 
   it("tells a fork's author to ask a maintainer, who can label and rerun", () => {
+    // The workflow tells the plan whether the pull request comes from another repository.
+    const windows = parse(readFileSync(resolve(fileURLToPath(new URL("../.github/workflows/windows-desktop.yml", import.meta.url))), "utf8"));
+    expect(windows.jobs.plan.steps.at(-1)).toMatchObject({
+      run: "node scripts/windows-installer-plan.mjs",
+      env: { CI_FROM_FORK: "${{ github.event.pull_request.head.repo.full_name != github.repository }}" },
+    });
     const fork = run("src/app.ts", "7", "true");
     expect(fork).toMatchObject({ status: 0, output: "build=false\n" });
     expect(fork.stdout).toContain("ask a maintainer in a comment");

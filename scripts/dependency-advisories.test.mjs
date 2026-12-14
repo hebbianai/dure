@@ -71,19 +71,26 @@ describe("the Dependency advisories check", () => {
       const folder = scratch();
       const bin = join(folder, "bin");
       mkdirSync(bin);
-      // Each fake tool fails for one tree and passes the others.
-      writeFileSync(join(bin, "cargo-audit"), `#!/bin/sh\n[ "$3" != "${fail}" ]\n`, { mode: 0o755 });
-      writeFileSync(join(bin, "node"), `#!/bin/sh\n[ "$2" != "${fail}" ]\n`, { mode: 0o755 });
+      const audited = join(folder, "audited");
+      // Each fake tool notes the tree it audits, then fails for one and passes the others.
+      writeFileSync(join(bin, "cargo-audit"), `#!/bin/sh\necho "$3" >> "${audited}"\n[ "$3" != "${fail}" ]\n`, { mode: 0o755 });
+      writeFileSync(join(bin, "node"), `#!/bin/sh\necho "$2" >> "${audited}"\n[ "$2" != "${fail}" ]\n`, { mode: 0o755 });
       const result = spawnSync("bash", ["-eo", "pipefail", "-c", step.run], {
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: folder },
         encoding: "utf8",
       });
-      const recorded = join(folder, "failed-audits");
-      return { status: result.status, recorded: existsSync(recorded) ? readFileSync(recorded, "utf8") : "" };
+      const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+      return { status: result.status, recorded: read(join(folder, "failed-audits")), audited: read(audited).trim().split("\n") };
     };
-    expect(run(cargoStep, "hmux/Cargo.lock")).toEqual({ status: 1, recorded: "cargo hmux/Cargo.lock\n" });
-    expect(run(cargoStep, "none")).toEqual({ status: 0, recorded: "" });
-    expect(run(npmStep, "mobile")).toEqual({ status: 1, recorded: "npm mobile\n" });
+    const lockfiles = ["src-tauri/Cargo.lock", "crates/dure-app/Cargo.lock", "hmux/Cargo.lock", "mobile/src-tauri/Cargo.lock"];
+    // A failure in the middle still lets the trees after it be audited.
+    expect(run(cargoStep, "hmux/Cargo.lock")).toEqual({ status: 1, recorded: "cargo hmux/Cargo.lock\n", audited: lockfiles });
+    expect(run(cargoStep, "none")).toEqual({ status: 0, recorded: "", audited: lockfiles });
+    expect(run(npmStep, "mobile")).toEqual({
+      status: 1,
+      recorded: "npm mobile\n",
+      audited: [".", "mobile", "crates/dure-app/control-plane/provider-drivers/claude"],
+    });
     // What the steps record, the last one reads.
     const recorded = parseFailedAudits("cargo hmux/Cargo.lock\nnpm mobile\n");
     expect(recorded).toEqual([{ kind: "cargo", tree: "hmux/Cargo.lock" }, { kind: "npm", tree: "mobile" }]);
@@ -136,6 +143,9 @@ describe("where a failed audit comes from", () => {
     expect(AUDIT_DEFINITION).toEqual(
       expect.arrayContaining([".github/workflows/dependency-advisories.yml", "scripts/audit-shipped-npm-packages.mjs"]),
     );
+    // The job's Node, whose corepack runs the npm audit.
+    expect(audit.steps.find((step) => step.uses?.startsWith("actions/setup-node@")).with["node-version-file"]).toBe(".node-version");
+    expect(AUDIT_DEFINITION).toContain(".node-version");
     expect(npmStep.run).toContain("node scripts/audit-shipped-npm-packages.mjs");
   });
 
@@ -227,7 +237,7 @@ describe("the nightly audit of main", () => {
     const { report } = nightly.jobs;
     expect(report).toMatchObject({
       needs: "audit",
-      permissions: { issues: "write" },
+      permissions: { contents: "read", issues: "write" },
       uses: "./.github/workflows/report-failed-night.yml",
     });
     expect(report.with.title).toBe("The nightly dependency audit of main failed");
