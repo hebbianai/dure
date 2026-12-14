@@ -69,7 +69,7 @@ describe("dure send --json when the send fails", () => {
   it.each([
     [["worker"], "Input text must not be empty"],
     [["worker", "--track", "--no-enter", "hello"], "--track sends a message that is always submitted"],
-    [["worker", "--from"], "--from requires a sender name"],
+    [["worker", "--stdin", "hello"], "Choose exactly one input source"],
   ])("reports %j, which it refuses before any target is read, as invalid arguments", async (args, words) => {
     const c = await send([...args, "--json"], { backend: null });
     const report = JSON.parse(c.printed);
@@ -79,9 +79,10 @@ describe("dure send --json when the send fails", () => {
     expect(c.failures).toEqual([report.error.message]);
   });
 
-  it("reports a tracked message whose outcome is unknown so it is not sent again", async () => {
+  it("reports a tracked message whose outcome is unknown so it is not sent again, with where to read it", async () => {
     const unknown = new SendFailure("message_submission_unknown", "Message submission outcome is unknown (backend_transport_timeout)",
-      { deliveryState: OUTCOME_UNKNOWN, cause: new BackendTransportError("backend_transport_timeout") });
+      { deliveryState: OUTCOME_UNKNOWN, cause: new BackendTransportError("backend_transport_timeout"),
+        receiptPath: "/private/message.1.json" });
     const agent = { id: "agent-1", name: "lead", project: "fixture", sessionId: "session-1" };
     const c = await send(["lead", "--track", "--json", "hello"], {
       loadRegistry: () => ({ agents: [agent] }), resolveAgent: () => agent,
@@ -89,18 +90,24 @@ describe("dure send --json when the send fails", () => {
     });
     expect(JSON.parse(c.printed).error).toEqual({ code: "message_submission_unknown", message: unknown.message,
       deliveryState: OUTCOME_UNKNOWN, cause: { code: "backend_transport_timeout",
-        message: "the backend request exceeded its deadline" } });
+        message: "the backend request exceeded its deadline" }, receiptPath: "/private/message.1.json" });
   });
 
   it("reports a failure no send path stated as one whose outcome is unknown", async () => {
     const agent = { id: "agent-1", name: "lead", project: "fixture", sessionId: "session-1" };
     const c = await send(["lead", "--track", "--json", "hello"], {
       loadRegistry: () => ({ agents: [agent] }), resolveAgent: () => agent,
-      sendTracked: vi.fn(async () => { throw Object.assign(new Error("tracking file not written"), { code: "EACCES" }); }),
+      sendTracked: vi.fn(async () => { throw new TypeError("unexpected receipt shape"); }),
     });
-    expect(JSON.parse(c.printed).error).toEqual({ code: "dure_send_failed", message: "tracking file not written",
+    expect(JSON.parse(c.printed).error).toEqual({ code: "dure_send_failed", message: "unexpected receipt shape",
       deliveryState: OUTCOME_UNKNOWN });
-    expect(c.failures).toEqual(["tracking file not written"]);
+    expect(c.failures).toEqual(["unexpected receipt shape"]);
+  });
+
+  it("reads --json as the option parser does, so a flag's value is not taken for it", async () => {
+    const c = await send(["worker", "--window-label", "--json"], { backend: null });
+    expect(c.printed).toBe("");
+    expect(c.failures).toEqual(["Input text must not be empty"]);
   });
 });
 

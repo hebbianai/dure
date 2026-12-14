@@ -428,13 +428,6 @@ async function followingSuccessor(agent, { first, successor }, { registry, opts,
   }
 }
 
-/** Whether `args` ask for JSON as the option parser reads them: --json
- * before any `--`, so a failure before parsing reports the same way. */
-function jsonRequested(args) {
-  const terminator = args.indexOf("--");
-  return (terminator < 0 ? args : args.slice(0, terminator)).includes("--json");
-}
-
 /** The registered Agent a send names, or the name itself as an exact Session
  * ID. A name Agents in several projects share means the sending Agent's own;
  * one that still matches several selects none. */
@@ -489,7 +482,10 @@ export async function runSendCommand(args, dependencies) {
   try {
     return await sendCommand(args, dependencies);
   } catch (error) {
-    return reportSendFailure(error, { json: jsonRequested(args), fail: dependencies.fail });
+    // The option parser says whether JSON was asked for, as it does for a
+    // receipt, also when the send failed before its own options were read.
+    const json = Boolean(dependencies.parseOptions(args).json);
+    return reportSendFailure(error, { json, fail: dependencies.fail });
   }
 }
 

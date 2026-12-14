@@ -311,6 +311,17 @@ test("a backend refusal that stored nothing is a definite failure and leaves no 
   expect(fs.readdirSync(path.join(options.environment.DURE_HOME, "message-receipts"))).toEqual([]);
 });
 
+test("a tracking file that cannot be kept sends nothing", async () => {
+  const options = fixture();
+  // A file where its directory belongs: the CLI cannot keep the file there.
+  fs.writeFileSync(path.join(options.environment.DURE_HOME, "message-receipts"), "");
+  const request = vi.fn(async (_, method) => { if (method.startsWith("dispatch.context")) return context; throw new Error("unreachable"); });
+  const error = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request }).catch((caught) => caught);
+  expect(error).toMatchObject({ code: "dure_send_untracked", deliveryState: "not_sent" });
+  expect(error.message).toBe("Could not keep the message's tracking file (EEXIST). Nothing was sent.");
+  expect(request.mock.calls.map(([, method]) => method)).toEqual(["dispatch.context.get.exact-session"]);
+});
+
 test("a backend refusal after the message was stored reports the accepted message", async () => {
   const options = fixture();
   const delivery = { receiptId: "delivery", wake: { state: "uncertain" } };

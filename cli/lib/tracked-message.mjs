@@ -81,14 +81,21 @@ export function readMessageTracking(file) {
 
 /** Keeps a tracked send's exact read authority in a new private file (0600)
  * among the CLI's message receipts, and returns its path. */
+/** Keeps a message's private tracking file, before the message is sent: a
+ * file that cannot be kept sends nothing. */
 export function writeMessageTracking({ environment, name, value }) {
-  const root = path.dirname(resolveBackendProfilesPath({ environment }));
-  ensureAppRoot(root);
-  const directory = path.join(root, "message-receipts");
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const receiptPath = path.join(directory, `${name}.json`);
-  fs.writeFileSync(receiptPath, JSON.stringify(value), { flag: "wx", mode: 0o600 });
-  return receiptPath;
+  try {
+    const root = path.dirname(resolveBackendProfilesPath({ environment }));
+    ensureAppRoot(root);
+    const directory = path.join(root, "message-receipts");
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const receiptPath = path.join(directory, `${name}.json`);
+    fs.writeFileSync(receiptPath, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+    return receiptPath;
+  } catch (error) {
+    throw new SendFailure("dure_send_untracked",
+      `Could not keep the message's tracking file (${error?.code ?? "write_failed"}). Nothing was sent.`, { cause: error });
+  }
 }
 
 const MESSAGE_SENDER_CAPABILITY = "orchestration.interaction.sender_v1";
@@ -165,7 +172,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
     fs.rmSync(receiptPath, { force: true });
     throw new SendFailure("message_submission_refused", `The backend refused the message (${refusalReason(failure)}). Nothing was stored, so it is safe to send again once the cause is resolved.`, { cause: failure });
   }
-  throw Object.assign(new SendFailure("message_submission_unknown", `Message submission outcome is unknown (${refusalReason(failure)}): the message may be delivered, so do not resend. Read its state now with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json.`, { deliveryState: OUTCOME_UNKNOWN, cause: failure }), { receiptPath });
+  throw new SendFailure("message_submission_unknown", `Message submission outcome is unknown (${refusalReason(failure)}): the message may be delivered, so do not resend. Read its state now with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json.`, { deliveryState: OUTCOME_UNKNOWN, cause: failure, receiptPath });
 }
 
 /** One exact read of a message whose open failed: its deliveries when the

@@ -30,15 +30,6 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const REFUSALS = new Set(["agent_conversation_not_found", "agent_conversation_request_invalid", "recovering",
   "backend_busy"]);
 
-/** Chat input that was not sent, or whose outcome is unknown, as its
- * `deliveryState` says. */
-export class ChatInputError extends SendFailure {
-  constructor(code, message, options) {
-    super(code, message, options);
-    this.name = "ChatInputError";
-  }
-}
-
 /** A request to the backend that owns a conversation, as every read and
  * write of one makes it: `(operation, body, capability?)` → its result. */
 export function conversationRequest({ backend, requestBackend = performBackendProfileRequest, deadlineMs, signal }) {
@@ -93,7 +84,7 @@ export function providerFailure(providerReceipt) {
  * `backend`. Returns the input as `dure send` reports it, with a
  * `structured_chat` receipt whose delivery is sent, steered or queued and
  * whose inputId is the client message ID the conversation keeps it under.
- * Throws only ChatInputError, when nothing was sent or the outcome is
+ * Throws only SendFailure, when nothing was sent or the outcome is
  * unknown; the message says which, and a send with the same idempotency key
  * is never delivered twice. `beforeWrite({ interactionSessionId, cursor,
  * activeTurn })` runs once before a new key's first write, with the cursor
@@ -114,34 +105,34 @@ export async function sendChatInput({
     try {
       return await call(operation, body, capability);
     } catch (error) {
-      throw new ChatInputError("chat_conversation_unreadable",
+      throw new SendFailure("chat_conversation_unreadable",
         `Could not read the conversation of ${agentId} (${remoteCode(error) ?? error?.code ?? "request_failed"}). ` +
         "Nothing was sent.", { cause: error });
     }
   };
   const binding = (await read(INSPECT, { schemaVersion: 1, agentId }))?.binding;
   if (!validBinding(binding, agentId)) {
-    throw new ChatInputError("chat_conversation_unavailable",
+    throw new SendFailure("chat_conversation_unavailable",
       `${agentId} has no chat conversation on this backend. Nothing was sent.`);
   }
   const { interactionSessionId } = binding;
   if (expectedInteractionSessionId !== undefined && interactionSessionId !== expectedInteractionSessionId) {
-    throw new ChatInputError("chat_conversation_changed",
+    throw new SendFailure("chat_conversation_changed",
       `The conversation of ${agentId} on its backend is not the one the app's Agent list shows. Nothing was sent; ` +
       "send again once the app lists its current one.");
   }
   const ids = chatInputIds(idempotencyKey);
   const input = (outcome) => {
     if (outcome.refused !== undefined) {
-      throw new ChatInputError("chat_input_refused",
+      throw new SendFailure("chat_input_refused",
         `The backend refused the message to ${agentId} (${outcome.refused}). Nothing was sent.`);
     }
     if (outcome.failed) {
-      throw new ChatInputError("chat_input_failed",
+      throw new SendFailure("chat_input_failed",
         `${agentId} did not take the message (${providerFailure(outcome.providerReceipt)}).`);
     }
     if (outcome.uncertain) {
-      throw new ChatInputError("chat_input_uncertain",
+      throw new SendFailure("chat_input_uncertain",
         `The backend has not confirmed that ${agentId} took the message; delivery is uncertain and was not retried. ` +
         uncertainNext(), { deliveryState: OUTCOME_UNKNOWN });
     }
@@ -151,7 +142,7 @@ export async function sendChatInput({
     };
   };
 
-  const unconfirmed = (error) => new ChatInputError("chat_input_uncertain",
+  const unconfirmed = (error) => new SendFailure("chat_input_uncertain",
     `Dure could not confirm the message to ${agentId} (${remoteCode(error) ?? error?.code ?? "request_failed"}); ` +
     `delivery is uncertain and was not retried. ${uncertainNext()}`, { deliveryState: OUTCOME_UNKNOWN, cause: error });
   // A read after a write that may have delivered it leaves the outcome unknown.
@@ -192,7 +183,7 @@ export async function sendChatInput({
       schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1,
     }, READ_CAPABILITY))?.read;
     if (tail?.type !== "page" || !record(tail.page)) {
-      throw new ChatInputError("chat_conversation_unavailable",
+      throw new SendFailure("chat_conversation_unavailable",
         `The conversation of ${agentId} changed while it was read. Nothing was sent; send again.`);
     }
     await beforeWrite({ interactionSessionId, cursor: tail.page.finalCursor, activeTurn: tail.page.activeTurn ?? null });

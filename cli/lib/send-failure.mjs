@@ -17,13 +17,15 @@ export const OUTCOME_UNKNOWN = "outcome_unknown";
 const UNCLASSIFIED = "dure_send_failed";
 
 /** A failed `dure send`: a stable code, the sentence it prints, what reached
- * the target (`deliveryState`) and the backend failure behind it, if any. */
+ * the target (`deliveryState`), the backend failure behind it, and the
+ * message tracking file that says what became of it, if any. */
 export class SendFailure extends Error {
-  constructor(code, message, { deliveryState = NOT_SENT, cause } = {}) {
+  constructor(code, message, { deliveryState = NOT_SENT, cause, receiptPath } = {}) {
     super(message, cause === undefined ? undefined : { cause });
     this.name = "SendFailure";
     this.code = code;
     this.deliveryState = deliveryState;
+    if (receiptPath !== undefined) this.receiptPath = receiptPath;
   }
 }
 
@@ -54,14 +56,15 @@ export function sendFailureOf(error) {
 
 /** The dure.send/v1 report of a failed send. A backend failure behind it is
  * `cause`, as other backend commands report one: its `disposition`
- * retry_same says the backend expects the same request to succeed later. */
+ * retry_same says the backend expects the same request to succeed later. A
+ * kept tracking file is `receiptPath`, for dure wait --message. */
 export function sendFailureReport(error) {
   const failure = sendFailureOf(error);
   const cause = isBackendRequestError(failure.cause) ? backendRequestFailure(failure.cause) : undefined;
   return {
     apiVersion: "dure.send/v1", ok: false,
     error: { code: failure.code, message: failure.message, deliveryState: failure.deliveryState,
-      ...(cause ? { cause } : {}) },
+      ...(cause ? { cause } : {}), ...(failure.receiptPath ? { receiptPath: failure.receiptPath } : {}) },
   };
 }
 
