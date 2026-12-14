@@ -213,11 +213,19 @@ fn save_with(
             let token = entry.token.as_bytes();
             // A token the store holds already is not written again.
             let held = store.read(CredentialKind::ComputerToken, &entry.id);
-            let kept = matches!(held, Ok(Some(ref bytes)) if bytes == token)
-                || credential_store::keep(store, CredentialKind::ComputerToken, &entry.id, token)
-                    .is_ok();
-            if kept {
+            if matches!(held, Ok(Some(ref bytes)) if bytes == token) {
                 entry.token.clear();
+                continue;
+            }
+            match credential_store::keep(store, CredentialKind::ComputerToken, &entry.id, token) {
+                Ok(()) => entry.token.clear(),
+                // A store that takes no plain file beside its own: nothing
+                // is saved, and the error (for a lost key, to reset the
+                // device) is the caller's.
+                Err(error) if !store.may_keep_in_files() => {
+                    return Err(HubStoreError::Io(io::Error::other(error.to_string())));
+                }
+                Err(_) => {}
             }
         }
     }
@@ -600,6 +608,34 @@ mod tests {
                 }
             }
             assert_eq!(files, 2);
+        }
+
+        #[test]
+        fn saves_no_token_in_the_file_beside_sealed_ones() {
+            use crate::credential_store::sealed_files::{gcm::GcmSealer, SealedFiles};
+            use crate::credential_store::SEALED_FOLDER;
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let store = SealedFiles::new(folder.path().join(SEALED_FOLDER), GcmSealer::default());
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            save_with(&path, &document, Some(&store)).unwrap();
+            let saved = fs::read(&path).unwrap();
+
+            // The key the token was sealed under is gone: pairing another
+            // computer saves nothing, and says to reset the device.
+            store.sealer().lose_key();
+            let mut paired = load_with(&path, Some(&store)).unwrap();
+            upsert(&mut paired, entry("SHA256:b", "데스크톱")).unwrap();
+            let error = save_with(&path, &paired, Some(&store)).unwrap_err();
+            assert!(error.to_string().contains("Reset device"), "{error}");
+            assert_eq!(fs::read(&path).unwrap(), saved);
+
+            // A token an older build left in the file stays where it was.
+            save_with(&path, &paired, None).unwrap();
+            let unmoved = fs::read(&path).unwrap();
+            assert!(move_tokens_with(&path, Some(&store)).is_err());
+            assert_eq!(fs::read(&path).unwrap(), unmoved);
         }
 
         #[test]

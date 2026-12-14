@@ -377,8 +377,14 @@ fn read_slot(path: &Path) -> Result<Option<String>, IdentityStoreError> {
 /// the file holds it, and wins over whatever the store still has.
 fn write_slot(path: &Path, contents: &[u8]) -> Result<(), IdentityStoreError> {
     if let (Some(store), Some(name)) = (key_store(), slot_name(path)) {
-        if credential_store::keep(store, CredentialKind::SshKey, name, contents).is_ok() {
-            return remove_files(path);
+        match credential_store::keep(store, CredentialKind::SshKey, name, contents) {
+            Ok(()) => return remove_files(path),
+            // A store that takes no plain file beside its own: the error,
+            // which for a lost key says to reset the device.
+            Err(error) if !store.may_keep_in_files() => {
+                return Err(store_error("keep the SSH key", error));
+            }
+            Err(_) => {}
         }
         write_private_file(path, contents)?;
         // Tidy only: the file wins over a copy the store kept.
@@ -1219,6 +1225,32 @@ mod tests {
                     .windows(KEY.len())
                     .any(|window| window == KEY.as_bytes()));
             }
+        }
+
+        #[test]
+        fn keeps_no_key_in_a_file_beside_sealed_ones() {
+            use crate::credential_store::sealed_files::{gcm::GcmSealer, SealedFiles};
+            use crate::credential_store::SEALED_FOLDER;
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("identities");
+            let credentials: &'static SealedFiles<GcmSealer> = Box::leak(Box::new(
+                SealedFiles::new(directory.path().join(SEALED_FOLDER), GcmSealer::default()),
+            ));
+            let _platform = testing::use_store(credentials);
+            store_key(&root, "server-1", KeyRole::Attach, KEY);
+
+            // The key the SSH keys were sealed under is gone: a new server's
+            // key and a new pairing identity are refused, with what to do,
+            // and no file holds either.
+            credentials.sealer().lose_key();
+            for refusal in [
+                super::store(&root, "server-2", KeyRole::Attach, KEY).map(|_| ()),
+                pairing_identity(&root, || Ok(KEY.to_string())).map(|_| ()),
+            ] {
+                let message = refusal.unwrap_err().to_string();
+                assert!(message.contains("Reset device"), "{message}");
+            }
+            assert_eq!(files(&root), Vec::<String>::new());
         }
 
         #[test]

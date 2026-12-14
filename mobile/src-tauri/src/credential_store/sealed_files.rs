@@ -13,7 +13,9 @@
 //! key would leave every file unopenable, and a keystore that only failed to
 //! answer would lose them all. For the same reason a sealer that fails beside
 //! sealed files is refused, never "not available", which would leave the
-//! run to plain files beside them ([`super::platform`]). Listing and removing
+//! run to plain files beside them ([`super::platform`]), and a credential it
+//! cannot keep then is an error for the caller, never a plain file
+//! ([`CredentialStore::may_keep_in_files`]). Listing and removing
 //! need no key, so a sweep, an unpairing or a clear still removes the files
 //! of a lost key, and once none is left the next write makes a new one.
 
@@ -64,6 +66,11 @@ pub struct SealedFiles<S> {
 impl<S: Sealer> SealedFiles<S> {
     pub fn new(folder: PathBuf, sealer: S) -> Self {
         Self { folder, sealer }
+    }
+
+    #[cfg(test)]
+    pub fn sealer(&self) -> &S {
+        &self.sealer
     }
 
     fn kind_folder(&self, kind: CredentialKind) -> PathBuf {
@@ -220,6 +227,13 @@ impl<S: Sealer> CredentialStore for SealedFiles<S> {
         let mut staging = path.clone().into_os_string();
         staging.push(STAGING_SUFFIX);
         remove_if_there(&path).and(remove_if_there(Path::new(&staging)))
+    }
+
+    /// Only while nothing is sealed: a plain file beside sealed ones would
+    /// hold a credential outside the store, and would never move in while it
+    /// fails. A folder that cannot be read counts as holding some.
+    fn may_keep_in_files(&self) -> bool {
+        matches!(self.holds_any(), Ok(false))
     }
 
     /// Also the ask at start ([`super::platform`]): with no key and none to

@@ -339,7 +339,10 @@ fn cipher<'local>(env: &mut JNIEnv<'local>) -> Result<JObject<'local>, JniError>
     .l()
 }
 
-/// Bind `cipher` to `bound` and run it over `input`.
+/// Bind `cipher` to `bound` and run it over `input`. Both Java arrays are
+/// zeroed once the cipher is done, so the plain side (the input when
+/// encrypting, the output when decrypting) does not wait in the heap for the
+/// collector.
 fn finish(
     env: &mut JNIEnv,
     cipher: &JObject,
@@ -348,10 +351,20 @@ fn finish(
 ) -> Result<Vec<u8>, JniError> {
     let bound = env.byte_array_from_slice(bound)?;
     env.call_method(cipher, "updateAAD", "([B)V", &[JValue::Object(&bound)])?;
-    let input = env.byte_array_from_slice(input)?;
-    let output = JByteArray::from(
-        env.call_method(cipher, "doFinal", "([B)[B", &[JValue::Object(&input)])?
+    let input_array = env.byte_array_from_slice(input)?;
+    // A call that threw leaves its exception pending, and no JNI call may
+    // follow it: the arrays are zeroed only after the cipher succeeded.
+    let output_array = JByteArray::from(
+        env.call_method(cipher, "doFinal", "([B)[B", &[JValue::Object(&input_array)])?
             .l()?,
     );
-    env.convert_byte_array(&output)
+    zero(env, &input_array, input.len())?;
+    let output = env.convert_byte_array(&output_array)?;
+    zero(env, &output_array, output.len())?;
+    Ok(output)
+}
+
+/// Overwrite the first `length` bytes of `array` with zeros.
+fn zero(env: &JNIEnv, array: &JByteArray, length: usize) -> Result<(), JniError> {
+    env.set_byte_array_region(array, 0, &vec![0; length])
 }

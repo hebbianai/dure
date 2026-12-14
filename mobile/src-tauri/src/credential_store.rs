@@ -132,6 +132,12 @@ pub trait CredentialStore: Send + Sync {
     /// Removing what is not there is not an error.
     fn remove(&self, kind: CredentialKind, name: &str) -> Result<(), CredentialError>;
     fn names(&self, kind: CredentialKind) -> Result<Vec<String>, CredentialError>;
+    /// Whether a credential this store could not keep may be kept in a plain
+    /// file instead. A store that seals its credentials says no while any is
+    /// sealed ([`sealed_files`]): the caller returns the error.
+    fn may_keep_in_files(&self) -> bool {
+        true
+    }
 }
 
 /// Write `value` under `name` and read it back: `Ok` only when the store now
