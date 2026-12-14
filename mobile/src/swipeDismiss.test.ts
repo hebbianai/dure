@@ -217,6 +217,32 @@ describe("bindSwipeDismiss", () => {
 		expect(dismiss).toHaveBeenCalledTimes(1);
 	});
 
+	it("hands the card over to a redraw that lands before the drag says which way it goes", async () => {
+		const { key, node, dismiss } = bound();
+		touch(node, "touchstart", [{ x: 200, y: 20 }], 0);
+		const redrawn = card();
+		bindSwipeDismiss(redrawn, { key, dismiss });
+		touch(node, "touchmove", [{ x: 185, y: 20 }], 16);
+		touch(node, "touchmove", [{ x: 140, y: 20 }], 32);
+		expect(redrawn.style.transform).toBe("translateX(-60px)");
+		touch(node, "touchmove", [{ x: 60, y: 20 }], 48);
+		touch(node, "touchend", [], 150);
+		expect(redrawn.hasAttribute("data-leaving")).toBe(true);
+		await vi.advanceTimersByTimeAsync(200);
+		expect(dismiss).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps nothing after a tap, so the next draw is a card at rest", () => {
+		const { key, node } = bound();
+		touch(node, "touchstart", [{ x: 200, y: 20 }], 0);
+		touch(node, "touchend", [], 80);
+		const next = card();
+		bindSwipeDismiss(next, { key, dismiss: vi.fn() });
+		touch(node, "touchmove", [{ x: 100, y: 20 }], 120);
+		expect(next.style.transform).toBe("");
+		expect(next.hasAttribute("data-swiping")).toBe(false);
+	});
+
 	it("moves the card a redraw put in its place, and dismisses that one", async () => {
 		const { key, node, dismiss } = bound();
 		drag(node, [190, 170], 20, false);

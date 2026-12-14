@@ -12,13 +12,16 @@
  *
  * A result is dated by when its turn ended (`activityAt`, the computer's
  * clock), as the section already dates it. The record holds, per agent, the
- * moment the person was last done with it: the phone's time while the
- * agent's screen was up, and when they left it, so a result that lands while
- * they watch counts, though the phone reads no catalog meanwhile. A dismissed
- * card records its result's turn, or now when that is later. The agent's next
- * turn ends after that moment and brings a card back. Like the section's
- * window and its "3m ago", this takes the phone's and the computer's clocks
- * to agree.
+ * moment the person was last done with it. A dismissed card records its
+ * result's turn. An agent's screen records the phone's time while it is up
+ * and shown, and when the person leaves it or the phone hides the app, so a
+ * result that lands while they watch counts, though the phone reads no
+ * catalog meanwhile. One that lands while the app is hidden counts only once
+ * the screen has stayed up for [`SHOWN_SETTLE_MS`] after the app shows again:
+ * a screen the app only passes through, on its way to an alert's agent, shows
+ * the person nothing. The agent's next turn ends after that moment and brings
+ * a card back. For a screen, that takes the phone's and the computer's clocks
+ * to agree: a skew moves which results count as watched by as much.
  *
  * The record lives in localStorage and is read from there each time, so it
  * holds across launches and Forget this phone clears it (`phoneForget.ts`).
@@ -34,6 +37,10 @@ import {
 } from "./homeProjection";
 
 const STORAGE_KEY = "dure.homeSeenResults.v1";
+
+/** How long an agent's screen stays up after the app shows again before what
+ * it shows counts as seen. An open the person makes counts at once. */
+export const SHOWN_SETTLE_MS = 2_000;
 
 /**
  * A screen as this file reads it (`app.ts`): an agent's terminal or a
@@ -95,15 +102,26 @@ export interface SeenResultsRecord {
 	look(screen: AgentScreen): void;
 	/** The person dismissed the card: its result is seen. */
 	dismiss(card: FinishedCard): void;
+	/** Stops following `page`. */
+	dispose(): void;
 }
 
-/** The record this phone keeps in `storage`. */
+/** The record this phone keeps in `storage`, following whether `page` is
+ * shown. */
 export function createSeenResults(
 	storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
 	now: () => number = Date.now,
+	page: Pick<
+		Document,
+		"visibilityState" | "addEventListener" | "removeEventListener"
+	> = document,
 ): SeenResultsRecord {
 	/** The agent whose screen was up at the last look. */
 	let watching: string | undefined;
+	let shown = page.visibilityState !== "hidden";
+	/** When the app showed again with that screen already up, until the
+	 * screen has stayed up for `SHOWN_SETTLE_MS`. */
+	let showedAt: number | undefined;
 	let parsed:
 		| { readonly raw: string | null; readonly seen: SeenResults }
 		| undefined;
@@ -145,16 +163,39 @@ export function createSeenResults(
 			held = next;
 		}
 	};
+	/** The agent on screen is seen up to now, while the app is shown and
+	 * has settled on it. */
+	const watch = () => {
+		if (!shown || watching === undefined) return;
+		if (showedAt !== undefined && now() - showedAt < SHOWN_SETTLE_MS) return;
+		showedAt = undefined;
+		see(watching, now());
+	};
+	// Hidden, the app shows nothing: the agent on screen is seen up to the
+	// moment it hid, and again once it has stayed up after the app shows.
+	const visibility = () => {
+		watch();
+		shown = page.visibilityState !== "hidden";
+		showedAt = shown ? now() : undefined;
+	};
+	page.addEventListener("visibilitychange", visibility);
 	return {
 		current: read,
 		look(screen) {
-			const shown = agentOnScreen(screen);
-			if (watching !== undefined && watching !== shown) see(watching, now());
-			watching = shown;
-			if (shown !== undefined) see(shown, now());
+			const next = agentOnScreen(screen);
+			if (next !== watching) {
+				watch();
+				showedAt = undefined;
+			}
+			watching = next;
+			watch();
 		},
 		dismiss(card) {
-			see(card.key, Math.max(card.view.activityAt ?? 0, now()));
+			if (card.view.activityAt !== undefined)
+				see(card.key, card.view.activityAt);
+		},
+		dispose() {
+			page.removeEventListener("visibilitychange", visibility);
 		},
 	};
 }

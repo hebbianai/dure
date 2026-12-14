@@ -81,12 +81,16 @@ export interface SwipeDismiss {
 	readonly group?: string;
 }
 
+/** A finger on the card, before it says which way it goes; then a swipe;
+ * then the card leaving. */
 type Motion =
+	| { readonly kind: "touch" }
 	| { readonly kind: "drag"; readonly offset: number }
 	| { readonly kind: "leave" };
 
 /** Each card under way, by its key: what it is doing and the card drawn for
- * it last, which a redraw hands over. Kept only while it moves. */
+ * it last, which a redraw hands over. Kept only from the finger landing until
+ * the card is at rest or gone. */
 const moving = new Map<string, { motion: Motion; card: HTMLElement }>();
 
 function paint(card: HTMLElement, motion: Motion | undefined): void {
@@ -95,9 +99,9 @@ function paint(card: HTMLElement, motion: Motion | undefined): void {
 		card.hidden = true;
 		return;
 	}
-	card.toggleAttribute("data-swiping", motion !== undefined);
-	card.style.transform =
-		motion && motion.offset < 0 ? `translateX(${motion.offset}px)` : "";
+	const offset = motion?.kind === "drag" ? motion.offset : 0;
+	card.toggleAttribute("data-swiping", motion?.kind === "drag");
+	card.style.transform = offset < 0 ? `translateX(${offset}px)` : "";
 }
 
 /** The longest transition `node` runs now, in ms. */
@@ -195,18 +199,20 @@ export function bindSwipeDismiss(card: HTMLElement, swipe: SwipeDismiss): void {
 		intent = "undecided";
 		samples = [];
 	};
-	const springBack = () => {
-		const drag = moving.get(key);
-		if (drag?.motion.kind !== "drag") return;
+	/** The touch ends with no dismissal: a swiped card springs back. */
+	const settle = () => {
+		const under = moving.get(key);
+		if (!under || under.motion.kind === "leave") return;
 		moving.delete(key);
-		paint(drag.card, undefined);
+		paint(under.card, undefined);
 	};
 
 	card.addEventListener(
 		"touchstart",
 		(event) => {
-			if (event.touches.length !== 1 || moving.has(key)) {
-				springBack();
+			const under = moving.get(key)?.motion.kind;
+			if (event.touches.length !== 1 || under === "drag" || under === "leave") {
+				settle();
 				reset();
 				return;
 			}
@@ -214,6 +220,9 @@ export function bindSwipeDismiss(card: HTMLElement, swipe: SwipeDismiss): void {
 			start = { x: touch.clientX, y: touch.clientY };
 			intent = "undecided";
 			samples = [{ x: touch.clientX, at: event.timeStamp }];
+			// Held from now: a redraw before the drag says which way it goes
+			// hands this card over too.
+			moving.set(key, { motion: { kind: "touch" }, card });
 		},
 		{ passive: true },
 	);
@@ -223,7 +232,7 @@ export function bindSwipeDismiss(card: HTMLElement, swipe: SwipeDismiss): void {
 		"touchmove",
 		(event) => {
 			if (!start || event.touches.length !== 1) {
-				springBack();
+				settle();
 				reset();
 				return;
 			}
@@ -234,7 +243,10 @@ export function bindSwipeDismiss(card: HTMLElement, swipe: SwipeDismiss): void {
 				// The page already scrolls: the drag is the scroll's.
 				if (intent === "swipe" && !event.cancelable) intent = "other";
 			}
-			if (intent !== "swipe") return;
+			if (intent !== "swipe") {
+				if (intent === "other") settle();
+				return;
+			}
 			event.preventDefault();
 			// Pull-to-refresh on the list below never sees a sideways drag.
 			event.stopPropagation();
@@ -256,7 +268,10 @@ export function bindSwipeDismiss(card: HTMLElement, swipe: SwipeDismiss): void {
 		const swiped = intent === "swipe";
 		const velocity = speed(recent(samples, event.timeStamp));
 		reset();
-		if (!swiped || drag?.motion.kind !== "drag") return;
+		if (!swiped || drag?.motion.kind !== "drag") {
+			settle();
+			return;
+		}
 		swallowClick = true;
 		setTimeout(() => {
 			swallowClick = false;
@@ -268,7 +283,7 @@ export function bindSwipeDismiss(card: HTMLElement, swipe: SwipeDismiss): void {
 		) {
 			moving.delete(key);
 			leaveCard(drag.card, swipe);
-		} else springBack();
+		} else settle();
 	};
 	card.addEventListener("touchend", release, { passive: true });
 	card.addEventListener("touchcancel", release, { passive: true });

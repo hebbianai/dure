@@ -4911,6 +4911,7 @@ export function startApp(root: HTMLElement): () => void {
     connectionEpoch += 1;
     sessionCensus.dispose();
     finalResponses.dispose();
+    seenResults.dispose();
     window.removeEventListener("resize", refit);
     window.visualViewport?.removeEventListener("resize", refit);
     window.visualViewport?.removeEventListener("scroll", refit);

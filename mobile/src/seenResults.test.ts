@@ -3,7 +3,11 @@ import {
 	type FinishedCard,
 	RECENTLY_FINISHED_WINDOW_MS,
 } from "./homeProjection";
-import { agentOnScreen, createSeenResults } from "./seenResults";
+import {
+	agentOnScreen,
+	createSeenResults,
+	SHOWN_SETTLE_MS,
+} from "./seenResults";
 
 const now = 1_700_000_000_000;
 const keyOf = (id: string) =>
@@ -21,6 +25,24 @@ const agent = (id: string, kind = "terminal") => ({
 	session: { session_id: id, workspace_id: "qa" },
 });
 const home = { kind: "home" };
+
+/** A page whose visibility a test sets, telling its listeners as a document would. */
+function fakePage() {
+	const listeners = new Set<() => void>();
+	const page = {
+		visibilityState: "visible" as DocumentVisibilityState,
+		addEventListener: (_type: string, listener: () => void) =>
+			void listeners.add(listener),
+		removeEventListener: (_type: string, listener: () => void) =>
+			void listeners.delete(listener),
+		set(state: DocumentVisibilityState) {
+			page.visibilityState = state;
+			for (const listener of listeners) listener();
+		},
+	};
+	return page as typeof page &
+		Pick<Document, "addEventListener" | "removeEventListener">;
+}
 
 /** A storage that keeps what it is given, as localStorage would. */
 function memory(initial?: string) {
@@ -81,14 +103,13 @@ describe("createSeenResults", () => {
 		expect(seen.current().get(keyOf("b"))).toBe(now + 90_000);
 	});
 
-	it("sees a dismissed card's result, or up to now when that is later", () => {
+	it("sees a dismissed card's result by its turn, on the computer's clock alone", () => {
 		const seen = createSeenResults(memory(), () => now);
-		// A computer a little ahead of the phone dates its turn later than now.
 		seen.dismiss(card("ahead", now + 5_000));
 		seen.dismiss(card("older", now - 60_000));
 		expect([...seen.current()]).toEqual([
 			[keyOf("ahead"), now + 5_000],
-			[keyOf("older"), now],
+			[keyOf("older"), now - 60_000],
 		]);
 		const before = seen.current();
 		seen.dismiss(card("older", now - 60_000));
@@ -97,14 +118,57 @@ describe("createSeenResults", () => {
 
 	it("is read again at the next launch, without what the section's window left behind", () => {
 		const storage = memory();
-		let clock = now - 10_000;
-		createSeenResults(storage, () => clock).dismiss(card("old", 0));
-		clock = now;
-		createSeenResults(storage, () => clock).dismiss(card("new", 0));
-		clock = now + RECENTLY_FINISHED_WINDOW_MS - 5_000;
-		expect([...createSeenResults(storage, () => clock).current()]).toEqual([
+		createSeenResults(storage, () => now).dismiss(card("old", now - 10_000));
+		createSeenResults(storage, () => now).dismiss(card("new", now));
+		const later = now + RECENTLY_FINISHED_WINDOW_MS - 5_000;
+		expect([...createSeenResults(storage, () => later).current()]).toEqual([
 			[keyOf("new"), now],
 		]);
+	});
+
+	it("sees nothing while the app is hidden, nor on a screen it only passes through on showing", () => {
+		let clock = now;
+		const page = fakePage();
+		const seen = createSeenResults(memory(), () => clock, page);
+		seen.look(agent("a"));
+		clock = now + 10_000;
+		page.set("hidden");
+		expect(seen.current().get(keyOf("a"))).toBe(now + 10_000);
+		// The agent finishes while the phone is locked; a screen write meanwhile sees nothing.
+		clock = now + 300_000;
+		seen.look(agent("a"));
+		expect(seen.current().get(keyOf("a"))).toBe(now + 10_000);
+		// An alert brings the app back and goes straight to another agent.
+		clock = now + 600_000;
+		page.set("visible");
+		clock += SHOWN_SETTLE_MS / 4;
+		seen.look(agent("b"));
+		expect(seen.current().get(keyOf("a"))).toBe(now + 10_000);
+		expect(seen.current().get(keyOf("b"))).toBe(clock);
+	});
+
+	it("sees what landed while hidden once the screen stays up after the app shows", () => {
+		let clock = now;
+		const page = fakePage();
+		const seen = createSeenResults(memory(), () => clock, page);
+		seen.look(agent("a"));
+		page.set("hidden");
+		clock = now + 600_000;
+		page.set("visible");
+		clock += SHOWN_SETTLE_MS;
+		seen.look(home);
+		expect(seen.current().get(keyOf("a"))).toBe(clock);
+	});
+
+	it("stops following the page once disposed", () => {
+		let clock = now;
+		const page = fakePage();
+		const seen = createSeenResults(memory(), () => clock, page);
+		seen.look(agent("a"));
+		seen.dispose();
+		clock = now + 10_000;
+		page.set("hidden");
+		expect(seen.current().get(keyOf("a"))).toBe(now);
 	});
 
 	it("forgets it all with the phone, and brings none of it back", () => {
