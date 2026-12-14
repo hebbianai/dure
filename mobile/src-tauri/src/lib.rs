@@ -22,6 +22,7 @@ pub mod census;
 mod clipboard;
 #[cfg(target_os = "ios")]
 mod clipboard_ios;
+pub mod credential_store;
 mod device_backup;
 pub mod device_identity;
 pub mod device_key;
@@ -66,7 +67,7 @@ use relay::{RelayError, RelayTarget};
 use serde::Serialize;
 use server_store::{ServerDocument, ServerEntry, ServerStoreError};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use terminal_attach::{AttachedSession, LiveAttach};
 
@@ -248,7 +249,12 @@ fn pairing_identity(app: &AppHandle) -> Result<device_key::DeviceKeypair, Comman
 }
 
 fn key_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
-    Ok(config_root(app)?.join("identities"))
+    Ok(identities_dir(&config_root(app)?))
+}
+
+/// Where the SSH keys are kept, in the configuration directory `root`.
+fn identities_dir(root: &Path) -> PathBuf {
+    root.join("identities")
 }
 
 /// 페어링한 허브 목록. SSH 서버 목록(`servers.json`)과 다른 파일이다 — 담는
@@ -680,8 +686,9 @@ async fn ssh_conversation_transcript(
 
 /// The images of one message a server's transcript answer named, asked of
 /// the server itself over this phone's SSH connection, from the conversation
-/// that answer was from (#951): one answer per image, in order. The attach
-/// key, as for the transcript.
+/// that answer was from (#951), or with `attached` its pictures attached as
+/// files (#1749): each answer by its place or line. The attach key, as for
+/// the transcript.
 #[tauri::command]
 async fn ssh_conversation_images(
     app: AppHandle,
@@ -689,12 +696,17 @@ async fn ssh_conversation_images(
     session: RemoteSession,
     conversation_id: String,
     record: u64,
-) -> Result<Vec<dure_hub_protocol::conversation::HubConversationImageResult>, CommandError> {
+    attached: Option<bool>,
+) -> Result<Vec<dure_hub_protocol::conversation::AttachedPictureAnswer>, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let key = identity_store::load(&keys, &entry.id, KeyRole::Attach)?;
         let config = relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
-        server_conversation::images(config, &session, conversation_id, record)
+        if attached == Some(true) {
+            server_conversation::attachments(config, &session, conversation_id, record)
+        } else {
+            server_conversation::images(config, &session, conversation_id, record)
+        }
     })
     .await
     .map_err(|error| CommandError {
@@ -3208,10 +3220,23 @@ pub fn run() {
                 eprintln!("Alert taps will open the app without their agent: {error}");
             }
             // At every start: nothing this phone keeps goes into a device
-            // backup.
+            // backup, and credentials an older build kept in files move into
+            // the platform's credential store.
             if let Ok(own) = app.path().app_config_dir() {
                 let root = shared_config::config_root(own.clone());
+                // No configuration folder yet: a fresh install, which keeps
+                // nothing an earlier install of the app left in the Keychain.
+                let fresh = !root.exists() && !own.exists();
                 device_backup::keep_out_of_backups(&own, &root);
+                if let Err(error) = credential_store::start_clear(&root, fresh) {
+                    eprintln!("An earlier install's credentials are cleared later: {error}");
+                }
+                if let Err(error) = hub_store::move_tokens(&root.join(hub_store::HUB_STORE_FILE)) {
+                    eprintln!("Paired computers' tokens stay in their file for now: {error}");
+                }
+                if let Err(error) = identity_store::move_keys(&identities_dir(&root)) {
+                    eprintln!("SSH keys stay in their files for now: {error}");
+                }
             }
             Ok(())
         })

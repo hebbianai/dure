@@ -5,14 +5,6 @@ pub(crate) const MANAGED_PROVIDER_HOOK_SCRIPT: &[u8] =
     include_bytes!("../resources/managed-claude-hook.py");
 const HMUX_RUNTIME_PLACEHOLDER: &str = "\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"";
 
-pub(crate) const CODEX_USER_NOTIFY_WRAPPER_TEMPLATE: &str =
-    "#!/bin/sh\n# Dure managed Codex user notify chain — content addressed\nexec __DURE_NOTIFY_ARGV__ \"$@\"\n";
-
-pub(crate) fn render_codex_user_notify_wrapper(chain: &[String]) -> String {
-    let argv = crate::shell_words::join(chain);
-    CODEX_USER_NOTIFY_WRAPPER_TEMPLATE.replacen("__DURE_NOTIFY_ARGV__", &argv, 1)
-}
-
 pub(crate) fn render_managed_provider_hook_script(
     runtime_executable: &str,
 ) -> std::io::Result<Vec<u8>> {

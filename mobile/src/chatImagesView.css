@@ -65,12 +65,12 @@
   -webkit-touch-callout: none;
 }
 
-/* The images that cannot be shown, said once for the message, at the size
-   of the other quiet lines in a bubble. */
-.chat__images-unavailable {
-  margin: 0;
-  color: var(--muted-foreground);
-  font: 400 12px/16px var(--font-ui);
+/* An image that cannot be shown keeps its place in the row as its chip,
+   a place the row can come to rest on like a thumbnail. */
+.chat__images-row > .chat__file {
+  flex: none;
+  align-self: center;
+  scroll-snap-align: start;
 }
 
 /* A message of only pictures: they stand on the page without the bubble's

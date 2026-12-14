@@ -38,8 +38,44 @@ const lookupDependencies = {
 
 export type CliHostLookupDependencies = typeof lookupDependencies;
 
+const keyDependencies = {
+	isMainWindow: dependencies.isMainWindow,
+	claim: dependencies.claim,
+	hosts: lookupDependencies.hosts,
+	checkKey: sshHostKeyCheckOf,
+};
+
+export type CliHostKeyDependencies = typeof keyDependencies;
+
 function invalid(message: string): never {
 	throw Object.assign(new Error(message), { code: "invalid_request" });
+}
+
+/** A fingerprint given on the command line: SHA256, as `ssh-keygen -l`
+ *  prints it, or none. */
+function givenFingerprint(value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== "string" || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(value))
+		invalid(
+			"fingerprint must be a SHA256 fingerprint as ssh-keygen -l prints it",
+		);
+	return value;
+}
+
+/** The registered Host `params.hostId` names. */
+function registeredHost(
+	params: Record<string, unknown>,
+	hosts: readonly SshHostConfig[],
+): SshHostConfig {
+	const hostId = text(params.hostId, "hostId");
+	const host = hosts.find((candidate) => candidate.id === hostId);
+	if (!host) {
+		throw Object.assign(
+			new Error(`SSH host ${hostId} is not registered in this app`),
+			{ code: "ssh_host_not_found" },
+		);
+	}
+	return host;
 }
 
 function text(value: unknown, field: string, maximum = 512): string {
@@ -56,11 +92,14 @@ function text(value: unknown, field: string, maximum = 512): string {
 	return value.trim();
 }
 
-/** For a Host that follows its SSH config alias, `knownHostsName` is the
- *  known_hosts name its connections check its key under: the alias's
- *  `HostKeyAlias` when it sets one. A CLI that reads the reply's `trust` pins
- *  those keys; the name serves CLIs that look the key up themselves. */
+/** `followsSshConfig` says whether the Host's connections follow its SSH
+ *  config alias, which a backend profile for it then follows too. For such a
+ *  Host, `knownHostsName` is the known_hosts name its connections check its
+ *  key under: the alias's `HostKeyAlias` when it sets one. A CLI that reads
+ *  the reply's `trust` pins those keys; the name serves CLIs that look the
+ *  key up themselves. */
 function publicHost(host: SshHostConfig) {
+	const route = sshConfigRoute(host);
 	return {
 		id: host.id,
 		name: host.name,
@@ -69,7 +108,8 @@ function publicHost(host: SshHostConfig) {
 		user: host.user,
 		auth: host.auth,
 		sshConfigAlias: host.sshConfigAlias,
-		knownHostsName: sshConfigRoute(host).knownHostsName,
+		followsSshConfig: route.sshConfigAlias !== undefined,
+		knownHostsName: route.knownHostsName,
 		keyPath: host.keyPath,
 	};
 }
@@ -93,18 +133,32 @@ export async function handleCliHostLookup(
 ) {
 	if (!deps.isMainWindow() || !(await deps.claim(reqId))) return null;
 	try {
-		const hostId = text(params.hostId, "hostId");
-		const host = deps.hosts().find((candidate) => candidate.id === hostId);
-		if (!host) {
-			throw Object.assign(
-				new Error(`SSH host ${hostId} is not registered in this app`),
-				{ code: "ssh_host_not_found" },
-			);
-		}
+		const host = registeredHost(params, deps.hosts());
 		const trust = await deps.trustedKeys(host);
 		return { ok: true, host: publicHost(host), ...(trust && { trust }) };
 	} catch (error) {
 		return { ok: false, error: failureDetail(error, "ssh_host_lookup_failed") };
+	}
+}
+
+/** The key a registered Host's server shows now and whether it is trusted,
+ *  for `dure client host key`. A `fingerprint` given on the command line is
+ *  taken as `host add` takes it. */
+export async function handleCliHostKey(
+	params: Record<string, unknown>,
+	reqId: string,
+	deps: CliHostKeyDependencies = keyDependencies,
+) {
+	if (!deps.isMainWindow() || !(await deps.claim(reqId))) return null;
+	try {
+		if (Object.keys(params).some((key) => key !== "hostId" && key !== "fingerprint"))
+			invalid("Unsupported SSH host field");
+		const fingerprint = givenFingerprint(params.fingerprint);
+		const host = registeredHost(params, deps.hosts());
+		const trust = await deps.checkKey(host, fingerprint);
+		return { ok: true, host: publicHost(host), ...(trust && { trust }) };
+	} catch (error) {
+		return { ok: false, error: failureDetail(error, "ssh_host_key_failed") };
 	}
 }
 
@@ -125,9 +179,11 @@ export async function handleCliHostRegistration(
 			"port",
 			"keyPath",
 			"name",
+			"fingerprint",
 		]);
 		if (Object.keys(params).some((key) => !fields.has(key)))
 			invalid("Unsupported SSH host field");
+		const fingerprint = givenFingerprint(params.fingerprint);
 		const name =
 			params.name === undefined ? undefined : text(params.name, "name");
 		let registration: SshHostRegistrationResult;
@@ -193,7 +249,7 @@ export async function handleCliHostRegistration(
 				keyPath,
 			});
 		}
-		const trust = await deps.checkKey(registration.host);
+		const trust = await deps.checkKey(registration.host, fingerprint);
 		return {
 			ok: true,
 			registration: {

@@ -40,6 +40,7 @@ mod presence;
 mod reading;
 mod record;
 mod seal;
+mod sign_again;
 mod switch;
 #[cfg(test)]
 mod test_flows;

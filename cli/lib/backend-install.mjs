@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PROVIDER_SIGN_IN_NEXT } from "./app-ssh-hosts.mjs";
+import { providerSignInNext } from "./app-ssh-hosts.mjs";
 import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
   HOST_FACTS_SCRIPT,
@@ -24,6 +24,7 @@ import {
   withPinnedProfileHost,
   withRegisteredSshHost,
 } from "./backend-profile-add.mjs";
+import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { debDataArchive, debInstalledSizeKiB } from "./deb-archive.mjs";
 import { linuxDebPackage } from "./release-assets.mjs";
@@ -111,7 +112,7 @@ function runScript(run, script, deadlineMs, maxResponseBytes = MAX_OUTPUT_BYTES)
 async function readHostFacts(run) {
   const exchange = await runScript(run, HOST_FACTS_SCRIPT, FACTS_DEADLINE_MS, MAX_FACTS_BYTES);
   if (exchange?.kind !== "success") {
-    fail("backend_install_ssh_failed", { detail: exchange?.kind ?? "unavailable" });
+    fail("backend_install_ssh_failed", { detail: describeSshFailure(exchange) });
   }
   return parseHostFacts(exchange.stdout);
 }
@@ -152,9 +153,9 @@ async function installOnHost(run, file, data, token) {
   const { steps, last } = hostSteps(exchange?.stdout ?? Buffer.alloc(0));
   if (exchange?.kind !== "success") {
     if (exchange?.kind !== "nonzero" || last === undefined) {
-      fail("backend_install_ssh_failed", { detail: exchange?.kind ?? "unavailable" });
+      fail("backend_install_ssh_failed", { detail: describeSshFailure(exchange) });
     }
-    const refused = stepRefusal(last);
+    const refused = stepRefusal(last, exchange.code);
     if (refused) fail(refused);
     const output = stepOutput(steps, last);
     const failure = output ? `${last} step: ${output}` : `${last} step exited with ${exchange.code}`;
@@ -352,6 +353,6 @@ export function formatBackendInstallReport(report) {
     `  backend: ${expected.backendId}@${expected.generation}`,
     ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
-    PROVIDER_SIGN_IN_NEXT,
+    providerSignInNext(id),
   ].join("\n");
 }

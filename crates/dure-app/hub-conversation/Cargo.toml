@@ -19,3 +19,16 @@ dure-hub-protocol = { path = "../../dure-hub-protocol", default-features = false
 dure-provider-transcript = { path = "../provider-transcript", features = ["hub"] }
 # Only the Host's descriptors and the inspection's health: no local runtime.
 hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false }
+# A picture a message attached as a file goes back to the phone in base64
+# (`attached_picture`).
+base64 = "0.23"
+
+[target.'cfg(unix)'.dependencies]
+# The descriptor walk a picture attached as a file is opened by, and the
+# Dure home's read-only rule (libc only).
+dure-private-files = { path = "../private-files" }
+
+[dev-dependencies]
+# Picture headers the reader's tests write (`prompt_image::test_pictures`).
+dure-hub-protocol = { path = "../../dure-hub-protocol", default-features = false, features = ["test-pictures"] }
+tempfile = "3"

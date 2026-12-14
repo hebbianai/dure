@@ -9,11 +9,14 @@
  * then starts the turn that answers it.
  */
 
+import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import { picturePng } from "./pictures";
 import type { AgentRuntimeState } from "../src/agentRuntimeState";
 import type { BackgroundWorkAnswer, BackgroundWorkItem } from "../src/backgroundWork";
 import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
 import type { ChatViewOptions } from "../src/chatView";
-import type { ConversationCursor, ConversationEntry, WatchNotice } from "../src/ipc";
+import type { ConversationEntry } from "../src/conversationEntryWire";
+import type { ConversationCursor, WatchNotice } from "../src/ipc";
 
 const PROMPT = "Fix the failing build on main";
 
@@ -112,12 +115,27 @@ export interface ChatFixtureOptions {
 	/** The computer takes a message during the turn (`prompt_while_working`);
 	 * without it a message sent then waits on the phone. */
 	readonly whileWorking?: boolean;
+	/** Two compactions before this turn: one the provider ran by itself, then
+	 * a typed `/compact` (#1731). */
+	readonly compacted?: boolean;
+	/** Earlier messages with attached files: pictures a phone sent (that this
+	 * one no longer holds), pictures and a note attached on the computer.
+	 * `shown`: the computer names the pictures and shows them when asked;
+	 * `missing`: one of them it cannot show; `named`: a computer that names
+	 * none. */
+	readonly historyPictures?: "named" | "shown" | "missing";
 }
+
+/** The summaries of `compacted`, as Claude Code writes them. */
+const SUMMARIES = [
+	"**Request**\n1. Go through the release checklist\n\n**Done**\n- Steps 1 and 2 pass",
+	"**Request**\n1. Go through the release checklist\n2. Keep the release notes short\n\n**Files**\n- `CHANGELOG.md`: one line per change\n\n**Next**\n- Rebuild the image and link it",
+];
 
 export interface ChatFixture {
 	readonly options: Pick<
 		ChatViewOptions,
-		"fetch" | "send" | "watch" | "promptWhileWorking" | "backgroundWork"
+		"fetch" | "send" | "watch" | "promptWhileWorking" | "backgroundWork" | "readImage"
 	>;
 	/** Start the turn; `observe` hears the runtime as it works and ends. */
 	start(observe: (runtime: AgentRuntimeState) => void): void;
@@ -130,11 +148,43 @@ export function createChatFixture({
 	held = 0,
 	work = "none",
 	whileWorking = true,
+	compacted = false,
+	historyPictures,
 }: ChatFixtureOptions = {}): ChatFixture {
 	const entries: ConversationEntry[] = Array.from({ length: history }, (_, index): ConversationEntry[] => [
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
 		{ role: "agent", text: `Step ${index + 1} is done: the checks pass and nothing needs a change.` },
 	]).flat();
+	if (compacted) {
+		const minutesAgo = (minutes: number) => Date.now() - minutes * 60_000;
+		entries.push(
+			{ role: "user", text: "", summary: { text: SUMMARIES[0], automatic: true, at_ms: minutesAgo(48) } },
+			{ role: "user", text: "Keep the release notes short" },
+			{ role: "agent", text: "Done: one line per change in `CHANGELOG.md`." },
+			{ role: "user", text: "/compact keep the release work", summary: { text: SUMMARIES[1], at_ms: minutesAgo(21) } },
+		);
+	}
+	/** The pictures the computer shows, by record and line: a width and height each, or none. */
+	const shown = new Map<string, readonly [number, number] | undefined>();
+	if (historyPictures) {
+		const saved = (folder: string, ...names: string[]) =>
+			names.map((name) => `/Users/qa/.dure/chat-attachments/${folder}/${name}`);
+		const named = historyPictures !== "named";
+		/** A message attaching `paths`; `sizes` are the pictures the computer shows among them, by line. */
+		const attaching = (text: string, paths: string[], sizes: Array<readonly [number, number] | undefined | null>) => {
+			const record = entries.length * 1_000;
+			const attachments = sizes.flatMap((size, index) => (size === null ? [] : [{ record, index }]));
+			for (const { index } of attachments) shown.set(`${record}:${index}`, sizes[index] ?? undefined);
+			entries.push({ role: "user", text: buildPromptWithAttachments(text, paths), ...(named ? { attachments } : {}) });
+		};
+		attaching("Is the sign-in screen right?", saved("phone-old", "0-image.png", "1-image.jpg"), [
+			[1600, 1200],
+			historyPictures === "missing" ? undefined : [900, 1200],
+		]);
+		entries.push({ role: "agent", text: "The button is cut off on the narrow one; the rest matches." });
+		attaching("Compare with this", saved("native-1", "0-sign-in-spec.png", "1-notes.txt"), [[900, 1600], null]);
+		entries.push({ role: "agent", text: "The spec keeps the button full width. I'll match it." });
+	}
 	entries.push({ role: "user", text: PROMPT });
 	let turnOpen = true;
 	let completed = 0;
@@ -171,6 +221,12 @@ export function createChatFixture({
 	const answer = { provider: "claude", conversation_id: "conversation-qa" };
 	return {
 		options: {
+			// A picture the computer shows is a synthetic one of its size.
+			readImage: async (_conversation, image) => {
+				const size = shown.get(`${image.record}:${image.index}`);
+				if (!image.attached || !size) return { outcome: "unavailable" };
+				return { outcome: "image", media_type: "image/png", data_b64: picturePng(image.index + image.record / 1_000, ...size) };
+			},
 			fetch: async (after) => {
 				const from = after?.transcript?.offset;
 				// A whole read holds the newest messages, as the computer serves the chat's limit.
@@ -192,7 +248,7 @@ export function createChatFixture({
 					cursor: cursor(),
 				};
 			},
-			send: async (text) => {
+			send: async (text, _target, pictures) => {
 				// After a failed turn the provider is back at its prompt: the
 				// message starts the turn that answers it.
 				if (failed) {
@@ -208,7 +264,13 @@ export function createChatFixture({
 					return { state: "written_to_pty" };
 				}
 				if (!turnOpen) return { state: "refused", code: "not_idle" };
-				typed.push(text);
+				// As the computer writes it: the words, then a line naming each picture.
+				typed.push(
+					buildPromptWithAttachments(
+						text,
+						pictures.map((_, index) => `/Users/qa/.dure/chat-attachments/phone-qa/${index}-image.png`),
+					),
+				);
 				return { state: "written_to_pty" };
 			},
 			promptWhileWorking: whileWorking,

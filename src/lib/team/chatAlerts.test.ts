@@ -546,16 +546,19 @@ describe("chatAlertNotices", () => {
 				title: "Ray Kim",
 				body: "message 3",
 				eventId: chatAlertEventId(alert(3)),
+				opens: { organization: "studio", conversation: "dm-ray", seq: 3 },
 			},
 			{
 				title: "Ray Kim in #design",
 				body: "message 5",
 				eventId: 'team:["studio","design",5]',
+				opens: { organization: "studio", conversation: "design", seq: 5 },
 			},
 			{
 				title: "Ray Kim",
 				body: "Sent you a message",
 				eventId: chatAlertEventId(alert(6)),
+				opens: { organization: "studio", conversation: "dm-ray", seq: 6 },
 			},
 		]);
 		expect(
@@ -575,6 +578,7 @@ describe("chatAlertNotices", () => {
 				title: "New messages",
 				body: "4 new messages in 2 conversations",
 				eventId: 'team-summary:["studio","dm-ray",6]',
+				opens: { organization: "studio", conversation: "dm-ray", seq: 6 },
 			},
 		]);
 	});
@@ -586,6 +590,7 @@ describe("chatAlertNotices", () => {
 				title: "Ray Kim",
 				body: "message 6\n3 more",
 				eventId: 'team-summary:["studio","dm-ray",6]',
+				opens: { organization: "studio", conversation: "dm-ray", seq: 6 },
 			},
 		]);
 		const mentions = [3, 4, 5, 6].map((seq) =>
@@ -611,8 +616,24 @@ describe("chatAlertNotices", () => {
 				title: "Ray Kim",
 				body: "message 6\n3 more",
 				eventId: 'team-summary:["studio","dm-ray",6]',
+				opens: { organization: "studio", conversation: "dm-ray", seq: 6 },
 			},
 		]);
+	});
+
+	it("opens a reply in its thread, and a summary at its conversation's top level", () => {
+		expect(chatAlertNotices([alert(8, { thread: 3 })])[0].opens).toEqual({
+			organization: "studio",
+			conversation: "dm-ray",
+			seq: 8,
+			thread: 3,
+		});
+		const replies = [4, 5, 6, 7].map((seq) => alert(seq, { thread: 3 }));
+		expect(chatAlertNotices(replies)[0].opens).toEqual({
+			organization: "studio",
+			conversation: "dm-ray",
+			seq: 7,
+		});
 	});
 
 	it("names each message by its organization, conversation and number", () => {

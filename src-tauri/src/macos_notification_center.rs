@@ -1,21 +1,24 @@
 //! Bundled Dure's public UserNotifications sender and click delegate.
 //!
-//! The request identifier carries a bounded, versioned pane route. macOS gives
-//! that identifier back even when clicking the notification launches a fresh
-//! process, so the route does not depend on a renderer listener already being
-//! alive. The delegate journals it in a bounded in-process queue; a Tauri event
-//! is only a wake-up hint and the take command remains authoritative.
+//! The request identifier carries a bounded, versioned route: a pane, or a
+//! team message. macOS gives that identifier back even when clicking the
+//! notification launches a fresh process, so the route does not depend on a
+//! renderer listener already being alive. The delegate journals it in a
+//! bounded in-process queue; a Tauri event is only a wake-up hint and the take
+//! command remains authoritative.
 
 use crate::desktop_notification::{
     native_notification_sound, NativeNotificationSound, NotificationActivation,
-    NotificationPaneTarget,
+    NotificationPaneTarget, NotificationTarget,
 };
 use base64::Engine as _;
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, MainThreadOnly};
-use objc2_foundation::{MainThreadMarker, NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSString,
+};
 use objc2_user_notifications::{
     UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions,
     UNNotificationRequest, UNNotificationResponse, UNNotificationSound,
@@ -29,7 +32,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 
-const ACTIVATION_IDENTIFIER_PREFIX: &str = "dure-pane-v1:";
+const ACTIVATION_IDENTIFIER_PREFIX: &str = "dure-target-v2:";
+/// What builds that routed panes only wrote; a notification they delivered
+/// may still be clicked, and opens its pane.
+const PANE_IDENTIFIER_PREFIX: &str = "dure-pane-v1:";
 const ACTIVATION_EVENT: &str = "notification:activation-available";
 const MAX_ACTIVATIONS: usize = 64;
 const MAX_ROUTE_FIELD_BYTES: usize = 512;
@@ -37,6 +43,13 @@ const MAX_ROUTE_FIELD_BYTES: usize = 512;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ActivationEnvelope {
+    activation_id: String,
+    target: NotificationTarget,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaneActivationEnvelope {
     activation_id: String,
     pane_target: NotificationPaneTarget,
 }
@@ -62,19 +75,31 @@ impl ActivationQueue {
         true
     }
 
-    fn pop_for_window(&mut self, window_label: &str) -> Option<NotificationActivation> {
+    /// The oldest activation `window_label` opens: one for it, or one any
+    /// window can open whose own window is `gone` (closed, or not there after
+    /// a fresh launch), rather than leave it unopened. A pane waits for its
+    /// window, which may open again.
+    fn pop_for_window(
+        &mut self,
+        window_label: &str,
+        gone: impl Fn(&str) -> bool,
+    ) -> Option<NotificationActivation> {
         let index = self.order.iter().position(|activation| {
-            activation
-                .pane_target
-                .window_label
-                .as_deref()
-                .unwrap_or("main")
-                == window_label
+            let owner = owner_of(activation);
+            owner == window_label || (activation.target.any_window_opens() && gone(owner))
         })?;
         let activation = self.order.remove(index)?;
         self.ids.remove(&activation.activation_id);
         Some(activation)
     }
+}
+
+/// The window that opens an activation.
+fn owner_of(activation: &NotificationActivation) -> &str {
+    activation
+        .target
+        .window_label()
+        .unwrap_or(crate::full_window::MAIN_WINDOW_LABEL)
 }
 
 fn activation_queue() -> &'static Mutex<ActivationQueue> {
@@ -103,18 +128,21 @@ fn valid_route_field(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_ROUTE_FIELD_BYTES && !value.contains('\0')
 }
 
+/// Whether every word of a route is within its bounds.
+fn valid_route(target: &NotificationTarget) -> bool {
+    target
+        .route_words()
+        .iter()
+        .all(|word| valid_route_field(word))
+        && target.window_label().is_none_or(valid_route_field)
+}
+
 pub(crate) fn activation_for(
     event_id: Option<&str>,
-    pane_target: &NotificationPaneTarget,
+    target: &NotificationTarget,
 ) -> Result<NotificationActivation, String> {
-    if !valid_route_field(&pane_target.desktop_id)
-        || !valid_route_field(&pane_target.panel_id)
-        || pane_target
-            .window_label
-            .as_deref()
-            .is_some_and(|label| !valid_route_field(label))
-    {
-        return Err("notification pane route is empty or too long".to_string());
+    if !valid_route(target) {
+        return Err("notification route is empty or too long".to_string());
     }
     let activation_id = next_activation_id(event_id);
     if !valid_route_field(&activation_id) {
@@ -122,18 +150,18 @@ pub(crate) fn activation_for(
     }
     Ok(NotificationActivation {
         activation_id,
-        pane_target: pane_target.clone(),
+        target: target.clone(),
     })
 }
 
 pub(crate) fn encode_activation_identifier(
     event_id: Option<&str>,
-    pane_target: &NotificationPaneTarget,
+    target: &NotificationTarget,
 ) -> Result<String, String> {
-    let activation = activation_for(event_id, pane_target)?;
+    let activation = activation_for(event_id, target)?;
     let envelope = ActivationEnvelope {
         activation_id: activation.activation_id,
-        pane_target: activation.pane_target,
+        target: activation.target,
     };
     let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
     Ok(format!(
@@ -143,41 +171,58 @@ pub(crate) fn encode_activation_identifier(
 }
 
 pub(crate) fn decode_activation_identifier(identifier: &str) -> Option<NotificationActivation> {
-    let encoded = identifier.strip_prefix(ACTIVATION_IDENTIFIER_PREFIX)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded)
-        .ok()?;
-    let envelope: ActivationEnvelope = serde_json::from_slice(&bytes).ok()?;
-    if !valid_route_field(&envelope.activation_id)
-        || !valid_route_field(&envelope.pane_target.desktop_id)
-        || !valid_route_field(&envelope.pane_target.panel_id)
-        || envelope
-            .pane_target
-            .window_label
-            .as_deref()
-            .is_some_and(|label| !valid_route_field(label))
+    let decoded = |encoded: &str| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(encoded)
+            .ok()
+    };
+    let (activation_id, target) = if let Some(encoded) =
+        identifier.strip_prefix(ACTIVATION_IDENTIFIER_PREFIX)
     {
+        let envelope: ActivationEnvelope = serde_json::from_slice(&decoded(encoded)?).ok()?;
+        (envelope.activation_id, envelope.target)
+    } else {
+        let encoded = identifier.strip_prefix(PANE_IDENTIFIER_PREFIX)?;
+        let envelope: PaneActivationEnvelope = serde_json::from_slice(&decoded(encoded)?).ok()?;
+        (
+            envelope.activation_id,
+            NotificationTarget::Pane(envelope.pane_target),
+        )
+    };
+    if !valid_route_field(&activation_id) || !valid_route(&target) {
         return None;
     }
     Some(NotificationActivation {
-        activation_id: envelope.activation_id,
-        pane_target: envelope.pane_target,
+        activation_id,
+        target,
     })
 }
 
+/// Whether no window of `label` is open now. Without the app, nothing is
+/// known to be gone.
+fn window_gone(label: &str) -> bool {
+    use tauri::Manager;
+    app_handle()
+        .get()
+        .is_some_and(|app| app.get_webview_window(label).is_none())
+}
+
 pub(crate) fn record_activation(activation: NotificationActivation) {
-    let target_window_label = activation
-        .pane_target
-        .window_label
-        .clone()
-        .unwrap_or_else(|| "main".to_string());
+    let owner = owner_of(&activation).to_string();
+    let any_window = activation.target.any_window_opens();
     let queued = activation_queue()
         .lock()
         .map(|mut queue| queue.push(activation))
         .unwrap_or(false);
     if queued {
         if let Some(app) = app_handle().get() {
-            let _ = app.emit_to(target_window_label, ACTIVATION_EVENT, ());
+            // Its window is gone: every window hears of it, and the first that
+            // asks opens it.
+            let _ = if any_window && window_gone(&owner) {
+                app.emit(ACTIVATION_EVENT, ())
+            } else {
+                app.emit_to(owner, ACTIVATION_EVENT, ())
+            };
         }
     }
 }
@@ -294,7 +339,7 @@ pub fn take_activation(window_label: &str) -> Option<NotificationActivation> {
     activation_queue()
         .lock()
         .ok()
-        .and_then(|mut queue| queue.pop_for_window(window_label))
+        .and_then(|mut queue| queue.pop_for_window(window_label, window_gone))
 }
 
 /// Clear only notifications owned by the current bundle identity. The signed
@@ -311,7 +356,7 @@ pub fn dispatch(
     body: &str,
     sound: Option<&str>,
     event_id: Option<&str>,
-    pane_target: Option<&NotificationPaneTarget>,
+    target: Option<&NotificationTarget>,
 ) -> Result<(), String> {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(title));
@@ -328,10 +373,17 @@ pub fn dispatch(
         }
     }
 
-    let identifier = match pane_target {
+    let identifier = match target {
         Some(target) => encode_activation_identifier(event_id, target)?,
         None => next_activation_id(event_id),
     };
+    // Remembered before it goes, so a withdrawal that comes while macOS adds
+    // it still finds it. One asked back already never goes.
+    if let Some(event_id) = event_id {
+        if !crate::notification_withdrawal::remember_delivered(event_id, &identifier) {
+            return Ok(());
+        }
+    }
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
         &NSString::from_str(&identifier),
         &content,
@@ -351,16 +403,36 @@ pub fn dispatch(
     });
     UNUserNotificationCenter::currentNotificationCenter()
         .addNotificationRequest_withCompletionHandler(&request, Some(&handler));
-    receiver
+    let result = receiver
         .recv_timeout(Duration::from_secs(2))
-        .map_err(|error| format!("notification dispatch timed out: {error}"))?
+        .map_err(|error| format!("notification dispatch timed out: {error}"))?;
+    // A withdrawal while macOS was adding it found nothing to remove yet.
+    if let (Ok(()), Some(event_id)) = (&result, event_id) {
+        if !crate::notification_withdrawal::still_delivered(event_id, &identifier) {
+            withdraw(std::slice::from_ref(&identifier));
+        }
+    }
+    result
+}
+
+/// Takes these requests off the notification list, delivered or pending.
+pub fn withdraw(identifiers: &[String]) {
+    let identifiers: Vec<Retained<NSString>> = identifiers
+        .iter()
+        .map(|identifier| NSString::from_str(identifier))
+        .collect();
+    let identifiers = NSArray::from_retained_slice(&identifiers);
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    center.removeDeliveredNotificationsWithIdentifiers(&identifiers);
+    center.removePendingNotificationRequestsWithIdentifiers(&identifiers);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_notification::NotificationConversationTarget;
 
-    fn target() -> NotificationPaneTarget {
+    fn pane() -> NotificationPaneTarget {
         NotificationPaneTarget {
             window_label: Some("main".to_string()),
             desktop_id: "desktop-b".to_string(),
@@ -368,28 +440,73 @@ mod tests {
         }
     }
 
+    fn target() -> NotificationTarget {
+        NotificationTarget::Pane(pane())
+    }
+
+    fn message(window_label: Option<&str>) -> NotificationTarget {
+        NotificationTarget::Conversation(NotificationConversationTarget {
+            window_label: window_label.map(str::to_owned),
+            organization: "org-harbor".to_string(),
+            conversation: "cnv-plans".to_string(),
+            seq: 12,
+            thread: Some(9),
+        })
+    }
+
+    fn activation(id: &str, target: NotificationTarget) -> NotificationActivation {
+        NotificationActivation {
+            activation_id: id.to_string(),
+            target,
+        }
+    }
+
     #[test]
     fn activation_identifier_round_trips_exact_route() {
-        let identifier =
-            encode_activation_identifier(Some("hmux:turn:9"), &target()).expect("encode");
+        for route in [target(), message(Some("win-1-0")), message(None)] {
+            let identifier =
+                encode_activation_identifier(Some("hmux:turn:9"), &route).expect("encode");
+            assert!(identifier.starts_with(ACTIVATION_IDENTIFIER_PREFIX));
+            assert_eq!(
+                decode_activation_identifier(&identifier),
+                Some(activation("hmux:turn:9", route))
+            );
+        }
+    }
+
+    #[test]
+    fn a_pane_identifier_an_older_build_wrote_still_opens_its_pane() {
+        let written = serde_json::json!({
+            "activationId": "hmux:turn:9",
+            "paneTarget": { "windowLabel": "main", "desktopId": "desktop-b", "panelId": "agent:codex" },
+        });
+        let identifier = format!(
+            "{PANE_IDENTIFIER_PREFIX}{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&written).expect("json"))
+        );
         assert_eq!(
             decode_activation_identifier(&identifier),
-            Some(NotificationActivation {
-                activation_id: "hmux:turn:9".to_string(),
-                pane_target: target(),
-            })
+            Some(activation("hmux:turn:9", target()))
         );
     }
 
     #[test]
     fn activation_identifier_rejects_foreign_and_oversized_routes() {
         assert_eq!(decode_activation_identifier("foreign:notification"), None);
-        let oversized = NotificationPaneTarget {
-            window_label: Some("main".to_string()),
+        let oversized = NotificationTarget::Pane(NotificationPaneTarget {
             desktop_id: "d".repeat(MAX_ROUTE_FIELD_BYTES + 1),
-            panel_id: "agent:codex".to_string(),
-        };
+            ..pane()
+        });
         assert!(encode_activation_identifier(Some("event"), &oversized).is_err());
+        let NotificationTarget::Conversation(conversation) = message(None) else {
+            unreachable!()
+        };
+        let empty = NotificationTarget::Conversation(NotificationConversationTarget {
+            organization: String::new(),
+            ..conversation
+        });
+        assert!(encode_activation_identifier(Some("event"), &empty).is_err());
         let oversized_event = "e".repeat(MAX_ROUTE_FIELD_BYTES + 1);
         assert!(encode_activation_identifier(Some(&oversized_event), &target()).is_err());
     }
@@ -397,14 +514,10 @@ mod tests {
     #[test]
     fn activation_queue_is_bounded_and_deduplicated() {
         let mut queue = ActivationQueue::default();
-        let activation = |id: &str| NotificationActivation {
-            activation_id: id.to_string(),
-            pane_target: target(),
-        };
-        assert!(queue.push(activation("same")));
-        assert!(!queue.push(activation("same")));
+        assert!(queue.push(activation("same", target())));
+        assert!(!queue.push(activation("same", target())));
         for index in 0..=MAX_ACTIVATIONS {
-            assert!(queue.push(activation(&format!("event-{index}"))));
+            assert!(queue.push(activation(&format!("event-{index}"), target())));
         }
         assert_eq!(queue.order.len(), MAX_ACTIVATIONS);
         assert!(!queue.ids.contains("same"));
@@ -413,20 +526,59 @@ mod tests {
     #[test]
     fn activation_queue_is_consumed_only_by_the_exact_window() {
         let mut queue = ActivationQueue::default();
-        queue.push(NotificationActivation {
-            activation_id: "target-window".to_string(),
-            pane_target: NotificationPaneTarget {
+        queue.push(activation(
+            "target-window",
+            NotificationTarget::Pane(NotificationPaneTarget {
                 window_label: Some("win-notification-click-target".to_string()),
-                ..target()
-            },
-        });
+                ..pane()
+            }),
+        ));
 
-        assert!(queue.pop_for_window("main").is_none());
+        let open = |_: &str| false;
+        assert!(queue.pop_for_window("main", open).is_none());
         assert_eq!(
             queue
-                .pop_for_window("win-notification-click-target")
+                .pop_for_window("win-notification-click-target", open)
                 .map(|activation| activation.activation_id),
             Some("target-window".to_string())
+        );
+    }
+
+    #[test]
+    fn an_activation_whose_window_is_gone_is_opened_by_the_window_that_asks() {
+        let mut queue = ActivationQueue::default();
+        // Sent by a torn-out window that has since closed, and one for main
+        // while main is closed.
+        queue.push(activation("closed-window", message(Some("win-1-0"))));
+        queue.push(activation("main-closed", message(None)));
+        let gone = |label: &str| label == "win-1-0" || label == "main";
+        assert_eq!(
+            queue
+                .pop_for_window("win-2-0", gone)
+                .map(|activation| activation.activation_id),
+            Some("closed-window".to_string())
+        );
+        assert_eq!(
+            queue
+                .pop_for_window("win-2-0", gone)
+                .map(|activation| activation.activation_id),
+            Some("main-closed".to_string())
+        );
+        assert!(queue.pop_for_window("win-2-0", gone).is_none());
+    }
+
+    #[test]
+    fn a_pane_waits_for_its_own_window_also_while_it_is_gone() {
+        let mut queue = ActivationQueue::default();
+        // An agent's alert for a pane in main, clicked while main is closed.
+        queue.push(activation("agent-turn", target()));
+        let main_closed = |label: &str| label == "main";
+        assert!(queue.pop_for_window("win-2-0", main_closed).is_none());
+        assert_eq!(
+            queue
+                .pop_for_window("main", |_| false)
+                .map(|activation| activation.activation_id),
+            Some("agent-turn".to_string())
         );
     }
 

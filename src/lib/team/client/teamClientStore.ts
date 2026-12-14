@@ -18,6 +18,7 @@ import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/
 import { createPeopleReads } from "@/lib/team/client/peopleReads";
 import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import { createRelists, OPENED_MS, RELIST_MS } from "@/lib/team/client/groundRelists";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import { anew, carried, type JoinedList, readJoined } from "@/lib/team/client/joinedList";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
@@ -137,6 +138,7 @@ export function createTeamClientStore(
 		retryMs?: number;
 		busyMs?: number;
 		readMarkMs?: number;
+		relistMs?: number;
 		/** How soon who is in is read again while this app says it gives a
 		 * host that went back what it lost. */
 		sendingMs?: number;
@@ -264,6 +266,7 @@ export function createTeamClientStore(
 		// This device's person was found removed: the workspace is gone here,
 		// and the workspaces are listed again without it.
 		if ("refused" in answer && answer.refused.reason === "removed") void store.refresh();
+		if ("refused" in answer && asked.read === "conversations") relists.after(organization, undefined);
 		if (!("refused" in answer)) {
 			const watch = watching.get(organization);
 			// What came after it was asked; for a read asked before the latest
@@ -277,6 +280,7 @@ export function createTeamClientStore(
 			// The watch asked for the list when those events came; a read from
 			// before the gap asks for it only if it is the list.
 			const acrossGap = !!watch && watch.epoch !== epoch;
+			const again = answer.answer === "conversations" && relists.after(organization, answer.unasked ?? 0);
 			let due: FollowUps | undefined;
 			update(organization, (held) => {
 				const noted = found.reduce(noteChecked, withAnswer(held, answer, asked));
@@ -285,7 +289,7 @@ export function createTeamClientStore(
 				const owed = followUps(taken, since);
 				due = {
 					...owed,
-					conversations: owed.conversations && !(acrossGap && asked.read !== "conversations"),
+					conversations: (owed.conversations && !(acrossGap && asked.read !== "conversations")) || again,
 					// Asked for when the event came, and no older answer is
 					// taken over that one (`peopleReads`); but a read that
 					// first found the host showing another membership asks
@@ -322,15 +326,14 @@ export function createTeamClientStore(
 		const items: Extract<TeamAnswer, { answer: "conversations" }>["items"][number][] = [];
 		let memoryBroken = false;
 		const placeConflicts: FoundPlaceConflict[] = [];
-		const found = (): { checked?: TeamChecked } =>
-			memoryBroken || placeConflicts.length
-				? {
-						checked: {
-							...(memoryBroken ? { memoryBroken } : {}),
-							...(placeConflicts.length ? { placeConflicts } : {}),
-						},
-					}
-				: {};
+		const [unchecked, unasked]: [ConversationId[], number[]] = [[], []]; // Direct ones without a ground (D0 8.3).
+		const found = (): { checked?: TeamChecked; unchecked?: readonly ConversationId[]; unasked?: number } => ({
+			...(memoryBroken || placeConflicts.length
+				? { checked: { ...(memoryBroken ? { memoryBroken } : {}), ...(placeConflicts.length ? { placeConflicts } : {}) } }
+				: {}),
+			...(unchecked.length ? { unchecked } : {}),
+			...(unasked.length ? { unasked: unasked.reduce((all, one) => all + one) } : {}),
+		});
 		let after: ConversationId | undefined;
 		for (let page = 0; page < LIST_PAGES; page += 1) {
 			const answer = await ask(organization, {
@@ -343,6 +346,8 @@ export function createTeamClientStore(
 			items.push(...answer.items);
 			memoryBroken ||= answer.checked?.memoryBroken === true;
 			placeConflicts.push(...(answer.checked?.placeConflicts ?? []));
+			unchecked.push(...(answer.unchecked ?? []));
+			unasked.push(...(answer.unasked ? [answer.unasked] : []));
 			if (answer.next === undefined) {
 				const whole: TeamAnswer = {
 					answer: "conversations",
@@ -609,6 +614,8 @@ export function createTeamClientStore(
 	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
 		const reply = await command(organization, change);
 		await unsent.after(organization, change, reply);
+		if (reply && "reply" in reply && reply.reply === "conversation")
+			relists.opened(organization, () => !!state.workspaces.get(organization)?.listed.has(reply.id));
 		return outcomeOf(reply);
 	};
 	/** A take-down's outcome, as the view takes it. */
@@ -642,6 +649,8 @@ export function createTeamClientStore(
 		intervalMs: options.readMarkMs ?? READ_MARK_MS,
 		maxRetryMs: MAX_RETRY_MS,
 	});
+	const relist = (organization: OrganizationId) => enqueue(organization, { conversations: true, people: false, roots: [] });
+	const relists = createRelists(relist, options.relistMs ?? RELIST_MS, options.relistMs ?? OPENED_MS);
 
 	const store = {
 		getState: () => state,
@@ -697,6 +706,7 @@ export function createTeamClientStore(
 			generation += 1;
 			stopWatching();
 			marks.stop();
+			relists.stop();
 		},
 		/** Lists the workspaces again after a change to who is in, keeping
 		 * what is held: one still listed keeps its state and its watch, one

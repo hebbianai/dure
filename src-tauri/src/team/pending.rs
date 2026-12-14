@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
+use dure_team::conversation::{dm_parties, Conversation, ConversationKind, Visibility};
 use dure_team::frame::ToHost;
 use dure_team::host::{Command, Reply};
 use dure_team::id::{ClientId, DeviceId, PrincipalId, ResourceId};
@@ -405,6 +406,12 @@ impl DeviceClient {
             .map_err(told)?;
         let Some(message) = &message else {
             let answered = self.send_attested(kept, &attested).map_err(told)?;
+            // What the person opened, created or joined is held from now on
+            // as they made it (D0 8.3). Not kept, it is only not a ground:
+            // what they did stands.
+            if let Some(made) = self.made(kept, &command, &answered.document) {
+                let _ = self.remember_own_place(kept, &made);
+            }
             return Ok((answered, said));
         };
         // A post is this device's; an edit or a deletion is of a message
@@ -719,6 +726,36 @@ impl DeviceClient {
             return Ok(None);
         };
         self.send_again(kept, &message, &now).map(Some)
+    }
+
+    /// The place the person made with `command`, as they made it, once the
+    /// host answered it with `reply`: the host gave the id. Only a channel
+    /// can be joined, and it is what it was listed as when they joined it.
+    fn made(&self, kept: &Kept, command: &Command, reply: &Reply) -> Option<Conversation> {
+        let place = |id: &ResourceId, kind, visibility, parties| Conversation {
+            id: id.clone(),
+            kind,
+            visibility,
+            name: None,
+            parties,
+            last_seq: 0,
+            purged_through: 0,
+        };
+        match (command, reply) {
+            (Command::OpenDm { with, .. }, Reply::Conversation { id }) => Some(place(
+                id,
+                ConversationKind::Dm,
+                Visibility::Private,
+                Some(dm_parties(&kept.joined().principal, with)),
+            )),
+            (Command::CreateChannel { visibility, .. }, Reply::Conversation { id }) => {
+                Some(place(id, ConversationKind::Channel, *visibility, None))
+            }
+            (Command::Join { conversation }, Reply::Done) => self
+                .kept_conversation(kept, conversation)
+                .filter(|joined| joined.kind == ConversationKind::Channel),
+            _ => None,
+        }
     }
 
     /// Sends every change kept unsent again, as it went, the one kept first

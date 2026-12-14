@@ -2,7 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SshKeyCheck } from "@/lib/ipc";
 import type { SshConfigScan, SshHostConfig } from "@/types";
-import type { CliHostLookupDependencies } from "./cliHostRegistration";
+import type {
+	CliHostKeyDependencies,
+	CliHostLookupDependencies,
+} from "./cliHostRegistration";
 
 const routeCheck = vi.hoisted(() =>
 	vi.fn(
@@ -58,7 +61,10 @@ async function boot() {
 		scan: vi.fn(async () => scan),
 		registerConfig: vi.fn(routes.registerSshConfigHostDurably),
 		create: vi.fn(lifecycle.createSshHostDurably),
-		checkKey: vi.fn(async (_host: SshHostConfig): Promise<SshKeyCheck | undefined> => undefined),
+		checkKey: vi.fn(
+			async (_host: SshHostConfig, _fingerprint?: string): Promise<SshKeyCheck | undefined> =>
+				undefined,
+		),
 	};
 	return {
 		store,
@@ -231,12 +237,26 @@ describe("CLI SSH registration through the GUI durable owner", () => {
 		const checked = await run.add({ host: "example.test", user: "ec2-user" });
 		expect(checked).toMatchObject({ ok: true, registration: { created: true, trust: unknown } });
 		const saved = run.store.useStore.getState().sshHosts[0];
-		expect(run.deps.checkKey).toHaveBeenCalledWith(saved);
+		expect(run.deps.checkKey).toHaveBeenCalledWith(saved, undefined);
 
 		// An app backend that can't check says nothing about the key.
 		const again = await run.add({ host: "example.test", user: "ec2-user" });
 		expect(again).toMatchObject({ ok: true, registration: { created: false } });
 		expect(again?.registration).not.toHaveProperty("trust");
+	});
+
+	it("passes a fingerprint given on the command line to the key check, and only one ssh-keygen prints", async () => {
+		const fingerprint = `SHA256:${"k".repeat(43)}`;
+		await run.add({ host: "example.test", user: "ec2-user", fingerprint });
+		const saved = run.store.useStore.getState().sshHosts[0];
+		expect(run.deps.checkKey).toHaveBeenCalledWith(saved, fingerprint);
+
+		for (const wrong of ["MD5:12:34", `${fingerprint}=`, 42]) {
+			expect(
+				await run.add({ host: "other.example.test", user: "ec2-user", fingerprint: wrong }),
+			).toMatchObject({ ok: false, error: { code: "invalid_request" } });
+		}
+		expect(run.store.useStore.getState().sshHosts).toHaveLength(1);
 	});
 
 	it("lets only the claiming main window register a Host", async () => {
@@ -290,6 +310,7 @@ describe("CLI read of one registered SSH Host", () => {
 				port: 2222,
 				user: "dure",
 				auth: "key",
+				followsSshConfig: false,
 				keyPath: "~/.ssh/id_vm",
 			},
 		});
@@ -319,7 +340,7 @@ describe("CLI read of one registered SSH Host", () => {
 		});
 	});
 
-	it("names the known_hosts name its connections check the key under", async () => {
+	it("says whether its connections follow its alias, and the known_hosts name they check the key under", async () => {
 		const imported: SshHostConfig = {
 			...host,
 			sshConfigAlias: "vm",
@@ -335,11 +356,18 @@ describe("CLI read of one registered SSH Host", () => {
 		const result = await lookup({ hostId: "host-vm2" }, { hosts });
 		expect(result).toMatchObject({
 			ok: true,
-			host: { sshConfigAlias: "vm", knownHostsName: "vm-trust" },
+			host: {
+				sshConfigAlias: "vm",
+				followsSshConfig: true,
+				knownHostsName: "vm-trust",
+			},
 		});
 		// Dialled as saved, so its key is checked under its address.
 		const dialled = await lookup({ hostId: "host-vm1" }, { hosts });
-		expect(dialled).toMatchObject({ ok: true, host: { sshConfigAlias: "vm" } });
+		expect(dialled).toMatchObject({
+			ok: true,
+			host: { sshConfigAlias: "vm", followsSshConfig: false },
+		});
 		expect(JSON.stringify(dialled)).not.toContain("knownHostsName");
 	});
 
@@ -362,5 +390,72 @@ describe("CLI read of one registered SSH Host", () => {
 		await expect(
 			lookup({ hostId: "host-vm1" }, { claim: vi.fn(async () => false) }),
 		).resolves.toBeNull();
+	});
+});
+
+describe("CLI key check of one registered SSH Host", () => {
+	const host: SshHostConfig = {
+		id: "host-vm1",
+		name: "VM",
+		host: "vm.example.test",
+		port: 2222,
+		user: "dure",
+		auth: "key",
+		secretId: "secret-not-for-the-cli",
+	};
+	const known: SshKeyCheck = {
+		state: "known",
+		fingerprint: `SHA256:${"k".repeat(43)}`,
+		keyType: "ssh-ed25519",
+	};
+
+	async function key(
+		params: Record<string, unknown>,
+		overrides: Partial<CliHostKeyDependencies> = {},
+	) {
+		const { handleCliHostKey } = await import("./cliHostRegistration");
+		return handleCliHostKey(params, "key", {
+			isMainWindow: () => true,
+			claim: vi.fn(async () => true),
+			hosts: () => [host],
+			checkKey: vi.fn(async () => known),
+			...overrides,
+		});
+	}
+
+	it("checks the Host's key again, with a fingerprint where one was given", async () => {
+		const checkKey = vi.fn(async () => known);
+		const result = await key({ hostId: "host-vm1" }, { checkKey });
+		expect(result).toEqual({
+			ok: true,
+			host: expect.objectContaining({ id: "host-vm1", host: "vm.example.test" }),
+			trust: known,
+		});
+		expect(JSON.stringify(result)).not.toContain("secret-not-for-the-cli");
+		expect(checkKey).toHaveBeenCalledWith(host, undefined);
+
+		await key({ hostId: "host-vm1", fingerprint: known.fingerprint }, { checkKey });
+		expect(checkKey).toHaveBeenLastCalledWith(host, known.fingerprint);
+	});
+
+	it("refuses another field, a fingerprint ssh-keygen would not print, or a Host it doesn't have", async () => {
+		const checkKey = vi.fn(async () => known);
+		await expect(key({ hostId: "host-vm1", accept: true }, { checkKey })).resolves.toMatchObject({
+			ok: false,
+			error: { code: "invalid_request" },
+		});
+		await expect(
+			key({ hostId: "host-vm1", fingerprint: "SHA256:short" }, { checkKey }),
+		).resolves.toMatchObject({ ok: false, error: { code: "invalid_request" } });
+		await expect(key({ hostId: "host-missing" }, { checkKey })).resolves.toMatchObject({
+			ok: false,
+			error: { code: "ssh_host_not_found" },
+		});
+		expect(checkKey).not.toHaveBeenCalled();
+	});
+
+	it("lets only the claiming main window answer", async () => {
+		await expect(key({ hostId: "host-vm1" }, { isMainWindow: () => false })).resolves.toBeNull();
+		await expect(key({ hostId: "host-vm1" }, { claim: vi.fn(async () => false) })).resolves.toBeNull();
 	});
 });

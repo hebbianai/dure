@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { requestAppControl } from "./app-control-client.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { INVALID_STRUCTURED_PROJECTION, listedChatConversation } from "./client-registry.mjs";
 import { sessionExitedError } from "./send-target-exited.mjs";
 
 /** The app's refusal of chat input to a provider that exited, and that no
@@ -15,11 +15,8 @@ const PROVIDER_EXITED = "agent_chat_provider_exited";
 export async function sendStructuredAgentInput({
   agent, text, enter, windowLabel, idempotencyKey = randomUUID(), descriptor,
 }) {
-  const profile = agent.interactionProfile;
-  if (!profile || profile.schemaVersion !== 1 || profile.kind !== "structured_protocol" ||
-      !isDureDomainIdV1(profile.backendProfileId) || !isDureDomainIdV1(profile.interactionSessionId)) {
-    throw new Error("The structured interaction projection is invalid; refresh the selected agent.");
-  }
+  const profile = listedChatConversation(agent);
+  if (!profile) throw new Error(INVALID_STRUCTURED_PROJECTION);
   if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(idempotencyKey)) {
     throw new Error("--idempotency-key must contain 1–128 letters, digits, dots, underscores or hyphens.");
   }

@@ -7,7 +7,8 @@ import packageMetadata from "../package.json";
 import { HOLD_MS } from "./holdDrag";
 import { t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
-import type { ConversationEntry, HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
+import type { ConversationEntry } from "./conversationEntryWire";
+import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL } from "./openExternal";
 import { HOLD_DELAY_MS } from "./pressHold";
@@ -648,9 +649,10 @@ vi.mock("@tauri-apps/api/core", () => ({
           },
         });
       case "ssh_conversation_images":
+        // Each by its place, as the phone's reader gives them.
         return Promise.resolve([
-          { hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
-          { hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
+          { index: 0, hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
+          { index: 1, hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
         ]);
       case "hub_agent_chat_timeline":
         return Promise.resolve({
@@ -1265,6 +1267,7 @@ describe("세션 출력 배선", () => {
       session: expect.objectContaining({ session_id: SESSION_ID }),
       conversationId: "server-conversation",
       record: 4096,
+      attached: false,
     });
     expect(invocations.map((entry) => entry.command)).not.toContain("hub_conversation_image");
     expect(root.textContent).toContain("Deploy the fix");

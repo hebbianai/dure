@@ -779,8 +779,10 @@ describe("answering from home", () => {
 			activate?.({ hub, sessionId: "approve-me", answer });
 			await settle();
 		}
-		// Each press read the list once more before giving up.
+		// Each press read the list once more before giving up, from the Hubs
+		// only: the phone's direct census ran once, at startup.
 		expect(native.hubOpen.mock.calls.length).toBe(reads + 4);
+		expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
 		expect(biometric.authenticate).not.toHaveBeenCalled();
 		expect(native.hubAgentApprovalAnswer).not.toHaveBeenCalled();
 		expect(root.textContent).toContain(t("notifications.push.answer.gone"));

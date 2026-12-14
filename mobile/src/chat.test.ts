@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import {
   agentReadiness,
@@ -18,12 +19,14 @@ import {
   sendsNow,
   sendWaits,
   sentPrompt,
+  sentPicturePaths,
   sentPromptSettled,
   SILENT_CLOSES_BEFORE_UPDATE,
   transcriptFailure,
 } from "./chat";
 import type { ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
 import type { RemoteSession } from "./sessions";
+import { t } from "./i18n";
 
 function runtime(overrides: Partial<AgentRuntimeState> = {}): AgentRuntimeState {
   return {
@@ -376,6 +379,30 @@ describe("applyTranscriptAnswer", () => {
     expect(applyTranscriptAnswer(shown(withImage), withImage)).toMatchObject({ kind: "show", changed: false });
   });
 
+  it("repaints when a compaction's summary changes, and keeps one with no text as its row", () => {
+    const summary = transcriptAnswer({
+      entries: [
+        { role: "user", text: "Fix the menu" },
+        { role: "user", text: "", summary: { text: "Summary", automatic: true } },
+        { role: "user", text: "/compact keep the tests", summary: { text: "Kept" } },
+      ],
+    });
+    const previous = shown(summary);
+    const rows = chatRows(previous.entries);
+    expect(rows.map((row) => [row.text, row.summary?.automatic === true, row.summary?.command ?? null])).toEqual([
+      ["Fix the menu", false, null],
+      ["", true, null],
+      ["/compact keep the tests", false, "/compact keep the tests"],
+    ]);
+    const longer = transcriptAnswer({
+      entries: summary.entries?.map((entry, index) =>
+        index === 1 ? { ...entry, summary: { text: "Summary, longer", automatic: true } } : entry,
+      ),
+    });
+    expect(applyTranscriptAnswer(previous, longer)).toMatchObject({ kind: "show", changed: true });
+    expect(applyTranscriptAnswer(shown(longer), longer)).toMatchObject({ kind: "show", changed: false });
+  });
+
   it("falls back to the terminal for remote and non-agent sessions", () => {
     for (const code of ["remote_unsupported", "unsupported_runtime"] as const) {
       expect(
@@ -488,6 +515,45 @@ describe("a sent prompt", () => {
     expect(sentPromptSettled(sent, after)).toBe(true);
   });
 
+  it("settles when the message comes back with a line naming each picture sent with it", () => {
+    const sent = sentPrompt("look", before, 2);
+    const after = shown(
+      transcriptAnswer({
+        entries: [
+          ...before.entries,
+          { role: "user", text: buildPromptWithAttachments("look", ["/home/a/.dure/chat-attachments/phone-1/0-image.png"]) },
+        ],
+        cursor: cursor({ turn_open: true }),
+      }),
+    );
+    expect(sentPromptSettled(sent, after)).toBe(true);
+  });
+
+  it("finds where the computer saved a sent prompt's pictures, in the message that settled it", () => {
+    const picture = { id: "p", mediaType: "image/png" as const, dataB64: "iVBORw0K" };
+    const sent = sentPrompt("look", before, 2, "idle", [picture]);
+    const saved = "/home/a/.dure/chat-attachments/phone-1/0-image.png";
+    const after = shown(
+      transcriptAnswer({
+        entries: [
+          ...before.entries,
+          { role: "user", text: buildPromptWithAttachments("look", ["/elsewhere/0-image.png", "/elsewhere/1-image.png"]) },
+          { role: "user", text: buildPromptWithAttachments("look", [saved]) },
+        ],
+      }),
+    );
+    // Two more messages with its words than when it was sent: which one is its own cannot be told.
+    expect(sentPicturePaths(sent, after)).toBeUndefined();
+    const one = shown(
+      transcriptAnswer({ entries: [...before.entries, { role: "user", text: buildPromptWithAttachments("look", [saved]) }] }),
+    );
+    expect(sentPicturePaths(sent, one)).toEqual([saved]);
+    expect(sentPicturePaths(sentPrompt("look", before, 2), one)).toBeUndefined();
+    expect(sentPicturePaths(sentPrompt("other", before, 2, "idle", [picture]), one)).toBeUndefined();
+    // Settled by its turn, from a read that was behind when it was sent: no message is named.
+    expect(sentPicturePaths(sentPrompt("look", before, 5, "idle", [picture]), one)).toBeUndefined();
+  });
+
   it("remembers that it was written during a turn", () => {
     expect(sentPrompt("Also lint", before, 2, "while_working").whileWorking).toBe(true);
     expect(sentPrompt("Also lint", before, 2, "idle").whileWorking).toBeUndefined();
@@ -571,12 +637,47 @@ describe("chatRows", () => {
       "Read the attached image 1 before starting: /tmp/drop/0-ci.png",
       "Read the attached image 2 before starting: /tmp/drop/1-build.log",
     ].join("\n");
+    // The number the computer puts in front of each file of a message is not its name.
+    const files = [
+      { path: "/tmp/drop/0-ci.png", name: "ci.png", label: "ci.png" },
+      { path: "/tmp/drop/1-build.log", name: "build.log", label: "build.log" },
+    ];
     expect(chatRows([{ role: "user", text }, { role: "user", text: text.split("\n").slice(2).join("\n") }])).toEqual([
-      { role: "user", text: "This is what CI shows", truncated: false, images: [], files: ["0-ci.png", "1-build.log"] },
-      { role: "user", text: "", truncated: false, images: [], files: ["0-ci.png", "1-build.log"] },
+      { role: "user", text: "This is what CI shows", truncated: false, images: [], files },
+      { role: "user", text: "", truncated: false, images: [], files },
     ]);
     // An agent's words are never read as attachments.
     expect(chatRows([{ role: "agent", text }])[0]?.files).toEqual([]);
+    // Files not numbered in order keep their names whole.
+    const kept = buildPromptWithAttachments("see", ["/kept/2024-report.pdf", "/kept/0-notes.txt"]);
+    expect(chatRows([{ role: "user", text: kept }])[0]?.files.map((file) => file.name)).toEqual([
+      "2024-report.pdf",
+      "0-notes.txt",
+    ]);
+  });
+
+  it("gives a file the picture the computer names for its line, and leaves the rest by name", () => {
+    const text = buildPromptWithAttachments("look", ["/a/0-shot.png", "/a/1-build.log", "/a/2-chart.png"]);
+    const [row] = chatRows([{ role: "user", text, attachments: [{ record: 512, index: 2 }] }]);
+    expect(row?.files).toEqual([
+      { path: "/a/0-shot.png", name: "shot.png", label: "shot.png" },
+      { path: "/a/1-build.log", name: "build.log", label: "build.log" },
+      {
+        path: "/a/2-chart.png",
+        name: "chart.png",
+        label: "chart.png",
+        picture: { record: 512, index: 2, attached: true, label: "chart.png" },
+      },
+    ]);
+    // A pasted picture is called by its place among the message's pictures.
+    const pasted = buildPromptWithAttachments("", ["/p/0-image.png", "/p/1-notes.txt", "/p/2-image.jpg"]);
+    expect(chatRows([{ role: "user", text: pasted }])[0]?.files.map((file) => file.label)).toEqual([
+      t("chat.pictures.picture", { n: 1 }),
+      "notes.txt",
+      t("chat.pictures.picture", { n: 2 }),
+    ]);
+    // A computer that names none: every file by name, as before.
+    expect(chatRows([{ role: "user", text }])[0]?.files.every((file) => file.picture === undefined)).toBe(true);
   });
 });
 

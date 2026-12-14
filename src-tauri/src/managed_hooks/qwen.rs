@@ -1,54 +1,15 @@
+//! Qwen Code's managed integration as the app publishes it into its
+//! channel: dure-app renders the files (`managed_hook_integration_v1`) and
+//! `integrations::publish_managed_hook` writes them. These tests run them.
+
 use super::write_owner_only_file;
-use crate::shell_words;
-use dure_app::ProviderRuntimeIntegrationV1;
 use std::path::Path;
 
-const HOOK: &str = include_str!("../../resources/managed-qwen-hook.mjs");
-const EXTENSION: &str = include_str!("../../resources/managed-qwen-extension.mjs");
-
-pub(super) fn publish(
+fn publish(
     control_dir: &Path,
     runtime: &Path,
-) -> std::io::Result<ProviderRuntimeIntegrationV1> {
-    if !runtime.is_absolute() {
-        return Err(std::io::Error::other(
-            "managed Qwen runtime must be absolute",
-        ));
-    }
-    let hook = HOOK.replacen(
-        "\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"",
-        &serde_json::to_string(runtime).map_err(std::io::Error::other)?,
-        1,
-    );
-    write_owner_only_file(
-        control_dir,
-        &control_dir.join("managed-qwen-hook.mjs"),
-        hook.as_bytes(),
-        0o600,
-    )?;
-    write_owner_only_file(
-        control_dir,
-        &control_dir.join("managed-hook-extension.mjs"),
-        include_bytes!("../../resources/managed-hook-extension.mjs"),
-        0o600,
-    )?;
-    write_owner_only_file(
-        control_dir,
-        &control_dir.join("managed-hook-report.mjs"),
-        include_bytes!("../../resources/managed-hook-report.mjs"),
-        0o600,
-    )?;
-    let extension = control_dir.join("managed-qwen-extension.mjs");
-    write_owner_only_file(control_dir, &extension, EXTENSION.as_bytes(), 0o600)?;
-    let launcher = control_dir.join("managed-qwen-launch.sh");
-    let script = format!(
-        "#!/bin/sh\nset -eu\nhook=$(node {})\nexport DURE_QWEN_HOOK_PATH=\"$hook\"\nexec \"$@\"\n",
-        shell_words::quote(&extension.to_string_lossy()),
-    );
-    write_owner_only_file(control_dir, &launcher, script.as_bytes(), 0o700)?;
-    Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
-        path: launcher.to_string_lossy().into_owned(),
-    })
+) -> std::io::Result<dure_app::ProviderRuntimeIntegrationV1> {
+    super::integrations::publish_managed_hook(control_dir, runtime, "qwen-code")
 }
 
 #[cfg(test)]

@@ -1,0 +1,30 @@
+[global]
+    font = Noto Sans CJK KR 11
+    origin = top-right
+    offset = 18x18
+    width = 380
+    notification_limit = 4
+    frame_width = 1
+    frame_color = "#d6d6db"
+    separator_height = 6
+    separator_color = frame
+    corner_radius = 12
+    padding = 12
+    horizontal_padding = 14
+    gap_size = 6
+    markup = full
+    format = "<span size='small' foreground='#5f5f66'>%a</span>\n<b>%s</b>\n%b"
+    show_age_threshold = -1
+    icon_position = off
+[urgency_low]
+    background = "#ffffff"
+    foreground = "#1d1d1f"
+    timeout = 0
+[urgency_normal]
+    background = "#ffffff"
+    foreground = "#1d1d1f"
+    timeout = 0
+[urgency_critical]
+    background = "#ffffff"
+    foreground = "#1d1d1f"
+    timeout = 0

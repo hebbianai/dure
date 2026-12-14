@@ -743,7 +743,9 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 name = "dure-hub-conversation"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "dure-hub-protocol",
+ "dure-private-files",
  "dure-provider-transcript",
  "hmux-client",
 ]
@@ -759,6 +761,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-private-files"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "dure-provider-hooks"
 version = "0.1.0"
 dependencies = [
@@ -770,6 +779,7 @@ dependencies = [
 name = "dure-provider-transcript"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dure-hub-protocol",
  "ruzstd",
  "same-file",
@@ -1193,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-cli"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1203,6 +1213,7 @@ dependencies = [
  "dirs",
  "dure-hub-conversation",
  "dure-hub-protocol",
+ "dure-private-files",
  "dure-provider-transcript",
  "dure-source-control",
  "ed25519-dalek",
@@ -1229,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1254,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "alacritty_terminal",
  "base64 0.23.1",
@@ -1276,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -1286,7 +1297,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "dure-provider-hooks",
  "fs2",
@@ -1312,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -1321,7 +1332,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -1331,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "base64 0.23.1",
  "hmux-client",
@@ -2750,7 +2761,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-core-ghostty"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "cc",
  "flate2",
@@ -2762,14 +2773,14 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "prost",
 ]
 
 [[package]]
 name = "terminal-state-protocol-codegen"
-version = "0.2.121"
+version = "0.2.124"
 dependencies = [
  "prost-build",
  "protoc-bin-vendored",

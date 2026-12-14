@@ -1,6 +1,6 @@
 [package]
 name = "dure-mobile"
-version = "0.1.10"
+version = "0.1.11"
 description = "Dure mobile attach client"
 authors = ["kattpish"]
 edition = "2021"
@@ -135,6 +135,9 @@ tauri-plugin-biometric = "2"
 # extension shares (`shared_config.rs`). NSURL and NSValue (NSNumber): the push
 # key folder is excluded from backup (`push_key.rs`).
 [target.'cfg(target_os = "ios")'.dependencies]
+# Keychain items for the phone's credentials (credential_store.rs).
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSString", "NSError", "NSBundle", "NSDictionary", "NSFileManager", "NSJSONSerialization", "NSURL", "NSValue"] }

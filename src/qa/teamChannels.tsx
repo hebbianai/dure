@@ -362,6 +362,23 @@ export function fixtureActions(
 			}));
 			return { taken: true };
 		},
+		// The person's own changes go back to the host: nothing of theirs is
+		// told any more.
+		signAgain: async (organization) => {
+			const refused = new URLSearchParams(window.location.search).get("qaTeamRefuse");
+			if (refused) return { taken: false, notice: { reason: refused } };
+			let signed = 0;
+			update((snapshot) => ({
+				...snapshot,
+				organizations: snapshot.organizations.map((each) => {
+					if (each.id !== organization || each.restored?.own?.state !== "sign") return each;
+					signed = each.restored.own.changes.length;
+					const { own: _signed, ...restored } = each.restored;
+					return { ...each, restored };
+				}),
+			}));
+			return { taken: true, signed };
+		},
 	};
 }
 

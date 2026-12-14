@@ -24,6 +24,7 @@ import {
   updateSshBackend,
 } from "../cli/lib/backend-install.mjs";
 import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
+import { backendSetupProgress } from "../cli/lib/backend-setup-command.mjs";
 import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
 import { debDataArchive, debInstalledSizeKiB } from "../cli/lib/deb-archive.mjs";
 import {
@@ -528,7 +529,8 @@ describe("dure backend install", () => {
     expect(text).toContain(`Not ready yet on ${HOST.id}`);
     // Signing a provider in on the host is the next step after any install.
     expect(text.split("\n").at(-1)).toBe(
-      "To run agents there, sign a provider in on the host and register it: dure accounts help.",
+      "To run agents there, sign a provider in on its host: dure accounts add PROVIDER --backend vm-1 " +
+        "(see dure accounts help).",
     );
     expect(profiles()).toEqual(["other", "vm-1"]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
@@ -708,6 +710,20 @@ describe("dure backend install", () => {
   });
 });
 
+describe("progress with --json", () => {
+  it("is one JSON line per stage, the package named while it downloads", () => {
+    expect(backendSetupProgress({ stage: "download", name: DEB })).toEqual({
+      schemaVersion: 1,
+      kind: "dure.backend.install.progress",
+      stage: "download",
+      name: DEB,
+    });
+    expect(JSON.stringify(backendSetupProgress({ stage: "check" }))).toBe(
+      '{"schemaVersion":1,"kind":"dure.backend.install.progress","stage":"check"}',
+    );
+  });
+});
+
 describe("dure backend update", () => {
   const data = Buffer.from("the package's data.tar.gz");
   const bytes = debPackage(data);
@@ -832,13 +848,30 @@ describe("dure backend update", () => {
 
   it("refuses while another computer installs there, and changes nothing", async () => {
     const host = linuxHost({
-      install: () => ({ kind: "nonzero", code: 1, stdout: Buffer.from(`${STEP} lock\n`) }),
+      install: () => ({ kind: "nonzero", code: 75, stdout: Buffer.from(`${STEP} lock\n`) }),
     });
     const { run } = computer(host);
 
     const error = await refusal(run());
 
     expect(error.code).toBe("backend_install_host_busy");
+    expect(host.calls).not.toContain("rollback");
+  });
+
+  it("reports a lock step that failed for another reason as a failure, not a busy host", async () => {
+    const host = linuxHost({
+      install: () => ({
+        kind: "nonzero",
+        code: 1,
+        stdout: Buffer.from(`${STEP} lock\nflock: 9: Bad file descriptor\n`),
+      }),
+    });
+    const { run } = computer(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_failed");
+    expect(error.message).toContain("lock step: flock: 9: Bad file descriptor");
     expect(host.calls).not.toContain("rollback");
   });
 

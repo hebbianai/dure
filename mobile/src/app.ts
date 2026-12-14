@@ -75,6 +75,7 @@ import {
   type LaunchScreen,
 } from "./folderBrowserFlow";
 import { describePairingError, pairedNotice } from "./pairingCopy";
+import { forgetEverything } from "./phoneForget";
 import {
   renderCodeEntry,
   renderConfirm,
@@ -120,15 +121,11 @@ import {
   yieldTrayDrawer,
 } from "./sessionScreen";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import {
-  CHAT_TRANSCRIPT_LIMIT,
-  defaultSessionView,
-  offersServerChat,
-  type SessionView,
-} from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerChat, type SessionView } from "./chat";
+import { FALLBACK_TEXT } from "./chatCopy";
 import { queueKey, serverQueueKey } from "./chatQueue";
 import { askByRecord } from "./chatImages";
-import { type ChatController, type ChatViewOptions, createChatView, FALLBACK_TEXT } from "./chatView";
+import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { type AgentChatController, createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { publishTranscriptLift } from "./transcriptLift";
@@ -1038,18 +1035,6 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /**
-   * 저장된 컴퓨터 하나에 붙어 세션 목록을 받는다. 카메라를 열지 않는다.
-   *
-   * 화면을 먼저 바꾸고 붙는다: 붙는 데 몇 초가 걸리고(직결 2초 마감 뒤 릴레이),
-   * 그동안 홈에 머무르면 누른 것이 먹지 않은 것으로 보인다.
-   *
-   * **늦게 온 답은 화면을 빼앗지 않는다.** 이 호출은 최악의 경우 12초가 걸린다
-   * — 직결 마감 2초에 릴레이 페어링 대기 10초. 사용자가 그 사이 뒤로 나가거나
-   * 다른 컴퓨터를 눌렀는데 앞선 답이 도착해서 화면을 갈아끼우면, 폰이 제멋대로
-   * 움직이는 것으로 보인다. 배너도 마찬가지다 — 떠난 화면의 실패 이유를 지금
-   * 보고 있는 화면 위에 띄우면 그건 지금 화면이 실패했다는 말로 읽힌다.
-   */
-  /**
    * 방금 받은 묶음을 화면 쪽 기억에도 반영한다.
    *
    * Rust 가 이미 파일에 썼다. 여기서 한 번 더 두는 이유는 **다음 실행**이 아니라
@@ -1109,6 +1094,7 @@ export function startApp(root: HTMLElement): () => void {
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); },
   });
   const census = sessionCensus.refresh;
+  const readHubs = sessionCensus.hubs;
   /** The last answers of home's recently finished agents, read from their computers. */
   const finalResponses = createFinalResponseReader({
     read: (card, after) => {
@@ -2310,7 +2296,7 @@ export function startApp(root: HTMLElement): () => void {
         },
       }));
       // The row's account line comes from the catalog; ask for it again.
-      if (answer.outcome !== "refused") void census();
+      if (answer.outcome !== "refused") void readHubs();
     } catch (error) {
       updateAccountSheet(sessionId, (current) => ({
         ...current,
@@ -2336,12 +2322,12 @@ export function startApp(root: HTMLElement): () => void {
       refusal = describeError(error);
     }
     try {
-      await census();
+      await readHubs();
       // The computer answers just before it republishes its catalog; when
       // this read came first, the next one carries the change.
-      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await census();
+      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await readHubs();
     } finally {
-      // A full read clears the banner, its own place for a failure, so the
+      // A read clears the banner, its own place for a failure, so the
       // refusal is shown once the reads are done.
       if (refusal !== undefined) setState({ banner: refusal });
     }
@@ -2568,6 +2554,14 @@ export function startApp(root: HTMLElement): () => void {
     }, actions);
   }
 
+  /** A plain report: up for the desktop's 2.5 seconds, then gone on its own. */
+  function report(text: string | Notice): void {
+    setState({ report: text });
+    window.setTimeout(() => {
+      if (!disposed && state.report === text) setState({ report: undefined });
+    }, REPORT_MS);
+  }
+
   /**
    * 방금 뜬 에이전트를 연다.
    *
@@ -2578,17 +2572,9 @@ export function startApp(root: HTMLElement): () => void {
    * 그래도 못 찾으면 목록으로 돌려보내고 그렇게 말한다. 세션 id 는 제공자에
    * 따라 붙는 데 시간이 걸리고, 그동안 빈 터미널을 여는 것보다 낫다.
    */
-  /** A plain report: up for the desktop's 2.5 seconds, then gone on its own. */
-  function report(text: string | Notice): void {
-    setState({ report: text });
-    window.setTimeout(() => {
-      if (!disposed && state.report === text) setState({ report: undefined });
-    }, REPORT_MS);
-  }
-
   async function openStartedAgent(hubId: string, sessionId: string): Promise<void> {
     setState({ screen: { kind: "home" } });
-    await census();
+    await readHubs();
     const hub = state.hubSessions[hubId];
     const session = hub?.sessions.find((candidate) => candidate.session_id === sessionId);
     if (!hub || !session) {
@@ -2689,7 +2675,7 @@ export function startApp(root: HTMLElement): () => void {
       && screen.source.id === activation.hub && screen.session.session_id === activation.sessionId)) return;
     let row = activatedRow(listedRows(), activation);
     if (!row) {
-      await census();
+      await readHubs();
       if (disposed || state.screen !== screen) return;
       row = activatedRow(listedRows(), activation);
     }
@@ -2710,7 +2696,7 @@ export function startApp(root: HTMLElement): () => void {
     let card = activatedApproval(projectedHome().needsYou, activation);
     if (!card) {
       const screen = state.screen;
-      await census();
+      await readHubs();
       if (disposed || state.screen !== screen) return;
       card = activatedApproval(projectedHome().needsYou, activation);
     }
@@ -3543,18 +3529,7 @@ export function startApp(root: HTMLElement): () => void {
       queueMicrotask(() => settingsRow("reset")?.focus());
       return;
     }
-    // This phone forgets everything, not just its hosts. The origin holds only
-    // the app-owned stores (settings, commands, key strip) and no dependency
-    // writes there, so a whole-origin clear is the one authority for "this
-    // phone forgets": it covers the next store without another edit, and a
-    // store an older build left behind too.
-    // `Webview::clear_all_browsing_data()` would do the same from Rust, but it
-    // is fire-and-forget on both platforms and unobservable in jsdom.
-    try {
-      localStorage.clear();
-    } catch {
-      // Private mode or a blocked store: nothing was kept to forget.
-    }
+    forgetEverything();
     setState({
       screen: { kind: "home" },
       hubs: [],
@@ -4270,7 +4245,7 @@ export function startApp(root: HTMLElement): () => void {
       },
       send: ipc.hubAgentApprovalAnswer,
     });
-    if (landed && !disposed) void census();
+    if (landed && !disposed) void readHubs();
   }
 
   /** Whose chat a session screen shows, or none for a terminal-only session. */
@@ -4288,7 +4263,7 @@ export function startApp(root: HTMLElement): () => void {
     key: string,
   ): Pick<
     ChatViewOptions,
-    "fetch" | "send" | "promptWhileWorking" | "backgroundWork" | "answerApproval" | "readImage" | "watch"
+    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch"
   > {
     const { source, session } = screenState;
     if (source.kind === "hub") {
@@ -4314,10 +4289,10 @@ export function startApp(root: HTMLElement): () => void {
                 ),
             }
           : {}),
-        send: (text, prompt) =>
-          ipc.hubAgentPrompt(source.id, target, text, prompt.terminalEpoch, prompt.conversationId),
-        // Only a computer that asks the Host for it is sent a prompt during a turn.
-        promptWhileWorking: (session as Partial<HubProbeSession>).prompt_while_working === true,
+        send: (text, prompt, pictures) =>
+          ipc.hubAgentPrompt(source.id, target, text, prompt.terminalEpoch, prompt.conversationId, pictures),
+        // A prompt during a turn, and pictures, only where the computer takes them.
+        ...hubChatOffers(session as Partial<HubProbeSession>),
       };
     }
     // The server is asked by the exact fence, so it is read from the screen
@@ -4326,8 +4301,8 @@ export function startApp(root: HTMLElement): () => void {
       state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : session;
     return {
       fetch: after => ipc.sshConversationTranscript(source.id, sessionNow(), after, CHAT_TRANSCRIPT_LIMIT),
-      readImage: askByRecord((conversationId, record) =>
-        ipc.sshConversationImages(source.id, sessionNow(), conversationId, record),
+      readImage: askByRecord((conversationId, record, attached) =>
+        ipc.sshConversationImages(source.id, sessionNow(), conversationId, record, attached),
       ),
       send: (text, prompt) =>
         ipc.sshAgentPrompt(source.id, sessionNow(), text, prompt.terminalEpoch, prompt.conversationId),
@@ -4906,7 +4881,9 @@ export function startApp(root: HTMLElement): () => void {
     if (disposed) return;
     await refresh();
     if (disposed) return;
-    if (state.servers.length > 0 || state.hubs.length > 0) await census();
+    if (state.servers.length > 0 || state.hubs.length > 0) void census();
+    // Alerts come from the Hubs: wait for their read only, which joins census's.
+    await readHubs();
     if (disposed) return;
     void syncAlertActions();
     // After the first read, so a tap that launched the app finds its row.

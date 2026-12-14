@@ -380,6 +380,7 @@ impl PreparedControlPlane {
         state.phone_hub.shutdown().await;
         let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
+        state.credential_profiles.sign_ins().shutdown().await;
         state.store.close().await;
 
         runtime.socket.cleanup()?;
@@ -631,21 +632,23 @@ pub async fn prepare_with_agent_conversation_runtimes(
         Arc::new(registry)
     };
     let structured_providers = structured_runtimes.providers();
-    // On a host without a Dure app, the backend publishes Claude's terminal
-    // integration itself. Chat Runs and every route work without it, and
-    // `dure doctor` names the check a failed publication leaves unmet.
-    match provider_extension::publish_backend_claude_integration(
+    // On a host without a Dure app, the backend publishes the providers'
+    // terminal integrations itself. Chat Runs and every route work without
+    // them; `dure doctor` names the check a failed publication leaves unmet
+    // for Claude and Codex, and the backend's log names a provider it left
+    // out.
+    match provider_extension::publish_backend_integrations(
         &options.home,
         &control_plane_executable,
         &hmux_identity.runtime_executable_path,
     ) {
-        Ok(provider_extension::BackendClaudeIntegration::Unavailable(requirement)) => eprintln!(
+        Ok(provider_extension::BackendIntegration::Unavailable(requirement)) => eprintln!(
             "left the managed provider integrations as they are: {}",
             requirement.as_str()
         ),
         Ok(_) => {}
         Err(error) => {
-            eprintln!("could not publish the backend's managed Claude integration: {error}")
+            eprintln!("could not publish the backend's managed integrations: {error}")
         }
     }
     let agent_providers = Arc::new(provider_extension::local_agent_provider_registry(

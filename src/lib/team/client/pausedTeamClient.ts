@@ -7,17 +7,27 @@ import type { TeamRefused } from "@/lib/team/client/contract";
 const OFF: TeamRefused = { refused: { reason: "hosting.off" } };
 const off = async () => OFF;
 
+const pausedClients = new WeakSet<object>();
+
+/** Whether this is the client of team chat turned off. */
+export function isPausedTeamClient(client: object): boolean {
+	return pausedClients.has(client);
+}
+
 export function createPausedTeamClient(client: Pick<TeamClient, "workspaces">): TeamClient {
-	return {
+	const paused: TeamClient = {
 		workspaces: client.workspaces,
 		query: off,
 		command: off,
 		watch: () => () => {},
 		resetMemory: off,
+		signAgain: off,
 		hello: off,
 		unsent: off,
 		tryAgain: off,
 		tryAllAgain: off,
 		takeDown: off,
 	};
+	pausedClients.add(paused);
+	return paused;
 }

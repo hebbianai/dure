@@ -24,6 +24,7 @@ use crate::provider_login_observation::{
     CODEX_CREDENTIAL_FILE, ProviderLoginObservationV1, RegisteredLoginObservationV1, StoredLoginV1,
     file_written_at_ms, keychain_item_written_at_ms,
 };
+use crate::provider_sign_in::ProviderSignIns;
 use dure_provider_profile::claude_login::{self, StoredCredential};
 use marker::{
     new_credential_generation, observe_profile_directory, publish_profile_generation,
@@ -96,6 +97,16 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         dure_provider_profile::PreparedProviderProfileLaunch,
         ProviderCredentialLaunchFailureV1,
     >;
+
+    /// Create `name` in the accounts root, or keep the one there, as the
+    /// desktop app does, and return its path.
+    fn create_profile_directory(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _name: &ProviderCredentialProfileDirectoryNameV1,
+    ) -> Result<PathBuf, ProviderCredentialLaunchFailureV1> {
+        Err(ProviderCredentialProfileErrorV1::Unavailable.into())
+    }
 
     fn prepare_default(
         &self,
@@ -207,6 +218,31 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
                     .unwrap_or("provider_profile_prepare_failed")
             );
             ProviderCredentialLaunchFailureV1::unavailable(check)
+        })
+    }
+
+    fn create_profile_directory(
+        &self,
+        provider_id: &ProviderIdV1,
+        name: &ProviderCredentialProfileDirectoryNameV1,
+    ) -> Result<PathBuf, ProviderCredentialLaunchFailureV1> {
+        let platform_home = self.platform_home.as_deref().ok_or_else(|| {
+            ProviderCredentialLaunchFailureV1::unavailable(
+                "HOME is not set for the backend service".into(),
+            )
+        })?;
+        let suffix = name
+            .as_str()
+            .strip_prefix(&format!("{}-", provider_id.as_str()))
+            .ok_or(ProviderCredentialProfileErrorV1::RequestInvalid)?;
+        dure_provider_profile::create_account_profile_directory_at_app_root(
+            provider_id.as_str(),
+            &self.dure_home,
+            platform_home,
+            suffix,
+        )
+        .map_err(|error| {
+            ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
         })
     }
 
@@ -626,6 +662,7 @@ pub struct ProviderCredentialProfileRegistry<S> {
     store: Arc<S>,
     launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
     listed_sign_ins: ListedSignIns,
+    sign_ins: ProviderSignIns,
 }
 
 impl<S> ProviderCredentialProfileRegistry<S>
@@ -668,7 +705,93 @@ where
             store,
             launch_preparer,
             listed_sign_ins: ListedSignIns::default(),
+            sign_ins: ProviderSignIns::default(),
         }
+    }
+
+    /// The provider sign-ins this backend runs in its profile directories.
+    pub(crate) fn sign_ins(&self) -> &ProviderSignIns {
+        &self.sign_ins
+    }
+
+    /// The names a new sign-in folder is checked against, ignoring case:
+    /// every folder in the accounts root, and each registered login's folder
+    /// and account ID.
+    pub(crate) async fn names_in_use(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Result<Vec<String>, ProviderCredentialProfileErrorV1> {
+        let mut names: Vec<String> = match std::fs::read_dir(self.home.join("accounts")) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return Err(ProviderCredentialProfileErrorV1::Unavailable),
+        };
+        let profiles = self
+            .store
+            .provider_credential_profiles(provider_id)
+            .await
+            .map_err(map_store_error)?;
+        for profile in profiles {
+            if let Some(registration) = self
+                .store
+                .provider_credential_profile(provider_id, &profile.reference_id)
+                .await
+                .map_err(map_store_error)?
+            {
+                names.push(registration.profile_directory_name.as_str().to_owned());
+            }
+            names.push(profile.reference_id);
+        }
+        Ok(names)
+    }
+
+    /// The account ID `name` is registered under, if any.
+    pub(crate) async fn registered_account(
+        &self,
+        provider_id: &ProviderIdV1,
+        name: &ProviderCredentialProfileDirectoryNameV1,
+    ) -> Result<Option<String>, ProviderCredentialProfileErrorV1> {
+        Ok(self
+            .store
+            .provider_credential_profile_for_launch_reference(provider_id, name.as_str())
+            .await
+            .map_err(map_store_error)?
+            .filter(|registration| registration.profile_directory_name == *name)
+            .map(|registration| registration.profile.reference_id))
+    }
+
+    /// Whether `name` is the account ID of a login registered in another
+    /// folder.
+    pub(crate) async fn names_another_folder(
+        &self,
+        provider_id: &ProviderIdV1,
+        name: &ProviderCredentialProfileDirectoryNameV1,
+    ) -> Result<bool, ProviderCredentialProfileErrorV1> {
+        Ok(self
+            .store
+            .provider_credential_profile(provider_id, name.as_str())
+            .await
+            .map_err(map_store_error)?
+            .is_some_and(|registration| registration.profile_directory_name != *name))
+    }
+
+    /// Creates `name` in the accounts root, or keeps it, and prepares it as a
+    /// launch on it would be: the environment returned is that launch's. A
+    /// folder that holds a session's own copies is refused here.
+    pub(crate) fn prepare_sign_in_directory(
+        &self,
+        provider_id: &ProviderIdV1,
+        name: &ProviderCredentialProfileDirectoryNameV1,
+    ) -> Result<ProviderStateEnvironment, ProviderCredentialLaunchFailureV1> {
+        let directory = self
+            .launch_preparer
+            .create_profile_directory(provider_id, name)?;
+        Ok(self
+            .launch_preparer
+            .prepare(provider_id, &directory)?
+            .into_environment())
     }
 
     pub(crate) async fn register(

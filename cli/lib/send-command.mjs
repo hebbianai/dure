@@ -1,4 +1,6 @@
-import { agentDisplayName, agentsInSession, qualifiedAgentName } from "./client-registry.mjs";
+import {
+  INVALID_STRUCTURED_PROJECTION, agentDisplayName, agentsInSession, listedChatConversation, qualifiedAgentName,
+} from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
@@ -7,8 +9,11 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
 import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { callerRunName } from "./run-agent-selection.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
-import { findUnlistedTarget, sendToUnlistedTarget } from "./send-unlisted-target.mjs";
+import { findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -27,7 +32,8 @@ Options:
   --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) for unsubmitted user input to clear
   --ignore-draft         Write even while the terminal holds unsubmitted user input or an
                          open question, approval prompt or dialog (the text answers it)
-  --track                Send through the durable inbox; retain a private message tracking file
+  --track                Send through the durable inbox, or a Chat agent's conversation; retain
+                         a private message tracking file
   --from NAME            Add a self-chosen label to the dure send header (up to 64 characters)
   --replaces KEY         Let this tracked message replace your older unread one with the same
                          KEY (up to 64 characters), such as a status you keep updating
@@ -47,15 +53,16 @@ own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.
 Unregistered Sessions are inspected through Hmux and input is fenced to that generation.
 An Agent that the app's list does not name, such as one on a backend without the app, is
-found in its backend's own records by Run name, Agent ID or Run operation ID. Of the Runs
-that share a name, only Agents that exist now count, and the rule above for a name several
-projects share applies. A terminal Agent takes the text in the Session its backend runs it
-in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
+found in its backend's own records by Run name, project/name (the project's name as dure
+projects list shows it), Agent ID or Run operation ID. Of the Runs that share a name, only
+Agents that exist now count, and the rule above for a name several projects share applies.
+A terminal Agent takes the text in the Session its backend runs it in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
 conversation through its backend, never in that runtime's terminal, and the receipt reports
 sent, steered or queued only when the backend confirms it; --no-enter and --window-label
-need the app, and --track refuses a Chat agent found by Run name, Agent ID or operation
-ID, since its conversation has no inbox. A repeated send with the same --idempotency-key
-is not delivered twice.
+need the app. Such a Chat agent whose runtime is dormant, as after idle hibernation, is
+woken through its backend's runtime wake first, with or without --track; if the backend
+does not wake it, nothing is sent and the error names why and what to do next. A stopped
+Agent is refused. A repeated send with the same --idempotency-key is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent.
@@ -86,7 +93,10 @@ which holds every guarded send until a program reports again or the terminal res
 dure enter waits for the same guard before its Enter, and dure send-keys before each
 Enter, which it writes as one guarded write with the keys before it.
 Every send starts with a header the CLI builds: "[dure send · from AGENT] " when it runs
-inside a registered Agent's managed Session, or "[dure send · unregistered] " otherwise.
+for an Agent, in that Agent's managed Session or a Chat agent's tool shell, or
+"[dure send · unregistered] " otherwise. AGENT is the name the app's Agent list shows or,
+where no app lists Agents, as on a backend without the app, the name of the Run that
+started the Agent, when its backend has one.
 There is no option to leave it off. --from adds " · label NAME" inside the header; NAME
 is chosen by the sender. A tracked message carries the header as its title and keeps its
 body exact. A provider command such as "/compact" (input whose first word is /name, as the
@@ -94,7 +104,13 @@ chat composer reads it) is sent exactly as written, without the header, and cann
 The header marks input that an agent or script sent through dure send. It is not a
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
-Tracked messages require a managed Session and support 'dure wait --message <receiptPath>'.
+Tracked messages require a managed Session or a Chat agent, and support
+'dure wait --message <receiptPath>'. A tracked message to a Chat agent is its conversation
+input, headed as without --track and sent through the backend it runs on, which the app's
+list names for an Agent it lists; nothing is sent when that backend cannot be reached or
+the conversation there is not the one the list shows. Its receipt names the input
+(inputId) and the tracking file, and 'dure wait --message' follows it until a turn takes it
+up, or reports that it was dropped. What follows about the inbox applies to the others.
 A current backend also records who sent a tracked message: the Agent the backend resolves
 from the Session the CLI runs in, and the --from label apart from it. Like the header,
 neither is an authenticated identity. When that
@@ -102,16 +118,18 @@ Agent sends the same title and text again before the target reads the first, the
 copy stays in the inbox and the newest takes over its held wake. --replaces KEY does the
 same for any text: the newest message with that KEY from the same Agent and label takes
 over the held wake of the older unread one, which stays in the inbox, still readable. It
-needs a tracked message and a backend that records replace keys; otherwise nothing is
-sent. A label alone, or a send from outside an Agent's Session, never replaces.
+needs a tracked message in an inbox, which a Chat agent's conversation is not, and a
+backend that records replace keys; otherwise nothing is sent. A label alone, or a send
+from outside an Agent's Session, never replaces.
 Tracked send cannot be combined with --no-enter, --idempotency-key, --window-label,
 --draft-wait or --ignore-draft, which apply only to terminal input.
 An Agent whose Run was started with 'dure run --send-delivery inbox' takes dure send only
 through its durable inbox: every send to it is a tracked message, as with --track. Those
 terminal-only options and provider commands such as /compact are refused for it, a target
-without an inbox refuses, and nothing falls back to terminal input. Before each send without
---track, the CLI reads the target's Run records from its backend; if it cannot, nothing is
-sent. The choice belongs to the Run and nothing changes it later. dure send-keys still
+without an inbox refuses, a Chat agent also with --track, and nothing falls back to terminal
+input. Before each send without --track, and each tracked send to a Chat agent, the CLI
+reads the target's Run records from its backend; if it cannot, nothing is sent. The choice
+belongs to the Run and nothing changes it later. dure send-keys still
 writes keys to a terminal.
 When the target's wake is held (unsubmitted input or a turn in progress), the output says
 why; --json reports it as diagnostic. The message stays in the inbox; do not resend.
@@ -293,7 +311,10 @@ export function formatDelivery(agent, input, opts) {
     return `Message accepted: ${input.receipt.interactionId}\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
-    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}\n`;
+    const woke = input.receipt.woke ? " after waking it" : "";
+    const track = input.receipt.receiptPath
+      ? `Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n` : "";
+    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}${woke}\n${track}`;
   }
   const recordId = input?.receipt?.submit?.recordId ?? input?.receipt?.text?.recordId;
   const receipt = recordId ? ` · receipt ${recordId}` : "";
@@ -310,37 +331,48 @@ function printDelivery(agent, input, opts) {
 /** Whether a send goes through the durable inbox: an explicit --track, or a
  * target whose Run chose inbox delivery when it started (send-delivery.mjs).
  * That choice never falls back to terminal input: what has no inbox form is
- * refused, and so is a send whose target's choice cannot be read. */
+ * refused, and so is a send whose target's choice cannot be read. A Chat agent
+ * has no inbox: what needs one is refused, tracked or not, and otherwise
+ * --track sends it conversation input, tracked there (chat-input-tracking.mjs). */
 async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendDelivery }) {
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
-  // A Chat agent found by Run name, Agent ID or operation ID has no Session,
-  // so no inbox for a tracked message to open in.
-  const noInbox = Boolean(agent.chat && !agent.runtimeBinding);
-  const tracked = track ? "--track" : replaces ? "--replaces" : null;
-  if (tracked && noInbox) {
+  const chat = typeof agent !== "string" && agent.chat === true;
+  if (chat && replaces) {
     return { refusal: `${name} is a Chat agent: dure send reaches it through its conversation, which has no ` +
-      `inbox for ${tracked}. Send without ${tracked}; dure transcript ${agent.id} shows the conversation. ` +
+      `inbox for --replaces. Send without --replaces; dure transcript ${agent.id} shows the conversation. ` +
       "Nothing was sent." };
   }
-  if (track) return { inbox: true };
+  if (track && !chat) return { inbox: true };
   let delivery;
   try {
     delivery = await sendDelivery(agent);
   } catch (error) {
-    // --track needs the same backend, so only a readable backend leaves it open.
+    // --track to an inbox needs the same backend, so only a readable backend
+    // leaves it open; a Chat agent's --track reads the same choice.
     if (isSendBackendUnavailable(error)) return { refusal: error.message };
     return { refusal: `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
-      (noInbox ? "Retry." : "Retry, or send with --track.") };
+      (chat ? "Retry." : "Retry, or send with --track.") };
   }
-  if (delivery !== "inbox") return { inbox: false };
+  if (delivery !== "inbox") return { inbox: false, chatTracked: chat && track };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
-  if (noInbox) return { refusal: `${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.` };
+  if (chat) return { refusal: `${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.` };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
   if (parseSlashCommandDraft(text)?.name) {
     return { refusal: `${reason}; a provider command such as /compact runs only as terminal input. Nothing was sent.` };
   }
   process.stderr.write(`${name} takes dure send only through its durable inbox; sending a tracked message.\n`);
   return { inbox: true };
+}
+
+/** The Agent the app's list names, as dure send reaches it: `{ agent }`, or
+ * `{ refusal }`. One the list carries with an interaction profile is a Chat
+ * agent here (`chat: true`), as one its backend found is
+ * (send-unlisted-target.mjs); a profile that is not a whole Chat profile
+ * reaches nothing, tracked or not. */
+function listedSendTarget(listed) {
+  if (typeof listed === "string" || listed.interactionProfile == null) return { agent: listed };
+  return listedChatConversation(listed) ? { agent: { ...listed, chat: true } }
+    : { refusal: `${INVALID_STRUCTURED_PROJECTION} Nothing was sent.` };
 }
 
 /** After a restart or account switch the app-written registry can still name
@@ -369,12 +401,40 @@ async function successorAfterExit(error, agent, opts, findSuccessor) {
   return found;
 }
 
+/** How long each backend read that names the sender may take. */
+const SENDER_LOOKUP_DEADLINE_MS = 2500;
+
+/** The Agent the dure send header names as the sender: the one the app's list
+ * shows for the Agent this CLI runs for (callerClaim) or the Session it runs
+ * in. Where no app lists any Agent, as on a backend without the app, it is the
+ * name of the Run that started that Agent in its backend's records. None
+ * outside an Agent, or when neither can say; that never stops a send. The
+ * header marks agent-originated input and is not an authenticated identity. */
+async function senderName({ registry, environment, targetBackend, requestBackend }) {
+  const claim = callerClaim(environment);
+  const agents = Array.isArray(registry?.agents) ? registry.agents : [];
+  const byId = claim?.agentId ? agents.filter((entry) => entry.id === claim.agentId) : [];
+  const listed = byId.length ? byId : agentsInSession(registry, environment.HMUX_SESSION_ID);
+  if (listed.length) return listed.length === 1 ? agentDisplayName(listed[0]) : undefined;
+  if (!claim || agents.length) return undefined;
+  let backend;
+  try {
+    // The CLI runs where its caller runs, so the caller's backend is the local one.
+    backend = await targetBackend(claim.agentId ?? claim.session.sessionId);
+  } catch {
+    return undefined;
+  }
+  if (!backend?.profile || backend.error) return undefined;
+  const bounded = { ...backend, transportOptions: { ...backend.transportOptions, deadlineMs: SENDER_LOOKUP_DEADLINE_MS } };
+  return await callerRunName({ environment, backend: bounded, requestBackend }) ?? undefined;
+}
+
 export async function runSendCommand(
   args,
   {
-    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, requestBackend, sendTracked,
+    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, sendTracked,
     sendDelivery, findSuccessor, sendToClient = sendToClientOutbox, fail,
-    environment = process.env,
+    requestBackend = performBackendProfileRequest, environment = process.env,
   },
 ) {
   if (args[0] === "--help" || args[0] === "-h") {
@@ -408,7 +468,10 @@ export async function runSendCommand(
   const opts = parseOptions(remaining.filter((arg, index) => !(arg === "--track" && (terminator < 0 || index < terminator))));
   opts.draftGuard = guard.draftGuard;
   const terminalOnly = terminalOnlyOptions(opts, guard);
-  if (track && terminalOnly.length) return fail(inboxRefusal("--track delivers through the durable inbox", terminalOnly));
+  if (track && terminalOnly.length) {
+    return fail(`--track sends a message that is always submitted and followed by its tracking file; ` +
+      `${terminalOnly.join(", ")} ${terminalOnly.length === 1 ? "applies" : "apply"} only to untracked input. Nothing was sent.`);
+  }
   if (source !== undefined && opts.rest.length > 1) {
     return fail("Choose exactly one input source: argv text, --file, or --stdin");
   }
@@ -431,25 +494,20 @@ export async function runSendCommand(
   const found = typeof listed === "string"
     ? await findUnlistedTarget(listed, opts, { backend: await targetBackend(listed), requestBackend, environment })
     : null;
-  if (found?.refusal) return fail(found.refusal);
-  const agent = found ? found.agent : listed;
-  if (typeof agent !== "string" && !agent.chat && opts.workspace &&
+  const selected = found ?? listedSendTarget(listed);
+  if (selected.refusal) return fail(selected.refusal);
+  const { agent } = selected;
+  // A Chat agent its backend found was looked up with --workspace, if given;
+  // any other Agent must run its Session there.
+  if (typeof agent !== "string" && !found?.agent.chat && opts.workspace &&
       opts.workspace !== agent.runtimeBinding?.workspaceId) {
     return fail("--workspace does not match the selected Agent session");
   }
-  // The header names the registered Agent whose Session runs this CLI, or
-  // none; it marks agent-originated input and is not an authenticated identity.
-  // An inbox message carries it as its title and keeps its body exact.
-  const senders = agentsInSession(registry, environment.HMUX_SESSION_ID);
-  const header = formatDureSendHeader({
-    agentName: senders.length === 1 ? agentDisplayName(senders[0]) : undefined,
-    label: sender,
-  });
   const route = await deliveryRoute({
     track, replaces: replaceKey !== undefined, agent, text, terminalOnly, sendDelivery,
   });
   if (route.refusal) return fail(route.refusal);
-  const { inbox } = route;
+  const { inbox, chatTracked = false } = route;
   if (replaceKey !== undefined && !inbox) {
     return fail("--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
   }
@@ -458,6 +516,12 @@ export async function runSendCommand(
   if (command && sender !== undefined) {
     return fail("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
+  // An inbox message carries the header as its title and keeps its body
+  // exact; a provider command goes without one.
+  const header = command ? undefined : formatDureSendHeader({
+    agentName: await senderName({ registry, environment, targetBackend, requestBackend }),
+    label: sender,
+  });
   opts.messageTitle = header;
   // A tracked message also names its sender as data: the backend resolves the
   // Session to its Agent, and keeps the label and replace key apart from it.
@@ -487,9 +551,11 @@ export async function runSendCommand(
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
     return fail("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
-  if (found) {
-    const sent = await sendToUnlistedTarget(agent, text, opts, {
-      backend: await targetBackend(agent), requestBackend, sendExactSession,
+  // A target its backend found takes the text there, and so does a tracked
+  // message to any Chat agent; the app carries the rest.
+  if (found || chatTracked) {
+    const sent = await sendThroughBackend(agent, text, { ...opts, track: chatTracked }, {
+      backend: await targetBackend(agent), requestBackend, sendExactSession, environment,
     });
     if (sent.refusal) return fail(sent.refusal);
     printDelivery(sent.agent, sent.input, opts);

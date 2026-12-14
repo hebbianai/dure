@@ -544,7 +544,9 @@ pub(crate) async fn notification_click_qa_begin(
         &format!("Click this notification to verify run {}", &run_id[..12]),
         None,
         Some(&journal.event_id),
-        Some(&journal.pane_target),
+        Some(&crate::desktop_notification::NotificationTarget::Pane(
+            journal.pane_target.clone(),
+        )),
     );
     #[cfg(not(target_os = "macos"))]
     let dispatch: Result<(), String> = Err("notification click QA requires macOS".into());

@@ -211,7 +211,9 @@ describe("sessionAccountChoices", () => {
 					window: "weekly",
 					resetsIn: "1d 2h",
 				},
-				{ name: "seven_day_lantern", usedPercent: 7 },
+				// A window Dure does not know goes without a name: the phone
+				// says it in its own words, never the response's identifier.
+				{ usedPercent: 7 },
 			],
 		});
 	});

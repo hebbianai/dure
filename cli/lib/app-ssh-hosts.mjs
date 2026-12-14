@@ -1,7 +1,12 @@
 // What the CLI says about setting up a server through the Dure app's SSH host
-// list. The desktop app owns that list: `dure client host add` adds to it, and
-// every `--host` that takes an app SSH host ID reads from it through the
-// running app.
+// list, and the `dure client host` commands. The desktop app owns that list:
+// `dure client host add` adds to it, and every `--host` that takes an app SSH
+// host ID reads from it through the running app.
+
+import { AppControlClientError, appCapabilityFeature } from "./app-control-client.mjs";
+import {
+  boundedIdentity, boundedPath, humanReceiptIdentity, invalidRequest, readCommandTail,
+} from "./client-command-tail.mjs";
 
 const ADD_COMMAND =
   "dure client host add <SSH_CONFIG_ALIAS> (or --hostname HOST --user USER)";
@@ -11,9 +16,12 @@ export const APP_SSH_HOST_ID_SOURCE =
   `<APP_SSH_HOST_ID> is the host.id that ${ADD_COMMAND} prints, ` +
   "or a host in the Dure app's SSH hosts screen.";
 
-/** What comes after a backend runs on the server. */
-export const PROVIDER_SIGN_IN_NEXT =
-  "To run agents there, sign a provider in on the host and register it: dure accounts help.";
+/** What comes after a backend runs on the server: signing a provider in on
+ * its host, from this computer. */
+export function providerSignInNext(backendId = "ID") {
+  return `To run agents there, sign a provider in on its host: dure accounts add PROVIDER --backend ${backendId} ` +
+    "(see dure accounts help).";
+}
 
 /** The `dure --help` section that groups the commands that set up a server. */
 export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app on this computer; it keeps the SSH host list):
@@ -21,6 +29,8 @@ export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app o
   dure client host add --hostname HOST --user USER [--port PORT] [--identity-file PATH]
                                       Add an SSH host to the app; prints the host.id that --host takes
                                       and whether the server's host key is trusted
+  dure client host key <APP_SSH_HOST_ID> [--fingerprint SHA256:...] [--json]
+                                      Check that host's key again; --fingerprint as for host add
   dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
                                       Install this release's backend on that Linux host and add profile ID
   dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
@@ -28,26 +38,131 @@ export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app o
   dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]
                                       Add an app project, on that host with --host; creates no pane or worktree`;
 
-/** What `dure client --help` says about `host add`. */
+/** What `dure client --help` says about `host add` and `host key`. */
 export const CLIENT_HOST_ADD_HELP = `Host add uses the app's durable SSH registration, so it needs the app running on this computer.
 The returned host.id works with --host here and with dure profiles add and dure backend install.
 An alias imports ~/.ssh/config. Explicit destinations use a key file or normal SSH authentication.
 registration.trust says whether the server's host key is trusted: known, unknown, changed or
 unchecked, with the fingerprint it showed to a handshake that logs in to nothing. Its advice is
-for the person, with their one-time command for an unknown key; never accept a key yourself.
+for the person, with their one-time command for an unknown key. Host key checks a registered
+host the same way and prints trust.
+--fingerprint SHA256:... trusts the server's key if it is exactly that one, nothing is on file
+for it, and Dure has never checked, connected to or shown that host on this computer. Pass one
+the person or the server's provider gave, on the first host add: afterwards, and for a
+fingerprint Dure printed, a person accepts the key. trust.given says what became of it; any
+outcome but accepted or alreadyTrusted exits 1. The key is kept in Dure's own known_hosts,
+never in ~/.ssh.
 Registration creates no session. The first terminal open installs Hmux if it is missing.`;
 
 const KEY_CHECK_STATES = new Set(["known", "unknown", "changed", "unchecked"]);
+const GIVEN_OUTCOMES = new Set([
+  "accepted", "alreadyTrusted", "mismatch", "shownBefore", "replaced", "notUnknown", "refused",
+]);
 const UPDATE_FOR_KEY_CHECK = "This Dure app does not check a host's key when it adds it; update it.";
-const ASK_THE_PERSON = "  Ask the person to do this; an agent never accepts a host key itself.";
+const ASK_THE_PERSON =
+  "  Ask the person to do this. A fingerprint Dure printed is never taken from --fingerprint.";
+const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
-/** The key check a `host add` receipt carries, or `unchecked` from an app
- * that sent none this CLI reads. */
-export function hostKeyCheck(trust) {
+/** The key check a receipt carries, or `unchecked` from an app that sent none
+ * this CLI reads. For a `fingerprint` given, what became of it, which says
+ * nothing was trusted where the app did not say. */
+function hostKeyCheck(trust, fingerprint) {
   const said = trust?.state === "known" ? trust.fingerprint : trust?.advice;
-  return KEY_CHECK_STATES.has(trust?.state) && typeof said === "string"
+  const check = KEY_CHECK_STATES.has(trust?.state) && typeof said === "string"
     ? trust
     : { state: "unchecked", advice: UPDATE_FOR_KEY_CHECK, detail: null };
+  if (fingerprint === undefined) return check;
+  const given = trust?.given;
+  return {
+    ...check,
+    given: given?.fingerprint === fingerprint && GIVEN_OUTCOMES.has(given.outcome) && typeof given.advice === "string"
+      ? given
+      : { fingerprint, outcome: "refused", advice: "The Dure app did not say what became of the fingerprint, so nothing was trusted." },
+  };
+}
+
+/** `dure client host add` or `dure client host key`, as a request to the app. */
+export function parseHostCommand(action, tail) {
+  const fingerprint = (value) => {
+    if (value === undefined) return {};
+    if (!FINGERPRINT.test(value)) {
+      throw invalidRequest("--fingerprint takes the key's SHA256 fingerprint as ssh-keygen -l prints it: SHA256: and 43 characters.");
+    }
+    return { fingerprint: value };
+  };
+  const values = new Map([["--fingerprint", "fingerprint"]]);
+  const flags = new Map([["--json", "json"]]);
+  if (action === "key") {
+    const { options, target } = readCommandTail(tail, { values, flags, optionLabel: "client host key" });
+    const body = { hostId: boundedIdentity(target, "SSH host ID"), ...fingerprint(options.fingerprint) };
+    return { domain: "host", action, path: "/ssh/hosts/key", body, advice: APP_SSH_HOST_ADVICE };
+  }
+  for (const [flag, key] of [["--hostname", "host"], ["--user", "user"], ["--port", "port"],
+    ["--identity-file", "keyPath"], ["--name", "name"]]) values.set(flag, key);
+  const { options, target } = readCommandTail(tail, { values, flags, optionLabel: "client host add" });
+  const body = {};
+  if (target !== undefined) {
+    if (["host", "user", "port", "keyPath"].some((key) => options[key] !== undefined)) {
+      throw invalidRequest("Choose an SSH config alias or explicit connection options, not both.");
+    }
+    body.sshConfigAlias = boundedIdentity(target, "SSH config alias");
+  } else {
+    body.host = boundedIdentity(options.host, "hostname");
+    body.user = boundedIdentity(options.user, "user");
+    if (options.port !== undefined) {
+      if (!/^\d+$/.test(options.port) || Number(options.port) < 1 || Number(options.port) > 65535) {
+        throw invalidRequest("port must be an integer from 1 to 65535.");
+      }
+      body.port = Number(options.port);
+    }
+    if (options.keyPath !== undefined) body.keyPath = boundedPath(options.keyPath);
+  }
+  if (options.name !== undefined) body.name = boundedIdentity(options.name, "name");
+  return { domain: "host", action, path: "/ssh/hosts/add", body: { ...body, ...fingerprint(options.fingerprint) }, advice: APP_SSH_HOST_ADVICE };
+}
+
+/** Refuses a host command the running app can't do, before asking it: an
+ * app that would ignore a fingerprint must never seem to have checked it. */
+export function requireHostCapability(command, descriptor) {
+  if (!descriptor) return;
+  const required = command.action === "key" ? "key_v1"
+    : command.body.fingerprint !== undefined ? "given_fingerprint_v1" : null;
+  if (!descriptor.capabilities?.includes("ssh_hosts.add_v1")) {
+    throw new AppControlClientError("client_capability_missing", "Update the running Dure app; ssh_hosts.add_v1 is required.");
+  }
+  if (required && !appCapabilityFeature(descriptor, "ssh_hosts.add_v1", required)) {
+    const what = required === "key_v1" ? "check a registered host's key" : "take a host key fingerprint";
+    throw new AppControlClientError("client_capability_missing", `Update the running Dure app; it can't ${what}.`);
+  }
+}
+
+/** The report of a host command, from the app's answer `member`. */
+export function hostReport(command, member) {
+  const fingerprint = command.body.fingerprint;
+  if (command.action === "key") {
+    if (member.ok !== true || member.host?.id !== command.body.hostId) {
+      throw new AppControlClientError("client_response_invalid", "The Dure app answered about another SSH host.");
+    }
+    return { kind: "dure.client_host.key", action: "key", host: member.host, trust: hostKeyCheck(member.trust, fingerprint) };
+  }
+  if (!humanReceiptIdentity(member.host?.id) || member.persisted !== true || typeof member.created !== "boolean") {
+    throw new AppControlClientError("client_response_invalid", "Dure SSH host registration receipt is invalid; inspect the app before registering again.");
+  }
+  return { kind: "dure.client_host.add", action: "add", registration: { ...member, trust: hostKeyCheck(member.trust, fingerprint) } };
+}
+
+/** 1 where a fingerprint was given and not taken. The host is added all the
+ * same: the receipt says what is missing. */
+export function hostExitCode(report) {
+  const given = (report.registration ?? report).trust?.given?.outcome;
+  return given === undefined || given === "accepted" || given === "alreadyTrusted" ? 0 : 1;
+}
+
+/** A host command's report as text. */
+export function formatHostReport(report) {
+  return report.kind === "dure.client_host.add"
+    ? formatHostRegistration(report.registration)
+    : formatHostKey(report);
 }
 
 /** Text from the app, on one terminal line. */
@@ -55,16 +170,26 @@ const printable = (text) => String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g
 
 /** The `host add` receipt as text: the Host's ID and what its key check found.
  * What a route printed is quoted apart from Dure's own words. */
-export function formatHostRegistration({ host, created, trust }) {
+function formatHostRegistration({ host, created, trust }) {
+  const added = `✓ SSH host ${created ? "registered" : "already registered"} → ${printable(host.id)}`;
+  return [added, ...trustLines(trust)].join("\n");
+}
+
+function formatHostKey({ host, trust }) {
+  return [`SSH host ${printable(host.id)}:`, ...trustLines(trust)].join("\n");
+}
+
+function trustLines(trust) {
   const key = trust.fingerprint ? ` (${printable(trust.keyType)} ${printable(trust.fingerprint)})` : "";
+  const taken = trust.given && (trust.given.outcome === "accepted" || trust.given.outcome === "alreadyTrusted");
   return [
-    `✓ SSH host ${created ? "registered" : "already registered"} → ${printable(host.id)}`,
     trust.state === "known"
       ? `  Its host key is trusted${key}.`
       : `  Host key ${trust.state}${key}: ${printable(trust.advice)}`,
     ...(typeof trust.detail === "string" ? [`  The route said: ${JSON.stringify(printable(trust.detail))}`] : []),
+    ...(trust.given ? [`${taken ? "✓" : "✗"} --fingerprint ${printable(trust.given.outcome)}: ${printable(trust.given.advice)}`] : []),
     ...(trust.state === "unknown" || trust.state === "changed" ? [ASK_THE_PERSON] : []),
-  ].join("\n");
+  ];
 }
 
 const OPEN_THE_APP =

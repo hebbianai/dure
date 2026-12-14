@@ -138,8 +138,8 @@ describe("dure send to an Agent whose Run chose inbox delivery", () => {
     expect(c.sendDelivery).not.toHaveBeenCalled();
     expect(c.sendTracked).toHaveBeenCalledTimes(1);
     await runSendCommand(["worker", "--track", "--window-label", "main", "--ignore-draft", "hello"], c);
-    expect(c.failures).toEqual(["--track delivers through the durable inbox; --window-label, --ignore-draft " +
-      "apply only to terminal input. Nothing was sent."]);
+    expect(c.failures).toEqual(["--track sends a message that is always submitted and followed by its tracking " +
+      "file; --window-label, --ignore-draft apply only to untracked input. Nothing was sent."]);
     expect(c.sendTracked).toHaveBeenCalledTimes(1);
   });
 });

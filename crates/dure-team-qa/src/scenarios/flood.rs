@@ -8,6 +8,7 @@ use super::{Watcher, answered, ask_hello, retrying};
 use crate::device::Device;
 use crate::report::Report;
 use crate::under_test::{HostUnderTest, Member};
+use dure_hub_client::HubAddress;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
@@ -63,7 +64,7 @@ pub fn run(host: &dyn HostUnderTest, flood: Flood) -> Report {
         // keeps strangers for as long as it keeps anyone silent turns every
         // member away until then, and would let them in right after.
         let by = Instant::now() + clocks.pre_auth * 5 / 6;
-        let strangers = Strangers::start(host, flood);
+        let strangers = Strangers::start(host.team_address(), clocks.frame, flood);
         let settled = strangers.settle(by);
         let tries: Vec<_> = members
             .iter()
@@ -117,8 +118,8 @@ fn reach(host: &dyn HostUnderTest, member: &Member, by: Instant) -> Result<(), S
 }
 
 /// The flooding strangers: each a thread that dials, holds what it got until
-/// the host drops it, and dials again.
-struct Strangers {
+/// the host drops it, and dials again. They leave when this is dropped.
+pub struct Strangers {
     stop: Arc<AtomicBool>,
     /// Strangers whose first dial has come back, held or turned away.
     settled: Arc<AtomicUsize>,
@@ -127,13 +128,15 @@ struct Strangers {
 }
 
 impl Strangers {
-    fn start(host: &dyn HostUnderTest, flood: Flood) -> Self {
+    /// Let `flood` loose on the host at `address`. Each dial waits at most
+    /// `wait` for what comes back.
+    #[must_use]
+    pub fn start(address: &HubAddress, wait: Duration, flood: Flood) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let settled = Arc::new(AtomicUsize::new(0));
-        let wait = host.clocks().frame;
         let threads = (0..flood.strangers)
             .map(|_| {
-                let device = Device::new(host.team_address());
+                let device = Device::new(address);
                 let (stop, settled) = (Arc::clone(&stop), Arc::clone(&settled));
                 thread::spawn(move || {
                     let mut first = true;
@@ -166,7 +169,10 @@ impl Strangers {
 
     /// Wait until every stranger's first dial has come back, and no longer
     /// than `by`.
-    fn settle(&self, by: Instant) -> Result<(), String> {
+    ///
+    /// # Errors
+    /// When it has not, and how many did.
+    pub fn settle(&self, by: Instant) -> Result<(), String> {
         retrying(by.saturating_duration_since(Instant::now()), || {
             let settled = self.settled.load(Ordering::SeqCst);
             if settled >= self.count {
@@ -181,7 +187,7 @@ impl Strangers {
     }
 
     /// Stop the flood and close its connections.
-    fn stop(mut self) {
+    pub fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         for thread in self.threads.drain(..) {
             let _ = thread.join();

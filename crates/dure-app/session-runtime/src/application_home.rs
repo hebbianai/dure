@@ -9,17 +9,24 @@
 //!   storage), which checks each level it makes. On Unix the folder it is
 //!   created in must be this account's or root's, and not open to others'
 //!   writing unless it is sticky (`/tmp`); otherwise it is refused.
+//!   On Windows each folder's two entries are inherited by what is made in
+//!   it.
 //! - **A folder this account owns:** `0700` on Unix, set through a handle
 //!   opened without following a link. On Windows its ACL is left as it is.
-//! - **Owned by another account:** refused; nothing is changed.
-//! - **A link:** on Unix refused when the link is not this account's or
-//!   root's, or the folder it leads to is not this account's; otherwise left
-//!   to its target, which keeps its own mode (`dure doctor` says when that
-//!   target is open to other accounts).
+//! - **Owned by another account:** refused; nothing is changed. On Windows
+//!   the Administrators group counts as this account: Windows Server gives it
+//!   what an elevated process makes, and it can read every account's files
+//!   already. A folder LocalSystem owns is refused.
+//! - **A link** (on Windows also a junction): refused when the link is not
+//!   this account's or root's (on Windows, LocalSystem's or the
+//!   Administrators group's), or the folder it leads to is not this
+//!   account's; otherwise left to its target, which keeps its own mode or
+//!   ACL (`dure doctor` says when that target is open to other accounts).
 //!
 //! The CLI keeps the same rule in `cli/lib/app-control-location.mjs`
 //! (`ensureAppRoot`).
 
+use hmux_local_platform::private_storage::{SecurityViolation, StorageError};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -90,7 +97,13 @@ pub fn ensure_application_home(path: &Path) -> Result<ApplicationHome, Applicati
             Err(error) if missing(path) => {
                 return Err(ApplicationHomeError::io(path, io::Error::other(error)));
             }
-            // Another process created it first: what is there now answers.
+            // Another account made it, or a folder above it, first.
+            Err(StorageError::Security {
+                path: refused,
+                violation:
+                    SecurityViolation::WindowsOwnerMismatch | SecurityViolation::WrongOwner { .. },
+            }) => return Err(ApplicationHomeError::ForeignOwner(refused)),
+            // Another process made it first: what is there now answers.
             Err(_) => {}
         }
     }
@@ -201,17 +214,61 @@ fn linked(path: &Path, link: &std::fs::Metadata) -> Result<ApplicationHome, Appl
     Ok(ApplicationHome::Linked)
 }
 
-#[cfg(not(unix))]
+/// This account or the Administrators group: who may own the home, or the
+/// folder a link at it leads to.
+#[cfg(windows)]
+fn owns_home(owner: hmux_local_platform::private_storage::PathOwner) -> bool {
+    use hmux_local_platform::private_storage::PathOwner;
+    matches!(owner, PathOwner::CurrentUser | PathOwner::Administrators)
+}
+
+/// Those, or LocalSystem, as root on Unix: who may own a link at the home.
+#[cfg(windows)]
+fn owns_link(owner: hmux_local_platform::private_storage::PathOwner) -> bool {
+    owns_home(owner) || owner == hmux_local_platform::private_storage::PathOwner::LocalSystem
+}
+
+/// The owner of `path`, or with `follow` of what a link there leads to.
+#[cfg(windows)]
+fn owner_facts(
+    path: &Path,
+    follow: bool,
+) -> Result<hmux_local_platform::private_storage::PathOwnerFacts, StorageError> {
+    hmux_local_platform::private_storage::path_owner(path, follow)
+}
+
+#[cfg(windows)]
 fn existing(path: &Path) -> Result<ApplicationHome, ApplicationHomeError> {
+    let unreadable = |error: StorageError| ApplicationHomeError::io(path, io::Error::other(error));
     let metadata =
         std::fs::symlink_metadata(path).map_err(|error| ApplicationHomeError::io(path, error))?;
     if metadata.file_type().is_symlink() {
-        Ok(ApplicationHome::Linked)
-    } else if metadata.is_dir() {
-        Ok(ApplicationHome::Kept)
-    } else {
-        Err(ApplicationHomeError::NotAFolder(path.to_path_buf()))
+        if !owns_link(owner_facts(path, false).map_err(unreadable)?.owner) {
+            return Err(ApplicationHomeError::ForeignOwner(path.to_path_buf()));
+        }
+        let folder = match owner_facts(path, true) {
+            Ok(folder) => folder,
+            // A link to nothing holds nothing yet; writing through it fails on its own.
+            Err(StorageError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                return Ok(ApplicationHome::Linked);
+            }
+            Err(error) => return Err(unreadable(error)),
+        };
+        if !folder.directory {
+            return Err(ApplicationHomeError::NotAFolder(path.to_path_buf()));
+        }
+        if !owns_home(folder.owner) {
+            return Err(ApplicationHomeError::ForeignOwner(path.to_path_buf()));
+        }
+        return Ok(ApplicationHome::Linked);
     }
+    if !metadata.is_dir() {
+        return Err(ApplicationHomeError::NotAFolder(path.to_path_buf()));
+    }
+    if !owns_home(owner_facts(path, false).map_err(unreadable)?.owner) {
+        return Err(ApplicationHomeError::ForeignOwner(path.to_path_buf()));
+    }
+    Ok(ApplicationHome::Kept)
 }
 
 #[cfg(all(test, unix))]
@@ -362,3 +419,6 @@ mod tests {
         assert_eq!(mode(&home), 0o755);
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests;

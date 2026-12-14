@@ -10,7 +10,7 @@ describe("client project backend guidance", () => {
     const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, project: { id: "operations" }, root: "/work/operations" } }));
     const result = await clientProjectBackendGuidance(registration, { environment: { DURE_BACKEND_PROFILE: "remote" }, loadProfiles, requestBackend });
     expect(result).toEqual({ state: "registered", backendProfileId: "local", executionHost: "local", projectId: "operations", root: "/work/operations", registration: "existing", scheduleArguments: ["--project", "operations", "--backend", "local"] });
-    expect(requestBackend).toHaveBeenCalledExactlyOnceWith(local, { operation: "projects.resolve", requiredCapabilities: ["projects.resolve"], body: { schemaVersion: 1, path: registration.project.path } }, { deadlineMs: 2500, maxResponseBytes: 16384 });
+    expect(requestBackend).toHaveBeenCalledExactlyOnceWith(local, { operation: "projects.resolve", requiredCapabilities: ["projects.resolve"], body: { schemaVersion: 1, path: registration.project.path } }, { deadlineMs: 2500, maxResponseBytes: 16384, resolveSshReferences: expect.any(Function) });
     expect(formatClientProjectBackendGuidance(result)).toContain("--project operations --backend local");
   });
 
@@ -46,6 +46,97 @@ describe("client project backend guidance", () => {
     const result = await clientProjectBackendGuidance({ ...registration, hostId: "ssh-AppID", project: { ...registration.project, kind: "ssh" } }, { loadProfiles, requestBackend: vi.fn() });
     expect(result.profileAddCommand).toBe("dure profiles add ssh-appid --host ssh-AppID");
     expect(formatClientProjectBackendGuidance(result)).toContain("dure profiles add ssh-appid --host ssh-AppID");
+  });
+
+  describe("an SSH folder with a backend profile that reaches its host", () => {
+    const sshRegistration = { hostId: "ssh-AppID", project: { id: "proj-AppID", path: "/srv/operations", kind: "ssh" } };
+    const appHost = { id: "ssh-AppID", name: "Build box", host: "build.example.test", port: 2222, user: "dure", auth: "key" };
+    const buildbox = { id: "buildbox", transport: { kind: "ssh", host: "build.example.test", port: 2222, user: "dure" } };
+    const sshProfiles = () => ({ profiles: [
+      local,
+      { id: "remote", default: true, transport: { kind: "ssh", host: "build.example.test", port: 22, user: "dure" } },
+      buildbox,
+    ] });
+    const lookupHost = vi.fn(async () => appHost);
+
+    it("reads the backend project through that profile from here", async () => {
+      const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, project: { id: "operations" }, root: "/srv/operations" } }));
+      const result = await clientProjectBackendGuidance(sshRegistration, { loadProfiles: sshProfiles, lookupHost, requestBackend });
+      expect(lookupHost).toHaveBeenCalledWith("ssh-AppID");
+      expect(requestBackend).toHaveBeenCalledExactlyOnceWith(buildbox, expect.objectContaining({ operation: "projects.resolve" }), expect.objectContaining({ resolveSshReferences: expect.any(Function) }));
+      expect(result).toEqual({
+        state: "registered", backendProfileId: "buildbox", executionHost: "local", projectId: "operations", root: "/srv/operations",
+        registration: "existing", scheduleArguments: ["--project", "operations", "--backend", "buildbox"],
+      });
+      expect(formatClientProjectBackendGuidance(result)).toContain("--project operations --backend buildbox");
+    });
+
+    it("--register-backend registers the folder on that host's backend", async () => {
+      const requests = [];
+      const requestBackend = vi.fn(async (_profile, request) => {
+        requests.push(request);
+        if (request.operation === "projects.register") return { result: { schemaVersion: 1, project: { id: request.body.projectId } } };
+        return requests.length > 1
+          ? { result: { schemaVersion: 1, project: { id: requests[1].body.projectId }, root: "/srv/operations" } }
+          : { result: { schemaVersion: 1, project: null, root: null } };
+      });
+      const result = await clientProjectBackendGuidance(sshRegistration, { loadProfiles: sshProfiles, lookupHost, requestBackend, registerBackend: true });
+      expect(requests.map(({ operation }) => operation)).toEqual(["projects.resolve", "projects.register", "projects.resolve"]);
+      expect(requests[1].body).toEqual({ schemaVersion: 1, projectId: expect.stringMatching(/^project-[a-f0-9]{12}$/), displayName: "operations", root: "/srv/operations" });
+      expect(requestBackend.mock.calls.every(([profile]) => profile === buildbox)).toBe(true);
+      expect(result).toMatchObject({ state: "registered", backendProfileId: "buildbox", executionHost: "local", registration: "created", projectId: requests[1].body.projectId });
+      expect(formatClientProjectBackendGuidance(result)).toContain(`Backend project registered: ${requests[1].body.projectId}`);
+    });
+
+    it("names that profile in the command to run from here when the registration fails", async () => {
+      const requestBackend = async (_profile, request) => {
+        if (request.operation === "projects.register") throw Object.assign(new Error(), { code: "backend_transport_timeout" });
+        return { result: { schemaVersion: 1, project: null, root: null } };
+      };
+      const result = await clientProjectBackendGuidance(sshRegistration, { loadProfiles: sshProfiles, lookupHost, requestBackend, registerBackend: true });
+      expect(result).toMatchObject({ state: "unregistered", registration: "failed", reason: "backend_transport_timeout", backendProfileId: "buildbox", executionHost: "local" });
+      expect(result.registerCommand).toMatch(/^dure projects register project-[a-f0-9]{12} --path '\/srv\/operations' --backend buildbox$/);
+      expect(result).not.toHaveProperty("profileAddCommand");
+      const text = formatClientProjectBackendGuidance(result);
+      expect(text).toContain(`On this host, register the folder for dure run and schedules:\n  ${result.registerCommand}`);
+      expect(text).toContain("dure run --project ID --backend buildbox");
+      expect(text).not.toContain("--backend local");
+    });
+
+    it("uses none of several profiles that reach the host, and names them instead of offering another", async () => {
+      const requestBackend = vi.fn();
+      const stale = { id: "old", transport: buildbox.transport };
+      const result = await clientProjectBackendGuidance(sshRegistration, {
+        loadProfiles: () => ({ profiles: [local, stale, buildbox] }), lookupHost, requestBackend, registerBackend: true,
+      });
+      expect(requestBackend).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        state: "unavailable", registration: "failed", reason: "ssh_host_backend_profiles_ambiguous",
+        matchingProfileIds: ["old", "buildbox"], backendProfileId: "local", executionHost: "ssh-AppID",
+      });
+      expect(result).not.toHaveProperty("profileAddCommand");
+      expect(result.registerCommand).toMatch(/ --backend local$/);
+      const text = formatClientProjectBackendGuidance(result);
+      expect(text).toContain("On SSH host ssh-AppID, register the folder");
+      expect(text).toContain("Backend profiles old, buildbox all reach this SSH host, so none was used");
+      expect(text).not.toContain("dure profiles add");
+    });
+
+    it.each([
+      ["no profile reaches the host's port", { lookupHost: async () => ({ ...appHost, port: 2200 }) }],
+      ["no profile reaches the host's user", { lookupHost: async () => ({ ...appHost, user: "other" }) }],
+      ["the app cannot read the host", { lookupHost: async () => { throw Object.assign(new Error(), { code: "client_capability_missing" }); } }],
+      ["there is no profile catalog", { loadProfiles: () => { throw Object.assign(new Error(), { code: "backend_profiles_config_missing" }); } }],
+    ])("keeps the owning-host guidance when %s", async (_case, dependencies) => {
+      const requestBackend = vi.fn();
+      const result = await clientProjectBackendGuidance(sshRegistration, { loadProfiles: sshProfiles, lookupHost, requestBackend, registerBackend: true, ...dependencies });
+      expect(requestBackend).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        state: "unavailable", registration: "failed", reason: "run_registration_on_owning_ssh_host",
+        backendProfileId: "local", executionHost: "ssh-AppID", profileAddCommand: "dure profiles add ssh-appid --host ssh-AppID",
+      });
+      expect(result.registerCommand).toMatch(/ --backend local$/);
+    });
   });
 
   describe("--register-backend", () => {

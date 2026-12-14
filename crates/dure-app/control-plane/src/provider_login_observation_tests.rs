@@ -24,7 +24,9 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     let application_home = home.join(".dure");
     let profile = application_home.join("accounts/claude-work");
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("claude-work.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-work.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 30.0, "resets_at": NOW_S + 600},
             "seven_day": {"used_percentage": 72.5, "resets_at": NOW_S + 6000}}}),
@@ -34,7 +36,9 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
         &json!({"oauthAccount": {"accountUuid": "account-work", "emailAddress": "a@b"}}),
     );
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("default.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("default.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 99.0, "resets_at": NOW_S - 1},
             "seven_day": {"used_percentage": 10.0, "resets_at": NOW_S + 6000}}}),
@@ -93,6 +97,47 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     assert!(observe_at(Some(&missing)).usage.is_unknown());
 }
 
+/// The statusLine readings are read where the app keeps them, in the
+/// application home (`DURE_HOME` when it is set), not under the platform
+/// home's `.dure`.
+#[test]
+fn claude_reads_the_statusline_cache_from_the_application_home() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let application_home = root.path().join("dure");
+    let reading = |used: f64| {
+        json!({"captured_at": NOW_S - 60, "rate_limits": {
+            "seven_day": {"used_percentage": used, "resets_at": NOW_S + 6000}}})
+    };
+    write(
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("default.json"),
+        &reading(25.0),
+    );
+    write(
+        &home
+            .join(".dure")
+            .join(CLAUDE_USAGE_CACHE)
+            .join("default.json"),
+        &reading(90.0),
+    );
+    let observed = observe(
+        "claude",
+        &ProviderLoginLocationV1 {
+            application_home: &application_home,
+            platform_home: &home,
+            profile_directory: None,
+            reference_ids: &[],
+        },
+        NOW_MS,
+    );
+    assert_eq!(
+        observed.usage.weekly,
+        Some(window(25.0, Some(NOW_S + 6000), NOW_S - 60))
+    );
+}
+
 /// The app's account usage check reads every window; the statusLine
 /// reading stays the fallback and wins while it is newer.
 #[test]
@@ -125,7 +170,9 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
         ]}),
     );
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("default.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("default.json"),
         &json!({"captured_at": NOW_S - 600, "rate_limits": {
             "seven_day": {"used_percentage": 70.0, "resets_at": NOW_S + 6000}}}),
     );
@@ -168,6 +215,21 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
                     window: window(used, Some(NOW_S + 6000), captured),
                 })
                 .to_vec(),
+            // The windows that reset since say when, without a share.
+            reset_windows: vec![
+                ResetUsageWindowV1 {
+                    kind: ResetWindowKindV1::FiveHour,
+                    name: None,
+                    reset_at_ms: (NOW_S - 1) * 1000,
+                    captured_at_ms: captured * 1000,
+                },
+                ResetUsageWindowV1 {
+                    kind: ResetWindowKindV1::ModelWeekly,
+                    name: Some("Opus".into()),
+                    reset_at_ms: (NOW_S - 1) * 1000,
+                    captured_at_ms: captured * 1000,
+                },
+            ],
             last_check: Some(UsageCheckV1 {
                 checked_at_ms: (NOW_S - 30) * 1000,
                 error: Some("claude_usage_login_expired".into()),
@@ -210,7 +272,9 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
     assert!(default.usage.model_weekly.is_empty());
     // Without a check the statusLine reading still answers.
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("claude-other.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-other.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "seven_day": {"used_percentage": 55.0, "resets_at": NOW_S + 6000}}}),
     );
@@ -218,6 +282,218 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
     assert_eq!(
         observe_at(Some(&other), &["acc-other"]).limit_reading(),
         Some((Some(55.0), (NOW_S - 60) * 1000))
+    );
+}
+
+/// A login whose stored token expired keeps its last reading. Once its
+/// windows reset, it is served as when each reset, never as a share used:
+/// recovery reads no use from it, so it counts as unknown, not as 0%.
+#[test]
+fn an_expired_logins_windows_that_reset_are_served_as_when_they_reset() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+    let profile = application_home.join("accounts/claude-idle");
+    let captured = NOW_S - 4 * 86_400;
+    let window_of = |id: &str, kind: &str, model: Value, used: f64, reset: i64| json!({"id": id, "kind": kind, "model": model, "usedPercent": used, "resetsAt": reset});
+    write(
+        &application_home.join(CLAUDE_USAGE_CHECK),
+        &json!({"schemaVersion": 1, "snapshots": [
+            {"credentialId": "acc-idle", "capturedAt": captured, "attemptedAt": NOW_S - 60,
+                "error": "claude_usage_login_expired",
+                "renewal": {"requestedAt": NOW_S - 60, "outcome": "stillExpired", "exitCode": 0},
+                "windows": [
+                window_of("five_hour", "fiveHour", Value::Null, 40.0, captured + 3600),
+                window_of("seven_day", "weekly", Value::Null, 88.0, NOW_S - 3600),
+                window_of("seven_day_fable", "modelWeekly", json!("Fable 5.1"), 100.0, NOW_S - 3600),
+                window_of("seven_day_opus", "modelWeekly", json!("Opus"), 0.0, NOW_S - 3600),
+                // The server's weekly_all row is the weekly window again.
+                window_of("weekly_all", "other", Value::Null, 88.0, NOW_S - 3600),
+                window_of("seven_day_lantern", "other", Value::Null, 12.0, NOW_S - 3600),
+            ]},
+        ]}),
+    );
+    let observe_now = || {
+        observe(
+            "claude",
+            &ProviderLoginLocationV1 {
+                application_home: &application_home,
+                platform_home: home,
+                profile_directory: Some(&profile),
+                reference_ids: &["acc-idle".into()],
+            },
+            NOW_MS,
+        )
+    };
+    let idle = observe_now();
+    let reset = |kind, name: Option<&str>, at: i64| ResetUsageWindowV1 {
+        kind,
+        name: name.map(str::to_owned),
+        reset_at_ms: at * 1000,
+        captured_at_ms: captured * 1000,
+    };
+    // A model window at 0% says no more after its reset than before it.
+    assert_eq!(
+        idle.usage.reset_windows,
+        [
+            reset(ResetWindowKindV1::FiveHour, None, captured + 3600),
+            reset(ResetWindowKindV1::Weekly, None, NOW_S - 3600),
+            reset(
+                ResetWindowKindV1::ModelWeekly,
+                Some("Fable 5.1"),
+                NOW_S - 3600
+            ),
+            reset(
+                ResetWindowKindV1::Other,
+                Some("seven_day_lantern"),
+                NOW_S - 3600
+            ),
+        ]
+    );
+    assert_eq!(idle.usage.five_hour, None);
+    assert_eq!(idle.usage.weekly, None);
+    assert!(idle.usage.model_weekly.is_empty());
+    assert!(!idle.usage.is_unknown());
+    // How the app's renewal of the login went is served with it.
+    assert_eq!(
+        idle.usage.last_renewal,
+        Some(LoginRenewalV1 {
+            requested_at_ms: (NOW_S - 60) * 1000,
+            outcome: "stillExpired".into(),
+            exit_code: Some(0),
+            error: None,
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&idle.usage).unwrap()["lastRenewal"],
+        json!({"requestedAtMs": (NOW_S - 60) * 1000, "outcome": "stillExpired",
+            "exitCode": 0, "error": null})
+    );
+    assert_eq!(idle.limit_reading(), Some((None, captured * 1000)));
+    assert_eq!(idle.limit_resets_at_ms(), None);
+    assert!(!idle.exhausted_for_model(Some("fable")));
+    assert_eq!(
+        serde_json::to_value(&idle.usage).unwrap()["resetWindows"],
+        json!([
+            {"kind": "fiveHour", "resetAtMs": (captured + 3600) * 1000, "capturedAtMs": captured * 1000},
+            {"kind": "weekly", "resetAtMs": (NOW_S - 3600) * 1000, "capturedAtMs": captured * 1000},
+            {"kind": "modelWeekly", "name": "Fable 5.1", "resetAtMs": (NOW_S - 3600) * 1000,
+                "capturedAtMs": captured * 1000},
+            {"kind": "other", "name": "seven_day_lantern", "resetAtMs": (NOW_S - 3600) * 1000,
+                "capturedAtMs": captured * 1000},
+        ])
+    );
+    // A newer statusLine reading describes the 5-hour and weekly windows,
+    // so the check's resets of them no longer stand.
+    write(
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-idle.json"),
+        &json!({"captured_at": NOW_S - 120, "rate_limits": {
+            "seven_day": {"used_percentage": 5.0, "resets_at": NOW_S + 6 * 86_400}}}),
+    );
+    let used = observe_now();
+    assert_eq!(
+        used.usage
+            .reset_windows
+            .iter()
+            .map(|reset| reset.kind)
+            .collect::<Vec<_>>(),
+        [ResetWindowKindV1::ModelWeekly, ResetWindowKindV1::Other]
+    );
+    assert_eq!(
+        used.limit_reading(),
+        Some((Some(5.0), (NOW_S - 120) * 1000))
+    );
+    // Once that newer reading's own windows reset too, it says when; the
+    // login never reads as nothing known.
+    let line_captured = NOW_S - 2 * 86_400;
+    write(
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-idle.json"),
+        &json!({"captured_at": line_captured, "rate_limits": {
+            "five_hour": {"used_percentage": 30.0, "resets_at": line_captured + 3600},
+            "seven_day": {"used_percentage": 60.0, "resets_at": NOW_S - 600}}}),
+    );
+    let lapsed = observe_now();
+    assert_eq!(lapsed.usage.five_hour, None);
+    assert_eq!(lapsed.usage.weekly, None);
+    assert_eq!(
+        lapsed.usage.reset_windows[..2],
+        [
+            ResetUsageWindowV1 {
+                kind: ResetWindowKindV1::FiveHour,
+                name: None,
+                reset_at_ms: (line_captured + 3600) * 1000,
+                captured_at_ms: line_captured * 1000,
+            },
+            ResetUsageWindowV1 {
+                kind: ResetWindowKindV1::Weekly,
+                name: None,
+                reset_at_ms: (NOW_S - 600) * 1000,
+                captured_at_ms: line_captured * 1000,
+            },
+        ]
+    );
+    assert_eq!(
+        lapsed.usage.reset_windows[2..]
+            .iter()
+            .map(|reset| reset.kind)
+            .collect::<Vec<_>>(),
+        [ResetWindowKindV1::ModelWeekly, ResetWindowKindV1::Other]
+    );
+    assert!(!lapsed.usage.is_unknown());
+}
+
+/// The server's `session` and `weekly_all` rows are its meter kinds for the
+/// 5-hour and weekly windows over every model: read as those windows, once,
+/// never as windows Dure does not know.
+#[test]
+fn the_servers_general_meter_rows_are_the_windows_over_every_model() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+    let row = |id: &str, kind: &str, used: f64| json!({"id": id, "kind": kind, "model": null, "usedPercent": used, "resetsAt": NOW_S + 6000});
+    write(
+        &application_home.join(CLAUDE_USAGE_CHECK),
+        &json!({"schemaVersion": 1, "snapshots": [
+            {"credentialId": null, "capturedAt": NOW_S - 60, "attemptedAt": NOW_S - 60,
+                "error": null, "windows": [
+                row("seven_day", "weekly", 40.0),
+                row("session", "other", 21.0),
+                row("weekly_all", "other", 41.0),
+                row("seven_day_lantern", "other", 3.0),
+            ]},
+        ]}),
+    );
+    let usage = observe(
+        "claude",
+        &ProviderLoginLocationV1 {
+            application_home: &application_home,
+            platform_home: home,
+            profile_directory: None,
+            reference_ids: &[],
+        },
+        NOW_MS,
+    )
+    .usage;
+    assert_eq!(
+        usage.five_hour,
+        Some(window(21.0, Some(NOW_S + 6000), NOW_S - 60))
+    );
+    // The response's own report of a window wins over the row repeating it.
+    assert_eq!(
+        usage.weekly,
+        Some(window(40.0, Some(NOW_S + 6000), NOW_S - 60))
+    );
+    assert_eq!(
+        usage
+            .other_windows
+            .iter()
+            .map(|other| other.name.as_str())
+            .collect::<Vec<_>>(),
+        ["seven_day_lantern"]
     );
 }
 
@@ -240,7 +516,9 @@ fn a_newer_status_line_reading_gives_the_windows_over_every_model() {
         ]}),
     );
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("claude-busy.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-busy.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 64.0, "resets_at": NOW_S + 3600},
             "seven_day": {"used_percentage": 33.0, "resets_at": NOW_S + 6000}}}),
@@ -318,7 +596,9 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
         ]}),
     );
     write(
-        &home.join(CLAUDE_USAGE_CACHE).join("claude-line.json"),
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-line.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "seven_day": {"used_percentage": 100.0, "resets_at": NOW_S + 6000}}}),
     );
@@ -523,6 +803,12 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
                 name: "seven_day_lantern".into(),
                 window: window(3.0, Some(NOW_S + 60), captured),
             }],
+            reset_windows: vec![ResetUsageWindowV1 {
+                kind: ResetWindowKindV1::ModelWeekly,
+                name: Some("Opus".into()),
+                reset_at_ms: (NOW_S - 30) * 1000,
+                captured_at_ms: captured * 1000,
+            }],
             credits: Some(UsageCreditsV1 {
                 unlimited: true,
                 balance: None,
@@ -531,6 +817,12 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
             last_check: Some(UsageCheckV1 {
                 checked_at_ms: NOW_MS,
                 error: Some("claude_usage_rate_limited".into()),
+            }),
+            last_renewal: Some(LoginRenewalV1 {
+                requested_at_ms: (NOW_S - 30) * 1000,
+                outcome: "stillExpired".into(),
+                exit_code: Some(0),
+                error: None,
             }),
             paid_usage: true,
         }),

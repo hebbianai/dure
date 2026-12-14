@@ -1,8 +1,9 @@
 import {
 	type NotificationDispatchReceipt,
-	type NotificationPaneTarget,
+	type NotificationTarget,
 	notificationBackendFailure,
 	notificationDispatch,
+	notificationWithdraw,
 } from "@/lib/ipc/notifications";
 import { notificationSoundForDispatch } from "@/lib/settings/notifyPrefs";
 import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs, useStore } from "@/store";
@@ -16,7 +17,7 @@ export function notifyPrefs(): NotifyPrefs {
 export function systemNotify(
 	title: string,
 	body: string,
-	options?: { eventId?: string; paneTarget?: NotificationPaneTarget },
+	options?: { eventId?: string; target?: NotificationTarget },
 ): Promise<NotificationDispatchReceipt> {
 	const sound = notificationSoundForDispatch(notifyPrefs().sound);
 	return notificationDispatch(
@@ -24,6 +25,17 @@ export function systemNotify(
 		body,
 		sound,
 		options?.eventId,
-		options?.paneTarget,
+		options?.target,
 	).catch(notificationBackendFailure);
+}
+
+/** Takes notifications this app delivered back off the system's list, by
+ * their event ids. Where it cannot, or the native side fails, nothing
+ * changes. */
+export function systemWithdraw(eventIds: readonly string[]): Promise<void> {
+	if (eventIds.length === 0) return Promise.resolve();
+	return notificationWithdraw(eventIds).then(
+		() => {},
+		() => {},
+	);
 }
