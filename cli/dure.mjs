@@ -4523,11 +4523,11 @@ async function main() {
       return;
     }
     const { resolveRunPresentationTarget } = await import("./lib/run-presentation.mjs");
+    const interruption = opts.whenIdle ? captureInterruption() : undefined; // ends a --when-idle wait between tries
     const report = await collectRunsCommand({ opts,
       resolveBackend: () => backendProfileQueryContext(opts), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),
-      loadRegistry: loadClientProjection,
-    });
+      loadRegistry: loadClientProjection, signal: interruption?.signal }).finally(() => interruption?.dispose());
     process.stdout.write(`${opts.json ? JSON.stringify(report) : formatRunsCommand(report)}\n`);
     process.exitCode = runsCommandExitCode(report);
     return;

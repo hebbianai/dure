@@ -1094,6 +1094,7 @@ describe("Run account switching", () => {
     expect(text).toContain(`(refused)`);
     expect(text).toContain(`agent_runtime_source_busy${reasonCode ? ` (${reasonCode})` : ""}: `);
     expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+    expect(text).toContain(`Or wait and switch as soon as it is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
     expect(text).not.toContain("After an uncertain response");
     expect(f.requestBackend).toHaveBeenCalledTimes(4);
   });
@@ -1104,6 +1105,135 @@ describe("Run account switching", () => {
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
     expect(report.ok).toBe(false);
     expect(f.requestBackend).toHaveBeenCalledTimes(2);
+  });
+
+  /** A switch backend that refuses each Apply with the next busy reason, then admits it. */
+  function busyThenAdmitted(f, reasons, backgroundWork) {
+    const request = f.requestBackend.getMockImplementation();
+    const transitions = [];
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation !== "agent_runtime.transition") return request(backend, r);
+      transitions.push(r);
+      const reasonCode = reasons[transitions.length - 1];
+      if (reasonCode === undefined) return request(backend, r);
+      throw new BackendTransportError("backend_transport_remote_error", { details: {
+        code: "agent_runtime_source_busy", disposition: "retry_same", reasonCode,
+        ...(backgroundWork ? { backgroundWork } : {}) } });
+    });
+    return transitions;
+  }
+
+  it("--when-idle repeats the exact refused request until the backend admits it, naming each new reason", async () => {
+    const f = accountFixture("claude");
+    const backgroundWork = { items: [{ id: "shell-1", kind: "shell", label: "Measure the release build", startedUnixMs: 5 }],
+      counts: { subagents: 0, workflows: 0, shells: 1, monitors: 0 }, truncated: false };
+    const transitions = busyThenAdmitted(f, ["agent_background_work", "agent_background_work", "agent_working"], backgroundWork);
+    const clock = fakeClock();
+    const errorOutput = vi.fn();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput, environment: {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", execution: "completed",
+      waited: { outcome: "answered", tries: 4, waitedMs: 2_000 + 5_000 + 10_000 } } });
+    expect(runsCommandExitCode(report)).toBe(0);
+    // One request, sent again unchanged: the same key and expected revision.
+    expect(transitions).toHaveLength(4);
+    for (const r of transitions) expect(r).toEqual(transitions[0]);
+    expect(transitions[0].body.expectedSourceRevision).toBe(1);
+    // The first reason and each change, not every refusal.
+    expect(errorOutput).toHaveBeenCalledTimes(2);
+    const [first, changed] = errorOutput.mock.calls.map(([text]) => text);
+    expect(first).toContain(`${f.entry.name}: waiting to switch to account work until the session is idle`);
+    expect(first).toContain("agent_runtime_source_busy (agent_background_work): The session's turn ended");
+    expect(first).toContain("This command tries again until the session is idle.");
+    expect(first).not.toContain("run the same command again");
+    expect(first).toContain("Still running in the session (1 shell):\n  shell shell-1: Measure the release build");
+    expect(changed).toContain("agent_runtime_source_busy (agent_working): ");
+    expect(formatRunsCommand(report)).toContain("Waited 17s for the session to be idle.");
+  });
+
+  it("--when-idle prints each reason it waits on as a JSON line under --json", async () => {
+    const f = accountFixture("claude");
+    busyThenAdmitted(f, ["agent_working"]);
+    const clock = fakeClock();
+    const errorOutput = vi.fn();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput, environment: {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true, json: true } });
+    expect(report.accountSwitch.state).toBe("completed");
+    expect(errorOutput).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(errorOutput.mock.calls[0][0])).toMatchObject({ schemaVersion: 1,
+      kind: "dure.runs.switch_account.waiting", agentId: f.entry.agentId, account: "work",
+      error: { remoteCode: "agent_runtime_source_busy", reasonCode: "agent_working" } });
+  });
+
+  it("--when-idle switches at once, and says nothing about waiting, when the session is already idle", async () => {
+    const f = accountFixture("claude");
+    const errorOutput = vi.fn();
+    const report = await collectRunsCommand({ ...f, errorOutput, environment: {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(report.accountSwitch).toMatchObject({ state: "completed", waited: { outcome: "answered", tries: 1 } });
+    expect(errorOutput).not.toHaveBeenCalled();
+    expect(formatRunsCommand(report)).not.toContain("Waited");
+  });
+
+  it.each([
+    ["runs out of time", "timed_out", 124, "Waited 1m 0s, and the session was still not idle."],
+    ["is interrupted", "interrupted", 130, "Stopped waiting after 0s."],
+  ])("--when-idle that %s changes nothing and keeps both retries", async (_label, outcome, exitCode, line) => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, Array(100).fill("agent_background_work"));
+    const clock = fakeClock();
+    const aborted = new AbortController();
+    if (outcome === "interrupted") aborted.abort();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: () => {},
+      environment: {}, signal: aborted.signal, opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused",
+      waited: { outcome }, error: { remoteCode: "agent_runtime_source_busy" } } });
+    expect(runsCommandExitCode(report)).toBe(exitCode);
+    if (outcome === "interrupted") expect(transitions).toHaveLength(1);
+    else expect(report.accountSwitch.waited.waitedMs).toBe(60_000);
+    const text = formatRunsCommand(report);
+    expect(text).toContain(line);
+    expect(text).toContain("run the same command again");
+    expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+    expect(text).toContain(`Or wait and switch as soon as it is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
+  });
+
+  it("--when-idle refuses to wait inside the Agent it would switch, and sends nothing", async () => {
+    const f = accountFixture("claude");
+    const source = f.runtime.receipt.authority.authority;
+    for (const environment of [
+      { HMUX_SESSION_ID: source.binding.sessionId, HMUX_WORKSPACE_ID: source.runtimeWorkspaceId },
+      { DURE_AGENT_ID: f.entry.agentId },
+    ]) {
+      f.requestBackend.mockClear();
+      const report = await collectRunsCommand({ ...f, environment, errorOutput: () => {},
+        opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+      expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused",
+        error: { code: "account_switch_waits_for_itself" } } });
+      expect(f.requestBackend.mock.calls.map(([, r]) => r.operation)).not.toContain("agent_runtime.transition");
+      expect(formatRunsCommand(report)).toContain("Run it from another terminal.");
+    }
+    // Another Session's agent waits as usual.
+    const other = await collectRunsCommand({ ...f, errorOutput: () => {},
+      environment: { HMUX_SESSION_ID: "session-another", HMUX_WORKSPACE_ID: source.runtimeWorkspaceId },
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(other.accountSwitch.state).toBe("completed");
+  });
+
+  it("takes --when-idle only on a switch-account Apply, and --timeout only beside it", async () => {
+    expect(parseRunsOptions(["switch-account", "worker", "--account", "work", "--confirm-restart", "--when-idle",
+      "--timeout", "600"])).toMatchObject({ whenIdle: true, timeout: "600", confirmRestart: true });
+    const f = accountFixture();
+    for (const opts of [
+      { ...f.opts, whenIdle: true },
+      { ...f.opts, confirmRestart: true, timeout: "60" },
+      ...["0", "86401", "1.5", "-1", "soon"].map((timeout) => ({ ...f.opts, confirmRestart: true, whenIdle: true, timeout })),
+      { rest: ["resume", f.entry.name], confirmRestart: true, whenIdle: true },
+      { rest: ["resume"], conversation: "conversation-1", provider: "claude", whenIdle: true },
+    ]) {
+      expect(await collectRunsCommand({ ...f, opts })).toMatchObject({ ok: false, error: { code: "runs_request_invalid" } });
+    }
+    expect(f.requestBackend).not.toHaveBeenCalled();
   });
 
   it("parses account selection only for switch-account", async () => {

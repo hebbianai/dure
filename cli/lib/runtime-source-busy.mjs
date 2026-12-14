@@ -1,11 +1,15 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
+import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
 /** Guidance for an `agent_runtime_source_busy` refusal. The backend sends a
  * typed `reasonCode` naming its Host evidence and, when the provider's records
  * show it, the background work still running or scheduled; this CLI owns the
  * copy.
  * The refusal happens before admission, so nothing was stopped or switched
- * and the same exact command can be retried once the session is idle. */
+ * and the same exact command can be retried once the session is idle, which
+ * retryWhileSourceBusy does for a command that waits. */
 const REASONS = {
   agent_working: "The session reports work in progress: a running turn, or background shells, subagents or scheduled wakeups still running after the turn ended.",
   agent_background_work: "The session's turn ended, but background work it started (shells, subagents or scheduled wakeups) is still running.",
@@ -43,20 +47,29 @@ export function isSourceBusyRefusal(error) {
   return (error?.remoteCode ?? error?.code) === "agent_runtime_source_busy";
 }
 
+/** What the person can do about a busy source: run the same command again
+ * later, or, while the command itself waits, go on sooner. */
+const NEXT_STEPS = {
+  retry: "Wait for that work to finish, or finish, answer or stop it inside the session, then run the same command again.",
+  wait: "This command tries again until the session is idle. To go on sooner, finish, answer or stop that work " +
+    "inside the session; Ctrl-C stops waiting.",
+};
+
 /** Replace the transport's generic text on a busy refusal; other errors pass.
- * `interactionProfile` is the refused source's mode, when the caller knows it. */
-export function withSourceBusyGuidance(error, providerId, interactionProfile) {
+ * `interactionProfile` is the refused source's mode, when the caller knows it;
+ * `next` names one of NEXT_STEPS. */
+export function withSourceBusyGuidance(error, providerId, interactionProfile, next = "retry") {
   return isSourceBusyRefusal(error)
     ? { ...error, message: sourceBusyMessage({ reasonCode: error.reasonCode, providerId,
-      interactionProfile, backgroundWork: error.backgroundWork }) }
+      interactionProfile, backgroundWork: error.backgroundWork, next }) }
     : error;
 }
 
-function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork } = {}) {
+function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork, next }) {
   return [[
     REASONS[reasonCode] ?? "The session is busy or has unsent input.",
     "Nothing was stopped or switched.",
-    "Wait for that work to finish, or finish, answer or stop it inside the session, then run the same command again.",
+    NEXT_STEPS[next],
     // Exiting and its background option exist only in Claude Code's terminal.
     ...(providerId === "claude" && interactionProfile !== "structured_protocol" &&
       BACKGROUND_REASONS.has(reasonCode) ? [
@@ -65,4 +78,57 @@ function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgro
     ...(backgroundWork?.scheduled?.length
       ? [onlyScheduled(reasonCode, backgroundWork) ? SCHEDULED_GUIDANCE : SCHEDULED_BESIDE_RUNNING] : []),
   ].join(" "), ...(backgroundWork ? formatBackgroundWork(backgroundWork) : [])].join("\n");
+}
+
+/** Pauses between tries of a busy source, the last one repeating. Each
+ * refused try reads the provider's records again, so they grow. */
+const BUSY_RETRY_PAUSES_MS = [2_000, 5_000, 10_000, 15_000];
+
+const pauseUnlessAborted = (ms, signal) => sleep(ms, undefined, { signal }).catch((error) => {
+  if (error?.name !== "AbortError") throw error;
+});
+
+/** Send one exact idle-only request again while its source is busy. A busy
+ * refusal changed nothing and the backend marks it retry_same, so `attempt`
+ * repeats the same request (its idempotency key and expected revision) until
+ * the backend gives any other answer, `timeoutMs` runs out or `signal`
+ * aborts. The backend's admission stays the only judge of idle: nothing here
+ * reads the session or keeps state. `onBusy` hears the first refusal and each
+ * one whose reason differs from the one before. Resolves to the last report
+ * and how the wait ended: `answered`, `timed_out` or `interrupted`. */
+export async function retryWhileSourceBusy(attempt, {
+  timeoutMs, signal, onBusy = () => {}, now = Date.now,
+  pause = (ms) => pauseUnlessAborted(ms, signal),
+}) {
+  const startedAt = now();
+  const waited = (outcome, tries) => ({ outcome, waitedMs: Math.max(0, now() - startedAt), tries });
+  let report = await attempt();
+  let tries = 1;
+  let reason = null;
+  while (isSourceBusyRefusal(report.error)) {
+    if ((report.error.reasonCode ?? "") !== reason) {
+      reason = report.error.reasonCode ?? "";
+      onBusy(report.error);
+    }
+    const remainingMs = timeoutMs - (now() - startedAt);
+    if (signal?.aborted || remainingMs <= 0) {
+      return { report, waited: waited(signal?.aborted ? "interrupted" : "timed_out", tries) };
+    }
+    await pause(Math.min(BUSY_RETRY_PAUSES_MS[Math.min(tries, BUSY_RETRY_PAUSES_MS.length) - 1], remainingMs));
+    if (signal?.aborted) continue;
+    report = await attempt();
+    tries += 1;
+  }
+  return { report, waited: waited("answered", tries) };
+}
+
+/** Whether this process runs inside the source a runtime observation names:
+ * in its Terminal Session, or as a Chat Agent's tool shell. That source cannot
+ * become idle while this process waits for it. */
+export function callerIsSource(observation, environment = process.env) {
+  const claim = callerClaim(environment);
+  if (claim?.agentId) return claim.agentId === observation?.receipt?.agentId;
+  const session = claim?.session && agentRuntimeTerminalSession(observation);
+  return Boolean(session && session.sessionId === claim.session.sessionId &&
+    session.workspaceId === claim.session.workspaceId);
 }
