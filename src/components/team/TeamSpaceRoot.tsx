@@ -11,7 +11,7 @@ import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
 import { createTauriTeamClient } from "@/lib/ipc/teamClient";
 import { createTauriJoinCalls, createTauriWorkspaceCalls } from "@/lib/ipc/teamFlows";
-import { installChatAlerts } from "@/lib/team/chatAlertService";
+import { attachTeamWindowServices } from "@/lib/team/teamWindowServices";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { createPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
 import { channelsTabShown, teamSpace } from "@/lib/team/teamSpace";
@@ -90,7 +90,7 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	// the app under them is never mounted again when the hub's word comes.
 	return (
 		<TeamSpaceSaid.Provider value={space}>
-			<TeamClientSource client={client} flows={flows} attach={installChatAlerts}>
+			<TeamClientSource client={client} flows={flows} attach={attachTeamWindowServices}>
 				<Shown offered={space?.offered === true} link={link} hosted={space?.hosted ?? 0}>
 					{children}
 				</Shown>

@@ -314,5 +314,6 @@ export const team: Record<string, string> = {
 	"team.alert.messaged": "给你发了消息",
 	"team.alert.summaryTitle": "新消息",
 	"team.alert.summary": "{conversations} 个对话中有 {count} 条新消息",
-	"team.alert.summaryCount": "{count} 条新消息",
+	"team.alert.summaryMore": "还有 {count} 条",
+	"team.rail.unread": "{count} 条未读",
 };

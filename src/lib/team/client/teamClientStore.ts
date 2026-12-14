@@ -107,6 +107,13 @@ interface Watching {
  * reached, doubling up to the longest. */
 const RETRY_MS = 1_000;
 
+/** A place the person read: a conversation up to a message. */
+export interface ReadMark {
+	organization: OrganizationId;
+	conversation: ConversationId;
+	seq: number;
+}
+
 /** One watch batch as the store applied it to a workspace. */
 export interface AppliedWatch {
 	organization: OrganizationId;
@@ -152,6 +159,8 @@ export function createTeamClientStore(
 	const listeners = new Set<() => void>();
 	/** Who hears each watch batch once it is applied. */
 	const watchedListeners = new Set<(batch: AppliedWatch) => void>();
+	/** Who hears each place the person read here. */
+	const readListeners = new Set<(mark: ReadMark) => void>();
 	const watching = new Map<OrganizationId, Watching>();
 	/** For each workspace, how many list reads began, and the newest that
 	 * was applied: an older list never replaces a newer one. */
@@ -598,8 +607,10 @@ export function createTeamClientStore(
 	const marks = createReadMarks({
 		send: (organization, conversation, seq) =>
 			command(organization, { do: "mark_read", conversation, seq }),
-		show: (organization, conversation, seq) =>
-			update(organization, (held) => withReadMark(held, conversation, seq)),
+		show: (organization, conversation, seq) => {
+			update(organization, (held) => withReadMark(held, conversation, seq));
+			for (const listener of readListeners) listener({ organization, conversation, seq });
+		},
 		// What shows read may not be: the list says again.
 		refused: (organization) => enqueue(organization, { conversations: true, people: false, roots: [] }),
 		visibility: options.visibility ?? documentVisibility,
@@ -623,6 +634,17 @@ export function createTeamClientStore(
 		},
 		/** Reads who is in the organization again. */
 		readPeople: people.read,
+		/** Hears each place the person read in this store's window. */
+		observeReadMarks(listener: (mark: ReadMark) => void) {
+			readListeners.add(listener);
+			return () => {
+				readListeners.delete(listener);
+			};
+		},
+		/** The person read up to `seq` somewhere else, such as another window:
+		 * shown here, and told to the host by whoever read it. */
+		heardReadMark: ({ organization, conversation, seq }: ReadMark) =>
+			update(organization, (held) => withReadMark(held, conversation, seq)),
 		/** Reads every joined workspace and starts watching each. */
 		async start() {
 			running = true;

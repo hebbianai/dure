@@ -314,5 +314,6 @@ export const team: Record<string, string> = {
 	"team.alert.messaged": "메시지를 보냈습니다",
 	"team.alert.summaryTitle": "새 메시지",
 	"team.alert.summary": "대화 {conversations}개에 새 메시지 {count}개",
-	"team.alert.summaryCount": "새 메시지 {count}개",
+	"team.alert.summaryMore": "{count}개 더",
+	"team.rail.unread": "읽지 않음 {count}개",
 };
