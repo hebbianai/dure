@@ -45,7 +45,7 @@
 
 use super::{GatewayRefusal, local_fence, validate_gateway_identifier};
 use dure_hub_conversation::{
-    ATTACHED_PICTURES_BUDGET, ObservedAgent, attached_pictures_answer, health_refusal,
+    ATTACHED_PICTURES_BUDGET, ObservedAgent, each_attached_picture, health_refusal,
     serves_conversation, transcript_answer,
 };
 use dure_hub_protocol::conversation::{
@@ -67,9 +67,13 @@ pub(super) use hmux_ssh_transport::conversation::ConversationImagesRequest;
 /// each in its place, or why there are none.
 pub(super) type ImagesAnswer = Result<Vec<Option<TranscriptImage>>, HubConversationImageResult>;
 
-/// What a message's attached pictures request is answered with: each
-/// picture the record names, by its line, or why there are none.
-pub(super) type AttachmentsAnswer = Result<Vec<AttachedPictureAnswer>, HubConversationImageResult>;
+/// What a message's attached pictures request is answered with: the
+/// person's words and the folder their pictures are read from as they are
+/// written, or why there are none.
+pub(super) enum AttachmentsAnswer {
+    Read { words: String, root: PathBuf },
+    Refused(HubConversationImageResult),
+}
 
 /// A refusal about the session itself, which the answer carries.
 type SessionRefusal = (ConversationRefusal, String);
@@ -250,8 +254,9 @@ pub(super) fn conversation_images(
 /// Serve one message's attached pictures request: each picture the person's
 /// message whose record starts at byte `record` attached as a file inside
 /// this server's chat attachments, by its line, from the conversation the
-/// request expects (#1749). Read by the computer's own rules, within a time
-/// budget and the record's byte bound ([`attached_pictures_answer`]).
+/// request expects (#1749). Read by the computer's own rules as they are
+/// written, within a time budget and the record's byte bound
+/// ([`write_attachments`]).
 ///
 /// `Err` is the gateway's own typed refusal, as for the transcript.
 pub(super) fn conversation_attachments(
@@ -269,11 +274,11 @@ pub(super) fn conversation_attachments(
         pinned_workspace,
     )? {
         Ok(observed) => observed,
-        Err((code, detail)) => return Ok(Err(HubConversationImageResult::refused(code, detail))),
-    };
-    // A server whose folder is not there named none: nothing to read.
-    let Some(root) = this_servers_attachments() else {
-        return Ok(Ok(Vec::new()));
+        Err((code, detail)) => {
+            return Ok(AttachmentsAnswer::Refused(
+                HubConversationImageResult::refused(code, detail),
+            ));
+        }
     };
     let words = hub::record_images(
         observed.conversation_ids(),
@@ -289,19 +294,18 @@ pub(super) fn conversation_attachments(
             dure_provider_transcript::transcript_record_words(&path, provider, request.record)
         },
     );
-    Ok(words.map(|words| {
-        attached_pictures_answer(
-            &words,
-            &root,
-            ATTACHED_PICTURES_BUDGET,
-            dure_provider_transcript::MAX_RECORD_IMAGE_BYTES,
-        )
-    }))
+    Ok(match (words, this_servers_attachments()) {
+        (Err(refused), _) => AttachmentsAnswer::Refused(refused),
+        (Ok(words), Some(root)) => AttachmentsAnswer::Read { words, root },
+        // A server whose folder is not there named none: nothing to read.
+        (Ok(_), None) => AttachmentsAnswer::Refused(HubConversationImageResult::unavailable()),
+    })
 }
 
 /// Write the attached pictures answer: one document per picture, by its
-/// line, each within one image answer's bound, or the one refusal. A record
-/// that names none still answers, that it holds none to show.
+/// line, each written as soon as it is read and within one image answer's
+/// bound, or the one document with no line for a refusal, or for a record
+/// that names none to show.
 pub(super) fn write_attachments<W: std::io::Write>(
     output: &mut W,
     answer: &AttachmentsAnswer,
@@ -318,30 +322,36 @@ pub(super) fn write_attachments<W: std::io::Write>(
         index: None,
         answer,
     };
-    match answer {
-        Ok(pictures) if !pictures.is_empty() => pictures
-            .iter()
-            .try_for_each(|picture| write(output, picture)),
-        Ok(_) => write(output, &whole(HubConversationImageResult::unavailable())),
-        Err(refused) => write(output, &whole(refused.clone())),
+    let written = match answer {
+        AttachmentsAnswer::Read { words, root } => each_attached_picture(
+            words,
+            root,
+            ATTACHED_PICTURES_BUDGET,
+            dure_provider_transcript::MAX_RECORD_IMAGE_BYTES,
+            |picture| write(output, &picture),
+        )?,
+        AttachmentsAnswer::Refused(refused) => return write(output, &whole(refused.clone())),
+    };
+    if written == 0 {
+        write(output, &whole(HubConversationImageResult::unavailable()))?;
     }
+    Ok(())
 }
 
 /// This server's chat attachments, where its backend keeps the pictures a
 /// phone sends: `chat-attachments` in the Dure home (`DURE_HOME`, else
-/// `~/.dure`) when that home is this account's by the rule the home is kept
-/// by (#1855) and the folder is this account's own, not a link. Never
-/// created; `None` names and reads nothing.
+/// `~/.dure`, either absolute as the backend takes it) when that home is
+/// this account's by the rule the home is kept by (#1855) and the folder is
+/// this account's own, not a link. Never created; `None` names and reads
+/// nothing.
 #[cfg(unix)]
 fn this_servers_attachments() -> Option<PathBuf> {
-    let home = std::env::var_os("DURE_HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|home| !home.is_empty())
-                .map(|home| PathBuf::from(home).join(".dure"))
-        })?;
+    let home = match std::env::var_os("DURE_HOME").filter(|home| !home.is_empty()) {
+        Some(home) => PathBuf::from(home),
+        None => {
+            PathBuf::from(std::env::var_os("HOME").filter(|home| !home.is_empty())?).join(".dure")
+        }
+    };
     attachments_in(&home)
 }
 
@@ -350,10 +360,14 @@ fn this_servers_attachments() -> Option<PathBuf> {
     None
 }
 
-/// `chat-attachments` in the Dure home at `home`, by the rule above.
+/// `chat-attachments` in the Dure home at `home`, by the rule above. The
+/// path stays as given, links on the way included, as the writers that
+/// name files below it keep it: a message names its pictures by that path.
 #[cfg(unix)]
 fn attachments_in(home: &std::path::Path) -> Option<PathBuf> {
-    let home = dure_private_files::this_accounts_folder(home).ok()??;
+    if !home.is_absolute() || !dure_private_files::is_this_accounts_folder(home).ok()? {
+        return None;
+    }
     let folder = home.join("chat-attachments");
     let metadata = std::fs::symlink_metadata(&folder).ok()?;
     (metadata.is_dir() && owned_by_this_user(&metadata)).then_some(folder)
@@ -435,6 +449,7 @@ mod tests {
     use dure_provider_transcript::{
         ConversationTurnRole, NewerCursor, ProviderConversationTranscript, ProviderTranscriptEntry,
     };
+    use std::path::Path;
 
     fn transcript(texts: &[&str]) -> ProviderConversationTranscript {
         ProviderConversationTranscript {
@@ -486,26 +501,44 @@ mod tests {
             )
             .expect("the phone reads the answer")
         };
-        let pictures = vec![
-            AttachedPictureAnswer {
-                index: Some(0),
-                answer: HubConversationImageResult::image("image/png", "iVBORw0KGgo="),
-            },
-            AttachedPictureAnswer {
-                index: Some(3),
-                answer: HubConversationImageResult::unavailable(),
-            },
+        // A message attaching a picture on its first line and a missing one
+        // on its last: read as they are written.
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("chat-attachments");
+        std::fs::create_dir_all(root.join("phone-1")).unwrap();
+        std::fs::write(
+            root.join("phone-1/0-image.png"),
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x04\0\0\0\x04\x08\x06\0\0\0",
+        )
+        .unwrap();
+        let paths = [
+            root.join("phone-1/0-image.png").display().to_string(),
+            root.join("phone-1/1-notes.txt").display().to_string(),
+            root.join("phone-1/2-missing.png").display().to_string(),
         ];
+        let words = dure_provider_transcript::prompt_attachments::prompt_with_attachments(
+            "Look",
+            &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
         let mut written = Vec::new();
-        write_attachments(&mut written, &Ok(pictures.clone())).unwrap();
-        assert_eq!(read_back(&written), pictures);
+        write_attachments(&mut written, &AttachmentsAnswer::Read { words, root }).unwrap();
+        let read = read_back(&written);
+        assert_eq!(
+            read.iter()
+                .map(|picture| (picture.index, picture.answer.outcome))
+                .collect::<Vec<_>>(),
+            [
+                (Some(0), ImageOutcome::Image),
+                (Some(2), ImageOutcome::Unavailable)
+            ]
+        );
 
         let refused = HubConversationImageResult::refused(
             ConversationRefusal::IdentityChanged,
             "The agent is on another conversation now",
         );
         let mut written = Vec::new();
-        write_attachments(&mut written, &Err(refused.clone())).unwrap();
+        write_attachments(&mut written, &AttachmentsAnswer::Refused(refused.clone())).unwrap();
         assert_eq!(
             read_back(&written),
             [AttachedPictureAnswer {
@@ -515,7 +548,11 @@ mod tests {
         );
 
         let mut written = Vec::new();
-        write_attachments(&mut written, &Ok(Vec::new())).unwrap();
+        let nothing = AttachmentsAnswer::Read {
+            words: "Look".into(),
+            root: base.path().into(),
+        };
+        write_attachments(&mut written, &nothing).unwrap();
         let none = read_back(&written);
         assert_eq!(
             (none[0].index, none[0].answer.outcome),
@@ -536,14 +573,17 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         assert_eq!(attachments_in(&home), None);
         std::fs::create_dir(home.join("chat-attachments")).unwrap();
-        let real = std::fs::canonicalize(&home)
-            .unwrap()
-            .join("chat-attachments");
-        assert_eq!(attachments_in(&home), Some(real.clone()));
-        // A linked home is followed to a folder of this account's.
+        assert_eq!(attachments_in(&home), Some(home.join("chat-attachments")));
+        // A linked home is followed to a folder of this account's, and kept
+        // as given: messages name their pictures by that path.
         let linked = base.path().join("linked-home");
         symlink(&home, &linked).unwrap();
-        assert_eq!(attachments_in(&linked), Some(real));
+        assert_eq!(
+            attachments_in(&linked),
+            Some(linked.join("chat-attachments"))
+        );
+        // A Dure home is absolute, as the backend takes it.
+        assert_eq!(attachments_in(Path::new("dure")), None);
         // A chat attachments folder that is itself a link names nothing.
         let other = base.path().join("other");
         std::fs::create_dir_all(other.join("chat-attachments")).unwrap();
@@ -551,6 +591,23 @@ mod tests {
         std::fs::remove_dir(other.join("chat-attachments")).unwrap();
         symlink(other.join("elsewhere"), other.join("chat-attachments")).unwrap();
         assert_eq!(attachments_in(&other), None);
+    }
+
+    /// Any run but root's: a Dure home the system owns, as `DURE_HOME` or
+    /// linked to, names nothing.
+    #[cfg(unix)]
+    #[test]
+    fn finds_nothing_in_a_home_the_system_owns() {
+        use std::os::unix::fs::symlink;
+        // SAFETY: `geteuid` cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        assert_eq!(attachments_in(Path::new("/usr")), None);
+        let base = tempfile::tempdir().unwrap();
+        let linked = base.path().join("linked-home");
+        symlink("/usr", &linked).unwrap();
+        assert_eq!(attachments_in(&linked), None);
     }
 
     /// Only a test run as root can give a folder to another account.

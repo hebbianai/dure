@@ -7,21 +7,69 @@
 //! its type from its bytes and its pixel count from its header, before
 //! anything decodes it.
 
-use dure_hub_protocol::conversation::{AttachedPictureAnswer, HubConversationImageResult};
+use dure_hub_protocol::conversation::{
+    AttachedPictureAnswer, ConversationRefusal, HubConversationImageResult,
+};
 use dure_provider_transcript::hub;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// How long a server's request reads one message's pictures attached as
 /// files, so a slow disk cannot hold its exec open: the pictures it has not
-/// reached by then answer `unavailable`.
+/// reached by then are refused `probe_timeout`, which a phone asks again.
 pub const ATTACHED_PICTURES_BUDGET: Duration = Duration::from_secs(20);
 
 /// The pictures the person's message `words` attached as files below
 /// `root`, the chat attachments, each by its reference line, as a server's
-/// per-record request answers them: the ones an entry names, in line order.
-/// Read within `budget`, and together within `max_bytes` decoded; one past
-/// either, or one that cannot be read, answers `unavailable`.
+/// per-record request answers them: the ones an entry names, in line order,
+/// each handed to `each` as soon as it is read, so a server sends it at
+/// once. Together within `max_bytes` decoded, past which one answers
+/// `unavailable`, as one that cannot be read does; one not reached within
+/// `budget` is refused `probe_timeout`. Returns how many were handed on.
+///
+/// # Errors
+/// What `each` returns, which stops the reading.
+pub fn each_attached_picture<E>(
+    words: &str,
+    root: &Path,
+    budget: Duration,
+    max_bytes: u64,
+    mut each: impl FnMut(AttachedPictureAnswer) -> Result<(), E>,
+) -> Result<usize, E> {
+    let started = Instant::now();
+    let mut total = 0u64;
+    let pictures = hub::attached_pictures(words, root);
+    let count = pictures.len();
+    for (index, relative) in pictures {
+        let answer = if started.elapsed() >= budget {
+            HubConversationImageResult::refused(
+                ConversationRefusal::ProbeTimeout,
+                "This picture took the server too long to read; ask again",
+            )
+        } else {
+            let picture = read_attached_picture(root, &relative).filter(|(_, data)| {
+                let padding = data.bytes().rev().take_while(|byte| *byte == b'=').count();
+                let decoded = u64::try_from(data.len() / 4 * 3 - padding).unwrap_or(u64::MAX);
+                let within = total.saturating_add(decoded) <= max_bytes;
+                if within {
+                    total += decoded;
+                }
+                within
+            });
+            match picture {
+                Some((media_type, data)) => HubConversationImageResult::image(media_type, data),
+                None => HubConversationImageResult::unavailable(),
+            }
+        };
+        each(AttachedPictureAnswer {
+            index: Some(index),
+            answer,
+        })?;
+    }
+    Ok(count)
+}
+
+/// [`each_attached_picture`], all at once.
 #[must_use]
 pub fn attached_pictures_answer(
     words: &str,
@@ -29,32 +77,12 @@ pub fn attached_pictures_answer(
     budget: Duration,
     max_bytes: u64,
 ) -> Vec<AttachedPictureAnswer> {
-    let started = Instant::now();
-    let mut total = 0u64;
-    hub::attached_pictures(words, root)
-        .into_iter()
-        .map(|(index, relative)| {
-            let picture = (started.elapsed() < budget)
-                .then(|| read_attached_picture(root, &relative))
-                .flatten()
-                .filter(|(_, data)| {
-                    let padding = data.bytes().rev().take_while(|byte| *byte == b'=').count();
-                    let decoded = u64::try_from(data.len() / 4 * 3 - padding).unwrap_or(u64::MAX);
-                    let within = total.saturating_add(decoded) <= max_bytes;
-                    if within {
-                        total += decoded;
-                    }
-                    within
-                });
-            AttachedPictureAnswer {
-                index: Some(index),
-                answer: match picture {
-                    Some((media_type, data)) => HubConversationImageResult::image(media_type, data),
-                    None => HubConversationImageResult::unavailable(),
-                },
-            }
-        })
-        .collect()
+    let mut answers = Vec::new();
+    let _ = each_attached_picture(words, root, budget, max_bytes, |answer| {
+        answers.push(answer);
+        Ok::<(), std::convert::Infallible>(())
+    });
+    answers
 }
 
 /// A picture to show: its media type and its bytes in base64.
@@ -166,14 +194,16 @@ mod tests {
                 (Some(1), ImageOutcome::Unavailable)
             ]
         );
+        // Past the time it may take: refused, so a phone asks again.
         let late = attached_pictures_answer(&message, &root, Duration::ZERO, u64::MAX);
         assert_eq!(
             outcomes(&late),
             [
-                (Some(0), ImageOutcome::Unavailable),
-                (Some(1), ImageOutcome::Unavailable)
+                (Some(0), ImageOutcome::Refused),
+                (Some(1), ImageOutcome::Refused)
             ]
         );
+        assert_eq!(late[0].answer.code, Some(ConversationRefusal::ProbeTimeout));
     }
 
     #[test]

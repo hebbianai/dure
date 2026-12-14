@@ -43,7 +43,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
-pub use account_folder::this_accounts_folder;
+pub use account_folder::is_this_accounts_folder;
 pub use names::{
     MAX_FILE_NAME_BYTES, MAX_STORED_NAME_BYTES, check_file_name, check_file_names, safe_file_name,
     stored_file_name,

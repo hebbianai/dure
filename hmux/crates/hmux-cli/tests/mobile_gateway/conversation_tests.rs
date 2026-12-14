@@ -356,6 +356,10 @@ fn a_picture_attached_as_a_file_is_named_and_read_only_inside_the_servers_chat_a
         answer["entries"][0].get("attachments").is_none(),
         "{answer}"
     );
+    let none = catalog_documents(&fixture.ask_attachments(CONVERSATION, offsets[0]).stdout);
+    assert_eq!(none.len(), 1, "{none:?}");
+    assert!(none[0].get("index").is_none(), "{none:?}");
+    assert_eq!(none[0]["outcome"], "unavailable");
 }
 
 /// A pasted image is named in the transcript by its place, never its bytes,
