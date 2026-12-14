@@ -129,7 +129,9 @@ export async function preflightRemoteAccountLaunch(
 	const inner = [
 		namedFailure(`cd ${shellQuote(cwd)}`, "cwd_unavailable", 1),
 		`export PATH="\${PATH:+$PATH:}$HOME/.local/bin"`,
-		`if ! command -v ${shellQuote(executable)} >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then NVM_DIR="$HOME/.nvm"; export NVM_DIR; . "$NVM_DIR/nvm.sh"; nvm use --silent node >/dev/null; fi`,
+		// As in the launch, a failed nvm fallback does not end the check: the
+		// lookup below names what is missing.
+		`{ if ! command -v ${shellQuote(executable)} >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then NVM_DIR="$HOME/.nvm"; export NVM_DIR; . "$NVM_DIR/nvm.sh"; nvm use --silent node >/dev/null; fi || :; }`,
 		namedFailure(
 			`command -v ${shellQuote(executable)} >/dev/null`,
 			"executable_not_found",

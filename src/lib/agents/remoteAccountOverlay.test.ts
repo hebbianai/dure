@@ -133,6 +133,24 @@ describe("remote account launch preflight", () => {
 	);
 
 	it.skipIf(process.platform === "win32")(
+		"still names a missing CLI when nvm is there but selects no Node",
+		async () => {
+			const home = mkdtempSync(join(tmpdir(), "dure-remote-provider-"));
+			try {
+				mkdirSync(join(home, ".nvm"));
+				// nvm with no Node installed: `nvm use` fails without a word.
+				writeFileSync(join(home, ".nvm/nvm.sh"), "nvm() { return 3; }\n");
+				checkOnHost(home);
+				await expect(
+					preflightRemoteAccountLaunch(host, "codex", home),
+				).rejects.toMatchObject({ reason: "executable_not_found", status: 127 });
+			} finally {
+				rmSync(home, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
 		"keeps a missing project folder apart from a missing CLI",
 		async () => {
 			const home = mkdtempSync(join(tmpdir(), "dure-remote-provider-"));

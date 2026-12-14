@@ -357,7 +357,7 @@ export const agents: Record<string, string> = {
 	"agents.add.creating": "생성 중…",
 	"agents.add.startFailed": "에이전트를 시작하지 못했습니다: {error}",
 	"agents.add.remoteLoginRequired": "{host}에서 {account} 계정으로 로그인한 뒤 기존 Agent pane을 시작하세요. Worktree와 설정은 유지됩니다.",
-	"agents.remote.cliNotFound": "{host}에 {provider}가 설치되어 있지 않거나, PATH에서 {command} 명령을 찾을 수 없습니다.",
+	"agents.remote.cliNotFound": "{host}에서 {provider}의 {command} 명령을 찾을 수 없습니다. 설치되어 있지 않거나 PATH에 없습니다.",
 	"agents.add.submit": "새 에이전트 추가하기",
 	"agents.add.title": "에이전트 추가",
 	"agents.attention.approvalNeeded": "승인이 필요해 입력을 기다리고 있어요",
