@@ -8,7 +8,7 @@ use dure_team::id::PrincipalId;
 use serde::Serialize;
 use tauri::{AppHandle, Runtime, Webview};
 
-use super::super::sign_again::{SignedAgain, Unsigned};
+use super::super::sign_again::{SignedAgain, Stopped, Unsigned};
 
 use super::super::pending::fresh_client_id;
 use super::{
@@ -83,6 +83,9 @@ pub(super) struct TeamSignedAgain {
     /// Nothing could be signed when it was worked out: why.
     #[serde(skip_serializing_if = "Option::is_none")]
     unsigned: Option<TeamUnsigned>,
+    /// It stopped partway, after `signed`: why (the lead's review of #1904).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped: Option<TeamError>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -111,20 +114,31 @@ pub(super) async fn sign_again<R: Runtime>(
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
         let mut fresh = || fresh_client_id().map_err(Failed::from);
-        let signed = device
-            .client
-            .sign_again(&kept, &mut fresh)
-            .map_err(|failed| standing(&device, &kept, failed))?;
+        let signed = match device.client.sign_again(&kept, &mut fresh) {
+            Ok(signed) => signed,
+            Err(Stopped { signed: 0, failed }) => return Err(standing(&device, &kept, failed)),
+            // What went is said with why the rest did not.
+            Err(Stopped { signed, failed }) => {
+                return Ok(TeamSignedAgain {
+                    signed,
+                    moved: false,
+                    unsigned: None,
+                    stopped: Some(standing(&device, &kept, failed)),
+                })
+            }
+        };
         Ok(match signed {
             SignedAgain::Done { signed } => TeamSignedAgain {
                 signed,
                 moved: false,
                 unsigned: None,
+                stopped: None,
             },
             SignedAgain::Moved { signed } => TeamSignedAgain {
                 signed,
                 moved: true,
                 unsigned: None,
+                stopped: None,
             },
             SignedAgain::Unsigned { signed, why } => TeamSignedAgain {
                 signed,
@@ -134,6 +148,7 @@ pub(super) async fn sign_again<R: Runtime>(
                     Unsigned::NotAnOwner => TeamUnsigned::NotAnOwner,
                     Unsigned::Nothing => TeamUnsigned::Nothing,
                 }),
+                stopped: None,
             },
         })
     })

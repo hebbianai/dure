@@ -43,22 +43,22 @@ export function TeamSignAgain({
 	const [open, setOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
-	/** Why nothing could be signed when it was worked out: the sheet stays,
-	 * and says so (the review of PR 4). */
-	const [unsigned, setUnsigned] = useState<TeamSignedAgain["unsigned"]>();
+	/** What came of signing when it did not all go: the sheet stays, and
+	 * says what went and why the rest did not (the lead's review of #1904). */
+	const [came, setCame] = useState<TeamSignedAgain>();
 	const sign = async () => {
 		setBusy(true);
 		setNotice(undefined);
-		setUnsigned(undefined);
+		setCame(undefined);
 		const outcome = await settle(onSign);
 		setBusy(false);
 		if (!outcome.taken) setNotice(outcome.notice);
-		else if (outcome.unsigned) setUnsigned(outcome.unsigned);
+		else if (outcome.unsigned || outcome.stopped || outcome.moved) setCame(outcome);
 		else setOpen(false);
 	};
 	const show = (opened: boolean) => {
 		setNotice(undefined);
-		setUnsigned(undefined);
+		setCame(undefined);
 		setOpen(opened);
 	};
 	return (
@@ -126,10 +126,19 @@ export function TeamSignAgain({
 							</section>
 						)}
 						{notice && <TeamInlineNotice notice={notice} />}
-						{unsigned && (
-							<p role="status" className="m-0 text-sm text-muted-foreground">
-								{t(`team.restore.sheet.unsigned.${unsigned}`)}
-							</p>
+						{came && (
+							<div role="status" className="flex flex-col gap-1.5 text-sm text-muted-foreground">
+								{came.signed > 0 && (
+									<p className="m-0">
+										{came.signed === 1
+											? t("team.restore.sheet.went.one")
+											: t("team.restore.sheet.went", { count: came.signed })}
+									</p>
+								)}
+								{came.moved && <p className="m-0">{t("team.restore.sheet.moved")}</p>}
+								{came.unsigned && <p className="m-0">{t(`team.restore.sheet.unsigned.${came.unsigned}`)}</p>}
+								{came.stopped && <TeamInlineNotice notice={came.stopped} />}
+							</div>
 						)}
 						<DialogFooter>
 							<Button type="button" variant="ghost" disabled={busy} onClick={() => show(false)}>
@@ -155,7 +164,7 @@ function ChangeLine({ change }: { change: TeamOwnChange }) {
 	const what =
 		change.kind === "removal"
 			? t("team.restore.sheet.remove", { handle })
-			: t(`team.restore.sheet.admit.${change.role ?? "member"}`, { handle });
+			: t(`team.restore.sheet.admit.${change.role ?? "unknown"}`, { handle });
 	return (
 		<span>
 			{what}

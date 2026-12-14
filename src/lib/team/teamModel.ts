@@ -119,6 +119,8 @@ export interface TeamSignedAgain {
 	signed: number;
 	moved?: true;
 	unsigned?: "unread" | "notAnOwner" | "nothing";
+	/** It stopped partway, after `signed`: why. */
+	stopped?: TeamNotice;
 }
 
 /** What the person may sign again of their own changes a host lost (#1402). */

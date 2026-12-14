@@ -54,10 +54,42 @@ pub enum Unsigned {
     Nothing,
 }
 
+/// Signing again stopped partway: `signed` went before, as a reading found
+/// them standing, and why it stopped.
+#[derive(Debug)]
+pub struct Stopped {
+    pub signed: usize,
+    pub failed: Failed,
+}
+
 /// What a fresh comparison found to sign again.
 enum Found {
     Batch(Box<Batch>),
     Not(Unsigned),
+}
+
+impl Found {
+    /// The changes still to be signed.
+    fn pending(&self) -> impl Iterator<Item = &Change> {
+        let batch = match self {
+            Self::Batch(batch) => batch.changes.as_slice(),
+            Self::Not(_) => &[],
+        };
+        batch.iter().map(|each| &each.change)
+    }
+
+    /// How many of `given` stand now: those no longer to be signed. None
+    /// where this comparison can't tell (not all read, or no owner).
+    fn standing(&self, given: &[Change]) -> Option<usize> {
+        let told = matches!(self, Self::Batch(_) | Self::Not(Unsigned::Nothing));
+        told.then(|| {
+            let pending: Vec<&Change> = self.pending().collect();
+            given
+                .iter()
+                .filter(|change| !pending.contains(change))
+                .count()
+        })
+    }
 }
 
 /// A batch to sign again, with the two readings it is signed on.
@@ -86,19 +118,29 @@ impl DeviceClient {
         &self,
         kept: &Kept,
         fresh: &mut dyn FnMut() -> Result<ClientId, Failed>,
-    ) -> Result<SignedAgain, Failed> {
+    ) -> Result<SignedAgain, Stopped> {
+        // What the host has: counted once a reading finds it standing.
         let mut signed = 0;
         let mut moved = false;
-        // What the last round gave the host: the same again means it keeps
-        // nothing it is given.
-        let mut last: Option<Vec<Change>> = None;
+        // What the last round gave the host and it answered done, not yet
+        // found standing.
+        let mut given: Vec<Change> = Vec::new();
         loop {
-            self.read_through_now(kept)?;
+            let found = self
+                .read_through_now(kept)
+                .and_then(|()| self.to_restore(kept))
+                .map_err(|failed| Stopped { signed, failed })?;
+            // Given and no longer to be signed: it stands. Given and to be
+            // signed still: the host did not keep it, and nothing more is
+            // asked about by this press (the lead's review of #1904).
+            signed += found.standing(&given).unwrap_or(0);
+            let again = found.pending().any(|change| given.contains(change));
+            given.clear();
             let Batch {
                 mut changes,
                 mut followed,
                 mut host,
-            } = match self.to_restore(kept)? {
+            } = match found {
                 Found::Batch(batch) if !batch.changes.is_empty() => *batch,
                 Found::Batch(_) | Found::Not(Unsigned::Nothing) if signed > 0 => {
                     return Ok(SignedAgain::Done { signed })
@@ -111,50 +153,75 @@ impl DeviceClient {
                 }
                 Found::Not(why) => return Ok(SignedAgain::Unsigned { signed, why }),
             };
-            changes.truncate(MOST_RESTORED);
-            let these: Vec<Change> = changes.iter().map(|each| each.change.clone()).collect();
-            if last.as_ref() == Some(&these) {
+            if again {
                 return Ok(SignedAgain::Moved { signed });
             }
-            let current = self.current_record(kept)?;
+            changes.truncate(MOST_RESTORED);
+            let current = self
+                .current_record(kept)
+                .map_err(|failed| Stopped { signed, failed })?;
             let sealed = followed.clone();
             let state = SealedState {
                 name: &current.joined().name,
                 log: &sealed,
             };
-            let sent = self.with_workspace(kept, state, |workspace| {
-                let approvals = workspace.approve_restore(&changes)?;
-                for (restoring, approved) in changes.iter().zip(approvals) {
-                    let client_id = fresh()?;
-                    let attested = workspace.sign_restored(
-                        restoring,
-                        &mut followed,
-                        &mut host,
-                        approved,
-                        &client_id,
-                    )?;
-                    match self.send_attested(kept, &attested) {
-                        Ok(_) => signed += 1,
-                        Err(failed) => match refusal(&failed) {
-                            Some(Refusal::LogOutOfOrder { .. } | Refusal::LogConflict(_)) => {
-                                return Ok(Sent::Moved)
-                            }
-                            _ => return Err(failed),
-                        },
+            let sent = self
+                .with_workspace(kept, state, |workspace| {
+                    let approvals = workspace.approve_restore(&changes)?;
+                    for (restoring, approved) in changes.iter().zip(approvals) {
+                        let client_id = fresh()?;
+                        let attested = workspace.sign_restored(
+                            restoring,
+                            &mut followed,
+                            &mut host,
+                            approved,
+                            &client_id,
+                        )?;
+                        match self.send_attested(kept, &attested) {
+                            Ok(_) => given.push(restoring.change.clone()),
+                            Err(failed) => match refusal(&failed) {
+                                Some(Refusal::LogOutOfOrder { .. } | Refusal::LogConflict(_)) => {
+                                    return Ok(Sent::Moved)
+                                }
+                                _ => return Err(failed),
+                            },
+                        }
                     }
+                    Ok::<_, Failed>(Sent::All)
+                })
+                .map_err(Failed::from)
+                .and_then(|sent| sent);
+            let sent = match sent {
+                Ok(sent) => sent,
+                Err(failed) => {
+                    // What went before it stopped, as a reading finds it.
+                    signed += self.standing(kept, &given);
+                    return Err(Stopped { signed, failed });
                 }
-                Ok::<_, Failed>(Sent::All)
-            })??;
-            last = matches!(sent, Sent::All).then_some(these);
+            };
             if let Sent::Moved = sent {
                 // Once more from a new reading, under a new prompt; a second
                 // move ends it.
                 if moved {
+                    signed += self.standing(kept, &given);
                     return Ok(SignedAgain::Moved { signed });
                 }
                 moved = true;
             }
         }
+    }
+
+    /// How many of `given` a new reading finds standing; none where it
+    /// can't tell.
+    fn standing(&self, kept: &Kept, given: &[Change]) -> usize {
+        if given.is_empty() {
+            return 0;
+        }
+        self.read_through_now(kept)
+            .and_then(|()| self.to_restore(kept))
+            .ok()
+            .and_then(|found| found.standing(given))
+            .unwrap_or(0)
     }
 
     /// What the person may sign again now, by a comparison of their own

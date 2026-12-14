@@ -586,7 +586,7 @@ function readOwn(value: unknown): TeamOwnAgain | undefined {
 			const changes = each(doc.changes, readOwnChange);
 			const cannot = each(doc.cannot, (item): TeamCannot | undefined => {
 				const one = record(item);
-				const change = readOwnChange(one?.change);
+				const change = readOwnChange(one?.change, true);
 				return change && text(one?.why) && CANNOT.has(one.why)
 					? { change, why: one.why as TeamCannot["why"] }
 					: undefined;
@@ -608,13 +608,16 @@ function readOwn(value: unknown): TeamOwnAgain | undefined {
 	}
 }
 
-function readOwnChange(value: unknown): TeamOwnChange | undefined {
+/** One of the person's own changes. `anyRole`: an admission to a role this
+ * build has no word for is kept, without its role, as one that can't be
+ * signed is shown (the lead's review of #1904). */
+function readOwnChange(value: unknown, anyRole = false): TeamOwnChange | undefined {
 	const doc = record(value);
 	const person = readNamed(doc?.person);
 	if (!doc || !person || (doc.kind !== "removal" && doc.kind !== "admission")) return undefined;
 	const role = text(doc.role) ? ROLES.get(doc.role) : undefined;
-	// An admission says what it admits as.
-	if (doc.kind === "admission" && !role) return undefined;
+	// An admission to sign says what it admits as.
+	if (doc.kind === "admission" && !role && !anyRole) return undefined;
 	return { kind: doc.kind, person, ...(role ? { role } : {}) };
 }
 
@@ -628,6 +631,7 @@ export function readSignedAgain(value: unknown): TeamSignedAgain {
 		...(text(doc?.unsigned) && UNSIGNED.has(doc.unsigned)
 			? { unsigned: doc.unsigned as NonNullable<TeamSignedAgain["unsigned"]> }
 			: {}),
+		...(record(doc?.stopped) ? { stopped: readTeamError(doc?.stopped).refused } : {}),
 	};
 }
 

@@ -130,8 +130,8 @@ fn an_owner_signs_their_own_changes_again_on_the_history_the_host_took() {
     let before = host.log().len();
     let _ = host.changes();
     assert_eq!(
-        app.sign_again(kept, &mut fresh()),
-        Ok(SignedAgain::Done { signed: 2 })
+        app.sign_again(kept, &mut fresh()).ok(),
+        Some(SignedAgain::Done { signed: 2 })
     );
     let log = host.log();
     assert_eq!(log.len(), before + 2);
@@ -152,8 +152,8 @@ fn an_owner_signs_their_own_changes_again_on_the_history_the_host_took() {
         ]
     );
     assert_eq!(
-        app.sign_again(kept, &mut fresh()),
-        Ok(SignedAgain::Unsigned {
+        app.sign_again(kept, &mut fresh()).ok(),
+        Some(SignedAgain::Unsigned {
             signed: 0,
             why: Unsigned::Nothing
         })
@@ -185,8 +185,8 @@ fn eleven_changes_take_two_prompts_each_naming_all_it_signs() {
     });
     let _ = asked();
     assert_eq!(
-        app.sign_again(&organization.member.kept, &mut fresh()),
-        Ok(SignedAgain::Done { signed: 11 })
+        app.sign_again(&organization.member.kept, &mut fresh()).ok(),
+        Some(SignedAgain::Done { signed: 11 })
     );
     let prompts = asked();
     assert_eq!(prompts.len(), 2, "{prompts:?}");
@@ -245,8 +245,8 @@ fn a_log_that_moved_is_asked_about_anew() {
         })
     });
     assert_eq!(
-        app.sign_again(&organization.member.kept, &mut fresh()),
-        Ok(SignedAgain::Done { signed: 2 })
+        app.sign_again(&organization.member.kept, &mut fresh()).ok(),
+        Some(SignedAgain::Done { signed: 2 })
     );
     let prompts = asked();
     assert_eq!(prompts.len(), 2, "{prompts:?}");
@@ -265,8 +265,8 @@ fn nothing_is_signed_while_what_is_beside_the_log_is_not_all_read() {
     let _ = (asked(), host.changes());
     host.cut_beside();
     assert_eq!(
-        app.sign_again(&organization.member.kept, &mut fresh()),
-        Ok(SignedAgain::Unsigned {
+        app.sign_again(&organization.member.kept, &mut fresh()).ok(),
+        Some(SignedAgain::Unsigned {
             signed: 0,
             why: Unsigned::Unread
         })
@@ -283,8 +283,8 @@ fn a_host_that_keeps_nothing_is_given_a_batch_once() {
     let _ = (asked(), host.changes());
     host.keep_nothing();
     assert_eq!(
-        app.sign_again(&organization.member.kept, &mut fresh()),
-        Ok(SignedAgain::Moved { signed: 2 })
+        app.sign_again(&organization.member.kept, &mut fresh()).ok(),
+        Some(SignedAgain::Moved { signed: 0 })
     );
     assert_eq!(asked().len(), 1);
     assert_eq!(host.changes().len(), 2);
@@ -318,11 +318,47 @@ fn an_admission_to_an_unknown_role_is_left_out_and_the_rest_signed() {
     });
     let _ = (asked(), host.changes());
     assert_eq!(
-        app.sign_again(&organization.member.kept, &mut fresh()),
-        Ok(SignedAgain::Done { signed: 1 })
+        app.sign_again(&organization.member.kept, &mut fresh()).ok(),
+        Some(SignedAgain::Done { signed: 1 })
     );
     let prompts = asked();
     assert_eq!(prompts.len(), 1);
     let words = prompts[0].as_ref().unwrap();
     assert!(words.contains("@zed") && !words.contains("@odd"), "{words}");
+}
+
+/// The lead's review of #1904, 2: a host that keeps only one entry of each
+/// batch is not asked about the rest again by the same press: one prompt, and
+/// what it kept is said.
+#[test]
+fn a_host_that_keeps_part_of_a_batch_is_asked_once() {
+    let (organization, host, app) = theo_s_changes_set_aside();
+    let _ = (asked(), host.changes());
+    host.keep_first_only();
+    assert_eq!(
+        app.sign_again(&organization.member.kept, &mut fresh()).ok(),
+        Some(SignedAgain::Moved { signed: 1 })
+    );
+    assert_eq!(asked().len(), 1);
+}
+
+/// The lead's review of #1904, 3: stopped partway, it says what went before
+/// it stopped, as a reading finds it, and why.
+#[test]
+fn stopped_partway_it_says_what_was_signed() {
+    let (organization, host, app) = theo_s_changes_set_aside();
+    let _ = (asked(), host.changes());
+    host.refuse_extend_after(1, dure_team::host::Refusal::KeyInUse);
+    let stopped = app
+        .sign_again(&organization.member.kept, &mut fresh())
+        .unwrap_err();
+    assert_eq!(stopped.signed, 1);
+    assert!(
+        matches!(
+            stopped.failed.error,
+            super::super::client::ClientError::Refused(_)
+        ),
+        "{:?}",
+        stopped.failed
+    );
 }

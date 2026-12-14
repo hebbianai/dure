@@ -355,6 +355,8 @@ describe("the changes this device kept", () => {
 				cannot: [
 					{ change: { kind: "admission", person: eve, role: "organization.owner" }, why: "ownerUnbound" },
 					{ change: { kind: "removal", person: zed }, why: "somethingNew" },
+					// What can't be signed keeps an admission to a role with no word.
+					{ change: { kind: "admission", person: zed, role: "organization.auditor" }, why: "unknownRole" },
 				],
 			}),
 		).toEqual({
@@ -363,7 +365,10 @@ describe("the changes this device kept", () => {
 				{ kind: "removal", person: eve },
 				{ kind: "admission", person: zed, role: "member" },
 			],
-			cannot: [{ change: { kind: "admission", person: eve, role: "owner" }, why: "ownerUnbound" }],
+			cannot: [
+				{ change: { kind: "admission", person: eve, role: "owner" }, why: "ownerUnbound" },
+				{ change: { kind: "admission", person: zed }, why: "unknownRole" },
+			],
 		});
 		expect(own({ state: "notAnOwner", back: { by: "owner", owner: eve } })).toEqual({
 			state: "notAnOwner",
@@ -388,5 +393,6 @@ describe("the changes this device kept", () => {
 		expect(readSignedAgain(null)).toEqual({ signed: 0 });
 		expect(readSignedAgain({ signed: 0, unsigned: "notAnOwner" })).toEqual({ signed: 0, unsigned: "notAnOwner" });
 		expect(readSignedAgain({ signed: 0, unsigned: "elsewhere" })).toEqual({ signed: 0 });
+		expect(readSignedAgain({ signed: 1, stopped: { code: "team_refused", refusal: { refused: "key_in_use" } } }).stopped).toBeTruthy();
 	});
 });

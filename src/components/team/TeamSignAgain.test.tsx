@@ -97,4 +97,33 @@ describe("TeamSignAgain", () => {
 		shown({ state: "unread" });
 		expect(text()).toBe(t("team.restore.own.unread"));
 	});
+
+	it("says what went, and why the rest did not, when it stopped partway or the host's list moved", async () => {
+		const press = async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.restore.own.sign") }));
+			await act(async () => {
+				fireEvent.click(screen.getByRole("button", { name: t("team.restore.sheet.confirm") }));
+			});
+		};
+		shown(sign, { answer: { taken: true, signed: 1, stopped: { reason: "key_in_use" } } });
+		await press();
+		expect(screen.getByRole("dialog")).toBeTruthy();
+		expect(text()).toContain(t("team.restore.sheet.went.one"));
+		cleanup();
+		shown(sign, { answer: { taken: true, signed: 2, moved: true } });
+		await press();
+		expect(text()).toContain(t("team.restore.sheet.went", { count: 2 }));
+		expect(text()).toContain(t("team.restore.sheet.moved"));
+	});
+
+	it("shows an admission to a role this build has no word for among those that can't be signed", () => {
+		shown({
+			state: "sign",
+			changes: [],
+			cannot: [{ change: { kind: "admission", person: zed }, why: "unknownRole" }],
+		});
+		fireEvent.click(screen.getByRole("button", { name: t("team.restore.own.why") }));
+		expect(text()).toContain(t("team.restore.sheet.admit.unknown", { handle: "@zed" }));
+		expect(text()).toContain(t("team.restore.why.unknownRole"));
+	});
 });
