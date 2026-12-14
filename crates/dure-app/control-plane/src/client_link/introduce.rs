@@ -30,8 +30,10 @@ pub(super) async fn introduce(
     body: IntroduceBodyV1,
 ) -> Result<Value, BackendDispatchError> {
     WIRE.schema(body.schema_version)?;
-    // A profile of this computer's that reaches a remote backend over SSH.
-    profile_now(state, &body.profile_id)?;
+    // A profile of this computer's that reaches a remote backend over SSH,
+    // and the backend it expects there: a profile pointed at another
+    // backend later doesn't carry the introduction.
+    let (destination, _) = profile_now(state, &body.profile_id)?;
     let agent_id = agent(state, &body.agent).await?;
     let client = this_client(state)
         .await
@@ -40,6 +42,7 @@ pub(super) async fn introduce(
         .store
         .introduce_client_link_agent(&ClientLinkIntroductionV1 {
             profile_id: body.profile_id,
+            backend_id: destination.backend_id,
             agent_id: agent_id.clone(),
             introduced_at_ms: clock()?,
         })

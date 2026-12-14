@@ -32,6 +32,17 @@ use crate::{
 /// sender backs off and tries again.
 const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
 
+/// One Message the backend sends to an inbox.
+pub(crate) struct InboxMessage {
+    pub(crate) ids: InboxMessageIds,
+    pub(crate) title: String,
+    pub(crate) markdown: String,
+    /// Who it is from, as a Session inbox shows it, when not Dure itself:
+    /// words this backend chose, never the sender's own.
+    pub(crate) from: Option<String>,
+    pub(crate) hearing: Hearing,
+}
+
 /// When a conversation's agent hears a Message.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Hearing {
@@ -105,25 +116,27 @@ impl AgentInbox {
         }
     }
 
-    /// Sends one Message: `title` and `markdown` to a Session's inbox, or
-    /// `markdown` alone as a conversation's input, heard as `hearing` says.
-    /// A Session's Message is only ever in its inbox: the Session is woken
+    /// Sends one Message: its title, body and sender to a Session's inbox,
+    /// or its body alone as a conversation's input, heard as it says. A
+    /// Session's Message is only ever in its inbox: the Session is woken
     /// with Dure's own words, which its Host holds back while a question,
     /// approval, dialog or unsent text is open.
     pub(crate) async fn deliver(
         self,
         state: &ServiceState,
-        ids: InboxMessageIds,
-        title: String,
-        markdown: String,
-        hearing: Hearing,
+        message: InboxMessage,
     ) -> Result<(), BackendDispatchError> {
         match self {
-            Self::Session(session) => {
-                open_message(state, session, ids.interaction_id, title, markdown).await
-            }
+            Self::Session(session) => open_message(state, session, message).await,
             Self::Conversation(binding) => {
-                give_input(state, &binding, ids.input_id, markdown, hearing).await
+                give_input(
+                    state,
+                    &binding,
+                    message.ids.input_id,
+                    message.markdown,
+                    message.hearing,
+                )
+                .await
             }
         }
     }
@@ -184,10 +197,17 @@ async fn current_session(
 async fn open_message(
     state: &ServiceState,
     session: WorkflowSessionGenerationV1,
-    interaction_id: String,
-    title: String,
-    description_markdown: String,
+    message: InboxMessage,
 ) -> Result<(), BackendDispatchError> {
+    let InboxMessage {
+        ids,
+        title,
+        markdown,
+        from,
+        ..
+    } = message;
+    let interaction_id = ids.interaction_id;
+    let sender = from.map(crate::message_sender::MessageSenderClaimV1::labelled);
     let context = exact_orchestration_context(state, &session).await?;
     let opened = open_exact_session_message(
         state,
@@ -198,10 +218,10 @@ async fn open_message(
             idempotency_key: interaction_id.clone(),
             interaction_id,
             title,
-            description_markdown,
+            description_markdown: markdown,
             opened_at_ms: now_ms()
                 .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-            sender: None,
+            sender,
         },
     )
     .await;

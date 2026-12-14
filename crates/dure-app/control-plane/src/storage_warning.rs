@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::MissedTickBehavior;
 
 use crate::agent_final_response::inspect_terminal;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessageIds};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::project_catalog::ProjectProjection;
 use crate::run_links::{ChildRuntime, RunLink, child_ended, child_runtime};
@@ -269,10 +269,13 @@ async fn warn_leads(
             Ok(Some(inbox)) => inbox
                 .deliver(
                     state,
-                    ids,
-                    title.clone(),
-                    markdown.clone(),
-                    Hearing::NextStep,
+                    InboxMessage {
+                        ids,
+                        title: title.clone(),
+                        markdown: markdown.clone(),
+                        from: None,
+                        hearing: Hearing::NextStep,
+                    },
                 )
                 .await
                 .is_ok(),

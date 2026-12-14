@@ -890,6 +890,10 @@ enum Remote {
     TooMany,
     /// Every read answers with a full page of new entries, for ever.
     Inventing,
+    /// 23 messages for the agent named `chat-coordinator` wait at
+    /// sequences 1 to 23, read in pages of 16 and 7; after them the remote
+    /// waits.
+    Flooding,
     /// Three entries wait at sequences 1 to 3: a message for the agent
     /// named `chat-coordinator` (its Agent ID), one for an agent that isn't
     /// here, and one this computer can't read; after them the remote waits.
@@ -912,6 +916,8 @@ struct RemoteLog {
     cut_short: usize,
     /// What the link reported, by entry.
     settled: Vec<(String, dure_app::ClientOutboxOutcomeV1)>,
+    /// The next report fails, as a connection that drops does.
+    fail_next_settle: bool,
 }
 
 struct FakeRemotes {
@@ -993,7 +999,31 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 cut_short.1 = true;
                 return Err(crate::client_link::LinkFailure::Unreachable);
             }
+            let message = |n: u64| {
+                json!({
+                    "schemaVersion": 1,
+                    "entryId": carried(n),
+                    "sequence": n,
+                    "clientId": request.client.client_id,
+                    "recipient": { "name": "chat-coordinator" },
+                    "sender": { "agentId": "agent-remote-1" },
+                    "content": { "kind": "message", "text": "hi" },
+                    "createdAtMs": 1,
+                    "expiresAtMs": i64::MAX,
+                })
+            };
             let answer = match self.remote {
+                Remote::Flooding if request.after_sequence < 23 => {
+                    let first = request.after_sequence + 1;
+                    let last = (first + 15).min(23);
+                    dure_app::ClientOutboxPageV1 {
+                        schema_version: 1,
+                        epoch: "e".repeat(32),
+                        entries: (first..=last).map(message).collect(),
+                        next_sequence: last,
+                        more: last < 23,
+                    }
+                }
                 Remote::Carrying if request.after_sequence < 3 => {
                     let entry = |n: u64, recipient: &str| {
                         json!({
@@ -1020,7 +1050,7 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                         more: false,
                     }
                 }
-                Remote::Carrying => {
+                Remote::Carrying | Remote::Flooding => {
                     tokio::time::sleep(Duration::from_millis(request.wait_ms)).await;
                     page(0, request.after_sequence)
                 }
@@ -1053,12 +1083,17 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
         request: &'a dure_app::ClientOutboxSettleRequestV1,
     ) -> crate::client_link::Boxed<'a, Result<(), crate::client_link::LinkFailure>> {
         Box::pin(async move {
-            self.log.lock().unwrap().settled.extend(
+            let mut log = self.log.lock().unwrap();
+            if std::mem::take(&mut log.fail_next_settle) {
+                return Err(crate::client_link::LinkFailure::Unreachable);
+            }
+            log.settled.extend(
                 request
                     .settlements
                     .iter()
                     .map(|settlement| (settlement.entry_id.clone(), settlement.outcome)),
             );
+            drop(log);
             Ok(())
         })
     }
@@ -1356,17 +1391,7 @@ async fn a_remote_that_keeps_inventing_entries_is_read_as_its_budget_allows() {
 async fn a_link_delivers_what_it_reads_and_reports_each_entry() {
     let (_root, state, log) = linked(Remote::Carrying).await;
     let (chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
-    link_request(
-        &state,
-        "client_link.introduce",
-        json!({
-            "schemaVersion": 1,
-            "profileId": "remote-a",
-            "agent": { "agentId": chat.binding.agent_id },
-        }),
-    )
-    .await
-    .unwrap();
+    introduce(&state, &chat).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
     eventually(|| log.lock().unwrap().settled.len() == 3).await;
     assert_eq!(
@@ -1387,4 +1412,77 @@ async fn a_link_delivers_what_it_reads_and_reports_each_entry() {
     let link = state.client_links.state("remote-a").unwrap();
     assert_eq!((link.delivered, link.not_delivered, link.held), (1, 2, 0));
     keeper.abort();
+}
+
+/// A report that fails is made again on the next connection: nothing
+/// decided goes unreported, and nothing is delivered twice.
+#[tokio::test]
+async fn what_a_failed_report_carried_is_reported_on_the_next_connection() {
+    let (_root, state, log) = linked(Remote::Carrying).await;
+    log.lock().unwrap().fail_next_settle = true;
+    let (chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    introduce(&state, &chat).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| log.lock().unwrap().settled.len() == 3).await;
+    let log = log.lock().unwrap();
+    assert!(log.opens.len() >= 2, "{} opens", log.opens.len());
+    assert_eq!(
+        log.settled[0],
+        (carried(1), dure_app::ClientOutboxOutcomeV1::Delivered)
+    );
+    let link = state.client_links.state("remote-a").unwrap();
+    assert_eq!((link.delivered, link.not_delivered), (1, 2));
+    keeper.abort();
+}
+
+/// One agent that can't take its messages holds at most 16; the next ones
+/// for it are reported as not delivered, so the link reads on for others.
+#[tokio::test]
+async fn one_agent_holds_no_more_than_its_share() {
+    let (_root, state, log) = linked(Remote::Flooding).await;
+    let (mut chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    introduce(&state, &chat).await;
+    // A turn runs, so each message waits as queued input: the third waits
+    // for one of the first two to start.
+    let started = chat.lifecycle(
+        "flood-started",
+        dure_app::AgentTimelineLifecycleStateV1::TurnStarted,
+    );
+    chat.commit(&state, vec![started]).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| log.lock().unwrap().settled.len() == 2 + 5).await;
+    let settled = log.lock().unwrap().settled.clone();
+    let delivered = |n: u64| (carried(n), dure_app::ClientOutboxOutcomeV1::Delivered);
+    let refused = |n: u64| (carried(n), dure_app::ClientOutboxOutcomeV1::NotDelivered);
+    assert_eq!(
+        settled,
+        vec![
+            delivered(1),
+            delivered(2),
+            refused(19),
+            refused(20),
+            refused(21),
+            refused(22),
+            refused(23)
+        ]
+    );
+    assert_eq!(state.client_links.state("remote-a").unwrap().held, 16);
+    keeper.abort();
+}
+
+async fn introduce(
+    state: &ServiceState,
+    chat: &super::child_result_delivery_tests::ChatConversation,
+) {
+    link_request(
+        state,
+        "client_link.introduce",
+        json!({
+            "schemaVersion": 1,
+            "profileId": "remote-a",
+            "agent": { "agentId": chat.binding.agent_id },
+        }),
+    )
+    .await
+    .unwrap();
 }

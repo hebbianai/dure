@@ -3,6 +3,7 @@ import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
@@ -1456,6 +1457,7 @@ export async function collectAgentSpawnQuery({
               ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
               ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
               ...(request.parentClaim ? [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] : []),
+              ...(request.parentClient ? [CLIENT_OUTBOX_CAPABILITY] : []),
               ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
               ...(request.agentNameSupplied ? [AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY] : []),
               ...(request.worktree.kind === "existing_checkout_path"

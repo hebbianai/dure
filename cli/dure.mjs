@@ -2368,7 +2368,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const backend = await backendProfileQueryContext(opts);
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error");
   if (!runParent) return;
-  if (opts.notify !== undefined && runParent.parent === undefined) {
+  if (opts.notify !== undefined && (runParent.parent === undefined || runParent.source === "caller_client")) {
     writeCliActionError(
       Object.assign(new Error("--notify needs a parent, and this Run records none (--no-parent, " +
         "or no calling agent on this backend). Name one with --parent, or drop --notify."), {

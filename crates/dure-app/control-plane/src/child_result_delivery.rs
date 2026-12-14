@@ -48,7 +48,7 @@ use crate::agent_conversation_outcome::{
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessageIds};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
 use crate::{BackendDispatchError, ServiceState, now_ms};
@@ -367,7 +367,16 @@ async fn deliver_outcome(
         input_id: input_id(operation_id, &child.parent, &observed.marker),
     };
     inbox
-        .deliver(state, ids, title, description_markdown, Hearing::NextStep)
+        .deliver(
+            state,
+            InboxMessage {
+                ids,
+                title,
+                markdown: description_markdown,
+                from: None,
+                hearing: Hearing::NextStep,
+            },
+        )
         .await?;
     if observed.outcome == ChildOutcome::TurnCompleted {
         child.heard_turn = Some(observed.marker.clone());

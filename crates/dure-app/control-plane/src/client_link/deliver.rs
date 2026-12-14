@@ -8,71 +8,92 @@
 //! agent gets it as input that starts a turn of its own once nothing waits
 //! for an answer, so it can't answer a question or an approval.
 //!
-//! Each entry read spends the profile's budget, whatever becomes of it, and
-//! each message given spends its recipient's. While either is spent, or the
-//! recipient has enough waiting from this profile, or can't receive now,
-//! the entry is held.
+//! The profile's budget was spent when the entry was read. Each message
+//! given spends its recipient's; while that is spent, or the recipient has
+//! enough waiting from this profile, or can't receive now, the entry is
+//! held.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_app::{
-    AgentIdV1, ClientLinkConsentV1, ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1,
-    ClientLinkScopeV1, ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1,
-    ClientOutboxRecipientV1, DomainStore,
+    AgentIdV1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, ClientLinkConsentV1, ClientLinkDeliveryOutcomeV1,
+    ClientLinkDeliveryV1, ClientLinkScopeV1, ClientOutboxContentV1, ClientOutboxEntryV1,
+    ClientOutboxOutcomeV1, ClientOutboxRecipientV1, DomainStore,
 };
 use tokio::time::Instant;
 
 use super::budget::Budgets;
-use super::message::{EntryKey, frame, waiting_patterns};
+use super::message::{EntryKey, frame, sender_label, waiting_patterns};
 use crate::ServiceState;
-use crate::agent_inbox::{AgentInbox, Hearing};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
 
-/// How long a held entry waits before it is tried again, when nothing else
-/// says when.
-pub(crate) const RECHECK: Duration = Duration::from_secs(5);
+/// How long an entry held for a reason no budget names waits before it is
+/// tried again: its recipient can't receive now, or has enough waiting.
+pub(crate) const RECHECK: Duration = Duration::from_secs(30);
+
+/// How long a store or clock failure holds an entry.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// Unread inbox Messages from one profile at which an agent's next waits.
 const MAX_UNREAD_PER_RECIPIENT: u32 = 32;
+
+/// How far back an unread Message counts: one left in a Session that ended
+/// stops holding the next back after this.
+const UNREAD_COUNTS_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Queued inputs from one profile at which a Chat agent's next waits.
 const MAX_QUEUED_PER_RECIPIENT: u32 = 2;
 
 /// An entry as a link holds it until it is decided.
 #[derive(Clone, Debug)]
-pub(crate) enum Held {
-    /// An entry this computer reads.
-    Entry {
-        epoch: String,
-        entry: Box<ClientOutboxEntryV1>,
-    },
-    /// An entry with an ID this computer reads, and nothing else it does.
-    Unreadable { epoch: String, entry_id: String },
+pub(crate) struct Held {
+    pub(crate) epoch: String,
+    pub(crate) entry_id: String,
+    /// The entry, when this computer reads it.
+    pub(crate) entry: Option<Box<ClientOutboxEntryV1>>,
+    /// When this computer read it.
+    pub(crate) read_at_ms: i64,
+    /// The agent here it is for, once found: it isn't looked for again.
+    pub(crate) recipient: Option<AgentIdV1>,
 }
 
 impl Held {
-    pub(crate) fn entry_id(&self) -> &str {
-        match self {
-            Self::Entry { entry, .. } => &entry.entry_id,
-            Self::Unreadable { entry_id, .. } => entry_id,
+    /// An entry this computer reads.
+    pub(crate) fn readable(epoch: &str, entry: ClientOutboxEntryV1, read_at_ms: i64) -> Self {
+        Self {
+            epoch: epoch.to_owned(),
+            entry_id: entry.entry_id.clone(),
+            entry: Some(Box::new(entry)),
+            read_at_ms,
+            recipient: None,
         }
     }
 
-    fn epoch(&self) -> &str {
-        match self {
-            Self::Entry { epoch, .. } | Self::Unreadable { epoch, .. } => epoch,
+    /// An entry with an ID this computer reads, and nothing else it does.
+    pub(crate) fn unreadable(epoch: &str, entry_id: &str, read_at_ms: i64) -> Self {
+        Self {
+            epoch: epoch.to_owned(),
+            entry_id: entry_id.to_owned(),
+            entry: None,
+            read_at_ms,
+            recipient: None,
         }
     }
 
-    /// Whether the remote no longer hands it out.
+    /// Whether it is let go unsettled: the remote no longer hands it out,
+    /// or it was held as long as a remote keeps an entry, whatever the
+    /// remote says it keeps it for.
     pub(crate) fn expired(&self, now_ms: i64) -> bool {
-        match self {
-            Self::Entry { entry, .. } => entry.expires_at_ms <= now_ms,
-            Self::Unreadable { .. } => false,
-        }
+        now_ms.saturating_sub(self.read_at_ms) >= CLIENT_OUTBOX_ENTRY_TTL_MS_V1
+            || self
+                .entry
+                .as_ref()
+                .is_some_and(|entry| entry.expires_at_ms <= now_ms)
     }
 }
 
@@ -98,38 +119,35 @@ enum Recipient {
 }
 
 /// Decides `held`, read under `consent`. An entry for a recipient in
-/// `waiting`, which an earlier entry already waits for, waits behind it.
+/// `waiting`, which an earlier entry already waits for, waits behind it
+/// until that one may go.
 pub(crate) async fn decide(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
-    held: &Held,
-    budgets: &mut Budgets,
-    waiting: &HashSet<AgentIdV1>,
+    held: &mut Held,
+    budgets: &Mutex<Budgets>,
+    waiting: &HashMap<AgentIdV1, Instant>,
     now: Instant,
 ) -> Decision {
-    let key = EntryKey::of(
-        &consent.profile_id,
-        &consent.consent_id,
-        held.epoch(),
-        held.entry_id(),
-    );
-    let retry = |recipient| Decision::Wait {
+    let retry = |recipient: Option<AgentIdV1>, after: Duration| Decision::Wait {
         recipient,
-        until: now + RECHECK,
+        until: now + after,
     };
+    if let Some(recipient) = &held.recipient
+        && let Some(until) = waiting.get(recipient)
+    {
+        return Decision::Wait {
+            recipient: Some(recipient.clone()),
+            until: *until,
+        };
+    }
+    let key = EntryKey::of(&consent.profile_id, &held.epoch, &held.entry_id);
     // Read again, after a restart or a report that didn't arrive: what was
     // decided stands.
     match state.store.client_link_delivery(key.digest()).await {
         Ok(Some(decided)) => return Decision::Settle(outcome(decided.outcome)),
         Ok(None) => {}
-        Err(_) => return retry(None),
-    }
-    let ready = budgets.profile_ready_at(now);
-    if ready > now {
-        return Decision::Wait {
-            recipient: None,
-            until: ready,
-        };
+        Err(_) => return retry(None, RETRY),
     }
     // Delivered before what became of it was kept: whichever inbox it went
     // to, it isn't given again.
@@ -139,15 +157,13 @@ pub(crate) async fn decide(
         .await
     {
         Ok(true) => {
-            budgets.spend_profile(now);
-            return decided(state, consent, &key, ClientLinkDeliveryOutcomeV1::Delivered).await;
+            return keep(state, consent, &key, ClientLinkDeliveryOutcomeV1::Delivered).await;
         }
         Ok(false) => {}
-        Err(_) => return retry(None),
+        Err(_) => return retry(None, RETRY),
     }
-    let Held::Entry { entry, .. } = held else {
-        budgets.spend_profile(now);
-        return decided(
+    let Some(entry) = &held.entry else {
+        return keep(
             state,
             consent,
             &key,
@@ -155,22 +171,28 @@ pub(crate) async fn decide(
         )
         .await;
     };
-    let recipient = match resolve(state, consent, &entry.recipient).await {
-        Ok(Recipient::Agent(agent_id)) => agent_id,
-        Ok(Recipient::NotHere) => {
-            budgets.spend_profile(now);
-            return decided(
-                state,
-                consent,
-                &key,
-                ClientLinkDeliveryOutcomeV1::NotDelivered,
-            )
-            .await;
-        }
-        Err(()) => return retry(None),
+    let recipient = match &held.recipient {
+        Some(recipient) => recipient.clone(),
+        None => match resolve(state, consent, &entry.recipient).await {
+            Ok(Recipient::Agent(agent_id)) => agent_id,
+            Ok(Recipient::NotHere) => {
+                return keep(
+                    state,
+                    consent,
+                    &key,
+                    ClientLinkDeliveryOutcomeV1::NotDelivered,
+                )
+                .await;
+            }
+            Err(()) => return retry(None, RETRY),
+        },
     };
-    if waiting.contains(&recipient) {
-        return retry(Some(recipient));
+    held.recipient = Some(recipient.clone());
+    if let Some(until) = waiting.get(&recipient) {
+        return Decision::Wait {
+            recipient: Some(recipient),
+            until: *until,
+        };
     }
     let parent = ChildParent::Agent {
         agent_id: recipient.clone(),
@@ -180,8 +202,7 @@ pub(crate) async fn decide(
         Ok(Some(inbox)) => inbox,
         // It can never receive again.
         Ok(None) => {
-            budgets.spend_profile(now);
-            return decided(
+            return keep(
                 state,
                 consent,
                 &key,
@@ -190,78 +211,103 @@ pub(crate) async fn decide(
             .await;
         }
         // Stopped, changing runtime, or its Session is gone for now.
-        Err(_) => return retry(Some(recipient)),
+        Err(_) => return retry(Some(recipient), RECHECK),
     };
-    let ready = budgets.recipient_ready_at(&recipient, now);
+    let ready = lock(budgets).recipient_ready_at(&recipient, now);
     if ready > now {
         return Decision::Wait {
             recipient: Some(recipient),
             until: ready,
         };
     }
+    let Ok(now_ms) = clock() else {
+        return retry(Some(recipient), RETRY);
+    };
     let (interactions, inputs) = waiting_patterns(&consent.profile_id, &recipient);
     match state
         .store
-        .client_link_waiting(&interactions, &inputs)
+        .client_link_waiting(
+            &interactions,
+            &inputs,
+            now_ms.saturating_sub(UNREAD_COUNTS_FOR_MS),
+        )
         .await
     {
         Ok((unread, queued))
             if unread < MAX_UNREAD_PER_RECIPIENT && queued < MAX_QUEUED_PER_RECIPIENT => {}
-        _ => return retry(Some(recipient)),
+        Ok(_) => return retry(Some(recipient), RECHECK),
+        Err(_) => return retry(Some(recipient), RETRY),
     }
     let ClientOutboxContentV1::Message { text } = &entry.content;
     let (title, markdown) = frame(&consent.profile_id, &entry.sender.agent_id, text);
     let given = inbox
         .deliver(
             state,
-            key.ids_for(&recipient),
-            title,
-            markdown,
-            Hearing::OwnTurn,
+            InboxMessage {
+                ids: key.ids_for(&recipient),
+                title,
+                markdown,
+                from: Some(sender_label(&consent.profile_id)),
+                hearing: Hearing::OwnTurn,
+            },
         )
         .await;
     if given.is_err() {
-        return retry(Some(recipient));
+        return retry(Some(recipient), RECHECK);
     }
-    budgets.spend_profile(now);
-    budgets.spend_recipient(&recipient, now);
-    decided(state, consent, &key, ClientLinkDeliveryOutcomeV1::Delivered).await
+    lock(budgets).spend_recipient(&recipient, now);
+    keep(state, consent, &key, ClientLinkDeliveryOutcomeV1::Delivered).await
+}
+
+/// Reports `held` as not delivered without trying it: its recipient already
+/// has as many held as one agent may.
+pub(crate) async fn refuse(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    held: &Held,
+) -> Decision {
+    let key = EntryKey::of(&consent.profile_id, &held.epoch, &held.entry_id);
+    keep(
+        state,
+        consent,
+        &key,
+        ClientLinkDeliveryOutcomeV1::NotDelivered,
+    )
+    .await
+}
+
+fn lock(budgets: &Mutex<Budgets>) -> std::sync::MutexGuard<'_, Budgets> {
+    budgets.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Keeps what became of the entry and settles it as kept: the first outcome
 /// kept stands. If it can't be kept, the entry is held, and is decided
 /// again from what the store holds.
-async fn decided(
+async fn keep(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
     key: &EntryKey,
     outcome_now: ClientLinkDeliveryOutcomeV1,
 ) -> Decision {
-    let kept = match clock() {
-        Ok(decided_at_ms) => {
-            state
-                .store
-                .record_client_link_delivery(&ClientLinkDeliveryV1 {
-                    digest: key.digest().to_owned(),
-                    profile_id: consent.profile_id.clone(),
-                    outcome: outcome_now,
-                    decided_at_ms,
-                })
-                .await
-        }
-        Err(_) => {
-            return Decision::Wait {
-                recipient: None,
-                until: Instant::now() + RECHECK,
-            };
-        }
+    let held = Decision::Wait {
+        recipient: None,
+        until: Instant::now() + RETRY,
     };
-    match kept {
+    let Ok(decided_at_ms) = clock() else {
+        return held;
+    };
+    match state
+        .store
+        .record_client_link_delivery(&ClientLinkDeliveryV1 {
+            digest: key.digest().to_owned(),
+            profile_id: consent.profile_id.clone(),
+            outcome: outcome_now,
+            decided_at_ms,
+        })
+        .await
+    {
         Ok(kept) => Decision::Settle(outcome(kept.outcome)),
-        Err(_) => Decision::Wait {
-            recipient: None,
-            until: Instant::now() + RECHECK,
-        },
+        Err(_) => held,
     }
 }
 
@@ -322,6 +368,21 @@ async fn reachable_in_scope(
     {
         return Ok(Recipient::NotHere);
     }
+    let in_scope = match consent.scope {
+        ClientLinkScopeV1::Any => true,
+        ClientLinkScopeV1::Introduced => state
+            .store
+            .client_link_introduced(
+                &consent.profile_id,
+                &consent.destination.backend_id,
+                &agent_id,
+            )
+            .await
+            .map_err(|_| ())?,
+    };
+    if !in_scope {
+        return Ok(Recipient::NotHere);
+    }
     let observed = {
         let _guard = state.agent_operations.acquire(&agent_id).await;
         read_locked(state, &agent_id).await.map_err(|_| ())?
@@ -333,15 +394,7 @@ async fn reachable_in_scope(
         AgentRuntimeObservedV1::Closed { owner, .. } => owner.admits_successor(),
         AgentRuntimeObservedV1::Unmanaged => false,
     };
-    let in_scope = match consent.scope {
-        ClientLinkScopeV1::Any => true,
-        ClientLinkScopeV1::Introduced => state
-            .store
-            .client_link_introduced(&consent.profile_id, &agent_id)
-            .await
-            .map_err(|_| ())?,
-    };
-    Ok(if reachable && in_scope {
+    Ok(if reachable {
         Recipient::Agent(agent_id)
     } else {
         Recipient::NotHere

@@ -1,9 +1,11 @@
 //! How fast a remote backend's messages reach this computer's agents
 //! (#1799, slice 3c). Each profile has a budget that every entry read from it
-//! spends, delivered or not, so a remote that floods this computer, even
-//! with entries for agents that don't exist, is slowed down. Each recipient
-//! has its own, so one remote agent can't bury one of ours. The budgets
-//! live in memory: the remote can't restart this backend.
+//! spends as it is read, whatever becomes of it, and that may run into debt:
+//! a page of 16 entries read with one token left waits until all 16 are paid
+//! for. A remote that floods this computer, even with entries it can't read
+//! or for agents that don't exist, is read no faster than the budget allows.
+//! Each recipient has its own, so one remote agent can't bury one of ours.
+//! The budgets live in memory: the remote can't restart this backend.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -52,11 +54,12 @@ impl Rates {
     };
 }
 
-/// A token bucket: full at first, one token back each `every`.
+/// A token bucket: full at first, one token back each `every`. Taking from
+/// an empty bucket runs it into debt, paid back at the same rate.
 #[derive(Clone, Debug)]
 struct Bucket {
     rate: Rate,
-    tokens: u32,
+    tokens: i64,
     /// When the next token comes back, while the bucket isn't full.
     next: Instant,
 }
@@ -65,35 +68,49 @@ impl Bucket {
     fn new(rate: Rate, now: Instant) -> Self {
         Self {
             rate,
-            tokens: rate.burst,
+            tokens: i64::from(rate.burst),
             next: now,
         }
     }
 
+    fn full(&self) -> bool {
+        self.tokens >= i64::from(self.rate.burst)
+    }
+
     fn refill(&mut self, now: Instant) {
-        if self.tokens >= self.rate.burst {
+        if self.full() {
             self.next = now;
             return;
         }
-        while self.tokens < self.rate.burst && self.next <= now {
-            self.tokens += 1;
-            self.next += self.rate.every;
+        if self.next > now {
+            return;
         }
+        let every = self.rate.every.as_nanos().max(1);
+        let due = now.duration_since(self.next).as_nanos() / every + 1;
+        let missing = i64::from(self.rate.burst) - self.tokens;
+        let back = i64::try_from(due).unwrap_or(i64::MAX).min(missing);
+        self.tokens += back;
+        self.next += self.rate.every * u32::try_from(back).unwrap_or(u32::MAX);
     }
 
-    /// When a token is there to take: now, or when the next comes back.
+    /// When a token is there to take: now, or when the debt is paid and
+    /// the next comes back.
     fn ready_at(&mut self, now: Instant) -> Instant {
         self.refill(now);
-        if self.tokens > 0 { now } else { self.next }
+        if self.tokens > 0 {
+            return now;
+        }
+        let owed = u32::try_from(-self.tokens).unwrap_or(u32::MAX);
+        self.next + self.rate.every * owed
     }
 
     fn take(&mut self, now: Instant) {
         self.refill(now);
-        if self.tokens == self.rate.burst {
+        if self.full() {
             // The first token taken from a full bucket starts its clock.
             self.next = now + self.rate.every;
         }
-        self.tokens = self.tokens.saturating_sub(1);
+        self.tokens -= 1;
     }
 }
 
@@ -138,7 +155,7 @@ impl Budgets {
         self.profile.ready_at(now)
     }
 
-    /// Spends one of the profile's: an entry read and decided.
+    /// Spends one of the profile's: an entry read, whatever becomes of it.
     pub(crate) fn spend_profile(&mut self, now: Instant) {
         self.profile.take(now);
     }
@@ -160,7 +177,7 @@ impl Budgets {
         self.recipients.retain(|_, pair| {
             pair.0.refill(now);
             pair.1.refill(now);
-            pair.0.tokens < rates.recipient.burst || pair.1.tokens < rates.recipient_hour.burst
+            !pair.0.full() || !pair.1.full()
         });
         self.recipients
             .entry(recipient.clone())
@@ -242,5 +259,21 @@ mod tests {
         // The hour's 30, and the one every 120 s the hour gives back; the
         // minute's alone would allow 6 + 360.
         assert!((30..=60).contains(&given), "given {given}");
+    }
+
+    #[test]
+    fn a_page_read_past_the_budget_is_paid_for_before_the_next() {
+        let start = Instant::now();
+        let mut budgets = Budgets::new(Rates::STANDARD, start);
+        // 20 at once, then a page of 16 with nothing left.
+        for _ in 0..36 {
+            budgets.spend_profile(start);
+        }
+        assert_eq!(
+            budgets.profile_ready_at(start),
+            start + Duration::from_secs(5 * 17)
+        );
+        let paid = start + Duration::from_secs(5 * 17);
+        assert_eq!(budgets.profile_ready_at(paid), paid);
     }
 }

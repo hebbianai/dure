@@ -974,15 +974,23 @@ async fn consents(
 /// links read. A removed profile's consent doesn't hold, so it needs no
 /// forgetting here.
 pub(crate) async fn holding_consents(state: &ServiceState) -> Vec<ClientLinkConsentV1> {
-    let Ok(Some(key)) = read_key(&state.consent_keys).await else {
-        return Vec::new();
+    try_holding_consents(state).await.unwrap_or_default()
+}
+
+/// The consents that hold now, or `Err` when the key or the store can't be
+/// read now: then nothing is known to have stopped holding. With no key,
+/// none holds.
+pub(crate) async fn try_holding_consents(
+    state: &ServiceState,
+) -> Result<Vec<ClientLinkConsentV1>, ()> {
+    let Some(key) = read_key(&state.consent_keys).await.map_err(|_| ())? else {
+        return Ok(Vec::new());
     };
-    let Ok(rows) = state.store.client_link_consents().await else {
-        return Vec::new();
-    };
-    rows.into_iter()
+    let rows = state.store.client_link_consents().await.map_err(|_| ())?;
+    Ok(rows
+        .into_iter()
         .filter(|consent| honours(state, Some(&key), consent))
-        .collect()
+        .collect())
 }
 
 /// Where an SSH profile points now and the digest of the host-key material

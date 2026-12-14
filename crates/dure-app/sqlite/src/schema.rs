@@ -2208,6 +2208,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_link_delivery::CREATE_ALL[0],
     crate::client_link_delivery::CREATE_ALL[1],
     crate::client_link_delivery::CREATE_ALL[2],
+    crate::client_link_delivery::CREATE_ALL[3],
+    crate::client_link_delivery::CREATE_ALL[4],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

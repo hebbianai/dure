@@ -19,10 +19,13 @@ pub const CLIENT_LINK_DELIVERY_KEPT_MS_V1: i64 = 8 * 24 * 60 * 60 * 1000;
 
 /// An agent of this computer introduced to the backend a profile reaches:
 /// it started a Run there. This computer's CLI records it, never the remote.
+/// It names the backend the profile expected then, so a profile pointed at
+/// another backend later doesn't carry it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientLinkIntroductionV1 {
     pub profile_id: String,
+    pub backend_id: String,
     pub agent_id: AgentIdV1,
     pub introduced_at_ms: i64,
 }
@@ -30,6 +33,14 @@ pub struct ClientLinkIntroductionV1 {
 impl ClientLinkIntroductionV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         profile_id(&self.profile_id)?;
+        if self.backend_id.is_empty()
+            || self.backend_id.len() > 128
+            || !self.backend_id.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-')
+            })
+        {
+            return Err(invalid("backendId", "must be a backend ID"));
+        }
         if self.introduced_at_ms < 0 {
             return Err(invalid("introducedAtMs", "must not be negative"));
         }

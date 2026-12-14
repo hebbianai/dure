@@ -12,8 +12,9 @@ use crate::SqliteDomainStore;
 use crate::error::map_sqlx;
 use crate::records::agent_from_row;
 
-/// The most agents one name may find.
-const MAX_NAMED: i64 = 8;
+/// The most agents one name may find before those that can't be reached are
+/// set aside.
+const MAX_NAMED: i64 = 64;
 
 /// The first string after every string that starts with `prefix`, for a
 /// range that an index serves: `prefix` with its last byte one higher. Every
@@ -29,9 +30,10 @@ fn after_all(prefix: &str) -> String {
 pub(crate) const CREATE_INTRODUCTIONS: &str = r#"
 CREATE TABLE IF NOT EXISTS client_link_introductions (
     profile_id TEXT NOT NULL,
+    backend_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
     introduced_at_ms INTEGER NOT NULL,
-    PRIMARY KEY (profile_id, agent_id)
+    PRIMARY KEY (profile_id, backend_id, agent_id)
 )
 "#;
 
@@ -49,10 +51,26 @@ CREATE INDEX IF NOT EXISTS client_link_deliveries_decided
     ON client_link_deliveries (decided_at_ms)
 "#;
 
-pub(crate) const CREATE_ALL: [&str; 3] = [
+/// Finds an inbox Message by its interaction ID alone, whichever Dispatch
+/// it is under: a delivered entry's Message, whoever got it.
+pub(crate) const CREATE_INTERACTION_ID_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS workflow_interactions_interaction_id
+    ON workflow_interactions (interaction_id)
+"#;
+
+/// Finds queued conversation input by its ID alone, whichever conversation
+/// it is in.
+pub(crate) const CREATE_QUEUED_INPUT_ID_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS agent_queued_turns_client_message_id
+    ON agent_queued_turns (client_message_id)
+"#;
+
+pub(crate) const CREATE_ALL: [&str; 5] = [
     CREATE_INTRODUCTIONS,
     CREATE_DELIVERIES,
     CREATE_DELIVERIES_DECIDED_INDEX,
+    CREATE_INTERACTION_ID_INDEX,
+    CREATE_QUEUED_INPUT_ID_INDEX,
 ];
 
 fn outcome_name(outcome: ClientLinkDeliveryOutcomeV1) -> &'static str {
@@ -77,21 +95,22 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("introduce_client_link_agent", error))?;
         sqlx::query(
-            "INSERT INTO client_link_introductions (profile_id, agent_id, introduced_at_ms) \
-             VALUES (?1, ?2, ?3) \
-             ON CONFLICT (profile_id, agent_id) DO UPDATE SET \
+            "INSERT INTO client_link_introductions \
+             (profile_id, backend_id, agent_id, introduced_at_ms) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (profile_id, backend_id, agent_id) DO UPDATE SET \
              introduced_at_ms = MAX(introduced_at_ms, excluded.introduced_at_ms)",
         )
         .bind(&introduction.profile_id)
+        .bind(&introduction.backend_id)
         .bind(introduction.agent_id.as_str())
         .bind(introduction.introduced_at_ms)
         .execute(&mut *transaction)
         .await
         .map_err(|error| map_sqlx("introduce_client_link_agent", error))?;
         sqlx::query(
-            "DELETE FROM client_link_introductions WHERE profile_id = ?1 AND agent_id NOT IN ( \
-               SELECT agent_id FROM client_link_introductions WHERE profile_id = ?1 \
-               ORDER BY introduced_at_ms DESC, agent_id LIMIT ?2)",
+            "DELETE FROM client_link_introductions WHERE profile_id = ?1 AND rowid NOT IN ( \
+               SELECT rowid FROM client_link_introductions WHERE profile_id = ?1 \
+               ORDER BY introduced_at_ms DESC, backend_id, agent_id LIMIT ?2)",
         )
         .bind(&introduction.profile_id)
         .bind(i64::from(CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1))
@@ -104,16 +123,20 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("introduce_client_link_agent", error))
     }
 
-    /// Whether `agent_id` was introduced to `profile_id`'s backend.
+    /// Whether `agent_id` was introduced to `profile_id`'s backend while the
+    /// profile expected `backend_id`.
     pub async fn client_link_introduced(
         &self,
         profile_id: &str,
+        backend_id: &str,
         agent_id: &AgentIdV1,
     ) -> Result<bool, DomainStoreErrorV1> {
         let found = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM client_link_introductions WHERE profile_id = ?1 AND agent_id = ?2",
+            "SELECT 1 FROM client_link_introductions \
+             WHERE profile_id = ?1 AND backend_id = ?2 AND agent_id = ?3",
         )
         .bind(profile_id)
+        .bind(backend_id)
         .bind(agent_id.as_str())
         .fetch_optional(&self.pool)
         .await
@@ -217,14 +240,16 @@ impl SqliteDomainStore {
         Ok(found != 0)
     }
 
-    /// What waits for an agent from one profile: inbox Messages not yet
-    /// acknowledged whose interaction IDs match `interactions`, and queued
-    /// conversation input not yet started whose IDs match `inputs` (`LIKE`
-    /// patterns).
+    /// What waits for an agent from one profile: inbox Messages opened since
+    /// `since_ms` and not yet acknowledged whose interaction IDs match
+    /// `interactions`, and queued conversation input not yet started whose
+    /// IDs match `inputs` (`LIKE` patterns). Messages older than that, such
+    /// as ones left in a Session that ended, no longer hold the next back.
     pub async fn client_link_waiting(
         &self,
         interactions: &str,
         inputs: &str,
+        since_ms: i64,
     ) -> Result<(u32, u32), DomainStoreErrorV1> {
         let unread = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(DISTINCT json_extract(event.event_json, '$.kind.interactionId')) \
@@ -235,9 +260,11 @@ impl SqliteDomainStore {
               AND event.cursor = delivery.event_cursor \
              WHERE delivery.delivery_state <> 'acknowledged' \
                AND json_extract(event.event_json, '$.kind.kind') = 'interaction_opened' \
-               AND json_extract(event.event_json, '$.kind.interactionId') LIKE ?1",
+               AND json_extract(event.event_json, '$.kind.interactionId') LIKE ?1 \
+               AND json_extract(event.event_json, '$.recordedAtMs') >= ?2",
         )
         .bind(interactions)
+        .bind(since_ms)
         .fetch_one(&self.pool)
         .await
         .map_err(|error| map_sqlx("count_client_link_unread", error))?;
@@ -312,6 +339,7 @@ mod tests {
     fn introduction(profile: &str, n: u32, at: i64) -> ClientLinkIntroductionV1 {
         ClientLinkIntroductionV1 {
             profile_id: profile.into(),
+            backend_id: "backend-a".into(),
             agent_id: agent(n),
             introduced_at_ms: at,
         }
@@ -339,13 +367,20 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .client_link_introduced("build-box", &agent(0))
+                .client_link_introduced("build-box", "backend-a", &agent(0))
                 .await
                 .unwrap()
         );
         assert!(
             !store
-                .client_link_introduced("other-box", &agent(0))
+                .client_link_introduced("other-box", "backend-a", &agent(0))
+                .await
+                .unwrap()
+        );
+        // The same profile pointed at another backend has no introductions.
+        assert!(
+            !store
+                .client_link_introduced("build-box", "backend-b", &agent(0))
                 .await
                 .unwrap()
         );
@@ -357,13 +392,13 @@ mod tests {
         }
         assert!(
             !store
-                .client_link_introduced("build-box", &agent(0))
+                .client_link_introduced("build-box", "backend-a", &agent(0))
                 .await
                 .unwrap()
         );
         assert!(
             store
-                .client_link_introduced("build-box", &agent(1))
+                .client_link_introduced("build-box", "backend-a", &agent(1))
                 .await
                 .unwrap()
         );
@@ -378,13 +413,13 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .client_link_introduced("build-box", &agent(1))
+                .client_link_introduced("build-box", "backend-a", &agent(1))
                 .await
                 .unwrap()
         );
         assert!(
             !store
-                .client_link_introduced("build-box", &agent(2))
+                .client_link_introduced("build-box", "backend-a", &agent(2))
                 .await
                 .unwrap()
         );

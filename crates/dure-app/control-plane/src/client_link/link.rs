@@ -51,7 +51,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::budget::{Budgets, Rates};
-use super::deliver::{Decision, Held, RECHECK, decide};
+use super::deliver::{Decision, Held, RECHECK, decide, refuse};
 use crate::ServiceState;
 use crate::capability_wire::{clock, random_id};
 
@@ -169,16 +169,21 @@ struct Cursor {
     after: u64,
 }
 
-/// What a profile's link keeps across reconnects: under one consent, where
-/// it has read to and what it holds; and the profile's budgets, whatever
-/// the consent. A link takes it while it runs.
+/// What a profile's link keeps across reconnects under one consent: where
+/// it has read to, what it holds, and what it decided and hasn't reported
+/// yet. A link takes it while it runs.
 #[derive(Debug)]
 struct Slot {
     consent_id: String,
     cursor: Option<Cursor>,
     held: VecDeque<Held>,
-    budgets: Budgets,
+    to_settle: Vec<ClientOutboxSettlementV1>,
 }
+
+/// Entries one recipient may have held; past it, the next is reported as
+/// not delivered, so one agent that can't take its messages doesn't stop
+/// the others'.
+const MAX_HELD_PER_RECIPIENT: usize = 16;
 
 /// The links: what each is doing, what each keeps, and what wakes their
 /// keeper.
@@ -189,6 +194,9 @@ pub(crate) struct Links {
     changed: Notify,
     states: Mutex<BTreeMap<String, LinkState>>,
     slots: Mutex<HashMap<String, Slot>>,
+    /// Each profile's budgets, whatever its consent and however its links
+    /// end: kept for as long as this backend runs.
+    budgets: Mutex<HashMap<String, Arc<Mutex<Budgets>>>>,
 }
 
 impl Links {
@@ -199,7 +207,20 @@ impl Links {
             changed: Notify::new(),
             states: Mutex::new(BTreeMap::new()),
             slots: Mutex::new(HashMap::new()),
+            budgets: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// `profile_id`'s budgets.
+    fn budgets(&self, profile_id: &str) -> Arc<Mutex<Budgets>> {
+        let rates = self.rates;
+        Arc::clone(
+            self.budgets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(profile_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(Budgets::new(rates, Instant::now())))),
+        )
     }
 
     /// Wakes the keeper: the consents changed.
@@ -262,9 +283,9 @@ impl Links {
     }
 
     /// What a link under `consent_id` starts from: what the profile's last
-    /// link under the same consent kept, or nothing but the profile's
-    /// budgets. Under another consent, entries are read again from the
-    /// start: what was decided under one consent is decided again.
+    /// link under the same consent kept, or nothing. Under another consent,
+    /// entries are read again from the start; what was decided stays
+    /// decided, as the store keeps it.
     fn take_slot(&self, profile_id: &str, consent_id: &str) -> Slot {
         let kept = self
             .slots
@@ -273,14 +294,11 @@ impl Links {
             .remove(profile_id);
         match kept {
             Some(slot) if slot.consent_id == consent_id => slot,
-            kept => Slot {
+            _ => Slot {
                 consent_id: consent_id.to_owned(),
                 cursor: None,
                 held: VecDeque::new(),
-                budgets: kept.map_or_else(
-                    || Budgets::new(self.rates, Instant::now()),
-                    |slot| slot.budgets,
-                ),
+                to_settle: Vec::new(),
             },
         }
     }
@@ -350,6 +368,14 @@ enum LinkEnd {
 /// A running link, aborted when dropped: links never outlive their keeper.
 struct Running(JoinHandle<LinkEnd>);
 
+impl Running {
+    /// Stops it and waits until it has: nothing it was doing goes on after.
+    async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         self.0.abort();
@@ -361,8 +387,10 @@ impl Drop for Running {
 /// is a new link. The keeper looks again when the consents change or a link
 /// stops, when it starts, and on a slow sweep; between those it sleeps.
 /// When it looks, a link whose consent no longer holds is stopped at once,
-/// its read in flight with it, and a parked one begins again: fresh after a
-/// consent change, with its failures kept after a sweep.
+/// its read in flight with it, and that profile's messages that still wait
+/// to start a Chat agent's turn are taken back; a parked one begins again:
+/// fresh after a consent change, with its failures kept after a sweep. When
+/// the consents can't be read, it changes nothing until it looks again.
 pub(crate) async fn keep(state: Arc<ServiceState>) {
     // A backend staged to replace another serves before it is the
     // authority; it links as soon as it is.
@@ -374,21 +402,28 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
         let changed = links.changed.notified();
         tokio::pin!(changed);
         changed.as_mut().enable();
-        let wanted: BTreeMap<(String, String), ClientLinkConsentV1> =
-            if state.is_mutation_authority() {
-                super::holding_consents(&state)
-                    .await
-                    .into_iter()
-                    .map(|consent| {
-                        (
-                            (consent.profile_id.clone(), consent.consent_id.clone()),
-                            consent,
-                        )
-                    })
-                    .collect()
-            } else {
-                BTreeMap::new()
+        let authority = state.is_mutation_authority();
+        let holding = if authority {
+            super::try_holding_consents(&state).await
+        } else {
+            Ok(Vec::new())
+        };
+        let Ok(holding) = holding else {
+            fresh = tokio::select! {
+                () = &mut changed => true,
+                () = tokio::time::sleep(links.timing.sweep) => false,
             };
+            continue;
+        };
+        let wanted: BTreeMap<(String, String), ClientLinkConsentV1> = holding
+            .into_iter()
+            .map(|consent| {
+                (
+                    (consent.profile_id.clone(), consent.consent_id.clone()),
+                    consent,
+                )
+            })
+            .collect();
         // What became of entries is kept only while a remote may hand them
         // out again.
         if let Ok(now_ms) = clock() {
@@ -399,8 +434,28 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
                 )
                 .await;
         }
-        running
-            .retain(|key, link| (&mut link.0).now_or_never().is_none() && wanted.contains_key(key));
+        let mut stopped = Vec::new();
+        for key in running.keys().cloned().collect::<Vec<_>>() {
+            if !wanted.contains_key(&key) {
+                if let Some(link) = running.remove(&key) {
+                    link.stop().await;
+                }
+                stopped.push(key.0);
+            } else if running
+                .get_mut(&key)
+                .is_some_and(|link| (&mut link.0).now_or_never().is_some())
+            {
+                running.remove(&key);
+            }
+        }
+        // Its consent no longer holds: what still waits to start a turn is
+        // taken back, now that its link can't queue more. A backend that
+        // stopped being the authority changes nothing.
+        if authority {
+            for profile_id in stopped {
+                super::withdraw_queued_inputs(&state, &profile_id).await;
+            }
+        }
         let linked: Vec<String> = wanted
             .keys()
             .map(|(profile_id, _)| profile_id.clone())
@@ -506,6 +561,7 @@ async fn serve(
     let links = &state.client_links;
     let profile_id = consent.profile_id.as_str();
     let timing = links.timing;
+    let budgets = links.budgets(profile_id);
     let connected = Instant::now();
     let mut proved = false;
     let mut pace = timing.least_between_reads;
@@ -513,22 +569,29 @@ async fn serve(
         if !still_holds(state, consent).await {
             return Ok(());
         }
-        let (settlements, next) = drain(state, consent, slot).await;
-        for settlements in settlements.chunks(CLIENT_OUTBOX_MAX_SETTLEMENTS_V1) {
+        let next = drain(state, consent, slot, &budgets).await;
+        // What was decided is reported before anything else; what a report
+        // that failed carried is reported on the next connection.
+        while !slot.to_settle.is_empty() {
+            let count = slot.to_settle.len().min(CLIENT_OUTBOX_MAX_SETTLEMENTS_V1);
             let request = ClientOutboxSettleRequestV1 {
                 schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
                 client_id: client.client_id.clone(),
-                settlements: settlements.to_vec(),
+                settlements: slot.to_settle[..count].to_vec(),
             };
             remote
                 .settle(&request)
                 .await
                 .map_err(|failure| (failure, proved))?;
+            slot.to_settle.drain(..count);
         }
         let now = Instant::now();
         // It reads no more while it holds enough, or while the profile's
         // budget is spent: every entry read spends it.
-        let budget = slot.budgets.profile_ready_at(now);
+        let budget = budgets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .profile_ready_at(now);
         if slot.held.len() >= MAX_HELD || budget > now {
             let until = next.map_or(budget, |next| next.min(budget));
             tokio::time::sleep_until(if until > now { until } else { now + RECHECK }).await;
@@ -554,9 +617,21 @@ async fn serve(
             .await
             .and_then(|page| bounded(page, after))
             .map_err(|failure| (failure, proved))?;
-        let waited = started.elapsed() >= wait / 2;
-        proved |= waited || connected.elapsed() >= timing.held_long_enough;
+        let elapsed = started.elapsed();
+        // Only a read that waited out half a full read's wait proves the
+        // connection; a shorter wait, while something is held, doesn't.
+        proved |= elapsed >= timing.read_wait / 2 || connected.elapsed() >= timing.held_long_enough;
+        let waited = elapsed >= wait / 2;
         let read = page.entries.len();
+        // Every entry a remote hands out spends its profile's budget,
+        // whatever becomes of it: expired, held twice, unreadable, or from
+        // an outbox that started over.
+        {
+            let mut budgets = budgets.lock().unwrap_or_else(PoisonError::into_inner);
+            for _ in 0..read {
+                budgets.spend_profile(now);
+            }
+        }
         match &slot.cursor {
             // The remote's outbox started over: what was held from it is
             // gone, and it is read from its start.
@@ -568,7 +643,7 @@ async fn serve(
                 });
             }
             _ => {
-                take_in(slot, client, &page.epoch, page.entries, now);
+                take_in(slot, client, &page.epoch, page.entries);
                 slot.cursor = Some(Cursor {
                     epoch: page.epoch,
                     after: page.next_sequence,
@@ -600,38 +675,28 @@ async fn serve(
 /// Holds the entries of a page, after what is held already, each once. An
 /// entry this computer can't read is held to be reported as not delivered
 /// when its ID can be; one that names another computer is read as one it
-/// can't. An entry with no ID it can report is left, the remote expires it,
-/// and it spends the profile's budget as a decided one does.
+/// can't. An entry with no ID it can report is left: the remote expires it.
 fn take_in(
     slot: &mut Slot,
     client: &ClientOutboxClientV1,
     epoch: &str,
     entries: Vec<serde_json::Value>,
-    now: Instant,
 ) {
-    let held: HashSet<String> = slot
-        .held
-        .iter()
-        .map(|held| held.entry_id().to_owned())
-        .collect();
+    let read_at_ms = clock().unwrap_or(0);
+    let mut held: HashSet<String> = slot.held.iter().map(|held| held.entry_id.clone()).collect();
     for value in entries {
         let next = match ClientOutboxEntryV1::read(&value) {
-            Ok(entry) if entry.client_id == client.client_id => Held::Entry {
-                epoch: epoch.to_owned(),
-                entry: Box::new(entry),
-            },
+            Ok(entry) if entry.client_id == client.client_id => {
+                Held::readable(epoch, entry, read_at_ms)
+            }
             _ => match value.get("entryId").and_then(serde_json::Value::as_str) {
-                Some(entry_id) if reportable(entry_id) => Held::Unreadable {
-                    epoch: epoch.to_owned(),
-                    entry_id: entry_id.to_owned(),
-                },
-                _ => {
-                    slot.budgets.spend_profile(now);
-                    continue;
+                Some(entry_id) if reportable(entry_id) => {
+                    Held::unreadable(epoch, entry_id, read_at_ms)
                 }
+                _ => continue,
             },
         };
-        if !held.contains(next.entry_id()) {
+        if held.insert(next.entry_id.clone()) {
             slot.held.push_back(next);
         }
     }
@@ -645,50 +710,54 @@ fn reportable(entry_id: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Decides what is held, in order: what to report, and when what stays held
-/// may go next. Once the profile's budget is spent, the rest waits; an
-/// entry for a recipient that already waits waits behind it, so each
-/// recipient's messages keep their order. An entry the remote no longer
-/// hands out is let go.
+/// Decides what is held, in order, adding what to report to the slot, and
+/// says when what stays held may go next. An entry for a recipient that
+/// already waits waits behind it, so each recipient's messages keep their
+/// order; past `MAX_HELD_PER_RECIPIENT` for one recipient, the next is
+/// reported as not delivered. An entry the remote no longer hands out, or
+/// held as long as a remote keeps one, is let go.
 async fn drain(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
     slot: &mut Slot,
-) -> (Vec<ClientOutboxSettlementV1>, Option<Instant>) {
+    budgets: &Mutex<Budgets>,
+) -> Option<Instant> {
     let now = Instant::now();
-    let now_ms = clock().unwrap_or(i64::MAX);
-    let mut settlements = Vec::new();
+    let now_ms = clock().ok();
     let mut next: Option<Instant> = None;
-    let mut waiting: HashSet<AgentIdV1> = HashSet::new();
-    let mut profile_waits = false;
+    let mut waiting: HashMap<AgentIdV1, Instant> = HashMap::new();
+    let mut held_for: HashMap<AgentIdV1, usize> = HashMap::new();
     let (mut delivered, mut not_delivered) = (0_u64, 0_u64);
     let mut kept = VecDeque::with_capacity(slot.held.len());
-    for held in std::mem::take(&mut slot.held) {
-        if held.expired(now_ms) {
+    for mut held in std::mem::take(&mut slot.held) {
+        if now_ms.is_some_and(|now_ms| held.expired(now_ms)) {
             continue;
         }
-        if profile_waits {
-            kept.push_back(held);
-            continue;
+        let mut decision = decide(state, consent, &mut held, budgets, &waiting, now).await;
+        if let Decision::Wait {
+            recipient: Some(recipient),
+            ..
+        } = &decision
+            && held_for.get(recipient).copied().unwrap_or(0) >= MAX_HELD_PER_RECIPIENT
+        {
+            decision = refuse(state, consent, &held).await;
         }
-        match decide(state, consent, &held, &mut slot.budgets, &waiting, now).await {
+        match decision {
             Decision::Settle(outcome) => {
                 match outcome {
                     ClientOutboxOutcomeV1::Delivered => delivered += 1,
                     _ => not_delivered += 1,
                 }
-                settlements.push(ClientOutboxSettlementV1 {
-                    entry_id: held.entry_id().to_owned(),
+                slot.to_settle.push(ClientOutboxSettlementV1 {
+                    entry_id: held.entry_id.clone(),
                     outcome,
                 });
             }
             Decision::Wait { recipient, until } => {
                 next = Some(next.map_or(until, |next| next.min(until)));
-                match recipient {
-                    Some(recipient) => {
-                        waiting.insert(recipient);
-                    }
-                    None => profile_waits = true,
+                if let Some(recipient) = recipient {
+                    *held_for.entry(recipient.clone()).or_default() += 1;
+                    waiting.entry(recipient).or_insert(until);
                 }
                 kept.push_back(held);
             }
@@ -701,7 +770,7 @@ async fn drain(
         link.not_delivered = link.not_delivered.saturating_add(not_delivered);
         link.held = held;
     });
-    (settlements, next)
+    next
 }
 
 /// A page as this computer reads one: an epoch shaped as one, no more
@@ -861,9 +930,10 @@ impl RemoteOutbox for SshOutbox {
     }
 }
 
-/// What a remote answers a settle with; only its shape is checked.
+/// What a remote answers a settle with; only what this computer reads of it
+/// is checked, so a newer remote may say more.
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct SettledV1 {
     #[serde(rename = "schemaVersion")]
     _schema_version: u16,
