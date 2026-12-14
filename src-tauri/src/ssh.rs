@@ -17,6 +17,9 @@ use base64::Engine;
 pub(crate) mod accepted;
 mod exec;
 pub(crate) mod known_hosts;
+// It reaches the hub, which the Windows build has none of.
+#[cfg(unix)]
+pub(crate) mod phone;
 pub(crate) mod refusal;
 pub(crate) mod route;
 pub(crate) mod trust;

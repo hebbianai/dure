@@ -52,6 +52,7 @@ pub mod seats;
 pub mod server;
 pub mod session_account;
 pub mod session_file;
+pub mod ssh_key_asks;
 pub mod start_agent;
 pub mod team_gate;
 pub mod terminal_width;

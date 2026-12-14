@@ -8,11 +8,15 @@ use super::*;
 use crate::alerts::AlertRules;
 use crate::layout::{LayoutState, SidebarLayout};
 use crate::roundtrip::Deliver;
+use crate::ssh_key_asks::{KeyAnswers, KeyAskState};
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::ssh_key_ask::{
+    HubSshKeyAnswerResult, HubSshKeyAsk, SshKeyAnswer, SshKeyAnswerOutcome,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
@@ -83,6 +87,11 @@ impl Published for Recorded {
 
     fn alert_rules(&self, rules: AlertRules) {
         self.add(format!("rules {}", rules.managed_agent_done));
+    }
+
+    fn ssh_key_asks(&self, asks: Vec<HubSshKeyAsk>) {
+        let hosts: Vec<&str> = asks.iter().map(|ask| ask.host_id.as_str()).collect();
+        self.add(format!("asks {}", hosts.join(",")));
     }
 
     fn screen_left(&self) {
@@ -365,7 +374,13 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
         let (attachment, _) = hub.attach(echoing());
         let attachment = Arc::new(attachment);
         desktop.attaching();
-        desktop.attached(&attachment, &sidebar, &offer, false);
+        desktop.attached(
+            &attachment,
+            &sidebar,
+            &offer,
+            &KeyAskState::default(),
+            false,
+        );
         attachment
     };
     let told = |what: &[&str]| {
@@ -391,6 +406,119 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
     told(&["layout Later", "offer true"]);
 }
 
+fn key_ask(host_id: &str) -> HubSshKeyAsk {
+    HubSshKeyAsk {
+        host_id: host_id.into(),
+        host_label: Some("Build box".into()),
+        name: "[db.example]:2222".into(),
+        key_type: "ssh-ed25519".into(),
+        fingerprint: "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A".into(),
+        since: "2026-12-15T03:01:00Z".into(),
+        asked_by: None,
+        plain: true,
+    }
+}
+
+/// The server keys that wait on the person go to the hub on each change and
+/// again on each attachment, and this app's own hub keeps them too. The
+/// hub's record of them ends with the screen, which alone answers them.
+#[test]
+fn each_attachment_is_told_the_keys_that_wait_on_the_person() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let (sidebar, offer, asks) = (
+        LayoutState::default(),
+        LaunchOfferState::default(),
+        KeyAskState::default(),
+    );
+    let attach = || {
+        let (attachment, _) = hub.attach(echoing());
+        let attachment = Arc::new(attachment);
+        desktop.attaching();
+        desktop.attached(&attachment, &sidebar, &offer, &asks, false);
+        attachment
+    };
+    let told = |what: &[&str]| {
+        until(&format!("{what:?}"), || {
+            *hub.recorded.0.lock().unwrap() == what
+        });
+        hub.recorded.take();
+    };
+
+    let first = attach();
+    desktop.publish_ssh_key_asks(&asks, vec![key_ask("host-1")]);
+    told(&["asks host-1"]);
+    assert_eq!(asks.get(), [key_ask("host-1")]);
+    drop(first);
+    told(&["left"]);
+
+    desktop.publish_ssh_key_asks(&asks, vec![key_ask("host-1"), key_ask("host-2")]);
+    let _second = attach();
+    told(&["asks host-1,host-2"]);
+}
+
+/// A screen that answers each key answer with `outcome`, and records them.
+struct KeyScreen {
+    outcome: SshKeyAnswerOutcome,
+    answered: Mutex<Vec<SshKeyAnswer>>,
+}
+
+impl Answers for KeyScreen {
+    fn serves(&self) -> Vec<String> {
+        vec![wire::SSH_KEY_ANSWER.into()]
+    }
+
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        assert_eq!(serves, wire::SSH_KEY_ANSWER);
+        key_asks::answer_key(stream, |answer| {
+            self.answered.lock().unwrap().push(answer.clone());
+            HubSshKeyAnswerResult::new(self.outcome)
+        });
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        panic!("no remote box is listed")
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+/// A phone's key answer reaches the attached screen on a stream of its own
+/// and comes back as the screen answered it. With no screen, nothing is
+/// trusted, and the phone hears so at once.
+#[test]
+fn a_phones_key_answer_is_answered_by_the_screen() {
+    let hub = Hub::hosting();
+    let answers = key_asks::ScreenKeyAnswers::new(Arc::clone(&hub.link));
+    let answer = SshKeyAnswer {
+        host_id: "host-1".into(),
+        name: "[db.example]:2222".into(),
+        fingerprint: "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A".into(),
+        since: "2026-12-15T03:01:00Z".into(),
+        accept: true,
+    };
+
+    let unanswered = answers.answer(&answer);
+    assert_eq!(
+        unanswered.outcome,
+        SshKeyAnswerOutcome::Refused,
+        "{unanswered:?}"
+    );
+    assert!(unanswered.advice.unwrap().contains("nothing was trusted"));
+
+    let screen = Arc::new(KeyScreen {
+        outcome: SshKeyAnswerOutcome::Accepted,
+        answered: Mutex::default(),
+    });
+    let (_attachment, _) = hub.attach(screen.clone());
+    until("the screen attached", || hub.link.attached());
+    assert_eq!(
+        answers.answer(&answer),
+        HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Accepted)
+    );
+    assert_eq!(*screen.answered.lock().unwrap(), [answer]);
+}
+
 /// The person's alert rules go to a hub that takes them, on each change and
 /// again on each attachment, and never to a hub that does not.
 #[test]
@@ -402,7 +530,13 @@ fn each_attachment_that_takes_the_alert_rules_is_told_them() {
         let (attachment, _) = hub.attach(echoing());
         let attachment = Arc::new(attachment);
         desktop.attaching();
-        desktop.attached(&attachment, &sidebar, &offer, takes);
+        desktop.attached(
+            &attachment,
+            &sidebar,
+            &offer,
+            &KeyAskState::default(),
+            takes,
+        );
         attachment
     };
     let told = |what: &[&str]| {
@@ -452,7 +586,13 @@ fn a_hub_is_told_a_remote_box_by_its_id_and_name_only() {
         let (attachment, _) = hub.attach(echoing());
         let attachment = Arc::new(attachment);
         desktop.attaching();
-        desktop.attached(&attachment, &sidebar, &offer, false);
+        desktop.attached(
+            &attachment,
+            &sidebar,
+            &offer,
+            &KeyAskState::default(),
+            false,
+        );
         attachment
     };
     let told = |what: &str| {

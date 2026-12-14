@@ -803,6 +803,8 @@ mod tests {
                 push_registration: None,
                 sessions: Vec::new(),
                 unreachable: Vec::new(),
+                ssh_key_asks: Vec::new(),
+                ssh_key_answer: false,
             }
         }
     }
@@ -1288,6 +1290,8 @@ mod tests {
                     box_label: self.0.to_string(),
                     detail: String::new(),
                 }],
+                ssh_key_asks: Vec::new(),
+                ssh_key_answer: false,
             }
         }
     }

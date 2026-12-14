@@ -2053,3 +2053,129 @@ fn a_removed_hosts_card_is_gone_and_writes_nothing() {
     assert!(checked(&lab, &opts).get("ask").is_none());
     assert!(!lab.dure_known_hosts().exists());
 }
+
+/// A phone's answer to the ask for `host-1` that the phone showed as `shown`.
+fn phone_answer(shown: &serde_json::Value, accept: bool) -> dure_hub_protocol::ssh_key_ask::SshKeyAnswer {
+    dure_hub_protocol::ssh_key_ask::SshKeyAnswer {
+        host_id: shown["host_id"].as_str().unwrap().to_string(),
+        name: shown["name"].as_str().unwrap().to_string(),
+        fingerprint: shown["fingerprint"].as_str().unwrap().to_string(),
+        since: shown["since"].as_str().unwrap().to_string(),
+        accept,
+    }
+}
+
+/// The Host `host-1` as the main window describes it for the phones.
+fn described_host(opts: &SshOptions) -> super::phone::KeyAskHost {
+    super::phone::KeyAskHost {
+        question: question_for_host(opts, "host-1"),
+        label: "Lab box".to_string(),
+        asked_by: Some("builder-2".to_string()),
+    }
+}
+
+/// A key that waits on the person reaches their own phone with what Dure's
+/// files say, and the phone's answer is the card's own: only for a Host the
+/// main window described since the app started, only for the ask the phone
+/// showed, and kept as accepted on the phone.
+#[test]
+fn a_phone_accepts_the_ask_it_showed_for_a_host_the_main_window_described() {
+    use dure_hub_protocol::ssh_key_ask::SshKeyAnswerOutcome as Outcome;
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let opts = lab.direct();
+    let shown_key = lab.pin("host_key");
+    let before = persons_files(&lab);
+    let unknown = checked(&lab, &opts);
+    assert_eq!(unknown["ask"]["state"], "waiting", "{unknown}");
+    let since = unknown["ask"]["since"].as_str().unwrap();
+
+    // Before the main window describes the Host, the phone is shown nothing,
+    // and an answer goes to the computer.
+    let described = super::phone::Described::default();
+    assert!(described.asks(&lab.dure_keys()).is_empty());
+    let answer = phone_answer(
+        &json!({ "host_id": "host-1", "name": name, "fingerprint": shown_key, "since": since }),
+        true,
+    );
+    assert_eq!(described.answer(&lab.local(), &answer).outcome, Outcome::CheckOnComputer);
+
+    described.replace(vec![described_host(&opts)]).unwrap();
+    let asks = serde_json::to_value(described.asks(&lab.dure_keys())).unwrap();
+    assert_eq!(
+        asks,
+        json!([{
+            "host_id": "host-1", "host_label": "Lab box", "name": name, "key_type": "ssh-ed25519",
+            "fingerprint": shown_key, "since": since, "asked_by": "builder-2", "plain": true,
+        }])
+    );
+    let shown = &asks[0];
+
+    // Any of the four facts changed is another ask.
+    for (field, value) in [
+        ("since", json!("2026-01-01T00:00:00Z")),
+        ("name", json!("127.0.0.1")),
+        ("fingerprint", json!(lab.pin("other_key"))),
+    ] {
+        let mut other = shown.clone();
+        other[field] = value;
+        assert_eq!(described.answer(&lab.local(), &phone_answer(&other, true)).outcome, Outcome::Stale, "{field}");
+        assert_eq!(described.answer(&lab.local(), &phone_answer(&other, false)).outcome, Outcome::Stale, "{field}");
+    }
+    let mut elsewhere = shown.clone();
+    elsewhere["host_id"] = json!("host-2");
+    assert_eq!(described.answer(&lab.local(), &phone_answer(&elsewhere, true)).outcome, Outcome::CheckOnComputer);
+    assert!(lab.dure_keys().accepted().unwrap().is_empty());
+
+    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, true)).outcome, Outcome::Accepted);
+    let kept = std::fs::read_to_string(lab.dure_known_hosts()).unwrap();
+    assert!(kept.contains(" accepted-in-dure via=phone at=") && kept.ends_with(" host=host-1\n"), "{kept}");
+    assert_eq!(lab.dure_keys().accepted().unwrap()[0].via, "phone");
+    assert!(described.asks(&lab.dure_keys()).is_empty());
+    assert_eq!(checked(&lab, &opts)["state"], "known");
+    // Answered again, the ask is gone.
+    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, true)).outcome, Outcome::Stale);
+    assert_eq!(persons_files(&lab), before);
+    assert_eq!(lab.logins(), 0, "nothing logged in");
+}
+
+/// An ask the card asks twice about, here a fingerprint given that didn't
+/// match, is shown on the phone as not plain. The phone may decline it, and
+/// never accept it: the person accepts it on the computer.
+#[test]
+fn a_phone_never_accepts_an_ask_the_card_asks_twice_about() {
+    use dure_hub_protocol::ssh_key_ask::SshKeyAnswerOutcome as Outcome;
+    let lab = Lab::start();
+    let opts = lab.direct();
+    let mismatch = given(&lab, &opts, &lab.pin("old_ecdsa"));
+    assert_eq!(mismatch["given"]["outcome"], "mismatch", "{mismatch}");
+    let described = super::phone::Described::default();
+    described.replace(vec![described_host(&opts)]).unwrap();
+    let asks = serde_json::to_value(described.asks(&lab.dure_keys())).unwrap();
+    assert_eq!(asks[0]["plain"], false, "{asks}");
+    let shown = &asks[0];
+
+    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, true)).outcome, Outcome::CheckOnComputer);
+    assert!(lab.dure_keys().accepted().unwrap().is_empty());
+    assert_eq!(described.answer(&lab.local(), &phone_answer(shown, false)).outcome, Outcome::Declined);
+    assert!(described.asks(&lab.dure_keys()).is_empty());
+    let declined = lab.dure_keys().key_asks().unwrap();
+    assert_eq!(serde_json::to_value(&declined[0]).unwrap()["state"], "declined");
+}
+
+/// What the main window describes is checked whole: each Host by its ID, and
+/// no more than a phone is ever shown asks for.
+#[test]
+fn the_main_window_describes_each_host_by_its_id() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    let described = super::phone::Described::default();
+    let mut without_id = described_host(&opts);
+    without_id.question = question(&opts);
+    let refused = described.replace(vec![described_host(&opts), without_id]).unwrap_err();
+    assert!(refused.starts_with("ssh_host_key_ask_hosts_invalid"), "{refused}");
+    let twice = described.replace(vec![described_host(&opts), described_host(&opts)]).unwrap_err();
+    assert!(twice.starts_with("ssh_host_key_ask_hosts_invalid"), "{twice}");
+    let many = (0..65).map(|_| described_host(&opts)).collect();
+    assert!(described.replace(many).is_err());
+}

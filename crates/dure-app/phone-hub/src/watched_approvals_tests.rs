@@ -25,6 +25,8 @@ impl Published for NoScreen {
 
     fn alert_rules(&self, _: AlertRules) {}
 
+    fn ssh_key_asks(&self, _: Vec<dure_hub_protocol::ssh_key_ask::HubSshKeyAsk>) {}
+
     fn screen_left(&self) {}
 }
 

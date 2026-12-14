@@ -14,6 +14,7 @@ use crate::terminal_width::Snapshot;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -182,6 +183,12 @@ impl Attachment {
     pub fn publish_alert_rules(&self, rules: AlertRules) {
         self.published.change(|waiting| waiting.rules = Some(rules));
     }
+
+    /// Tell the hub every server key that waits on the person.
+    pub fn publish_ssh_key_asks(&self, asks: Vec<HubSshKeyAsk>) {
+        self.published
+            .change(|waiting| waiting.key_asks = Some(asks));
+    }
 }
 
 impl Drop for Attachment {
@@ -261,6 +268,7 @@ struct Waiting {
     layout: Option<SidebarLayout>,
     offer: Option<HubLaunchOffer>,
     rules: Option<AlertRules>,
+    key_asks: Option<Vec<HubSshKeyAsk>>,
     /// Answers a phone waits for, so they go first.
     rows: VecDeque<FromScreen>,
     closed: bool,
@@ -298,6 +306,9 @@ impl Published {
             }
             if let Some(offer) = waiting.offer.take() {
                 return Some(FromScreen::LaunchOffer { offer });
+            }
+            if let Some(asks) = waiting.key_asks.take() {
+                return Some(FromScreen::SshKeyAsks { asks });
             }
             if let Some(rules) = waiting.rules.take() {
                 return Some(FromScreen::AlertRules { rules });

@@ -21,7 +21,7 @@ import type { SshHostConfig } from "@/types";
  *  logs in to answer it, so it carries nothing the Host logs in with. Its ID
  *  is written beside a key accepted for it, and names the card that asks the
  *  person about an unknown one. */
-function keyQuestion(host: SshHostConfig): SshHostKeyQuestion & { hostId: string } {
+export function keyQuestion(host: SshHostConfig): SshHostKeyQuestion & { hostId: string } {
 	return {
 		host: host.host,
 		port: host.port,

@@ -10,9 +10,11 @@ use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::private_driver_socket::{bind_endpoint, cleanup_socket};
 use crate::{ControlPlaneError, peer_uid};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
 use dure_phone_hub::alerts::AlertRules;
 use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::screen_link::hub::{HubLink, Published};
+use dure_phone_hub::ssh_key_asks::KeyAskState;
 use dure_phone_hub::start_agent::LaunchOfferState;
 use dure_phone_hub::terminal_width::TerminalWidths;
 use serde_json::{Value, json};
@@ -31,6 +33,8 @@ const ACCEPT_REST: Duration = Duration::from_millis(100);
 pub(super) struct FromScreen {
     kept: Arc<KeptLayout>,
     pub(super) launch: Arc<LaunchOfferState>,
+    /// The server keys that wait on the person. Only the screen answers them.
+    pub(super) key_asks: Arc<KeyAskState>,
     /// The alert owner, whose record keeps the person's rules.
     alerts: Arc<AlertOwner>,
 }
@@ -48,11 +52,16 @@ impl Published for FromScreen {
         self.alerts.follow_rules(rules);
     }
 
-    /// Only the screen can start an agent. Its layout still says where the
-    /// person put each row.
+    fn ssh_key_asks(&self, asks: Vec<HubSshKeyAsk>) {
+        self.key_asks.set(asks);
+    }
+
+    /// Only the screen can start an agent or answer a key. Its layout still
+    /// says where the person put each row.
     fn screen_left(&self) {
         self.kept.screen_left();
         self.launch.clear();
+        self.key_asks.clear();
     }
 }
 
@@ -84,6 +93,7 @@ impl ScreenHost {
         let published = Arc::new(FromScreen {
             kept,
             launch: Arc::default(),
+            key_asks: Arc::default(),
             alerts,
         });
         let widths = Arc::new(TerminalWidths::default());

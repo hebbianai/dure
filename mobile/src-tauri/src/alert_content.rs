@@ -318,6 +318,8 @@ mod tests {
             layout: None,
             push_registration: None,
             chat_sessions: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
