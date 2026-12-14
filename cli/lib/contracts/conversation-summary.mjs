@@ -4,10 +4,19 @@ import { record } from "./wire-validation.mjs";
  * `AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1`). */
 const CONVERSATION_SUMMARY_EVIDENCE = "conversation_summary";
 
+const WHITE_SPACE = /^\p{White_Space}$/u;
+
 /** `text` without the Unicode White_Space around it, as Rust's `str::trim`
- * reads it: `String.prototype.trim` also drops U+FEFF and keeps U+0085. */
+ * reads it: `String.prototype.trim` also drops U+FEFF and keeps U+0085. A
+ * scan, not one pattern: a pattern anchored at the end tries every start, so
+ * a long run of spaces inside a message would take seconds. White_Space is
+ * all in the Basic Multilingual Plane, so code units do. */
 function trimmed(text) {
-  return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  let start = 0;
+  let end = text.length;
+  while (start < end && WHITE_SPACE.test(text[start])) start++;
+  while (end > start && WHITE_SPACE.test(text[end - 1])) end--;
+  return text.slice(start, end);
 }
 
 /** A timeline row's body as a reader shows it: a compaction's evidence as a
@@ -47,9 +56,8 @@ export function commandWithInstructions(command) {
  * the command its person typed (`/compact`) is shown in place of the message
  * that is that command, under the same client message id, never after it.
  * Any other message of that id stays. `rows` are read with
- * `readConversationSummary`. The desktop chat and `dure transcript` read the
- * rule from here, the phone's chat from dure-app's `SummarizedPrompts`; both
- * are held to `crates/dure-app/testdata/summarized-prompts-v1.json`. */
+ * `readConversationSummary`. The desktop chat, `dure transcript` and the
+ * phone's chat read the rule from here. */
 export function summarizedPrompt(rows) {
   const commands = new Map();
   for (const { item } of rows) {

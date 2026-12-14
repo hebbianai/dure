@@ -13,6 +13,7 @@
  */
 
 import { buildPendingQuestionAnswers } from "@/lib/agents/chat/agentPendingPresentation";
+import { summarizedPrompt } from "../../cli/lib/contracts/conversation-summary.mjs";
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import { isCommandError } from "./commandError";
 import type { AgentChatQuestion } from "./agentChatPendingWire";
@@ -83,6 +84,30 @@ export function mergeNewest(
     older: previous.older ?? null,
     history_complete: previous.history_complete && previous.older == null,
   };
+}
+
+/** An item as the summary contract reads a timeline row. */
+function contractItem(item: AgentChatItem) {
+  if (item.kind === "message") {
+    const role = item.role === "user" ? "user" : "assistant";
+    return { clientMessageId: item.client_message_id ?? null, body: { type: "message", role, markdown: item.text } };
+  }
+  if (item.kind === "conversation_summary") {
+    const body = { type: "conversation_summary", markdown: item.text ?? "", command: item.command ?? undefined };
+    return { clientMessageId: item.client_message_id ?? null, body };
+  }
+  return { clientMessageId: null, body: { type: item.kind } };
+}
+
+/**
+ * The rows the chat draws: a typed `/compact` is its summary's row, not a
+ * message of its own, by the desktop's rule (`summarizedPrompt`). It reads
+ * every page the chat holds, so the two may arrive in different answers.
+ */
+export function shownItems(items: readonly AgentChatItem[]): readonly AgentChatItem[] {
+  const read = items.map(contractItem);
+  const stands = summarizedPrompt(read.map((item) => ({ item })));
+  return items.filter((_, index) => !stands(read[index]));
 }
 
 /** An older page put in front of what the chat shows. */

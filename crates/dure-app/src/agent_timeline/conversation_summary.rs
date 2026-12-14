@@ -6,17 +6,13 @@
 //! evidence, and one that does not know this kind leaves it out, where a body
 //! it does not know would make an older reader refuse the whole page. The
 //! desktop chat and `dure transcript` read it as a row of its own
-//! (`cli/lib/contracts/conversation-summary.mjs`), and the phone's chat as
-//! one row from [`AgentConversationSummaryV1::read`].
-
-use std::collections::HashMap;
+//! (`cli/lib/contracts/conversation-summary.mjs`), and the phone hub sends it
+//! as one from [`AgentConversationSummaryV1::read`].
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::{
-    AgentClientMessageIdV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
-    AgentTimelineMessageRoleV1, AgentTimelineRowV1, clipped_texts,
-};
+use super::{AgentTimelineItemBodyV1, clipped_texts};
 
 /// The provider evidence kind of a compaction, with an
 /// [`AgentConversationSummaryV1`] as its value.
@@ -61,6 +57,13 @@ impl AgentConversationSummaryV1 {
         if kind != AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1 {
             return None;
         }
+        // A field written as `null` doesn't read there either.
+        if value
+            .as_object()
+            .is_some_and(|fields| fields.values().any(Value::is_null))
+        {
+            return None;
+        }
         serde_json::from_value::<Self>(value.clone())
             .ok()
             .filter(|summary| {
@@ -97,90 +100,11 @@ impl AgentConversationSummaryV1 {
     }
 }
 
-/// The prompts that compactions stand for. A summary that holds the command
-/// its person typed (`/compact`) is shown in place of the message that is
-/// that command, under the same client message id, never after it. Any other
-/// message of that id stays.
-///
-/// The desktop chat and `dure transcript` read the same rule from the page
-/// they show (`summarizedPrompt` in
-/// `cli/lib/contracts/conversation-summary.mjs`). Both copies are held to
-/// `testdata/summarized-prompts-v1.json`.
-#[derive(Debug, Default)]
-pub struct SummarizedPrompts(HashMap<AgentClientMessageIdV1, String>);
-
-impl SummarizedPrompts {
-    /// The prompts the summaries among `rows` stand for.
-    #[must_use]
-    pub fn of(rows: &[AgentTimelineRowV1]) -> Self {
-        Self(
-            rows.iter()
-                .filter_map(|row| {
-                    let id = row.item.client_message_id.clone()?;
-                    let command = AgentConversationSummaryV1::read(&row.item.body)?.command?;
-                    Some((id, command.trim().to_owned()))
-                })
-                .collect(),
-        )
-    }
-
-    /// Whether `item` is a prompt a summary stands for.
-    #[must_use]
-    pub fn contains(&self, item: &AgentTimelineItemDraftV1) -> bool {
-        let AgentTimelineItemBodyV1::Message {
-            role: AgentTimelineMessageRoleV1::User,
-            markdown,
-        } = &item.body
-        else {
-            return false;
-        };
-        item.client_message_id
-            .as_ref()
-            .and_then(|id| self.0.get(id))
-            .is_some_and(|command| command == markdown.trim())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MAX_AGENT_TIMELINE_JSON_BYTES_V1;
+    use crate::{AgentTimelineMessageRoleV1, MAX_AGENT_TIMELINE_JSON_BYTES_V1};
     use serde_json::json;
-
-    /// The table, read past its `about` line.
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Vectors {
-        schema_version: u32,
-        cases: Vec<Case>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Case {
-        case: String,
-        rows: Vec<AgentTimelineRowV1>,
-        summarized: Vec<String>,
-    }
-
-    #[test]
-    fn summarized_prompts_follow_the_shared_vectors() {
-        let vectors: Vectors =
-            serde_json::from_str(include_str!("../../testdata/summarized-prompts-v1.json"))
-                .expect("the vectors read");
-        assert_eq!(vectors.schema_version, 1);
-        assert!(!vectors.cases.is_empty());
-        for case in &vectors.cases {
-            let prompts = SummarizedPrompts::of(&case.rows);
-            let summarized: Vec<String> = case
-                .rows
-                .iter()
-                .filter(|row| prompts.contains(&row.item))
-                .map(|row| row.item.item_id.to_string())
-                .collect();
-            assert_eq!(summarized, case.summarized, "{}", case.case);
-        }
-    }
 
     #[test]
     fn a_summary_reads_only_from_its_own_evidence() {
@@ -209,6 +133,14 @@ mod tests {
             evidence(
                 AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1,
                 json!({"markdown": "Summary", "trigger": "hook"}),
+            ),
+            evidence(
+                AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1,
+                json!({"markdown": "Summary", "trigger": null}),
+            ),
+            evidence(
+                AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1,
+                json!({"markdown": "Summary", "command": null}),
             ),
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,

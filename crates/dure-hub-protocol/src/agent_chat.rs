@@ -185,6 +185,14 @@ pub enum AgentChatItem {
         /// Absent from older desktops, and an older phone ignores it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         held: bool,
+        /// The id a person's message was sent under. A
+        /// [`Self::ConversationSummary`] of the same id whose command is this
+        /// message stands in for it, so the phone draws the row instead, as
+        /// the desktop does (`summarizedPrompt` in
+        /// `cli/lib/contracts/conversation-summary.mjs`). Absent from older
+        /// desktops, and an older phone ignores it and shows the message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_message_id: Option<String>,
     },
     /// A tool call, by name and state only.
     Tool {
@@ -217,9 +225,13 @@ pub enum AgentChatItem {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         automatic: bool,
         /// The command the person typed for it, such as `/compact`. The row
-        /// stands in for that message, which the answer leaves out.
+        /// stands in for that message: the user message of the same
+        /// `client_message_id` whose text is this command.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+        /// The id of the prompt it happened in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_message_id: Option<String>,
         /// When the provider recorded it, in Unix milliseconds; absent when
         /// it recorded no time.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -766,6 +778,7 @@ mod tests {
             text: text.to_string(),
             truncated: false,
             held: false,
+            client_message_id: None,
         }
     }
 
@@ -931,12 +944,14 @@ mod tests {
             truncated: false,
             automatic: false,
             command: Some("/compact keep the tests".to_string()),
+            client_message_id: Some("prompt-5".to_string()),
             at_ms: Some(1_765_000_000_000),
         };
         assert_eq!(
             serde_json::to_value(&summary).expect("to value"),
             serde_json::json!({"kind": "conversation_summary", "sequence": 5, "text": "Summary",
-                "command": "/compact keep the tests", "at_ms": 1_765_000_000_000_u64})
+                "command": "/compact keep the tests", "client_message_id": "prompt-5",
+                "at_ms": 1_765_000_000_000_u64})
         );
         let bare: AgentChatItem = serde_json::from_value(
             serde_json::json!({"kind": "conversation_summary", "sequence": 6, "automatic": true}),
@@ -950,10 +965,18 @@ mod tests {
                 truncated: false,
                 automatic: true,
                 command: None,
+                client_message_id: None,
                 at_ms: None,
             }
         );
         assert_eq!(bare.sequence(), Some(6));
+        // An older phone reads a person's message with its id as it was.
+        let message: AgentChatItem = serde_json::from_value(serde_json::json!({
+            "kind": "message", "sequence": 4, "role": "user", "text": "/compact",
+            "client_message_id": "prompt-5",
+        }))
+        .expect("reads");
+        assert_eq!(message.sequence(), Some(4));
     }
 
     #[test]
@@ -967,6 +990,7 @@ mod tests {
                 "/compact {}",
                 "x".repeat(MAX_AGENT_CHAT_LABEL_BYTES)
             )),
+            client_message_id: None,
             at_ms: None,
         };
         let result = HubAgentChatTimelineResult::timeline(timeline(vec![summary]));
@@ -1133,6 +1157,7 @@ mod tests {
                 text: "Fix the build".to_string(),
                 truncated: false,
                 held: true,
+                client_message_id: None,
             }],
             turn: Some(AgentChatTurn {
                 turn_id: "turn-1".to_string(),

@@ -31,7 +31,7 @@ use dure_app::{
     AgentPendingAnswerStateV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
     AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
     AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, SummarizedPrompts, waiting_prompts,
+    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, waiting_prompts,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatOption, AgentChatPending,
@@ -790,13 +790,12 @@ fn project(
     // A tool call's later rows report its later state; the phone shows one row
     // per call, where it started.
     let mut tools: HashMap<String, usize> = HashMap::new();
-    // A typed `/compact` is its summary's row, as on the desktop.
-    let summarized = SummarizedPrompts::of(&page.rows);
     for row in page.rows {
-        if summarized.contains(&row.item) {
-            continue;
-        }
         let at = sequence(row.cursor.sequence);
+        // A summary and a person's message name their prompt, so the phone
+        // can draw a typed `/compact` as its summary's row across the pages
+        // it holds, as the desktop does.
+        let prompt = row.item.client_message_id.as_ref().map(ToString::to_string);
         if let Some(summary) = AgentConversationSummaryV1::read(&row.item.body) {
             items.push(AgentChatItem::ConversationSummary {
                 sequence: at,
@@ -804,6 +803,7 @@ fn project(
                 truncated: false,
                 automatic: summary.trigger == Some(AgentCompactionTriggerV1::Auto),
                 command: summary.command,
+                client_message_id: prompt,
                 at_ms: u64::try_from(row.item.created_at_ms)
                     .ok()
                     .filter(|at_ms| *at_ms > 0),
@@ -827,6 +827,7 @@ fn project(
                             .client_message_id
                             .as_ref()
                             .is_some_and(|id| held.contains(id)),
+                    client_message_id: prompt.filter(|_| role == AgentChatRole::User),
                     role,
                     text: markdown,
                     truncated: false,

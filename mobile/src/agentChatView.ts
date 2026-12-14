@@ -38,12 +38,13 @@ import {
   mergeOlder,
   pollDelay,
   questionAnswers,
+  shownItems,
   statusKey,
   timelineFailure,
   toolStateKey,
 } from "./agentChat";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
-import { clockTimeLabel } from "@/lib/ui/clockTime";
+import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { commandWithInstructions } from "../../cli/lib/contracts/conversation-summary.mjs";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
@@ -126,7 +127,7 @@ type ConversationSummaryItem = Extract<AgentChatItem, { kind: "conversation_summ
  * when. It opens onto the summary, below the command when that told it more
  * than its name; with neither, it is just the line.
  */
-function summaryRow(item: ConversationSummaryItem, copyText: CopyText): HTMLElement {
+function summaryRow(item: ConversationSummaryItem, copyText: CopyText, opened: Set<number>): HTMLElement {
   // Its parts wrap whole, under the first line's words rather than the icon;
   // a separator stays at the end of its line, the chevron with the last part.
   const parts: HTMLElement[] = [
@@ -134,7 +135,7 @@ function summaryRow(item: ConversationSummaryItem, copyText: CopyText): HTMLElem
   ];
   if (item.command) parts.push(element("span", "agent-chat__summary-part", t("agentChat.summary.typed")));
   if (item.at_ms) {
-    const time = element("time", "agent-chat__summary-part", clockTimeLabel(item.at_ms, currentLanguage()));
+    const time = element("time", "agent-chat__summary-part", momentLabelIn(currentLanguage(), item.at_ms, Date.now()));
     time.dateTime = new Date(item.at_ms).toISOString();
     parts.push(time);
   }
@@ -163,10 +164,16 @@ function summaryRow(item: ConversationSummaryItem, copyText: CopyText): HTMLElem
   if (item.truncated) body.append(element("p", "chat__truncated", t("agentChat.summary.truncated")));
   const row = element("details", "agent-chat__summary");
   row.append(line("summary", "agent-chat__summary-line"), body);
+  // Open stays open when the log draws it again, as older rows come in.
+  row.open = opened.has(item.sequence);
+  row.addEventListener("toggle", () => {
+    if (row.open) opened.add(item.sequence);
+    else opened.delete(item.sequence);
+  });
   return row;
 }
 
-function itemRow(item: AgentChatItem, copyText: CopyText): LogRow | undefined {
+function itemRow(item: AgentChatItem, copyText: CopyText, opened: Set<number>): LogRow | undefined {
   const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify(item), draw });
   switch (item.kind) {
     case "message":
@@ -192,7 +199,7 @@ function itemRow(item: AgentChatItem, copyText: CopyText): LogRow | undefined {
     case "error":
       return row(() => element("p", "agent-chat__error-row", item.message));
     case "conversation_summary":
-      return row(() => summaryRow(item, copyText));
+      return row(() => summaryRow(item, copyText, opened));
     default:
       return undefined;
   }
@@ -259,6 +266,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   send.setAttribute("aria-label", t("chat.composer.send"));
 
   let rowsDrawn = "";
+  // The summaries the person opened, by sequence.
+  const openedSummaries = new Set<number>();
   const paintRows = () => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
@@ -267,8 +276,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     rowsDrawn = drawn;
     frame.keepPlace(() =>
       frame.showRows(
-        (timeline?.items ?? []).flatMap((item) => {
-          const row = itemRow(item, options.copyText);
+        shownItems(timeline?.items ?? []).flatMap((item) => {
+          const row = itemRow(item, options.copyText, openedSummaries);
           return row ? [row] : [];
         }),
       ),
