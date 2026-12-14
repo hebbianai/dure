@@ -171,13 +171,15 @@ describe("dure whoami", () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ id: "agent-chat", displayName: "lead-remote", source: "caller_agent" });
   });
 
-  it("refuses an Agent the app does not list rather than one that shares its worktree", () => {
-    const { agent, agentsPath, root, environment } = fixture();
-    fs.writeFileSync(agentsPath, JSON.stringify({ agents: [{ ...agent, worktree: root }] }));
-    delete environment.HMUX_SESSION_ID;
-    const result = run(["whoami", "--json"], { ...environment, DURE_AGENT_ID: "agent-headless" }, root);
-    expect(strictFailure(result).code).toBe("dure_whoami_caller_agent_unregistered");
-  });
+  it.each([[[]], [["--agent", "codex-1"]]])(
+    "refuses an Agent the app does not list rather than another agent %j", (agentOption) => {
+      const { agent, agentsPath, root, environment } = fixture();
+      fs.writeFileSync(agentsPath, JSON.stringify({ agents: [{ ...agent, worktree: root }] }));
+      delete environment.HMUX_SESSION_ID;
+      const result = run(["whoami", "--json", ...agentOption], { ...environment, DURE_AGENT_ID: "agent-headless" }, root);
+      expect(strictFailure(result).code).toBe("dure_whoami_caller_agent_unregistered");
+    },
+  );
 
   it.each([["logs", "--help"], ["logs", "-h"], ["help", "logs"]])(
     "shows offline logs help for %j", (...args) => {

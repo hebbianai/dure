@@ -20,12 +20,13 @@ Usage:
 The command identifies the current agent by the Agent a Chat agent's tool shell
 names (DURE_AGENT_ID), else by HMUX_SESSION_ID (or the legacy HEBBIAN_SESSION),
 then reads the latest Dure registry. A missing or ambiguous owner fails; it
-never substitutes an agent from the working directory.
-Outside a session, --agent, a unique legacy name or the unique nearest worktree
-can identify an agent. JSON includes source: caller_agent, session,
-strict_session, explicit_agent, legacy_agent or worktree. Renaming changes
-only the display name. It does not move the worktree, rename the branch,
-restart the provider, or change the session ID.
+never substitutes another agent, from --agent or the working directory.
+Outside a session and a Chat tool shell, --agent, a unique legacy name or the
+unique nearest worktree can identify an agent. JSON includes source:
+caller_agent, session, strict_session, explicit_agent, legacy_agent or
+worktree. Renaming changes only the display name.
+It does not move the worktree, rename the branch, restart the provider, or
+change the session ID.
 HMUX_SESSION_NAME remains the launch-time value because a running process
 environment cannot be rewritten.`;
 
