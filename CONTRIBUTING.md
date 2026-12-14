@@ -268,11 +268,13 @@ OS/SDK versions, source commit and observed behavior in the pull request. An
 iOS or Android release requires device acceptance and platform distribution
 credentials; neither is supplied by the public CI jobs.
 
-When the phone starts showing something new that a computer's hub serves, such
-as a request, a catalog field or a session flag, raise `NEWEST_PHONE_FEATURE` in
-[hello.rs](crates/dure-hub-protocol/src/hello.rs) in the same change. A phone
-built with a lower number then says that the computer has features its version
-can't show.
+When a phone release shows something new that a computer's hub serves, such as
+a request, a catalog field or a session flag, the change that sets that
+release's version also raises `NEWEST_PHONE_FEATURE` in
+[hello.rs](crates/dure-hub-protocol/src/hello.rs). Phones with a lower number
+then say that the computer has features their version can't show. Raising it
+with the release rather than with the feature keeps them quiet until a version
+that shows the feature is on its way to the store.
 
 ## Issues and proposals
 

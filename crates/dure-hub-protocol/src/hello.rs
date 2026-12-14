@@ -20,10 +20,11 @@ pub const HUB_HELLO_VERSION: u16 = 2;
 /// tells the person that this computer has features its version can't show,
 /// and that updating Dure from the store would show them.
 ///
-/// Raise it in the change where the phone starts showing something new the
-/// hub serves: a request, a catalog field or a session flag. Until then, a
-/// phone that lacks the feature just doesn't draw it: older phones ignore
-/// fields they don't know.
+/// Raise it in the change that sets the phone's version for a release that
+/// shows something new the hub serves: a request, a catalog field or a
+/// session flag. Raising it with the release rather than with the feature
+/// keeps older phones quiet until a version that shows it is on its way to
+/// the store; until then they just don't draw what they don't know.
 ///
 /// It is one number rather than a capability or a catalog version, so it
 /// takes no slot, and an older phone keeps reading every list. The hub's

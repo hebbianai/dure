@@ -5412,10 +5412,6 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".home__empty-body")?.textContent).toContain(t("연결하지 못했습니다"));
   });
 
-  /**
-   * A computer that has not answered since the app started may have agents
-   * running. Home says it is waiting, and "no sessions" only once it knows.
-   */
   it("says once that a computer has features this version can't show, until it serves newer ones", async () => {
     hubRows = [hubRow()];
     hubNewerPhoneFeature = 2;
@@ -5439,6 +5435,10 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".phone-update")).not.toBeNull();
   });
 
+  /**
+   * A computer that has not answered since the app started may have agents
+   * running. Home says it is waiting, and "no sessions" only once it knows.
+   */
   it("waits for a paired computer instead of calling its unread list empty", async () => {
     hubRows = [hubRow()];
     hubUnreachable = true;
