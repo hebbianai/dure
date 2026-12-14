@@ -5,6 +5,7 @@
 
 import type { AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { AgentInputReason } from "@/lib/agents/inputReason";
+import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
 import type { AgentStartupGate } from "@/lib/agents/startupGate";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { ManagedCreateChainStopReceiptV2 } from "@/lib/hmux/managed/managedCreateChainStopReceipt";
@@ -83,6 +84,10 @@ export interface HmuxAgentRuntimeState {
 	 * beside `approval_required`; a new request has a new `attentionId`.
 	 * Older Hosts omit it. */
 	approvalRequest?: AgentApprovalRequest;
+	/** What the pending question asks, while the terminal shows that
+	 * question. Only beside a running `input_required`; a new question has a
+	 * new `attentionId`. Older Hosts omit it. */
+	questionRequest?: AgentQuestionRequest;
 	/** Agent prompts, such as inbox messages, that the person's unsent input
 	 * holds back. Only beside a running agent and while it holds any; older
 	 * Hosts omit it. */

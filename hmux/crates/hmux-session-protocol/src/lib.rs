@@ -5,10 +5,16 @@
 //! stay with the Host and its local OS adapters.
 
 mod agent_progress;
+mod agent_question;
 pub mod browser_console;
 pub use agent_progress::{
     AGENT_PROGRESS_CAPABILITY, AGENT_PROGRESS_MESSAGES_MAX, AGENT_PROGRESS_QUIET_MS,
     AgentMessageTurn, AgentProgressPhase, AgentProgressProjection, AgentProgressReport,
+};
+pub use agent_question::{
+    AGENT_QUESTION_REQUEST_MAX_OPTIONS, AGENT_QUESTION_REQUEST_MAX_QUESTIONS,
+    AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES, AGENT_QUESTION_REQUEST_MAX_TOTAL_BYTES, AgentQuestion,
+    AgentQuestionOption, AgentQuestionRequest,
 };
 pub mod browser_dialog;
 mod program_status;
@@ -271,6 +277,12 @@ pub const AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY: &str =
 /// approval elsewhere. Reporters omit it for Hosts that do not select it.
 pub const AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY: &str =
     "agent_state_report_approval_request_v1";
+/// Lets a reporter carry what a provider asks the person with a question of
+/// its own: each question, its header and the options it offers. The Host
+/// projects it beside `input_required` while the program shows that question.
+/// Reporters omit it for Hosts that do not select it.
+pub const AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY: &str =
+    "agent_state_report_question_request_v1";
 /// Lets a reporter name why a provider turn ended on an API error: a usage
 /// limit, a rate limit or another provider failure. The Host keeps it beside
 /// `error` for that error episode, and admits a quiescence-fenced managed stop
