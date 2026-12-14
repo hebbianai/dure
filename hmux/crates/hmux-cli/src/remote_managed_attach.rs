@@ -80,25 +80,32 @@ pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Er
         },
         None => SshAuthentication::Agent,
     };
+    let trust = pinned_trust(&request)?;
     let endpoint = SshEndpoint {
         host: request.host,
         port: request.port,
     };
-    let trust = match request.host_key_alias.as_deref() {
-        Some(name) => HostKeyPolicy::from_known_hosts_entry(name, &request.known_hosts_file),
-        None => HostKeyPolicy::from_known_hosts_file(
-            &endpoint.host,
-            endpoint.port,
-            &request.known_hosts_file,
-        ),
-    }
-    .map_err(|error| ManagedAttachError::terminal(error.code(), error.to_string()))?;
     let mut ssh = SshExecConfig::new(endpoint, request.user, authentication, trust);
     ssh.connect_timeout = Duration::from_millis(request.connect_timeout_ms);
     let display_name = fence.session_id.clone();
     let controller = attach_controller_over_ssh(ssh, fence, None)
         .map_err(|error| ManagedAttachError::terminal(error.code(), error.to_string()))?;
     attach_remote_controller(controller, &display_name)
+}
+
+/// The pinned keys of the host: those filed under `--host-key-alias` where
+/// the address dialled is another of its addresses, or else under that
+/// address.
+fn pinned_trust(request: &RemoteManagedAttachArgs) -> Result<HostKeyPolicy, ManagedAttachError> {
+    match request.host_key_alias.as_deref() {
+        Some(name) => HostKeyPolicy::from_known_hosts_entry(name, &request.known_hosts_file),
+        None => HostKeyPolicy::from_known_hosts_file(
+            &request.host,
+            request.port,
+            &request.known_hosts_file,
+        ),
+    }
+    .map_err(|error| ManagedAttachError::terminal(error.code(), error.to_string()))
 }
 
 fn parse_fence(request: &RemoteManagedAttachArgs) -> Result<SessionFence, ManagedAttachError> {
@@ -340,6 +347,37 @@ mod tests {
                 "{invalid:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pins_are_read_under_the_host_key_alias_when_one_is_given() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("known_hosts");
+        write(
+            &path,
+            concat!(
+                "[192.0.2.1]:2222 ssh-ed25519 ",
+                "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ\n",
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        let mut request = request();
+        request.known_hosts_file = path;
+
+        // The address dialled names no key; the saved name does.
+        assert_eq!(
+            pinned_trust(&request).unwrap_err().code(),
+            "hmux_ssh_host_trust_unavailable"
+        );
+        request.host_key_alias = Some("[192.0.2.1]:2222".into());
+        pinned_trust(&request).unwrap();
+        request.host_key_alias = Some("192.0.2.1".into());
+        assert_eq!(
+            pinned_trust(&request).unwrap_err().code(),
+            "hmux_ssh_host_trust_unavailable"
+        );
     }
 
     #[cfg(unix)]
