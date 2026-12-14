@@ -102,10 +102,17 @@ impl PromptRequest {
         }
     }
 
-    /// Whether it is asked in its dialog alone, such as Claude Code's plan
-    /// review, so that surfaces have nothing of it to show.
+    /// Whether it is an approval asked in its dialog alone, such as Claude
+    /// Code's plan review, so that surfaces have nothing of it to show. A
+    /// question always shows what it asks.
     fn is_terminal_only(&self) -> bool {
-        self.dialog().is_some_and(|dialog| dialog.terminal_only)
+        match self {
+            Self::Approval(request) => request
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.terminal_only),
+            Self::Question(_) => false,
+        }
     }
 
     /// It as surfaces see it when nothing says its dialog is on the

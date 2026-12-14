@@ -234,12 +234,13 @@ pub struct AgentApprovalDialog {
     /// it the dialog takes no answer but the person's own in the terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Box<AgentApprovalDialogDrawing>>,
-    /// The request is asked in this dialog alone, with options of its own,
+    /// The approval is asked in this dialog alone, with options of its own,
     /// such as Claude Code's plan review: it has nothing a surface could show
     /// or answer. The Host follows the dialog, so the request is not taken for
     /// the provider's notice of another, and projects the approval without
-    /// the request. Never with a drawing. Capability-gated: older Hosts
-    /// receive the approval without its request.
+    /// the request. Never with a drawing, and a question's says nothing.
+    /// Capability-gated: older Hosts receive the approval without its
+    /// request.
     #[serde(default, skip_serializing_if = "is_false")]
     pub terminal_only: bool,
 }

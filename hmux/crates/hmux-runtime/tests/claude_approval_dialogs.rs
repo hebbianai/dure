@@ -258,6 +258,50 @@ fn a_plan_asked_behind_another_approval_is_raised_as_its_dialog_opens() {
     assert_eq!(raised.approval_request, None);
 }
 
+/// `text` in standard base64, as the program reports a dialog's name.
+fn base64(text: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::new();
+    for chunk in text.as_bytes().chunks(3) {
+        let byte = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
+        let bits = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        for index in 0..4 {
+            encoded.push(if index <= chunk.len() {
+                char::from(ALPHABET[((bits >> (18 - 6 * index)) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    encoded
+}
+
+/// The adapter names the plan's dialog as Claude does, so the Host follows it
+/// and does not take the plan for the notice of another approval.
+#[test]
+fn the_plan_is_named_as_claude_names_its_dialog() {
+    let fresh = std::env::var_os("DURE_CLAUDE_DIALOG_RECORDINGS").map(PathBuf::from);
+    let mut plans = 0;
+    for directory in [Some(PathBuf::from(KEPT)), fresh].into_iter().flatten() {
+        for (case, recording) in recordings(&directory) {
+            if recording["event"]["tool_name"] != "ExitPlanMode" {
+                continue;
+            }
+            plans += 1;
+            let event = recording["event"].as_object().unwrap();
+            let request = report(event).approval_request.unwrap();
+            let name = &request.dialog.as_ref().unwrap().name;
+            let reported = format!("kind=permission:msg={}", base64(name));
+            assert!(
+                recording["output"].as_str().unwrap().contains(&reported),
+                "{case} of Claude Code {}: {name:?} is not the dialog's name",
+                recording["claude"]
+            );
+        }
+    }
+    assert!(plans > 0, "no recording asks for a plan");
+}
+
 /// A question shows what it asks while the program names its dialog as the
 /// adapter does, and nothing over a dialog that asks something else.
 #[test]
