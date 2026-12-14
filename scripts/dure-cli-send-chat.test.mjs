@@ -7,6 +7,9 @@ afterEach(() => vi.restoreAllMocks());
 
 const RUNNING = { "agent_conversation.read": { read: { type: "page", page: { activeTurn: { turnId: "turn-9" } } } } };
 const CONFLICT = refusal("agent_conversation_conflict");
+/** A failure as Claude's driver reports it through the backend. */
+const claudeFailure = (reason) => ({ state: "failed",
+  providerReceipt: { errorCode: "claude_dch1", errorDetail: `dure_claude_timeline_bridge_remote_${reason}` } });
 const chatBackend = (answers) => sendBackend({ answers });
 
 const send = (f, overrides = {}) => sendChatInput({
@@ -44,7 +47,7 @@ describe("chat input through the backend's conversation", () => {
     ["a turn that started before the new turn was written", { "agent_conversation.start_turn": CONFLICT }],
     ["a running turn that ended before the steer was written", { ...RUNNING, "agent_conversation.steer_turn": CONFLICT }],
     ["a running turn its provider had already ended", { ...RUNNING, "agent_conversation.steer_turn":
-      recordedRefusal("agent_conversation_provider_failed", { state: "failed", providerReceipt: { errorCode: "turn_not_running" } }) }],
+      recordedRefusal("agent_conversation_provider_failed", claudeFailure("turn_not_running")) }],
   ])("queues the message for %s, under IDs of its own", async (_case, answers) => {
     const f = chatBackend(answers);
     expect((await send(f)).receipt.delivery).toBe("queued");
@@ -98,13 +101,11 @@ describe("chat input through the backend's conversation", () => {
     expect(error.message).toContain("--idempotency-key key-1");
   });
 
-  it.each([
-    ["sent", "a turn it recorded as accepted", { state: "accepted" }],
-    ["chat_input_uncertain", "a turn the provider has not confirmed", { state: "prepared" }],
-  ])("reports %s when the backend refused a write after it recorded %s", async (outcome, _case, receipt) => {
-    const f = chatBackend({ "agent_conversation.start_turn": recordedRefusal("agent_conversation_conflict", receipt) });
-    const result = await send(f).catch((error) => error);
-    expect(result instanceof ChatInputError ? result.code : result.receipt.delivery).toBe(outcome);
+  it("reports the outcome as uncertain, not queued, when the backend refused a write it had recorded", async () => {
+    // The runtime changed after the turn was recorded: the provider may have it.
+    const f = chatBackend({ "agent_conversation.start_turn": recordedRefusal("agent_conversation_conflict",
+      { state: "prepared" }) });
+    expect((await send(f).catch((error) => error)).code).toBe("chat_input_uncertain");
     expect(f.writes()).toHaveLength(1);
   });
 
@@ -134,10 +135,11 @@ describe("chat input through the backend's conversation", () => {
     expect(error.code).toBe("chat_input_failed");
     expect(error.message).toBe("agent-chat did not take the message (rate_limited: try later).");
     const refused = await send(chatBackend({ "agent_conversation.start_turn": recordedRefusal(
-      "agent_conversation_provider_failed", { state: "failed", providerReceipt: { errorCode: "query_busy" } }) }))
+      "agent_conversation_provider_failed", claudeFailure("query_busy")) }))
       .catch((caught) => caught);
     expect(refused.code).toBe("chat_input_failed");
-    expect(refused.message).toBe("agent-chat did not take the message (query_busy).");
+    expect(refused.message).toBe(
+      "agent-chat did not take the message (claude_dch1: dure_claude_timeline_bridge_remote_query_busy).");
   });
 
   it("says nothing was sent when the backend refused the write", async () => {

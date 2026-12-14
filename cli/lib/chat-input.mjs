@@ -24,9 +24,10 @@ const ENQUEUE_TURN = "agent_conversation.enqueue_turn";
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 /** Refusals after which the conversation queues the input instead, when it
- * kept nothing of the write: the provider has no mid-turn channel, it exited
- * and the backend starts it again for queued input, or the turn the write
- * was aimed at changed (one started, or the running one ended). */
+ * kept nothing of the write (or, on an older backend, only the steer it
+ * refused): the provider has no mid-turn channel, it exited and the backend
+ * starts it again for queued input, or the turn the write was aimed at
+ * changed (one started, or the running one ended). */
 const QUEUE_AFTER = new Set(["agent_conversation_steer_unsupported", "agent_conversation_runtime_unavailable",
   "agent_conversation_conflict"]);
 
