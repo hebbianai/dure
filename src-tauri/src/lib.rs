@@ -710,11 +710,12 @@ async fn hmux_managed_create_advance_v1<R: tauri::Runtime>(
     timing.mark("command.entry");
     let hmux = Arc::clone(&state.hmux);
     let mut launch = prepare_local_managed_create_launch(request)?;
-    let launch_features =
-        launch_features::turned_on(&app, &launch.idempotency_key, &launch.provider_id);
+    let launch_id =
+        launch_answers::managed_create_launch_id(&launch.idempotency_key, launch.replace_current);
+    let launch_features = launch_features::turned_on(&app, &launch_id, &launch.provider_id);
     launch.account_moved = conversation_account::moved(
         &app,
-        &launch.idempotency_key,
+        &launch_id,
         &launch.provider_id,
         launch.conversation_id.as_deref(),
     )

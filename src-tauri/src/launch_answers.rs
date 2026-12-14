@@ -37,6 +37,19 @@ pub(crate) async fn ask_local<R: tauri::Runtime>(
     }
 }
 
+/// The identity a managed create's answers are kept under. A Refresh or
+/// Resume replaces the session a create started and sends that create's own
+/// idempotency key, so it is a launch of its own and asks again; a replay of
+/// either repeats its identity. A key holds no control character, so the
+/// separator keeps the two apart.
+pub(crate) fn managed_create_launch_id(idempotency_key: &str, replace_current: bool) -> String {
+    if replace_current {
+        format!("{idempotency_key}\u{1f}replace")
+    } else {
+        idempotency_key.to_owned()
+    }
+}
+
 pub(crate) struct FirstAnswers<T>(Mutex<HashMap<String, T>>);
 
 impl<T> Default for FirstAnswers<T> {
@@ -87,6 +100,23 @@ mod tests {
                 "a backend that answers later does not change the request"
             );
             assert!(answers.first("create-2", async { true }).await);
+        });
+    }
+
+    #[test]
+    fn a_refresh_asks_again_under_the_key_of_the_create_it_replaces() {
+        let create = managed_create_launch_id("create-1", false);
+        let refresh = managed_create_launch_id("create-1", true);
+        assert_eq!(create, "create-1");
+        assert_ne!(refresh, create);
+        assert_eq!(refresh, managed_create_launch_id("create-1", true));
+        tauri::async_runtime::block_on(async {
+            let answers = FirstAnswers::default();
+            assert!(!answers.first(&create, async { false }).await);
+            assert!(
+                answers.first(&refresh, async { true }).await,
+                "Settings changed since the create reach its Refresh"
+            );
         });
     }
 }

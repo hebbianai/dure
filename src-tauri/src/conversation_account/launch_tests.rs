@@ -29,9 +29,11 @@ fn refresh_command_process() {
     // The disposable home has no Hmux runtime, so the command stops after it
     // has composed the launch.
     let refresh = |launch: &str, moved: bool, features: &[&str]| {
-        super::remember(launch, moved);
+        // The screen sends the key of the create a Refresh replaces.
+        let launch_id = crate::launch_answers::managed_create_launch_id(launch, true);
+        super::remember(&launch_id, moved);
         crate::launch_features::remember(
-            launch,
+            &launch_id,
             features
                 .iter()
                 .map(|name| dure_app::ProviderLaunchFeatureIdV1::new(*name).unwrap())
