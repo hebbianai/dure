@@ -402,7 +402,7 @@ says so on stderr. `--no-enter`, `--idempotency-key`, `--window-label`,
 `--draft-wait`, `--ignore-draft` and provider commands such as `/compact` are
 refused for it, and nothing falls back to terminal input. When the CLI cannot
 read the target's Run records from its backend, it sends nothing; retry, or pass
-`--track`.
+`--track` to a target with an inbox (a Chat agent's tracked send reads them too).
 
 After a restart or `runs switch-account`, the app's registry can still list the
 Agent's exited Session until the app re-projects it. `read` and `send` by Agent
@@ -514,10 +514,12 @@ tracking file, and can be sent again once the cause is fixed. Only
 `message_submission_unknown` means the outcome could not be settled: read its state
 with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 
-A Chat agent that its backend names, as on a backend without the app, has no
+A Chat agent, whether the app lists it or only its backend names it, has no
 inbox, so `--replaces` and a Run's inbox delivery refuse it, with or without
 `--track`. A plain send's receipt says sent, steered or queued; read the reply with
-`dure transcript AGENT_ID`. `--track` sends it the same conversation input, and the
+`dure transcript AGENT_ID`. `--track` sends it the same conversation input through
+the backend it runs on (for one the app lists, the backend its list names; nothing
+is sent when that backend cannot be reached or holds another conversation), and the
 receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it
 completes once a turn takes the input up: the provider said it started it, its
 turn completed, or the provider has had it for a few seconds without saying it

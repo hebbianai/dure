@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, openSync } from "node:fs";
 import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { paneAgentIds, parseClientPresentation } from "./client-presentation-state.mjs";
 
@@ -82,6 +83,21 @@ export function agentSelector(registry, agent) {
 /** The ID the app's Agent list names a backend by. */
 export function backendProfileId(backend) {
   return backend?.profile?.transport?.kind === "ssh" ? backend.profile.id : "local";
+}
+
+/** Why an Agent whose list entry has an interaction profile that is not a
+ * whole Chat profile takes no input. */
+export const INVALID_STRUCTURED_PROJECTION =
+  "The structured interaction projection is invalid; refresh the selected agent.";
+
+/** The conversation of an Agent the app's list carries as a Chat agent, as
+ * the list writes it whole: `{ backendProfileId, interactionSessionId }`.
+ * Null for any other Agent, and for a profile missing either ID. */
+export function listedChatConversation(agent) {
+  const profile = agent?.interactionProfile;
+  return profile?.schemaVersion === 1 && profile.kind === "structured_protocol" &&
+    isDureDomainIdV1(profile.backendProfileId) && isDureDomainIdV1(profile.interactionSessionId)
+    ? { backendProfileId: profile.backendProfileId, interactionSessionId: profile.interactionSessionId } : null;
 }
 
 /** The backend profile ID the app's Agent list places an Agent on, if any. */
