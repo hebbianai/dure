@@ -128,14 +128,22 @@ export function createMacComputerDesktop() {
     if ($.proc_pidinfo(pid, 17, 0, bytes.mutableBytes, 56) !== 56) return null;
     var identity = ObjC.unwrap(bytes.subdataWithRange($.NSMakeRange(16, 8)).base64EncodedStringWithOptions(0));
     if (!identity || identity === "AAAAAAAAAAA=") return null;
+    // p_idversion changes when the process runs another program.
+    var version = ObjC.unwrap(bytes.subdataWithRange($.NSMakeRange(32, 4)).base64EncodedStringWithOptions(0));
+    if (!version) return null;
+    function bundleOf(running) {
+      var id = running && !running.isNil() ? ObjC.unwrap(running.bundleIdentifier) : undefined;
+      return typeof id === "string" ? id : "";
+    }
     var ownerPid = Number($.responsibility_get_pid_responsible_for_pid(pid));
-    var owner = ownerPid > 0 ? $.NSRunningApplication.runningApplicationWithProcessIdentifier(ownerPid) : null;
     return {
       pid: Number(pid),
-      generation: identity,
-      bundle: ObjC.unwrap(app.bundleIdentifier) || null,
+      generation: identity + ":" + version,
+      bundle: bundleOf(app),
       // Unknown where the lookup answers nothing: then no input is sent.
-      ownerBundle: ownerPid > 0 ? ((owner && !owner.isNil() && ObjC.unwrap(owner.bundleIdentifier)) || "") : null,
+      ownerBundle: ownerPid > 0 ? bundleOf($.NSRunningApplication.runningApplicationWithProcessIdentifier(ownerPid)) : null,
+      // NSApplicationActivationPolicyRegular is 0: an app of its own.
+      policy: Number(app.activationPolicy),
     };
   }
   return {
