@@ -817,6 +817,7 @@ test("Linux packages build on hosted runners that receive no credentials", () =>
   // Each package starts under a virtual display, runs a terminal command and
   // starts a managed agent, in a release as in a check.
   const smoke = linuxWorkflow.jobs.package.steps.find((step) => step.name === "Start the AppImage under a virtual display");
+  expect(smoke.if).toBeUndefined();
   expect(smoke.run).toContain("dbus-run-session -- sh scripts/qa/linux-package-smoke.sh");
   expect(smoke.env).toMatchObject({ DURE_LINUX_SMOKE_TERMINAL: 1, DURE_LINUX_SMOKE_AGENT: 1 });
   expect(smoke.run).toContain("sudo install -m 755 scripts/qa/fake-provider/claude /usr/local/bin/claude");
