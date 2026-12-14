@@ -26,7 +26,7 @@ import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-r
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
   dure runs show <agent> [--backend ID] [--json]
-  dure runs open <agent> --space ID [--backend ID] [--json]
+  dure runs open <agent> --space ID|NAME [--backend ID] [--json]
   dure runs resume <agent> [--confirm-restart] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID [--project ID | --path PATH] [--worktree PATH]
                    [--name NAME] [--account ACCOUNT_ID|default] [--idempotency-key KEY]
@@ -96,7 +96,8 @@ finish/status/publish commands; do not act on the Agent until it is finished.
 Finish waits on that exact operation and publishes it once; it never starts
 another, so repeat it until it exits 0. While Hmux holds a restart for the
 Agent's source, resume previews and continues that operation instead.
-Use open after recovery to place the pane.
+Use open after recovery to place the pane. --space takes a Space ID or its name; dure spaces list
+prints both.
 For live Session observations use dure ls. Use the Session/workspace from show
 with dure read <session-id> --workspace ID or dure send <session-id> --workspace ID.
 
