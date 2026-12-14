@@ -300,6 +300,12 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         self.call("phone_hub.enable", body).await
     }
 
+    /// Turn team chat on or off for this computer. The answer is the status
+    /// after it.
+    pub async fn team_link(&self, on: bool) -> Result<BackendHubStatus, BackendHubError> {
+        self.call("phone_hub.team_link", json!({ "on": on })).await
+    }
+
     /// Set a broken home aside, never deleting it, and mint a new identity
     /// owned by this app. The new home has no phones and its relay is off
     /// until the next pairing. Any other home is refused
@@ -587,6 +593,16 @@ mod tests {
             json!({ "schemaVersion": 1, "relayEndpoint": "relay:1", "ownerChannel": "stable" })
         );
         assert_eq!(asked[1].1["appData"], "/app/data");
+    }
+
+    /// Asked through the operations the app's transport sends, as every one
+    /// of these is (`script`).
+    #[tokio::test]
+    async fn turning_team_chat_on_asks_the_hub_for_it() {
+        let relay = json!({ "running": true, "registered": true });
+        let script = ScriptedBackend::default().then("phone_hub.team_link", Ok(status(relay)));
+        hub(&script).team_link(true).await.unwrap();
+        assert_eq!(script.asked.lock().unwrap()[0].1["on"], json!(true));
     }
 
     #[tokio::test]

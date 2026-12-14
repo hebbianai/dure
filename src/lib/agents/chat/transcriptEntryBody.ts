@@ -43,6 +43,17 @@ export function transcriptEntryBody(
 	};
 }
 
+/** The prompt a message's row answers in a terminal agent's turn: the turn's,
+ * but none for a summary. The reader already took a typed /compact into its
+ * summary, so its row stands for no prompt (`summarizedPrompt`), however many
+ * share the turn's id. */
+export function transcriptEntryPrompt(
+	entry: TranscriptMessage,
+	turnId: string | null,
+): string | null {
+	return entry.origin?.kind === "conversation_summary" ? null : turnId;
+}
+
 /** When the provider recorded a message, for the rows that show it; 0 for
  * the others, so that no duration is ever counted from one. */
 export function transcriptEntryShownAtMs(

@@ -6,7 +6,11 @@ import {
 	chatAlertCandidates,
 	chatAlertEventId,
 	chatAlertNotices,
+	listedAlert,
 	senderName,
+	unlistedMessages,
+	waitingAlertAfter,
+	waitingMessageAfter,
 } from "@/lib/team/chatAlerts";
 import type { TeamEvent, TeamWatched } from "@/lib/team/client/contract";
 import {
@@ -139,7 +143,6 @@ describe("chatAlertCandidates", () => {
 				seq: 3,
 				reason: "direct",
 				author: "ray",
-				kind: "dm",
 				preview: "Lunch?",
 			},
 			{
@@ -148,7 +151,6 @@ describe("chatAlertCandidates", () => {
 				seq: 5,
 				reason: "mention",
 				author: "ray",
-				kind: "channel",
 				channel: "design",
 				preview: "message 5",
 			},
@@ -159,7 +161,6 @@ describe("chatAlertCandidates", () => {
 				thread: 3,
 				reason: "mention",
 				author: "ray",
-				kind: "dm",
 				preview: "message 4",
 			},
 		]);
@@ -321,6 +322,170 @@ describe("chatAlertCandidates", () => {
 	});
 });
 
+describe("a message before its conversation is listed", () => {
+	const start = held([]);
+	const brought = batch([
+		{ event: "posted", message: message("dm-ray", 3) },
+		{ event: "posted", message: message("design", 5, { mentions: ["mina"] }) },
+		{ event: "posted", message: message("dm-ray", 4, { author: "mina" }) },
+		{
+			event: "posted",
+			message: message("dm-ray", 6, { shownAs: "removed", body: "" }),
+		},
+	]);
+	const after = applyWatched(start, brought);
+
+	it("is no alert yet, and waits for the list unless it is the person's own or not signed", () => {
+		expect(chatAlertCandidates(start, brought, after, 0)).toEqual([]);
+		expect(unlistedMessages(brought, after).map((each) => each.seq)).toEqual([
+			3, 5,
+		]);
+		expect(unlistedMessages({ ...brought, gap: true }, after)).toEqual([]);
+		expect(unlistedMessages(brought, held())).toEqual([]);
+	});
+
+	it("alerts by what the list says once it is in, while it is unread", () => {
+		const dm = message("dm-ray", 3);
+		expect(listedAlert(dm, held(), 0)).toMatchObject({
+			reason: "direct",
+			seq: 3,
+		});
+		expect(
+			listedAlert(dm, held([design, { ...withRay, lastReadSeq: 3 }]), 0),
+		).toBeUndefined();
+		expect(
+			listedAlert(
+				message("design", 5, { mentions: ["mina"] }),
+				held([{ ...design, notifications: { level: "none" } }, withRay]),
+				0,
+			),
+		).toBeUndefined();
+		expect(listedAlert(dm, held([design]), 0)).toBeUndefined();
+	});
+
+	it("reads as a later batch leaves it while it waits, and goes when purged", () => {
+		const waiting = message("dm-ray", 3);
+		const edited = message("dm-ray", 3, { body: "fixed", editedAtMs: 9 });
+		expect(
+			waitingMessageAfter(
+				waiting,
+				"studio",
+				batch([{ event: "edited", message: edited }]),
+				after,
+			),
+		).toBe(edited);
+		expect(
+			waitingMessageAfter(
+				waiting,
+				"studio",
+				batch([{ event: "purged", conversation: "dm-ray", through: 3 }]),
+				after,
+			),
+		).toBeUndefined();
+		expect(
+			waitingMessageAfter(
+				waiting,
+				"harbor",
+				batch([{ event: "edited", message: edited }]),
+				after,
+			),
+		).toBe(waiting);
+	});
+});
+
+describe("waitingAlertAfter", () => {
+	const before = held();
+	const brought = batch([
+		{ event: "posted", message: message("design", 5, { mentions: ["mina"] }) },
+	]);
+	const state = applyWatched(before, brought);
+	const [found] = chatAlertCandidates(before, brought, state, 0);
+	const waiting = { ...found, sender: "Ray Kim" };
+	const later = (events: TeamEvent[]) =>
+		waitingAlertAfter(
+			waiting,
+			batch(events),
+			applyWatched(state, batch(events)),
+			0,
+		);
+
+	it("stays as it was when a later batch does not touch its message", () => {
+		expect(
+			later([
+				{ event: "posted", message: message("design", 6) },
+				{ event: "edited", message: message("design", 4, { body: "other" }) },
+				{ event: "deleted", message: message("dm-ray", 5, { deletedAtMs: 9 }) },
+			]),
+		).toBe(waiting);
+	});
+
+	it("reads as its message does after an edit that still names the person", () => {
+		expect(
+			later([
+				{
+					event: "edited",
+					message: message("design", 5, {
+						body: "**Now** at 3",
+						mentions: ["mina"],
+						editedAtMs: 9,
+					}),
+				},
+			]),
+		).toEqual({ ...waiting, preview: "Now at 3" });
+	});
+
+	it("goes when its message is deleted, taken down, or edited so it names the person no more", () => {
+		expect(
+			later([
+				{
+					event: "deleted",
+					message: message("design", 5, { deletedAtMs: 9, body: "" }),
+				},
+			]),
+		).toBeUndefined();
+		expect(
+			later([
+				{
+					event: "edited",
+					message: message("design", 5, { shownAs: "removed", body: "" }),
+				},
+			]),
+		).toBeUndefined();
+		expect(
+			later([
+				{ event: "edited", message: message("design", 5, { editedAtMs: 9 }) },
+			]),
+		).toBeUndefined();
+	});
+
+	it("goes when its conversation is purged through it, and stays when purged before it", () => {
+		expect(
+			later([{ event: "purged", conversation: "design", through: 5 }]),
+		).toBeUndefined();
+		expect(
+			later([{ event: "purged", conversation: "design", through: 4 }]),
+		).toBe(waiting);
+		expect(
+			later([{ event: "purged", conversation: "dm-ray", through: 9 }]),
+		).toBe(waiting);
+	});
+
+	it("stays as it was for a batch of another workspace", () => {
+		const elsewhere = { ...waiting, organization: "harbor" };
+		const events: TeamEvent[] = [
+			{ event: "deleted", message: message("design", 5, { deletedAtMs: 9 }) },
+		];
+		expect(
+			waitingAlertAfter(
+				elsewhere,
+				batch(events),
+				applyWatched(state, batch(events)),
+				0,
+			),
+		).toBe(elsewhere);
+	});
+});
+
 describe("alertsByChoice", () => {
 	it("lets through what each level lets through, as the core does", () => {
 		const reasons = ["mention", "direct"] as const;
@@ -360,7 +525,6 @@ describe("chatAlertNotices", () => {
 		seq,
 		reason: "direct",
 		author: "ray",
-		kind: "dm",
 		sender: "Ray Kim",
 		preview: `message ${seq}`,
 		...extra,
@@ -415,12 +579,12 @@ describe("chatAlertNotices", () => {
 		]);
 	});
 
-	it("names the one conversation a summary is about, as Channels names it", () => {
+	it("shows a summary about one conversation as its newest message, and how many more", () => {
 		const inDm = [alert(3), alert(4), alert(5), alert(6)];
 		expect(chatAlertNotices(inDm)).toEqual([
 			{
 				title: "Ray Kim",
-				body: "4 new messages",
+				body: "message 6\n3 more",
 				eventId: 'team-summary:["studio","dm-ray",6]',
 			},
 		]);
@@ -428,21 +592,27 @@ describe("chatAlertNotices", () => {
 			alert(seq, {
 				conversation: "design",
 				reason: "mention",
-				kind: "channel",
 				channel: "design",
 				sender: seq % 2 ? "Ray Kim" : "Mina",
 			}),
 		);
+		// Titled as the newest message alone would be: by who wrote it, where.
 		expect(chatAlertNotices(mentions)[0]).toMatchObject({
-			title: "#design",
-			body: "4 new messages",
+			title: "Mina in #design",
+			body: "message 6\n3 more",
 		});
-		// A channel whose name the host did not give is not named.
-		const unnamed = mentions.map(({ channel: _channel, ...each }) => each);
-		expect(chatAlertNotices(unnamed)[0]).toMatchObject({
-			title: "New messages",
-			body: "4 new messages",
-		});
+		// A newest message with no words reads as what it is.
+		expect(
+			chatAlertNotices([...inDm.slice(0, 3), alert(6, { preview: "" })])[0].body,
+		).toBe("Sent you a message\n3 more");
+		// One whose author was named last is still the oldest message.
+		expect(chatAlertNotices([alert(4), alert(5), alert(6), alert(3)])).toEqual([
+			{
+				title: "Ray Kim",
+				body: "message 6\n3 more",
+				eventId: 'team-summary:["studio","dm-ray",6]',
+			},
+		]);
 	});
 
 	it("names each message by its organization, conversation and number", () => {

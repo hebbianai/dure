@@ -1,15 +1,17 @@
+import { validIntegrationFile } from "./backend-transport.mjs";
 import { spawnSync } from "./program-launch.mjs";
 
 // Native terminal launches of Claude and Codex read the Dure-managed
-// integration document only a Dure app publishes. The control plane owns the
+// integration document. A Dure app publishes it; on a host where none did,
+// the backend publishes Claude's when it starts. The control plane owns the
 // check; this module names its requirement tokens and runs it for doctor.
 
-export const PROVIDER_RUNTIME_INTEGRATION_FILE = "managed-provider-integrations-v1.json";
+const PROVIDER_RUNTIME_INTEGRATION_FILE = "managed-provider-integrations-v1.json";
 
 const REQUIREMENT_TEXT = Object.freeze({
   integration_channel_invalid: "DURE_APP_CHANNEL does not name a valid channel",
   integration_directory_unsafe: "its directory must be owned by this user and closed to others",
-  integration_document_missing: "no Dure app has published it",
+  integration_document_missing: "neither a Dure app nor the backend has published it",
   integration_document_unsafe: "it must be a regular file owned by this user and closed to others",
   integration_document_invalid: "it is not a valid integration document",
   integration_channel_mismatch: "it was published for another Dure channel",
@@ -23,6 +25,52 @@ export function integrationRequirementText(requirement) {
   return Object.hasOwn(REQUIREMENT_TEXT, requirement)
     ? REQUIREMENT_TEXT[requirement]
     : null;
+}
+
+const TERMINAL_INTEGRATION_MISSING =
+  "The execution host has no Dure-managed integration for this provider's terminal sessions.";
+
+/** The unmet requirement a current backend names, and where to look. */
+function terminalIntegrationRequirement(detail) {
+  if (typeof detail.requirement !== "string") return "";
+  const file = validIntegrationFile(detail.integrationFile)
+    ? detail.integrationFile
+    : PROVIDER_RUNTIME_INTEGRATION_FILE;
+  const text = integrationRequirementText(detail.requirement);
+  return ` Failed check: ${detail.requirement} for ${file} in that host's Dure home` +
+    `${text === null ? "" : ` (${text})`}. dure doctor on that host reports the same check.`;
+}
+
+/** A backend of this release publishes Claude's integration when it starts,
+ * where no app has published any; an older one, or one that names no
+ * requirement, does not. */
+function backendPublishes(request, detail) {
+  return request.providerId === "claude" &&
+    (detail.requirement === undefined || detail.requirement === "integration_document_missing")
+    ? " The backend of this Dure release publishes Claude's when it starts: update Dure on that host, " +
+      "or restart its backend if it already runs this release."
+    : "";
+}
+
+/** What a refused terminal plan for `request` tells the person: the check
+ * the backend named, and how to get a terminal or chat instead. The Dure app
+ * publishes every provider's integration, and many hosts cannot run one; a
+ * backend publishes only Claude's. */
+export function terminalIntegrationGuidance(request, detail) {
+  const missing = `${TERMINAL_INTEGRATION_MISSING}${terminalIntegrationRequirement(detail)}` +
+    backendPublishes(request, detail);
+  const changes = [
+    ...(request.setupCommand === undefined
+      ? []
+      : ["remove --setup-command, which needs a terminal session"]),
+    // A conversation resume needs the terminal; only a new Run can choose chat.
+    ...(request.interactionPreference === "native_cli" && request.providerConversationRef === undefined
+      ? ["run it with --runtime chat"]
+      : []),
+  ];
+  return changes.length > 0
+    ? `${missing} To use chat instead, ${changes.join(" and ")}, then retry this request.`
+    : `${missing} Open the Dure app on that host once if it can run there, or choose a provider with a chat runtime, then retry this request.`;
 }
 
 const STATUS_PROVIDERS = Object.freeze(["claude", "codex"]);

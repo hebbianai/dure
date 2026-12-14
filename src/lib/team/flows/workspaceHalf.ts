@@ -6,6 +6,7 @@
 // (`src/lib/ipc/teamFlows.ts`) and the store's state. Everything that
 // decides is Rust's: the keys, the seal, the system's prompt or its native
 // dialog, and what the log says of who is in.
+import { t } from "@/lib/i18n";
 import { outcome } from "@/lib/team/flows/joinFlows";
 import type {
 	TeamFlowsActions,
@@ -52,6 +53,7 @@ export interface TeamWorkspaceCalls {
 interface WorkspaceHalfSnapshot {
 	hosting: TeamFlowsSnapshot["hosting"];
 	hosted: readonly TeamHostedWorkspace[];
+	hostedRead: boolean;
 	/** The workspaces this device may forget here now, and why. */
 	forgettable: ReadonlyMap<OrganizationId, TeamStranded>;
 }
@@ -96,8 +98,7 @@ const STATES: readonly TeamHostedWorkspace["state"][] = [
 	"unavailable",
 ];
 
-/** The hub's list, as `hub_team_list` answers it. A name it does not give
- * is the id's. */
+/** The hub's list, as `hub_team_list` answers it. */
 export function readHosted(value: unknown): TeamHostedWorkspace[] {
 	return each(value, (item) => {
 		const doc = record(item);
@@ -105,7 +106,7 @@ export function readHosted(value: unknown): TeamHostedWorkspace[] {
 		if (!doc || !text(doc.organization) || !state) return undefined;
 		return {
 			id: doc.organization,
-			name: text(doc.name) ? doc.name : doc.organization,
+			name: text(doc.name) ? doc.name : t("team.workspace.unnamed"),
 			state,
 			created: doc.founded === true,
 		};
@@ -155,7 +156,11 @@ const done = () => ({});
  * shows before the log says so. */
 export function flowsWorkspaces(
 	workspaces: ReadonlyMap<OrganizationId, WorkspaceState>,
+	hosted: readonly TeamHostedWorkspace[] = [],
 ): TeamWorkspace[] {
+	// Not named by this device's record, nor by its host yet (never, while
+	// team chat is off): this computer's hub knows its own.
+	const here = new Map(hosted.map((each) => [each.id, each.name]));
 	return [...workspaces.values()].map(({ workspace, people }) => {
 		const members: TeamMember[] = [...people.values()].flatMap((person) =>
 			person.kind === "person" && !person.gone
@@ -172,7 +177,7 @@ export function flowsWorkspaces(
 		);
 		return {
 			id: workspace.id,
-			name: workspace.name ?? workspace.id,
+			name: workspace.name ?? here.get(workspace.id) ?? t("team.workspace.unnamed"),
 			role: members.find((member) => member.you)?.role ?? "member",
 			manages: workspace.manages === true,
 			members,
@@ -190,6 +195,7 @@ export function createWorkspaceHalf(
 	let snapshot: WorkspaceHalfSnapshot = {
 		hosting: { available: true, phones: [] },
 		hosted: [],
+		hostedRead: false,
 		forgettable: new Map(),
 	};
 	const listeners = new Set<() => void>();
@@ -213,7 +219,7 @@ export function createWorkspaceHalf(
 			hosting: space?.hosting
 				? { available: false, reason: `hosting.${space.hosting}` }
 				: { available: true, phones },
-			...(hosted ? { hosted } : {}),
+			...(hosted ? { hosted, hostedRead: true } : {}),
 			...(forgettable ? { forgettable } : {}),
 		});
 	};

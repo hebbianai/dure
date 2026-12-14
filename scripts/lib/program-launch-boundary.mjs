@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { moduleSpecifiers } from "./module-import-closure.mjs";
@@ -23,7 +23,9 @@ const LOADER_NAMES = new Set(["_linkedBinding", "getBuiltinModule", "dlopen"]);
 const MODULE = /\.[cm]?js$/u;
 const TEST = /\.test\.[cm]?js$/u;
 
+/** The modules below `folder`, tests left out; none where a repository has no such folder. */
 function modulesBelow(root, folder) {
+  if (!existsSync(path.join(root, folder))) return [];
   const pending = [folder];
   const modules = [];
   while (pending.length > 0) {

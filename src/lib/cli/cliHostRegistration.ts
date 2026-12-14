@@ -10,6 +10,10 @@ import {
 	createSshHostDurably,
 	type SshHostRegistrationResult,
 } from "@/lib/ssh/sshCredentialLifecycle";
+import {
+	sshHostKeyCheckOf,
+	sshHostTrustedKeysOf,
+} from "@/lib/ssh/sshHostTrust";
 import { canonicalSshNetworkHost } from "@/lib/ssh/sshNetworkHost";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
@@ -20,6 +24,7 @@ const dependencies = {
 	scan: sshConfigHosts,
 	registerConfig: registerSshConfigHostDurably,
 	create: createSshHostDurably,
+	checkKey: sshHostKeyCheckOf,
 };
 
 export type CliHostRegistrationDependencies = typeof dependencies;
@@ -28,6 +33,7 @@ const lookupDependencies = {
 	isMainWindow: dependencies.isMainWindow,
 	claim: dependencies.claim,
 	hosts: (): readonly SshHostConfig[] => useStore.getState().sshHosts,
+	trustedKeys: sshHostTrustedKeysOf,
 };
 
 export type CliHostLookupDependencies = typeof lookupDependencies;
@@ -52,7 +58,8 @@ function text(value: unknown, field: string, maximum = 512): string {
 
 /** For a Host that follows its SSH config alias, `knownHostsName` is the
  *  known_hosts name its connections check its key under: the alias's
- *  `HostKeyAlias` when it sets one. */
+ *  `HostKeyAlias` when it sets one. A CLI that reads the reply's `trust` pins
+ *  those keys; the name serves CLIs that look the key up themselves. */
 function publicHost(host: SshHostConfig) {
 	return {
 		id: host.id,
@@ -77,7 +84,8 @@ function failureDetail(error: unknown, fallbackCode: string) {
 	};
 }
 
-/** Connection fields of one registered Host; secrets never leave the app. */
+/** Connection fields of one registered Host and the keys trusted for it;
+ *  secrets never leave the app. */
 export async function handleCliHostLookup(
 	params: Record<string, unknown>,
 	reqId: string,
@@ -93,13 +101,16 @@ export async function handleCliHostLookup(
 				{ code: "ssh_host_not_found" },
 			);
 		}
-		return { ok: true, host: publicHost(host) };
+		const trust = await deps.trustedKeys(host);
+		return { ok: true, host: publicHost(host), ...(trust && { trust }) };
 	} catch (error) {
 		return { ok: false, error: failureDetail(error, "ssh_host_lookup_failed") };
 	}
 }
 
-/** CLI and GUI registration share the durable Host and credential lifecycle. */
+/** CLI and GUI registration share the durable Host and credential lifecycle.
+ *  The receipt also says what key the Host's server shows, and whether it is
+ *  trusted; that check never logs in to the Host. */
 export async function handleCliHostRegistration(
 	params: Record<string, unknown>,
 	reqId: string,
@@ -182,12 +193,14 @@ export async function handleCliHostRegistration(
 				keyPath,
 			});
 		}
+		const trust = await deps.checkKey(registration.host);
 		return {
 			ok: true,
 			registration: {
 				host: publicHost(registration.host),
 				created: registration.created,
 				persisted: true,
+				...(trust && { trust }),
 			},
 		};
 	} catch (error) {

@@ -2389,6 +2389,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     collectAgentRun,
     defaultAgentRunName,
     formatAgentRun,
+    interactionFallbackNotice,
     resolveAgentRunInterface,
     resolveAgentRunAccount,
   } = await import("./lib/agent-run.mjs");
@@ -2477,12 +2478,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     deadlineMs,
     verbose: opts.verbose === true,
   });
-  if (interactionFallback) {
-    process.stderr.write(
-      `The execution host has no Dure-managed terminal integration for ${providerId}, ` +
-        "so this Run uses its chat runtime instead. Pass --runtime terminal to require a terminal session.\n",
-    );
-  }
+  if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
   const runExitCode = agentRunExitCode(report);
   if (runExitCode !== 0 && !hasPresentableAgentRuntime(report)) {
     // A receipt that did not succeed still gets the compact head when there
@@ -3298,8 +3294,8 @@ function cmdHooks(sub, opts) {
 
 /**
  * Native terminal launches of Claude and Codex need the managed integration
- * document a Dure app publishes. The control plane runs the same check its
- * preflight runs; null state means this CLI's control plane cannot run it.
+ * document (provider-runtime-integration.mjs). The control plane runs the same
+ * check its preflight runs; null state means its control plane cannot run it.
  */
 async function terminalLaunchIntegrationDependency() {
   const { inspectProviderRuntimeIntegrations, integrationRequirementText } =
@@ -3329,7 +3325,7 @@ async function terminalLaunchIntegrationDependency() {
     guidance:
       state === "unknown"
         ? "This CLI's control plane could not run the check."
-        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. Open the Dure app on this host once to publish it.",
+        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The backend publishes Claude's when it starts; for other providers, open the Dure app on this host once.",
     details: (report?.providers ?? []).map((provider) => ({
       provider: provider.providerId,
       status: provider.status,

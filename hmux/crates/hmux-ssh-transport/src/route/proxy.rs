@@ -39,9 +39,11 @@ const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// The `-F` profile that `ssh -G` and every hop of a jump chain read.
 ///
-/// OpenSSH keeps the first value it obtains for an option, so the two rules
-/// come ahead of the user's configuration and hold on every hop. Everything
-/// else is the user's own. `-F` skips the system file, so it is included
+/// OpenSSH keeps the first value it obtains for an option, so these rules
+/// come ahead of the user's configuration and hold on every hop: a key must
+/// already be known, nothing prompts, no hop learns new keys into known_hosts
+/// (`UpdateHostKeys`), and no hop starts a shared master that outlives it.
+/// Everything else is the user's own. `-F` skips the system file, so it is included
 /// last, where OpenSSH would otherwise read it.
 #[derive(Debug)]
 pub(super) struct Profile(NamedTempFile);
@@ -71,9 +73,12 @@ fn profile_text(user_config: &Path) -> Result<String, String> {
         .ok_or("the user's SSH configuration path cannot be written to a profile")?;
     Ok(format!(
         "# Written by Dure to follow an SSH config alias's route.\n\
-         # Every jump host's key must already be known, and nothing may prompt.\n\
+         # Every jump host's key must already be known, nothing may prompt,\n\
+         # and no hop writes known_hosts or leaves a shared connection.\n\
          StrictHostKeyChecking yes\n\
          BatchMode yes\n\
+         UpdateHostKeys no\n\
+         ControlMaster no\n\
          Include \"{user_config}\"\n\
          Include /etc/ssh/ssh_config\n"
     ))
@@ -415,6 +420,8 @@ mod tests {
             [
                 "StrictHostKeyChecking yes",
                 "BatchMode yes",
+                "UpdateHostKeys no",
+                "ControlMaster no",
                 "Include \"/home/dev one/.ssh/config\"",
                 "Include /etc/ssh/ssh_config",
             ]

@@ -7,7 +7,7 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
 import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
-import { sendToUnlistedTarget } from "./send-unlisted-target.mjs";
+import { findUnlistedTarget, sendToUnlistedTarget } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -42,12 +42,16 @@ A name that Agents in several projects share selects the one in the sending Agen
 own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.
 Unregistered Sessions are inspected through Hmux and input is fenced to that generation.
-A Chat agent that the app's list does not name, such as one on a backend without the app,
-is reached by its Agent ID or by the Session its chat runtime runs in. The text goes into
-its conversation through its backend, never into that runtime's terminal, and the receipt
-reports sent, steered or queued only when the backend confirms it; --no-enter and
---window-label need the app. A repeated send with the same --idempotency-key is not
-delivered twice.
+An Agent that the app's list does not name, such as one on a backend without the app, is
+found in its backend's own records by Run name, Agent ID or Run operation ID. Of the Runs
+that share a name, only Agents that exist now count, and the rule above for a name several
+projects share applies. A terminal Agent takes the text in the Session its backend runs it
+in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
+conversation through its backend, never in that runtime's terminal, and the receipt reports
+sent, steered or queued only when the backend confirms it; --no-enter and --window-label
+need the app, and --track refuses a Chat agent found by Run name, Agent ID or operation
+ID, since its conversation has no inbox. A repeated send with the same --idempotency-key
+is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent.
@@ -294,9 +298,18 @@ function printDelivery(agent, input, opts) {
  * target whose Run chose inbox delivery when it started (send-delivery.mjs).
  * That choice never falls back to terminal input: what has no inbox form is
  * refused, and so is a send whose target's choice cannot be read. */
-async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery }) {
-  if (track) return { inbox: true };
+async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendDelivery }) {
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
+  // A Chat agent found by Run name, Agent ID or operation ID has no Session,
+  // so no inbox for a tracked message to open in.
+  const noInbox = Boolean(agent.chat && !agent.runtimeBinding);
+  const tracked = track ? "--track" : replaces ? "--replaces" : null;
+  if (tracked && noInbox) {
+    return { refusal: `${name} is a Chat agent: dure send reaches it through its conversation, which has no ` +
+      `inbox for ${tracked}. Send without ${tracked}; dure transcript ${agent.id} shows the conversation. ` +
+      "Nothing was sent." };
+  }
+  if (track) return { inbox: true };
   let delivery;
   try {
     delivery = await sendDelivery(agent);
@@ -304,10 +317,11 @@ async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery })
     // --track needs the same backend, so only a readable backend leaves it open.
     if (isSendBackendUnavailable(error)) return { refusal: error.message };
     return { refusal: `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
-      "Retry, or send with --track." };
+      (noInbox ? "Retry." : "Retry, or send with --track.") };
   }
   if (delivery !== "inbox") return { inbox: false };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
+  if (noInbox) return { refusal: `${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.` };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
   if (parseSlashCommandDraft(text)?.name) {
     return { refusal: `${reason}; a provider command such as /compact runs only as terminal input. Nothing was sent.` };
@@ -381,10 +395,7 @@ export async function runSendCommand(
   if (remaining.includes("--workspace") && !opts.workspace) return fail("--workspace requires an ID");
   if (opts.backendSpecified) return fail("send does not support --backend; use a registered remote Agent.");
   const registry = loadRegistry();
-  const agent = resolveAgent(registry, opts.rest[0]);
-  if (typeof agent !== "string" && opts.workspace && opts.workspace !== agent.runtimeBinding?.workspaceId) {
-    return fail("--workspace does not match the selected Agent session");
-  }
+  const listed = resolveAgent(registry, opts.rest[0]);
   let text;
   try {
     if (source === 0 && process.stdin.isTTY) {
@@ -396,6 +407,16 @@ export async function runSendCommand(
     return fail(error.message);
   }
   if (!text) return fail("Input text must not be empty");
+  // A target the app's list does not name is looked up on its backend.
+  const found = typeof listed === "string"
+    ? await findUnlistedTarget(listed, opts, { backend: await targetBackend(listed), requestBackend, environment })
+    : null;
+  if (found?.refusal) return fail(found.refusal);
+  const agent = found ? found.agent : listed;
+  if (typeof agent !== "string" && !agent.chat && opts.workspace &&
+      opts.workspace !== agent.runtimeBinding?.workspaceId) {
+    return fail("--workspace does not match the selected Agent session");
+  }
   // The header names the registered Agent whose Session runs this CLI, or
   // none; it marks agent-originated input and is not an authenticated identity.
   // An inbox message carries it as its title and keeps its body exact.
@@ -404,7 +425,9 @@ export async function runSendCommand(
     agentName: senders.length === 1 ? agentDisplayName(senders[0]) : undefined,
     label: sender,
   });
-  const route = await deliveryRoute({ track, agent, text, terminalOnly, sendDelivery });
+  const route = await deliveryRoute({
+    track, replaces: replaceKey !== undefined, agent, text, terminalOnly, sendDelivery,
+  });
   if (route.refusal) return fail(route.refusal);
   const { inbox } = route;
   if (replaceKey !== undefined && !inbox) {
@@ -444,7 +467,7 @@ export async function runSendCommand(
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
     return fail("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
-  if (typeof agent === "string") {
+  if (found) {
     const sent = await sendToUnlistedTarget(agent, text, opts, {
       backend: await targetBackend(agent), requestBackend, sendExactSession,
     });
