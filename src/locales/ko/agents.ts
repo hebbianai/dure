@@ -132,7 +132,7 @@ export const agents: Record<string, string> = {
 	"agents.remove.worktreeAlreadyAbsent": "워크트리가 이미 없습니다. 선택한 에이전트와 세션만 제거합니다.",
 	"agents.add.installationGuide": "설치 안내",
 	"agents.add.installationGuideHint": "설치를 누르면 이 명령이 터미널 pane에서 실행되고 이 창은 닫힙니다. 같은 요청을 이어가려면 명령을 복사해 로컬 터미널에서 실행한 뒤 여기서 다시 시도하세요.",
-	"agents.add.installationGuideHintHost": "설치를 누르면 이 명령이 {host}의 터미널에서 실행됩니다. 명령을 복사해 그곳에서 직접 실행해도 됩니다. 끝나면 다시 시도를 누르세요. 에이전트와 worktree는 그대로 유지됩니다.",
+	"agents.add.installationGuideHintHost": "설치를 누르면 이 명령이 {host}의 터미널에서 실행됩니다. 명령을 복사해 그곳에서 직접 실행해도 됩니다. 끝나면 다시 시도를 누르세요. 에이전트와 워크트리는 그대로 유지됩니다.",
 	"agents.account.switchInProgress": "계정 전환 중…",
 	"agents.chat.draftMovePending": "{name}의 초안 이동을 확인 중입니다.",
 	"agents.chat.draftMoveCheck": "이동 확인",
