@@ -1,9 +1,12 @@
 import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   execFile,
   execFileSync,
+  programCandidates,
   programPath,
   spawn,
   spawnSync,
@@ -32,7 +35,7 @@ function files(...paths) {
 }
 
 function windowsPath(name, env, ...present) {
-  return programPath(name, { ...WINDOWS, env, isFile: files(...present) });
+  return programPath(name, { ...WINDOWS, env, isProgram: files(...present) });
 }
 
 function refusalOf(run) {
@@ -44,9 +47,18 @@ function refusalOf(run) {
   return null;
 }
 
+const scratches = [];
 afterEach(() => {
   vi.unstubAllEnvs();
+  for (const folder of scratches.splice(0)) fs.rmSync(folder, { recursive: true, force: true });
 });
+
+/** A folder under the OS temp directory, removed after the test. */
+function scratch() {
+  const folder = fs.mkdtempSync(join(tmpdir(), "dure-program-launch-"));
+  scratches.push(folder);
+  return folder;
+}
 
 describe("program path on Windows", () => {
   it("runs a bare name by its full path from the first PATH folder that has it", () => {
@@ -62,11 +74,11 @@ describe("program path on Windows", () => {
   it("never reads the current folder or a PATH entry relative to one", () => {
     const env = { PATH: ".;;bin;C:tools;\\tools;.\\x;C:\\Git", PATHEXT: ".EXE" };
     const asked = [];
-    const isFile = (path) => {
+    const isProgram = (path) => {
       asked.push(path);
       return true;
     };
-    expect(programPath("git", { ...WINDOWS, env, isFile })).toBe("C:\\Git\\git.exe");
+    expect(programPath("git", { ...WINDOWS, env, isProgram })).toBe("C:\\Git\\git.exe");
     expect(asked).toEqual(["C:\\Git\\git.exe"]);
   });
 
@@ -158,13 +170,81 @@ describe("program path on Windows", () => {
   });
 });
 
-describe("program path elsewhere", () => {
-  it("passes every name on, because the system's PATH search skips the current folder", () => {
-    for (const platform of ["darwin", "linux"]) {
-      for (const name of ["git", "./git", "tool.cmd"]) {
-        expect(programPath(name, { platform, env: { PATH: "." }, isFile: () => true })).toBe(name);
-      }
+describe("program path on macOS and Linux", () => {
+  const unix = process.platform !== "win32";
+
+  /** The program path, and every path the lookup asked about. */
+  function lookup(name, env, ...present) {
+    const asked = [];
+    const isProgram = (path) => {
+      asked.push(path);
+      return present.includes(path);
+    };
+    let path;
+    try {
+      path = programPath(name, { platform: "linux", env, isProgram });
+    } catch (error) {
+      path = error;
     }
+    return { path, asked };
+  }
+
+  it("runs a bare name by its full path from the first absolute PATH folder that has it", () => {
+    const env = { PATH: "/usr/local/bin:/usr/bin" };
+    expect(lookup("git", env, "/usr/bin/git")).toEqual({
+      path: "/usr/bin/git",
+      asked: ["/usr/local/bin/git", "/usr/bin/git"],
+    });
+    expect(lookup("git", env, "/usr/local/bin/git", "/usr/bin/git").path).toBe("/usr/local/bin/git");
+  });
+
+  it("never reads an empty, current or relative PATH entry", () => {
+    expect(lookup("git", { PATH: ":/usr/bin" }, "git", "/usr/bin/git")).toEqual({
+      path: "/usr/bin/git",
+      asked: ["/usr/bin/git"],
+    });
+    for (const path of ["a::b", ".", "bin", "", "./bin:bin/"]) {
+      const { path: found, asked } = lookup("git", { PATH: path }, "git", "a/git", "b/git", "bin/git");
+      expect(found).toMatchObject({ code: "ENOENT", path: "git" });
+      expect(asked).toEqual([]);
+    }
+  });
+
+  it("refuses a name no PATH folder has, and falls back to this process's PATH when the program's has none", () => {
+    expect(lookup("dure-missing", { PATH: "/usr/bin" }).path).toMatchObject({
+      code: "ENOENT",
+      syscall: "spawn dure-missing",
+      path: "dure-missing",
+    });
+    vi.stubEnv("PATH", "/opt/tools");
+    expect(lookup("git", {}, "/opt/tools/git").path).toBe("/opt/tools/git");
+  });
+
+  it("passes a path on", () => {
+    for (const name of ["./git", "bin/git", "/usr/bin/git", "tool.cmd/x"]) {
+      expect(programPath(name, { platform: "darwin", env: { PATH: "" }, isProgram: () => false })).toBe(name);
+    }
+  });
+
+  it.skipIf(!unix)("takes only a regular file this process may run", () => {
+    const [first, second, third] = [scratch(), scratch(), scratch()];
+    fs.writeFileSync(join(first, "tool"), "#!/bin/sh\n", { mode: 0o644 });
+    fs.mkdirSync(join(second, "tool"));
+    fs.writeFileSync(join(third, "tool"), "#!/bin/sh\n", { mode: 0o755 });
+    expect(programPath("tool", { env: { PATH: [first, second, third].join(":") } })).toBe(join(third, "tool"));
+  });
+
+  it("lists the candidates in search order on each platform", () => {
+    expect(programCandidates("git", { platform: "linux", env: { PATH: "/a::b:/c/" } })).toEqual([
+      "/a/git",
+      "/c/git",
+    ]);
+    expect(
+      programCandidates("git", {
+        platform: "win32",
+        env: { PATH: "C:\\A;.;B;\"C:\\C\"", PATHEXT: ".EXE;.CMD;.COM" },
+      }),
+    ).toEqual(["C:\\A\\git.exe", "C:\\A\\git.com", "C:\\C\\git.exe", "C:\\C\\git.com"]);
   });
 });
 
@@ -233,6 +313,14 @@ describe("starting a program", () => {
       "C:\\Tools\\git.exe",
       "C:\\Tools\\git.exe",
     ]);
+  });
+
+  it.skipIf(process.platform === "win32")("runs a bare name by its full path on this computer", () => {
+    const folder = scratch();
+    fs.writeFileSync(join(folder, "dure-launch-probe"), "#!/bin/sh\nprintf ran\n", { mode: 0o755 });
+    const result = spawnSync("dure-launch-probe", [], { encoding: "utf8", env: { PATH: `.:${folder}` } });
+    expect(result.stdout).toBe("ran");
+    expect(vi.mocked(childProcess.spawnSync).mock.calls[0][0]).toBe(join(folder, "dure-launch-probe"));
   });
 
   it("refuses a shell, which would search for the program itself", () => {

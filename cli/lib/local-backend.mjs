@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "./program-launch.mjs";
+import { programCandidates, spawn, spawnSync } from "./program-launch.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -20,7 +20,6 @@ import {
 import { homedir } from "node:os";
 import {
   basename,
-  delimiter,
   dirname,
   isAbsolute,
   join,
@@ -641,10 +640,7 @@ function resolveExecutablePath(
 ) {
   const candidates = requested.includes("/")
     ? [requested]
-    : (environment.PATH ?? "")
-        .split(delimiter)
-        .filter(Boolean)
-        .map((directory) => join(directory, requested));
+    : programCandidates(requested, { env: environment });
   for (const candidate of candidates) {
     try {
       accessSync(candidate, fsConstants.X_OK);
