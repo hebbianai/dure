@@ -53,6 +53,7 @@
     "verify:push:team-qa": "pnpm team-qa:verify",
     "verify:push:relay": "pnpm relay:verify",
     "verify:push:feedback": "pnpm feedback:verify",
+    "verify:push:rust-linux": "sh scripts/ci-rust-linux-lints.sh",
     "verify:push:hmux-core": "pnpm hmux:fmt && pnpm hmux:test && pnpm hmux:clippy && pnpm hmux:windows",
     "verify:push:terminal-state-protocol": "corepack pnpm terminal-state-protocol:provision && corepack pnpm terminal-state-protocol:check && cargo +1.85.0 fmt --manifest-path hmux/Cargo.toml -p terminal-state-protocol -p terminal-state-protocol-codegen -- --check && cargo +1.85.0 test --locked --manifest-path hmux/Cargo.toml -p terminal-state-protocol -p terminal-state-protocol-codegen && cargo +1.85.0 clippy --locked --manifest-path hmux/Cargo.toml -p terminal-state-protocol -p terminal-state-protocol-codegen --all-targets -- -D warnings && corepack pnpm architecture:check && corepack pnpm typecheck && corepack pnpm exec biome check src/contracts/terminalStateProtocol.ts src/contracts/generated/terminalState src/lib/terminal/protocol src/lib/terminal/state && corepack pnpm exec vitest run --project src src/lib/terminal/protocol src/lib/terminal/state",
     "verify:push:hmux-mobile-compat": "pnpm hmux:mobile",
