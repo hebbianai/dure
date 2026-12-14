@@ -18,10 +18,6 @@ import { useAgentRepositoryUsable } from "./useAgentPanelState";
 interface AgentPanelWindowActionsProps {
   agent: Agent;
   project: Project | undefined;
-  /** Whether the diff window can open for this agent. SSH worktrees have no
-   * diff window yet, but their fork-point counters still render as a plain
-   * indicator so remote and local panes report the same state. */
-  showDiff: boolean;
   /** Interface-mode / hidden-control gating resolved by the caller — this
    * component also consumes the existing Git observations below. */
   presentation?: AgentToolbarGroupPresentation<
@@ -33,7 +29,6 @@ interface AgentPanelWindowActionsProps {
 export function AgentPanelWindowActions({
   agent,
   project,
-  showDiff,
   presentation,
 }: AgentPanelWindowActionsProps) {
   const slot = (
@@ -59,7 +54,7 @@ export function AgentPanelWindowActions({
   const behind = badge?.behind ?? 0;
   const hasDiffSummary = committedFiles > 0 || worktreeFiles > 0;
   const hasBranchSummary = ahead > 0 || behind > 0;
-  const diffTitle = `${t(showDiff ? "panels.agent.window.openDiff" : "common.changes")}${
+  const diffTitle = `${t("panels.agent.window.openDiff")}${
     hasDiffSummary ? ` · C${committedFiles} W${worktreeFiles}` : ""
   }`;
   const branchTitle = `${t("panels.agent.window.openSourceControl")}${
@@ -71,11 +66,10 @@ export function AgentPanelWindowActions({
       className="flex shrink-0 items-center gap-0.5"
       data-agent-panel-window-actions
     >
-      {(showDiff || hasDiffSummary) &&
-        slot(
-          "diff-window",
-          <ToolbarControl
-            label={diffTitle}
+      {slot(
+        "diff-window",
+        <ToolbarControl
+          label={diffTitle}
           data-agent-pane-status="diff"
           icon={
             <FileDiff
@@ -89,11 +83,7 @@ export function AgentPanelWindowActions({
               )}
             />
           }
-          onClick={
-            showDiff
-              ? () => void openAgentDiffWindow(agent.id, agentDisplayName(agent))
-              : undefined
-          }
+          onClick={() => void openAgentDiffWindow(agent.id, agentDisplayName(agent))}
           status={
             hasDiffSummary ? (
               <>
@@ -111,7 +101,7 @@ export function AgentPanelWindowActions({
             ) : null
           }
         />,
-        )}
+      )}
       {slot(
         "source-control-window",
         <ToolbarControl

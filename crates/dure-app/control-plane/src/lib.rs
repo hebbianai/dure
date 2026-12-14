@@ -756,6 +756,8 @@ struct ServiceState {
     /// fixed by the platform: the system's prompt on macOS, a typed host on
     /// Linux and Windows.
     consent_asking: client_link::ConsentAsking,
+    /// Where this backend keeps the key it seals each consent with.
+    consent_keys: client_link::ConsentKeys,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,

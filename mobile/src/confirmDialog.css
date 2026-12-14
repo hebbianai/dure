@@ -31,13 +31,13 @@
 .confirm-dialog__title {
   margin: 0;
   color: var(--foreground);
-  font: 500 16px/24px var(--font-ui);
+  font: 500 calc(16 * var(--type))/1.5 var(--font-ui);
 }
 
 .confirm-dialog__description {
   margin: 0;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 /* 10px above the row, per the frame's spacer — the buttons are a decision, and
@@ -51,14 +51,14 @@
 .confirm-dialog__button {
   flex: 1;
   min-width: 0;
-  height: 40px;
-  padding: 0 24px;
+  min-height: 40px;
+  padding: calc(4 * var(--type)) 24px;
   border: 1px solid var(--glass-hairline-soft);
   border-radius: 12px;
   background: var(--glass-tray);
   box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
   color: var(--foreground);
-  font: 500 14px/20px var(--font-ui);
+  font: 500 calc(14 * var(--type))/1.429 var(--font-ui);
   -webkit-tap-highlight-color: transparent;
 }
 

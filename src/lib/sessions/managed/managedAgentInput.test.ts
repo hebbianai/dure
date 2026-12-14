@@ -41,6 +41,7 @@ import {
 	type PreparedManagedAgentInput,
 	prepareExactHmuxInput,
 	prepareManagedAgentInput,
+	sendHmuxAgentCommandInput,
 	sendHmuxInitialAgentPrompt,
 } from "@/lib/sessions/managed/managedAgentInput";
 import { useStore } from "@/store";
@@ -270,6 +271,60 @@ describe("managed agent external input", () => {
 			session: remoteCatalogSession(),
 			prompt: "first remote turn",
 		});
+	});
+
+	it("steers an SSH agent through its Host's command input, as a local one", async () => {
+		const agent = remoteManagedAgent();
+		useStore.setState({ agents: [agent] });
+
+		await sendHmuxAgentCommandInput(agent, "review comments", true);
+
+		expect(mocks.commandInput).not.toHaveBeenCalled();
+		expect(mocks.remoteHmuxCommandInput).toHaveBeenCalledWith({
+			target: remoteTarget,
+			session: remoteCatalogSession(),
+			text: "review comments",
+			submit: true,
+		});
+	});
+
+	it("writes nothing to an SSH agent whose Host generation was replaced", async () => {
+		const agent = remoteManagedAgent();
+		useStore.setState({ agents: [agent] });
+		mocks.resolveRemoteHmuxStandaloneController.mockResolvedValueOnce({
+			target: remoteTarget,
+			session: remoteCatalogSession("terminal-replacement"),
+		});
+
+		await expect(
+			sendHmuxAgentCommandInput(agent, "review comments", true),
+		).rejects.toThrow();
+		expect(mocks.remoteHmuxCommandInput).not.toHaveBeenCalled();
+	});
+
+	it("writes nothing to an SSH agent whose binding moved while its route resolved", async () => {
+		const agent = remoteManagedAgent();
+		useStore.setState({ agents: [agent] });
+		mocks.resolveRemoteHmuxStandaloneController.mockImplementationOnce(async () => {
+			const moved = remoteManagedAgent();
+			useStore.setState({
+				agents: [
+					{
+						...moved,
+						runtimeBinding: {
+							...(moved.runtimeBinding as NonNullable<Agent["runtimeBinding"]>),
+							workspaceId: "workspace-replacement",
+						} as Agent["runtimeBinding"],
+					},
+				],
+			});
+			return { target: remoteTarget, session: remoteCatalogSession() };
+		});
+
+		await expect(
+			sendHmuxAgentCommandInput(agent, "review comments", true),
+		).rejects.toMatchObject({ code: "pane_changed" });
+		expect(mocks.remoteHmuxCommandInput).not.toHaveBeenCalled();
 	});
 
 	it("refuses a fresh SSH prompt without an exact persisted generation", async () => {

@@ -16,6 +16,7 @@ import {
 	UsageActionRow,
 	UsageDivider,
 } from "@/components/usage/ProviderUsageReadout";
+import { useOnShown } from "@/components/usage/useOnShown";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
@@ -30,6 +31,9 @@ export interface UsageRefreshAction {
 	disabled: boolean;
 	failed: boolean;
 	onRefresh: () => void;
+	/** The popover opened and shows the readings: check them again when
+	 * they are behind the account usage check's schedule. */
+	onShown: () => void;
 }
 
 export function ProviderUsagePopoverContent({
@@ -58,6 +62,8 @@ export function ProviderUsagePopoverContent({
 	const identity = useLoginIdentity(provider, active?.dir);
 	// The account menu stays above the card's actions and scrolls there.
 	const [menuBoundary, setMenuBoundary] = useState<HTMLDivElement | null>(null);
+	// The content mounts as the popover opens.
+	useOnShown(refresh?.onShown, provider);
 	return (
 		<div data-slot="provider-usage-popover-content" data-provider={provider}>
 			<div ref={setMenuBoundary}>

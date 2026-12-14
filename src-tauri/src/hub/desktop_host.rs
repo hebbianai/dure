@@ -13,6 +13,7 @@ use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{ChatAgents, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::push::PushService;
+use dure_phone_hub::remote_rows::RemoteRows;
 use dure_phone_hub::server::LocalSessions;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{
@@ -20,7 +21,7 @@ use hmux_ssh_transport::{
 };
 use serde_json::Value;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// This desktop: its own box and the remote boxes it was given.
@@ -121,6 +122,15 @@ fn remote_entry_from(
     }
 }
 
+/// The remote boxes this desktop reaches, remembered per box ([`RemoteRows`]),
+/// so a box that is asleep answers from memory rather than holding every
+/// catalog. One memory for every hub that lists them: the one this desktop
+/// hosts, and its backend's, which asks through this screen.
+pub fn remembered_boxes() -> Arc<RemoteRows> {
+    static REMOTE_BOXES: OnceLock<Arc<RemoteRows>> = OnceLock::new();
+    Arc::clone(REMOTE_BOXES.get_or_init(|| Arc::new(RemoteRows::new(Arc::new(ThisDesktop)))))
+}
+
 /// This desktop's own sessions, placed by the layout its screen publishes.
 pub fn local_sessions(
     layout: Arc<LayoutState>,
@@ -133,7 +143,7 @@ pub fn local_sessions(
         chats: Arc::clone(&layout) as Arc<dyn ChatAgents>,
         layout,
         local: Arc::new(ThisDesktop),
-        remotes: Arc::new(ThisDesktop),
+        remotes: remembered_boxes(),
         // The screen seats every agent this desktop knows.
         unplaced: Arc::new(NoUnplacedAgents),
         // The screen publishes each approval itself.

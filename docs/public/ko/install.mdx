@@ -40,9 +40,9 @@ Dure에는 자체 업데이트 흐름(아래 설명)이 있어 일반 `brew upgr
 
 Linux용 Dure는 glibc 2.35 이상인 x86_64·arm64 컴퓨터(예: Ubuntu 22.04 이상, Debian 12)를 위한 공개 베타입니다. 모든 릴리스에 두 아키텍처용 Debian 패키지와 AppImage가 있습니다.
 
-1. Dure [릴리스](https://github.com/hebbianai/dure/releases)를 열고, 가장 최근 릴리스에서 내 컴퓨터에 맞는 파일을 내려받습니다. `uname -m`을 실행하면 `x86_64` 또는 `aarch64`가 출력됩니다.
-   - x86_64: `Dure_<version>_amd64.deb` 또는 `Dure_<version>_amd64.AppImage`
-   - arm64: `Dure_<version>_arm64.deb` 또는 `Dure_<version>_aarch64.AppImage`
+1. 내 컴퓨터에 맞는 파일을 내려받습니다. `uname -m`을 실행하면 `x86_64` 또는 `aarch64`가 출력됩니다. 아래 링크는 항상 최신 릴리스를 내려받으며, 모든 파일은 Dure [릴리스](https://github.com/hebbianai/dure/releases)에 있습니다.
+   - x86_64: [Debian 패키지](https://www.dureai.dev/download/linux/x86_64/deb/) 또는 [AppImage](https://www.dureai.dev/download/linux/x86_64/appimage/)
+   - arm64 (`aarch64`): [Debian 패키지](https://www.dureai.dev/download/linux/arm64/deb/) 또는 [AppImage](https://www.dureai.dev/download/linux/arm64/appimage/)
 2. 설치합니다.
    - **Debian 패키지**(Ubuntu, Debian과 이를 기반으로 한 배포판): 내려받은 폴더에서 `sudo apt install ./Dure_<version>_amd64.deb`를 실행합니다. 파일 이름은 내려받은 파일에 맞게 바꾸세요. 그런 다음 애플리케이션 메뉴에서 **Dure**를 열거나 `dure-desktop`을 실행합니다.
    - **AppImage**(그 밖의 배포판): `~/Applications`처럼 내가 소유한 폴더로 옮기고, `chmod +x`로 실행 권한을 준 뒤 엽니다. FUSE 3(`fusermount3`)과 데스크톱 배포판에 들어 있는 GTK·그래픽 라이브러리가 필요합니다.
