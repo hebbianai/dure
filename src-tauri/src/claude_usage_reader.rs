@@ -30,6 +30,9 @@ const USAGE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
 /// The API accepts a Claude login's OAuth bearer under this beta.
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// The request did not get a response: no network, or the service did not
+/// answer in time.
+const SERVICE_UNREACHABLE: &str = "claude_usage_unreachable";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct ClaudeUsage;
@@ -39,6 +42,7 @@ impl AccountUsageReader for ClaudeUsage {
     const CACHE_FILE_NAME: &'static str = "claude-usage-snapshots.json";
     const HOME_UNAVAILABLE: &'static str = "claude_usage_home_unavailable";
     const CREDENTIAL_UNAVAILABLE: &'static str = "claude_usage_credential_unavailable";
+    const UNREACHABLE: &'static [&'static str] = &[SERVICE_UNREACHABLE];
     type Reading = ClaudeUsageReading;
     type Context = reqwest::Client;
     /// The stores `stored_login` reads: the credential file and, on macOS,
@@ -162,7 +166,7 @@ async fn request_usage(
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await
-        .map_err(|_| "claude_usage_unreachable")?;
+        .map_err(|_| SERVICE_UNREACHABLE)?;
     match response.status().as_u16() {
         200..=299 => {}
         401 => return Err("claude_usage_login_rejected"),
@@ -177,11 +181,7 @@ async fn request_usage(
         return Err("claude_usage_response_too_large");
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "claude_usage_unreachable")?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|_| SERVICE_UNREACHABLE)? {
         if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
             return Err("claude_usage_response_too_large");
         }

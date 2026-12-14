@@ -11,6 +11,12 @@
 //! result is recorded only while the account still holds the login it was
 //! read under, so a request in flight when the person signs in again never
 //! lands on the new login.
+//!
+//! Each provider checks its accounts on its own schedule. Rounds back off
+//! while no provider reads any account, so a broken setup is not retried
+//! every interval. A round in which some check could not reach the
+//! provider's service runs again in a minute instead, so readings recover
+//! soon after the network comes back.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -32,6 +38,10 @@ use crate::usage_recent_runtime::UsageRefreshProvider;
 const CACHE_SCHEMA_VERSION: u32 = 1;
 const POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MAX_POLL_JITTER: Duration = Duration::from_secs(60);
+/// A round in which some check could not reach the service runs again this
+/// soon, without growing the backoff.
+const UNREACHABLE_RETRY: Duration = Duration::from_secs(60);
+const MAX_RETRY_JITTER: Duration = Duration::from_secs(15);
 const INACTIVE_PROBE_STAGGER: Duration = Duration::from_secs(2);
 /// One read, and one more when the login changed under the first.
 const READS_PER_CHECK: usize = 2;
@@ -50,6 +60,9 @@ pub(crate) trait AccountUsageReader: Send + Sync + 'static {
     const HOME_UNAVAILABLE: &'static str;
     /// The account's registered profile directory did not validate.
     const CREDENTIAL_UNAVAILABLE: &'static str;
+    /// The failure codes that mean the provider's service could not be
+    /// reached, as when the network is down. They clear when it comes back.
+    const UNREACHABLE: &'static [&'static str];
     /// What one successful check observes.
     type Reading: Clone
         + Debug
@@ -125,10 +138,64 @@ struct SnapshotCache<T> {
     snapshots: Vec<AccountUsageSnapshot<T>>,
 }
 
+/// What one round over a provider's accounts found, which sets when its
+/// next one runs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Round {
+    /// Some account was read, or the catalog lists none.
+    read: bool,
+    /// Some check could not reach the provider's service.
+    unreachable: bool,
+}
+
+impl Round {
+    /// The round from each account's check: the result it recorded, or
+    /// `None` when it recorded none.
+    fn of<R: AccountUsageReader>(checks: &[Option<Result<(), &'static str>>]) -> Self {
+        Self {
+            read: checks.contains(&Some(Ok(()))),
+            unreachable: checks
+                .iter()
+                .any(|check| matches!(check, Some(Err(code)) if R::UNREACHABLE.contains(code))),
+        }
+    }
+}
+
+/// When a provider's next round runs.
+#[derive(Default)]
+struct Schedule {
+    /// Rounds in a row in which no provider read an account, not counting
+    /// rounds that could not reach the service.
+    failure_streak: u32,
+}
+
+impl Schedule {
+    /// The wait after `round`. `some_provider_reads` is whether any
+    /// provider's latest round, this one included, read an account. A round
+    /// that could not reach the service runs again in a minute and leaves
+    /// the backoff where it was; otherwise the wait doubles twice, up to an
+    /// hour, while no provider reads.
+    fn after(&mut self, round: Round, some_provider_reads: bool, now: u64) -> Duration {
+        if round.unreachable {
+            return UNREACHABLE_RETRY + jitter(now, MAX_RETRY_JITTER);
+        }
+        if some_provider_reads {
+            self.failure_streak = 0;
+        } else {
+            self.failure_streak = self.failure_streak.saturating_add(1);
+        }
+        POLL_INTERVAL * (1_u32 << self.failure_streak.min(2)) + jitter(now, MAX_POLL_JITTER)
+    }
+}
+
 /// One provider's accounts and readings inside the shared owner.
 pub(crate) struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
-    refresh: AsyncMutex<bool>,
+    refresh: AsyncMutex<Round>,
+    /// Wakes the schedule early, for a changed catalog.
+    wake: tokio::sync::Notify,
+    /// The latest round read no account.
+    failing: AtomicBool,
     cache_path: Option<PathBuf>,
 }
 
@@ -136,7 +203,9 @@ impl<R: AccountUsageReader> Default for ProviderAccounts<R> {
     fn default() -> Self {
         Self {
             inner: Mutex::new(AccountsInner::default()),
-            refresh: AsyncMutex::new(false),
+            refresh: AsyncMutex::new(Round::default()),
+            wake: tokio::sync::Notify::new(),
+            failing: AtomicBool::new(false),
             cache_path: None,
         }
     }
@@ -211,16 +280,36 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
 
     /// Check every account now. A refresh requested while one is running
     /// shares that collection's result instead of starting another.
-    pub(crate) async fn refresh(&self) -> bool {
+    pub(crate) async fn refresh(&self) -> Round {
         let mut result = match self.refresh.try_lock() {
             Ok(guard) => guard,
             Err(_) => return *self.refresh.lock().await,
         };
         *result = self.collect().await;
+        self.failing.store(!result.read, Ordering::Relaxed);
         *result
     }
 
-    async fn collect(&self) -> bool {
+    /// Check every account now and then on the schedule, for as long as the
+    /// app runs. `some_provider_reads` reports whether any provider's latest
+    /// round read an account.
+    async fn run(&self, some_provider_reads: impl Fn() -> bool) {
+        let mut schedule = Schedule::default();
+        loop {
+            let round = self.refresh().await;
+            let delay = schedule.after(round, some_provider_reads(), now_secs());
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = self.wake.notified() => {}
+            }
+        }
+    }
+
+    fn failing(&self) -> bool {
+        self.failing.load(Ordering::Relaxed)
+    }
+
+    async fn collect(&self) -> Round {
         let accounts: Vec<_> = self
             .inner
             .lock()
@@ -230,30 +319,27 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             .cloned()
             .collect();
         if accounts.is_empty() {
-            return true;
+            return Round {
+                read: true,
+                unreachable: false,
+            };
         }
         let home = match std::env::var("HOME") {
             Ok(home) => PathBuf::from(home),
-            Err(_) => {
-                self.record_all_failures(&accounts, R::HOME_UNAVAILABLE);
-                return false;
-            }
+            Err(_) => return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE),
         };
         let context = match R::prepare(&home).await {
             Ok(context) => context,
-            Err(code) => {
-                self.record_all_failures(&accounts, code);
-                return false;
-            }
+            Err(code) => return self.record_all_failures(&accounts, code),
         };
-        let mut any_success = false;
+        let mut checks = Vec::with_capacity(accounts.len());
         for (index, account) in accounts.iter().enumerate() {
             if index > 0 {
                 tokio::time::sleep(INACTIVE_PROBE_STAGGER).await;
             }
-            any_success |= self.check(&context, &home, account).await;
+            checks.push(self.check(&context, &home, account).await);
         }
-        any_success
+        Round::of::<R>(&checks)
     }
 
     /// Read one account and record the result while the account still holds
@@ -261,30 +347,36 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// out or switches accounts during the read leaves a result about a login
     /// the account no longer holds, so the account is read again under its
     /// current one; if that changes too, the snapshot stays as it was.
-    /// Returns whether a reading was recorded.
-    async fn check(&self, context: &R::Context, home: &Path, account: &UsageAccount) -> bool {
+    /// Returns the result recorded, without its reading.
+    async fn check(
+        &self,
+        context: &R::Context,
+        home: &Path,
+        account: &UsageAccount,
+    ) -> Option<Result<(), &'static str>> {
         let Some(directory) = account.directory.as_deref() else {
             self.record_result(account, now_secs(), Err(R::CREDENTIAL_UNAVAILABLE));
-            return false;
+            return Some(Err(R::CREDENTIAL_UNAVAILABLE));
         };
         for _ in 0..READS_PER_CHECK {
             let attempted_at = now_secs();
             let login = R::login(account, directory).await;
             let result = R::read(context, home, account, directory).await;
             if R::login(account, directory).await == login {
-                let read = result.is_ok();
+                let recorded = result.as_ref().map(|_| ()).map_err(|code| *code);
                 self.record_result(account, attempted_at, result);
-                return read;
+                return Some(recorded);
             }
         }
-        false
+        None
     }
 
-    fn record_all_failures(&self, accounts: &[UsageAccount], code: &'static str) {
+    fn record_all_failures(&self, accounts: &[UsageAccount], code: &'static str) -> Round {
         let attempted_at = now_secs();
         for account in accounts {
             self.record_result(account, attempted_at, Err(code));
         }
+        Round::of::<R>(&[Some(Err(code))])
     }
 
     fn record_result(
@@ -387,21 +479,16 @@ pub(crate) fn apply_check<T>(
     }
 }
 
+#[derive(Default)]
 struct CollectorShared {
     codex: ProviderAccounts<CodexUsage>,
     claude: ProviderAccounts<ClaudeUsage>,
-    wake: tokio::sync::Notify,
     started: AtomicBool,
 }
 
-impl Default for CollectorShared {
-    fn default() -> Self {
-        Self {
-            codex: ProviderAccounts::default(),
-            claude: ProviderAccounts::default(),
-            wake: tokio::sync::Notify::new(),
-            started: AtomicBool::new(false),
-        }
+impl CollectorShared {
+    fn some_provider_reads(&self) -> bool {
+        !self.codex.failing() || !self.claude.failing()
     }
 }
 
@@ -413,7 +500,7 @@ pub struct AccountUsageCollector {
 impl AccountUsageCollector {
     /// Check one provider's accounts now, for a manual refresh. It joins a
     /// collection already running for that provider.
-    pub(crate) async fn refresh(&self, provider: UsageRefreshProvider) -> bool {
+    pub(crate) async fn refresh(&self, provider: UsageRefreshProvider) -> Round {
         match provider {
             UsageRefreshProvider::Codex => self.shared.codex.refresh().await,
             UsageRefreshProvider::Claude => self.shared.claude.refresh().await,
@@ -446,9 +533,14 @@ impl AccountUsageCollector {
         let claude = validate_accounts::<ClaudeUsage>(&home, &of(ClaudeUsage::PROVIDER))?;
         let (codex_changed, codex_persisted) = self.shared.codex.sync(codex);
         let (claude_changed, claude_persisted) = self.shared.claude.sync(claude);
-        let started = self.start();
-        if (codex_changed || claude_changed) && !started {
-            self.shared.wake.notify_one();
+        // A schedule that just started checks its catalog first anyway.
+        if !self.start() {
+            if codex_changed {
+                self.shared.codex.wake.notify_one();
+            }
+            if claude_changed {
+                self.shared.claude.wake.notify_one();
+            }
         }
         codex_persisted.and(claude_persisted)
     }
@@ -462,23 +554,13 @@ impl AccountUsageCollector {
         {
             return false;
         }
-        let collector = self.clone();
+        let shared = self.shared.clone();
         tauri::async_runtime::spawn(async move {
-            let mut failure_streak = 0_u32;
-            loop {
-                // Backs off only while no provider reads any account.
-                let codex = collector.shared.codex.refresh().await;
-                let claude = collector.shared.claude.refresh().await;
-                if codex || claude {
-                    failure_streak = 0;
-                } else {
-                    failure_streak = failure_streak.saturating_add(1);
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(poll_delay(now_secs(), failure_streak)) => {}
-                    _ = collector.shared.wake.notified() => {}
-                }
-            }
+            shared.codex.run(|| shared.some_provider_reads()).await
+        });
+        let shared = self.shared.clone();
+        tauri::async_runtime::spawn(async move {
+            shared.claude.run(|| shared.some_provider_reads()).await
         });
         true
     }
@@ -505,9 +587,9 @@ pub(crate) fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn poll_delay(now: u64, failure_streak: u32) -> Duration {
-    let multiplier = 1_u32 << failure_streak.min(2);
-    POLL_INTERVAL * multiplier + Duration::from_secs(now % (MAX_POLL_JITTER.as_secs() + 1))
+/// Up to `max` more, spread by the clock so clients do not retry together.
+fn jitter(now: u64, max: Duration) -> Duration {
+    Duration::from_secs(now % (max.as_secs() + 1))
 }
 
 #[cfg(unix)]
@@ -591,11 +673,24 @@ mod tests {
         ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
     };
 
+    const UNREACHABLE: Round = Round {
+        read: false,
+        unreachable: true,
+    };
+    const FAILED: Round = Round {
+        read: false,
+        unreachable: false,
+    };
+    const READ: Round = Round {
+        read: true,
+        unreachable: false,
+    };
+
     #[tokio::test]
     async fn concurrent_refresh_joins_the_running_collection_result() {
         let accounts = ProviderAccounts::<CodexUsage>::default();
         let mut running = accounts.refresh.lock().await;
-        *running = false;
+        *running = UNREACHABLE;
         let joined = accounts.refresh();
         tokio::pin!(joined);
         tokio::select! {
@@ -604,9 +699,66 @@ mod tests {
             _ = tokio::task::yield_now() => {}
         }
         drop(running);
-        // An extra pass over the empty catalog would return true, hiding failure.
-        assert!(!joined.await);
-        assert!(accounts.refresh().await);
+        // An extra pass over the empty catalog would find nothing to read.
+        assert_eq!(joined.await, UNREACHABLE);
+        assert_eq!(accounts.refresh().await, READ);
+    }
+
+    /// A round that could not reach the service runs again in a minute
+    /// however many came before, and leaves the backoff of other failures
+    /// where it was (#1939).
+    #[test]
+    fn a_round_that_could_not_reach_the_service_runs_again_in_a_minute() {
+        let mut schedule = Schedule::default();
+        for _ in 0..8 {
+            assert_eq!(schedule.after(UNREACHABLE, false, 0), UNREACHABLE_RETRY);
+        }
+        assert_eq!(schedule.after(FAILED, false, 0), POLL_INTERVAL * 2);
+        assert_eq!(schedule.after(FAILED, false, 0), POLL_INTERVAL * 4);
+        assert_eq!(schedule.after(FAILED, false, 0), POLL_INTERVAL * 4);
+        assert_eq!(schedule.after(UNREACHABLE, false, 0), UNREACHABLE_RETRY);
+        assert_eq!(schedule.after(FAILED, false, 0), POLL_INTERVAL * 4);
+        // A reading by any provider ends the backoff.
+        assert_eq!(schedule.after(FAILED, true, 0), POLL_INTERVAL);
+        assert_eq!(schedule.after(READ, true, 0), POLL_INTERVAL);
+    }
+
+    #[test]
+    fn jitter_spreads_each_wait_without_shortening_it() {
+        let mut schedule = Schedule::default();
+        assert_eq!(
+            schedule.after(READ, true, 60),
+            POLL_INTERVAL + MAX_POLL_JITTER
+        );
+        assert_eq!(schedule.after(READ, true, 61), POLL_INTERVAL);
+        assert_eq!(
+            schedule.after(UNREACHABLE, false, 15),
+            UNREACHABLE_RETRY + MAX_RETRY_JITTER
+        );
+        assert_eq!(schedule.after(UNREACHABLE, false, 16), UNREACHABLE_RETRY);
+    }
+
+    /// One unreachable check marks the round, whatever the other accounts'
+    /// checks found; one reading makes it read.
+    #[test]
+    fn a_round_is_read_or_unreachable_by_any_one_check() {
+        let round = |checks: &[Option<Result<(), &'static str>>]| Round::of::<ClaudeUsage>(checks);
+        let unreachable = Some(Err("claude_usage_unreachable"));
+        let expired = Some(Err("claude_usage_login_expired"));
+        assert_eq!(round(&[expired, unreachable, None]), UNREACHABLE);
+        assert_eq!(round(&[expired, None]), FAILED);
+        assert_eq!(
+            round(&[unreachable, Some(Ok(()))]),
+            Round {
+                read: true,
+                unreachable: true,
+            }
+        );
+        // Codex names no failure as one of reach.
+        assert_eq!(
+            Round::of::<CodexUsage>(&[Some(Err("codex_usage_unavailable"))]),
+            FAILED
+        );
     }
 
     fn reading(used: f64) -> ClaudeUsageReading {
@@ -763,7 +915,10 @@ mod tests {
             .1
             .unwrap();
 
-        assert!(!collector.refresh(UsageRefreshProvider::Claude).await);
+        assert_eq!(
+            collector.refresh(UsageRefreshProvider::Claude).await,
+            FAILED
+        );
         let claude = collector.shared.claude.snapshots();
         assert_eq!(claude.len(), 1);
         assert_eq!(
@@ -801,13 +956,6 @@ mod tests {
         );
         let half = [input("claude", Some("acc-a"), None)];
         assert!(validate_accounts::<ClaudeUsage>(home, &half.iter().collect::<Vec<_>>()).is_err());
-    }
-
-    #[test]
-    fn poll_jitter_is_bounded_without_shortening_the_cadence() {
-        assert!(poll_delay(0, 0) >= POLL_INTERVAL);
-        assert!(poll_delay(59, 0) <= POLL_INTERVAL + MAX_POLL_JITTER);
-        assert!(poll_delay(0, 3) >= POLL_INTERVAL * 4);
     }
 
     #[test]
@@ -863,6 +1011,7 @@ mod tests {
         const CACHE_FILE_NAME: &'static str = "gated-usage-snapshots.json";
         const HOME_UNAVAILABLE: &'static str = "gated_usage_home_unavailable";
         const CREDENTIAL_UNAVAILABLE: &'static str = "gated_usage_credential_unavailable";
+        const UNREACHABLE: &'static [&'static str] = &[];
         type Reading = GatedReading;
         type Context = Gate;
         type Login = Option<String>;
@@ -894,6 +1043,73 @@ mod tests {
         }
     }
 
+    /// A reader that cannot reach its service while the account's directory
+    /// holds an `offline` file.
+    struct OfflineUsage;
+
+    impl AccountUsageReader for OfflineUsage {
+        const PROVIDER: &'static str = "offline";
+        const CACHE_FILE_NAME: &'static str = "offline-usage-snapshots.json";
+        const HOME_UNAVAILABLE: &'static str = "offline_usage_home_unavailable";
+        const CREDENTIAL_UNAVAILABLE: &'static str = "offline_usage_credential_unavailable";
+        const UNREACHABLE: &'static [&'static str] = &["offline_usage_unreachable"];
+        type Reading = GatedReading;
+        type Context = ();
+        type Login = ();
+
+        fn default_directory(home: &Path) -> PathBuf {
+            home.join(".offline")
+        }
+
+        async fn prepare(_home: &Path) -> Result<(), &'static str> {
+            Ok(())
+        }
+
+        async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+
+        async fn read<'a>(
+            _context: &'a (),
+            _home: &'a Path,
+            _account: &'a UsageAccount,
+            directory: &'a Path,
+        ) -> Result<GatedReading, &'static str> {
+            if directory.join("offline").exists() {
+                return Err("offline_usage_unreachable");
+            }
+            Ok(GatedReading::default())
+        }
+    }
+
+    /// A round whose check could not reach the service says so and leaves
+    /// the provider failing; once the service answers, the round reads.
+    #[tokio::test]
+    async fn a_round_reports_a_check_that_could_not_reach_the_service() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("offline-a");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("offline"), "").unwrap();
+        let accounts = ProviderAccounts::<OfflineUsage>::with_cache_path(
+            root.path().join("offline-usage-snapshots.json"),
+        );
+        let account = UsageAccount {
+            credential_id: Some("acc-a".into()),
+            directory: Some(directory.clone()),
+        };
+        let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account)]);
+        accounts.sync(catalog).1.unwrap();
+
+        assert_eq!(accounts.refresh().await, UNREACHABLE);
+        assert!(accounts.failing());
+        assert_eq!(
+            accounts.snapshots()[0].error.as_deref(),
+            Some("offline_usage_unreachable")
+        );
+        std::fs::remove_file(directory.join("offline")).unwrap();
+        assert_eq!(accounts.refresh().await, READ);
+        assert!(!accounts.failing());
+        assert_eq!(accounts.snapshots()[0].error, None);
+    }
+
     /// One Dure account whose directory holds `login`, if any, in the catalog
     /// of a gated provider with a reading recorded at 100.
     fn gated_account(
@@ -922,7 +1138,10 @@ mod tests {
     }
 
     /// Drive a check until its read is waiting on the gate.
-    async fn until_reading(check: &mut (impl Future<Output = bool> + Unpin), gate: &Gate) {
+    async fn until_reading(
+        check: &mut (impl Future<Output = Option<Result<(), &'static str>>> + Unpin),
+        gate: &Gate,
+    ) {
         tokio::select! {
             _ = check => panic!("the read must wait for the gate"),
             _ = gate.reading.notified() => {}
@@ -946,7 +1165,7 @@ mod tests {
             let login = account.directory.as_ref().unwrap().join("login");
             std::fs::write(login, "new account").unwrap();
             gate.finish.add_permits(READS_PER_CHECK);
-            assert!(check.await, "{old_login:?}");
+            assert_eq!(check.await, Some(Ok(())), "{old_login:?}");
 
             let snapshot = accounts.snapshots().pop().unwrap();
             assert_eq!(snapshot.reading.login, "new account", "{old_login:?}");
@@ -971,7 +1190,7 @@ mod tests {
             std::fs::write(&login, next).unwrap();
             gate.finish.add_permits(1);
         }
-        assert!(!check.await);
+        assert_eq!(check.await, None);
         assert_eq!(accounts.snapshots(), before);
     }
 }
