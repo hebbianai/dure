@@ -6,6 +6,7 @@ const backend = vi.hoisted(() => ({
 	keyCheck: vi.fn(async (_opts: unknown): Promise<unknown> => ({ state: "known" })),
 	trustedKeys: vi.fn(async (_opts: unknown): Promise<unknown> => ({ state: "trusted", keys: [] })),
 	given: vi.fn(async (_opts: unknown, _fingerprint: string): Promise<unknown> => ({ state: "known" })),
+	forget: vi.fn(async (_hostId: string, _removed: boolean) => 1),
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
@@ -13,9 +14,12 @@ vi.mock("@/lib/ipc", async (original) => ({
 	sshHostKeyCheck: backend.keyCheck,
 	sshHostTrustedKeys: backend.trustedKeys,
 	sshHostKeyGiven: backend.given,
+	sshHostKeysForget: backend.forget,
 }));
 
-const { sshHostKeyCheckOf, sshHostTrustedKeysOf } = await import("./sshHostTrust");
+const { sshHostKeyCheckOf, sshHostTrustedKeysOf, takeBackSshHostKeys } = await import(
+	"./sshHostTrust"
+);
 
 const host: SshHostConfig = {
 	id: "host-vm1",
@@ -30,6 +34,24 @@ const host: SshHostConfig = {
 	knownHostsName: "vm-trust",
 	followsSshConfig: true,
 };
+
+describe("taking back a Host's keys", () => {
+	beforeEach(() => backend.forget.mockClear());
+
+	it("asks an app that keeps keys of its own, and says whether the Host was removed", async () => {
+		backend.supports.mockImplementation(async (feature) => feature === "ssh.host-accepted-keys-v1");
+		await expect(takeBackSshHostKeys("host-vm1", { removed: true })).resolves.toBe(1);
+		expect(backend.forget).toHaveBeenLastCalledWith("host-vm1", true);
+		await takeBackSshHostKeys("host-vm1", { removed: false });
+		expect(backend.forget).toHaveBeenLastCalledWith("host-vm1", false);
+	});
+
+	it("has nothing to take back from an app that keeps none", async () => {
+		backend.supports.mockImplementation(async (feature) => feature !== "ssh.host-accepted-keys-v1");
+		await expect(takeBackSshHostKeys("host-vm1", { removed: true })).resolves.toBe(0);
+		expect(backend.forget).not.toHaveBeenCalled();
+	});
+});
 
 describe("questions about a Host's key", () => {
 	beforeEach(() => {
