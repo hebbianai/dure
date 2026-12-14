@@ -12,7 +12,7 @@ import {
 import { asRecord as record } from "@/lib/payloadGuards";
 
 /** The agent a notice is from, as the backend's records name it. */
-export interface DureAgentNoticeSenderV1 {
+interface DureAgentNoticeSenderV1 {
 	readonly agentId: string;
 	/** The key the phone lists it under: its bound session in a terminal,
 	 * its own id on chat. */
@@ -68,7 +68,7 @@ function sender(value: unknown): DureAgentNoticeSenderV1 | null {
 }
 
 /** One event of the feed, or `undefined` when it breaks the feed's shape. */
-export function parseDureAgentNoticeEvent(
+function parseDureAgentNoticeEvent(
 	event: Record<string, unknown>,
 ): Exclude<DureAgentNoticeEventV1, { kind: "error" }> | undefined {
 	if (event.resync === true && event.notice === undefined) {
