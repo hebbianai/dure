@@ -1923,6 +1923,13 @@ impl TerminalReplay {
         if acknowledges_input {
             self.acknowledge_provider_report(reports_turn);
         }
+        // Only now does the Host follow the prompt the report shows, so only
+        // now can it say whether its dialog takes an answer.
+        let projection = if self.offered_dialog_changes() {
+            self.republish_presentation(now)?.or(projection)
+        } else {
+            projection
+        };
         if projection.is_some() {
             if let Some(completion_id) = completion_id {
                 self.accepted_turn_completions.remember(&completion_id);

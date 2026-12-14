@@ -54,8 +54,9 @@ use super::{
     TerminalReplayError,
 };
 use crate::local_protocol::{
-    AgentApprovalDialogDrawing, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateProjection, ProgramStatusProjection, ProgramStatusState,
+    AgentApprovalDialog, AgentApprovalDialogDrawing, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusProjection,
+    ProgramStatusState,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -208,6 +209,14 @@ impl ProviderPrompt {
         }
     }
 
+    /// How many requests the Host knows may wait for a dialog now: the
+    /// raised one, those reported and not shown yet, and those it no longer
+    /// waits for, which the program may still ask. Any number once it lost
+    /// count of those.
+    fn known_waiting(&self) -> Option<usize> {
+        (!self.forgotten.uncounted).then(|| 1 + self.waiting.len() + self.forgotten.names.len())
+    }
+
     /// Whether the person is needed for a dialog that is no reported prompt's.
     fn is_open_for_another_dialog(&self) -> bool {
         matches!(self.episode, PromptEpisode::Open { prompt: None, .. })
@@ -317,24 +326,36 @@ impl TerminalReplay {
         self.provider_prompt.is_open() && self.reported_prompt().is_some()
     }
 
-    /// Whether `key` typed now answers the raised approval: the program
-    /// reports its request's dialog open, no key may have answered that dialog
-    /// yet, and the live screen shows it (`approval_dialog`), not in the
-    /// middle of an update.
+    /// Whether `key` typed now answers the raised approval: its dialog takes
+    /// an answer (`answerable_dialog`), the key is one of its answers, and the
+    /// screen is not in the middle of an update.
     pub(super) fn takes_answer(&self, key: &str) -> bool {
-        self.reported_prompt()
-            .is_some_and(|state| state.approval_request.is_some())
-            && self.program_status.named_dialog_unanswered()
-            && !self.synchronized_update.is_open()
-            && self
-                .program_status
-                .root()
-                .filter(|status| status.state == ProgramStatusState::Blocked)
-                .and_then(|status| self.provider_prompt.shown_by(&status)?.dialog())
-                .and_then(|dialog| dialog.drawing.as_deref())
-                .is_some_and(|drawing| {
-                    drawing.keys.iter().any(|answer| answer == key) && self.screen_shows(drawing)
-                })
+        !self.synchronized_update.is_open()
+            && self.answerable_dialog().is_some_and(|dialog| {
+                dialog
+                    .drawing
+                    .as_deref()
+                    .is_some_and(|drawing| drawing.keys.iter().any(|answer| answer == key))
+            })
+    }
+
+    /// The dialog of the raised approval while it would take an answer from
+    /// outside the terminal: the program reports it open, no key may have
+    /// answered it or reached the terminal since the approval was raised, and
+    /// the live screen shows it whole (`approval_dialog`). The answer itself
+    /// is checked again when it comes (`attention_response_admitted`).
+    pub(super) fn answerable_dialog(&self) -> Option<&AgentApprovalDialog> {
+        self.reported_prompt()?.approval_request.as_ref()?;
+        if self.attention_input_since_raised || !self.program_status.named_dialog_unanswered() {
+            return None;
+        }
+        let status = self
+            .program_status
+            .root()
+            .filter(|status| status.state == ProgramStatusState::Blocked)?;
+        let dialog = self.provider_prompt.shown_by(&status)?.dialog()?;
+        self.screen_shows(dialog.drawing.as_deref()?)
+            .then_some(dialog)
     }
 
     fn screen_shows(&self, drawing: &AgentApprovalDialogDrawing) -> bool {
@@ -343,7 +364,12 @@ impl TerminalReplay {
             .map(|row| self.terminal.row_cells(row))
             .collect::<Result<Vec<_>, _>>()
             .is_ok_and(|rows| {
-                approval_dialog::takes_keys(drawing, &rows, self.terminal.cursor_position())
+                approval_dialog::takes_keys(
+                    drawing,
+                    &rows,
+                    self.terminal.cursor_position(),
+                    self.provider_prompt.known_waiting(),
+                )
             })
     }
 

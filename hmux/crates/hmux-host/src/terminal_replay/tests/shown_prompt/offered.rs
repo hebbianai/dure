@@ -1,0 +1,132 @@
+//! An approval names its dialog, over which surfaces offer its answers, only
+//! while the Host would take an answer for it from outside the terminal
+//! (#1664). Whenever it would not, the request is answered in the terminal.
+use super::*;
+
+const NAME: &str = "approve Bash: command 2";
+
+/// The dialog the published approval names, if any.
+fn named(replay: &TerminalReplay) -> Option<String> {
+    replay
+        .agent_runtime_state()?
+        .approval_request
+        .as_ref()?
+        .dialog_name
+        .clone()
+}
+
+fn still_asks(replay: &TerminalReplay) -> bool {
+    replay
+        .agent_runtime_state()
+        .is_some_and(|state| state.attention == AgentRuntimeAttention::ApprovalRequired)
+}
+
+/// The Host's periodic poll.
+fn tick(replay: &mut TerminalReplay) {
+    replay.expire_agent_runtime_state(Instant::now()).unwrap();
+}
+
+/// A turn in a terminal of `rows`, whose program asks for command 2.
+fn asked_in(rows: u16) -> TerminalReplay {
+    let (mut replay, _) = provider_ready(
+        TerminalReplay::new(fence(), rows, 80, TerminalReplayLimits::default()).unwrap(),
+    );
+    replay
+        .apply_agent_state_report(event(1, working()))
+        .unwrap();
+    replay.ingest_output(WORKING).unwrap();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask(&mut replay, 2);
+    replay
+}
+
+/// The approval of command 2, its answers offered over its dialog.
+fn offered() -> TerminalReplay {
+    let replay = asked_in(24);
+    assert_asks(&replay, 2);
+    replay
+}
+
+#[test]
+fn a_dialog_taller_than_the_pane_is_answered_in_the_terminal_until_drawn_whole() {
+    let mut replay = asked_in(8);
+    assert!(still_asks(&replay));
+    assert_eq!(named(&replay), None);
+    // The pane grows, and the program draws the whole dialog again.
+    replay.resize(24, 80).unwrap();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    tick(&mut replay);
+    assert_eq!(named(&replay).as_deref(), Some(NAME));
+}
+
+#[test]
+fn a_key_that_reached_the_terminal_takes_the_answers_away() {
+    let mut replay = offered();
+    replay.record_controller_key_input();
+    tick(&mut replay);
+    assert!(still_asks(&replay));
+    assert_eq!(named(&replay), None);
+    // The same dialog drawn again does not bring them back: the key may have
+    // moved its choice.
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    tick(&mut replay);
+    assert_eq!(named(&replay), None);
+}
+
+#[test]
+fn a_cleared_status_takes_the_answers_away() {
+    let mut replay = offered();
+    replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
+    tick(&mut replay);
+    assert_eq!(named(&replay), None);
+}
+
+#[test]
+fn a_turn_reported_complete_takes_the_answers_away() {
+    let mut replay = offered();
+    stop(&mut replay, 3);
+    assert_eq!(named(&replay), None);
+}
+
+/// The dialog of command 2 as the program draws it when `waiting` requests
+/// wait for a dialog.
+fn counted_dialog_of_2(waiting: usize) -> Vec<u8> {
+    let drawn = String::from_utf8(drawing("command 2")).unwrap().replace(
+        " Bash command",
+        &format!(" Bash command                    1 of {waiting}"),
+    );
+    [drawn.into_bytes(), dialog(NAME)].concat()
+}
+
+#[test]
+fn a_dialog_that_counts_more_requests_than_are_known_is_answered_in_the_terminal() {
+    let mut replay = in_a_turn();
+    replay.ingest_output(&counted_dialog_of_2(2)).unwrap();
+    ask(&mut replay, 2);
+    tick(&mut replay);
+    assert!(still_asks(&replay));
+    assert_eq!(named(&replay), None);
+    // The other request is reported too.
+    ask(&mut replay, 3);
+    replay.ingest_output(&counted_dialog_of_2(2)).unwrap();
+    tick(&mut replay);
+    assert_eq!(named(&replay).as_deref(), Some(NAME));
+}
+
+/// A terminal model that applies each write of an update as it comes (the
+/// Ghostty core) would show half a frame here; the default one holds the
+/// update's writes until it ends.
+#[test]
+fn a_frame_in_the_middle_of_its_update_changes_nothing() {
+    let mut replay = offered();
+    replay.ingest_output(b"\x1b[?2026h\x1b[2J").unwrap();
+    // What publishes now, such as another request the provider reports,
+    // keeps the name.
+    ask(&mut replay, 3);
+    tick(&mut replay);
+    assert_eq!(named(&replay).as_deref(), Some(NAME));
+    // The frame ends without the dialog.
+    replay.ingest_output(b"\x1b[?2026l").unwrap();
+    tick(&mut replay);
+    assert_eq!(named(&replay), None);
+}
