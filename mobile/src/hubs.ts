@@ -9,7 +9,8 @@
  * 않게 되고, 사용자는 눌러 보고 나서야 안다.
  */
 
-import type { HubRow } from "./ipc";
+import type { HubSessions } from "./allSessions";
+import type { HubProbe, HubRow } from "./ipc";
 
 /**
  * 목록에 그릴 컴퓨터 한 줄.
@@ -20,6 +21,20 @@ import type { HubRow } from "./ipc";
 export function hubTitle(hub: HubRow): string {
   const label = hub.box_label.trim();
   return label.length > 0 ? label : hub.endpoint;
+}
+
+/**
+ * What a computer that has just answered lists, as Home keeps it: the one
+ * shape every read of a paired computer leaves behind.
+ */
+export function hubListing(hub: HubRow, probe: HubProbe): HubSessions {
+  return {
+    hubId: hub.id,
+    hubLabel: hubTitle(hub),
+    reachable: true,
+    sessions: probe.sessions,
+    newerPhoneFeature: probe.newer_phone_feature,
+  };
 }
 
 /**
