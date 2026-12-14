@@ -870,16 +870,12 @@ function promote() {
     releaseSelectionRecord(proof, tag, proof.runId),
     "release_selection_mismatch",
   );
-  let assets;
-  if (receiptPath !== undefined) {
-    assets = verifiedReleaseAssets(verifiedReceipt, { tag, proof, release: current, linux, recovery });
-    console.log(`The draft still holds the assets verified in ${receiptPath}; ` +
-      "the run artifacts and the draft are not downloaded again.");
-  } else {
-    ({ assets, current } = comparedDraft({
-      tag, proof, current, linux, recovery, recovering, publicKey, work,
-    }));
-  }
+  const reused = verifiedReceipt === undefined ? {}
+    : verifiedReleaseAssets(verifiedReceipt, { tag, proof, release: current, linux, recovery });
+  if (reused.mismatch) console.warn(`The verify receipt ${receiptPath} does not match this draft (${reused.mismatch}); downloading and comparing it again.`);
+  if (reused.assets) console.log(`The draft still holds the assets verified in ${receiptPath}; the run artifacts and the draft are not downloaded again.`);
+  let { assets } = reused;
+  if (!assets) ({ assets, current } = comparedDraft({ tag, proof, current, linux, recovery, recovering, publicKey, work }));
   if (recovering && !recovery) {
     recovery = {
       schemaVersion: 1,
@@ -944,7 +940,7 @@ function promote() {
   const receipt = releaseReceipt({
     command, tag, proof, release: current, assets, recovery,
     runConclusion: buildRun.conclusion,
-    verifyReceipt: receiptPath === undefined ? undefined : path.resolve(receiptPath),
+    verifyReceipt: reused.assets && path.resolve(receiptPath),
   });
   fs.writeFileSync(
     path.join(work, "receipt.json"),

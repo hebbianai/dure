@@ -345,8 +345,8 @@ describe("a publish reuses a verify receipt only for the same, unchanged draft",
     verifiedReleaseAssets(receipt, { tag, proof, release: draft, linux: false, ...values });
 
   test("returns the verified assets while the draft still holds exactly them", () => {
-    expect(reuse(verified())).toEqual(assets);
-    expect(reuse(verified({ recovery }), { recovery })).toEqual(assets);
+    expect(reuse(verified())).toEqual({ assets });
+    expect(reuse(verified({ recovery }), { recovery })).toEqual({ assets });
     expect(releaseReceipt({
       command: "publish", tag, proof, release: { ...draft, draft: false }, assets,
       verifyReceipt: "/evidence/receipt.json",
@@ -363,19 +363,20 @@ describe("a publish reuses a verify receipt only for the same, unchanged draft",
     ["draft recovery", verified({ recovery }), {}],
     ["assets", verified({ assets: assets.slice(1) }), {}],
     ["assets", verified(), { linux: true }],
-  ])("refuses a receipt with another %s", (field, receipt, values) => {
-    expect(() => reuse(receipt, values)).toThrow(`release_verify_receipt_mismatch: ${field}`);
+    ["command", null, {}],
+  ])("names another %s as the difference", (field, receipt, values) => {
+    expect(reuse(receipt, values)).toEqual({ mismatch: field });
   });
 
-  test("refuses a draft whose assets changed since the verify", () => {
-    const changed = (remote) => ({ ...draft, assets: remote });
-    for (const remote of [
-      draft.assets.map((asset, index) => (index ? asset : { ...asset, digest: "sha256:other" })),
-      draft.assets.slice(1),
-      [...draft.assets, { id: 9, name: "extra", size: 1, digest: "sha256:e", state: "uploaded" }],
+  test("names the asset of a draft that changed since the verify", () => {
+    const changed = (remote) => ({ release: { ...draft, assets: remote } });
+    const [first] = draft.assets;
+    for (const [remote, mismatch] of [
+      [[{ ...first, digest: "sha256:other" }, ...draft.assets.slice(1)], `release_asset_mismatch: ${first.name}`],
+      [draft.assets.slice(1), "release_assets_incomplete"],
+      [[...draft.assets, { ...first, id: 9, name: "extra" }], "release_asset_mismatch: extra"],
     ]) {
-      expect(() => reuse(verified(), { release: changed(remote) }))
-        .toThrow(/release_asset_mismatch|release_assets_incomplete/);
+      expect(reuse(verified(), changed(remote))).toEqual({ mismatch });
     }
   });
 });

@@ -460,10 +460,10 @@ node scripts/release-public.mjs publish v0.2.29 "$EVIDENCE/receipt.json"
 
 `$EVIDENCE` is the `Release evidence:` directory that `verify` printed. With
 that receipt, `publish` makes every other check again but doesn't download the
-run artifacts or the draft a second time. The receipt must name the same tag,
-build run and draft, and the draft must still hold exactly the assets it lists,
-by name, size and SHA-256 digest; otherwise `publish` stops before any write.
-Without a receipt it downloads and compares both, as `verify` does.
+run artifacts or the draft a second time. That needs a receipt of the same tag,
+build run and draft, and a draft that still holds exactly the assets it lists,
+by name, size and SHA-256 digest. When anything differs, `publish` says what and
+downloads and compares both, as it does without a receipt.
 
 The command publishes a prerelease/nonlatest release, downloads every file
 anonymously, rechecks hashes/signatures, then conditionally updates the existing
@@ -619,9 +619,9 @@ the cask in that case.
 ## Resume without replacing assets
 
 The workflow keeps the `release-selection` and `release-assets-vX.Y.Z`
-artifacts for 90 days. `verify`, `metadata-only` and `recover-draft` download
-them, and so does `publish` without a verify receipt, so finish or recover a
-release within that window.
+artifacts for 90 days. `verify`, `publish`, `metadata-only` and `recover-draft`
+all download them (a `publish` that reuses a verify receipt downloads only
+`release-selection`), so finish or recover a release within that window.
 
 Draft staging uploads only absent names. Existing names must already match the
 original size/digest; a partial upload or mismatch stops the operation. A lost

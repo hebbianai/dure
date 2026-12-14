@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   LINUX_UPDATER_PACKAGES,
   planBetaMetadataUpdate,
@@ -409,18 +410,23 @@ export function releaseReceipt({
 
 /** The assets a `verify` receipt compared byte for byte with the run's signed
  * build, while `release` is that same draft and still holds exactly those
- * assets by name, size and digest. A publish then needs neither download again. */
+ * assets by name, size and digest: `{ assets }`. A publish then needs neither
+ * download again. Otherwise `{ mismatch }` names the first difference. */
 export function verifiedReleaseAssets(receipt, { tag, proof, release, linux, recovery }) {
-  const check = (actual, expected, field) =>
-    assert.deepEqual(actual, expected, `release_verify_receipt_mismatch: ${field}`);
-  check(receipt?.command, "verify", "command");
-  check(receipt.tag, tag, "tag");
-  check(receipt.proof, proof, "proof");
-  check({ id: receipt.releaseId, draft: receipt.draft }, { id: release.id, draft: true }, "draft");
-  check(receipt.draftRecovery ?? null, recovery ?? null, "draft recovery");
-  const { assets } = receipt;
-  check(Array.isArray(assets) && assets.map((asset) => asset?.name),
-    releaseAssetNames(tag, { linux }), "assets");
-  missingReleaseAssets(assets, release.assets, { complete: true });
-  return assets;
+  const difference = [
+    ["command", receipt?.command, "verify"],
+    ["tag", receipt?.tag, tag],
+    ["proof", receipt?.proof, proof],
+    ["draft", [receipt?.releaseId, receipt?.draft], [release.id, true]],
+    ["draft recovery", receipt?.draftRecovery ?? null, recovery ?? null],
+    ["assets", Array.isArray(receipt?.assets) && receipt.assets.map((asset) => asset?.name),
+      releaseAssetNames(tag, { linux })],
+  ].find(([, actual, expected]) => !isDeepStrictEqual(actual, expected));
+  if (difference) return { mismatch: difference[0] };
+  try {
+    missingReleaseAssets(receipt.assets, release.assets, { complete: true });
+  } catch (error) {
+    return { mismatch: error.message };
+  }
+  return { assets: receipt.assets };
 }

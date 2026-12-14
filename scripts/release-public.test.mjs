@@ -1091,24 +1091,36 @@ test("publish reuses an unchanged verify of the same draft and still checks ever
 const editReceipt = (receipt, edit) =>
   fs.writeFileSync(receipt, JSON.stringify(edit(JSON.parse(fs.readFileSync(receipt)))));
 test.each([
-  ["an asset the draft replaced since", "release_asset_mismatch: Dure.app.tar.gz", (value) => {
-    const { release } = value.state();
-    release.assets.find((asset) => asset.name === "Dure.app.tar.gz").digest = `sha256:${"0".repeat(64)}`;
-    value.change({ release });
-  }],
-  ["another build run", "release_verify_receipt_mismatch: proof", (value, receipt) =>
-    editReceipt(receipt, (verified) => ({ ...verified, proof: { ...verified.proof, runId: "240" } }))],
-  ["a receipt that publish wrote", "release_verify_receipt_mismatch: command", (value, receipt) =>
-    editReceipt(receipt, (verified) => ({ ...verified, command: "publish" }))],
-])("publish refuses a verify receipt for %s before any write", (_, code, change) => {
+  ["another build run", "proof", (verified) => ({ ...verified, proof: { ...verified.proof, runId: "240" } })],
+  ["a receipt that publish wrote", "command", (verified) => ({ ...verified, command: "publish" })],
+])("publish downloads and compares again when the receipt is from %s", (_, field, edit) => {
   const value = fixture();
   success(stage(value));
   const receipt = verifiedDraft(value);
-  change(value, receipt);
+  editReceipt(receipt, edit);
+  const artifacts = runDownloads(value).length, drafts = draftDownloads(value);
+  const published = value.run(script, "publish", "v0.2.29", receipt);
+  success(published);
+  expect(published.stderr).toContain(`does not match this draft (${field}); downloading and comparing it again`);
+  expect(runDownloads(value).slice(artifacts)).toEqual(["release-selection", "release-assets-v0.2.29"]);
+  expect(draftDownloads(value)).toBe(drafts + 1);
+  expect(value.state().release.draft).toBe(false);
+  expect(JSON.parse(fs.readFileSync(path.join(evidence(published), "receipt.json")))).not.toHaveProperty("verifyReceipt");
+});
+
+test("a draft asset replaced after verify is refused before any write, with its receipt or without", () => {
+  const value = fixture();
+  success(stage(value));
+  const receipt = verifiedDraft(value);
+  const { release } = value.state();
+  release.assets.find((asset) => asset.name === "Dure.app.tar.gz").digest = `sha256:${"0".repeat(64)}`;
+  value.change({ release });
   const before = writes(value).length;
-  const result = value.run(script, "publish", "v0.2.29", receipt);
-  expect(result.stderr).toContain(code);
-  expect(result.status).toBe(1);
+  for (const extra of [[receipt], []]) {
+    const result = value.run(script, "publish", "v0.2.29", ...extra);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("release_asset_mismatch: Dure.app.tar.gz");
+  }
   expect(writes(value)).toHaveLength(before);
   expect(value.state().release.draft).toBe(true);
 });
