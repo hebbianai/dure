@@ -388,7 +388,7 @@ pnpm hub-protocol:verify
 pnpm hub-client:verify
 pnpm team-qa:verify
 pnpm app:verify
-pnpm verify:push:rust-linux   # without a Mac
+pnpm verify:push:rust-linux   # on Linux
 pnpm verify:push:hmux-core    # on a Mac with Apple silicon
 ```
 
@@ -410,13 +410,14 @@ and the CLI link. It also lints the Windows Hmux runtime for
 Windows SDK. `app:verify` checks the generated extension contracts and formats,
 tests and lints the `crates/dure-app` workspace and its provider driver.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
-desktop crate in `src-tauri`. Both build the Ghostty core, so they need a Mac
-with Apple silicon. `verify:push:rust-linux` runs the part of them that needs
-no Mac, with the same script as the job `Rust lints on Linux`: it formats and
-lints the Hmux workspace without the Ghostty core, lints the desktop crate, and
-lints the Windows Hmux runtime and file writer when the `x86_64-pc-windows-msvc`
-target is installed. On Linux it needs the libraries that
-`pnpm app:linux:doctor` checks. None of these commands proves a native app or live
+desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
+build the Ghostty core, so they need a Mac with Apple silicon.
+`verify:push:rust-linux` runs the part of them that needs no Mac on Linux,
+with the same script as the job `Rust lints on Linux`: it formats and lints the
+Hmux workspace without the Ghostty core, lints the desktop crate, and lints the
+Windows Hmux runtime and file writer when the `x86_64-pc-windows-msvc` target is
+installed. It needs the libraries that `pnpm app:linux:doctor` checks. None of
+these commands proves a native app or live
 provider workflow works. For Rust, terminal or process-lifecycle changes, also
 include the relevant crate checks and native smoke evidence. Runtime QA must use
 disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
