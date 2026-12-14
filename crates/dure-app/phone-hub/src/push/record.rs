@@ -13,7 +13,9 @@
 //! own (only the phone's sync does, in the foreground, where it answers the
 //! service's challenge without a banner).
 
-use dure_hub_protocol::push::{PushGrant, PushGrantClaims, PushGrantClaimsRead, PushSubscription};
+use dure_hub_protocol::push::{
+    PushGrant, PushGrantClaims, PushGrantClaimsRead, PushPreference, PushSubscription,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// How a phone registers its alerts with this computer, once it spoke V2.
@@ -28,10 +30,10 @@ pub enum PushApi {
         /// and no older epoch it renews.
         registered: bool,
     },
-    /// A V2 phone the computer registered over `/v1`, with a custom service
-    /// that serves no `/v2`. The device's `registered` says whether it took
-    /// it.
-    V1Fallback,
+    /// A V2 phone the computer registered over `/v1` with the custom service
+    /// at `origin`, which serves no `/v2`. The device's `registered` says
+    /// whether it took it. Alerts go over `/v1` to that service alone.
+    V1Fallback { origin: String },
     /// A record this build cannot read, as a later build may keep: nothing
     /// is sent, nothing is asked, and it is written back as it was.
     Unknown(serde_json::Value),
@@ -48,7 +50,10 @@ impl std::fmt::Debug for PushApi {
                 .field("grant", grant)
                 .field("registered", registered)
                 .finish(),
-            Self::V1Fallback => formatter.write_str("V1Fallback"),
+            Self::V1Fallback { origin } => formatter
+                .debug_struct("V1Fallback")
+                .field("origin", origin)
+                .finish(),
             Self::Unknown(_) => formatter.write_str("Unknown(<unread record>)"),
         }
     }
@@ -64,7 +69,9 @@ enum Known {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         registered: bool,
     },
-    V1Fallback,
+    V1Fallback {
+        origin: String,
+    },
 }
 
 impl Serialize for PushApi {
@@ -75,7 +82,10 @@ impl Serialize for PushApi {
                 registered: *registered,
             }
             .serialize(serializer),
-            Self::V1Fallback => Known::V1Fallback.serialize(serializer),
+            Self::V1Fallback { origin } => Known::V1Fallback {
+                origin: origin.clone(),
+            }
+            .serialize(serializer),
             Self::Unknown(raw) => raw.serialize(serializer),
         }
     }
@@ -87,10 +97,33 @@ impl<'de> Deserialize<'de> for PushApi {
         let raw = serde_json::Value::deserialize(deserializer)?;
         Ok(match serde_json::from_value::<Known>(raw.clone()) {
             Ok(Known::V2 { grant, registered }) => Self::V2 { grant, registered },
-            Ok(Known::V1Fallback) => Self::V1Fallback,
+            Ok(Known::V1Fallback { origin }) => Self::V1Fallback { origin },
             Err(_) => Self::Unknown(raw),
         })
     }
+}
+
+/// What Settings says of one phone's alerts. Never a token or grant: only
+/// whether alerts reach it, and until when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AlertState {
+    /// Alerts reach the phone, of every kind or approvals only. A V2 phone's
+    /// until `renews_by` (Unix seconds), unless Dure opens on it before.
+    On {
+        preference: PushPreference,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        renews_by: Option<u64>,
+    },
+    /// A phone that spoke V2 the service does not take now, or whose grant
+    /// has ended. Its own sync, when Dure opens on it, mends that.
+    Paused,
+    /// A phone from before V2 the service does not take: a newer Dure on the
+    /// phone would.
+    UpdatePhone,
+    /// A state a later computer names.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How an alert reaches a phone now.

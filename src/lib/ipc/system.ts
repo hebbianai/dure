@@ -453,7 +453,20 @@ export interface PairedDevice {
 	/** Set on a phone that redeemed a one-time code: when, and whether it has
 	 *  connected since. */
 	redeemed?: { at_ms: number; connected: boolean };
+	/** Whether alerts reach the phone, and until when (#660). Absent while it
+	 *  takes none, and from a computer that predates it. */
+	alerts?: DeviceAlerts;
 }
+
+/** `AlertState` in dure-phone-hub: alerts `on`, of every kind or approvals
+ *  only, until `renews_by` (Unix seconds) for a phone on V2; `paused` until
+ *  Dure opens on the phone; `update_phone` for a phone from before V2 the
+ *  push service does not take; `unknown` from a later computer. */
+export type DeviceAlerts =
+	| { state: "on"; preference: "all" | "approvals"; renews_by?: number }
+	| { state: "paused" }
+	| { state: "update_phone" }
+	| { state: "unknown" };
 
 export interface HubDeviceRevokeFailure {
 	name: string;

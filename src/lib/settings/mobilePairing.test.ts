@@ -8,6 +8,7 @@ import {
 	mobilePageBody,
 	pairingCodeSettled,
 	pairingCodeState,
+	deviceAlertLine,
 	preferredPairingAddress,
 	pushServiceLine,
 	splitAroundPlaceholder,
@@ -223,6 +224,55 @@ describe("pushServiceLine", () => {
 		]) {
 			const id = pushServiceLine(inUse, home)?.id ?? "";
 			expect(en[id], id).toBeTypeOf("string");
+		}
+	});
+});
+
+describe("deviceAlertLine", () => {
+	const date = (unixSeconds: number) => `day ${unixSeconds}`;
+
+	it("says what alerts reach a phone, and for one on V2 when they renew by", () => {
+		expect(
+			deviceAlertLine({ state: "on", preference: "all", renews_by: 42 }, date),
+		).toEqual({
+			parts: [
+				{ id: "settings.mobile.devices.alerts.all" },
+				{ id: "settings.mobile.devices.alerts.renews", values: { date: "day 42" } },
+			],
+			attention: false,
+		});
+		expect(deviceAlertLine({ state: "on", preference: "approvals" }, date)).toEqual({
+			parts: [{ id: "settings.mobile.devices.alerts.approvals" }],
+			attention: false,
+		});
+	});
+
+	it("asks for something on the phone when alerts do not reach it", () => {
+		expect(deviceAlertLine({ state: "paused" }, date)).toEqual({
+			parts: [{ id: "settings.mobile.devices.alerts.paused" }],
+			attention: true,
+		});
+		expect(deviceAlertLine({ state: "update_phone" }, date)).toEqual({
+			parts: [{ id: "settings.mobile.devices.alerts.updatePhone" }],
+			attention: true,
+		});
+	});
+
+	it("says nothing of a phone that takes no alerts, or a state it does not know", () => {
+		expect(deviceAlertLine(undefined, date)).toBeUndefined();
+		expect(deviceAlertLine({ state: "unknown" }, date)).toBeUndefined();
+	});
+
+	it("names only IDs the catalog has", () => {
+		for (const alerts of [
+			{ state: "on", preference: "all", renews_by: 1 },
+			{ state: "on", preference: "approvals" },
+			{ state: "paused" },
+			{ state: "update_phone" },
+		] as const) {
+			for (const part of deviceAlertLine(alerts, date)?.parts ?? []) {
+				expect(en[part.id], part.id).toBeTypeOf("string");
+			}
 		}
 	});
 });

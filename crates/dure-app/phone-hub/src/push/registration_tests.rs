@@ -317,7 +317,12 @@ fn only_a_custom_service_without_v2_is_asked_over_v1() {
         PushRegistrationResult::Saved { expires_at: None }
     );
     let stored = hub.stored();
-    assert_eq!(stored.push_api, Some(PushApi::V1Fallback));
+    assert_eq!(
+        stored.push_api,
+        Some(PushApi::V1Fallback {
+            origin: "https://push.example.org".into()
+        })
+    );
     assert_eq!(stored.alert_route(), Some((&wish, record::AlertRoute::V1)));
 }
 
@@ -438,4 +443,24 @@ fn a_token_apns_refuses_is_retired_and_the_phone_stays_a_v2_one() {
             registered: false
         })
     );
+}
+
+/// A phone registered over v1 instead of v2 with one custom service is not
+/// asked about at another: the computer asks nothing, and the phone's own V2
+/// sync registers it there.
+#[tokio::test]
+async fn a_v1_fallback_is_not_asked_about_at_another_service() {
+    let hub = Hub::new();
+    let wish = subscription(PushPreference::All);
+    let older = Arc::new(Scripted::default());
+    older.answer("/v2/register", Ok(Answer::from(404)));
+    hub.v2(&Hub::custom(&older), &wish, hub.grant(&wish));
+    older.take();
+    let phone = hub.stored();
+    assert!(phone.asked_by_computer());
+    let official = Arc::new(Scripted::default());
+    let registry = Arc::new(DeviceRegistry::new(hub.registry.root()));
+    let said = register_again(registry, Arc::new(hub.official(&official)), phone).await;
+    assert!(matches!(said, Registration::Refused(_)));
+    assert!(official.take().is_empty());
 }

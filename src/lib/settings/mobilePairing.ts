@@ -6,7 +6,7 @@
  */
 
 import type { HubHostNotice, HubHostState } from "@/lib/hub/hostState";
-import type { NetworkChoice, PairedDevice, PushServiceInUse } from "@/lib/ipc";
+import type { DeviceAlerts, NetworkChoice, PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { pathFromHome } from "@/lib/ui/homePath";
 
 export type MobilePlatform = "ios" | "android";
@@ -256,6 +256,55 @@ export function pushServiceLine(
 				id: "settings.mobile.pushService.unusable",
 				values: { file: pathFromHome(inUse.file, home) },
 				fault: true,
+			};
+		default:
+			return undefined;
+	}
+}
+
+/** One phone's alert line in Settings → Mobile: translation IDs and their
+ *  values, read in order, and whether it asks for something on the phone. */
+export interface DeviceAlertLine {
+	parts: { id: string; values?: Record<string, string> }[];
+	attention: boolean;
+}
+
+/** What the line says of a phone's alerts (#660): on, of every kind or
+ *  approvals only, and for a phone on V2 the date its grant renews by;
+ *  paused until Dure opens on the phone; or a phone to update. Nothing while
+ *  it takes no alerts, or the computer names a state this app does not know.
+ *  `date` formats Unix seconds. */
+export function deviceAlertLine(
+	alerts: DeviceAlerts | undefined,
+	date: (unixSeconds: number) => string,
+): DeviceAlertLine | undefined {
+	switch (alerts?.state) {
+		case "on":
+			return {
+				parts: [
+					{
+						id:
+							alerts.preference === "approvals"
+								? "settings.mobile.devices.alerts.approvals"
+								: "settings.mobile.devices.alerts.all",
+					},
+					...(alerts.renews_by === undefined
+						? []
+						: [
+								{
+									id: "settings.mobile.devices.alerts.renews",
+									values: { date: date(alerts.renews_by) },
+								},
+							]),
+				],
+				attention: false,
+			};
+		case "paused":
+			return { parts: [{ id: "settings.mobile.devices.alerts.paused" }], attention: true };
+		case "update_phone":
+			return {
+				parts: [{ id: "settings.mobile.devices.alerts.updatePhone" }],
+				attention: true,
 			};
 		default:
 			return undefined;

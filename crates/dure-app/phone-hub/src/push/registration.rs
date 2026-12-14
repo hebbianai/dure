@@ -136,13 +136,13 @@ fn subscribe(
         Some(PushApi::V2 { grant: None, .. } | PushApi::Unknown(_)) => {
             Err("This phone's alert grant for this computer was not taken. Open Dure on the phone again.".into())
         }
-        None | Some(PushApi::V1Fallback) => {
+        None | Some(PushApi::V1Fallback { .. }) => {
             let note = |taken| {
                 registry
                     .note_registration(&stored.device_id, subscription, taken)
                     .map_err(|error| error.to_string())
             };
-            match ask_v1(registry, push, subscription)? {
+            match ask_v1(registry, push, &stored, subscription)? {
                 Registration::Taken => note(true),
                 // A phone that never spoke V2 is one from before it: a
                 // computer the service does not list takes it through V2.
@@ -284,6 +284,7 @@ fn register_v2(
         V2Said::Outdated => {
             // To the service that answered 404, whatever the Dure home
             // names meanwhile.
+            let origin = posted.service.origin();
             let fallback = push.post_to(
                 posted.service,
                 certificate,
@@ -295,7 +296,7 @@ fn register_v2(
             match Registration::of(fallback.answer) {
                 Registration::Taken => {
                     registry
-                        .note_v1_fallback(device_id, subscription, grant)
+                        .note_v1_fallback(device_id, subscription, grant, origin)
                         .map_err(|error| error.to_string())?;
                     PushRegistrationResult::Saved { expires_at: None }
                 }
@@ -327,8 +328,8 @@ pub async fn register_again(
         let Some(subscription) = &phone.push else {
             return Registration::Unanswered("The phone takes no alerts".to_owned());
         };
-        let said =
-            ask_v1(&registry, Some(&push), subscription).unwrap_or_else(Registration::Unanswered);
+        let said = ask_v1(&registry, Some(&push), &phone, subscription)
+            .unwrap_or_else(Registration::Unanswered);
         if said == Registration::Taken
             && let Err(error) = registry.note_registration(&phone.device_id, subscription, true)
         {
@@ -340,15 +341,31 @@ pub async fn register_again(
     .unwrap_or_else(|_| Registration::Unanswered("Phone registration stopped".to_owned()))
 }
 
-/// What the service says to `subscription` over v1.
+/// What the service says to `subscription` over v1, for `phone`. A phone
+/// registered over v1 instead of v2 is asked about only at the custom
+/// service that took it: at any other the phone's own V2 sync registers it.
 pub(in crate::push) fn ask_v1(
     registry: &DeviceRegistry,
     push: Option<&PushService>,
+    phone: &DeviceToken,
     subscription: &PushSubscription,
 ) -> Result<Registration, String> {
     let push = push.ok_or(NO_SERVICE)?;
+    let service = push.address.resolve()?;
+    if !phone.v1_reaches(&service.origin()) {
+        return Ok(Registration::Refused(
+            "This phone registered with another push service. Open Dure on the phone again".into(),
+        ));
+    }
     let certificate = certificate(registry)?;
-    let posted = push.post(&certificate, Route::Register, subscription, None, None)?;
+    let posted = push.post_to(
+        service,
+        &certificate,
+        Route::Register,
+        subscription,
+        None,
+        None,
+    )?;
     Ok(Registration::of(posted.answer))
 }
 

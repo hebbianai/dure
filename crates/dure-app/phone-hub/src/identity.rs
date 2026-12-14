@@ -21,7 +21,7 @@
 //! 하나를 공유하면 기기 하나를 취소할 때 나머지가 함께 죽는다. `hmux pair
 //! revoke` 가 서버별로 키를 지우는 것과 같은 이유다.
 
-use crate::push::{AlertRoute, PushApi};
+use crate::push::{AlertRoute, AlertState, PushApi};
 use base64::Engine as _;
 use dure_hub_protocol::push::PushSubscription;
 use serde::{Deserialize, Serialize};
@@ -346,7 +346,9 @@ impl DeviceToken {
     pub fn alert_route(&self) -> Option<(&PushSubscription, AlertRoute<'_>)> {
         let push = self.push.as_ref()?;
         match &self.push_api {
-            None | Some(PushApi::V1Fallback) => self.registered.then_some((push, AlertRoute::V1)),
+            None | Some(PushApi::V1Fallback { .. }) => {
+                self.registered.then_some((push, AlertRoute::V1))
+            }
             Some(PushApi::V2 {
                 grant: Some(grant),
                 registered: true,
@@ -361,12 +363,54 @@ impl DeviceToken {
         self.alert_route().map(|(subscription, _)| subscription)
     }
 
+    /// Whether a v1 request for this phone may go to the service at
+    /// `origin`: always for a phone that never spoke V2; for one registered
+    /// over v1 instead of v2, only to the custom service that took it.
+    #[must_use]
+    pub fn v1_reaches(&self, origin: &str) -> bool {
+        match &self.push_api {
+            None => true,
+            Some(PushApi::V1Fallback { origin: took }) => took == origin,
+            Some(PushApi::V2 { .. } | PushApi::Unknown(_)) => false,
+        }
+    }
+
+    /// What Settings says of this phone's alerts at `now` (Unix seconds).
+    /// None while it takes none, or keeps a record this build cannot read.
+    #[must_use]
+    pub fn alert_state(&self, now: u64) -> Option<AlertState> {
+        let preference = self.push.as_ref()?.preference;
+        Some(match &self.push_api {
+            None if self.registered => AlertState::On {
+                preference,
+                renews_by: None,
+            },
+            None => AlertState::UpdatePhone,
+            Some(PushApi::V1Fallback { .. }) if self.registered => AlertState::On {
+                preference,
+                renews_by: None,
+            },
+            Some(PushApi::V2 {
+                grant: Some(grant),
+                registered: true,
+            }) => match crate::push::grant_expires_at(grant) {
+                Some(end) if end <= now => AlertState::Paused,
+                renews_by => AlertState::On {
+                    preference,
+                    renews_by,
+                },
+            },
+            Some(PushApi::V1Fallback { .. } | PushApi::V2 { .. }) => AlertState::Paused,
+            Some(PushApi::Unknown(_)) => return None,
+        })
+    }
+
     /// Whether this computer may ask the service about this phone on its
     /// own. Never once the phone spoke V2: only the phone's sync registers
     /// it then (`push/record.rs`).
     #[must_use]
     pub fn asked_by_computer(&self) -> bool {
-        matches!(self.push_api, None | Some(PushApi::V1Fallback))
+        matches!(self.push_api, None | Some(PushApi::V1Fallback { .. }))
     }
 }
 

@@ -17,7 +17,7 @@
 //! 기울어야 하므로, 남길 것만 적고 통째로 바꿔 쓴다.
 
 use super::identity::{self, DeviceToken, IdentityError, Redeemed};
-use super::push::PushApi;
+use super::push::{AlertState, PushApi};
 use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,10 @@ pub struct PairedDevice {
     /// registered when its code was drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redeemed: Option<Redeemed>,
+    /// Whether alerts reach the phone, and until when (#660). Absent while it
+    /// takes none, and from a computer that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<AlertState>,
 }
 
 impl PairedDevice {
@@ -190,10 +194,14 @@ impl DeviceRegistry {
 
     /// 화면에 보여줄 목록.
     pub fn list(&self) -> Result<Vec<PairedDevice>, IdentityError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
         Ok(self
             .load()?
             .into_iter()
             .map(|device| PairedDevice {
+                alerts: device.alert_state(now),
                 device_id: device.device_id,
                 label: device.label,
                 redeemed: device.redeemed,
@@ -399,17 +407,18 @@ impl DeviceRegistry {
         })
     }
 
-    /// A V2 phone that the computer registered over v1 instead, with a
-    /// custom service that serves no `/v2`: from now on its alerts go over
-    /// v1, while the service takes them.
+    /// A V2 phone that the computer registered over v1 instead, with the
+    /// custom service at `origin`, which serves no `/v2`: from now on its
+    /// alerts go over v1 to that service, while it takes them.
     pub fn note_v1_fallback(
         &self,
         device_id: &str,
         subscription: &PushSubscription,
         grant: &PushGrant,
+        origin: String,
     ) -> Result<(), IdentityError> {
         self.update_push(device_id, subscription, Some(grant), |device| {
-            device.push_api = Some(PushApi::V1Fallback);
+            device.push_api = Some(PushApi::V1Fallback { origin });
             device.registered = true;
             true
         })
@@ -789,6 +798,7 @@ mod tests {
                 device_id: phone.device_id,
                 label: "내 폰".into(),
                 redeemed: None,
+                alerts: None,
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
@@ -804,6 +814,7 @@ mod tests {
             device_id: "device_1".into(),
             label: "Phone".into(),
             redeemed,
+            alerts: None,
         };
         let redeemed = |ago_ms: u64, connected| {
             device(Some(Redeemed {
