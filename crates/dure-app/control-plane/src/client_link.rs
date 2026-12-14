@@ -731,4 +731,56 @@ mod tests {
             assert_ne!(shown[0], shown[1], "{language}");
         }
     }
+
+    /// The system cuts a prompt's reason at 512 UTF-16 units: in every pair
+    /// of the seven languages, for either scope, with the longest host, user,
+    /// port and code the catalog admits, the words stay within 500. They
+    /// keep both languages while both fit, and otherwise the computer's,
+    /// which names the server and the code in full.
+    #[test]
+    fn the_words_fit_the_prompt_in_every_pair_of_languages() {
+        let longest = ClientLinkDestinationV1 {
+            host: "h".repeat(253),
+            port: 65_535,
+            user: "u".repeat(64),
+        };
+        assert!(dure_backend_client::valid_ssh_host(&longest.host));
+        assert!(dure_backend_client::valid_ssh_user(&longest.user));
+        let names = ["en", "es", "fr", "ja", "ko", "pt", "zh"];
+        let mut longest_units = 0;
+        for computer in names {
+            for account in names {
+                let languages = Languages {
+                    computer: Some(computer.into()),
+                    account: Some(account.into()),
+                };
+                for scope in [ClientLinkScopeV1::Introduced, ClientLinkScopeV1::Any] {
+                    let words = prompt_words(&longest, scope, "9999", &languages);
+                    let units = words.encode_utf16().count();
+                    longest_units = longest_units.max(units);
+                    assert!(
+                        units <= dure_presence::MAX_WORDS_UTF16,
+                        "{computer}/{account}: {units}"
+                    );
+                    let alone = prompt_words(
+                        &longest,
+                        scope,
+                        "9999",
+                        &Languages {
+                            computer: Some(computer.into()),
+                            account: None,
+                        },
+                    );
+                    assert!(words.starts_with(&alone), "{computer}/{account}");
+                    assert!(alone.contains(&longest.host) && alone.contains("9999"));
+                    // An everyday server keeps both languages.
+                    let short = prompt_words(&destination(), scope, "9999", &languages);
+                    if computer != account {
+                        assert!(short.contains("\n\n"), "{computer}/{account}");
+                    }
+                }
+            }
+        }
+        assert!(longest_units > 400, "{longest_units}");
+    }
 }
