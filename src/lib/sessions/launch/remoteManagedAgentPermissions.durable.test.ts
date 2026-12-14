@@ -104,8 +104,11 @@ describe("SSH permissions after durable registration", () => {
 			useStore
 				.getState()
 				.applyProviderLaunchDefaultsProjection(
-					defaults,
-					{ id: "qa-backend", generation: "qa-generation" },
+					{
+						document: defaults,
+						backend: { id: "qa-backend", generation: "qa-generation" },
+						readerVersion: 1,
+					},
 					"local",
 				);
 			const registered = await addAgent({

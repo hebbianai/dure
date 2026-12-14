@@ -1,6 +1,10 @@
 import type { StoreApi } from "zustand";
 import type { DureBackendIdentity } from "@/lib/ipc/dureBackend";
-import type { ProviderLaunchDefaultsDocumentV1 } from "@/lib/settings/providerLaunchDefaultsContract";
+import type {
+	ProviderLaunchDefaultsDocumentV1,
+	ProviderLaunchDefaultsProjectionV1,
+	ProviderLaunchDefaultsSchemaVersion,
+} from "@/lib/settings/providerLaunchDefaultsContract";
 import { type Agent, PROVIDERS, type Provider } from "@/types";
 
 export interface ProviderLaunchDefaultsStoreSlice {
@@ -9,12 +13,13 @@ export interface ProviderLaunchDefaultsStoreSlice {
 	providerLaunchDefaults: ProviderLaunchDefaultsDocumentV1 | null;
 	providerLaunchDefaultsBackend: DureBackendIdentity | null;
 	providerLaunchDefaultsProfileId: string | null;
+	/** The version the backend answered in: 2 once it stores launch features. */
+	providerLaunchDefaultsReaderVersion: ProviderLaunchDefaultsSchemaVersion | null;
 	providerLaunchDefaultsError: string | null;
 	/** Retained only until a backend put-if-absent receipt confirms migration. */
 	legacySkipPermissions?: Partial<Record<Provider, boolean>>;
 	applyProviderLaunchDefaultsProjection: (
-		document: ProviderLaunchDefaultsDocumentV1,
-		backend: DureBackendIdentity,
+		projection: ProviderLaunchDefaultsProjectionV1,
 		profileId: string,
 	) => void;
 }
@@ -31,9 +36,10 @@ export function createProviderLaunchDefaultsStoreSlice<
 		providerLaunchDefaults: null,
 		providerLaunchDefaultsBackend: null,
 		providerLaunchDefaultsProfileId: null,
+		providerLaunchDefaultsReaderVersion: null,
 		providerLaunchDefaultsError: null,
 		legacySkipPermissions: undefined,
-		applyProviderLaunchDefaultsProjection: (document, backend, profileId) =>
+		applyProviderLaunchDefaultsProjection: ({ document, backend, readerVersion }, profileId) =>
 			set((state) => {
 				const sameAuthority =
 					state.providerLaunchDefaultsProfileId === profileId &&
@@ -58,6 +64,7 @@ export function createProviderLaunchDefaultsStoreSlice<
 					providerLaunchDefaults: document,
 					providerLaunchDefaultsBackend: backend,
 					providerLaunchDefaultsProfileId: profileId,
+					providerLaunchDefaultsReaderVersion: readerVersion,
 					providerLaunchDefaultsError: null,
 					skipPermissions,
 					legacySkipPermissions: undefined,

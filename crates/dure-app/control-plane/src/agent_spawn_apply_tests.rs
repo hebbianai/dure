@@ -1144,9 +1144,7 @@ async fn skip_permissions_is_authorized_for_the_runtime_boundary() {
                 expected_revision: 0,
                 defaults: BTreeMap::from([(
                     ProviderIdV1::new("codex").unwrap(),
-                    ProviderLaunchDefaultV1 {
-                        permission_mode: ProviderLaunchPermissionModeV1::BypassApprovals,
-                    },
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::BypassApprovals),
                 )]),
             },
             0,
@@ -1182,9 +1180,7 @@ async fn skip_permissions_is_authorized_for_the_runtime_boundary() {
                 expected_revision: bypass.document.revision,
                 defaults: BTreeMap::from([(
                     ProviderIdV1::new("codex").unwrap(),
-                    ProviderLaunchDefaultV1 {
-                        permission_mode: ProviderLaunchPermissionModeV1::RequireApprovals,
-                    },
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
                 )]),
             },
             2,
