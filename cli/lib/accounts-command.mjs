@@ -231,7 +231,7 @@ export async function runAccountsCommand(args, {
       output(JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.error", action: command.action,
         complete: false, error: { ...failure, ...(profile ? { profileId: profile.id } : {}),
           ...(guidance ? { guidance } : {}) } }));
-    } else errorOutput(guidance ?? `${action.failure(subject, profile?.id)}: ${failure.message}`);
+    } else errorOutput(guidance ?? `${action.failure(subject, profile?.id)}: ${failure.message ?? failure.code}`);
     return false;
   };
   try {

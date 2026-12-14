@@ -193,16 +193,19 @@ fn accounts_add_signs_a_provider_in_on_the_backend_host_and_registers_its_folder
     assert!(succeeded, "{signed_in}");
     assert_eq!(signed_in["stage"], "signed_in");
 
-    // A code the provider does not take ends the sign-in with its reason.
-    let mut refused = Adding::start(root, &hmux, "claude", "other");
-    let other = refused.next()["signInId"].as_str().unwrap().to_owned();
+    // Signing the folder in again starts a new sign-in, and a code for the
+    // earlier one reaches nothing. A code the provider does not take ends the
+    // new one with its reason.
+    let mut refused = Adding::start(root, &hmux, "claude", "work");
+    let waiting = refused.next();
+    assert_eq!(waiting["accountId"], "claude-work");
+    let other = waiting["signInId"].as_str().unwrap().to_owned();
     assert_ne!(other, sign_in);
-    // A code for the finished sign-in reaches nothing.
     let stale = answer(&sign_in, "wrong#code");
     assert!(!stale.status.success());
     assert_eq!(
-        last_json_line(&stale)["error"]["code"],
-        "provider_sign_in_not_waiting"
+        last_json_line(&stale)["error"]["remoteCode"],
+        "provider_sign_in_not_found"
     );
     let answered = answer(&other, "wrong#code");
     assert!(!answered.status.success());
@@ -236,7 +239,7 @@ fn accounts_add_signs_a_provider_in_on_the_backend_host_and_registers_its_folder
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    // Both signed-in folders are registered; the refused and canceled ones are not.
+    // Both signed-in folders are registered, once each; the canceled one is not.
     let listed = command(
         root,
         &hmux,

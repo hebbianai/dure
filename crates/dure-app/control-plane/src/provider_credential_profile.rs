@@ -762,6 +762,21 @@ where
             .map(|registration| registration.profile.reference_id))
     }
 
+    /// Whether `name` is the account ID of a login registered in another
+    /// folder.
+    pub(crate) async fn names_another_folder(
+        &self,
+        provider_id: &ProviderIdV1,
+        name: &ProviderCredentialProfileDirectoryNameV1,
+    ) -> Result<bool, ProviderCredentialProfileErrorV1> {
+        Ok(self
+            .store
+            .provider_credential_profile(provider_id, name.as_str())
+            .await
+            .map_err(map_store_error)?
+            .is_some_and(|registration| registration.profile_directory_name != *name))
+    }
+
     /// Creates `name` in the accounts root, or keeps it, and prepares it as a
     /// launch on it would be: the environment returned is that launch's. A
     /// folder that holds a session's own copies is refused here.

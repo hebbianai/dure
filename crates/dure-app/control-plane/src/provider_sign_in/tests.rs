@@ -641,7 +641,29 @@ async fn a_name_that_a_folder_or_account_there_takes_ignoring_case_is_refused() 
         .await
     };
 
-    for (directory, alike) in [("codex-work", "codex-Work"), ("codex-team", "codex-Team")] {
+    // An account ID is one too: the login could never be registered under it.
+    profiles
+        .register(RegisterProviderCredentialProfileBodyV1 {
+            schema_version: 1,
+            provider_id: "codex".into(),
+            reference_id: "codex-shared".into(),
+            profile_directory_name: "codex-elsewhere".into(),
+        })
+        .await
+        .unwrap();
+    let case = |alike: &str| {
+        format!(
+            "{alike} is in use there, and a disk that ignores case counts it as the same folder."
+        )
+    };
+    for (directory, reason) in [
+        ("codex-work", case("codex-Work")),
+        ("codex-team", case("codex-Team")),
+        (
+            "codex-shared",
+            "codex-shared is already the account ID of another folder.".into(),
+        ),
+    ] {
         let refused = start(directory).await.unwrap();
         assert_eq!(
             refused["signIn"],
@@ -654,7 +676,7 @@ async fn a_name_that_a_folder_or_account_there_takes_ignoring_case_is_refused() 
                 "expiresAtMs": 0,
                 "failure": {
                     "code": "provider_sign_in_name_conflict",
-                    "message": format!("{alike} is in use there."),
+                    "message": reason,
                 },
             }),
             "{directory}"
@@ -662,6 +684,14 @@ async fn a_name_that_a_folder_or_account_there_takes_ignoring_case_is_refused() 
     }
     // Nothing was made or run for them.
     assert!(!home.join(".dure/accounts/codex-team").exists());
+    assert!(!home.join(".dure/accounts/codex-shared").exists());
+    // Signing a registered folder in again is no conflict.
+    assert!(
+        !profiles
+            .names_another_folder(&codex, &name(&codex, "codex-elsewhere"))
+            .await
+            .unwrap()
+    );
     assert!(profiles.sign_ins().inner.lock().await.sessions.is_empty());
     // A name with a capital is refused before anything else.
     assert_eq!(

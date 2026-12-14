@@ -538,6 +538,14 @@ test("unreadable or ambiguous markers and malformed observations leave the name 
   ]);
 });
 
+test("get on a backend that predates accounts add points only to registering a login", async () => {
+  const command = accountsCommand({ result: { schemaVersion: 1, policy: null, signedOut: [], profiles: [],
+    logins: [] }, capabilities: ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY] });
+  assert.equal(await command.run(), true);
+  assert.equal(command.output.join("\n").split("\n").at(-1), "Add a login signed in on this backend's host: " +
+    "dure accounts register claude --dir NAME --backend local (see dure accounts help)");
+});
+
 test("a signed-out local login is shown with how to sign its profile directory in again", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-file": "credential-v2-file", "claude-keychain": "credential-v2-keychain",

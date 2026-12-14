@@ -281,9 +281,9 @@ test("a sign-in that fails says why and how to start again", async () => {
       "codex can't run on backend vm's host. Provider executable not found on the execution host."],
     [{ code: "provider_credential_profile_unavailable", message: "credential_overlay_wrong_type: shared entry" },
       "Folder codex-1 can't be signed in on backend vm. credential_overlay_wrong_type: shared entry"],
-    [{ code: "provider_sign_in_name_conflict", message: "codex-Work is in use there." },
-      "Backend vm can't sign codex in as codex-1. codex-Work is in use there. A disk that ignores case, as " +
-      "a Mac's does, counts the two as one folder. Choose another --name."],
+    [{ code: "provider_sign_in_name_conflict", message: "codex-Work is in use there, and a disk that ignores " +
+      "case counts it as the same folder." }, "Backend vm can't sign codex in as codex-1. codex-Work is in use " +
+      "there, and a disk that ignores case counts it as the same folder. Choose another --name."],
     [{ code: "provider_sign_in_abandoned" }, "The sign-in in codex-1 on backend vm stopped because no " +
       "command followed it for a minute. For a new page, run dure accounts add codex --name 1 --backend vm"],
   ]) {
@@ -422,15 +422,32 @@ test("reads that fail now and then keep waiting; an answer that is not this sign
     waiting({ url: "https://auth.openai.com:8443/codex/device" }),
     waiting({ url: "http://auth.openai.com/codex/device" }),
     waiting({ url: undefined }),
-    waiting({ notice: "reordered \u202Etxet" }),
-    waiting({ notice: "two\u2028lines" }),
-    signIn("codex", "codex-1", 2, { stage: "failed", failure: { code: "x", message: "a\nb" } }),
-    signIn("codex", "codex-1", 2, { stage: "failed", failure: { code: "x", message: "zero\u200Bwidth" } }),
+    waiting({ notice: 7 }),
+    signIn("codex", "codex-1", 2, { stage: "failed", failure: { code: "x", message: ["a"] } }),
   ]) {
     const invalid = fixture(backend({ start: [reply] }));
     assert.equal(await runAccountsCommand(["add", "codex", "--name", "1"], invalid.options), false);
     assert.deepEqual(invalid.errors, ["Could not sign codex in: The backend returned an invalid sign-in."]);
   }
+});
+
+test("a provider's line that is not printable is never shown, and the sign-in goes on", async () => {
+  const f = fixture(backend({
+    start: [claudeWaiting(2, { notice: "reordered \u202Etxet" })],
+    read: [claudeWaiting(3, { notice: "two\u2028lines" }), claudeWaiting(4, { notice: "zero\u200Bwidth" }),
+      signedIn("claude", "claude-work", 5)],
+  }));
+  assert.equal(await runAccountsCommand(["add", "claude", "--name", "work", "--json"], f.options), true);
+  const records = f.output.map((line) => JSON.parse(line));
+  assert.equal(records.length, 2);
+  assert.equal(records[0].notice, undefined);
+  assert.equal(records.at(-1).stage, "signed_in");
+
+  const refused = fixture(backend({ start: [failed("codex", "codex-1", 1,
+    { code: "provider_sign_in_refused", message: "Couldn't log in\u202E." })] }));
+  assert.equal(await runAccountsCommand(["add", "codex", "--backend", "vm"], refused.options), false);
+  assert.deepEqual(refused.errors, ["codex did not sign in on backend vm. For a new page, run " +
+    "dure accounts add codex --name 1 --backend vm"]);
 });
 
 test("add parses the provider, a folder name, and a code for the sign-in its ID names", () => {

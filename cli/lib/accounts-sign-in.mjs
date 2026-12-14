@@ -27,16 +27,17 @@ const FINISHED = new Set(["signed_in", "failed"]);
 // A read waits on the backend for a change, well inside the request deadline.
 const MAX_READ_WAIT_MS = 4_000;
 const MIN_READ_INTERVAL_MS = 1_000;
-// Reads that fail in a row before the wait gives up; the sign-in keeps running.
+// Reads that fail in a row before the command gives up, canceling the sign-in.
 const MAX_READ_FAILURES = 3;
 // How long a provider's word on a code sent with --code has to stand while it
 // keeps running before the code counts as not taken: a provider may say it
 // signed in a moment before it exits.
 const CODE_VERDICT_MS = 5_000;
 const ONE_TIME_CODE = /^[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8})+$/u;
-// A line from the provider: printable characters and spaces only, so no
-// control or format character (bidirectional controls, zero-width
-// characters), line or paragraph separator or private-use character.
+// A line from the provider is shown only when it holds printable characters
+// and spaces alone: no control or format character (bidirectional controls,
+// zero-width characters), line or paragraph separator or private-use
+// character. Any other line is left out, and the sign-in goes on.
 const SHORT_LINE = /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]{1,300}$/u;
 const PROFILE_DIRECTORY_NAME = /^[A-Za-z0-9_-]{1,160}$/u;
 // A name add signs in: a disk that ignores case, as a Mac's does, would take
@@ -73,7 +74,8 @@ const optional = (value, valid) => value === undefined || valid(value);
 /** The backend's sign-in, or null when its answer is not the one `target`
  * names: its provider, and its folder and sign-in ID once known. A start
  * refused before it ran has no ID. Anything shown in a terminal is checked to
- * hold only printable characters. */
+ * hold only printable characters; a provider's line that does not is left
+ * out. */
 function validSignIn(result, { providerId, directory, signInId }) {
   const signIn = result?.schemaVersion === 1 ? result.signIn : undefined;
   const valid = signIn?.providerId === providerId &&
@@ -86,11 +88,16 @@ function validSignIn(result, { providerId, directory, signInId }) {
     typeof signIn.asksForCode === "boolean" && Number.isSafeInteger(signIn.expiresAtMs) &&
     optional(signIn.url, validPage) &&
     optional(signIn.code, (code) => typeof code === "string" && ONE_TIME_CODE.test(code)) &&
-    optional(signIn.notice, (notice) => typeof notice === "string" && SHORT_LINE.test(notice)) &&
+    optional(signIn.notice, (notice) => typeof notice === "string") &&
     optional(signIn.registeredAs, isDureDomainIdV1) &&
     optional(signIn.failure, (failure) => isDureDomainIdV1(failure?.code) &&
-      optional(failure.message, (message) => typeof message === "string" && SHORT_LINE.test(message)));
-  return valid ? signIn : null;
+      optional(failure.message, (message) => typeof message === "string"));
+  if (!valid) return null;
+  const { notice, failure, ...rest } = signIn;
+  const line = (text) => (SHORT_LINE.test(text) ? text : undefined);
+  return { ...rest, ...(notice !== undefined && line(notice) ? { notice } : {}),
+    ...(failure ? { failure: { code: failure.code,
+      ...(failure.message !== undefined && line(failure.message) ? { message: failure.message } : {}) } } : {}) };
 }
 
 class SignInResponseError extends Error {
@@ -127,8 +134,7 @@ export function signInGuidance(failure, { providerId, directory, signInId }, bac
       return `${providerId} did not take that code:${said} The sign-in still waits; send the whole code the ` +
         `page shows: ${answerCommand({ providerId, signInId }, backendId)}`;
     case "provider_sign_in_name_conflict":
-      return `Backend ${backendId} can't sign ${providerId} in as ${directory}.${said} A disk that ignores ` +
-        "case, as a Mac's does, counts the two as one folder. Choose another --name.";
+      return `Backend ${backendId} can't sign ${providerId} in as ${directory}.${said} Choose another --name.`;
     case "provider_sign_in_abandoned":
       return `The sign-in in ${directory} on backend ${backendId} stopped because no command followed it ` +
         `for a minute. For a new page, run ${again}`;
@@ -358,8 +364,8 @@ function readWait(backend) {
 
 /** Why a sign-in that ended did not sign in. */
 function ended(signIn) {
-  return { code: signIn.failure?.code ?? "provider_sign_in_refused",
-    message: signIn.failure?.message ?? "the sign-in ended without signing in" };
+  const { code = "provider_sign_in_refused", message } = signIn.failure ?? {};
+  return { code, ...(message ? { message } : {}) };
 }
 
 /** Starts a sign-in, or with --code answers the one --sign-in names, follows

@@ -644,7 +644,8 @@ fn numbered_name(
 /// backend names, which no other start joins. A named folder that a folder
 /// or registration there matches only ignoring case is refused: on a Mac's
 /// disk it is that other folder, and the login signed in would replace its
-/// login.
+/// login. So is a name that is another folder's account ID, which the login
+/// could never be registered under.
 async fn start<S>(
     profiles: &crate::provider_credential_profile::ProviderCredentialProfileRegistry<S>,
     request: StartBodyV1,
@@ -673,34 +674,42 @@ where
                 )
             })?,
         };
-        if let Some(alike) = in_use
-            .iter()
-            .find(|used| same_folder(used, name.as_str()) && *used != name.as_str())
-        {
-            let target = SignInTarget {
-                provider_id,
-                name,
-                registered_as: None,
-                joins_running,
-            };
-            return Ok(ProviderSignInV1::refused(
-                &target,
-                SignInFailureV1::new(
-                    "provider_sign_in_name_conflict",
-                    Some(format!("{alike} is in use there.")),
-                ),
-            ));
-        }
         let registered_as = profiles
             .registered_account(&provider_id, &name)
             .await
             .map_err(crate::provider_credential_profile_error)?;
+        let conflict = match in_use
+            .iter()
+            .find(|used| same_folder(used, name.as_str()) && *used != name.as_str())
+        {
+            Some(alike) => Some(format!(
+                "{alike} is in use there, and a disk that ignores case counts it as the same folder."
+            )),
+            None if registered_as.is_none()
+                && profiles
+                    .names_another_folder(&provider_id, &name)
+                    .await
+                    .map_err(crate::provider_credential_profile_error)? =>
+            {
+                Some(format!(
+                    "{} is already the account ID of another folder.",
+                    name.as_str()
+                ))
+            }
+            None => None,
+        };
         let target = SignInTarget {
             provider_id: provider_id.clone(),
             name,
             registered_as,
             joins_running,
         };
+        if let Some(reason) = conflict {
+            return Ok(ProviderSignInV1::refused(
+                &target,
+                SignInFailureV1::new("provider_sign_in_name_conflict", Some(reason)),
+            ));
+        }
         let started = profiles
             .sign_ins()
             .start(&target, now_ms, || {
