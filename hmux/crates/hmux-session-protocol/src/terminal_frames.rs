@@ -234,6 +234,14 @@ pub struct AgentApprovalDialog {
     /// it the dialog takes no answer but the person's own in the terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Box<AgentApprovalDialogDrawing>>,
+    /// The request is asked in this dialog alone, with options of its own,
+    /// such as Claude Code's plan review: it has nothing a surface could show
+    /// or answer. The Host follows the dialog, so the request is not taken for
+    /// the provider's notice of another, and projects the approval without
+    /// the request. Never with a drawing. Capability-gated: older Hosts
+    /// receive the approval without its request.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminal_only: bool,
 }
 
 /// What a dialog shows: a title under a full-width rule, the request between
@@ -272,6 +280,7 @@ impl fmt::Debug for AgentApprovalDialog {
             .debug_struct("AgentApprovalDialog")
             .field("name_len", &self.name.len())
             .field("drawing", &self.drawing)
+            .field("terminal_only", &self.terminal_only)
             .finish()
     }
 }
@@ -287,7 +296,8 @@ impl fmt::Debug for AgentApprovalDialogDrawing {
 }
 
 impl AgentApprovalDialog {
-    /// Bounded texts of one line each.
+    /// Bounded texts of one line each, and no drawing of a dialog that is the
+    /// whole request.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         is_dialog_text(&self.name)
@@ -295,7 +305,7 @@ impl AgentApprovalDialog {
             && self
                 .drawing
                 .as_ref()
-                .is_none_or(|drawing| drawing.is_valid())
+                .is_none_or(|drawing| !self.terminal_only && drawing.is_valid())
     }
 }
 
