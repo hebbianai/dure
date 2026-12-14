@@ -28,16 +28,18 @@ pub enum PersistentConnection {
     },
 }
 
-/// How long an SSH child that closed its output has to report how it ended.
+/// How long an SSH child that stopped taking or giving frames has to report
+/// how it ended.
 const ENDED_STATUS_WAIT: Duration = Duration::from_secs(1);
 
-/// The error for an SSH child that ended with `status`, when it is known: the
-/// gateway's own status for a replaced backend, or a failed connection.
-fn ssh_ended(
-    status: Option<ExitStatus>,
-    gateway: bool,
-    message: &str,
-) -> DureBackendTransportError {
+/// The error for an SSH child that stopped taking or giving frames, from how
+/// it ended once it says: the gateway's own status for a replaced backend, or
+/// a failed connection.
+async fn ssh_ended(child: &mut Child, gateway: bool, message: &str) -> DureBackendTransportError {
+    let status: Option<ExitStatus> = tokio::time::timeout(ENDED_STATUS_WAIT, child.wait())
+        .await
+        .ok()
+        .and_then(Result::ok);
     if gateway
         && status.and_then(|status| status.code()) == Some(BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1)
     {
@@ -47,14 +49,17 @@ fn ssh_ended(
     }
 }
 
-/// How `child` ended, once it has.
-fn ended_status(child: &mut Child) -> Result<Option<ExitStatus>, DureBackendTransportError> {
-    child.try_wait().map_err(|_| {
-        DureBackendTransportError::new(
-            "backend_transport_ssh_failed",
-            "the SSH backend process could not be observed",
-        )
-    })
+/// Whether `child` has ended.
+fn has_ended(child: &mut Child) -> Result<bool, DureBackendTransportError> {
+    child
+        .try_wait()
+        .map(|status| status.is_some())
+        .map_err(|_| {
+            DureBackendTransportError::new(
+                "backend_transport_ssh_failed",
+                "the SSH backend process could not be observed",
+            )
+        })
 }
 
 pub fn verify_local_backend_peer_uid(uid: u32) -> Result<(), DureBackendTransportError> {
@@ -244,25 +249,27 @@ impl PersistentConnection {
                 gateway,
                 ..
             } => {
-                if let Some(status) = ended_status(child)? {
-                    return Err(ssh_ended(
-                        Some(status),
-                        *gateway,
-                        "the SSH backend process exited",
-                    ));
+                if has_ended(child)? {
+                    return Err(ssh_ended(child, *gateway, "the SSH backend process exited").await);
                 }
-                stdin.write_all(request).await.map_err(|_| {
-                    DureBackendTransportError::new(
-                        "backend_transport_ssh_failed",
+                // A child that ends while the request goes out may say why.
+                if stdin.write_all(request).await.is_err() {
+                    return Err(ssh_ended(
+                        child,
+                        *gateway,
                         "the SSH backend request could not be written",
                     )
-                })?;
-                stdin.flush().await.map_err(|_| {
-                    DureBackendTransportError::new(
-                        "backend_transport_ssh_failed",
+                    .await);
+                }
+                if stdin.flush().await.is_err() {
+                    return Err(ssh_ended(
+                        child,
+                        *gateway,
                         "the SSH backend request could not be flushed",
                     )
-                })
+                    .await);
+                }
+                Ok(())
             }
         }
     }
@@ -277,12 +284,8 @@ impl PersistentConnection {
                 gateway,
                 ..
             } => {
-                if let Some(status) = ended_status(child)? {
-                    return Err(ssh_ended(
-                        Some(status),
-                        *gateway,
-                        "the SSH backend process exited",
-                    ));
+                if has_ended(child)? {
+                    return Err(ssh_ended(child, *gateway, "the SSH backend process exited").await);
                 }
                 match read_bounded_line(stdout).await {
                     Err(error)
@@ -291,16 +294,12 @@ impl PersistentConnection {
                             "backend_transport_eof" | "backend_transport_unavailable"
                         ) =>
                     {
-                        // Its output closed: wait briefly for how it ended.
-                        let status = tokio::time::timeout(ENDED_STATUS_WAIT, child.wait())
-                            .await
-                            .ok()
-                            .and_then(Result::ok);
                         Err(ssh_ended(
-                            status,
+                            child,
                             *gateway,
                             "the SSH backend connection ended unexpectedly",
-                        ))
+                        )
+                        .await)
                     }
                     read => read,
                 }

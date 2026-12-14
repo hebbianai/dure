@@ -39,7 +39,7 @@ describe("updating a backend", () => {
 			channel?.onmessage?.({ stage: "reboot" });
 			channel?.onmessage?.("install");
 			channel?.onmessage?.({ stage: "install" });
-			return { version: "0.2.121", previousVersion: "0.2.116" };
+			return { version: "0.2.121" };
 		});
 		const stages: unknown[] = [];
 		await expect(

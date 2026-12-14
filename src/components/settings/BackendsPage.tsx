@@ -63,8 +63,8 @@ export function BackendsPage() {
 
 interface RowLine {
 	readonly text: string;
-	/** The label of the link to the update steps, which also say how to add a
-	 * backend's profile again. */
+	/** The label of the link to the update steps, which also say how to pin
+	 * a backend's profile again. */
 	readonly link?: string;
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
 }

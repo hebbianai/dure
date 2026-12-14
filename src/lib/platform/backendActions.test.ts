@@ -14,16 +14,23 @@ import {
 	startBackendAction,
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 
 vi.mock("@/lib/ipc/dureBackendActions", () => ({
 	updateDureBackend: vi.fn(),
 	repinDureBackend: vi.fn(),
 }));
-vi.mock("@/lib/platform/backendCompatibilityStore", () => ({
-	BACKEND_WATCH_INTERVAL_MS: 60_000,
-	recheckBackends: vi.fn(),
-}));
+vi.mock("@/lib/platform/backendCompatibilityStore", async () => {
+	const { create } = await import("zustand");
+	return {
+		BACKEND_WATCH_INTERVAL_MS: 60_000,
+		recheckBackends: vi.fn(),
+		useBackendCompatibilityStore: create(() => ({
+			backends: [] as BackendStatus[],
+		})),
+	};
+});
 
 beforeEach(() => useBackendActionStore.setState({ runs: {} }));
 
@@ -301,6 +308,52 @@ describe("which action a backend offers", () => {
 		expect(offeredBackendAction(status("replaced"))).toBe("repin");
 		for (const kind of ["current", "unreachable", "checking"] as const)
 			expect(offeredBackendAction(status(kind))).toBeNull();
+	});
+});
+
+describe("ended runs", () => {
+	const replaced: BackendStatus = {
+		profileId: "vm-1",
+		remote,
+		kind: "replaced",
+	};
+	const watchReads = (backends: BackendStatus[]) =>
+		useBackendCompatibilityStore.setState({ backends });
+
+	it("are forgotten once the backend stands otherwise, so replaced again offers Re-pin anew", async () => {
+		watchReads([replaced]);
+		await startBackendAction(
+			replaced,
+			"repin",
+			async () => ({ kind: "done", version: null }),
+			vi.fn(),
+		);
+		watchReads([replaced]);
+		expect(run("vm-1")).toMatchObject({ phase: "done" });
+		watchReads([
+			{ profileId: "vm-1", remote, kind: "current", version: "0.2.124" },
+		]);
+		expect(run("vm-1")).toBeUndefined();
+		watchReads([replaced]);
+		expect(shownBackendAction(replaced, run("vm-1"))).toBeUndefined();
+	});
+
+	it("stay while under way, or while the backend still stands as it did", async () => {
+		const pending = pendingUpdate([]);
+		void startBackendAction(behind("vm-2"), "update", pending.update, vi.fn());
+		await startBackendAction(
+			behind("vm-3"),
+			"update",
+			async () => ({
+				kind: "refused",
+				code: "release_unavailable",
+				message: "",
+			}),
+			vi.fn(),
+		);
+		watchReads([behind("vm-3")]);
+		expect(run("vm-2")).toMatchObject({ phase: "running" });
+		expect(run("vm-3")).toMatchObject({ phase: "failed" });
 	});
 });
 

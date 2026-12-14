@@ -55,7 +55,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.repin.label": "Volver a fijar",
 	"settings.backends.repin.busy": "Fijando…",
 	"settings.backends.repin.starting": "Conectando con el backend que se ejecuta en su host…",
-	"settings.backends.repin.done": "Fijado al backend que se ejecuta en su host.",
+	"settings.backends.repin.done": "Fijado de nuevo al backend que se ejecuta en su host.",
 	"settings.backends.repin.failed.running": "Este backend ya se está actualizando o volviendo a fijar en otra ventana.",
 	"settings.backends.repin.failed.connection": "Falló la conexión con el host. Compruebe que esté encendido e inténtelo de nuevo.",
 	"settings.backends.repin.failed.noBackend": "Ningún backend de Dure respondió en el host. Inícielo allí e inténtelo de nuevo.",

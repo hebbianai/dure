@@ -339,8 +339,12 @@ impl DureBackendTransportState {
                 Ok(response) => response,
                 Err(error) => {
                     retire_connection(&mut cached).await;
+                    // A replaced backend answers a new connection the same way.
+                    let retry = attempt == 0
+                        && Instant::now() < deadline
+                        && error.code != BACKEND_REPLACED_CODE;
                     last_error = Some(error);
-                    if attempt == 0 && Instant::now() < deadline {
+                    if retry {
                         continue;
                     }
                     break;

@@ -55,7 +55,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.repin.label": "Épingler de nouveau",
 	"settings.backends.repin.busy": "Épinglage…",
 	"settings.backends.repin.starting": "Connexion au backend qui tourne sur son hôte…",
-	"settings.backends.repin.done": "Épinglé au backend qui tourne sur son hôte.",
+	"settings.backends.repin.done": "Épinglé de nouveau au backend qui tourne sur son hôte.",
 	"settings.backends.repin.failed.running": "Ce backend est déjà en cours de mise à jour ou d'épinglage dans une autre fenêtre.",
 	"settings.backends.repin.failed.connection": "La connexion à l'hôte a échoué. Vérifiez qu'il est allumé, puis réessayez.",
 	"settings.backends.repin.failed.noBackend": "Aucun backend Dure n'a répondu sur l'hôte. Démarrez-le là-bas, puis réessayez.",

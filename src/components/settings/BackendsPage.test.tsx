@@ -160,6 +160,35 @@ describe("BackendsPage", () => {
 		expect(row("lab")?.querySelector("[aria-busy]")).toBeNull();
 	});
 
+	it("offers Re-pin again when the backend is replaced once more", async () => {
+		vi.mocked(repinDureBackend).mockResolvedValue({
+			kind: "done",
+			version: null,
+		});
+		const replaced: BackendStatus = {
+			profileId: "lab",
+			remote,
+			kind: "replaced",
+		};
+		show([replaced]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Re-pin" }));
+		});
+		expect(row("lab")?.textContent).toContain("Pinned again");
+
+		act(() => {
+			useBackendCompatibilityStore.setState({
+				backends: [{ ...replaced, kind: "current", version: "0.2.117" }],
+			});
+		});
+		act(() => {
+			useBackendCompatibilityStore.setState({ backends: [replaced] });
+		});
+
+		expect(row("lab")?.textContent).not.toContain("Pinned again");
+		expect(screen.getByRole("button", { name: "Re-pin" })).toBeTruthy();
+	});
+
 	it("says so when no SSH backend is configured", () => {
 		show([]);
 		expect(screen.getByText("No SSH backends")).toBeTruthy();

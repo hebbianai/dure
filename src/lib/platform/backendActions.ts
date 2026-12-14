@@ -14,6 +14,7 @@ import {
 import {
 	BACKEND_WATCH_INTERVAL_MS,
 	recheckBackends,
+	useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 
@@ -172,6 +173,28 @@ function setRun(profileId: string, run: BackendActionRun) {
 		runs: { ...runs, [profileId]: run },
 	}));
 }
+
+/** Forgets each ended run once its backend stands otherwise than when the
+ * run started: its status speaks from then on, and a backend that comes back
+ * to that status later (replaced once more) offers its action anew. */
+function forgetRunsOvertaken(backends: readonly BackendStatus[]) {
+	useBackendActionStore.setState(({ runs }) => {
+		const kept = Object.entries(runs).filter(([profileId, run]) => {
+			if (run.phase === "running") return true;
+			const status = backends.find(
+				(backend) => backend.profileId === profileId,
+			);
+			return status !== undefined && backendStatusBasis(status) === run.basis;
+		});
+		return kept.length === Object.keys(runs).length
+			? {}
+			: { runs: Object.fromEntries(kept) };
+	});
+}
+
+useBackendCompatibilityStore.subscribe((state, previous) => {
+	if (state.backends !== previous.backends) forgetRunsOvertaken(state.backends);
+});
 
 /** Forgets `run`, unless another has taken its place since. */
 function dropRun(profileId: string, run: BackendActionRun) {
