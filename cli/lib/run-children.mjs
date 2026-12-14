@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  backendObservesRunConversations,
-  readRunConversation,
-  spawnParentFields,
-  validSpawnParentAgent,
-} from "./agent-spawn-query.mjs";
+import { backendObservesRunConversations, readRunConversation } from "./agent-spawn-query.mjs";
+import { spawnParentFields, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { validRunPage } from "./run-agent-selection.mjs";
 import { boundedString, decimal } from "./session-runtime-projection.mjs";

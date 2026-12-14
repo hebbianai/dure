@@ -3219,12 +3219,17 @@ describe("AgentChatSessionController", () => {
 });
 
 describe("input whose sender keeps its own text", () => {
-	const conflict = () =>
-		new DureBackendRequestError(
-			"agent_conversation_conflict",
-			"agent_conversation_conflict",
-			{ kind: "operation", disposition: "stale_generation" },
-		);
+	const refusal = (code: string) =>
+		new DureBackendRequestError(code, code, {
+			kind: "operation",
+			disposition: "terminal",
+		});
+	function running(): AgentTimelineReadV1 {
+		const page = read();
+		if (page.type !== "page") throw new Error("expected page");
+		page.page.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+		return page;
+	}
 	async function started(fixture: ReturnType<typeof client>) {
 		const controller = new AgentChatSessionController({
 			agentId: "agent-1",
@@ -3235,43 +3240,258 @@ describe("input whose sender keeps its own text", () => {
 		await settle();
 		return controller;
 	}
-	const startedInputs = (fixture: ReturnType<typeof client>) =>
+	const inputs = (write: (...args: never[]) => unknown) =>
 		vi
-			.mocked(fixture.transport.startTurn)
+			.mocked(write as DureAgentConversationClient["startTurn"])
 			.mock.calls.map(([request]) => request.input);
+	const written = (write: (...args: never[]) => unknown) =>
+		vi.mocked(write as DureAgentConversationClient["startTurn"]).mock
+			.calls[0]![0];
 
-	it("reports a refused send once and lets the next send through", async () => {
-		const fixture = client();
-		vi.mocked(fixture.transport.startTurn).mockRejectedValueOnce(conflict());
+	it("starts a turn while none runs and steers the running one", async () => {
+		const idle = client();
+		expect(await (await started(idle)).deliverFromSender("hello")).toBe("sent");
+		const busy = client(running());
+		expect(await (await started(busy)).deliverFromSender("also")).toBe(
+			"steered",
+		);
+		expect(written(busy.transport.steerTurn)).toMatchObject({
+			turnId: "turn-1",
+			input: "also",
+		});
+		for (const { transport } of [idle, busy]) {
+			expect(transport.inspectInput).not.toHaveBeenCalled();
+			expect(transport.enqueueTurn).not.toHaveBeenCalled();
+		}
+	});
+
+	it.each([
+		["a turn started under its new turn", read(), "startTurn"],
+		["the running turn ended under its steer", running(), "steerTurn"],
+	] as const)(
+		"is queued under its own IDs when %s",
+		async (_case, page, write) => {
+			const fixture = client(page);
+			vi.mocked(fixture.transport[write]).mockRejectedValueOnce(
+				refusal("agent_conversation_conflict"),
+			);
+			const controller = await started(fixture);
+
+			expect(await controller.deliverFromSender("first")).toBe("queued");
+			const refused = written(fixture.transport[write]);
+			expect(fixture.transport.inspectInput).toHaveBeenCalledWith(
+				expect.objectContaining({ clientMessageId: refused.clientMessageId }),
+				ROUTE_AUTHORITY,
+			);
+			const queued = written(fixture.transport.enqueueTurn);
+			expect(queued.input).toBe("first");
+			expect(queued.clientMessageId).not.toBe(refused.clientMessageId);
+			expect(queued.turnId).not.toBe(refused.turnId);
+			expect(
+				controller.getSnapshot().queuedMessages.map((input) => input.preview),
+			).toEqual(["first"]);
+			expect(controller.getSnapshot()).toMatchObject({
+				sending: false,
+				retryTurnAvailable: false,
+			});
+			expect(storedSubmissions.size).toBe(0);
+		},
+	);
+
+	it("is queued when its provider refused the steer because its turn had ended", async () => {
+		const fixture = client(running());
+		vi.mocked(fixture.transport.steerTurn).mockRejectedValueOnce(
+			refusal("agent_conversation_provider_failed"),
+		);
+		vi.mocked(fixture.transport.inspectInput).mockImplementationOnce(
+			async () => ({
+				kind: "turn",
+				intent: written(fixture.transport.steerTurn),
+				state: "failed",
+			}),
+		);
 		const controller = await started(fixture);
 
-		await expect(controller.send("first", "sender")).rejects.toMatchObject({
-			code: "agent_conversation_conflict",
+		expect(await controller.deliverFromSender("first")).toBe("queued");
+		expect(inputs(fixture.transport.enqueueTurn)).toEqual(["first"]);
+	});
+
+	it.each([
+		["new turn", read(), "startTurn"],
+		["steer", running(), "steerTurn"],
+	] as const)(
+		"is queued when the runtime is gone at its %s, and the session recovers it",
+		async (_case, page, write) => {
+			const fixture = client(page);
+			vi.mocked(fixture.transport[write]).mockRejectedValueOnce(
+				runtimeUnavailable(),
+			);
+			const controller = await started(fixture);
+			expect(fixture.transport.recover).not.toHaveBeenCalled();
+
+			expect(await controller.deliverFromSender("first")).toBe("queued");
+			expect(fixture.transport.inspectInput).not.toHaveBeenCalled();
+			expect(inputs(fixture.transport.enqueueTurn)).toEqual(["first"]);
+			await settle();
+			expect(fixture.transport.recover).toHaveBeenCalled();
+		},
+	);
+
+	it.each([
+		["accepted", "sent"],
+		["prepared", "agent_conversation_turn_unconfirmed"],
+		["uncertain", "agent_conversation_turn_unconfirmed"],
+	] as const)(
+		"reports a refused new turn the conversation kept as %s, without writing it again",
+		async (state, outcome) => {
+			const fixture = client();
+			vi.mocked(fixture.transport.startTurn).mockRejectedValueOnce(
+				refusal("agent_conversation_conflict"),
+			);
+			vi.mocked(fixture.transport.inspectInput).mockImplementationOnce(
+				async () => ({
+					kind: "turn",
+					intent: written(fixture.transport.startTurn),
+					state,
+				}),
+			);
+			const controller = await started(fixture);
+
+			const delivery = controller.deliverFromSender("first");
+			if (outcome === "sent") expect(await delivery).toBe("sent");
+			else await expect(delivery).rejects.toMatchObject({ code: outcome });
+			expect(fixture.transport.startTurn).toHaveBeenCalledTimes(1);
+			expect(fixture.transport.enqueueTurn).not.toHaveBeenCalled();
+		},
+	);
+
+	it("is unconfirmed, not queued, when what the conversation kept cannot be read", async () => {
+		const fixture = client(running());
+		vi.mocked(fixture.transport.steerTurn).mockRejectedValueOnce(
+			refusal("agent_conversation_conflict"),
+		);
+		vi.mocked(fixture.transport.inspectInput).mockRejectedValueOnce(
+			new Error("read failed"),
+		);
+		const controller = await started(fixture);
+
+		await expect(controller.deliverFromSender("first")).rejects.toMatchObject({
+			code: "agent_conversation_turn_unconfirmed",
 		});
+		expect(fixture.transport.enqueueTurn).not.toHaveBeenCalled();
+	});
+
+	it("reports any other refusal once, keeps nothing, and lets the next send through", async () => {
+		const fixture = client();
+		vi.mocked(fixture.transport.startTurn).mockRejectedValueOnce(
+			refusal("agent_conversation_store_failed"),
+		);
+		const controller = await started(fixture);
+
+		await expect(controller.deliverFromSender("first")).rejects.toMatchObject({
+			code: "agent_conversation_store_failed",
+		});
+		expect(fixture.transport.inspectInput).not.toHaveBeenCalled();
+		expect(fixture.transport.enqueueTurn).not.toHaveBeenCalled();
 		expect(controller.getSnapshot()).toMatchObject({
 			sending: false,
 			retryTurnAvailable: false,
 		});
 		expect(storedSubmissions.size).toBe(0);
 
-		await controller.send("second", "sender");
-		expect(startedInputs(fixture)).toEqual(["first", "second"]);
+		expect(await controller.deliverFromSender("second")).toBe("sent");
+		expect(inputs(fixture.transport.startTurn)).toEqual(["first", "second"]);
 	});
 
-	it("leaves nothing behind when the queue refuses it", async () => {
+	it("reports the queue's refusal and leaves nothing behind", async () => {
 		const fixture = client();
-		vi.mocked(fixture.transport.enqueueTurn).mockRejectedValueOnce(conflict());
+		vi.mocked(fixture.transport.startTurn).mockRejectedValueOnce(
+			refusal("agent_conversation_conflict"),
+		);
+		vi.mocked(fixture.transport.enqueueTurn).mockRejectedValueOnce(
+			refusal("agent_conversation_not_found"),
+		);
 		const controller = await started(fixture);
 
-		await expect(
-			controller.steerOrQueue("first", "sender"),
-		).rejects.toMatchObject({ code: "agent_conversation_conflict" });
+		await expect(controller.deliverFromSender("first")).rejects.toMatchObject({
+			code: "agent_conversation_not_found",
+		});
 		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
 		expect(storedSubmissions.size).toBe(0);
+	});
 
-		expect(await controller.steerOrQueue("second", "sender")).toBe("queued");
-		await controller.send("third", "sender");
-		expect(startedInputs(fixture)).toEqual(["third"]);
+	it("queues without steering again once the provider said it cannot take input mid-turn", async () => {
+		const fixture = client(running());
+		vi.mocked(fixture.transport.steerTurn).mockRejectedValueOnce(
+			refusal("agent_conversation_steer_unsupported"),
+		);
+		const controller = await started(fixture);
+
+		expect(await controller.deliverFromSender("first")).toBe("queued");
+		expect(await controller.deliverFromSender("second")).toBe("queued");
+		expect(fixture.transport.steerTurn).toHaveBeenCalledTimes(1);
+		expect(fixture.transport.inspectInput).not.toHaveBeenCalled();
+		expect(inputs(fixture.transport.enqueueTurn)).toEqual(["first", "second"]);
+	});
+
+	it("waits for the composer's send in flight, which goes first, and is queued behind its turn", async () => {
+		const fixture = client();
+		// The conversation admits one new turn; a second meets it running.
+		let running = false;
+		let admit = () => {};
+		vi.mocked(fixture.transport.startTurn)
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						admit = () => {
+							running = true;
+							resolve("accepted");
+						};
+					}),
+			)
+			.mockImplementation(async () => {
+				if (running) throw refusal("agent_conversation_conflict");
+				return "accepted";
+			});
+		const controller = await started(fixture);
+		const composer = controller.send("from the composer");
+		await settle();
+		const sender = controller.deliverFromSender("from dure send");
+		await settle();
+		expect(inputs(fixture.transport.startTurn)).toEqual(["from the composer"]);
+
+		admit();
+		await composer;
+		expect(await sender).toBe("queued");
+		expect(inputs(fixture.transport.startTurn)).toEqual([
+			"from the composer",
+			"from dure send",
+		]);
+		expect(inputs(fixture.transport.enqueueTurn)).toEqual(["from dure send"]);
+		expect(controller.getSnapshot()).toMatchObject({
+			sending: false,
+			retryTurnAvailable: false,
+		});
+		expect(storedSubmissions.size).toBe(0);
+	});
+
+	it("holds the composer back while its own new turn is written", async () => {
+		const fixture = client();
+		let admit = () => {};
+		vi.mocked(fixture.transport.startTurn).mockImplementationOnce(
+			() => new Promise((resolve) => (admit = () => resolve("accepted"))),
+		);
+		const controller = await started(fixture);
+		const sender = controller.deliverFromSender("from dure send");
+		await settle();
+		expect(controller.getSnapshot().sending).toBe(true);
+		await expect(controller.send("from the composer")).rejects.toThrow(
+			"agent_chat_turn_already_pending",
+		);
+
+		admit();
+		expect(await sender).toBe("sent");
+		expect(controller.getSnapshot().sending).toBe(false);
 	});
 
 	it("is not held back by a send the composer retains, which stays offered", async () => {
@@ -3285,8 +3505,8 @@ describe("input whose sender keeps its own text", () => {
 		);
 		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
 
-		await controller.send("from dure send", "sender");
-		expect(startedInputs(fixture)).toEqual([
+		expect(await controller.deliverFromSender("from dure send")).toBe("sent");
+		expect(inputs(fixture.transport.startTurn)).toEqual([
 			"from the composer",
 			"from dure send",
 		]);
@@ -3317,8 +3537,8 @@ describe("input whose sender keeps its own text", () => {
 		const controller = await started(fixture);
 		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
 
-		await controller.send("reviewed", "sender");
-		expect(startedInputs(fixture)).toEqual(["reviewed"]);
+		expect(await controller.deliverFromSender("reviewed")).toBe("sent");
+		expect(inputs(fixture.transport.startTurn)).toEqual(["reviewed"]);
 		expect(storedSubmissions.size).toBe(1);
 	});
 });

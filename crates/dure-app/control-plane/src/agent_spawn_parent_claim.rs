@@ -9,23 +9,10 @@ use dure_app::{
     AgentIdV1, AgentInteractionProfileV1, AgentRuntimeTransitionStore, AgentSpawnJournalReceiptV1,
     AgentSpawnParentAgentV1, AgentSpawnParentV1, AgentSpawnPreviewRequestV1, DomainStore,
 };
-use serde::Deserialize;
 
+use crate::ServiceState;
 use crate::agent_runtime_session_lookup::session_agent;
-use crate::{ServiceState, valid_token};
-
-/// What the caller knows about the agent starting a Run: its Agent, the exact
-/// Session it runs in, or both. `--parent NAME` names an Agent with the
-/// Session the client's Agent list shows; a terminal pane names only its own
-/// Session; a Chat agent's tool shell names only its Agent.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AgentSpawnParentClaimV1 {
-    #[serde(default)]
-    agent_id: Option<AgentIdV1>,
-    #[serde(default)]
-    session: Option<AgentSpawnParentV1>,
-}
+use crate::caller_agent_claim::CallerAgentClaimV1;
 
 /// The parent fields a Run's request records.
 pub(crate) struct ParentFields {
@@ -45,15 +32,18 @@ enum CurrentBinding {
     Unknown,
 }
 
-impl AgentSpawnParentClaimV1 {
+/// A Run's parent as its caller names it: `--parent NAME` names an Agent
+/// with the Session the client's Agent list shows; a terminal pane names only
+/// its own Session; a Chat agent's tool shell names only its Agent.
+pub(crate) type AgentSpawnParentClaimV1 = CallerAgentClaimV1;
+
+impl CallerAgentClaimV1 {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        let session_valid = self.session.as_ref().is_none_or(|session| {
-            valid_token(&session.session_id) && valid_token(&session.workspace_id)
-        });
-        if !session_valid || (self.agent_id.is_none() && self.session.is_none()) {
-            return Err("agent_spawn_request_invalid".into());
+        if self.is_valid() {
+            Ok(())
+        } else {
+            Err("agent_spawn_request_invalid".into())
         }
-        Ok(())
     }
 
     /// The claim as the plain fields record it, for an Agent the backend has

@@ -159,11 +159,17 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
       );
     });
   });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, resolve);
-  });
-  chmodSync(socketPath, 0o600);
+  const listen = async () => {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    chmodSync(socketPath, 0o600);
+  };
+  await listen();
   cleanups.push(() => new Promise((resolve) => server.close(resolve)));
   if (differentClientExecutable) {
     environment.DURE_CONTROL_PLANE_BIN = join(root, "client-control-plane");
@@ -183,6 +189,9 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
     requests,
     log,
     closeBackend: () => new Promise((resolve) => server.close(resolve)),
+    reopenBackend: listen,
+    serveLaunches: () => readFileSync(log, "utf8").split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line)).filter((args) => args[0] === "serve"),
     runCli: (...args) => execFileAsync(process.execPath, [cliPath, ...args], {
       env: environment,
       timeout: 10_000,
@@ -208,6 +217,19 @@ function recordOtherDeviceNumbers(state) {
     record[key] = String(BigInt(record[key]) + 1n);
   }
   state.writeDescriptor();
+}
+
+function optionValue(argv, option) {
+  const index = argv.indexOf(option);
+  return index === -1 ? undefined : argv[index + 1];
+}
+
+async function waitUntil(condition, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("condition not reached");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 describe("older CLI joining a newer local backend", () => {
@@ -531,6 +553,76 @@ describe("compatible same-build backend reuse", () => {
     expect(launches).toHaveLength(1);
     expect(launches[0]).toContain(state.descriptor.generation);
     expect(launches[0]).not.toContain("--staged");
+  }, 10_000);
+
+  // Many releases share one build id, so another installation of it may be an
+  // older release than the one recorded (#1724).
+  it.each([false, true])(
+    "restarts the recorded installation, never its own, when the owner does not answer (identical binary: %s)",
+    async (identicalClientExecutable) => {
+      const state = await fixture({
+        sameBuild: true,
+        differentClientExecutable: true,
+        identicalClientExecutable,
+        capabilities: CONTROL_PLANE_CAPABILITIES,
+      });
+      await state.closeBackend();
+      const before = readFileSync(state.descriptorPath);
+      // The bounded executable records serve and exits, as a control plane
+      // exits when the generation's process still holds its lock.
+      await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
+      const launches = state.serveLaunches();
+      expect(launches).toHaveLength(1);
+      expect(optionValue(launches[0], "--launch-executable"))
+        .toBe(state.descriptor.controlPlaneIdentity.executablePath);
+      expect(optionValue(launches[0], "--expected-generation")).toBe(state.descriptor.generation);
+      expect(launches[0]).not.toContain("--staged");
+      expect(existsSync(join(state.root, "backend", "replacement-intents"))).toBe(false);
+      expect(readFileSync(state.descriptorPath)).toEqual(before);
+    },
+    10_000,
+  );
+
+  it("joins a restarted owner that answered before this CLI read its new descriptor", async () => {
+    let published;
+    const state = await fixture({
+      sameBuild: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES,
+      // A restarted service publishes its descriptor before its first answer.
+      onRequest: ({ descriptor, writeDescriptor }) => {
+        if (!published || descriptor.processId === published.processId) return;
+        Object.assign(descriptor, published);
+        writeDescriptor();
+      },
+    });
+    const observed = structuredClone(state.descriptor);
+    await state.closeBackend();
+    recordOtherDeviceNumbers(state);
+    const selection = state.select();
+    await waitUntil(() => state.serveLaunches().length > 0);
+    published = { ...observed, processId: observed.processId + 1 };
+    await state.reopenBackend();
+    const selected = await selection;
+    expect(selected.profile.expected.generation).toBe(observed.generation);
+    expect(JSON.parse(readFileSync(state.descriptorPath, "utf8"))).toEqual(published);
+  }, 10_000);
+
+  it("joins a slow owner once it answers instead of replacing it", async () => {
+    const state = await fixture({
+      sameBuild: true,
+      differentClientExecutable: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES,
+    });
+    await state.closeBackend();
+    const before = readFileSync(state.descriptorPath);
+    const selection = state.select();
+    await waitUntil(() => state.serveLaunches().length > 0);
+    await state.reopenBackend();
+    const selected = await selection;
+    expect(selected.profile.expected.generation).toBe(state.descriptor.generation);
+    expect(state.serveLaunches()).toHaveLength(1);
+    expect(existsSync(join(state.root, "backend", "replacement-intents"))).toBe(false);
+    expect(readFileSync(state.descriptorPath)).toEqual(before);
   }, 10_000);
 
   it.each([
