@@ -184,6 +184,7 @@ mod tests {
             "phone_hub.start_over",
             "phone_hub.team_create",
             "phone_hub.team_seal",
+            "phone_hub.team_link",
             "phone_hub.team_list",
             "phone_hub.team_freeze",
             "phone_hub.team_unfreeze",
@@ -194,6 +195,8 @@ mod tests {
         // The app never turns the backend's hub off: removing a device is
         // the only off switch it offers.
         assert_eq!(super::operation_capability("phone_hub.disable"), None);
+        // A maintainer's, from the CLI: never the app's.
+        assert_eq!(super::operation_capability("phone_hub.team_trial"), None);
     }
 
     #[test]

@@ -183,3 +183,18 @@ describe("focusNotificationActivation", () => {
 		expect(unlisten).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("notification activation wiring", () => {
+	it("takes clicks on alerts in every window, for the window's whole life", () => {
+		const app = readFileSync(
+			fileURLToPath(new URL("../../App.tsx", import.meta.url)),
+			"utf8",
+		);
+		expect(app).toMatch(
+			/\n\s+useEffect\(\(\) => installNotificationActivationHandler\(\), \[\]\);\n/,
+		);
+		expect(app.match(/installNotificationActivationHandler\(/g)).toHaveLength(
+			1,
+		);
+	});
+});

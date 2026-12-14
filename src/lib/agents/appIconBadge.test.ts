@@ -127,12 +127,17 @@ describe("installAppIconBadge", () => {
 		stop();
 	});
 
-	it("clears the badge and stops following on cleanup", () => {
+	it("stops following on cleanup and leaves the badge to the window that keeps it next", () => {
 		const { setBadge, stop } = install();
 		setDisplayStates({ a: "blocked" });
 		stop();
 		setDisplayStates({ a: "blocked", b: "input" });
-		expect(setBadge.mock.calls).toEqual([[undefined], [1], [undefined]]);
+		useTeamUnread.setState({ count: 3 });
+		expect(setBadge.mock.calls).toEqual([[undefined], [1]]);
+		// The next keeper's first write lands whatever the badge shows.
+		const next = install();
+		expect(next.setBadge.mock.calls).toEqual([[5]]);
+		next.stop();
 	});
 
 	it("does nothing where the platform draws no count", () => {
