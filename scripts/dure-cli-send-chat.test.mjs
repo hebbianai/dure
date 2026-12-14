@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { ChatInputError, sendChatInput } from "../cli/lib/chat-input.mjs";
-import { STEER_REFUSED, binding, refusal, sendBackend } from "./fixtures/send-backend.mjs";
+import { STEER_REFUSED, binding, recordedRefusal, refusal, sendBackend } from "./fixtures/send-backend.mjs";
 
 afterEach(() => vi.restoreAllMocks());
 
 const RUNNING = { "agent_conversation.read": { read: { type: "page", page: { activeTurn: { turnId: "turn-9" } } } } };
+const CONFLICT = refusal("agent_conversation_conflict");
 const chatBackend = (answers) => sendBackend({ answers });
 
 const send = (f, overrides = {}) => sendChatInput({
@@ -38,6 +39,12 @@ describe("chat input through the backend's conversation", () => {
   it.each([
     ["a provider that cannot steer", { ...RUNNING, "agent_conversation.steer_turn": STEER_REFUSED }],
     ["a provider that exited", { "agent_conversation.start_turn": refusal("agent_conversation_runtime_unavailable") }],
+    // A turn starts or ends between the read that chose a new turn or a steer
+    // and the write; the queue starts the next turn (#1867).
+    ["a turn that started before the new turn was written", { "agent_conversation.start_turn": CONFLICT }],
+    ["a running turn that ended before the steer was written", { ...RUNNING, "agent_conversation.steer_turn": CONFLICT }],
+    ["a running turn its provider had already ended", { ...RUNNING, "agent_conversation.steer_turn":
+      recordedRefusal("agent_conversation_provider_failed", { state: "failed", providerReceipt: { errorCode: "turn_not_running" } }) }],
   ])("queues the message for %s, under IDs of its own", async (_case, answers) => {
     const f = chatBackend(answers);
     expect((await send(f)).receipt.delivery).toBe("queued");
@@ -50,7 +57,8 @@ describe("chat input through the backend's conversation", () => {
   });
 
   it("delivers a message once however often it is sent with the same key", async () => {
-    for (const answers of [{}, { ...RUNNING, "agent_conversation.steer_turn": STEER_REFUSED }]) {
+    for (const answers of [{}, { ...RUNNING, "agent_conversation.steer_turn": STEER_REFUSED },
+      { "agent_conversation.start_turn": CONFLICT }]) {
       const f = chatBackend(answers);
       const first = await send(f);
       const writes = f.writes().length;
@@ -90,12 +98,46 @@ describe("chat input through the backend's conversation", () => {
     expect(error.message).toContain("--idempotency-key key-1");
   });
 
+  it.each([
+    ["sent", "a turn it recorded as accepted", { state: "accepted" }],
+    ["chat_input_uncertain", "a turn the provider has not confirmed", { state: "prepared" }],
+  ])("reports %s when the backend refused a write after it recorded %s", async (outcome, _case, receipt) => {
+    const f = chatBackend({ "agent_conversation.start_turn": recordedRefusal("agent_conversation_conflict", receipt) });
+    const result = await send(f).catch((error) => error);
+    expect(result instanceof ChatInputError ? result.code : result.receipt.delivery).toBe(outcome);
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("does not report a refused write as nothing sent when what the conversation kept cannot be read", async () => {
+    let wrote = false;
+    const f = chatBackend({
+      "agent_conversation.start_turn": () => { wrote = true; return CONFLICT; },
+      "agent_conversation.inspect_input": () => (wrote ? new BackendTransportError("backend_transport_timeout") : { input: null }),
+    });
+    const error = await send(f).catch((caught) => caught);
+    expect(error.code).toBe("chat_input_uncertain");
+    expect(error.message).toContain("--idempotency-key key-1");
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("says nothing was sent when the queue refused the message too", async () => {
+    const error = await send(chatBackend({ "agent_conversation.start_turn": CONFLICT,
+      "agent_conversation.enqueue_turn": CONFLICT })).catch((caught) => caught);
+    expect(error.code).toBe("chat_input_refused");
+    expect(error.message).toBe("The backend refused the message to agent-chat (agent_conversation_conflict). Nothing was sent.");
+  });
+
   it("names the provider's reason when it did not take the message", async () => {
     const error = await send(chatBackend({ "agent_conversation.start_turn": (request) => ({ receipt: {
       intent: request.body, state: "failed", providerReceipt: { errorCode: "rate_limited", errorDetail: "try later" } } }) }))
       .catch((caught) => caught);
     expect(error.code).toBe("chat_input_failed");
     expect(error.message).toBe("agent-chat did not take the message (rate_limited: try later).");
+    const refused = await send(chatBackend({ "agent_conversation.start_turn": recordedRefusal(
+      "agent_conversation_provider_failed", { state: "failed", providerReceipt: { errorCode: "query_busy" } }) }))
+      .catch((caught) => caught);
+    expect(refused.code).toBe("chat_input_failed");
+    expect(refused.message).toBe("agent-chat did not take the message (query_busy).");
   });
 
   it("says nothing was sent when the backend refused the write", async () => {
