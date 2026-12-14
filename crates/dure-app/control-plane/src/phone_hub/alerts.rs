@@ -352,7 +352,7 @@ pub(crate) struct AlertOwner {
         not(test),
         expect(dead_code, reason = "PR 7c raises the first notice (#1246)")
     )]
-    notice_sends: tokio::sync::Semaphore,
+    notice_sends: Arc<tokio::sync::Semaphore>,
 }
 
 /// Where an episode stands before it is sent.

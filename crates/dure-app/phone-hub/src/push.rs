@@ -144,7 +144,8 @@ impl PushEvent {
         if self.session_id.is_none() || self.kind != PushKind::Done || !serves {
             self.reply = None;
         }
-        if self.kind != PushKind::Message {
+        // The service names a notice only beside its agent.
+        if self.session_id.is_none() || self.kind != PushKind::Message {
             self.notice = None;
         }
     }
@@ -964,6 +965,16 @@ mod tests {
         for kind in [PushKind::Approval, PushKind::Done, PushKind::Input] {
             assert!(signed(kind).get("notice").is_none(), "{kind:?}");
         }
+        let mut without_agent = PushEvent::new(
+            PushKind::Message,
+            "notify:n.1".into(),
+            None,
+            None,
+            None,
+            Some(notice.clone()),
+        );
+        without_agent.offer_only_answerable(None);
+        assert!(without_agent.notice.is_none());
     }
 
     #[test]
