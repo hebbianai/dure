@@ -307,10 +307,15 @@ pub struct ManagedRecoveryLaunchRequest {
     /// its backend; the screen does not send it.
     #[serde(skip)]
     account_moved: bool,
+    /// The provider features the launch turns on, which the app also asks
+    /// its backend.
+    #[serde(skip)]
+    launch_features: crate::launch_features::LaunchFeatures,
 }
 
 /// A recovery whose launch knows whether Dure moved its conversation to
-/// another account. [`HmuxManager::execute_recovery`] takes no other.
+/// another account and which features it turns on.
+/// [`HmuxManager::execute_recovery`] takes no other.
 pub struct LocalRecovery(RecoveryExecutionRequest);
 
 impl LocalRecovery {
@@ -319,6 +324,8 @@ impl LocalRecovery {
         mut request: RecoveryExecutionRequest,
     ) -> Self {
         if let Some(launch) = &mut request.managed_launch {
+            let launch_features =
+                crate::launch_features::turned_on(app, &request.recovery_id, &launch.provider_id);
             launch.account_moved = crate::conversation_account::moved(
                 app,
                 &request.recovery_id,
@@ -326,6 +333,7 @@ impl LocalRecovery {
                 request.conversation_id.as_deref(),
             )
             .await;
+            launch.launch_features = launch_features.await;
         }
         Self(request)
     }
@@ -1862,6 +1870,7 @@ mod tests {
             confirmed: true,
             managed_launch: Some(ManagedRecoveryLaunchRequest {
                 account_moved: false,
+                launch_features: Default::default(),
                 provider_id: "codex".into(),
                 permission_mode: PermissionMode::Default,
                 credential_id: None,
