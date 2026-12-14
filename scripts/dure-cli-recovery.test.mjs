@@ -235,9 +235,9 @@ const served = (usedPercent, resetsAtMs, capturedAtMs) => ({ usedPercent, resets
 
 /** One login's usage as the backend serves it. */
 function servedUsage({ capturedAtMs = null, fiveHour = null, weekly = null, modelWeekly = [],
-  otherWindows = [], credits = null, usageResetsAvailable = null, lastCheck = null }) {
-  return { capturedAtMs, fiveHour, weekly, modelWeekly, otherWindows, credits, usageResetsAvailable,
-    lastCheck };
+  otherWindows = [], resetWindows = [], credits = null, usageResetsAvailable = null, lastCheck = null }) {
+  return { capturedAtMs, fiveHour, weekly, modelWeekly, otherWindows, resetWindows, credits,
+    usageResetsAvailable, lastCheck };
 }
 
 function accountsCommand({ result, kind = "local", home, environment, args = [], provider = "claude",
@@ -304,7 +304,7 @@ test("get lists each login once with its local profile name, usage windows and r
         weekly: { usedPercent: 61.4, resetsAtMs: NOW + 99 * HOUR,
           pace: { percentPerHour: (61.4 * HOUR) / (4128 * MINUTE),
             fillsAtMs: NOW - 12 * MINUTE + Math.round((38.6 / ((61.4 * HOUR) / (4128 * MINUTE))) * HOUR) } },
-        modelWeekly: [], otherWindows: [],
+        modelWeekly: [], otherWindows: [], resetWindows: [],
         observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null },
       organization: null, agentRan: null },
     { referenceId: "acc-unmatched", aliasReferenceIds: [], credentialGeneration: "credential-v2-elsewhere",
@@ -371,8 +371,8 @@ test("each window's pace is measured from the reading that reported it", async (
   assert.equal(await human.run(), true);
   assert.deepEqual(human.output.join("\n").split("\n").slice(1, 4), [
     "  acc-fable  claude-fable  weekly 41% (resets in 2d 2h, 8.4%/day) · weekly Fable 5.1 100% (resets in 1d 2h) · " +
-      "weekly Opus 7% (reset time unknown) · seven_day_lantern 3% (resets in 2h) · observed 20m ago · " +
-      "check failed 5m ago (login expired)",
+      "weekly Opus 7% (reset time unknown) · another limit 3% (resets in 2h) · " +
+      "not checked for 20m (login expired; updates when this account is next used on this backend's host)",
     "  acc-busy   claude-busy   5h 64% (resets in 1h, 16%/h) · weekly 33% (resets in 4d 3h, 11%/day) · " +
       "weekly Fable 80% (resets in 4d 3h, 28%/day, full in 17h 2m) · observed 1m ago",
     "  acc-line   claude-line   weekly 12% (resets in 1d 6h, 2.1%/day) · observed 2m ago",
@@ -388,9 +388,80 @@ test("each window's pace is measured from the reading that reported it", async (
       { model: "Opus", usedPercent: 7, resetsAtMs: null, pace: null },
     ],
     otherWindows: [{ name: "seven_day_lantern", usedPercent: 3, resetsAtMs: NOW + 2 * HOUR, pace: null }],
+    resetWindows: [],
     observedAtMs: checked, credits: null, usageResetsAvailable: null,
     lastCheck: { checkedAtMs: NOW - 5 * MINUTE, error: "claude_usage_login_expired" },
   });
+});
+
+test("an expired login says when its windows reset and how long its usage has not been checked", async () => {
+  const { home, environment } = localAccountsFixture({
+    profiles: { "claude-idle": "credential-v2-idle", "claude-new": "credential-v2-new",
+      "claude-used": "credential-v2-used" },
+  });
+  const read = NOW - 4 * DAY;
+  const expired = { checkedAtMs: NOW - 5 * MINUTE, error: "claude_usage_login_expired" };
+  const reset = (kind, resetAtMs, name) => ({ kind, ...(name ? { name } : {}), resetAtMs, capturedAtMs: read });
+  const result = { schemaVersion: 1, policy: null, profiles: [
+    claudeProfile("acc-idle", "credential-v2-idle"), claudeProfile("acc-new", "credential-v2-new"),
+    claudeProfile("acc-used", "credential-v2-used"),
+  ], logins: [
+    // Every window reset since the reading; the weekly one stands for both.
+    { credentialGeneration: "credential-v2-idle", signedIn: true, usage: servedUsage({
+      capturedAtMs: read, lastCheck: expired, resetWindows: [
+        reset("fiveHour", read + 5 * HOUR), reset("weekly", NOW - 2 * HOUR),
+        reset("modelWeekly", NOW - 2 * HOUR, "Fable 5.1"), reset("other", NOW - 3 * HOUR, "seven_day_lantern"),
+        // Malformed entries are left out.
+        reset("modelWeekly", NOW - HOUR), reset("hourly", NOW - HOUR), { kind: "weekly" },
+      ] }) },
+    // The check never read this login.
+    { credentialGeneration: "credential-v2-new", signedIn: true, usage: servedUsage({ lastCheck: expired }) },
+    // A reading after the failed attempt shows the account was used since.
+    { credentialGeneration: "credential-v2-used", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW - MINUTE, weekly: served(12, NOW + 3 * DAY, NOW - MINUTE), lastCheck: expired }) },
+  ] };
+  const human = accountsCommand({ result, home, environment });
+  assert.equal(await human.run(), true);
+  assert.deepEqual(human.output.join("\n").split("\n").slice(1, 4), [
+    "  acc-idle  claude-idle  weekly limits reset 2h ago · another limit reset 3h ago · " +
+      "not checked for 4d (login expired; updates when this account is next used on this backend's host)",
+    "  acc-new   claude-new   usage unknown · not checked yet (login expired; updates when this account is next used on this backend's host)",
+    "  acc-used  claude-used  weekly 12% (resets in 3d, 3%/day) · observed 1m ago · check failed 5m ago (login expired)",
+  ]);
+  const json = accountsCommand({ result, home, environment, args: ["--json"] });
+  assert.equal(await json.run(), true);
+  assert.deepEqual(JSON.parse(json.output[0]).registeredAccounts[0].usage.resetWindows, [
+    { kind: "fiveHour", name: null, resetAtMs: read + 5 * HOUR },
+    { kind: "weekly", name: null, resetAtMs: NOW - 2 * HOUR },
+    { kind: "modelWeekly", name: "Fable 5.1", resetAtMs: NOW - 2 * HOUR },
+    { kind: "other", name: "seven_day_lantern", resetAtMs: NOW - 3 * HOUR },
+  ]);
+});
+
+test("a backend that predates the server's meter kinds never shows them as raw names", async () => {
+  const { home, environment } = localAccountsFixture({
+    profiles: { "claude-old": "credential-v2-old", "claude-rows": "credential-v2-rows" },
+  });
+  const result = { schemaVersion: 1, policy: null, profiles: [
+    claudeProfile("acc-old", "credential-v2-old"), claudeProfile("acc-rows", "credential-v2-rows"),
+  ], logins: [
+    // The response's own 5h report wins over the session row repeating it.
+    { credentialGeneration: "credential-v2-old", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW, fiveHour: served(21, NOW + HOUR, NOW),
+      otherWindows: [{ name: "session", ...served(22, NOW + HOUR, NOW) },
+        { name: "weekly_all", ...served(41, NOW + 2 * DAY, NOW) },
+        { name: "seven_day_lantern", ...served(3, NOW + 2 * HOUR, NOW) }] }) },
+    // Alone, the rows are the windows over every model.
+    { credentialGeneration: "credential-v2-rows", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW, otherWindows: [{ name: "weekly_all", ...served(41, NOW + 2 * DAY, NOW) }] }) },
+  ] };
+  const human = accountsCommand({ result, home, environment });
+  assert.equal(await human.run(), true);
+  const rows = human.output.join("\n").split("\n").slice(1, 3);
+  assert.equal(rows[0], "  acc-old   claude-old   5h 21% (resets in 1h, 5.3%/h) · weekly 41% (resets in 2d, 8.2%/day) · " +
+    "another limit 3% (resets in 2h) · observed <1m ago");
+  assert.equal(rows[1], "  acc-rows  claude-rows  weekly 41% (resets in 2d, 8.2%/day) · observed <1m ago");
+  assert.ok(!rows.join("").includes("weekly_all") && !rows.join("").includes("session"));
 });
 
 test("get shows how fast each window fills and when it fills before it resets", async () => {
@@ -415,7 +486,7 @@ test("get shows how fast each window fills and when it fills before it resets", 
   assert.equal(await human.run(), true);
   assert.deepEqual(human.output.join("\n").split("\n").slice(1, 3), [
     "  acc-busy   claude-busy   5h 10% (resets in 4h, 10%/h) · weekly 43% (resets in 6d, 43%/day, full in 1d 7h) · " +
-      "weekly Fable 90% (resets in 5d, 45%/day, full in 5h 20m) · seven_day_lantern 3% (resets in 2h) · " +
+      "weekly Fable 90% (resets in 5d, 45%/day, full in 5h 20m) · another limit 3% (resets in 2h) · " +
       "observed <1m ago",
     "  acc-stale  claude-stale  weekly 99% (resets in 1d, 33%/day, full by now) · observed 3d ago",
   ]);
@@ -456,7 +527,7 @@ test("a remote backend's usage and sign-in come from its host without this compu
       name: null, profileName: null, signedIn: false, usage: {
         fiveHour: { usedPercent: 5, resetsAtMs: NOW + 5 * HOUR - 10 * MINUTE, pace: null }, weekly: null,
         modelWeekly: [],
-        otherWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null },
+        otherWindows: [], resetWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null },
       organization: null, agentRan: null },
   ]);
   const human = accountsCommand({ result, kind: "ssh", home, environment });
@@ -534,7 +605,7 @@ test("unreadable or ambiguous markers and malformed observations leave the name 
     // Two directories claiming one generation are ambiguous.
     { referenceId: "acc-work", profileName: null, signedIn: true, usage: { fiveHour: null,
       weekly: { usedPercent: 30, resetsAtMs: null, pace: null }, modelWeekly: [], otherWindows: [],
-      observedAtMs: null, credits: null, usageResetsAvailable: null, lastCheck: null } },
+      resetWindows: [], observedAtMs: null, credits: null, usageResetsAvailable: null, lastCheck: null } },
   ]);
 });
 
@@ -615,7 +686,8 @@ test("the login the backend serves is presented as the control plane's test tabl
     return output.join("\n");
   };
   const usage = "weekly 40% " +
-    "(reset time unknown) · weekly Fable 100% (resets in 1m) · seven_day_lantern 3% (resets in 1m) · " +
+    "(reset time unknown) · weekly Fable 100% (resets in 1m) · another limit 3% (resets in 1m) · " +
+    "weekly Opus reset <1m ago · " +
     "unlimited credits · usage resets 1 · observed 1m ago · check failed <1m ago (rate limited)";
   // A backend that predates the organization boundary reports no organization.
   assert.equal((await run([])).split("\n")[1], `  acc-work  name unknown  signed out · ${usage}`);
@@ -628,6 +700,7 @@ test("the login the backend serves is presented as the control plane's test tabl
     fiveHour: null, weekly: { usedPercent: 40, resetsAtMs: null, pace: null },
     modelWeekly: [{ model: "Fable", usedPercent: 100, resetsAtMs: now + MINUTE, pace: null }],
     otherWindows: [{ name: "seven_day_lantern", usedPercent: 3, resetsAtMs: now + MINUTE, pace: null }],
+    resetWindows: [{ kind: "modelWeekly", name: "Opus", resetAtMs: now - 30_000 }],
     observedAtMs: now - MINUTE, credits: { unlimited: true, balance: null }, usageResetsAvailable: 1,
     lastCheck: { checkedAtMs: now, error: "claude_usage_rate_limited" } });
 });
@@ -700,10 +773,10 @@ test("codex usage explains a full weekly window that keeps working and a failed 
   const usage = JSON.parse(await run(["--json"])).registeredAccounts.map((account) => account.usage);
   assert.deepEqual(usage[0], { fiveHour: null,
     weekly: { usedPercent: 100, resetsAtMs: NOW + 110 * HOUR, pace: null },
-    modelWeekly: [], otherWindows: [],
+    modelWeekly: [], otherWindows: [], resetWindows: [],
     observedAtMs: read, credits: { unlimited: false, balance: 40147.943681 },
     usageResetsAvailable: 2, lastCheck: { checkedAtMs: read, error: null } });
   assert.deepEqual(usage[2], { fiveHour: null, weekly: null, modelWeekly: [], otherWindows: [],
-    observedAtMs: null, credits: null,
+    resetWindows: [], observedAtMs: null, credits: null,
     usageResetsAvailable: null, lastCheck: { checkedAtMs: NOW - 2 * MINUTE, error: "codex_usage_not_signed_in" } });
 });

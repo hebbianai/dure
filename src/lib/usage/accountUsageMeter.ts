@@ -13,7 +13,12 @@ import {
 	accountSnapshotForCredential,
 	applyClaudeSnapshot,
 	applyCodexSnapshot,
+	claudeResetWindows,
 	claudeSeparateMeters,
+	type ResetWindow,
+	shownResetWindows,
+	type UncheckedUsage,
+	uncheckedUsage,
 } from "@/lib/usage/accountUsageSnapshots";
 import {
 	claudeMeter,
@@ -41,18 +46,31 @@ const EMPTY_USAGE: ProviderUsage = {
 
 /** One account's limits for choosing between accounts: the general meter,
  * and the separate limits (a model's own budget) that are in use beside it.
- * A limit at 0% says nothing about which account to pick. */
+ * A limit at 0% says nothing about which account to pick. `resetWindows`
+ * are the last reading's windows that reset since, with no reading after
+ * them; `unchecked` says the account's usage is not read until it is next
+ * used. */
 export interface AccountUsageMeter extends CodexMeter {
 	separate: readonly NamedLimitMeter[];
+	resetWindows: readonly ResetWindow[];
+	unchecked: UncheckedUsage | null;
 }
 
 function accountMeter(
 	general: CodexMeter,
 	separate: readonly NamedLimitMeter[],
+	resets: readonly ResetWindow[] = [],
+	unchecked: UncheckedUsage | null = null,
 ): AccountUsageMeter {
 	return {
 		...general,
 		separate: separate.filter((limit) => (limit.pct ?? 0) > 0),
+		// The row's one general line shows the meter while it has a reading.
+		resetWindows: shownResetWindows(resets, {
+			fiveHour: general.pct != null,
+			weekly: general.pct != null,
+		}),
+		unchecked,
 	};
 }
 
@@ -103,6 +121,12 @@ export function claudeAccountMeter(
 	return accountMeter(
 		claudeMeter(observed.usage, nowSec),
 		claudeSeparateMeters(observed.snapshot, nowSec),
+		claudeResetWindows(
+			observed.snapshot,
+			nowSec,
+			observed.usage.usedPercentCapturedAt,
+		),
+		uncheckedUsage(observed.snapshot, observed.usage.usedPercentCapturedAt),
 	);
 }
 

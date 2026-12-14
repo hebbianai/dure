@@ -109,18 +109,51 @@ function namedWindows(windows, kind, key) {
   });
 }
 
+const RESET_KINDS = new Set(["fiveHour", "weekly", "modelWeekly", "other"]);
+
+/** The server's meter kinds for the 5-hour and weekly windows over every
+ * model. A backend that predates reading them serves such a row as a window
+ * Dure does not know. */
+const GENERAL_METER_KINDS = new Map([["session", "fiveHour"], ["weekly_all", "weekly"]]);
+
+/** The 5-hour and weekly windows, each once: the response's own report of a
+ * window wins over a row repeating it. */
+function generalWindows(usage) {
+  const general = { fiveHour: pacedWindow("fiveHour", usage.fiveHour), weekly: pacedWindow("weekly", usage.weekly) };
+  for (const window of Array.isArray(usage.otherWindows) ? usage.otherWindows : []) {
+    const kind = GENERAL_METER_KINDS.get(window?.name);
+    if (kind && !general[kind]) general[kind] = pacedWindow(kind, window);
+  }
+  return general;
+}
+
+/** The windows of the last reading that reset since with nothing newer read,
+ * each `{kind, name, resetAtMs}`: when it reset, never a share used. `name`
+ * is a model's or an unknown window's, null for the 5h and weekly windows. A
+ * backend that predates them serves none. */
+function resetWindows(windows) {
+  return (Array.isArray(windows) ? windows : []).flatMap((window) => {
+    const named = window?.kind === "modelWeekly" || window?.kind === "other";
+    if (!RESET_KINDS.has(window?.kind) || !Number.isSafeInteger(window.resetAtMs) ||
+        named !== (typeof window.name === "string" && window.name !== "")) return [];
+    return [{ kind: window.kind, name: named ? window.name : null, resetAtMs: window.resetAtMs }];
+  });
+}
+
 /** The backend's usage for one login. `modelWeekly` holds each model's own
- * weekly window and `otherWindows` the windows Dure does not know, by the
- * provider's name. Credits, usage resets and the latest check exist only
- * where the provider's collector records them. Null when nothing is known. */
+ * weekly window, `otherWindows` the windows Dure does not know, by the
+ * provider's name, and `resetWindows` those of the last reading that reset
+ * since. Credits, usage resets and the latest check exist only where the
+ * provider's collector records them. Null when nothing is known. */
 function usageSummary(usage) {
   if (!usage || typeof usage !== "object") return null;
   const { credits, lastCheck } = usage;
   return {
-    fiveHour: pacedWindow("fiveHour", usage.fiveHour),
-    weekly: pacedWindow("weekly", usage.weekly),
+    ...generalWindows(usage),
     modelWeekly: namedWindows(usage.modelWeekly, "modelWeekly", "model"),
-    otherWindows: namedWindows(usage.otherWindows, "other", "name"),
+    otherWindows: namedWindows(usage.otherWindows, "other", "name")
+      .filter(({ name }) => !GENERAL_METER_KINDS.has(name)),
+    resetWindows: resetWindows(usage.resetWindows),
     observedAtMs: safeInteger(usage.capturedAtMs),
     // An account past its window keeps working on purchased credits, so the
     // balance explains a full window that does not stop work.
@@ -261,15 +294,54 @@ function duration(ms) {
 const CHECK_FAILURES = {
   codex_usage_not_signed_in: "not signed in",
   claude_usage_not_signed_in: "not signed in",
-  // Claude Code renews its own login the next time the account is used.
   claude_usage_login_expired: "login expired",
   claude_usage_login_rejected: "login refused",
   claude_usage_rate_limited: "rate limited",
 };
 
-function formatCheckFailure({ checkedAtMs, error }, nowMs) {
-  const reason = CHECK_FAILURES[error] ?? (/^[a-z0-9_]{1,80}$/u.test(error) ? error : "error");
-  return `check failed ${duration(nowMs - checkedAtMs)} ago (${reason})`;
+/** Check failures that last until the provider renews the login, which
+ * Claude Code does the next time the account is used. */
+const UNTIL_NEXT_USE = new Set(["claude_usage_login_expired"]);
+
+/** How the latest check went: a failure that waits for the account's next
+ * use, while no reading since shows it used, says since when its usage was
+ * read; any other failure says when the check failed. */
+function formatCheck(usage, nowMs) {
+  const { lastCheck, observedAtMs } = usage;
+  const observed = observedAtMs === null ? [] : [`observed ${duration(nowMs - observedAtMs)} ago`];
+  if (!lastCheck?.error) return observed;
+  const reason = CHECK_FAILURES[lastCheck.error] ??
+    (/^[a-z0-9_]{1,80}$/u.test(lastCheck.error) ? lastCheck.error : "error");
+  if (UNTIL_NEXT_USE.has(lastCheck.error) && !(observedAtMs > lastCheck.checkedAtMs)) {
+    const since = observedAtMs === null ? "not checked yet" : `not checked for ${duration(nowMs - observedAtMs)}`;
+    return [`${since} (${reason}; updates when this account is next used on this backend's host)`];
+  }
+  return [...observed, `check failed ${duration(nowMs - lastCheck.checkedAtMs)} ago (${reason})`];
+}
+
+/** What a window Dure does not know reads as: the provider's name for it is
+ * an identifier, not a name to show. */
+const OTHER_WINDOW_LABEL = "another limit";
+
+const RESET_LABELS = { fiveHour: () => "5h", weekly: () => "weekly", modelWeekly: (name) => `weekly ${name}`,
+  other: () => OTHER_WINDOW_LABEL };
+
+/** When each window of the last reading reset, under the label its current
+ * reading would have; the weekly window alone once both general ones reset,
+ * since it is the budget an idle account waits on. Windows that reset at one
+ * moment fold into one entry ("weekly limits reset 2h ago"). */
+function formatResets(resets, nowMs) {
+  const weeklyReset = resets.some(({ kind }) => kind === "weekly");
+  const moments = new Map();
+  for (const reset of resets.filter(({ kind }) => !(kind === "fiveHour" && weeklyReset))) {
+    moments.set(reset.resetAtMs, [...(moments.get(reset.resetAtMs) ?? []), reset]);
+  }
+  return [...moments].map(([resetAtMs, together]) => {
+    const [only] = together;
+    const label = together.length === 1 ? RESET_LABELS[only.kind](only.name)
+      : together.every(({ kind }) => kind === "weekly" || kind === "modelWeekly") ? "weekly limits" : "limits";
+    return `${label} reset ${duration(nowMs - resetAtMs)} ago`;
+  });
 }
 
 /** The window's rate and, when that rate fills it before it resets, when. */
@@ -280,8 +352,9 @@ function formatPace(pace, kind, nowMs) {
   return [formatPaceRate(pace, kind), ...fill];
 }
 
-/** Lists only the windows the provider currently describes; a provider that
- * reports a weekly window alone has no 5h limit to show. */
+/** Lists the windows the provider currently describes, then those that reset
+ * since the last reading; a provider that reports a weekly window alone has
+ * no 5h limit to show. */
 function formatUsage(usage, nowMs) {
   if (!usage) return "usage unknown";
   const window = (label, kind, value) => {
@@ -291,15 +364,15 @@ function formatUsage(usage, nowMs) {
   };
   const windows = [["5h", "fiveHour", usage.fiveHour], ["weekly", "weekly", usage.weekly],
     ...(usage.modelWeekly ?? []).map((value) => [`weekly ${value.model}`, "modelWeekly", value]),
-    ...(usage.otherWindows ?? []).map((value) => [value.name, "other", value])]
-    .filter(([, , value]) => value).map(([label, kind, value]) => window(label, kind, value));
-  const { credits, usageResetsAvailable, lastCheck } = usage;
+    ...(usage.otherWindows ?? []).map((value) => [OTHER_WINDOW_LABEL, "other", value])]
+    .filter(([, , value]) => value).map(([label, kind, value]) => window(label, kind, value))
+    .concat(formatResets(usage.resetWindows ?? [], nowMs));
+  const { credits, usageResetsAvailable } = usage;
   return [...(windows.length ? windows : ["usage unknown"]),
     ...(credits?.unlimited ? ["unlimited credits"] : credits?.balance > 0
       ? [`credits ${credits.balance.toLocaleString("en-US", { maximumFractionDigits: 2 })}`] : []),
     ...(usageResetsAvailable > 0 ? [`usage resets ${usageResetsAvailable}`] : []),
-    ...(usage.observedAtMs === null ? [] : [`observed ${duration(nowMs - usage.observedAtMs)} ago`]),
-    ...(lastCheck?.error ? [formatCheckFailure(lastCheck, nowMs)] : [])]
+    ...formatCheck(usage, nowMs)]
     .join(" · ");
 }
 

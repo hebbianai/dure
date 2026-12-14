@@ -214,6 +214,15 @@ function laterOf(
 	return later;
 }
 
+/** Whether a later batch deleted, took down, purged or edited the message
+ * at `conversation` and `seq`. */
+export function messageChangedIn(
+	place: { conversation: ConversationId; seq: number },
+	watched: TeamWatched,
+): boolean {
+	return laterOf(place, watched) !== undefined;
+}
+
 /** An alert still waiting to go out, as a later applied batch leaves it:
  * as it was when the batch does not touch its message, as the message
  * reads now after an edit that still alerts, and nothing once the message
@@ -317,6 +326,14 @@ function noticeOf(alert: ChatAlert): ChatAlertNotice {
 	};
 }
 
+/** A notification, and the message whose text it shows when it shows one:
+ * an alert's own, or a summary of one conversation's newest. A summary of
+ * several conversations shows only how many. */
+export interface ShownNotice {
+	notice: ChatAlertNotice;
+	shows?: Pick<ChatAlert, "organization" | "conversation" | "seq">;
+}
+
 /** What a catch-up counts from the list, where it did not read. */
 export interface UncountedAlerts {
 	messages: number;
@@ -330,17 +347,26 @@ const NONE_UNCOUNTED: UncountedAlerts = { messages: 0, conversations: 0 };
  * notification at most, which also counts `rest`. */
 export function chatAlertNotices(
 	alerts: readonly ChatAlert[],
+	options: { together?: boolean; rest?: UncountedAlerts } = {},
+): ChatAlertNotice[] {
+	return shownNotices(alerts, options).map(({ notice }) => notice);
+}
+
+/** `chatAlertNotices`, each with the message whose text it shows. */
+export function shownNotices(
+	alerts: readonly ChatAlert[],
 	{
 		together = false,
 		rest = NONE_UNCOUNTED,
 	}: { together?: boolean; rest?: UncountedAlerts } = {},
-): ChatAlertNotice[] {
+): ShownNotice[] {
 	// A summary is named and opened by a message it tells of.
 	if (alerts.length === 0) return [];
 	const separate = together
 		? alerts.length <= 1 && rest.messages === 0
 		: alerts.length <= MAX_SEPARATE_ALERTS;
-	if (separate) return alerts.map(noticeOf);
+	if (separate)
+		return alerts.map((alert) => ({ notice: noticeOf(alert), shows: alert }));
 	const count = alerts.length + rest.messages;
 	const conversations =
 		new Set(
@@ -355,10 +381,12 @@ export function chatAlertNotices(
 		const last = alerts[alerts.length - 1];
 		return [
 			{
-				title: t("team.alert.summaryTitle"),
-				body: t("team.alert.summary", { count, conversations }),
-				eventId: summaryId(last),
-				opens: topLevel(placeOf(last)),
+				notice: {
+					title: t("team.alert.summaryTitle"),
+					body: t("team.alert.summary", { count, conversations }),
+					eventId: summaryId(last),
+					opens: topLevel(placeOf(last)),
+				},
 			},
 		];
 	}
@@ -372,10 +400,13 @@ export function chatAlertNotices(
 	const more = t("team.alert.summaryMore", { count: count - 1 });
 	return [
 		{
-			title,
-			body: `${body}\n${more}`,
-			eventId: summaryId(newest),
-			opens: topLevel(placeOf(newest)),
+			notice: {
+				title,
+				body: `${body}\n${more}`,
+				eventId: summaryId(newest),
+				opens: topLevel(placeOf(newest)),
+			},
+			shows: newest,
 		},
 	];
 }

@@ -25,7 +25,7 @@ import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, agentPlacement, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
@@ -1275,11 +1275,11 @@ function writeScreenRead({ text, notice }) {
   if (notice) process.stderr.write(`${notice}\n`);
 }
 
-/** The backend that owns a `dure send` target: an SSH Agent's host, or the
- * local backend for a local Agent or an exact local Session. */
+/** The backend that owns a `dure send` target: where the app's Agent list places
+ * it (an SSH Agent's host, a Chat agent's profile), else the local backend. */
 function sendTargetBackend(agent) {
-  const binding = typeof agent === "string" ? null : agent?.runtimeBinding;
-  return backendProfileQueryContext({ backendSpecified: true, backend: binding?.source === "ssh" ? binding.hostId : "local" });
+  const placed = agent && typeof agent === "object" ? agentPlacement(agent) : undefined;
+  return backendProfileQueryContext({ backendSpecified: true, backend: placed ?? APP_BACKEND_ID });
 }
 
 /** The Session the backend now binds to a registry Agent, when the app's
@@ -3290,8 +3290,8 @@ function cmdHooks(sub, opts) {
 // 함께 실어 UI 버튼이 그대로 실행할 수 있게 한다(단일 출처: CLI).
 
 /**
- * Native terminal launches of Claude and Codex need the managed integration
- * document (provider-runtime-integration.mjs). The control plane runs the same
+ * Native terminal launches need the managed integration document
+ * (provider-runtime-integration.mjs); doctor checks Claude's and Codex's. The control plane runs the same
  * check its preflight runs; null state means its control plane cannot run it.
  */
 async function terminalLaunchIntegrationDependency() {
@@ -3322,7 +3322,7 @@ async function terminalLaunchIntegrationDependency() {
     guidance:
       state === "unknown"
         ? "This CLI's control plane could not run the check."
-        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The backend publishes Claude's and Codex's when it starts; for other providers, open the Dure app on this host once.",
+        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The Dure app publishes it, and so does the backend when it starts on a host without the app.",
     details: (report?.providers ?? []).map((provider) => ({
       provider: provider.providerId,
       status: provider.status,

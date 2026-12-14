@@ -96,6 +96,7 @@ export function channelsSnapshot(
 				memoryBroken,
 				membershipConflict,
 				placeConflicts,
+				unchecked,
 				listed,
 				restored,
 				peopleOutOfDate,
@@ -106,6 +107,8 @@ export function channelsSnapshot(
 				// whoever created the workspace.
 				const owner = reader ? reader.kind === "person" && reader.role === "owner" : workspace.founded === true;
 				const leftOut = [...placeConflicts].some(([id, conflict]) => conflict.now && !listed.has(id));
+				// One a watch brought in since is listed, and shows.
+				const notShown = [...unchecked].some((id) => !listed.has(id));
 				return {
 					id: workspace.id,
 					name: workspace.name,
@@ -115,6 +118,7 @@ export function channelsSnapshot(
 					...(owner ? { owner: true as const } : {}),
 					...(membershipConflict ? { membershipConflict: true as const } : {}),
 					...(leftOut ? { leftOut: true as const } : {}),
+					...(notShown ? { unchecked: true as const } : {}),
 					...(restored ? { restored } : {}),
 					...(peopleOutOfDate ? { peopleOutOfDate } : {}),
 					...(restoreEnded ? { restoreEnded } : {}),

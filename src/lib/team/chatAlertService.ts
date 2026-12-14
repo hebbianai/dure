@@ -4,7 +4,11 @@
 // Every full window runs it; only that window sends, and only it catches
 // up on what came while the app was closed and keeps this computer's marks.
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
+import {
+	notifyPrefs,
+	systemNotify,
+	systemWithdraw,
+} from "@/lib/settings/notify";
 import { startChatAlertCatchUp } from "@/lib/team/chatAlertCatchUp";
 import {
 	pruneAlertMarks,
@@ -55,6 +59,7 @@ export function installChatAlerts(
 					windowLabel: getCurrentWebviewWindow().label,
 				},
 			}),
+		withdraw: (eventIds) => void systemWithdraw(eventIds),
 		sender: (organization, author) =>
 			senderName(store.getState().workspaces.get(organization), author),
 		readPeople: (organization) => void store.readPeople(organization),

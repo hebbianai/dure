@@ -37,7 +37,8 @@ and neither a new sign-in nor a usage reading since shows it signed in again,
 with the command that signs a local profile in again; and the usage the app
 there last observed:
 each limit window the provider reports, with its reset time (unknown until
-observed), and a failed latest check. A backend that predates this reports
+observed; a window Dure does not know reads "another limit"), and a failed
+latest check. A backend that predates this reports
 neither. For Claude that includes each model's own weekly window (such as
 "weekly Fable"); for Codex it adds the credit balance and available usage
 resets. A 5h or weekly window also shows its pace once a tenth of it has
@@ -47,7 +48,12 @@ Codex account about every 15 minutes while it runs, so a reading can trail
 recent work, and a Codex account past its window can keep working while it
 has credits. A Claude check reads the account's stored login and never renews
 it: past the login's expiry the check fails until Claude Code next uses that
-account, and the last reading stays.
+account on the backend's host, and the last reading stays. Its row then says
+how long the usage has not been checked, and the windows of the latest reading
+that have reset since say when ("weekly limits reset 2h ago"), never a share,
+since another device may have used the account: the weekly window alone once
+the 5h one reset too, and a model's own window only if it was in use. A
+backend that predates this reports no reset times.
 "No agent has run on this account through Dure yet" marks a login no agent on
 the backend ran on, as its records show: the provider may open there on a
 one-time notice (a new default or an offer) that waits for a person.
@@ -56,9 +62,11 @@ returns the policy, the registered profile handles and this summary as
 registeredAccounts, where signedIn is true, false (signed out) or null (not
 known), agentRan is true, false or null (a backend that predates it), and
 usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
-resetsAtMs, pace}) and otherWindows ({name, usedPercent, resetsAtMs, pace}),
-where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when the window
-resets first) or null. It also carries the backend's own logins list, each
+resetsAtMs, pace}), otherWindows ({name, usedPercent, resetsAtMs, pace}) and
+resetWindows ({kind, name, resetAtMs}: a window of the last reading that has
+reset since, kind fiveHour, weekly, modelWeekly or other, name its model or
+window name), where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when
+the window resets first) or null. It also carries the backend's own logins list, each
 window with the capturedAtMs of the reading it came from.
 Other results are JSON. accounts is an ordered array of {profile, name}; copy
 exact profiles from get --json.

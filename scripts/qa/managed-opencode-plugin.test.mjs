@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   applyOpenCodeEvent, claimOpenCodeReporter, createOpenCodeActivity, managedFence, nextOpenCodeReport,
-} from "../../src-tauri/resources/managed-opencode-state.mjs";
+} from "../../crates/dure-app/resources/managed-opencode-state.mjs";
 
 const environment = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
   "CHANNEL_EPOCH", "HOST_INSTANCE_ID", "TERMINAL_EPOCH"].map((key) => [`HMUX_${key}`, `fixture-${key}`]));
@@ -117,7 +117,7 @@ test("an incomplete Host fence cannot report", () => {
 function publishPlugin(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dure-opencode-plugin-"));
   t.after(() => fs.rmSync(directory, { recursive: true }));
-  const resources = fileURLToPath(new URL("../../src-tauri/resources/", import.meta.url));
+  const resources = fileURLToPath(new URL("../../crates/dure-app/resources/", import.meta.url));
   const reports = path.join(directory, "reports.jsonl");
   const fake = path.join(directory, "fake-runtime.cjs");
   fs.writeFileSync(fake, `const fs = require("node:fs");

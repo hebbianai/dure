@@ -669,8 +669,7 @@ kept. The branch always stays, and a wake restores a removed worktree at its pat
 
 A schedule occurrence starts on the provider's chat runtime when the provider
 has one on the backend's host, like a new agent under the app's Chat default;
-otherwise it is a terminal session, which needs the Dure app on that host
-unless the provider is Claude or Codex. A
+otherwise it is a terminal session. A
 chat-runtime occurrence has no terminal Session: `dure schedule runs` names the
 `dure runs show <operation-id>` command, and `dure transcript <agent-id>` reads
 it, and `dure schedule runs` shows whether its turn is working, idle, waiting on
@@ -1232,7 +1231,8 @@ With `--track` that input keeps a tracking file: the receipt names the input
 (`inputId`) and `receiptPath`, and `dure wait --message <receiptPath>` waits
 until a turn takes it up, or fails with `wait_message_dropped` when the
 conversation's queue or the provider dropped it. A turn that ended failed
-first leaves it unknown (`wait_message_turn_ended`).
+first leaves it unknown (`wait_message_turn_ended`). A Chat agent the app lists
+takes `--track` the same way, through the backend the app's list places it on.
 
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Agent it runs for: `[dure send · from AGENT]` in an Agent's managed
@@ -1285,8 +1285,8 @@ provider commands such as `/compact` are refused for it, a target without an
 inbox refuses, and nothing falls back to terminal input. The Run records the
 choice (`sendDelivery` in `dure runs list/show --json` and the receipt's
 summary); nothing changes it later, and the person still types in the terminal.
-Before a send without `--track` the CLI reads the target's Run records from its
-backend, and if it cannot, it sends nothing. `dure send-keys` still writes keys.
+Before a send without `--track`, and before any send to a Chat agent, the CLI
+reads the target's Run records from its backend, and if it cannot, it sends nothing. `dure send-keys` still writes keys.
 
 A terminal connection failure does not prove the session exited. If `dure client
 pane state <pane-id> --json` offers `reconnect`, invoke `dure client pane act

@@ -732,6 +732,18 @@ impl HubConversationImageResult {
     }
 }
 
+/// One document of a server's answer to a message's pictures attached as
+/// files (the Hmux mobile gateway's per-record request, #1749): the reference
+/// line a picture stands on, beside its answer. A refusal of the whole
+/// request is one document with no line.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AttachedPictureAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
+    #[serde(flatten)]
+    pub answer: HubConversationImageResult,
+}
+
 /// How many entries a request's `limit` asks for.
 #[must_use]
 pub fn effective_limit(limit: Option<u32>) -> usize {
@@ -1084,6 +1096,36 @@ mod tests {
             history_complete: true,
             cursor: cursor(),
         }
+    }
+
+    /// A server's answer to a message's attached pictures keys each by its
+    /// line; a refusal of the whole request names none.
+    #[test]
+    fn an_attached_picture_answer_carries_its_line() {
+        let shown = AttachedPictureAnswer {
+            index: Some(2),
+            answer: HubConversationImageResult::image("image/png", "iVBORw0KGgo="),
+        };
+        let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(json["index"], 2);
+        assert_eq!(json["outcome"], "image");
+        assert_eq!(
+            serde_json::from_value::<AttachedPictureAnswer>(json).unwrap(),
+            shown
+        );
+        let refused = AttachedPictureAnswer {
+            index: None,
+            answer: HubConversationImageResult::refused(
+                ConversationRefusal::IdentityChanged,
+                "moved",
+            ),
+        };
+        let json = serde_json::to_value(&refused).unwrap();
+        assert!(json.get("index").is_none());
+        assert_eq!(
+            serde_json::from_value::<AttachedPictureAnswer>(json).unwrap(),
+            refused
+        );
     }
 
     #[test]

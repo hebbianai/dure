@@ -6,7 +6,7 @@ import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
-import { findUnlistedTarget, sendToUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
+import { findUnlistedTarget, sendThroughBackend } from "../cli/lib/send-unlisted-target.mjs";
 import { SHOW, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
 
 const homes = [];
@@ -36,7 +36,7 @@ function headless({ agents = {}, runs = [], ...rest } = {}) {
   });
 }
 
-/** findUnlistedTarget, then sendToUnlistedTarget, as dure send runs them,
+/** findUnlistedTarget, then sendThroughBackend, as dure send runs them,
  * with a recording exact-Session writer. */
 async function unlisted(target, args = [], f = headless(), environment = {}) {
   const sendExactSession = vi.fn(async (sessionId, _text, opts) =>
@@ -45,7 +45,7 @@ async function unlisted(target, args = [], f = headless(), environment = {}) {
   const scope = { backend: f.backend, requestBackend: f.requestBackend };
   const found = await findUnlistedTarget(target, opts, { ...scope, environment });
   if (found.refusal) return { refusal: found.refusal, sendExactSession, f };
-  const sent = await sendToUnlistedTarget(found.agent, "hello", opts, { ...scope, sendExactSession });
+  const sent = await sendThroughBackend(found.agent, "hello", opts, { ...scope, sendExactSession });
   return { ...sent, sendExactSession, f };
 }
 
@@ -371,7 +371,7 @@ describe("dure send to a Session that the app's Agent list does not name", () =>
   it("leaves an exact Session's own failure to the exact-Session writer, which reported it", async () => {
     const exit = new Error("command exited with status 1");
     const sendExactSession = vi.fn(async () => { throw exit; });
-    await expect(sendToUnlistedTarget("session-plain", "hello", parseOpts(["hello"]), { sendExactSession }))
+    await expect(sendThroughBackend("session-plain", "hello", parseOpts(["hello"]), { sendExactSession }))
       .rejects.toBe(exit);
   });
 
