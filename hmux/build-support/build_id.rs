@@ -57,7 +57,17 @@ fn rerun_if_sources_change() {
     }
     for git_path in ["HEAD", "index", "packed-refs"] {
         if let Some(path) = git_output(&["rev-parse", "--git-path", git_path]) {
-            println!("cargo:rerun-if-changed={path}");
+            // Cargo reruns a build script, and rebuilds its crate, on every build
+            // while a watched file is missing. A checkout made by fetching, as CI's
+            // is, has no packed-refs; git writes one only to pack refs, which moves
+            // no commit.
+            if git_path != "packed-refs"
+                || std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(&path)
+                    .exists()
+            {
+                println!("cargo:rerun-if-changed={path}");
+            }
         }
     }
     if let Some(reference) = git_output(&["symbolic-ref", "-q", "HEAD"]) {
