@@ -3,17 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { HOSTED_MACOS_JOBS, RUST_JOB_SCOPES } from "../public-ci.mjs";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
-import {
-  MACOS_EVERYWHERE_LABEL,
-  MACOS_LABEL,
-  MACOS_MODULE_FILES,
-  MACOS_SIGNING_PATHS,
-  macosRequest,
-  onlyMacCanCheck,
-} from "./pull-request-macos-checks.mjs";
-import { classifyChangedPaths } from "./push-gate-scope.mjs";
+import { MACOS_EVERYWHERE_LABEL, MACOS_LABEL, macosRequest } from "./pull-request-macos-checks.mjs";
 import { declaredModules, moduleFiles } from "./rust-module-conditions.mjs";
 import { particularToWindows } from "./windows-installer-paths.mjs";
 
@@ -25,10 +16,6 @@ const tracked = execFileSync("git", ["ls-files", "-z"], {
   maxBuffer: 32 * 1024 * 1024,
 }).split("\0").filter((path) => path && existsSync(join(root, path)));
 const read = (path) => readFileSync(join(root, path), "utf8");
-const checkedOnMacos = (path) => {
-  const scopes = classifyChangedPaths([path]);
-  return HOSTED_MACOS_JOBS.some((job) => RUST_JOB_SCOPES[job].some((scope) => scopes.includes(scope)));
-};
 
 /**
  * The Rust files that are, or contain, a module whose every declaration meets
@@ -62,60 +49,6 @@ function filesWithModulesOnlyFor(only) {
   }
   return [...new Set([...gated, ...containing])].sort();
 }
-
-describe("what only a Mac can check", () => {
-  it("lists every Rust file with a module that exists only in a macOS build", () => {
-    const files = filesWithModulesOnlyFor(/^(?!.*"linux").*(?<!not\()target_os = "macos"/).filter(checkedOnMacos);
-    // A new one belongs in MACOS_MODULE_FILES, or its pull requests never see a Mac.
-    expect(files).toEqual([...MACOS_MODULE_FILES]);
-    expect(files.length).toBeGreaterThan(5);
-  });
-
-  it("lists every script that signs, notarizes or verifies the macOS app", () => {
-    const tools = /\b(?:codesign|notarytool|stapler|spctl|security (?:import|create-keychain|find-identity))\b/;
-    const scripts = tracked.filter(
-      (path) => /^scripts\/(?!qa\/)[^ ]+\.(?:mjs|sh)$/.test(path) && !/\.test\.mjs$|\/ios-/.test(path) && tools.test(read(path)),
-    );
-    expect(scripts.filter((path) => !onlyMacCanCheck(path))).toEqual([]);
-    for (const path of MACOS_SIGNING_PATHS) expect(existsSync(join(root, path)), path).toBe(true);
-  });
-
-  it("covers native sources, entitlements, the release and the Ghostty pin", () => {
-    const pin = read("scripts/ensure-ghostty-vt-proof.mjs").match(/GHOSTTY_SOURCE_SHA256 =\s*"([0-9a-f]{64})"/)[1];
-    const pinned = tracked.filter((path) => /\.(?:mjs|rs|zig|toml|sh|yml)$/.test(path) && read(path).includes(pin));
-    expect(pinned.length).toBeGreaterThan(1);
-    const native = tracked.filter((path) => /\.(?:c|entitlements|h|m|mm|swift)$/.test(path) && checkedOnMacos(path) && !path.startsWith("mobile/"));
-    expect(native.length).toBeGreaterThan(0);
-    for (const path of [
-      ...pinned,
-      ...native,
-      "src-tauri/dure.entitlements",
-      ".github/workflows/release.yml",
-      ".github/workflows/release-build-rehearsal.yml",
-      "scripts/release-public.mjs",
-      "scripts/lib/release-gate.mjs",
-    ]) {
-      expect(onlyMacCanCheck(path), path).toBe(true);
-    }
-  });
-
-  it("leaves everything else to the merge queue", () => {
-    for (const path of [
-      "src-tauri/src/lib.rs",
-      "src-tauri/src/durable_window_exit.rs",
-      "hmux/crates/hmux-host/src/lib.rs",
-      "hmux/Cargo.lock",
-      "crates/dure-app/src/lib.rs",
-      ".github/workflows/public-repository.yml",
-      "scripts/release-gate.test.mjs",
-      // The iOS app, which no check here builds.
-      "mobile/src-tauri/gen/apple/Sources/dure-mobile/main.mm",
-      "mobile/src-tauri/gen/apple/dure-mobile_iOS/dure-mobile_iOS.entitlements",
-    ]) {
-      expect(onlyMacCanCheck(path), path).toBe(false);
-    }
-  });
-});
 
 describe("what is particular to Windows", () => {
   it("covers every Rust file with a module that exists only in a Windows build", () => {

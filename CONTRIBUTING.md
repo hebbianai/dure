@@ -463,16 +463,16 @@ formatting check and lints without a Mac, except for code that only macOS builds
 and what links the Ghostty core. It also reports what only Linux sees: mark code
 that only macOS uses with
 `#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
-with `#[cfg(target_os = "macos")]`. A pull request runs its macOS checks itself
-when it changes [what only a Mac can
-check](scripts/lib/pull-request-macos-checks.mjs): Rust files with a module that
-exists only in a macOS build, native sources, entitlements, signing and release
-files, and the pinned Ghostty core. This decides only where the selected macOS
-checks run; a change that selects none still runs none. To ask for the macOS
-checks otherwise, set the label `ci: macos` before the next push, or run
+with `#[cfg(target_os = "macos")]`. This holds for every pull request, also one
+that changes code only macOS builds: its queue entry runs the macOS checks
+before it reaches `main`, so they run once instead of on the pull request and
+again in the queue. When a change is particular to macOS and you need that
+signal before queueing, set the label `ci: macos` before the next push, or run
 `gh workflow run public-repository.yml --ref <branch>`, which runs every check
-on the branch. Every other event runs all the checks it selects, and only those
-runs count as evidence for a commit of `main`. Maintainers can [switch this
+on the branch. Either waits for a free Mac behind the merge queue. The label
+decides only where the selected macOS checks run; a change that selects none
+still runs none. Every other event runs all the checks it selects, and only
+those runs count as evidence for a commit of `main`. Maintainers can [switch this
 off](docs/maintainers/ci-switches.md) without a merge.
 
 **Run the local gate on a Mac before a change in `src-tauri` or `hmux` is
