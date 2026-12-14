@@ -129,6 +129,7 @@ fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() 
             provider_conversation_ref: None,
             conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: &BTreeSet::new(),
         })
     };
     assert_eq!(
