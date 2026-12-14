@@ -1,6 +1,6 @@
 //! Headless entry points reuse transition admission, fenced stop, and recovery.
 use super::*;
-use dure_app::AgentRuntimeTransitionWakeRequestV1;
+use dure_app::{AgentQueuedTurnStore, AgentRuntimeTransitionWakeRequestV1};
 
 pub(crate) mod idle;
 pub(crate) mod idle_checkpoint;
@@ -214,17 +214,13 @@ pub(crate) async fn wake(
         b"dure-agent-runtime-wake-attempt/v1\0",
         &[canonical.as_bytes(), attempt_id.as_bytes()],
     )?;
-    let authorization = state
-        .store
-        .authorize_agent_runtime_transition_wake(&AgentRuntimeTransitionWakeRequestV1 {
-            schema_version: body.schema_version,
-            operation_id: body.operation_id,
-            expected_journal_revision: body.expected_journal_revision,
-            wake_operation_id,
-            woken_at_ms: clock_at_least(current.updated_at_ms)?,
-        })
-        .await
-        .map_err(store_error)?;
+    let authorization = authorize_wake_locked(
+        state,
+        &current,
+        body.expected_journal_revision,
+        wake_operation_id,
+    )
+    .await?;
     if let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(transition) = authorization {
         state.agent_runtime_recovery_wake.notify_one();
         drive_outcome(drive_locked(state, transition).await?)?;
@@ -232,4 +228,67 @@ pub(crate) async fn wake(
     inspect_projection_locked(state, body.agent_id)
         .await
         .map_err(Into::into)
+}
+
+/// The transition runtime recovery drives for an Agent, held under its lock.
+/// A dormant Chat runtime whose conversation holds queued input is woken
+/// where it stopped, as `wake` does when a person asks, so that input starts
+/// once its provider runs again: whoever queued it, such as `dure send`
+/// through the app, the composer or a Message the backend writes, like a
+/// child's result (#2071). Any other transition is returned as it is; a
+/// dormant runtime nobody gave input to stays asleep.
+pub(crate) async fn wake_for_queued_input(
+    state: &ServiceState,
+    transition: AgentRuntimeTransitionRecordV1,
+) -> Result<AgentRuntimeTransitionRecordV1, String> {
+    let Some(conversation) = transition.dormant_conversation() else {
+        return Ok(transition);
+    };
+    if !state
+        .store
+        .has_queued_agent_turns(&conversation.interaction_session_id)
+        .await
+        .map_err(store_error)?
+    {
+        return Ok(transition);
+    }
+    // One wake for each sleep: a retry after a lost answer replays it.
+    let (wake_operation_id, _) = runtime_operation_identity(
+        b"dure-agent-runtime-queued-input-wake/v1\0",
+        &[
+            transition.intent.operation_id.as_str().as_bytes(),
+            &transition.journal_revision.to_be_bytes(),
+        ],
+    )?;
+    let (AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken)
+    | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(woken)) = authorize_wake_locked(
+        state,
+        &transition,
+        transition.journal_revision,
+        wake_operation_id,
+    )
+    .await?;
+    Ok(woken)
+}
+
+/// Records in `current`'s journal, at `expected_journal_revision`, that
+/// `wake_operation_id` wakes its dormant runtime. The journal refuses a
+/// runtime that is no longer that dormant one.
+async fn authorize_wake_locked(
+    state: &ServiceState,
+    current: &AgentRuntimeTransitionRecordV1,
+    expected_journal_revision: i64,
+    wake_operation_id: OperationIdV1,
+) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, String> {
+    state
+        .store
+        .authorize_agent_runtime_transition_wake(&AgentRuntimeTransitionWakeRequestV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            operation_id: current.intent.operation_id.clone(),
+            expected_journal_revision,
+            wake_operation_id,
+            woken_at_ms: clock_at_least(current.updated_at_ms)?,
+        })
+        .await
+        .map_err(store_error)
 }
