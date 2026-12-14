@@ -143,7 +143,12 @@ impl HubStoreError {
 /// 없으면 빈 문서. "아직 아무것도 없음" 은 오류가 아니다. Each computer's
 /// token comes from the credential store, unless the file still holds it.
 pub fn load(path: &Path) -> Result<HubDocument, HubStoreError> {
-    load_with(path, credential_store::platform())
+    load_with(path, token_store())
+}
+
+/// The store computers' tokens are kept in, where this app has one.
+fn token_store() -> Option<&'static dyn CredentialStore> {
+    credential_store::platform(CredentialKind::ComputerToken)
 }
 
 fn load_with(
@@ -190,7 +195,7 @@ fn read_file(path: &Path) -> Result<HubDocument, HubStoreError> {
 /// once the file is saved, the store keeps no token of a computer it no
 /// longer lists.
 pub fn save(path: &Path, document: &HubDocument) -> Result<(), HubStoreError> {
-    save_with(path, document, credential_store::platform())
+    save_with(path, document, token_store())
 }
 
 fn save_with(
@@ -218,36 +223,50 @@ fn save_with(
     }
     write_file(path, &written)?;
     if let Some(store) = store {
-        if let Ok(names) = store.names(CredentialKind::ComputerToken) {
-            for name in names
-                .iter()
-                .filter(|name| !document.hubs.iter().any(|row| &row.id == *name))
-            {
-                // One left behind goes at the next save.
-                let _ = store.remove(CredentialKind::ComputerToken, name);
-            }
-        }
+        // One left behind goes at the next save, or the next start.
+        let _ = sweep(store, document);
     }
     Ok(())
 }
 
-/// Move the tokens an older build wrote in the file into the credential
-/// store, at the first start with one. A token stays in the file until the
-/// store gives it back the same.
+/// Remove the tokens of computers `document` no longer lists.
+fn sweep(store: &dyn CredentialStore, document: &HubDocument) -> Result<(), HubStoreError> {
+    let names = store
+        .names(CredentialKind::ComputerToken)
+        .map_err(|error| HubStoreError::Io(io::Error::other(error.to_string())))?;
+    let mut outcome = Ok(());
+    for name in names
+        .iter()
+        .filter(|name| !document.hubs.iter().any(|row| &row.id == *name))
+    {
+        outcome = outcome.and(
+            store
+                .remove(CredentialKind::ComputerToken, name)
+                .map_err(|error| HubStoreError::Io(io::Error::other(error.to_string()))),
+        );
+    }
+    outcome
+}
+
+/// At start, with a credential store: move the tokens an older build wrote
+/// in the file into it, and remove the tokens of computers the file no
+/// longer lists. A token stays in the file until the store gives it back the
+/// same. No file sweeps nothing: it says nothing about which computers are
+/// paired, and a reset and a fresh install clear the store themselves.
 pub fn move_tokens(path: &Path) -> Result<(), HubStoreError> {
-    move_tokens_with(path, credential_store::platform())
+    move_tokens_with(path, token_store())
 }
 
 fn move_tokens_with(path: &Path, store: Option<&dyn CredentialStore>) -> Result<(), HubStoreError> {
     let Some(store) = store else {
         return Ok(());
     };
-    if read_file(path)?
-        .hubs
-        .iter()
-        .all(|entry| entry.token.is_empty())
-    {
+    if !path.exists() {
         return Ok(());
+    }
+    let listed = read_file(path)?;
+    if listed.hubs.iter().all(|entry| entry.token.is_empty()) {
+        return sweep(store, &listed);
     }
     save_with(path, &load_with(path, Some(store))?, Some(store))
 }
@@ -593,6 +612,29 @@ mod tests {
             save_with(&path, &document, Some(&store)).unwrap();
             assert_eq!(kept(&store, "SHA256:a"), None);
             assert_eq!(kept(&store, "SHA256:b"), Some(b"token-1".to_vec()));
+        }
+
+        #[test]
+        fn sweeps_the_tokens_of_unlisted_computers_at_every_start() {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let store = MemoryStore::default();
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            save_with(&path, &document, Some(&store)).unwrap();
+            assert_eq!(file_tokens(&path), [""]);
+            // A token a save could not remove: the file holds none to move.
+            store
+                .write(CredentialKind::ComputerToken, "SHA256:gone", b"old")
+                .unwrap();
+            move_tokens_with(&path, Some(&store)).unwrap();
+            assert_eq!(kept(&store, "SHA256:gone"), None);
+            assert_eq!(kept(&store, "SHA256:a"), Some(b"token-1".to_vec()));
+
+            // No file says nothing about which computers are paired.
+            let missing = folder.path().join("elsewhere").join(HUB_STORE_FILE);
+            move_tokens_with(&missing, Some(&store)).unwrap();
+            assert_eq!(kept(&store, "SHA256:a"), Some(b"token-1".to_vec()));
         }
     }
 }

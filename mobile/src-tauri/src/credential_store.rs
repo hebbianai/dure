@@ -8,18 +8,25 @@
 //! App Group's access group, because the notification service extension asks
 //! the computer about an alert with one ([`crate::alert_content`]); SSH keys
 //! stay in the app's own group. A fresh install clears what an earlier
-//! install of the app left in the Keychain ([`forget_all`]), since the
+//! install of the app left in the Keychain ([`start_clear`]), since the
 //! Keychain outlives deleting the app.
 //!
-//! Elsewhere there is no credential store here yet: the files in the
-//! configuration folder hold them, kept out of device backups
-//! ([`crate::device_backup`]).
+//! Whether the app has a store for a kind is decided once per run, by asking
+//! it at start ([`platform`]). Without one (no store on this platform yet, or
+//! a Keychain this app has no access to) the files in the configuration
+//! folder hold the credentials, kept out of device backups
+//! ([`crate::device_backup`]). With one, every error is an error: a refused
+//! read never means the credential is not there.
 //!
 //! The stores move what an older build left in files at the first start with
 //! a credential store, and a credential leaves its file only after the store
 //! reads back the same bytes ([`keep`]). Whatever fails, the file keeps it.
 
 use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 /// What a credential is, which also decides who may read it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -30,16 +37,26 @@ pub enum CredentialKind {
     SshKey,
 }
 
+impl CredentialKind {
+    pub const ALL: [Self; 2] = [Self::ComputerToken, Self::SshKey];
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum CredentialError {
     /// The phone is locked and has not been unlocked since it started: the
     /// store holds the credential but cannot give it yet.
     Locked,
-    /// The platform refused, with its status code: the store is not usable
-    /// here, and the files hold the credentials instead.
+    /// This app has no store to use here, with the platform's status code.
+    /// Only the ask at start decides on it ([`platform`]); after that it is
+    /// an error like any other.
+    Unavailable(i32),
+    /// The platform refused, with its status code.
     Refused(i32),
     /// The store gave back something other than the bytes it was given.
     NotReadBack,
+    /// A fresh install's clear of what an earlier install left is not done
+    /// yet ([`start_clear`]): the store is not asked until it is.
+    ClearPending,
 }
 
 impl fmt::Display for CredentialError {
@@ -48,10 +65,15 @@ impl fmt::Display for CredentialError {
             Self::Locked => {
                 formatter.write_str("the keychain is locked until the phone is unlocked")
             }
+            Self::Unavailable(status) => {
+                write!(formatter, "the keychain is not available ({status})")
+            }
             Self::Refused(status) => write!(formatter, "the keychain refused ({status})"),
             Self::NotReadBack => {
                 formatter.write_str("the keychain did not give the credential back")
             }
+            Self::ClearPending => formatter
+                .write_str("the keychain still holds what an earlier install of the app left"),
         }
     }
 }
@@ -81,39 +103,204 @@ pub fn keep(
     }
 }
 
-/// Remove every credential of every kind: the phone forgets, or a fresh
-/// install clears what an earlier one left. Each is tried; the first failure
-/// is returned.
-pub fn forget_all(store: &dyn CredentialStore) -> Result<(), CredentialError> {
+/// Remove every credential this phone keeps in the platform's store: the
+/// phone forgets. A kind with no store keeps nothing there. Each is tried;
+/// the first failure is returned.
+pub fn forget_all() -> Result<(), CredentialError> {
+    forget_in(platform)
+}
+
+/// Remove every credential of each kind `store_for` gives a store for. A
+/// listing that fails is an error like a removal that fails: a forget is
+/// done only once nothing is left.
+fn forget_in(
+    store_for: impl Fn(CredentialKind) -> Option<&'static dyn CredentialStore>,
+) -> Result<(), CredentialError> {
     let mut outcome = Ok(());
-    for kind in [CredentialKind::ComputerToken, CredentialKind::SshKey] {
-        let names = match store.names(kind) {
-            Ok(names) => names,
-            Err(error) => {
-                outcome = outcome.and(Err(error));
-                continue;
-            }
+    for kind in CredentialKind::ALL {
+        let Some(store) = store_for(kind) else {
+            continue;
         };
-        for name in names {
-            outcome = outcome.and(store.remove(kind, &name));
+        match store.names(kind) {
+            Ok(names) => {
+                for name in names {
+                    outcome = outcome.and(store.remove(kind, &name));
+                }
+            }
+            Err(error) => outcome = outcome.and(Err(error)),
         }
     }
     outcome
 }
 
-/// This platform's credential store, where it has one.
-pub fn platform() -> Option<&'static dyn CredentialStore> {
+/// The store this app keeps `kind`'s credentials in, where it has one.
+///
+/// While a fresh install's clear is pending ([`start_clear`]) it is finished
+/// first, and until it is every ask is refused with
+/// [`CredentialError::ClearPending`]: nothing an earlier install left is
+/// read, and nothing is kept beside it.
+pub fn platform(kind: CredentialKind) -> Option<&'static dyn CredentialStore> {
+    let store = available(kind)?;
+    match pending_clear().finish() {
+        Ok(()) => Some(store),
+        Err(_) => Some(&NotYetCleared),
+    }
+}
+
+/// The store `kind`'s credentials are kept in, if this app has one: decided
+/// by the first ask this run ([`answers`]).
+fn available(kind: CredentialKind) -> Option<&'static dyn CredentialStore> {
     #[cfg(test)]
-    if let Some(store) = testing::current() {
-        return Some(store);
-    }
-    #[cfg(target_os = "ios")]
     {
-        Some(&keychain::Keychain)
+        testing::current().filter(|store| answers(*store, kind))
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(all(not(test), target_os = "ios"))]
     {
+        use std::sync::OnceLock;
+        static HAS: [OnceLock<bool>; 2] = [OnceLock::new(), OnceLock::new()];
+        let place = CredentialKind::ALL
+            .iter()
+            .position(|each| *each == kind)
+            .unwrap_or_default();
+        let store: &'static dyn CredentialStore = &keychain::Keychain;
+        HAS[place]
+            .get_or_init(|| answers(store, kind))
+            .then_some(store)
+    }
+    #[cfg(all(not(test), not(target_os = "ios")))]
+    {
+        let _ = kind;
         None
+    }
+}
+
+/// How many times the ask at start is made before a store that says it is
+/// not available is taken at its word.
+#[cfg(any(test, target_os = "ios"))]
+const ASKS_AT_START: u32 = 3;
+
+/// Whether `store` holds `kind`'s credentials for this app: any answer but
+/// [`CredentialError::Unavailable`] says it does (a list, locked, another
+/// refusal). Asked a few times, so a passing refusal does not leave a run
+/// working from files alone.
+#[cfg(any(test, target_os = "ios"))]
+fn answers(store: &dyn CredentialStore, kind: CredentialKind) -> bool {
+    for ask in 1..=ASKS_AT_START {
+        if !matches!(store.names(kind), Err(CredentialError::Unavailable(_))) {
+            return true;
+        }
+        if ask < ASKS_AT_START && !cfg!(test) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    false
+}
+
+/// The file in the configuration folder that says a fresh install's clear
+/// is not done yet.
+pub const CLEAR_PENDING_FILE: &str = "credentials-clear-pending";
+
+/// At start, clear what an earlier install of the app left in the store: the
+/// Keychain outlives deleting the app.
+///
+/// Only a fresh start (`fresh`: no configuration folder before it) writes
+/// the marker, so an upgrade is never cleared; any start that finds one
+/// finishes the clear before the store is first asked ([`platform`]). The
+/// marker goes only once the clear is done. What kept it from finishing now
+/// is returned; it is tried again at the next ask.
+pub fn start_clear(marker: &Path, fresh: bool) -> Result<(), String> {
+    if CredentialKind::ALL
+        .into_iter()
+        .all(|kind| available(kind).is_none())
+    {
+        return Ok(());
+    }
+    let mut outcome = Ok(());
+    if fresh {
+        outcome = write_marker(marker)
+            .map_err(|error| format!("could not mark the clear as pending: {error}"));
+    }
+    if fresh || marker.exists() {
+        *pending_clear().lock() = Some(marker.to_path_buf());
+    }
+    outcome.and(pending_clear().finish().map_err(|error| error.to_string()))
+}
+
+fn write_marker(marker: &Path) -> io::Result<()> {
+    if let Some(parent) = marker.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(marker, b"")
+}
+
+/// A fresh install's clear, while it is not done: the marker that says so.
+struct PendingClear {
+    marker: Mutex<Option<PathBuf>>,
+}
+
+impl PendingClear {
+    const fn new() -> Self {
+        Self {
+            marker: Mutex::new(None),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<PathBuf>> {
+        self.marker
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Finish the clear, if it is pending: `Ok` once the store holds nothing
+    /// an earlier install left and the marker is gone.
+    fn finish(&self) -> Result<(), CredentialError> {
+        let mut pending = self.lock();
+        let Some(marker) = pending.as_ref() else {
+            return Ok(());
+        };
+        forget_in(available)?;
+        match fs::remove_file(marker) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            // A marker left would clear again at the next start, taking what
+            // this run keeps: the clear stays pending until it goes.
+            Err(_) => return Err(CredentialError::ClearPending),
+        }
+        *pending = None;
+        Ok(())
+    }
+}
+
+fn pending_clear() -> &'static PendingClear {
+    #[cfg(test)]
+    {
+        testing::pending_clear()
+    }
+    #[cfg(not(test))]
+    {
+        static CLEAR: PendingClear = PendingClear::new();
+        &CLEAR
+    }
+}
+
+/// The store while a fresh install's clear is not done: it refuses every ask.
+struct NotYetCleared;
+
+impl CredentialStore for NotYetCleared {
+    fn read(&self, _: CredentialKind, _: &str) -> Result<Option<Vec<u8>>, CredentialError> {
+        Err(CredentialError::ClearPending)
+    }
+
+    fn write(&self, _: CredentialKind, _: &str, _: &[u8]) -> Result<(), CredentialError> {
+        Err(CredentialError::ClearPending)
+    }
+
+    fn remove(&self, _: CredentialKind, _: &str) -> Result<(), CredentialError> {
+        Err(CredentialError::ClearPending)
+    }
+
+    fn names(&self, _: CredentialKind) -> Result<Vec<String>, CredentialError> {
+        Err(CredentialError::ClearPending)
     }
 }
 
@@ -157,12 +344,16 @@ mod keychain {
     const ITEM_NOT_FOUND: OSStatus = -25300;
     /// errSecInteractionNotAllowed: before the first unlock since start.
     const INTERACTION_NOT_ALLOWED: OSStatus = -25308;
+    /// errSecMissingEntitlement: no access to the item's access group.
+    const MISSING_ENTITLEMENT: OSStatus = -34018;
+    /// errSecNotAvailable: no keychain is available.
+    const NOT_AVAILABLE: OSStatus = -25291;
 
     fn refusal(status: OSStatus) -> CredentialError {
-        if status == INTERACTION_NOT_ALLOWED {
-            CredentialError::Locked
-        } else {
-            CredentialError::Refused(status)
+        match status {
+            INTERACTION_NOT_ALLOWED => CredentialError::Locked,
+            MISSING_ENTITLEMENT | NOT_AVAILABLE => CredentialError::Unavailable(status),
+            status => CredentialError::Refused(status),
         }
     }
 
@@ -343,18 +534,23 @@ mod keychain {
     }
 }
 
-/// A test's own platform store, for this thread.
+/// A test's own platform store, and its own pending clear, for this thread.
 #[cfg(test)]
 pub mod testing {
-    use super::CredentialStore;
+    use super::{CredentialStore, PendingClear};
     use std::cell::Cell;
 
     thread_local! {
         static STORE: Cell<Option<&'static dyn CredentialStore>> = const { Cell::new(None) };
+        static CLEAR: &'static PendingClear = Box::leak(Box::new(PendingClear::new()));
     }
 
     pub fn current() -> Option<&'static dyn CredentialStore> {
         STORE.with(Cell::get)
+    }
+
+    pub(super) fn pending_clear() -> &'static PendingClear {
+        CLEAR.with(|clear| *clear)
     }
 
     /// Use `store` as this thread's platform store until the guard drops.
@@ -368,6 +564,7 @@ pub mod testing {
     impl Drop for Guard {
         fn drop(&mut self) {
             STORE.with(|current| current.set(None));
+            *pending_clear().lock() = None;
         }
     }
 }
@@ -379,6 +576,9 @@ pub mod memory {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
+    /// A refusal that is not "no store here" (errSecInternalComponent).
+    pub const REFUSED: CredentialError = CredentialError::Refused(-26276);
+
     #[derive(Default)]
     pub struct MemoryStore {
         pub items: Mutex<HashMap<(CredentialKind, String), Vec<u8>>>,
@@ -386,8 +586,14 @@ pub mod memory {
         pub refuse_writes: Mutex<bool>,
         /// A write keeps other bytes than it was given.
         pub corrupt_writes: Mutex<bool>,
-        /// Everything is refused: a store not usable here.
-        pub refuse_everything: Mutex<bool>,
+        /// Every read is refused, though the store is there.
+        pub refuse_reads: Mutex<bool>,
+        /// Every removal is refused, though the store is there.
+        pub refuse_removes: Mutex<bool>,
+        /// Every listing is refused, though the store is there.
+        pub refuse_listing: Mutex<bool>,
+        /// Everything says there is no store for this app here.
+        pub unavailable: Mutex<bool>,
         /// Everything waits for the first unlock.
         pub locked: Mutex<bool>,
         /// How many writes were asked for.
@@ -398,8 +604,8 @@ pub mod memory {
         fn fault(&self) -> Option<CredentialError> {
             if *self.locked.lock().unwrap() {
                 Some(CredentialError::Locked)
-            } else if *self.refuse_everything.lock().unwrap() {
-                Some(CredentialError::Refused(-34018))
+            } else if *self.unavailable.lock().unwrap() {
+                Some(CredentialError::Unavailable(-34018))
             } else {
                 None
             }
@@ -414,6 +620,9 @@ pub mod memory {
         ) -> Result<Option<Vec<u8>>, CredentialError> {
             if let Some(fault) = self.fault() {
                 return Err(fault);
+            }
+            if *self.refuse_reads.lock().unwrap() {
+                return Err(REFUSED);
             }
             Ok(self
                 .items
@@ -434,7 +643,7 @@ pub mod memory {
                 return Err(fault);
             }
             if *self.refuse_writes.lock().unwrap() {
-                return Err(CredentialError::Refused(-34018));
+                return Err(REFUSED);
             }
             let mut kept = value.to_vec();
             if *self.corrupt_writes.lock().unwrap() {
@@ -451,6 +660,9 @@ pub mod memory {
             if let Some(fault) = self.fault() {
                 return Err(fault);
             }
+            if *self.refuse_removes.lock().unwrap() {
+                return Err(REFUSED);
+            }
             self.items.lock().unwrap().remove(&(kind, name.to_string()));
             Ok(())
         }
@@ -458,6 +670,9 @@ pub mod memory {
         fn names(&self, kind: CredentialKind) -> Result<Vec<String>, CredentialError> {
             if let Some(fault) = self.fault() {
                 return Err(fault);
+            }
+            if *self.refuse_listing.lock().unwrap() {
+                return Err(REFUSED);
             }
             let mut names: Vec<String> = self
                 .items
@@ -494,22 +709,120 @@ mod tests {
         *store.refuse_writes.lock().unwrap() = true;
         assert_eq!(
             keep(&store, CredentialKind::ComputerToken, "c", b"token"),
-            Err(CredentialError::Refused(-34018))
+            Err(memory::REFUSED)
         );
     }
 
-    #[test]
-    fn forgetting_removes_every_kind() {
-        let store = MemoryStore::default();
-        keep(&store, CredentialKind::ComputerToken, "a", b"token").unwrap();
+    fn store() -> &'static MemoryStore {
+        Box::leak(Box::default())
+    }
+
+    fn holding_both(store: &MemoryStore) {
+        keep(store, CredentialKind::ComputerToken, "a", b"token").unwrap();
         keep(
-            &store,
+            store,
             CredentialKind::SshKey,
             "pairing-identity.key",
             b"key",
         )
         .unwrap();
-        forget_all(&store).unwrap();
-        assert!(store.items.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn forgetting_removes_every_kind() {
+        let credentials = store();
+        holding_both(credentials);
+        let _store = testing::use_store(credentials);
+        forget_all().unwrap();
+        assert!(credentials.items.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_forget_is_done_only_once_nothing_is_left() {
+        let credentials = store();
+        holding_both(credentials);
+        let _store = testing::use_store(credentials);
+        *credentials.refuse_listing.lock().unwrap() = true;
+        assert_eq!(forget_all(), Err(memory::REFUSED));
+        *credentials.refuse_listing.lock().unwrap() = false;
+        *credentials.refuse_removes.lock().unwrap() = true;
+        assert_eq!(forget_all(), Err(memory::REFUSED));
+        assert_eq!(credentials.items.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn only_the_ask_at_start_decides_there_is_no_store() {
+        let credentials = store();
+        let _store = testing::use_store(credentials);
+        // A store that is there but refuses, or is locked, is a store.
+        *credentials.refuse_reads.lock().unwrap() = true;
+        assert!(platform(CredentialKind::SshKey).is_some());
+        *credentials.locked.lock().unwrap() = true;
+        assert!(platform(CredentialKind::SshKey).is_some());
+        // One that says this app has none here: files only, and a forget
+        // has nothing to remove there.
+        *credentials.locked.lock().unwrap() = false;
+        *credentials.unavailable.lock().unwrap() = true;
+        assert!(platform(CredentialKind::SshKey).is_none());
+        assert_eq!(forget_all(), Ok(()));
+    }
+
+    #[test]
+    fn a_fresh_install_clears_what_an_earlier_one_left_before_the_store_is_asked() {
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join("config").join(CLEAR_PENDING_FILE);
+        let credentials = store();
+        holding_both(credentials);
+        let _store = testing::use_store(credentials);
+
+        // Locked at the first start: the clear waits, and so does every ask.
+        *credentials.locked.lock().unwrap() = true;
+        assert!(start_clear(&marker, true).is_err());
+        assert!(marker.exists());
+        *credentials.locked.lock().unwrap() = false;
+        *credentials.refuse_removes.lock().unwrap() = true;
+        let waiting = platform(CredentialKind::SshKey).unwrap();
+        assert_eq!(
+            waiting.read(CredentialKind::SshKey, "pairing-identity.key"),
+            Err(CredentialError::ClearPending)
+        );
+        assert_eq!(
+            waiting.write(CredentialKind::SshKey, "new.key", b"key"),
+            Err(CredentialError::ClearPending)
+        );
+
+        // The next start finds the marker and finishes before any ask.
+        drop(_store);
+        let _store = testing::use_store(credentials);
+        *credentials.refuse_removes.lock().unwrap() = false;
+        assert_eq!(start_clear(&marker, false), Ok(()));
+        assert!(!marker.exists());
+        assert!(credentials.items.lock().unwrap().is_empty());
+        let store = platform(CredentialKind::SshKey).unwrap();
+        store
+            .write(CredentialKind::SshKey, "new.key", b"key")
+            .unwrap();
+        assert_eq!(start_clear(&marker, false), Ok(()));
+        assert_eq!(credentials.items.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_upgrade_never_clears() {
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join(CLEAR_PENDING_FILE);
+        let credentials = store();
+        holding_both(credentials);
+        let _store = testing::use_store(credentials);
+        assert_eq!(start_clear(&marker, false), Ok(()));
+        assert!(!marker.exists());
+        assert_eq!(credentials.items.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_platform_without_a_store_writes_no_marker() {
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join(CLEAR_PENDING_FILE);
+        assert_eq!(start_clear(&marker, true), Ok(()));
+        assert!(!marker.exists());
     }
 }

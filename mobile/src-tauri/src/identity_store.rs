@@ -307,8 +307,9 @@ fn read_key(path: &Path) -> Result<Option<String>, IdentityStoreError> {
 // `path` otherwise. A file is what an older build left, or what a write the
 // store did not give back the same fell back to, so a file wins over the
 // store: a stale copy in the store never stands in for the key just written.
-// A store that is locked (before the first unlock) is an error; one that
-// refuses is not usable here, and the files are all there is.
+// Whether there is a store is decided at start ([`credential_store::platform`]);
+// once there is, every error it answers is an error, so a key is "not there"
+// only when the store says so, and only then is a pairing identity minted.
 
 /// The credential name for the key at `path`: its file name.
 fn slot_name(path: &Path) -> Option<&str> {
@@ -322,27 +323,22 @@ fn store_error(operation: &'static str, error: CredentialError) -> IdentityStore
     }
 }
 
-/// What a store's answer means for a key: a locked store is an error, a
-/// store that refuses holds nothing for us.
-fn usable<T: Default>(
-    answer: Result<T, CredentialError>,
-    operation: &'static str,
-) -> Result<T, IdentityStoreError> {
-    match answer {
-        Ok(value) => Ok(value),
-        Err(CredentialError::Locked) => Err(store_error(operation, CredentialError::Locked)),
-        Err(_) => Ok(T::default()),
-    }
+/// The store SSH keys are kept in, where this app has one.
+fn key_store() -> Option<&'static dyn credential_store::CredentialStore> {
+    credential_store::platform(CredentialKind::SshKey)
 }
 
 fn read_slot(path: &Path) -> Result<Option<String>, IdentityStoreError> {
     if let Some(key) = read_key(path)? {
         return Ok(Some(key));
     }
-    let (Some(store), Some(name)) = (credential_store::platform(), slot_name(path)) else {
+    let (Some(store), Some(name)) = (key_store(), slot_name(path)) else {
         return Ok(None);
     };
-    let Some(bytes) = usable(store.read(CredentialKind::SshKey, name), "read the SSH key")? else {
+    let Some(bytes) = store
+        .read(CredentialKind::SshKey, name)
+        .map_err(|error| store_error("read the SSH key", error))?
+    else {
         return Ok(None);
     };
     String::from_utf8(bytes)
@@ -354,7 +350,7 @@ fn read_slot(path: &Path) -> Result<Option<String>, IdentityStoreError> {
 /// the store gives the key back the same; otherwise, or without a store,
 /// the file holds it, and wins over whatever the store still has.
 fn write_slot(path: &Path, contents: &[u8]) -> Result<(), IdentityStoreError> {
-    if let (Some(store), Some(name)) = (credential_store::platform(), slot_name(path)) {
+    if let (Some(store), Some(name)) = (key_store(), slot_name(path)) {
         if credential_store::keep(store, CredentialKind::SshKey, name, contents).is_ok() {
             return remove_files(path);
         }
@@ -368,13 +364,12 @@ fn write_slot(path: &Path, contents: &[u8]) -> Result<(), IdentityStoreError> {
 
 fn remove_slot(path: &Path) -> Result<(), IdentityStoreError> {
     remove_files(path)?;
-    let (Some(store), Some(name)) = (credential_store::platform(), slot_name(path)) else {
+    let (Some(store), Some(name)) = (key_store(), slot_name(path)) else {
         return Ok(());
     };
-    usable(
-        store.remove(CredentialKind::SshKey, name),
-        "delete the SSH key",
-    )
+    store
+        .remove(CredentialKind::SshKey, name)
+        .map_err(|error| store_error("delete the SSH key", error))
 }
 
 /// Whether a key is kept at `path`, without reading the key material.
@@ -382,7 +377,7 @@ fn slot_exists(path: &Path) -> bool {
     if path.exists() {
         return true;
     }
-    match (credential_store::platform(), slot_name(path)) {
+    match (key_store(), slot_name(path)) {
         (Some(store), Some(name)) => store
             .names(CredentialKind::SshKey)
             .is_ok_and(|names| names.iter().any(|kept| kept == name)),
@@ -409,25 +404,26 @@ fn remove_files(path: &Path) -> Result<(), IdentityStoreError> {
     Ok(())
 }
 
-/// Move the keys an older build wrote as files into the credential store,
-/// at the first start with one. A key's file goes only once the store gives
-/// it back the same; one that fails stays a file, and is tried again at the
-/// next start. Each file is tried; the first failure is returned.
+/// At start, move the keys an older build wrote as files into the credential
+/// store, where there is one. A key's file goes only once the store gives it
+/// back the same; one that fails stays a file, and is tried again at the next
+/// start. A staging file an older build left ([`settle_staged`]) is settled
+/// first. Each file is tried; the first failure is returned.
 pub fn move_keys(root: &Path) -> Result<(), IdentityStoreError> {
-    let Some(store) = credential_store::platform() else {
-        return Ok(());
+    let mut outcome = settle_staged(root);
+    let Some(store) = key_store() else {
+        return outcome;
     };
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return outcome,
         Err(source) => {
-            return Err(IdentityStoreError::Io {
+            return outcome.and(Err(IdentityStoreError::Io {
                 operation: "read the SSH key directory",
                 source,
-            });
+            }));
         }
     };
-    let mut outcome = Ok(());
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(name) = slot_name(&path) else {
@@ -449,6 +445,54 @@ pub fn move_keys(root: &Path) -> Result<(), IdentityStoreError> {
         }
     }
     outcome
+}
+
+/// Settle the staging files (`*.key.new`) an older build left when it
+/// stopped between writing a key and putting it in place. Where a key is
+/// kept under that name already (a file, or in the store), the staged copy
+/// goes. Otherwise the staged key is kept under that name, as a key just
+/// written is ([`write_slot`]), and its staging file goes; one that is not a
+/// whole private key goes unkept.
+fn settle_staged(root: &Path) -> Result<(), IdentityStoreError> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(IdentityStoreError::Io {
+                operation: "read the SSH key directory",
+                source,
+            });
+        }
+    };
+    let mut outcome = Ok(());
+    for entry in entries.flatten() {
+        let staged = entry.path();
+        let Some(key_name) = slot_name(&staged)
+            .and_then(|name| name.strip_suffix(".new"))
+            .filter(|name| name.ends_with(".key"))
+        else {
+            continue;
+        };
+        let key_path = staged.with_file_name(key_name);
+        outcome = outcome.and(settle(&staged, &key_path));
+    }
+    outcome
+}
+
+fn settle(staged: &Path, key_path: &Path) -> Result<(), IdentityStoreError> {
+    if read_slot(key_path)?.is_none() {
+        if let Some(key) = read_key(staged)?.filter(|key| validate_private_key(key).is_ok()) {
+            return write_slot(key_path, key.trim_end().as_bytes());
+        }
+    }
+    match fs::remove_file(staged) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(IdentityStoreError::Io {
+            operation: "delete the staged SSH key",
+            source,
+        }),
+    }
 }
 
 /// The one key this install pairs with, created on first use.
@@ -932,7 +976,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path();
             let credentials = store();
-            *credentials.refuse_everything.lock().unwrap() = true;
+            *credentials.unavailable.lock().unwrap() = true;
             let _platform = testing::use_store(credentials);
             store_key(root, "server-1", KeyRole::Attach, KEY);
             assert_eq!(load(root, "server-1", KeyRole::Attach).unwrap(), KEY);
@@ -957,6 +1001,94 @@ mod tests {
             ));
             // Not minted again: a locked store is not an empty one.
             assert!(pairing_identity(root, || panic!("minted while locked")).is_err());
+        }
+
+        #[test]
+        fn a_refused_read_is_never_taken_for_no_key() {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let credentials = store();
+            let _platform = testing::use_store(credentials);
+            pairing_identity(root, || Ok(KEY.to_string())).unwrap();
+            let kept = || {
+                credentials
+                    .items
+                    .lock()
+                    .unwrap()
+                    .get(&(CredentialKind::SshKey, PAIRING_IDENTITY_FILE.to_string()))
+                    .cloned()
+            };
+            assert_eq!(kept(), Some(KEY.as_bytes().to_vec()));
+
+            // Reads refused while writes still go through: no new key.
+            *credentials.refuse_reads.lock().unwrap() = true;
+            let writes = *credentials.writes.lock().unwrap();
+            assert!(pairing_identity(root, || panic!("minted over a kept key")).is_err());
+            assert_eq!(*credentials.writes.lock().unwrap(), writes);
+            assert_eq!(kept(), Some(KEY.as_bytes().to_vec()));
+
+            // A refused removal is not a forget.
+            *credentials.refuse_reads.lock().unwrap() = false;
+            *credentials.refuse_removes.lock().unwrap() = true;
+            assert!(forget_pairing_identity(root).is_err());
+            assert_eq!(kept(), Some(KEY.as_bytes().to_vec()));
+        }
+
+        const OTHER: &str =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nother\n-----END OPENSSH PRIVATE KEY-----";
+
+        #[test]
+        fn settles_the_staged_keys_an_older_build_left() {
+            for with_store in [true, false] {
+                let directory = tempfile::tempdir().unwrap();
+                let root = directory.path();
+                let credentials = store();
+                *credentials.unavailable.lock().unwrap() = !with_store;
+                let _platform = testing::use_store(credentials);
+                // Kept beside its staged copy: the staged copy goes.
+                fs::write(root.join("a.key"), KEY).unwrap();
+                fs::write(root.join("a.key.new"), OTHER).unwrap();
+                // Staged alone: kept under its name.
+                fs::write(root.join("b.key.new"), OTHER).unwrap();
+                // Not a whole key: goes unkept.
+                fs::write(root.join("c.key.new"), b"-----BEGIN OPENSSH").unwrap();
+                // Another file is not a staged key.
+                fs::write(root.join("notes.new"), b"words").unwrap();
+
+                move_keys(root).unwrap();
+
+                let left = if with_store {
+                    vec!["notes.new".to_string()]
+                } else {
+                    ["a.key", "b.key", "notes.new"].map(String::from).to_vec()
+                };
+                assert_eq!(files(root), left, "{with_store}");
+                assert_eq!(
+                    read_slot(&root.join("a.key")).unwrap().as_deref(),
+                    Some(KEY)
+                );
+                assert_eq!(
+                    read_slot(&root.join("b.key")).unwrap().as_deref(),
+                    Some(OTHER)
+                );
+                assert_eq!(read_slot(&root.join("c.key")).unwrap(), None);
+            }
+        }
+
+        #[test]
+        fn a_key_in_the_store_wins_over_a_staged_copy() {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let credentials = store();
+            let _platform = testing::use_store(credentials);
+            pairing_identity(root, || Ok(KEY.to_string())).unwrap();
+            fs::write(root.join("pairing-identity.key.new"), OTHER).unwrap();
+            move_keys(root).unwrap();
+            assert_eq!(files(root), Vec::<String>::new());
+            assert_eq!(
+                pairing_identity(root, || panic!("minted again")).unwrap(),
+                KEY
+            );
         }
 
         fn slot_file(root: &Path, server_id: &str) -> String {
