@@ -110,6 +110,42 @@ export interface TeamRestored {
 	sending?: true;
 	/** The host keeps no more of the changes this app made that it lost. */
 	setAsideRefused?: true;
+	/** What the person may sign again of their own changes it lost. */
+	own?: TeamOwnAgain;
+	/** Nobody this app counts as an owner is an owner on the host's log:
+	 * the workspace has to be made anew. */
+	noOwnerLeft?: true;
+}
+
+/** What signing again came to: how many went; whether the host's log moved
+ * meanwhile; or why nothing could be signed when it was worked out. */
+export interface TeamSignedAgain {
+	signed: number;
+	moved?: true;
+	unsigned?: "unread" | "notAnOwner" | "nothing";
+	/** It stopped partway, after `signed`: why. */
+	stopped?: TeamNotice;
+}
+
+/** What the person may sign again of their own changes a host lost (#1402). */
+export type TeamOwnAgain =
+	/** These, as they will be signed, removals first; and those that can't be. */
+	| { state: "sign"; changes: readonly TeamOwnChange[]; cannot: readonly TeamCannot[] }
+	/** The person is no owner on the host's log; how they come back. */
+	| { state: "notAnOwner"; back?: { by: "owner"; owner: TeamNamed } | { by: "newInvite" } }
+	/** Not everything beside the host's log was read yet. */
+	| { state: "unread" };
+
+export interface TeamOwnChange {
+	kind: "removal" | "admission";
+	person: TeamNamed;
+	/** The role an admission gives. */
+	role?: TeamRole;
+}
+
+export interface TeamCannot {
+	change: TeamOwnChange;
+	why: "seenGone" | "taken" | "usedThere" | "handleTaken" | "ownerUnbound" | "notAllowed" | "unknownRole";
 }
 
 /** What an agent's home publishes about it, never stored by the host
@@ -447,6 +483,10 @@ export interface TeamChannelsActions {
 	 * no longer holds: what it remembered goes, and it checks everything
 	 * again. Changes not sent yet stay. */
 	resetMemory(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Signs again the person's own changes the host lost when it went back
+	 * to an older copy, under the system's prompt for each batch (#1402).
+	 * `moved`: the host's log changed meanwhile; what is left is read again. */
+	signAgain(organization: OrganizationId): Promise<TeamOutcome<TeamSignedAgain>>;
 	/** Opens the composer of a conversation whose host tells of it as
 	 * another place (`placeNotice`), in this window, until the host tells of
 	 * it as something else again. */

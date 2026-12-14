@@ -169,6 +169,7 @@ fn main() {
             "dismiss_join",
             "remove_member",
             "leave",
+            "sign_again",
         ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(

@@ -169,6 +169,13 @@ function WorkspaceSection({
 				</h3>
 				<p className="m-0 text-xs text-muted-foreground">{facts.join(" · ")}</p>
 			</div>
+			{/* A host that went back to an older copy can have lost this
+			    person's admission, and then says nothing to them (#1402). */}
+			{row.joined?.stranded?.because === "silent" && (
+				<p className="m-0 text-xs text-muted-foreground">
+					{t("team.flows.settings.maybeRestored")}
+				</p>
+			)}
 			{controls.stranger && (
 				<p className="m-0 flex items-baseline gap-1.5 text-xs text-status-warn">
 					<TriangleAlert

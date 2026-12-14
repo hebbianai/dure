@@ -452,6 +452,9 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		},
 		resetMemory: async (organization) =>
 			held(organization) ? { reply: "done" } : handed(refused("not_in_organization")),
+		// This host never went back: nothing is left to sign again.
+		signAgain: async (organization) =>
+			held(organization) ? { signed: 0 } : handed(refused("not_in_organization")),
 		// This host takes a message down as its owner asks: the watch tells
 		// what became of it, as a real host's would.
 		takeDown: async (organization) =>

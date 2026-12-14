@@ -3,6 +3,7 @@ import {
 	readAgain,
 	readNews,
 	readPeople,
+	readSignedAgain,
 	readReplied,
 	readShown,
 	readTeamError,
@@ -345,5 +346,63 @@ describe("the changes this device kept", () => {
 			unsent: 0,
 		});
 		expect(readAgain({ answered: 1, refused: 1, unsent: 0 })).toEqual({ refused: expect.anything() });
+	});
+
+	it("reads what the person may sign again of their own changes, in the order they will be signed", () => {
+		const eve = { principal: "prn-eve", handle: "eve", name: "Eve" };
+		const zed = { principal: "prn-zed", handle: "zed" };
+		const own = (value: unknown) => readPeople({ people: [], restored: { lost: [], own: value } }).restored?.own;
+		expect(
+			own({
+				state: "sign",
+				changes: [
+					{ kind: "removal", person: eve },
+					{ kind: "admission", person: zed, role: "organization.member" },
+					// An admission says what as; a kind this build has no word for goes.
+					{ kind: "admission", person: zed },
+					{ kind: "leave", person: eve },
+				],
+				cannot: [
+					{ change: { kind: "admission", person: eve, role: "organization.owner" }, why: "ownerUnbound" },
+					{ change: { kind: "removal", person: zed }, why: "somethingNew" },
+					// What can't be signed keeps an admission to a role with no word.
+					{ change: { kind: "admission", person: zed, role: "organization.auditor" }, why: "unknownRole" },
+				],
+			}),
+		).toEqual({
+			state: "sign",
+			changes: [
+				{ kind: "removal", person: eve },
+				{ kind: "admission", person: zed, role: "member" },
+			],
+			cannot: [
+				{ change: { kind: "admission", person: eve, role: "owner" }, why: "ownerUnbound" },
+				{ change: { kind: "admission", person: zed }, why: "unknownRole" },
+			],
+		});
+		expect(own({ state: "notAnOwner", back: { by: "owner", owner: eve } })).toEqual({
+			state: "notAnOwner",
+			back: { by: "owner", owner: eve },
+		});
+		expect(own({ state: "notAnOwner", back: { by: "newInvite" } })).toEqual({
+			state: "notAnOwner",
+			back: { by: "newInvite" },
+		});
+		expect(own({ state: "unread" })).toEqual({ state: "unread" });
+		expect(own({ state: "sign", changes: [], cannot: [] })).toBeUndefined();
+		expect(own({ state: "elsewhere" })).toBeUndefined();
+		expect(readPeople({ people: [], restored: { lost: [], noOwnerLeft: true } }).restored).toEqual({
+			lost: [],
+			noOwnerLeft: true,
+		});
+	});
+
+	it("reads what signing again came to", () => {
+		expect(readSignedAgain({ signed: 2 })).toEqual({ signed: 2 });
+		expect(readSignedAgain({ signed: 1, moved: true })).toEqual({ signed: 1, moved: true });
+		expect(readSignedAgain(null)).toEqual({ signed: 0 });
+		expect(readSignedAgain({ signed: 0, unsigned: "notAnOwner" })).toEqual({ signed: 0, unsigned: "notAnOwner" });
+		expect(readSignedAgain({ signed: 0, unsigned: "elsewhere" })).toEqual({ signed: 0 });
+		expect(readSignedAgain({ signed: 1, stopped: { code: "team_refused", refusal: { refused: "key_in_use" } } }).stopped).toBeTruthy();
 	});
 });
