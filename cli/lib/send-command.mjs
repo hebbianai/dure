@@ -101,8 +101,9 @@ Agent sends the same title and text again before the target reads the first, the
 copy stays in the inbox and the newest takes over its held wake. --replaces KEY does the
 same for any text: the newest message with that KEY from the same Agent and label takes
 over the held wake of the older unread one, which stays in the inbox, still readable. It
-needs a tracked message and a backend that records replace keys; otherwise nothing is
-sent. A label alone, or a send from outside an Agent's Session, never replaces.
+needs a tracked message in an inbox, which a Chat agent's conversation is not, and a
+backend that records replace keys; otherwise nothing is sent. A label alone, or a send
+from outside an Agent's Session, never replaces.
 Tracked send cannot be combined with --no-enter, --idempotency-key, --window-label,
 --draft-wait or --ignore-draft, which apply only to terminal input.
 An Agent whose Run was started with 'dure run --send-delivery inbox' takes dure send only
@@ -302,10 +303,18 @@ function printDelivery(agent, input, opts) {
 /** Whether a send goes through the durable inbox: an explicit --track, or a
  * target whose Run chose inbox delivery when it started (send-delivery.mjs).
  * That choice never falls back to terminal input: what has no inbox form is
- * refused, and so is a send whose target's choice cannot be read. */
-async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery }) {
-  if (track) return { inbox: true };
+ * refused, and so is a send whose target's choice cannot be read. A Chat agent
+ * its backend found has no inbox: --track sends it conversation input, tracked
+ * there (chat-input-tracking.mjs), and what needs an inbox is refused. */
+async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendDelivery }) {
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
+  const chat = typeof agent !== "string" && agent.chat === true;
+  if (chat && replaces) {
+    return { refusal: `${name} is a Chat agent: dure send reaches it through its conversation, which has no ` +
+      `inbox for --replaces. Send without --replaces; dure transcript ${agent.id} shows the conversation. ` +
+      "Nothing was sent." };
+  }
+  if (track) return chat ? { inbox: false, chatTracked: true } : { inbox: true };
   let delivery;
   try {
     delivery = await sendDelivery(agent);
@@ -317,6 +326,7 @@ async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery })
   }
   if (delivery !== "inbox") return { inbox: false };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
+  if (chat) return { refusal: `${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.` };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
   if (parseSlashCommandDraft(text)?.name) {
     return { refusal: `${reason}; a provider command such as /compact runs only as terminal input. Nothing was sent.` };
@@ -423,17 +433,13 @@ export async function runSendCommand(
     agentName: senders.length === 1 ? agentDisplayName(senders[0]) : undefined,
     label: sender,
   });
-  const route = await deliveryRoute({ track, agent, text, terminalOnly, sendDelivery });
+  const route = await deliveryRoute({
+    track, replaces: replaceKey !== undefined, agent, text, terminalOnly, sendDelivery,
+  });
   if (route.refusal) return fail(route.refusal);
-  // --track to a Chat agent its backend found sends its conversation input,
-  // tracked there (chat-input-tracking.mjs); it has no inbox.
-  const chatTracked = track && found !== null && agent.chat === true;
-  const inbox = route.inbox && !chatTracked;
+  const { inbox, chatTracked = false } = route;
   if (replaceKey !== undefined && !inbox) {
-    return fail(chatTracked
-      ? `--replaces applies only to a message that waits in an inbox; ${agentDisplayName(agent)} takes a tracked ` +
-        "message in its conversation, which keeps every message. Nothing was sent."
-      : "--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
+    return fail("--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
   }
   // A provider command must start the input, as the chat composer reads it.
   const command = !inbox && Boolean(parseSlashCommandDraft(text)?.name);

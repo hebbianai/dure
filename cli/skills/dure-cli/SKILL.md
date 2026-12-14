@@ -513,8 +513,9 @@ tracking file, and can be sent again once the cause is fixed. Only
 with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 
 A Chat agent that its backend names, as on a backend without the app, has no
-inbox: `--track` sends it the same conversation input as a plain send, and the
-receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it
+inbox, so `--replaces` and a Run's inbox delivery refuse it. `--track` sends it the
+same conversation input as a plain send, and the receipt adds the input's `inputId`
+and `receiptPath`. `dure wait --message` on it
 completes once a turn takes the input up: the provider said it started it, its
 turn completed, or the provider has had it for a few seconds without saying it
 holds it. Until then `diagnostic` says it is queued behind the current turn or

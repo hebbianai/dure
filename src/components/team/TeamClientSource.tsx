@@ -21,6 +21,8 @@ import {
 	type TeamClientStore,
 } from "@/lib/team/client/teamClientStore";
 import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
+import { restoreIds } from "@/lib/team/restoreNotice";
+import { useRestoreNoticeMemory } from "@/lib/team/restoreNoticeStore";
 import { conversationOf } from "@/lib/team/teamModel";
 
 const NOTHING_HELD: TeamClientState = { workspaces: new Map(), read: false };
@@ -47,7 +49,14 @@ export function TeamClientSource({
 	children: ReactNode;
 }) {
 	const store = useMemo(
-		() => (client ? createTeamClientStore(client) : undefined),
+		() =>
+			client
+				? createTeamClientStore(client, {
+						// What a people answer no longer tells is forgotten here.
+						onPeople: (organization, restored) =>
+							useRestoreNoticeMemory.getState().told(organization, restoreIds(restored)),
+					})
+				: undefined,
 		[client],
 	);
 	useEffect(() => {

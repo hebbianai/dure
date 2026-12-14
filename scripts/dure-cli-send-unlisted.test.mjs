@@ -255,7 +255,8 @@ describe("dure send to an Agent its backend found", () => {
     const failures = [];
     const c = {
       parseOptions: parseOpts, loadRegistry: () => ({ agents: [] }), resolveAgent: (_registry, query) => query,
-      sendDelivery: vi.fn(async () => delivery), fail: (message) => failures.push(message), environment,
+      sendDelivery: vi.fn(async () => { if (delivery instanceof Error) throw delivery; return delivery; }),
+      fail: (message) => failures.push(message), environment,
       sendExactSession: vi.fn(async (sessionId, _text, opts) =>
         ({ sessionId, workspaceId: opts.workspace, receipt: { atomic: true } })),
       sendTracked: vi.fn(async (_agent, _text, opts) => ({ sessionId: "session-term", workspaceId: "workspace-term",
@@ -306,7 +307,8 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.sendExactSession).not.toHaveBeenCalled();
   });
 
-  it.each([["its Run name", "chatty"], ["its Agent ID", "agent-chat"], ["its runtime's Session", "claude-chat-relay"]])(
+  it.each([["its Run name", "chatty"], ["its Agent ID", "agent-chat"], ["its Run operation ID", "op-agent-chat"],
+    ["its runtime's Session", "claude-chat-relay"]])(
     "takes a tracked message to a Chat agent named by %s in its conversation, and keeps its tracking file",
     async (_case, target) => {
       const environment = scratchHome();
@@ -331,16 +333,29 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.printed).toMatch(/chatty chat · sent\nTrack: dure wait --message ".*message-receipts.*\.json" --json\n$/);
   });
 
-  it("keeps a Run's inbox delivery, which only a terminal Agent has, on the inbox path", async () => {
-    const c = await command(["chatty", "hello"], { delivery: "inbox", environment: scratchHome() });
-    expect(c.sendTracked).toHaveBeenCalledTimes(1);
+  it.each([["without --track", []], ["with --track", ["--track"]]])(
+    "refuses --replaces %s to a Chat agent, whose conversation has no inbox", async (_case, track) => {
+      const c = await command(["chatty", ...track, "--replaces", "status", "hello"], { environment: scratchHome() });
+      expect(c.failures).toEqual(["chatty is a Chat agent: dure send reaches it through its conversation, which " +
+        "has no inbox for --replaces. Send without --replaces; dure transcript agent-chat shows the conversation. " +
+        "Nothing was sent."]);
+      expect(c.sendTracked).not.toHaveBeenCalled();
+      expect(c.f.writes()).toEqual([]);
+    });
+
+  it("refuses a Chat agent whose Run chose inbox delivery, which it has no inbox for now", async () => {
+    const c = await command(["chatty", "hello"], { delivery: "inbox" });
+    expect(c.failures).toEqual(["chatty takes dure send only through its durable inbox, as chosen when its Run " +
+      "started, and it runs as a Chat agent now, which has no inbox. Nothing was sent."]);
+    expect(c.sendTracked).not.toHaveBeenCalled();
     expect(c.f.writes()).toEqual([]);
   });
 
-  it("refuses --replaces for a Chat agent, whose conversation keeps every message", async () => {
-    const c = await command(["chatty", "--track", "--replaces", "status", "hello"], { environment: scratchHome() });
-    expect(c.failures).toEqual(["--replaces applies only to a message that waits in an inbox; chatty takes a " +
-      "tracked message in its conversation, which keeps every message. Nothing was sent."]);
+  it.each([["chatty"], ["worker"]])("offers --track after %s's delivery choice could not be read", async (target) => {
+    const c = await command([target, "hello"], { delivery: new Error("backend_transport_timeout") });
+    expect(c.failures).toEqual([`Could not read how ${target} takes dure send input: backend_transport_timeout. ` +
+      "Nothing was sent. Retry, or send with --track."]);
+    expect(c.sendTracked).not.toHaveBeenCalled();
     expect(c.f.writes()).toEqual([]);
   });
 
