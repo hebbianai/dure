@@ -973,6 +973,65 @@ test("only the main executable gets the keychain entitlement, and only once the 
   expect(validate.run).toContain('${PROFILE:+--entitlements "$ENTITLEMENTS" --profile "$PROFILE"}');
 });
 
+test("the provisioning check runs the release's check alone, by hand, on hosted Macs (#1441)", () => {
+  const check = YAML.parse(fs.readFileSync(".github/workflows/macos-provisioning-check.yml", "utf8"));
+  expect(Object.keys(check.on)).toEqual(["workflow_dispatch"]);
+  expect(check.on.workflow_dispatch).toBeNull();
+  expect(check.permissions).toEqual({ contents: "read" });
+  const { check: job } = check.jobs;
+  // Only hosted Macs, which the keychain script also insists on, and only the
+  // protected environment, which only main may use.
+  expect(job["runs-on"]).toBe("${{ matrix.os }}");
+  expect(job.strategy.matrix.os).toEqual(["macos-15", "macos-26"]);
+  expect(job.environment).toBe("macos-release");
+  expect(job.if).toBe("github.ref == 'refs/heads/main'");
+  expect(job.permissions).toEqual({ contents: "read" });
+  const [checkout, node, prepare, run, required, remove, ...rest] = job.steps;
+  expect(rest).toEqual([]);
+  expect(checkout.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
+  expect(checkout.with).toEqual({ ref: "${{ github.sha }}", "persist-credentials": false });
+  expect(node.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/);
+  // The certificate reaches the import alone; the check gets the profile, the
+  // identity's name and the switch, the same script as the release's step.
+  expect(prepare).toEqual({
+    name: "Import the signing certificate into a job keychain",
+    env: {
+      APPLE_CERTIFICATE: "${{ secrets.APPLE_CERTIFICATE }}",
+      APPLE_CERTIFICATE_PASSWORD: "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}",
+    },
+    run: "sh scripts/manage-hosted-signing-keychain.sh prepare",
+  });
+  const releaseCheck = workflow.jobs.build.steps.find((step) => step.name === "Check the provisioning profile");
+  expect(run).toEqual({
+    name: releaseCheck.name,
+    id: "provisioning",
+    env: { ...releaseCheck.env, DURE_RELEASE_ENTITLEMENTS: "on" },
+    run: releaseCheck.run.replace("../scripts/", "scripts/"),
+  });
+  // Without the secret the check passes and signs nothing: the run must not.
+  expect(required.env).toEqual({ ENTITLED: "${{ steps.provisioning.outputs.entitled }}" });
+  expect(required.if).toBeUndefined();
+  for (const [entitled, status] of [["true", 0], ["false", 1], ["", 1]]) {
+    const summary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "dure-provisioning-summary-")), "summary");
+    const result = runStep(required.run, { ENTITLED: entitled, GITHUB_STEP_SUMMARY: summary });
+    expect(result.status, entitled).toBe(status);
+    if (status) expect(result.stdout).toContain("APPLE_PROVISIONING_PROFILE is not set");
+    fs.rmSync(path.dirname(summary), { recursive: true, force: true });
+  }
+  expect(remove).toEqual({
+    name: "Remove the job keychain",
+    if: "always()",
+    "continue-on-error": true,
+    run: "sh scripts/manage-hosted-signing-keychain.sh remove",
+  });
+  expect(JSON.stringify(check).match(/secrets\.\w+/g).sort()).toEqual([
+    "secrets.APPLE_CERTIFICATE",
+    "secrets.APPLE_CERTIFICATE_PASSWORD",
+    "secrets.APPLE_PROVISIONING_PROFILE",
+    "secrets.APPLE_SIGNING_IDENTITY",
+  ]);
+});
+
 test("an entitled build's draft waits for its app to start; an unentitled one only reports (#1441)", () => {
   const launch = workflow.jobs.launch;
   expect(launch).toMatchObject({

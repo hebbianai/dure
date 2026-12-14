@@ -207,6 +207,56 @@ describe("agent conversation contract", () => {
 		});
 	});
 
+	it("reads a compaction's evidence as its summary, and keeps one it cannot read as evidence", () => {
+		const parsed = (value: unknown) => {
+			const timeline = read();
+			const result = parseAgentTimelineReadV1(
+				{
+					...timeline,
+					page: {
+						...timeline.page,
+						rows: [
+							{
+								...timeline.page.rows[0],
+								item: {
+									...timeline.page.rows[0].item,
+									body: {
+										type: "provider_evidence",
+										namespace: "provider.claude",
+										kind: "conversation_summary",
+										value,
+									},
+								},
+							},
+						],
+					},
+				},
+				request(),
+			);
+			return result?.type === "page" ? result.page.rows[0].item.body : result;
+		};
+		expect(
+			parsed({ markdown: "Summary", trigger: "manual", command: "/compact" }),
+		).toEqual({
+			type: "conversation_summary",
+			markdown: "Summary",
+			trigger: "manual",
+			command: "/compact",
+		});
+		expect(parsed({ markdown: "" })).toEqual({
+			type: "conversation_summary",
+			markdown: "",
+		});
+		for (const value of [
+			{ markdown: "Summary", trigger: "sometimes" },
+			{ text: "Summary" },
+			{ markdown: "Summary", command: " " },
+			{ markdown: "Summary", seen: true },
+		]) {
+			expect(parsed(value)).toMatchObject({ type: "provider_evidence" });
+		}
+	});
+
 	it("reads a confirmed answer with its retained request and runtime", () => {
 		const value = read();
 		const pending = {

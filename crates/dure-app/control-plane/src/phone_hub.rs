@@ -216,6 +216,9 @@ pub(crate) fn hosts() -> bool {
 
 pub(crate) struct PhoneHubService {
     home: HubHome,
+    /// Where the pictures a phone attaches to a prompt are saved: the app's
+    /// chat attachments, beside the desktop composer's (`prompt_images`).
+    attachments: PathBuf,
     switch: SwitchHome,
     team: TeamHome,
     hmux: HmuxToolchainIdentity,
@@ -374,6 +377,7 @@ impl PhoneHubService {
     ) -> Self {
         Self {
             home: HubHome::in_dure_home(dure_home),
+            attachments: dure_home.join("chat-attachments"),
             switch: SwitchHome::new(dure_home.to_path_buf(), Offers::of_this_build()),
             team: TeamHome::in_dure_home(dure_home),
             hmux,
@@ -996,7 +1000,8 @@ impl PhoneHubService {
         .observing_terminal_widths(Arc::clone(&screen.widths))
         .asking_screen(&screen.link, Arc::clone(&screen.published.launch))
         .redeeming(Arc::clone(&hosting.codes))
-        .registering_push_with(Arc::clone(&self.push));
+        .registering_push_with(Arc::clone(&self.push))
+        .saving_attachments_in(self.attachments.clone());
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
             None => services,

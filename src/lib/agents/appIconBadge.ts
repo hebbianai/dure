@@ -1,11 +1,13 @@
 // The app icon's badge: how many agents a human is blocking, the count the
-// Next up chip leads with. The badge belongs to the whole app rather than to
-// a window, so the window that shows the app's alerts keeps it
-// (alertingWindow.ts), as it keeps attention notifications.
+// Next up chip leads with, and the team space's unread direct messages and
+// mentions. The badge belongs to the whole app rather than to a window, so
+// the window that shows the app's alerts keeps it (alertingWindow.ts), as it
+// keeps attention notifications.
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { DEFAULT_NOTIFY_PREFS } from "@/lib/settings/notifyPrefs";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
 	type DesktopPlatform,
 	detectDesktopPlatform,
@@ -20,8 +22,10 @@ export function supportsAppIconBadge(
 	return platform === "macos";
 }
 
-/** The badge for a Needs you count. Zero clears it, since the Dock would draw
- * a "0"; results stay off it, as they stay quiet on the chip. */
+/** The badge for what waits for the person: the Needs you count and the
+ * team space's unread direct messages and mentions. Zero clears it, since
+ * the Dock would draw a "0"; results stay off it, as they stay quiet on the
+ * chip. */
 export function appIconBadgeCount(
 	needsYou: number,
 	enabled: boolean,
@@ -36,10 +40,11 @@ const setWindowBadge: SetAppIconBadge = (count) =>
 
 function currentBadgeCount(): number | undefined {
 	const prefs = { ...DEFAULT_NOTIFY_PREFS, ...useStore.getState().notifyPrefs };
-	return appIconBadgeCount(readNextUp().needsYou.length, prefs.appIconBadge);
+	const waiting = readNextUp().needsYou.length + useTeamUnread.getState().count;
+	return appIconBadgeCount(waiting, prefs.appIconBadge);
 }
 
-/** Keeps the badge on the Needs you count until cleanup. The first write
+/** Keeps the badge on that count until cleanup. The first write
  * always lands, so a badge an earlier page load or another window left behind
  * does not outlive it. Cleanup leaves the badge to the window that keeps it
  * next: clearing it then could erase what that window already drew. */
@@ -78,8 +83,10 @@ export function installAppIconBadge({
 			sync();
 		}
 	});
+	const stopTeam = useTeamUnread.subscribe(sync);
 	return () => {
 		stopApp();
 		stopAttention();
+		stopTeam();
 	};
 }

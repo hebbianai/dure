@@ -17,6 +17,7 @@ import {
 	type TeamMessage,
 	type TeamMissingMessages,
 	type TeamPrincipal,
+	type TeamRefusedChange,
 	type TeamUnsent,
 } from "@/lib/team/teamModel";
 
@@ -38,12 +39,17 @@ export function channelsSnapshot(
 	const missing = new Map<ConversationKey, readonly TeamMissingMessages[]>();
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
 	const unsent = new Map<ConversationKey, TeamUnsent[]>();
+	const refused = new Map<ConversationKey, TeamRefusedChange[]>();
 	for (const held of workspaces) {
 		// Everything a host gave is put under its workspace here, once.
 		const keyOf = (conversation: ConversationId) => conversationKey(held.workspace.id, conversation);
 		for (const { conversation, seq: _seq, ...change } of held.unsent) {
 			const key = keyOf(conversation);
 			unsent.set(key, [...(unsent.get(key) ?? []), change]);
+		}
+		for (const { conversation, seq: _seq, ...change } of held.refused) {
+			const key = keyOf(conversation);
+			refused.set(key, [...(refused.get(key) ?? []), change]);
 		}
 		if (held === shown) for (const [id, person] of held.people) directory.set(id, person);
 		// Someone gone is named, and in nothing.
@@ -59,7 +65,7 @@ export function channelsSnapshot(
 				return {
 					...listed,
 					key: keyOf(listed.conversation.id),
-					granted: held.conversationGrants.get(listed.conversation.id) ?? [],
+					granted: (held.conversationGrants.get(listed.conversation.id) ?? []).filter(canDo),
 					...(notice ? { placeNotice: notice } : {}),
 				};
 			}),
@@ -111,8 +117,13 @@ export function channelsSnapshot(
 		// Milestones are not in the contract at the people-only milestone.
 		milestones: new Map(),
 		unsent,
+		refused,
 	};
 }
+
+/** A grant this app can make use of. No signature covers a message's files
+ * yet, so the host takes none from a person, and the composer offers none. */
+const canDo = (action: string) => action !== "file.upload";
 
 /** The view's requests, sent through the store as the contract's commands. */
 export function channelsActions(store: TeamClientStore): TeamChannelsActions {
@@ -241,6 +252,7 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 		tryAgain: (key, message) =>
 			inConversation(key, (organization) => store.tryAgain(organization, message)),
 		tryAllAgain: (organization) => store.tryAllAgain(organization),
+		closeRefused: (key, id) => store.closeRefused(conversationOf(key).organization, id),
 		openDirectMessage: async (organization, principal) => {
 			const via = await store.sharedConversation(organization, principal);
 			if (via === undefined) return { taken: false, notice: { reason: "not_shared" } };

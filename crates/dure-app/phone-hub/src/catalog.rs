@@ -76,6 +76,11 @@ pub fn entry_from(
             &descriptor.lifecycle,
         ),
         prompt_while_working: super::conversation::offers_prompt_while_working(descriptor),
+        prompt_images: super::conversation::offers_prompt_images(
+            &descriptor.session_class,
+            &descriptor.provider_id,
+            &descriptor.lifecycle,
+        ),
         // Only what the phone's needs-person authority reads: the summary
         // prose, the exit details and the correlation id stay here.
         failure: descriptor
@@ -171,6 +176,29 @@ mod tests {
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
         assert!(!entry_from(&exited, "this-laptop", "이 노트북").conversation_watch);
         assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북").conversation_watch);
+    }
+
+    /// Every chat this desktop serves takes pictures with a prompt, where the
+    /// computer routes a picture to the session's program (Unix): Claude
+    /// Code and Codex both read a picture by path. A shell or an exited agent
+    /// has no chat to send them to.
+    #[test]
+    fn a_running_agent_with_a_chat_offers_pictures_with_a_prompt() {
+        let mut claude = descriptor();
+        claude.session_class = hmux_client::SessionClass::Managed;
+        claude.provider_id = "claude".into();
+        let offered = entry_from(&claude, "this-laptop", "이 노트북").prompt_images;
+        assert_eq!(offered, cfg!(unix));
+
+        let mut codex = claude.clone();
+        codex.provider_id = "codex".into();
+        let offered = entry_from(&codex, "this-laptop", "이 노트북").prompt_images;
+        assert_eq!(offered, cfg!(unix));
+
+        let mut exited = claude;
+        exited.lifecycle = hmux_client::SessionLifecycle::Exited;
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북").prompt_images);
+        assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북").prompt_images);
     }
 
     /// Approvals are answered from the chat only where this desktop knows the

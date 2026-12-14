@@ -208,6 +208,7 @@ dure run --worktree fix-12 "fix #12"
 dure run --worktree fix-13 "fix #13"
 dure wait --children all --timeout 900 --json   # every child settled
 dure wait --children any --json                 # first child settled
+dure wait --children next --after CURSOR --json # next child to settle anew
 ```
 
 A child settles when it finished a turn and is idle, needs input or approval,
@@ -218,12 +219,19 @@ child with `state` (`turn_completed`, `attention_required`, `exited`,
 `dialog_open`, `held_prompts`, `approval_required` or `error`). A backend with
 `agent_spawn.children.v1` lists the children and says where each stands, by the
 same rule as the result Messages below; on an older backend `dure wait` reads
-each child itself.
-Exit 0 met, 1 met but a settled child needs action, 2 unknown (no linked
+each child itself. A backend that names each outcome adds `outcomeId`, which
+changes exactly when the child reaches another one.
+Exit 0 met, 1 met but a child it returns for needs action, 2 unknown (no linked
 children, or the rest can't be observed), 124 deadline. An idle child that has
-finished a turn counts as settled, so after you send a child more work, wait on
-that child with `dure wait AGENT_ID` instead; it follows a child on either
-runtime and, without the app, finds it by its Run record. A chat-runtime child
+finished a turn stays settled, so `any` returns at once while one is. `next`
+returns only when a child reaches an outcome the wait hasn't seen (a finished
+turn, question, approval, error or exit). Every result carries
+`observation.cursor`; pass it as `--after` so the next wait starts from that
+result and a child that settled in between counts. Without `outcomeId`, a
+child counts again once the wait saw it working, and a second question or
+approval in the same turn counts only then. To follow one child,
+`dure wait AGENT_ID` follows it on either runtime and, without the app, finds it
+by its Run record. A chat-runtime child
 is read through its committed conversation: a finished turn is named by
 `turnCompletedSequence`, its position in the conversation, where a terminal
 child reports `turnCompletedCount`. A backend without
@@ -362,6 +370,25 @@ dure spawn --reuse --project Project --name agent-name --agent codex \
 This action requires a running Dure client. It reuses one exact existing Agent
 or its durable successor and never falls back to a new Agent/provider launch.
 Missing, ambiguous, incomplete, or changed lifecycle evidence fails closed.
+
+### Runs on another backend
+
+A Run started with `dure run --backend ID` runs on that backend and doesn't
+record the agent that started it as its parent, so neither child result
+Messages nor `dure wait --children` follow it.
+From the computer that started it, follow it by its Agent ID:
+
+```sh
+dure wait AGENT_ID --backend ID --timeout 900   # its next finished turn
+dure runs response AGENT_ID --backend ID        # its whole last answer
+dure transcript AGENT_ID --backend ID           # a chat agent's conversation
+```
+
+`dure send` reaches it once the app lists it. The other direction doesn't work
+yet: `dure send` on a backend reaches only that backend's own agents, so an
+agent there can't start a conversation with an agent on the computer that
+started it. If you run there, put what the agent that started you needs in
+your answer; it reads it with `dure runs response`.
 
 ## Choose a Run account
 
@@ -581,7 +608,8 @@ restart for continues that operation. Then use `open` to place the recovered
 Run. On an SSH backend, wake, restart and Chat recover run from the client; a
 native rehost runs on the backend's host.
 For headless input/output, use the Session/workspace pair from `show` with
-`read`, local `send`, and `send-keys`; an Agent name requires client registration. Direct Session
+`read`, local `send`, and `send-keys`; an Agent name requires client registration, except
+that `send` also finds it in the backend's Run records. Direct Session
 input verifies the current Host generation without requiring an app registry.
 It does not support `--backend`, `--window-label`, or broker idempotency keys.
 For a lookup failure, check the selected channel with `dure diagnostics --json`.
@@ -1166,10 +1194,14 @@ at a usage limit or signed out leaves that text unread, and nothing reports it.
 When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
 
-A Chat agent has no terminal to write to. One the app does not list, such as
-an agent on a backend without the app, takes `dure send <agent-id>` (or the
-Session its chat runtime runs in) through its conversation: the receipt says
-sent, steered or queued only once its backend confirms it.
+An agent the app does not list, such as one on a backend without the app, is
+found in its backend's records: `dure send <name>` or `dure send <agent-id>`.
+Of agents that share a name, only those that exist now count, and the one in
+your own project is selected; otherwise nothing is sent and each candidate is
+listed with its `dure send <agent-id>`. A terminal agent gets the text in the Session it runs
+in now. A Chat agent has no terminal to write to: it takes the text (also when
+you name the Session its chat runtime runs in) through its conversation, and
+the receipt says sent, steered or queued only once its backend confirms it.
 
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Session it runs in: `[dure send · from AGENT]` inside a registered

@@ -366,6 +366,31 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_conversation_id: Option<String>,
     },
+    /// [`Self::AgentPromptV1`] with pictures (#1749): its fields, and one
+    /// header per picture. The pictures follow the greeting as raw byte
+    /// frames, one per header in order (`prompt_image::write_image`); the text may
+    /// be empty beside them (`prompt_image::normalize_text_beside_images`).
+    ///
+    /// The desktop saves the pictures where the session's program reads them
+    /// and writes the prompt with a reference to each, as a paste into its
+    /// composer does; the Host admits it as it admits `AgentPromptV1`. A
+    /// prompt that is not written leaves no picture behind. Answered with a
+    /// `conversation::HubAgentPromptResult`.
+    ///
+    /// The phone sends it only where the catalog entry carries
+    /// `prompt_images`. A desktop that predates it reads it as
+    /// [`Self::Unsupported`] and closes after the greeting, having written
+    /// nothing.
+    AgentPromptV2 {
+        box_id: String,
+        workspace_id: String,
+        session_id: String,
+        text: String,
+        expected_terminal_epoch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_conversation_id: Option<String>,
+        images: Vec<crate::prompt_image::PromptImageHeader>,
+    },
     /// List the agent's subagents, workflows, background shells and monitors
     /// for the chat's line above the composer: what runs, then what ended
     /// since the earliest of it started.
@@ -1307,6 +1332,7 @@ mod tests {
                 workspace_id: "workspace-1".to_string(),
                 session_id: "session-1".to_string(),
             },
+            prompt_with_images("hi", 1),
         ]
         .into_iter()
         .chain(agent_chat_requests())
@@ -1362,6 +1388,73 @@ mod tests {
             encode_hello_for("token-1", request),
             Err(FrameError::OutOfRange { .. })
         ));
+    }
+
+    fn prompt_with_images(text: &str, count: usize) -> HubRequest {
+        HubRequest::AgentPromptV2 {
+            box_id: "this-laptop".to_string(),
+            workspace_id: "workspace-1".to_string(),
+            session_id: "session-1".to_string(),
+            text: text.to_string(),
+            expected_terminal_epoch: "terminal-1".to_string(),
+            expected_conversation_id: Some("conversation-1".to_string()),
+            images: vec![
+                crate::prompt_image::PromptImageHeader {
+                    media_type: "image/jpeg".to_string(),
+                    bytes: 182_044,
+                };
+                count
+            ],
+        }
+    }
+
+    /// A prompt with pictures names each picture's type and length on the
+    /// wire, never a path or a name.
+    #[test]
+    fn a_prompt_with_pictures_round_trips_under_its_own_name() {
+        let request = prompt_with_images("", 2);
+        let value = serde_json::to_value(&request).expect("to value");
+        assert_eq!(value["kind"], "agent_prompt_v2");
+        assert_eq!(
+            value["images"][0],
+            serde_json::json!({ "media_type": "image/jpeg", "bytes": 182_044 })
+        );
+        let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
+    }
+
+    /// The longest allowed words beside the most pictures, the words written
+    /// in the worst way JSON escapes them, still fit the greeting: the
+    /// pictures themselves follow it.
+    #[test]
+    fn the_longest_prompt_with_pictures_fits_the_greeting() {
+        use crate::conversation::MAX_AGENT_PROMPT_BYTES;
+        use crate::prompt_image::{MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES, PromptImageHeader};
+        let id = "i".repeat(256);
+        let request = HubRequest::AgentPromptV2 {
+            box_id: id.clone(),
+            workspace_id: id.clone(),
+            session_id: id.clone(),
+            text: "\"".repeat(MAX_AGENT_PROMPT_BYTES),
+            expected_terminal_epoch: id.clone(),
+            expected_conversation_id: Some(id),
+            images: vec![
+                PromptImageHeader {
+                    media_type: "image/webp".to_string(),
+                    bytes: MAX_PROMPT_IMAGE_BYTES,
+                };
+                MAX_PROMPT_IMAGES
+            ],
+        };
+        let token = "t".repeat(43);
+        let framed = encode_phone_hello_for(&token, request.clone()).expect("fits the greeting");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
     }
 
     #[test]

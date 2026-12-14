@@ -2143,7 +2143,7 @@ the app's Agent list; with --parent-workspace it takes an exact Session ID. The 
 records the parent Agent beside the Session its own records bind it to now, even when the
 app hasn't shown a rehost yet (an older backend records what the caller names). An explicit
 parent the backend can't record is refused before anything starts. The parent waits for
-its children with dure wait --children all|any. Each time a child finishes a turn, needs
+its children with dure wait --children all|any|next. Each time a child finishes a turn, needs
 input or approval, stops on an error, exits or is stopped, the backend also tells the parent
 in one short Message: what happened, the pull requests its answer names and the answer's
 first paragraph. dure runs response CHILD prints the whole answer. A terminal parent gets it

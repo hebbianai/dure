@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
@@ -13,7 +13,7 @@ import {
 import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamQuestion } from "@/components/team/TeamQuestion";
-import { TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
+import { TeamRefusedChanges, TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
@@ -43,7 +43,7 @@ function alreadyTakenDown(outcome: TeamOutcome): TeamOutcome {
  * its word, unverified. Where the message was, and nothing of it: no author,
  * no thread, no controls. It is the same element as the row it replaces,
  * so focus on that row stays. Never grouped, it always opens a run. */
-function removedRow(rowRef: React.RefObject<HTMLElement | null>) {
+function removedRow(rowRef: React.RefObject<HTMLElement | null>, unsettled: ReactNode) {
 	return (
 		<article
 			ref={rowRef}
@@ -56,6 +56,7 @@ function removedRow(rowRef: React.RefObject<HTMLElement | null>) {
 			<p className={cn("col-start-2 m-0 text-meta text-muted-foreground", ITALIC_CLASS)}>
 				{t("team.message.removed")}
 			</p>
+			<div className="col-start-2">{unsettled}</div>
 		</article>
 	);
 }
@@ -114,6 +115,9 @@ export function TeamMessageRow({
 					?.get(conversation)
 					?.find((kept) => kept.change !== "post" && kept.message === message.clientId)
 			: undefined;
+	const refusedChanges = (message.author === viewer ? (snapshot.refused?.get(conversation) ?? []) : []).filter(
+		(refused) => refused.change !== "post" && refused.message === message.clientId,
+	);
 	const controls = messageControls(granted, message, viewer, inThread, {
 		channel: place?.kind === "channel",
 		organizationGranted: organization?.granted ?? [],
@@ -167,17 +171,28 @@ export function TeamMessageRow({
 		if (!activeElement || activeElement === document.body) focusReturn.current = "row";
 		setMode("read");
 	}, [withdrawn]);
-	/** Sends one request and says what the host answered; true when taken. */
+	/** Sends one request and says what the host answered; true when taken, or
+	 * kept to be sent again. */
 	const request = async (send: () => Promise<TeamOutcome>) => {
 		setBusy(true);
 		const outcome = await settle(send);
 		setBusy(false);
-		setNotice(outcome.notice);
-		return outcome.taken;
+		// Kept to be sent again, it is said once, under the message, with why.
+		const kept = !outcome.taken && outcome.notice.reason === "not_sent";
+		setNotice(kept ? undefined : outcome.notice);
+		return outcome.taken || kept;
 	};
 	const { seq } = message;
 
-	if (message.shownAs === "removed") return removedRow(rowRef);
+	const focusRow = () => rowRef.current?.focus();
+	const unsettled = (
+		<>
+			{unsentChange && <TeamUnsentChangeLine conversation={conversation} kept={unsentChange} onGone={focusRow} />}
+			<TeamRefusedChanges conversation={conversation} refused={refusedChanges} onGone={focusRow} />
+		</>
+	);
+
+	if (message.shownAs === "removed") return removedRow(rowRef, unsettled);
 	return (
 		<article
 			ref={rowRef}
@@ -227,6 +242,7 @@ export function TeamMessageRow({
 							setNotice(undefined);
 							finish("edit");
 						}}
+						onFiles={() => setNotice({ reason: "files" })}
 						onSave={(body) =>
 							void request(() => actions.edit(conversation, seq, body)).then(
 								(taken) => taken && finish("edit"),
@@ -270,7 +286,7 @@ export function TeamMessageRow({
 						}
 					/>
 				)}
-				{unsentChange && <TeamUnsentChangeLine conversation={conversation} kept={unsentChange} />}
+				{unsettled}
 				{mode === "confirmTakeDown" && takeDownQuestion && (
 					<InlineConfirmRow
 						question={takeDownQuestion}

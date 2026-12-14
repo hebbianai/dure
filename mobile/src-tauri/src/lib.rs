@@ -3349,6 +3349,7 @@ mod tests {
                 approval_answer: false,
                 conversation_watch: false,
                 prompt_while_working: true,
+                prompt_images: false,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),

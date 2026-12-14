@@ -786,6 +786,7 @@ dependencies = [
  "dure-hub-client",
  "dure-hub-conversation",
  "dure-hub-protocol",
+ "dure-private-files",
  "dure-provider-adapter",
  "dure-provider-hooks",
  "dure-provider-profile",
@@ -808,6 +809,13 @@ dependencies = [
  "tokio",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "dure-private-files"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

@@ -330,6 +330,15 @@ export function fixtureActions(
 			update((snapshot) => ({ ...snapshot, unsent: new Map() }));
 			return { taken: true };
 		},
+		closeRefused: (conversation, id) =>
+			update((snapshot) => ({
+				...snapshot,
+				refused: withEntry(
+					snapshot.refused ?? new Map(),
+					conversation,
+					(snapshot.refused?.get(conversation) ?? []).filter((each) => each.id !== id),
+				),
+			})),
 		writeAnyway: (conversation) =>
 			update((snapshot) => ({
 				...snapshot,
