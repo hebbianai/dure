@@ -29,10 +29,13 @@ import { errorMessage } from "@/lib/payloadGuards";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
-import { SshAcceptedKeyMark } from "@/components/ssh/SshAcceptedKeyMark";
-import { SshKeyAskMark } from "@/components/ssh/SshKeyAskMark";
+import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
-import { keyAsksByHost, useSshKeyAsks } from "@/lib/ssh/sshKeyAsks";
+import {
+  hostKeyMarkState,
+  keyAsksByHost,
+  useSshKeyAsks,
+} from "@/lib/ssh/sshKeyAsks";
 import { useSshPaneState } from "@/components/ssh/useSshPaneState";
 import {
   SectionHeaderRow,
@@ -428,6 +431,7 @@ export function SshPane() {
               />
             );
           }
+          const keyState = hostKeyMarkState(acceptedKeys.get(h.id), keyAsks.get(h.id));
           return (
             <div key={h.id}>
               <ContextMenu>
@@ -453,15 +457,10 @@ export function SshPane() {
                   >
                     <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
                     <OverflowRevealText text={h.name}
-                      // The key marks stand right after the name.
-                      inline={acceptedKeys.has(h.id) || keyAsks.has(h.id)}
+                      // The key mark stands right after the name.
+                      inline={keyState !== undefined}
                       className="min-w-0 text-xs leading-none text-sidebar-foreground" />
-                    {acceptedKeys.has(h.id) && (
-                      <SshAcceptedKeyMark keys={acceptedKeys.get(h.id) ?? []} />
-                    )}
-                    {keyAsks.has(h.id) && (
-                      <SshKeyAskMark ask={keyAsks.get(h.id)!} />
-                    )}
+                    {keyState && <SshHostKeyMark state={keyState} />}
                     {/* The fold chevron stands after the name and shows while the row
                         is hovered — every sidebar folder row's one idiom (owner call
                         2026-09-10); it used to lead the row at 14px. */}

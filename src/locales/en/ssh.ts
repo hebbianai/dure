@@ -16,6 +16,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.acceptedKey.when": "{via}, {date}",
 	"ssh.keyAsk.accept": "Accept",
 	"ssh.keyAsk.acceptAnyway": "Accept anyway",
+	"ssh.keyAsk.alias": "alias {alias}",
 	"ssh.keyAsk.alreadyTrusted": "That key is trusted already.",
 	"ssh.keyAsk.anywayQuestion": "Accept this key anyway?",
 	"ssh.keyAsk.askAgain": "Ask again",

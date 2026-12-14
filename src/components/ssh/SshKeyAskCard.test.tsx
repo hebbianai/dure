@@ -63,7 +63,10 @@ describe("the card that asks about a server's key", () => {
 		render(<SshKeyAskCard ask={ask()} host={host} more={2} />);
 		const card = screen.getByRole("region", { name: t("ssh.keyAsk.title") });
 		const text = card.textContent ?? "";
-		expect(text.indexOf("db · dev@db.example:2222")).toBeLessThan(text.indexOf(host.name));
+		// The address alone, then the Host's name and its alias.
+		expect(text.indexOf("dev@db.example:2222")).toBeLessThan(text.indexOf(host.name));
+		expect(text).toContain(`${host.name} · ${t("ssh.keyAsk.alias", { alias: "db" })}`);
+		expect(accept().getAttribute("data-variant")).toBe("default");
 		expect(text).toContain(`ssh-ed25519 SHA256:${"a".repeat(43)}`);
 		expect(text).toContain(t("ssh.keyAsk.filedUnder", { name: "db-key" }));
 		expect(text).toContain(t("ssh.keyAsk.more", { count: 2 }));
@@ -99,12 +102,20 @@ describe("the card that asks about a server's key", () => {
 			changedBefore: ["SHA256:refused-before", ask().fingerprint],
 		});
 		render(<SshKeyAskCard ask={warned} host={host} more={0} />);
-		const note = screen.getByRole("note").textContent ?? "";
-		expect(note).toContain(`${t("ssh.keyAsk.earlierShown")} SHA256:shown-before`);
-		expect(note).toContain(`${t("ssh.keyAsk.earlierGiven")} SHA256:given-on-cli`);
-		expect(note).toContain(`${t("ssh.keyAsk.replaces")} SHA256:trusted-before`);
-		expect(note).toContain(`${t("ssh.keyAsk.changedOther")} SHA256:refused-before`);
-		expect(note).toContain(t("ssh.keyAsk.changedThis"));
+		// Each reason, with its fingerprint on a line of its own.
+		const lines = [...screen.getByRole("note").querySelectorAll("li")].map((line) => [
+			line.firstChild?.textContent,
+			line.querySelector("span")?.textContent,
+		]);
+		expect(lines).toEqual([
+			[t("ssh.keyAsk.earlierShown"), "SHA256:shown-before"],
+			[t("ssh.keyAsk.earlierGiven"), "SHA256:given-on-cli"],
+			[t("ssh.keyAsk.replaces"), "SHA256:trusted-before"],
+			[t("ssh.keyAsk.changedOther"), "SHA256:refused-before"],
+			[t("ssh.keyAsk.changedThis"), undefined],
+		]);
+		// Nothing draws the eye to accepting it.
+		expect(accept().getAttribute("data-variant")).toBe("outline");
 		await letItStand();
 		await act(async () => press(accept()));
 		expect(answers.answer).not.toHaveBeenCalled();

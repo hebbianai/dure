@@ -16,6 +16,7 @@ export const ssh: Record<string, string> = {
 	"ssh.acceptedKey.when": "{via}，{date}",
 	"ssh.keyAsk.accept": "接受",
 	"ssh.keyAsk.acceptAnyway": "仍然接受",
+	"ssh.keyAsk.alias": "别名 {alias}",
 	"ssh.keyAsk.alreadyTrusted": "该密钥已受信任。",
 	"ssh.keyAsk.anywayQuestion": "仍然接受此密钥？",
 	"ssh.keyAsk.askAgain": "再次询问",

@@ -1,7 +1,7 @@
-import { KeyRound } from "lucide-react";
+import { KeyRound, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
-import { Alert, FLOATING_CARD } from "@/components/ui/alert";
+import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import type { SshKeyAsk, SshKeyAskAnswer } from "@/lib/ipc";
@@ -46,7 +46,15 @@ export function SshKeyAskCard({
 	}, [confirming]);
 	const warns = keyAskWarns(ask);
 	const address = dialledAddress(host);
-	const named = host.sshConfigAlias ? `${host.sshConfigAlias} · ${address}` : address;
+	// The Host's name, which its caller chose, then its SSH config alias.
+	const known = [
+		host.name !== address ? host.name : undefined,
+		host.sshConfigAlias
+			? t("ssh.keyAsk.alias", { alias: host.sshConfigAlias })
+			: undefined,
+	]
+		.filter(Boolean)
+		.join(" · ");
 	const answer = async (accept: boolean) => {
 		setBusy(true);
 		try {
@@ -75,57 +83,56 @@ export function SshKeyAskCard({
 					<h2 id={titleId} className="text-base font-semibold">
 						{t("ssh.keyAsk.title")}
 					</h2>
-					{/* The address Dure dials comes first: the Host's name is
-					    whatever its caller chose. */}
-					<p className="mt-1 font-mono text-xs [overflow-wrap:anywhere] select-text">
-						{named}
+					{/* The address Dure dials comes first, alone: the Host's name
+					    is whatever its caller chose. */}
+					<p className="mt-1 font-mono text-xs break-all select-text">
+						{address}
 					</p>
-					{host.name !== address && (
+					{known && (
 						<p className="truncate text-meta text-muted-foreground">
-							{host.name}
+							{known}
 						</p>
 					)}
 				</div>
 			</div>
 			{warns && (
-				<Alert tone="warn" icon className="mt-3 text-meta" role="note">
-					<ul className="flex flex-col gap-1">
+				// On the card itself, with no frame of its own: each
+				// fingerprint on a line of its own, to compare with the key
+				// below character by character.
+				<div role="note" className="mt-3 flex gap-2 text-meta text-status-warn">
+					<TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+					<ul className="flex min-w-0 flex-1 flex-col gap-2">
 						{ask.earlier.map((earlier) => (
-							<li key={`${earlier.how} ${earlier.fingerprint}`}>
-								{t(
+							<WarnLine
+								key={`${earlier.how} ${earlier.fingerprint}`}
+								label={t(
 									earlier.how === "given"
 										? "ssh.keyAsk.earlierGiven"
 										: "ssh.keyAsk.earlierShown",
-								)}{" "}
-								<span className="font-mono break-all select-text">
-									{earlier.fingerprint}
-								</span>
-							</li>
+								)}
+								fingerprint={earlier.fingerprint}
+							/>
 						))}
 						{ask.replaces.map((fingerprint) => (
-							<li key={`replaces ${fingerprint}`}>
-								{t("ssh.keyAsk.replaces")}{" "}
-								<span className="font-mono break-all select-text">
-									{fingerprint}
-								</span>
-							</li>
+							<WarnLine
+								key={`replaces ${fingerprint}`}
+								label={t("ssh.keyAsk.replaces")}
+								fingerprint={fingerprint}
+							/>
 						))}
 						{ask.changedBefore.map((fingerprint) =>
 							fingerprint === ask.fingerprint ? (
-								<li key={`changed ${fingerprint}`}>
-									{t("ssh.keyAsk.changedThis")}
-								</li>
+								<WarnLine key={`changed ${fingerprint}`} label={t("ssh.keyAsk.changedThis")} />
 							) : (
-								<li key={`changed ${fingerprint}`}>
-									{t("ssh.keyAsk.changedOther")}{" "}
-									<span className="font-mono break-all select-text">
-										{fingerprint}
-									</span>
-								</li>
+								<WarnLine
+									key={`changed ${fingerprint}`}
+									label={t("ssh.keyAsk.changedOther")}
+									fingerprint={fingerprint}
+								/>
 							),
 						)}
 					</ul>
-				</Alert>
+				</div>
 			)}
 			<div className="mt-3 rounded-md bg-muted/50 px-2.5 py-2">
 				<p className="font-mono text-xs leading-4 break-all select-text">
@@ -192,6 +199,8 @@ export function SshKeyAskCard({
 					<Button
 						type="button"
 						size="sm"
+						// Nothing draws the eye to a key Dure has reasons to doubt.
+						variant={warns ? "outline" : "default"}
 						disabled={busy}
 						onClick={(click) => {
 							if (!answers(click)) return;
@@ -204,6 +213,19 @@ export function SshKeyAskCard({
 				</div>
 			)}
 		</section>
+	);
+}
+
+/** One reason the card warns, and the fingerprint it names on a line of its
+ *  own. */
+function WarnLine({ label, fingerprint }: { label: string; fingerprint?: string }) {
+	return (
+		<li>
+			{label}
+			{fingerprint && (
+				<span className="block font-mono break-all select-text">{fingerprint}</span>
+			)}
+		</li>
 	);
 }
 

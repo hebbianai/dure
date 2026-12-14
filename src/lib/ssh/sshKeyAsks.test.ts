@@ -3,6 +3,7 @@ import type { SshKeyAsk } from "@/lib/ipc";
 import {
 	dialledAddress,
 	filedElsewhere,
+	hostKeyMarkState,
 	keyAsksByHost,
 	keyAskWarns,
 	waitingKeyAsks,
@@ -50,6 +51,17 @@ describe("keys waiting for the person", () => {
 		expect(keyAskWarns(ask({ earlier: [{ fingerprint: "SHA256:g", how: "given" }] }))).toBe(true);
 		expect(keyAskWarns(ask({ replaces: ["SHA256:old"] }))).toBe(true);
 		expect(keyAskWarns(ask({ changedBefore: ["SHA256:a"] }))).toBe(true);
+	});
+});
+
+describe("a Host's one key mark", () => {
+	it("shows a waiting key first, then an accepted one, then a declined one", () => {
+		const accepted = [{ name: "db", keyType: "ssh-ed25519", fingerprint: "SHA256:k", via: "app", at: "t", hostId: "host-1", pinnedByProfiles: [] }];
+		expect(hostKeyMarkState(accepted, ask({}))).toEqual({ kind: "waiting", ask: ask({}) });
+		expect(hostKeyMarkState(accepted, ask({ state: "declined" }))).toEqual({ kind: "accepted", keys: accepted });
+		expect(hostKeyMarkState([], ask({ state: "declined" }))).toEqual({ kind: "declined", ask: ask({ state: "declined" }) });
+		expect(hostKeyMarkState(undefined, undefined)).toBeUndefined();
+		expect(hostKeyMarkState([], undefined)).toBeUndefined();
 	});
 });
 

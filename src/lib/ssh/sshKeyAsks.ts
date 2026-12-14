@@ -1,4 +1,9 @@
-import { BACKEND_FEATURES, type SshKeyAsk, sshHostKeyAsks } from "@/lib/ipc";
+import {
+	BACKEND_FEATURES,
+	type SshAcceptedKey,
+	type SshKeyAsk,
+	sshHostKeyAsks,
+} from "@/lib/ipc";
 import { useSshKeyTrustList } from "@/lib/ssh/dureAcceptedKeys";
 
 const NONE: readonly SshKeyAsk[] = [];
@@ -33,6 +38,24 @@ export function keyAsksByHost(
 function outranks(ask: SshKeyAsk, other: SshKeyAsk): boolean {
 	if (ask.state !== other.state) return ask.state === "waiting";
 	return ask.since > other.since;
+}
+
+/** The state a Host's one key mark shows. */
+export type SshHostKeyState =
+	| { kind: "accepted"; keys: readonly SshAcceptedKey[] }
+	| { kind: "waiting"; ask: SshKeyAsk }
+	| { kind: "declined"; ask: SshKeyAsk };
+
+/** What a Host's key mark shows: a key waiting for the person first, then a
+ *  key accepted in Dure, then a declined one; none where there is nothing. */
+export function hostKeyMarkState(
+	accepted: readonly SshAcceptedKey[] | undefined,
+	ask: SshKeyAsk | undefined,
+): SshHostKeyState | undefined {
+	if (ask?.state === "waiting") return { kind: "waiting", ask };
+	if (accepted && accepted.length > 0) return { kind: "accepted", keys: accepted };
+	if (ask?.state === "declined") return { kind: "declined", ask };
+	return undefined;
 }
 
 /** The keys waiting for the person, oldest first, of the Hosts `hostIds`
