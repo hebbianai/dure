@@ -122,11 +122,7 @@ impl DureKeys {
     /// Every key Dure's known_hosts trusts, each with the backend profiles
     /// that pinned a copy.
     pub(crate) fn accepted(&self) -> Result<Vec<AcceptedKey>, String> {
-        let Some(bytes) = read_bounded(&self.known_hosts())? else {
-            return Ok(Vec::new());
-        };
-        let mut keys: Vec<AcceptedKey> =
-            String::from_utf8_lossy(&bytes).lines().filter_map(parse).collect();
+        let mut keys = self.accepted_lines()?;
         if !keys.is_empty() {
             let pins = self.dir.parent().map(profile_pins).unwrap_or_default();
             for key in &mut keys {
@@ -138,6 +134,15 @@ impl DureKeys {
             }
         }
         Ok(keys)
+    }
+
+    /// Every key Dure's known_hosts trusts, without the profiles. The file is
+    /// only ever replaced whole, so this needs no lock.
+    pub(super) fn accepted_lines(&self) -> Result<Vec<AcceptedKey>, String> {
+        let Some(bytes) = read_bounded(&self.known_hosts())? else {
+            return Ok(Vec::new());
+        };
+        Ok(String::from_utf8_lossy(&bytes).lines().filter_map(parse).collect())
     }
 
     /// Takes back what `goes` picks, under the lock. Where the lock can't be

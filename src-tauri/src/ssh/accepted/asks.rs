@@ -134,6 +134,56 @@ pub(crate) struct KeyAsk {
     pub(crate) changed_before: Vec<String>,
 }
 
+/// What `dure client host key --wait` reads about a Host: the ask for its key,
+/// if one stands, and the keys Dure's known_hosts holds for it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostKeyAnswer {
+    pub(crate) ask: Option<HostAsk>,
+    pub(crate) accepted: Vec<HostAccepted>,
+}
+
+/// The ask that stands for a Host's key.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostAsk {
+    /// The known_hosts name the key would be filed under.
+    pub(crate) name: String,
+    pub(crate) key_type: String,
+    pub(crate) fingerprint: String,
+    pub(crate) state: AskState,
+    pub(crate) since: String,
+}
+
+/// A key Dure's known_hosts holds for a Host.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostAccepted {
+    pub(crate) name: String,
+    pub(crate) key_type: String,
+    pub(crate) fingerprint: String,
+    /// `app`, on the card, or `fingerprint`, given on the command line.
+    pub(crate) via: String,
+    pub(crate) at: String,
+}
+
+/// Every ask in the file at `path` now. Asks that can't be read are an error:
+/// a decline must never read as no answer.
+fn read_asks(path: &std::path::Path) -> Result<Asks, String> {
+    let Some(bytes) = read_bounded(path)? else {
+        return Ok(Asks::new());
+    };
+    let asks: Asks = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Dure's SSH key asks can't be read: {error}"))?;
+    if asks.version != ASKS_VERSION {
+        return Err(format!(
+            "Dure's SSH key asks are version {}, which this app does not read",
+            asks.version
+        ));
+    }
+    Ok(asks)
+}
+
 /// Now, as an ask and a line write it.
 pub(in crate::ssh) fn now() -> String {
     chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
@@ -145,21 +195,8 @@ impl Locked<'_> {
         self.keys.dir.join("key-asks.json")
     }
 
-    /// Every ask as it is on disk now. Asks that can't be read are an error:
-    /// a decline must never read as no answer.
     fn asks(&self) -> Result<Asks, String> {
-        let Some(bytes) = read_bounded(&self.asks_path())? else {
-            return Ok(Asks::new());
-        };
-        let asks: Asks = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("Dure's SSH key asks can't be read: {error}"))?;
-        if asks.version != ASKS_VERSION {
-            return Err(format!(
-                "Dure's SSH key asks are version {}, which this app does not read",
-                asks.version
-            ));
-        }
-        Ok(asks)
+        read_asks(&self.asks_path())
     }
 
     fn write_asks(&self, asks: &Asks) -> Result<(), String> {
@@ -400,6 +437,45 @@ impl super::DureKeys {
             Err(failure) => Err(failure),
         }
     }
+
+    /// What `dure client host key --wait` reads about the Host `host_id`, for
+    /// the CLI's control server. It takes no lock, so a long wait never holds
+    /// up the card, and dials nothing: both files are only ever replaced
+    /// whole. The card writes its line before it ends the ask, so an ask read
+    /// gone here has its line already.
+    pub(crate) fn key_answer(&self, host_id: &str) -> Result<HostKeyAnswer, String> {
+        let asks = read_asks(&self.dir.join("key-asks.json"))?;
+        // One Host's key is asked about under one name; one left under a
+        // name the Host no longer dials ranks behind a waiting one.
+        let ask = asks
+            .names
+            .into_iter()
+            .filter(|(_, ask)| ask.host_id == host_id)
+            .max_by(|(_, one), (_, other)| {
+                (one.state == AskState::Waiting, &one.since)
+                    .cmp(&(other.state == AskState::Waiting, &other.since))
+            })
+            .map(|(name, ask)| HostAsk {
+                name,
+                key_type: ask.key_type,
+                fingerprint: ask.fingerprint,
+                state: ask.state,
+                since: ask.since,
+            });
+        let accepted = self
+            .accepted_lines()?
+            .into_iter()
+            .filter(|key| key.host_id == host_id)
+            .map(|key| HostAccepted {
+                name: key.name,
+                key_type: key.key_type,
+                fingerprint: key.fingerprint,
+                via: key.via,
+                at: key.at,
+            })
+            .collect();
+        Ok(HostKeyAnswer { ask, accepted })
+    }
 }
 
 /// Every key waiting for the person or declined, for the app's card and the
@@ -555,6 +631,53 @@ mod tests {
         let locked = keys.lock().unwrap();
         assert_eq!(locked.ask("[db]:22", "host-gone", &first, &ASKED, None).unwrap(), None);
         assert!(locked.key_asks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_waiting_cli_reads_its_hosts_ask_and_the_line_the_card_wrote_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(dir.path().join("ssh"));
+        let (first, second) = (host_key(b"first"), host_key(b"second"));
+        // Nothing asked or accepted yet, without a folder.
+        let none = keys.key_answer("host-1").unwrap();
+        assert_eq!(none, HostKeyAnswer { ask: None, accepted: Vec::new() });
+        let locked = keys.lock().unwrap();
+        locked.ask("[db]:22", "host-1", &first, &ASKED, None).unwrap();
+        locked.ask("[other]:22", "host-2", &second, &ASKED, None).unwrap();
+        // Read while the card holds the lock: a wait never waits on it.
+        let waiting = keys.key_answer("host-1").unwrap().ask.unwrap();
+        assert_eq!(
+            (waiting.name.as_str(), waiting.fingerprint.as_str(), waiting.state),
+            ("[db]:22", first.fingerprint.as_str(), AskState::Waiting)
+        );
+        locked.decline("host-1", &first.fingerprint).unwrap();
+        assert_eq!(keys.key_answer("host-1").unwrap().ask.unwrap().state, AskState::Declined);
+        // A waiting ask left under a name the Host dials now ranks first.
+        locked.ask("[db.new]:22", "host-1", &second, &ASKED, None).unwrap();
+        let ranked = keys.key_answer("host-1").unwrap().ask.unwrap();
+        assert_eq!((ranked.name.as_str(), ranked.state), ("[db.new]:22", AskState::Waiting));
+        // The card writes its line, then ends the ask: only this Host's line.
+        use super::super::{AcceptedLine, Via};
+        for (name, key, host) in [("[db.new]:22", &second, "host-1"), ("[other]:22", &second, "host-2")] {
+            let line = AcceptedLine::new(name, &key.key_type, &key.blob, &key.fingerprint, Via::App, "2026-12-15T03:00:00Z", host);
+            locked.add_line(&line.unwrap()).unwrap();
+        }
+        locked.settle("[db.new]:22").unwrap();
+        let answer = keys.key_answer("host-1").unwrap();
+        assert_eq!(answer.ask.unwrap().state, AskState::Declined);
+        assert_eq!(
+            answer.accepted,
+            vec![HostAccepted {
+                name: "[db.new]:22".to_string(),
+                key_type: second.key_type.clone(),
+                fingerprint: second.fingerprint.clone(),
+                via: "app".to_string(),
+                at: "2026-12-15T03:00:00Z".to_string(),
+            }]
+        );
+        // Asks that can't be read are an error, never no ask.
+        std::fs::write(dir.path().join("ssh/key-asks.json"), b"{not json").unwrap();
+        assert!(keys.key_answer("host-1").is_err());
     }
 
     #[test]
