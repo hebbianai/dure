@@ -1427,10 +1427,13 @@ describe("public CI change planning", () => {
       expect([...checkedMainCommits(runs), ...checkedQueueEntries(runs).keys()]).toEqual(["0", "1", "2"].map((digit) => digit.repeat(40)));
     });
 
-    it("stay where a Mac alone can check the change, or where somebody asks for them", () => {
-      expect(plan(["src-tauri/src/lib.rs", "src-tauri/src/clipboard_image.rs"])).toMatchObject({
+    it("stay only where somebody asks for them, also for code that only macOS builds", () => {
+      // The queue still runs them before such a change reaches main.
+      const macOnly = plan(["src-tauri/src/lib.rs", "src-tauri/src/clipboard_image.rs"]);
+      expect(macOnly).toMatchObject({ runDesktopChecks: false, runMacosTurn: false, macosInQueue: true });
+      expect(macOnly.macosHere).toBeUndefined();
+      expect(plan(["src-tauri/src/clipboard_image.rs"], { eventName: "merge_group" })).toMatchObject({
         runDesktopChecks: true, runMacosTurn: true, macosInQueue: false,
-        macosHere: "it changes src-tauri/src/clipboard_image.rs, which only a Mac can check",
       });
       expect(plan(["hmux/crates/hmux-host/src/lib.rs"], { macosRequested: "somebody asked" })).toMatchObject({
         runHmuxChecks: true, runDesktopChecks: true, runMacosTurn: true, macosInQueue: false, macosHere: "somebody asked",

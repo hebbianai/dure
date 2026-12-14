@@ -1092,8 +1092,8 @@ describe("ChatComposer after its provider exited", () => {
 
 describe("ChatComposer launch-selection controls", () => {
 	beforeEach(() => {
-		// These flows exercise the pro-tier launch pills; basic (the fresh
-		// store default) folds them away by design.
+		// These flows exercise the Permissions pill too, which only Beta
+		// (pro) shows; Basic shows Model and Effort.
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
 		}));

@@ -28,9 +28,13 @@ fn the_rules_hold_back_what_the_desktop_holds_back() {
         managed: true,
         ..AgentFacts::default()
     };
-    let off = AlertRules::default();
+    let off = AlertRules {
+        agent_messages: true,
+        ..AlertRules::default()
+    };
     let on = AlertRules {
         managed_agent_done: true,
+        agent_messages: true,
     };
     let rows = [
         (approval(), [Some(Held::Muted), None, None]),
@@ -79,6 +83,18 @@ fn the_rules_hold_back_what_the_desktop_holds_back() {
         Some(Held::Muted),
         "a mute holds whatever the rule"
     );
+    // Messages from agents off holds every agent's notice, and nothing else.
+    let messages_off = AlertRules::default();
+    assert_eq!(
+        held_by_rules(&notice(), AgentFacts::default(), messages_off),
+        Some(Held::MessagesOff)
+    );
+    for occasion in [approval(), Occasion::Question, Occasion::SignIn] {
+        assert_eq!(
+            held_by_rules(&occasion, AgentFacts::default(), messages_off),
+            None
+        );
+    }
 }
 
 /// What the desktop asks the hub to send goes out as it asked.

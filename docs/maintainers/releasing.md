@@ -100,13 +100,16 @@ a narrowly scoped organization secret policy.
 
 Set environment variable `DURE_TELEMETRY_KEY` to the existing public telemetry
 project token. The build refuses an empty value and checks the compiled binary.
-Normal storage admission and isolated Cargo/process ownership are unchanged on
-the self-hosted runner. On a GitHub-hosted runner, storage admission keeps no
-floor and reserves nothing (`disposableRunnerAdmission` in
-`scripts/lib/build-storage-admission.mjs`): the VM is discarded after the job
-and shares its volume with no other build. A `macos-15` VM has about 46 GiB
-free. That is below the 60 GiB floor and the 50 GiB full-build reservation
-used on a shared host, but well above what the release build uses.
+Isolated Cargo/process ownership is unchanged on the self-hosted runner, and
+its storage admission follows that host's build storage policy (see
+[Build and install a local app](../../CONTRIBUTING.md#build-and-install-a-local-app)).
+A release host that other worktrees also build on must opt in as a shared build
+host to keep the 60 GiB floor and automatic safe reclaim. On a GitHub-hosted
+runner, storage admission keeps no floor and reserves nothing (the `disposable`
+host in `scripts/lib/disk-space.mjs`): the VM is discarded after the job and
+shares its volume with no other build. A `macos-15` VM has about 46 GiB free.
+That is below the 60 GiB floor and the 50 GiB full-build reservation used on a
+shared build host, but well above what the release build uses.
 After uploading the signed files, the build job removes the outputs it left in
 its own release checkout (`git clean -ffdx` in `source/`, about 8 GiB), even when
 an earlier step failed. It does not touch the runner-owned Cargo target
@@ -305,8 +308,9 @@ and, on the hosted runner, that the certificate secrets are set. On the
 self-hosted runner it also waits for, or refuses, an overloaded host and runs
 the full build's storage admission without building
 (`run-with-build-storage.mjs --wait-minutes 25 full -- true`). That admission
-re-checks a refusal every minute, with the same budget, floor and safe reclaim,
-for up to 25 minutes before it refuses. It receives no publisher credentials or
+re-checks a refusal every minute, with the same budget and floor (and, on a
+shared build host, the same safe reclaim), for up to 25 minutes before it
+refuses. It receives no publisher credentials or
 signing secrets. A rejected or
 cancelled approval, a missing hosted certificate, a load refusal or a storage
 refusal stops the run before `release/vX.Y.Z` and `vX.Y.Z` exist, so the
