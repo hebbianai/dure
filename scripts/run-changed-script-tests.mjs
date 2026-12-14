@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { pinnedRustEnvironment } from "./lib/pinned-rust-environment.mjs";
 import {
   gitDiffNameOnlyArgs,
   parseNullDelimitedGitPaths,
@@ -23,6 +22,7 @@ import {
   isScriptTestOpaqueResourcePath,
   scriptTestOpaqueResourceSuffix,
 } from "./lib/script-test-graph-paths.mjs";
+import { rustToolchainTestEnvironment } from "./lib/rust-toolchain-test-environment.mjs";
 
 const SCRIPT_TEST_SUFFIX = ".test.mjs";
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
@@ -405,7 +405,7 @@ export function runSelectedScriptTests({
   }
   // Fixtures in disposable homes keep the person's pinned Rust, as CI's test
   // user does.
-  const env = { ...environment, ...pinnedRustEnvironment(process.cwd(), environment) };
+  const env = { ...environment, ...rustToolchainTestEnvironment({ environment }) };
   for (const { command, args } of scriptTestInvocations(selection)) {
     const result = run(command, args, { stdio: "inherit", env });
     if (result.error) throw result.error;
