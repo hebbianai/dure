@@ -186,18 +186,9 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         let root = directory
             .or(self.platform_home.as_deref())
             .ok_or("workspace_trust_unavailable")?;
-        match provider_id.as_str() {
-            "claude" => dure_provider_profile::claude_workspace_trusted(
-                &root.join(".claude.json"),
-                workspace,
-            ),
-            "antigravity" => dure_provider_profile::antigravity_workspace_trusted(
-                &root.join(".gemini/antigravity-cli/settings.json"),
-                workspace,
-            ),
-            _ => return Err("workspace_trust_unavailable"),
-        }
-        .map_err(|_| "workspace_trust_unavailable")
+        dure_provider_profile::workspace_trusted(provider_id.as_str(), root, workspace)
+            .ok_or("workspace_trust_unavailable")?
+            .map_err(|_| "workspace_trust_unavailable")
     }
 
     fn prepare(
@@ -1123,6 +1114,11 @@ where
         execution_profile: &AgentExecutionProfileV1,
         workspace: &Path,
     ) -> Result<bool, String> {
+        // A provider without a record has nothing to read; don't prepare its
+        // profile only to find that out.
+        if !dure_provider_profile::keeps_workspace_trust(provider_id.as_str()) {
+            return Err("workspace_trust_unavailable".to_string());
+        }
         let prepared = self
             .prepare_for_launch(provider_id, execution_profile)
             .await

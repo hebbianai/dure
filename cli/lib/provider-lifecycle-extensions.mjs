@@ -14,6 +14,16 @@ const LIFECYCLE_EXTENSIONS = Object.freeze([
   }),
 ]);
 
+/** Whether `location` is a folder; one Dure cannot read counts as absent,
+ * so a provider home in an odd state never stops the doctor. */
+function isDirectory(location) {
+  try {
+    return fs.lstatSync(location, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
+
 /** `dure doctor`'s report of the extensions present in `home`. */
 export function providerLifecycleExtensionsDependency({ home }) {
   return {
@@ -27,7 +37,7 @@ export function providerLifecycleExtensionsDependency({ home }) {
       return {
         provider: extension.provider,
         path: location,
-        installed: fs.lstatSync(location, { throwIfNoEntry: false })?.isDirectory() === true,
+        installed: isDirectory(location),
         removeCommand: extension.removeCommand,
       };
     }),

@@ -1242,32 +1242,30 @@ fn startup_gate_prompt_failure(
     gate: &AgentSpawnStartupGateV1,
 ) -> (String, String) {
     match gate.kind {
-        AgentSpawnStartupGateKindV1::WorkspaceTrust if provider_id == "antigravity" => (
-            "agent_spawn_prompt_behind_workspace_trust".into(),
-            if gate.launch_prompt_carried {
-                "Antigravity is asking whether to trust this folder before it reads anything; \
-                 the prompt rode the launch command and agy runs it once the folder is \
-                 trusted in the session, so it must not be sent again"
-            } else {
-                "Antigravity is asking whether to trust this folder before it reads anything; \
-                 typing the prompt now would answer that question instead, so trust the \
-                 folder in the session and retry"
-            }
-            .into(),
-        ),
-        AgentSpawnStartupGateKindV1::WorkspaceTrust => (
-            "agent_spawn_prompt_behind_workspace_trust".into(),
-            if gate.launch_prompt_carried {
-                "Claude Code is asking whether to trust this folder before it reads anything; \
-                 the prompt rode the launch command and Claude submits it once the folder is \
-                 trusted in the session, so it must not be sent again"
-            } else {
-                "Claude Code is asking whether to trust this folder before it reads anything; \
-                 typing the prompt now would answer that dialog instead, so trust the folder \
-                 in the session and retry"
-            }
-            .into(),
-        ),
+        AgentSpawnStartupGateKindV1::WorkspaceTrust => {
+            // The providers whose trust record Dure reads: the name the
+            // person knows and the program that holds the prompt.
+            let (label, program) = match provider_id {
+                "antigravity" => ("Antigravity", "agy"),
+                _ => ("Claude Code", "Claude"),
+            };
+            (
+                "agent_spawn_prompt_behind_workspace_trust".into(),
+                if gate.launch_prompt_carried {
+                    format!(
+                        "{label} is asking whether to trust this folder before it reads anything; \
+                         the prompt rode the launch command and {program} submits it once the \
+                         folder is trusted in the session, so it must not be sent again"
+                    )
+                } else {
+                    format!(
+                        "{label} is asking whether to trust this folder before it reads anything; \
+                         typing the prompt now would answer that dialog instead, so trust the \
+                         folder in the session and retry"
+                    )
+                },
+            )
+        }
         // Claude read the prompt and failed its turn at sign-in. It does not
         // retry that turn after /login, so the prompt has to be sent again.
         AgentSpawnStartupGateKindV1::Login if provider_id == "claude" => (

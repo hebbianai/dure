@@ -46,6 +46,9 @@ test("the plugin agy loads stays inert outside a launch Dure made and is never s
       env: { PATH: process.env.PATH, DURE_ANTIGRAVITY_HOOK_PATH: reporter }, encoding: "utf8", cwd: plugin,
     })).reporter, reporter);
   }
+  fs.mkdirSync(path.join(plugin, "extra"), { mode: 0o700 });
+  assert.throws(() => prepareAntigravityPlugin(control, { HOME: home }), /unrecognized files/u);
+  fs.rmdirSync(path.join(plugin, "extra"));
   fs.writeFileSync(path.join(plugin, "hooks.json"), "user modified");
   assert.throws(() => prepareAntigravityPlugin(control, { HOME: home }), /refusing to overwrite/u);
   assert.equal(fs.readFileSync(path.join(plugin, "hooks.json"), "utf8"), "user modified");

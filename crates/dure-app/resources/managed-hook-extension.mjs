@@ -11,13 +11,20 @@ function ownedDirectory(directory, privateMode = false) {
 /** The published tree holds exactly `files`, private to its owner. */
 function verifyExtension(directory, files) {
   const listed = new Set(Object.keys(files));
+  const folders = new Set(Object.keys(files).flatMap((file) => {
+    const parents = [];
+    for (let parent = path.dirname(file); parent !== "."; parent = path.dirname(parent)) parents.push(parent);
+    return parents;
+  }));
   const visit = (relative) => {
     ownedDirectory(path.join(directory, relative), true);
     for (const name of fs.readdirSync(path.join(directory, relative))) {
       const entry = relative ? path.join(relative, name) : name;
       const stat = fs.lstatSync(path.join(directory, entry));
-      if (stat.isDirectory()) visit(entry);
-      else if (!listed.delete(entry)) throw new Error("Existing Dure provider extension contains unrecognized files");
+      if (stat.isDirectory() && folders.has(entry)) visit(entry);
+      else if (stat.isDirectory() || !listed.delete(entry)) {
+        throw new Error("Existing Dure provider extension contains unrecognized files");
+      }
       else if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
         || fs.readFileSync(path.join(directory, entry), "utf8") !== files[entry]) {
         throw new Error("Existing Dure provider extension differs; refusing to overwrite it");

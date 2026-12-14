@@ -13,16 +13,48 @@ mod claude_permission_mode;
 pub mod claude_settings;
 mod claude_shared_state;
 
-/// Read Claude's existing project trust using the same bounded, owned-file
-/// reader as managed profile preparation. This never accepts a trust prompt.
-pub fn claude_workspace_trusted(config: &Path, workspace: &Path) -> Result<bool, String> {
-    claude_shared_state::workspace_trusted(config, workspace)
+/// Where a provider records the folders a person trusted at its prompt,
+/// relative to its profile folder or home, and how to read that record.
+struct WorkspaceTrustRecord {
+    provider: &'static str,
+    path: &'static str,
+    read: fn(&Path, &Path) -> Result<bool, String>,
 }
 
-/// Read the folders Antigravity's CLI trusts from its `settings.json`. This
-/// never accepts a trust prompt.
-pub fn antigravity_workspace_trusted(settings: &Path, workspace: &Path) -> Result<bool, String> {
-    antigravity_trust::workspace_trusted(settings, workspace)
+/// Claude's project trust, read with the same bounded, owned-file reader as
+/// managed profile preparation, and Antigravity's `trustedWorkspaces`.
+const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
+    WorkspaceTrustRecord {
+        provider: "claude",
+        path: ".claude.json",
+        read: claude_shared_state::workspace_trusted,
+    },
+    WorkspaceTrustRecord {
+        provider: "antigravity",
+        path: ".gemini/antigravity-cli/settings.json",
+        read: antigravity_trust::workspace_trusted,
+    },
+];
+
+/// Whether `provider` keeps a folder-trust record Dure reads.
+pub fn keeps_workspace_trust(provider: &str) -> bool {
+    WORKSPACE_TRUST_RECORDS
+        .iter()
+        .any(|record| record.provider == provider)
+}
+
+/// `provider`'s recorded trust for `workspace` in its profile folder or home
+/// `root`, or `None` when it keeps no record Dure reads. This never accepts a
+/// trust prompt.
+pub fn workspace_trusted(
+    provider: &str,
+    root: &Path,
+    workspace: &Path,
+) -> Option<Result<bool, String>> {
+    WORKSPACE_TRUST_RECORDS
+        .iter()
+        .find(|record| record.provider == provider)
+        .map(|record| (record.read)(&root.join(record.path), workspace))
 }
 #[cfg(test)]
 mod codex_config_tests;

@@ -194,11 +194,21 @@ pub fn managed_hook_integration_v1(
         .find(|launch| launch.provider == provider);
     let (mut files, launcher, script) = match (provider, extension_launch) {
         (_, Some(launch)) => {
-            let script = format!(
-                "#!/bin/sh\nset -eu\nhook=$(node {})\nexport {}=\"$hook\"\nexec \"$@\"\n",
-                quote(&path(launch.extension.0)),
-                launch.variable,
-            );
+            let install = quote(&path(launch.extension.0));
+            // A provider that needs its integration stops when the extension
+            // can't be installed; one whose integration only reports activity
+            // starts without it, and the installer's refusal stays on screen.
+            let script = if managed_hook_integration_required_v1(provider) {
+                format!(
+                    "#!/bin/sh\nset -eu\nhook=$(node {install})\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
+                    variable = launch.variable,
+                )
+            } else {
+                format!(
+                    "#!/bin/sh\nset -u\nif hook=$(node {install}); then\n  export {variable}=\"$hook\"\nfi\nexec \"$@\"\n",
+                    variable = launch.variable,
+                )
+            };
             let files = vec![
                 hook(launch.hook),
                 file(HOOK_EXTENSION),
@@ -335,6 +345,37 @@ mod tests {
         )
         .unwrap()
         .unwrap()
+    }
+
+    #[test]
+    fn a_provider_whose_integration_only_reports_activity_starts_without_its_extension() {
+        let directory =
+            std::env::temp_dir().join(format!("dure-extension-launcher-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        for (provider, starts) in [
+            ("antigravity", true),
+            ("gemini", false),
+            ("qwen-code", false),
+        ] {
+            let integration = rendered(provider);
+            let launcher = integration.files.last().unwrap();
+            let script = directory.join(launcher.name);
+            std::fs::write(&script, &launcher.contents).unwrap();
+            // With no `node` on PATH the extension installer cannot run.
+            let output = std::process::Command::new("/bin/sh")
+                .arg(&script)
+                .args(["/bin/echo", "provider started"])
+                .env_clear()
+                .env("PATH", &directory)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).contains("provider started"),
+                starts,
+                "{provider}: {output:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
