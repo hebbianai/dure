@@ -13,7 +13,6 @@
 //! sends: a read and a settlement change only this outbox.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
@@ -25,13 +24,21 @@ use dure_app::{
     CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
     ClientOutboxContentV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
     ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
-    ClientOutboxSettleRequestV1, DomainStore, DomainStoreErrorV1,
+    ClientOutboxSettleRequestV1, DomainStore,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::caller_agent_claim::CallerAgentClaimV1;
-use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, now_ms};
+use crate::capability_wire::{CapabilityWire, clock, random_id};
+use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState};
+
+const WIRE: CapabilityWire = CapabilityWire {
+    schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
+    request_invalid: "client_outbox_request_invalid",
+    store_failed: "client_outbox_store_failed",
+    receipt_invalid: "client_outbox_receipt_invalid",
+};
 
 pub(crate) const SEND: &str = "client_outbox.send";
 pub(crate) const STATUS: &str = "client_outbox.status";
@@ -160,36 +167,36 @@ pub(crate) async fn invoke(
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     match operation {
-        SEND => send(state, parse(body)?).await,
+        SEND => send(state, WIRE.parse(body)?).await,
         STATUS => {
-            let request: StatusBodyV1 = parse(body)?;
-            schema(request.schema_version)?;
+            let request: StatusBodyV1 = WIRE.parse(body)?;
+            WIRE.schema(request.schema_version)?;
             let status = state
                 .store
                 .client_outbox_status(&request.entry_id, clock()?)
                 .await
-                .map_err(store_error)?
+                .map_err(|error| WIRE.store_error(error))?
                 .ok_or_else(|| BackendDispatchError::terminal("client_outbox_entry_not_found"))?;
-            encode(&status)
+            WIRE.encode(&status)
         }
         CLIENTS => {
-            let request: ClientsBodyV1 = parse(body)?;
-            schema(request.schema_version)?;
+            let request: ClientsBodyV1 = WIRE.parse(body)?;
+            WIRE.schema(request.schema_version)?;
             let clients = state
                 .store
                 .client_outbox_clients(clock()?)
                 .await
-                .map_err(store_error)?;
+                .map_err(|error| WIRE.store_error(error))?;
             Ok(json!({ "schemaVersion": CLIENT_OUTBOX_SCHEMA_VERSION_V1, "clients": clients }))
         }
-        READ => read(state, parse(body)?).await,
+        READ => read(state, WIRE.parse(body)?).await,
         SETTLE => {
-            let request: ClientOutboxSettleRequestV1 = parse(body)?;
+            let request: ClientOutboxSettleRequestV1 = WIRE.parse(body)?;
             let results = state
                 .store
                 .client_outbox_settle(&request, clock()?)
                 .await
-                .map_err(store_error)?;
+                .map_err(|error| WIRE.store_error(error))?;
             Ok(json!({ "schemaVersion": CLIENT_OUTBOX_SCHEMA_VERSION_V1, "results": results }))
         }
         _ => Err("backend_operation_unsupported".into()),
@@ -203,18 +210,20 @@ async fn send(state: &ServiceState, body: SendBodyV1) -> Result<Value, BackendDi
         recipient: body.recipient,
         content: body.content,
     };
-    request.validate().map_err(store_error)?;
+    request
+        .validate()
+        .map_err(|error| WIRE.store_error(error))?;
     let sender = sender(state, body.sender).await?;
     let sent = state
         .store
-        .client_outbox_send(&random_hex()?, &random_hex()?, &request, &sender, clock()?)
+        .client_outbox_send(&random_id()?, &random_id()?, &request, &sender, clock()?)
         .await
-        .map_err(store_error)?;
+        .map_err(|error| WIRE.store_error(error))?;
     match sent {
         Ok(status) => {
             // A computer's read waiting for its first entry looks again.
             state.client_outbox.changes.notify_waiters();
-            encode(&status)
+            WIRE.encode(&status)
         }
         Err(refusal) => Err(refused(refusal)),
     }
@@ -236,7 +245,7 @@ async fn sender(
         .store
         .agent(&agent_id)
         .await
-        .map_err(store_error)?
+        .map_err(|error| WIRE.store_error(error))?
         .ok_or_else(unknown)?;
     Ok(ClientOutboxSenderV1::of(agent_id, &record.display_name))
 }
@@ -251,7 +260,7 @@ async fn read(
     request: ClientOutboxReadRequestV1,
 ) -> Result<Value, BackendDispatchError> {
     let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
-    let epoch = random_hex()?;
+    let epoch = random_id()?;
     let mut held = None;
     loop {
         let changed = state.client_outbox.changes.notified();
@@ -261,16 +270,16 @@ async fn read(
             .store
             .client_outbox_read(&request, &epoch, clock()?)
             .await
-            .map_err(store_error)?
+            .map_err(|error| WIRE.store_error(error))?
             .map_err(|refusal| BackendDispatchError::terminal(refusal.code()))?;
         if !page.entries.is_empty() || Instant::now() >= deadline {
-            return encode(&page);
+            return WIRE.encode(&page);
         }
         let held = held.get_or_insert_with(|| state.client_outbox.hold(&request.client.client_id));
         tokio::select! {
             () = &mut changed => {}
-            () = held.released.notified() => return encode(&page),
-            () = tokio::time::sleep_until(deadline) => return encode(&page),
+            () = held.released.notified() => return WIRE.encode(&page),
+            () = tokio::time::sleep_until(deadline) => return WIRE.encode(&page),
         }
     }
 }
@@ -293,47 +302,4 @@ fn refused(refusal: ClientOutboxSendRefusalV1) -> BackendDispatchError {
             )
             .with_disposition(BackendFailureDispositionV1::RetrySame),
     }
-}
-
-fn parse<T: for<'de> Deserialize<'de>>(body: &Value) -> Result<T, BackendDispatchError> {
-    serde_json::from_value(body.clone()).map_err(|_| request_invalid())
-}
-
-fn schema(version: u16) -> Result<(), BackendDispatchError> {
-    if version == CLIENT_OUTBOX_SCHEMA_VERSION_V1 {
-        Ok(())
-    } else {
-        Err(request_invalid())
-    }
-}
-
-fn request_invalid() -> BackendDispatchError {
-    BackendDispatchError::terminal("client_outbox_request_invalid")
-}
-
-fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
-    match error {
-        DomainStoreErrorV1::InvalidRecord { .. } => request_invalid(),
-        _ => "client_outbox_store_failed".into(),
-    }
-}
-
-fn encode(value: &impl serde::Serialize) -> Result<Value, BackendDispatchError> {
-    serde_json::to_value(value).map_err(|_| "client_outbox_receipt_invalid".into())
-}
-
-fn clock() -> Result<i64, BackendDispatchError> {
-    now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))
-}
-
-/// 128 random bits as 32 lowercase hex digits.
-fn random_hex() -> Result<String, BackendDispatchError> {
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|_| BackendDispatchError::from("client_outbox_entropy_unavailable"))?;
-    let mut value = String::with_capacity(32);
-    for byte in bytes {
-        let _ = write!(value, "{byte:02x}");
-    }
-    Ok(value)
 }

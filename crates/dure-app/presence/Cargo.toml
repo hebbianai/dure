@@ -1,0 +1,24 @@
+[package]
+name = "dure-presence"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "The system's own presence prompt (Touch ID or the account password), with words Dure writes"
+
+[dependencies]
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+  "NSArray",
+  "NSDictionary",
+  "NSError",
+  "NSString",
+  "NSURL",
+  "NSUserDefaults",
+] }
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
