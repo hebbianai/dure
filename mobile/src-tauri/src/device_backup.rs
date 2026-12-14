@@ -4,10 +4,11 @@
 //!
 //! - **iOS:** each folder the app keeps its data in is excluded from backup
 //!   (`NSURLIsExcludedFromBackupKey`, which holds for everything the folder
-//!   holds), at every start and before any store is read: the configuration
-//!   folder (in the App Group, [`crate::shared_config`], or the app's own),
-//!   the push key's folder ([`crate::push_key`]), and the WebView's storage
-//!   (`Library/WebKit`).
+//!   holds). At every start: the configuration folder (in the App Group,
+//!   [`crate::shared_config`], or the app's own) and the WebView's storage
+//!   (`Library/WebKit`); the configuration folder again after a device reset
+//!   made it anew; and the push key's folder whenever a key is made there
+//!   ([`crate::push_key`]).
 //! - **Android:** the manifest's rules leave every domain out of cloud backup
 //!   and of a move to another phone (`res/xml/data_extraction_rules.xml`, and
 //!   `res/xml/backup_rules.xml` for Android 11 and older). Nothing runs here.
@@ -111,6 +112,18 @@ mod tests {
             backup_folders(Path::new(OWN), Path::new(OWN), true),
             [PathBuf::from(OWN), PathBuf::from("/sandbox/Library/WebKit")]
         );
+    }
+
+    /// The move into the App Group decides by whether the app's own folder
+    /// exists (`shared_config::adopt`): excluding must never make it.
+    #[test]
+    fn never_makes_the_apps_own_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let own = folder.path().join("own");
+        let shared = folder.path().join("shared");
+        keep_out_of_backups(&own, &shared);
+        assert!(!own.exists());
+        assert!(shared.is_dir());
     }
 
     #[test]
