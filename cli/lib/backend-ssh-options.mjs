@@ -1,8 +1,9 @@
 /**
  * The fixed `ssh -o` options every backend profile connection runs with, in
- * the order passed. The connection runs under `-F /dev/null`, so these are the
- * whole configuration apart from the profile's own port, user, timeout, known
- * hosts file and key.
+ * the order passed. The app's backend client passes the same ones
+ * (crates/dure-app/backend-client/testdata/profile-ssh-options.json). The
+ * connection runs under `-F /dev/null`, so these are the whole configuration
+ * apart from the profile's own port, user, timeout, known hosts file and key.
  */
 export const PROFILE_SSH_OPTIONS = Object.freeze([
   "BatchMode=yes",
@@ -26,6 +27,12 @@ export const PROFILE_SSH_OPTIONS = Object.freeze([
   "ClearAllForwardings=yes",
   "PermitLocalCommand=no",
   "LogLevel=ERROR",
+  // A link that went quiet (a laptop's sleep, a NAT that forgot it) ends about
+  // a minute after the server last answered, once three keepalives 15 s apart
+  // went unanswered, rather than holding a request, such as a backend
+  // install, until its deadline.
+  "ServerAliveInterval=15",
+  "ServerAliveCountMax=3",
 ]);
 
 /**
