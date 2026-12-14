@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type AgentChatSubmission,
 	agentChatSubmissionKey,
@@ -26,17 +26,31 @@ vi.mock("./agentChatSubmissionStore", async () => {
 	return { agentChatSubmissionStore: store };
 });
 vi.mock("@/store", () => ({ useStore: { getState: () => ({ agents: [] }) } }));
+beforeEach(() => fixture.stored?.clear());
 
 describe("sendAgentChatMessage", () => {
+	// The window keeps one client per backend profile, so each case names its own.
+	const message = (text: string, backendProfileId: string) =>
+		sendAgentChatMessage({
+			agentId: "agent-1",
+			profile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId,
+				interactionSessionId: "interaction-1",
+			},
+			text,
+		});
+
 	it("is refused once by the backend and not held back by a send retained in the pane", async () => {
 		const page = chatComposerSessionFixture("claude").page!;
 		const startTurn = vi
 			.fn<DureAgentConversationClient["startTurn"]>()
 			.mockRejectedValueOnce(
 				new DureBackendRequestError(
-					"agent_conversation_conflict",
-					"agent_conversation_conflict",
-					{ kind: "operation", disposition: "stale_generation" },
+					"agent_conversation_not_found",
+					"agent_conversation_not_found",
+					{ kind: "operation", disposition: "terminal" },
 				),
 			)
 			.mockResolvedValue("accepted");
@@ -57,26 +71,49 @@ describe("sendAgentChatMessage", () => {
 			},
 		};
 		fixture.stored?.set(agentChatSubmissionKey(retained), retained);
-		const message = (text: string) =>
-			sendAgentChatMessage({
-				agentId: "agent-1",
-				profile: {
-					schemaVersion: 1,
-					kind: "structured_protocol",
-					backendProfileId: "local",
-					interactionSessionId: "interaction-1",
-				},
-				text,
-			});
 
-		await expect(message("first")).rejects.toMatchObject({
-			code: "agent_conversation_conflict",
+		await expect(message("first", "local")).rejects.toMatchObject({
+			code: "agent_conversation_not_found",
 		});
-		await expect(message("reviewed")).resolves.toEqual({ delivery: "sent" });
+		await expect(message("reviewed", "local")).resolves.toEqual({
+			delivery: "sent",
+		});
 		expect(startTurn.mock.calls.map(([request]) => request.input)).toEqual([
 			"first",
 			"reviewed",
 		]);
 		expect([...(fixture.stored?.values() ?? [])]).toEqual([retained]);
+	});
+
+	it("is queued when a turn started between the read and the write", async () => {
+		const page = chatComposerSessionFixture("claude").page!;
+		const startTurn = vi
+			.fn<DureAgentConversationClient["startTurn"]>()
+			.mockRejectedValue(
+				new DureBackendRequestError(
+					"agent_conversation_conflict",
+					"agent_conversation_conflict",
+					{ kind: "operation", disposition: "stale_generation" },
+				),
+			);
+		const enqueueTurn = vi.fn<DureAgentConversationClient["enqueueTurn"]>(
+			async (intent) => ({
+				intent,
+				state: "queued",
+				timelineCursor: { epoch: "timeline-1", sequence: 1 },
+			}),
+		);
+		fixture.client = conversationClientFixture(() => page, {
+			startTurn,
+			enqueueTurn,
+		});
+
+		await expect(message("first", "boundary")).resolves.toEqual({
+			delivery: "queued",
+		});
+		expect(enqueueTurn.mock.calls.map(([request]) => request.input)).toEqual([
+			"first",
+		]);
+		expect(fixture.stored?.size).toBe(0);
 	});
 });
