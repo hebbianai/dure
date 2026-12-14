@@ -128,6 +128,11 @@ tauri-plugin-barcode-scanner = "2"
 # crate is `#![cfg(mobile)]`, so on macOS there is no `init()` to register.
 tauri-plugin-biometric = "2"
 
+# The interfaces this device is on, compared between censuses (`networks.rs`).
+# The version and features the desktop already uses for the same call.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["net"] }
+
 # UIKit clipboard reads are explicit user actions on the main thread.
 # UserNotifications: responses to remote alerts and the notice an answer
 # from one posts when it fails (`push_ios.rs`); completion handlers are blocks.

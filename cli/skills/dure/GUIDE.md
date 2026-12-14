@@ -144,8 +144,12 @@ dure run --project project-id --provider codex "implement feature X"
 dure run --path /workspace/project "run the full test suite"
 
 # Open in one connected-client Space. ID is preferred; an exact unique name
-# is also accepted.
+# is also accepted. dure spaces list prints each Space's ID and name.
 dure run --space Build "investigate the failing test"
+
+# Start the provider on a model and reasoning effort other than the ones its
+# own configuration selects, as dure schedule create --model/--effort does.
+dure run --provider codex --model MODEL --effort EFFORT --name migration-review "review the migration"
 
 # Lead a team toward one goal: the prompt is the goal and the CLI prepends
 # the bundled lead brief (dure skills get dure-lead).
@@ -197,7 +201,11 @@ Work view's **Move under** does; `--no-parent` puts it at the top level, also
 out from under a recorded parent, and `--run-parent` puts it back under that
 parent. Both sides are named as for `--parent`, or by exact Agent ID. The
 backend that runs them records the choice (`agent_manager.v1`), so it works
-while the app is closed and the app and the phone show it. The backend refuses
+while the app is closed and the app and the phone show it. The Work view places
+only agents the app lists: for a side the app's Agent list does not hold, such
+as an agent a schedule started, the command says so (`listed: false` in
+`--json`) and prints the `dure runs open` command that opens it in a Space.
+`dure runs show` prints who manages an agent now. The backend refuses
 the agent itself, a manager below it and a manager on another backend; a
 manager in another project is refused by the CLI when the app's Agent list names
 both. Its Run keeps the parent it was started with, which `dure wait

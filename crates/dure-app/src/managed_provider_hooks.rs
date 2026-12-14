@@ -1,5 +1,6 @@
 //! The managed terminal integrations of the providers whose hooks are
-//! scripts: Pi, Gemini, Qwen Code, OpenClaude, OpenCode and Kilo Code. Each
+//! scripts: Pi, Gemini, Qwen Code, Antigravity, OpenClaude, OpenCode and Kilo
+//! Code. Each
 //! is a set of owner-only files in one directory, whose launcher the
 //! integration document lists as the provider's `CommandWrapper`. The Dure
 //! app writes them into its channel's directory, and a backend on a host
@@ -18,14 +19,23 @@ use crate::{
 
 /// The providers whose managed integration `managed_hook_integration_v1`
 /// renders, in the order a publisher writes them.
-pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 6] = [
+pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 7] = [
     "pi",
     "gemini",
     "qwen-code",
+    "antigravity",
     "openclaude",
     "opencode",
     "kilocode",
 ];
+
+/// Whether a launch of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`, needs
+/// its managed integration: Pi, Gemini and Qwen Code take their launch
+/// settings from it. The others' integrations only report activity, so a
+/// launch without one still starts.
+pub fn managed_hook_integration_required_v1(provider: &str) -> bool {
+    matches!(provider, "pi" | "gemini" | "qwen-code")
+}
 
 /// The hooks' placeholder for the `hmux-runtime` they report through.
 const RUNTIME_PLACEHOLDER: &str = "\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"";
@@ -76,8 +86,9 @@ pub struct ManagedHookIntegrationV1 {
 
 /// A provider that reads the launch's hook path from an environment variable
 /// a launcher sets after installing the provider's lifecycle extension, as
-/// Gemini and Qwen Code do.
+/// Gemini and Qwen Code do, or its lifecycle plugin, as Antigravity does.
 struct ExtensionLaunch {
+    provider: &'static str,
     hook: (&'static str, &'static str),
     extension: (&'static str, &'static str),
     launcher: &'static str,
@@ -85,6 +96,7 @@ struct ExtensionLaunch {
 }
 
 const GEMINI: ExtensionLaunch = ExtensionLaunch {
+    provider: "gemini",
     hook: (
         "managed-gemini-hook.mjs",
         include_str!("../resources/managed-gemini-hook.mjs"),
@@ -98,6 +110,7 @@ const GEMINI: ExtensionLaunch = ExtensionLaunch {
 };
 
 const QWEN: ExtensionLaunch = ExtensionLaunch {
+    provider: "qwen-code",
     hook: (
         "managed-qwen-hook.mjs",
         include_str!("../resources/managed-qwen-hook.mjs"),
@@ -109,6 +122,22 @@ const QWEN: ExtensionLaunch = ExtensionLaunch {
     launcher: "managed-qwen-launch.sh",
     variable: "DURE_QWEN_HOOK_PATH",
 };
+
+const ANTIGRAVITY: ExtensionLaunch = ExtensionLaunch {
+    provider: "antigravity",
+    hook: (
+        "managed-antigravity-hook.mjs",
+        include_str!("../resources/managed-antigravity-hook.mjs"),
+    ),
+    extension: (
+        "managed-antigravity-plugin.mjs",
+        include_str!("../resources/managed-antigravity-plugin.mjs"),
+    ),
+    launcher: "managed-antigravity-launch.sh",
+    variable: "DURE_ANTIGRAVITY_HOOK_PATH",
+};
+
+const EXTENSION_LAUNCHES: [&ExtensionLaunch; 3] = [&GEMINI, &QWEN, &ANTIGRAVITY];
 
 /// A provider built on OpenCode, which loads the reporter plugin through its
 /// own inline configuration variable.
@@ -160,8 +189,35 @@ pub fn managed_hook_integration_v1(
             .to_string_lossy()
             .into_owned()
     };
-    let (mut files, launcher, script) = match provider {
-        "pi" => {
+    let extension_launch = EXTENSION_LAUNCHES
+        .iter()
+        .find(|launch| launch.provider == provider);
+    let (mut files, launcher, script) = match (provider, extension_launch) {
+        (_, Some(launch)) => {
+            let install = quote(&path(launch.extension.0));
+            // A provider that needs its integration stops when the extension
+            // can't be installed; one whose integration only reports activity
+            // starts without it, and the installer's refusal stays on screen.
+            let script = if managed_hook_integration_required_v1(provider) {
+                format!(
+                    "#!/bin/sh\nset -eu\nhook=$(node {install})\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
+                    variable = launch.variable,
+                )
+            } else {
+                format!(
+                    "#!/bin/sh\nset -u\nif hook=$(node {install}); then\n  export {variable}=\"$hook\"\nfi\nexec \"$@\"\n",
+                    variable = launch.variable,
+                )
+            };
+            let files = vec![
+                hook(launch.hook),
+                file(HOOK_EXTENSION),
+                file(REPORT),
+                file(launch.extension),
+            ];
+            (files, launch.launcher, script)
+        }
+        ("pi", None) => {
             let extension = hook((
                 PI_EXTENSION_FILE,
                 include_str!("../resources/managed-pi-extension.mjs"),
@@ -172,22 +228,7 @@ pub fn managed_hook_integration_v1(
             );
             (vec![extension], "managed-pi-launch.sh", script)
         }
-        "gemini" | "qwen-code" => {
-            let launch = if provider == "gemini" { &GEMINI } else { &QWEN };
-            let script = format!(
-                "#!/bin/sh\nset -eu\nhook=$(node {})\nexport {}=\"$hook\"\nexec \"$@\"\n",
-                quote(&path(launch.extension.0)),
-                launch.variable,
-            );
-            let files = vec![
-                hook(launch.hook),
-                file(HOOK_EXTENSION),
-                file(REPORT),
-                file(launch.extension),
-            ];
-            (files, launch.launcher, script)
-        }
-        "openclaude" => {
+        ("openclaude", None) => {
             let settings = path(OPENCLAUDE_SETTINGS_FILE);
             let script = format!(
                 "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --settings {} \"$@\"\n",
@@ -207,7 +248,7 @@ pub fn managed_hook_integration_v1(
             ];
             (files, "managed-openclaude-launch.sh", script)
         }
-        "opencode" | "kilocode" => {
+        ("opencode" | "kilocode", None) => {
             let launch = if provider == "opencode" {
                 &OPENCODE_LAUNCH
             } else {
@@ -304,6 +345,37 @@ mod tests {
         )
         .unwrap()
         .unwrap()
+    }
+
+    #[test]
+    fn a_provider_whose_integration_only_reports_activity_starts_without_its_extension() {
+        let directory =
+            std::env::temp_dir().join(format!("dure-extension-launcher-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        for (provider, starts) in [
+            ("antigravity", true),
+            ("gemini", false),
+            ("qwen-code", false),
+        ] {
+            let integration = rendered(provider);
+            let launcher = integration.files.last().unwrap();
+            let script = directory.join(launcher.name);
+            std::fs::write(&script, &launcher.contents).unwrap();
+            // With no `node` on PATH the extension installer cannot run.
+            let output = std::process::Command::new("/bin/sh")
+                .arg(&script)
+                .args(["/bin/echo", "provider started"])
+                .env_clear()
+                .env("PATH", &directory)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).contains("provider started"),
+                starts,
+                "{provider}: {output:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

@@ -158,6 +158,11 @@ if (import.meta.env.DEV) {
 			probe.runStorageSettingsProbe(),
 		);
 	}
+	if (qaParams.has("qaLaunchFeatureSettings")) {
+		void import("./qa/launchFeatureSettings").then((probe) =>
+			probe.runLaunchFeatureSettingsProbe(),
+		);
+	}
 	if (qaParams.has("qaWorkDetailLayout")) {
 		void import("./qa/workDetailLayout").then((probe) =>
 			probe.runWorkDetailLayoutProbe(),

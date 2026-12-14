@@ -81,6 +81,7 @@ mod managed_create_reconcile_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_session_lookup_tests;
+mod notice_tests;
 mod orchestration_completion_tests;
 mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;
@@ -5226,9 +5227,7 @@ async fn explicit_source_permission_overrides_provider_default_and_replays_once(
                 expected_revision: 0,
                 defaults: BTreeMap::from([(
                     ProviderIdV1::new("codex").unwrap(),
-                    ProviderLaunchDefaultV1 {
-                        permission_mode: ProviderLaunchPermissionModeV1::RequireApprovals,
-                    },
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
                 )]),
             },
             999,
