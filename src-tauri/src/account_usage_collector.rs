@@ -1,7 +1,7 @@
-//! The app's one periodic account usage check.
+//! The app's periodic account usage check.
 //!
 //! Session logs change only after an account is used. This owner reads every
-//! registered account's current limits on one schedule, through that
+//! registered account's current limits on a schedule, through that
 //! provider's own usage reader and without opening a pane or a turn, so
 //! inactive accounts stay current too: Codex through App Server
 //! (`codex_usage_collector`), Claude through the account usage request Claude
@@ -14,9 +14,10 @@
 //!
 //! Each provider checks its accounts on its own schedule. Rounds back off
 //! while no provider reads any account, so a broken setup is not retried
-//! every interval. A round in which some check could not reach the
-//! provider's service runs again in a minute instead, so readings recover
-//! soon after the network comes back.
+//! every interval. A round that read nothing because its service could not
+//! be reached runs again in a minute instead, for about an hour, so readings
+//! recover soon after the network comes back; and a provider that reads
+//! again wakes the others still failing.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -38,10 +39,14 @@ use crate::usage_recent_runtime::UsageRefreshProvider;
 const CACHE_SCHEMA_VERSION: u32 = 1;
 const POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MAX_POLL_JITTER: Duration = Duration::from_secs(60);
-/// A round in which some check could not reach the service runs again this
-/// soon, without growing the backoff.
+/// A round that could not reach the service runs again this soon, without
+/// growing the backoff.
 const UNREACHABLE_RETRY: Duration = Duration::from_secs(60);
 const MAX_RETRY_JITTER: Duration = Duration::from_secs(15);
+/// Unreachable rounds in a row that retry soon, about an hour of them. A
+/// longer outage, or a service Dure is never let through to, waits the poll
+/// interval instead.
+const UNREACHABLE_RETRIES: u32 = 60;
 const INACTIVE_PROBE_STAGGER: Duration = Duration::from_secs(2);
 /// One read, and one more when the login changed under the first.
 const READS_PER_CHECK: usize = 2;
@@ -50,7 +55,7 @@ const MAX_PROFILES: usize = 64;
 const DEFAULT_CREDENTIAL_KEY: &str = "default";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-/// One provider's usage reader, run by the shared schedule.
+/// One provider's usage reader, run by that provider's schedule.
 pub(crate) trait AccountUsageReader: Send + Sync + 'static {
     /// The provider ID the account catalog names it by.
     const PROVIDER: &'static str;
@@ -140,23 +145,30 @@ struct SnapshotCache<T> {
 
 /// What one round over a provider's accounts found, which sets when its
 /// next one runs.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Round {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Round {
     /// Some account was read, or the catalog lists none.
-    read: bool,
-    /// Some check could not reach the provider's service.
-    unreachable: bool,
+    Read,
+    /// No account was read, and some check could not reach the provider's
+    /// service.
+    Unreachable,
+    /// No account was read for other reasons.
+    Failed,
 }
 
 impl Round {
     /// The round from each account's check: the result it recorded, or
     /// `None` when it recorded none.
     fn of<R: AccountUsageReader>(checks: &[Option<Result<(), &'static str>>]) -> Self {
-        Self {
-            read: checks.contains(&Some(Ok(()))),
-            unreachable: checks
-                .iter()
-                .any(|check| matches!(check, Some(Err(code)) if R::UNREACHABLE.contains(code))),
+        if checks.contains(&Some(Ok(()))) {
+            Self::Read
+        } else if checks
+            .iter()
+            .any(|check| matches!(check, Some(Err(code)) if R::UNREACHABLE.contains(code)))
+        {
+            Self::Unreachable
+        } else {
+            Self::Failed
         }
     }
 }
@@ -165,20 +177,28 @@ impl Round {
 #[derive(Default)]
 struct Schedule {
     /// Rounds in a row in which no provider read an account, not counting
-    /// rounds that could not reach the service.
+    /// this provider's rounds that could not reach its service.
     failure_streak: u32,
+    /// This provider's rounds in a row that could not reach its service.
+    unreachable_streak: u32,
 }
 
 impl Schedule {
     /// The wait after `round`. `some_provider_reads` is whether any
     /// provider's latest round, this one included, read an account. A round
-    /// that could not reach the service runs again in a minute and leaves
-    /// the backoff where it was; otherwise the wait doubles twice, up to an
-    /// hour, while no provider reads.
+    /// that could not reach the service runs again in a minute, up to
+    /// `UNREACHABLE_RETRIES` in a row and then on the poll interval, and
+    /// leaves the backoff where it was. Otherwise the wait doubles twice, up
+    /// to an hour, while no provider reads.
     fn after(&mut self, round: Round, some_provider_reads: bool, now: u64) -> Duration {
-        if round.unreachable {
-            return UNREACHABLE_RETRY + jitter(now, MAX_RETRY_JITTER);
+        if round == Round::Unreachable {
+            self.unreachable_streak = self.unreachable_streak.saturating_add(1);
+            if self.unreachable_streak <= UNREACHABLE_RETRIES {
+                return UNREACHABLE_RETRY + jitter(now, MAX_RETRY_JITTER);
+            }
+            return POLL_INTERVAL + jitter(now, MAX_POLL_JITTER);
         }
+        self.unreachable_streak = 0;
         if some_provider_reads {
             self.failure_streak = 0;
         } else {
@@ -188,14 +208,27 @@ impl Schedule {
     }
 }
 
+/// What one provider's schedule shares with the others'.
+#[derive(Default)]
+struct ScheduleSignals {
+    /// Wakes the schedule early: for a changed catalog, or when another
+    /// provider reads again while this one is failing.
+    wake: tokio::sync::Notify,
+    /// The latest round read no account.
+    failing: AtomicBool,
+}
+
+impl ScheduleSignals {
+    fn failing(&self) -> bool {
+        self.failing.load(Ordering::Relaxed)
+    }
+}
+
 /// One provider's accounts and readings inside the shared owner.
 pub(crate) struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
     refresh: AsyncMutex<Round>,
-    /// Wakes the schedule early, for a changed catalog.
-    wake: tokio::sync::Notify,
-    /// The latest round read no account.
-    failing: AtomicBool,
+    signals: ScheduleSignals,
     cache_path: Option<PathBuf>,
 }
 
@@ -203,9 +236,8 @@ impl<R: AccountUsageReader> Default for ProviderAccounts<R> {
     fn default() -> Self {
         Self {
             inner: Mutex::new(AccountsInner::default()),
-            refresh: AsyncMutex::new(Round::default()),
-            wake: tokio::sync::Notify::new(),
-            failing: AtomicBool::new(false),
+            refresh: AsyncMutex::new(Round::Failed),
+            signals: ScheduleSignals::default(),
             cache_path: None,
         }
     }
@@ -286,27 +318,36 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             Err(_) => return *self.refresh.lock().await,
         };
         *result = self.collect().await;
-        self.failing.store(!result.read, Ordering::Relaxed);
+        self.signals
+            .failing
+            .store(*result != Round::Read, Ordering::Relaxed);
         *result
     }
 
     /// Check every account now and then on the schedule, for as long as the
-    /// app runs. `some_provider_reads` reports whether any provider's latest
-    /// round read an account.
-    async fn run(&self, some_provider_reads: impl Fn() -> bool) {
+    /// app runs. `providers` holds every provider's signals, this one's
+    /// included.
+    async fn run(&self, providers: &[&ScheduleSignals]) {
         let mut schedule = Schedule::default();
+        let mut read = true;
         loop {
             let round = self.refresh().await;
-            let delay = schedule.after(round, some_provider_reads(), now_secs());
+            // Reading again after a round that read nothing means what
+            // stopped it, most often the network, is back: providers still
+            // failing check now instead of at the end of their backoff.
+            if round == Round::Read && !read {
+                for provider in providers.iter().filter(|provider| provider.failing()) {
+                    provider.wake.notify_one();
+                }
+            }
+            read = round == Round::Read;
+            let some_provider_reads = providers.iter().any(|provider| !provider.failing());
+            let delay = schedule.after(round, some_provider_reads, now_secs());
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
-                _ = self.wake.notified() => {}
+                _ = self.signals.wake.notified() => {}
             }
         }
-    }
-
-    fn failing(&self) -> bool {
-        self.failing.load(Ordering::Relaxed)
     }
 
     async fn collect(&self) -> Round {
@@ -319,10 +360,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             .cloned()
             .collect();
         if accounts.is_empty() {
-            return Round {
-                read: true,
-                unreachable: false,
-            };
+            return Round::Read;
         }
         let home = match std::env::var("HOME") {
             Ok(home) => PathBuf::from(home),
@@ -487,8 +525,8 @@ struct CollectorShared {
 }
 
 impl CollectorShared {
-    fn some_provider_reads(&self) -> bool {
-        !self.codex.failing() || !self.claude.failing()
+    fn signals(&self) -> [&ScheduleSignals; 2] {
+        [&self.codex.signals, &self.claude.signals]
     }
 }
 
@@ -536,10 +574,10 @@ impl AccountUsageCollector {
         // A schedule that just started checks its catalog first anyway.
         if !self.start() {
             if codex_changed {
-                self.shared.codex.wake.notify_one();
+                self.shared.codex.signals.wake.notify_one();
             }
             if claude_changed {
-                self.shared.claude.wake.notify_one();
+                self.shared.claude.signals.wake.notify_one();
             }
         }
         codex_persisted.and(claude_persisted)
@@ -555,13 +593,9 @@ impl AccountUsageCollector {
             return false;
         }
         let shared = self.shared.clone();
-        tauri::async_runtime::spawn(async move {
-            shared.codex.run(|| shared.some_provider_reads()).await
-        });
+        tauri::async_runtime::spawn(async move { shared.codex.run(&shared.signals()).await });
         let shared = self.shared.clone();
-        tauri::async_runtime::spawn(async move {
-            shared.claude.run(|| shared.some_provider_reads()).await
-        });
+        tauri::async_runtime::spawn(async move { shared.claude.run(&shared.signals()).await });
         true
     }
 }
@@ -673,24 +707,11 @@ mod tests {
         ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
     };
 
-    const UNREACHABLE: Round = Round {
-        read: false,
-        unreachable: true,
-    };
-    const FAILED: Round = Round {
-        read: false,
-        unreachable: false,
-    };
-    const READ: Round = Round {
-        read: true,
-        unreachable: false,
-    };
-
     #[tokio::test]
     async fn concurrent_refresh_joins_the_running_collection_result() {
         let accounts = ProviderAccounts::<CodexUsage>::default();
         let mut running = accounts.refresh.lock().await;
-        *running = UNREACHABLE;
+        *running = Round::Unreachable;
         let joined = accounts.refresh();
         tokio::pin!(joined);
         tokio::select! {
@@ -700,64 +721,72 @@ mod tests {
         }
         drop(running);
         // An extra pass over the empty catalog would find nothing to read.
-        assert_eq!(joined.await, UNREACHABLE);
-        assert_eq!(accounts.refresh().await, READ);
+        assert_eq!(joined.await, Round::Unreachable);
+        assert_eq!(accounts.refresh().await, Round::Read);
     }
 
-    /// A round that could not reach the service runs again in a minute
-    /// however many came before, and leaves the backoff of other failures
-    /// where it was (#1939).
+    /// A round that could not reach the service runs again in a minute,
+    /// never backing off to an hour, and leaves the backoff of other
+    /// failures where it was (#1939).
     #[test]
     fn a_round_that_could_not_reach_the_service_runs_again_in_a_minute() {
         let mut schedule = Schedule::default();
-        for _ in 0..8 {
-            assert_eq!(schedule.after(UNREACHABLE, false, 0), UNREACHABLE_RETRY);
+        for _ in 0..UNREACHABLE_RETRIES {
+            assert_eq!(
+                schedule.after(Round::Unreachable, false, 0),
+                UNREACHABLE_RETRY
+            );
         }
-        assert_eq!(schedule.after(FAILED, false, 0), POLL_INTERVAL * 2);
-        assert_eq!(schedule.after(FAILED, false, 0), POLL_INTERVAL * 4);
-        assert_eq!(schedule.after(FAILED, false, 0), POLL_INTERVAL * 4);
-        assert_eq!(schedule.after(UNREACHABLE, false, 0), UNREACHABLE_RETRY);
-        assert_eq!(schedule.after(FAILED, false, 0), POLL_INTERVAL * 4);
+        // An outage past the retries waits the poll interval.
+        assert_eq!(schedule.after(Round::Unreachable, false, 0), POLL_INTERVAL);
+        assert_eq!(schedule.after(Round::Unreachable, false, 0), POLL_INTERVAL);
+        assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 2);
+        assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 4);
+        assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 4);
+        // A new outage retries soon again, and the backoff stays.
+        assert_eq!(
+            schedule.after(Round::Unreachable, false, 0),
+            UNREACHABLE_RETRY
+        );
+        assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 4);
         // A reading by any provider ends the backoff.
-        assert_eq!(schedule.after(FAILED, true, 0), POLL_INTERVAL);
-        assert_eq!(schedule.after(READ, true, 0), POLL_INTERVAL);
+        assert_eq!(schedule.after(Round::Failed, true, 0), POLL_INTERVAL);
+        assert_eq!(schedule.after(Round::Read, true, 0), POLL_INTERVAL);
     }
 
     #[test]
     fn jitter_spreads_each_wait_without_shortening_it() {
         let mut schedule = Schedule::default();
         assert_eq!(
-            schedule.after(READ, true, 60),
+            schedule.after(Round::Read, true, 60),
             POLL_INTERVAL + MAX_POLL_JITTER
         );
-        assert_eq!(schedule.after(READ, true, 61), POLL_INTERVAL);
+        assert_eq!(schedule.after(Round::Read, true, 61), POLL_INTERVAL);
         assert_eq!(
-            schedule.after(UNREACHABLE, false, 15),
+            schedule.after(Round::Unreachable, false, 15),
             UNREACHABLE_RETRY + MAX_RETRY_JITTER
         );
-        assert_eq!(schedule.after(UNREACHABLE, false, 16), UNREACHABLE_RETRY);
+        assert_eq!(
+            schedule.after(Round::Unreachable, false, 16),
+            UNREACHABLE_RETRY
+        );
     }
 
-    /// One unreachable check marks the round, whatever the other accounts'
-    /// checks found; one reading makes it read.
+    /// One reading makes the round read. Without one, a single check that
+    /// could not reach the service makes it unreachable, whatever the other
+    /// accounts' checks found.
     #[test]
     fn a_round_is_read_or_unreachable_by_any_one_check() {
         let round = |checks: &[Option<Result<(), &'static str>>]| Round::of::<ClaudeUsage>(checks);
         let unreachable = Some(Err("claude_usage_unreachable"));
         let expired = Some(Err("claude_usage_login_expired"));
-        assert_eq!(round(&[expired, unreachable, None]), UNREACHABLE);
-        assert_eq!(round(&[expired, None]), FAILED);
-        assert_eq!(
-            round(&[unreachable, Some(Ok(()))]),
-            Round {
-                read: true,
-                unreachable: true,
-            }
-        );
+        assert_eq!(round(&[expired, unreachable, None]), Round::Unreachable);
+        assert_eq!(round(&[expired, None]), Round::Failed);
+        assert_eq!(round(&[unreachable, Some(Ok(()))]), Round::Read);
         // Codex names no failure as one of reach.
         assert_eq!(
             Round::of::<CodexUsage>(&[Some(Err("codex_usage_unavailable"))]),
-            FAILED
+            Round::Failed
         );
     }
 
@@ -917,7 +946,7 @@ mod tests {
 
         assert_eq!(
             collector.refresh(UsageRefreshProvider::Claude).await,
-            FAILED
+            Round::Failed
         );
         let claude = collector.shared.claude.snapshots();
         assert_eq!(claude.len(), 1);
@@ -1098,16 +1127,64 @@ mod tests {
         let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account)]);
         accounts.sync(catalog).1.unwrap();
 
-        assert_eq!(accounts.refresh().await, UNREACHABLE);
-        assert!(accounts.failing());
+        assert_eq!(accounts.refresh().await, Round::Unreachable);
+        assert!(accounts.signals.failing());
         assert_eq!(
             accounts.snapshots()[0].error.as_deref(),
             Some("offline_usage_unreachable")
         );
         std::fs::remove_file(directory.join("offline")).unwrap();
-        assert_eq!(accounts.refresh().await, READ);
-        assert!(!accounts.failing());
+        assert_eq!(accounts.refresh().await, Round::Read);
+        assert!(!accounts.signals.failing());
         assert_eq!(accounts.snapshots()[0].error, None);
+    }
+
+    /// A provider that reads again after reading nothing wakes the
+    /// providers still failing, and only those, so they check now instead of
+    /// at the end of their backoff.
+    #[tokio::test]
+    async fn reading_again_wakes_the_providers_still_failing() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("offline-a");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("offline"), "").unwrap();
+        let accounts = ProviderAccounts::<OfflineUsage>::with_cache_path(
+            root.path().join("offline-usage-snapshots.json"),
+        );
+        let account = UsageAccount {
+            credential_id: Some("acc-a".into()),
+            directory: Some(directory.clone()),
+        };
+        let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account)]);
+        accounts.sync(catalog).1.unwrap();
+        let failing = ScheduleSignals::default();
+        failing.failing.store(true, Ordering::Relaxed);
+        let reading = ScheduleSignals::default();
+        let providers = [&accounts.signals, &failing, &reading];
+        let run = accounts.run(&providers);
+        tokio::pin!(run);
+
+        let unreachable = async {
+            while !accounts.signals.failing() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = &mut run => unreachable!(),
+            _ = unreachable => {}
+        }
+        // The network is back; wake the schedule instead of waiting a minute.
+        std::fs::remove_file(directory.join("offline")).unwrap();
+        accounts.signals.wake.notify_one();
+        tokio::select! {
+            _ = &mut run => unreachable!(),
+            woken = tokio::time::timeout(Duration::from_secs(10), failing.wake.notified()) => {
+                woken.expect("the failing provider is woken");
+            }
+        }
+        assert!(!accounts.signals.failing());
+        let woken = tokio::time::timeout(Duration::from_millis(50), reading.wake.notified());
+        assert!(woken.await.is_err(), "a provider that reads is left alone");
     }
 
     /// One Dure account whose directory holds `login`, if any, in the catalog
