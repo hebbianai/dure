@@ -393,6 +393,34 @@ it("suspends for pagehide and reads at once on pageshow after a while away", asy
   expect(native.hubOpen).toHaveBeenCalledTimes(2);
 });
 
+it.each(["visible first", "pageshow first"])("reads at once on return when the page was both put away and hidden (%s)", async (order) => {
+  await launch();
+  window.dispatchEvent(new Event("pagehide"));
+  hidden(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(native.hubOpen).toHaveBeenCalledTimes(1);
+  if (order === "visible first") {
+    hidden(false);
+    window.dispatchEvent(new Event("pageshow"));
+  } else {
+    window.dispatchEvent(new Event("pageshow"));
+    hidden(false);
+  }
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+});
+
+it("asks again at once on return while a poll's ask from before is still out", async () => {
+  await launch();
+  const release = holdHub();
+  await vi.advanceTimersByTimeAsync(2_000);
+  hidden(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  hidden(false);
+  expect(native.hubOpen).toHaveBeenCalledTimes(3);
+  release();
+});
+
 it("does not redraw a suspended page from an in-flight reply before pageshow", async () => {
   await launch();
   const release = holdHub();

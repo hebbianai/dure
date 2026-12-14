@@ -58,31 +58,36 @@ function createFlight(options: {
   return { request, busy: () => done !== undefined };
 }
 
-/** A Hub asked once: when, and what it answered. */
+/** A Hub asked once: in which order, when, and what it answered. */
 interface HubAsk {
+  /** Its place among this epoch's asks: a later ask's answer is the newer one. */
+  order: number;
+  /** When it began, for joining it. */
   at: number;
   answer: Promise<{ probe?: HubProbe; failure: string }>;
+  /** The pairing reconcile its refusal started, once a read took it on. */
+  revoked?: Promise<void>;
 }
 
-/** An explicit read joins a Hub's ask begun this recently instead of asking again. */
+/** A read joins a Hub's ask begun this recently instead of asking again. */
 const JOIN_MS = 1_000;
 
-/** Away this long, Home reads the Hubs as soon as it is seen again. */
+/** Unseen this long, Home reads the Hubs as soon as it is seen again. */
 const RETURN_READ_MS = 3_000;
 
 /**
  * One census owner for the phone's two sources of sessions: the paired
  * computers' Hubs, and the phone's own direct SSH census of its stored servers.
  *
- * Each source is its own flight, and the Hubs have two: Home's background
- * poll and explicit reads, which never wait for each other. An explicit read
- * joins a Hub's ask begun under [`JOIN_MS`] ago and asks the others again; a
- * Hub's answer is shown unless a later ask's already is. Its spinner ends
- * when the Hubs answer — the direct census can wait out every unroutable
- * server's dial, and its reports are merged whenever they land. Only a phone
- * without a Hub waits on the direct census. `hubs` is the read for flows that
- * need only what the Hubs list: an agent just started, an alert's row, a
- * setting's row.
+ * Every read of the Hubs, Home's 2 s poll and an explicit one alike, joins a
+ * Hub's ask begun under [`JOIN_MS`] ago and asks the others again, so no read
+ * waits behind another; a Hub's answer is shown unless a later ask's already
+ * is. Home unseen for [`RETURN_READ_MS`] reads the Hubs as soon as it is seen.
+ * The direct census is its own flight. An explicit read's spinner ends when
+ * the Hubs answer — the direct census can wait out every unroutable server's
+ * dial, and its reports are merged whenever they land. Only a phone without a
+ * Hub waits on the direct census. `hubs` is the read for flows that need only
+ * what the Hubs list: an agent just started, an alert's row, a setting's row.
  */
 export function createSessionCensus(options: {
   root: HTMLElement;
@@ -100,10 +105,12 @@ export function createSessionCensus(options: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Explicit reads not yet answered, in the epoch they began in. */
   let reading = { epoch: 0, count: 0 };
-  /** When Home was last hidden, while it is. */
-  let hiddenSince: number | undefined;
-  /** Each Hub's ask still out, and when its shown answer was asked, by Hub, for one epoch. */
-  let asks = { epoch: 0, out: new Map<string, HubAsk>(), shown: new Map<string, number>() };
+  /** Reads of the Hubs running. */
+  let hubReads = 0;
+  /** Since when Home has not been seen, while it is not. */
+  let unseenSince: number | undefined;
+  /** This epoch's asks: each Hub's ask still out, and the order of the one shown. */
+  let asks = { epoch: 0, next: 0, out: new Map<string, HubAsk>(), shown: new Map<string, number>() };
 
   const active = () => !disposed && !suspended && options.root.isConnected &&
     page.visibilityState !== "hidden" && options.home();
@@ -112,24 +119,30 @@ export function createSessionCensus(options: {
     clearTimeout(timer);
     timer = undefined;
   };
-  const pollFlight = createFlight({ epoch: options.epoch, live, run: () => readHubs(false), settled: sync });
-  const readFlight = createFlight({ epoch: options.epoch, live, run: () => readHubs(true), settled: sync });
   const serverFlight = createFlight({ epoch: options.epoch, live, run: readServers });
-  const hubsBusy = () => pollFlight.busy() || readFlight.busy();
 
   function sync(): void {
     if (!active()) {
       clearTimer();
+      unseenSince ??= Date.now();
       return;
     }
-    if (timer !== undefined || hubsBusy() || options.current().hubs.length === 0) return;
+    const unseen = unseenSince === undefined ? 0 : Date.now() - unseenSince;
+    unseenSince = undefined;
+    if (options.current().hubs.length === 0) return;
+    if (unseen >= RETURN_READ_MS) {
+      clearTimer();
+      void readHubs(false);
+      return;
+    }
+    if (timer !== undefined || hubReads > 0) return;
     // ponytail: desktop-local and desktop-SSH sessions share the Hub catalog.
     // Read it 2s after completion while Home is visible. The Hub currently
     // offers snapshots, not a watch; keep one request in flight and leave
     // direct SSH (including failed auth) explicit-only.
     timer = setTimeout(() => {
       timer = undefined;
-      if (active()) void pollFlight.request();
+      if (active()) void readHubs(false);
     }, 2_000);
   }
 
@@ -150,51 +163,69 @@ export function createSessionCensus(options: {
   /** The Hubs' asks of this epoch. */
   function asked() {
     if (asks.epoch !== options.epoch()) {
-      asks = { epoch: options.epoch(), out: new Map(), shown: new Map() };
+      asks = { epoch: options.epoch(), next: 0, out: new Map(), shown: new Map() };
     }
     return asks;
   }
 
   /**
-   * Asks a Hub, or for an explicit read joins its ask begun under `JOIN_MS`
-   * ago. One that failed or answered is not out any more, so it is asked again.
+   * Joins a Hub's ask begun under `JOIN_MS` ago, or asks it again. One that
+   * failed or answered is not out any more, and one dated after now (the
+   * clock stepped back) is not joined.
    */
-  function ask(hubId: string, explicit: boolean): HubAsk {
-    const { out } = asked();
-    const begun = out.get(hubId);
-    if (explicit && begun && Date.now() - begun.at < JOIN_MS) return begun;
+  function ask(hubId: string): HubAsk {
+    const epochAsks = asked();
+    const begun = epochAsks.out.get(hubId);
+    const age = begun ? Date.now() - begun.at : Number.POSITIVE_INFINITY;
+    if (begun && age >= 0 && age < JOIN_MS) return begun;
     const next: HubAsk = {
+      order: epochAsks.next++,
       at: Date.now(),
       answer: ipc.hubOpen(hubId).then(
         (probe) => ({ probe, failure: "" }),
         (error: unknown) => ({ failure: errorCode(error) ?? "" }),
       ),
     };
-    out.set(hubId, next);
+    epochAsks.out.set(hubId, next);
     void next.answer.then(() => {
-      if (out.get(hubId) === next) out.delete(hubId);
+      if (epochAsks.out.get(hubId) === next) epochAsks.out.delete(hubId);
     });
     return next;
   }
 
+  /** One read of every Hub; `explicit` decides only how its answers are published. */
   async function readHubs(explicit: boolean): Promise<void> {
+    hubReads += 1;
+    try {
+      await readEveryHub(explicit);
+    } finally {
+      hubReads -= 1;
+      sync();
+    }
+  }
+
+  async function readEveryHub(explicit: boolean): Promise<void> {
     const { valid, publish } = fence(explicit);
     const { shown } = asked();
-    let revoked = false;
+    const reconciles: Array<() => void> = [];
+    const reconciling: Promise<void>[] = [];
     await Promise.all(options.current().hubs.map(async (hub) => {
-      const { at, answer } = ask(hub.id, explicit);
-      const { probe, failure } = await answer;
+      const asking = ask(hub.id);
+      const { probe, failure } = await asking.answer;
+      // A refusal is the native authority's whatever its order: one read
+      // reconciles it, and every read that saw it waits for that.
+      if (failure === "hub_refused") {
+        if (asking.revoked) reconciling.push(asking.revoked);
+        else asking.revoked = new Promise((settle) => reconciles.push(settle));
+      }
       const seen = shown.get(hub.id);
       // An answer to a later ask is already shown, and this one is older.
-      if (!valid() || (seen !== undefined && seen > at)) return;
-      const again = seen === at;
-      shown.set(hub.id, at);
-      if (failure === "hub_refused" && !again) revoked = true;
+      if (!valid() || (seen !== undefined && seen > asking.order)) return;
+      shown.set(hub.id, asking.order);
       // A completed Hub is authoritative on its own. Publish it without waiting
       // for another Hub or the direct SSH census, merging into the latest state
       // so a later answer cannot overwrite an earlier source's result.
-      const current = options.current();
-      let sessions = current.hubSessions;
+      const current = options.current();      let sessions = current.hubSessions;
       let layouts = current.hubLayouts;
       if (!probe) {
         const remembered = sessions[hub.id];
@@ -209,13 +240,19 @@ export function createSessionCensus(options: {
         hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
     }));
-    if (!valid() || !revoked) return;
-    // Pairing reconciliation runs after every Hub has settled, so no late
-    // catalog can restore one the native authority has revoked. The native
-    // refusal already revoked its paired records; read that authority again.
-    // Hand-entered SSH hosts and preferences stay intact.
-    await options.reconcile(publish);
-    publish({ hubSessions: {}, banner: t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다") });
+    try {
+      if (valid() && reconciles.length > 0) {
+        // Pairing reconciliation runs after every Hub has settled, so no late
+        // catalog can restore one the native authority has revoked. The native
+        // refusal already revoked its paired records; read that authority
+        // again. Hand-entered SSH hosts and preferences stay intact.
+        await options.reconcile(publish);
+        publish({ hubSessions: {}, banner: t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다") });
+      }
+    } finally {
+      for (const settle of reconciles) settle();
+    }
+    await Promise.all(reconciling);
   }
 
   async function readServers(): Promise<void> {
@@ -248,34 +285,21 @@ export function createSessionCensus(options: {
     if (reading.epoch !== epoch) reading = { epoch, count: 0 };
     reading.count += 1;
     const servers = direct ? serverFlight.request() : Promise.resolve();
-    const answered = hubs ? readFlight.request() : servers;
-    // After the flights start: this publish redraws, and a redraw with no
-    // Hub read running would arm the background poll's timer.
+    const answered = hubs ? readHubs(true) : servers;
+    // After the reads start: this publish redraws, and a redraw with no Hub
+    // read running would arm the background poll's timer.
     options.publish({ censusBusy: true, banner: undefined }, false, active());
     return answered.then(() => {
       if (reading.epoch === epoch && --reading.count === 0) publish({ censusBusy: false });
     });
   }
 
-  const away = () => {
-    hiddenSince ??= Date.now();
-    sync();
-  };
-  /** Seen again: redraw, and after a while away read the Hubs at once. */
-  const back = () => {
-    const gone = hiddenSince === undefined ? 0 : Date.now() - hiddenSince;
-    hiddenSince = undefined;
+  const hide = () => { suspended = true; sync(); };
+  const visible = () => {
     if (active()) options.publish({}, true, true);
-    if (gone >= RETURN_READ_MS && active() && !hubsBusy() && options.current().hubs.length > 0) {
-      clearTimer();
-      void pollFlight.request();
-      return;
-    }
     sync();
   };
-  const hide = () => { suspended = true; away(); };
-  const visible = () => (page.visibilityState === "hidden" ? away() : back());
-  const show = () => { suspended = false; back(); };
+  const show = () => { suspended = false; visible(); };
   page.addEventListener("visibilitychange", visible);
   viewport.addEventListener("pagehide", hide);
   viewport.addEventListener("pageshow", show);
