@@ -168,8 +168,9 @@ const LINK_FAILURES = {
   refused: "that backend refused this computer's reads",
   unreachable: "that backend couldn't be reached",
   malformed: "that backend answered with something this computer won't read",
-  stale: "that backend was replaced since the profile was added; add the profile again",
+  stale: "that backend didn't match its profile; if it was updated since the profile was added, add the profile again",
   moved: "the profile points elsewhere than the consent was given for",
+  local: "this computer couldn't keep what the link needs",
 };
 
 function describeLink(link) {

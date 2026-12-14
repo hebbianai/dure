@@ -958,19 +958,31 @@ fn profile_now(
     })
 }
 
-/// Where a selected SSH profile points, and the digest of the host-key
-/// material it pins; `None` for a profile that isn't SSH.
+/// Where a selected SSH profile points (the host, port and user, the
+/// backend's endpoint there and the backend it expects), and the digest of
+/// the host-key material it pins; `None` for a profile that isn't SSH.
 fn pointed(
     selected: &dure_backend_client::SelectedProfile,
 ) -> Option<(ClientLinkDestinationV1, String)> {
     let (
         ProfileTransport::Ssh {
-            host, port, user, ..
+            host,
+            port,
+            user,
+            endpoint,
+            ..
         },
         Some(references),
     ) = (&selected.profile.transport, &selected.ssh_references)
     else {
         return None;
+    };
+    let endpoint = match endpoint {
+        dure_backend_client::ProfileEndpoint::Tcp { host, port } => format!("tcp {host}:{port}"),
+        dure_backend_client::ProfileEndpoint::UnixSocket { path } => {
+            format!("unix {}", path.display())
+        }
+        dure_backend_client::ProfileEndpoint::WindowsNamedPipe { name } => format!("pipe {name}"),
     };
     let mut pin = String::with_capacity(64);
     for byte in references.known_hosts_file.digest {
@@ -981,6 +993,8 @@ fn pointed(
             host: host.clone(),
             port: *port,
             user: user.clone(),
+            endpoint,
+            backend_id: selected.profile.expected.backend_id.clone(),
         },
         pin,
     ))
@@ -997,6 +1011,8 @@ mod tests {
             host: "build.example.test".into(),
             port: 2222,
             user: "runner".into(),
+            endpoint: "tcp 127.0.0.1:4681".into(),
+            backend_id: "backend-1".into(),
         }
     }
 

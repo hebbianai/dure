@@ -61,7 +61,7 @@ describe("dure profiles messages", () => {
     const parked = run(["build-box"], { consents: [{ consent, holds: true,
       link: { phase: "parked", lastFailure: "stale", failuresInARow: 1, readUndelivered: 0 } }] });
     await parked.result;
-    expect(parked.output.join("")).toMatch(/Not linked: that backend was replaced since the profile was added; add the profile again\. It tries again in a few minutes, or when a consent changes\./);
+    expect(parked.output.join("")).toMatch(/Not linked: that backend didn't match its profile; if it was updated since the profile was added, add the profile again\. It tries again in a few minutes, or when a consent changes\./);
     const retrying = run(["build-box"], { consents: [{ consent, holds: true,
       link: { phase: "retrying", lastFailure: "unreachable", failuresInARow: 3, readUndelivered: 0 } }] });
     await retrying.result;

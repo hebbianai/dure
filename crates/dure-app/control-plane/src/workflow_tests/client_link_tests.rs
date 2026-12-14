@@ -170,7 +170,13 @@ async fn a_terminal_gives_consent_that_holds_for_where_the_profile_points() {
     let consent = &given["consent"];
     assert_eq!(
         consent["destination"],
-        json!({ "host": HOST, "port": 22, "user": "dure_runner" })
+        json!({
+            "host": HOST,
+            "port": 22,
+            "user": "dure_runner",
+            "endpoint": "tcp 127.0.0.1:4681",
+            "backendId": "backend-remote-a",
+        })
     );
     assert_eq!(consent["grantedVia"], "terminal");
     assert_eq!(consent["hostKeyPin"].as_str().unwrap().len(), 64);
@@ -225,20 +231,26 @@ async fn a_terminals_consent_that_cannot_be_what_it_says_is_refused() {
     assert_eq!(listed(&state).await["consents"], json!([]));
 }
 
-/// A profile that now points at another host, port or user has no consent,
-/// even with the same host key pinned.
+/// A profile that now points at another host, port, user, endpoint or
+/// backend has no consent, even with the same host key pinned.
 #[tokio::test]
 async fn consent_holds_only_where_the_profile_pointed() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
     give(&state, put("remote-a", Some(HOST))).await.unwrap();
-    for (field, value) in [
-        ("host", json!("other.example.test")),
-        ("port", json!(2222)),
-        ("user", json!("someone_else")),
+    for (place, field, value) in [
+        ("transport", "host", json!("other.example.test")),
+        ("transport", "port", json!(2222)),
+        ("transport", "user", json!("someone_else")),
+        (
+            "transport",
+            "endpoint",
+            json!({ "kind": "tcp", "host": "127.0.0.1", "port": 4682 }),
+        ),
+        ("expected", "backendId", json!("backend-elsewhere")),
     ] {
         let mut moved = remote_profile("remote-a", false);
-        moved["transport"][field] = value;
+        moved[place][field] = value;
         replace_catalog_profiles(&state.home, vec![moved]);
         assert_eq!(
             listed(&state).await["consents"][0]["holds"],
@@ -876,11 +888,15 @@ enum Remote {
     Unsupported,
     /// It answers with more entries than a page holds.
     TooMany,
+    /// Every read answers with a full page of new entries, for ever.
+    Inventing,
 }
 
 #[derive(Default)]
 struct RemoteLog {
     opens: Vec<String>,
+    /// The host each open dialed.
+    dialed: Vec<String>,
     /// Each read's profile and cursor.
     reads: Vec<(String, u64)>,
     /// Reads dropped before they answered.
@@ -920,11 +936,11 @@ impl crate::client_link::RemoteOutboxes for FakeRemotes {
         Result<Box<dyn crate::client_link::RemoteOutbox>, crate::client_link::LinkFailure>,
     > {
         Box::pin(async move {
-            self.log
-                .lock()
-                .unwrap()
-                .opens
-                .push(consent.profile_id.clone());
+            {
+                let mut log = self.log.lock().unwrap();
+                log.opens.push(consent.profile_id.clone());
+                log.dialed.push(consent.destination.host.clone());
+            }
             match self.remote {
                 Remote::Unreachable => Err(crate::client_link::LinkFailure::Unreachable),
                 Remote::Unsupported => Err(crate::client_link::LinkFailure::Unsupported),
@@ -979,6 +995,10 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 Remote::EmptyAtOnce => page(0, request.after_sequence),
                 Remote::Silent => std::future::pending().await,
                 Remote::TooMany => page(dure_app::CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1 + 1, 17),
+                Remote::Inventing => page(
+                    dure_app::CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1,
+                    request.after_sequence + 16,
+                ),
                 Remote::Unreachable | Remote::Unsupported => unreachable!("never opened"),
             };
             self.answered = true;
@@ -998,6 +1018,14 @@ async fn linked_as(
     remote: Remote,
     authority: bool,
 ) -> (TempDir, Arc<ServiceState>, Arc<Mutex<RemoteLog>>) {
+    linked_with(remote, authority, FAST).await
+}
+
+async fn linked_with(
+    remote: Remote,
+    authority: bool,
+    timing: crate::client_link::LinkTiming,
+) -> (TempDir, Arc<ServiceState>, Arc<Mutex<RemoteLog>>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     if authority {
         make_fixture_mutation_authority(&mut state);
@@ -1005,7 +1033,7 @@ async fn linked_as(
     profiles(&state);
     give(&state, put("remote-a", Some(HOST))).await.unwrap();
     let log = Arc::new(Mutex::new(RemoteLog::default()));
-    state.client_links = Arc::new(crate::client_link::Links::new(FAST));
+    state.client_links = Arc::new(crate::client_link::Links::new(timing));
     state.remote_outboxes = Arc::new(FakeRemotes {
         remote,
         log: Arc::clone(&log),
@@ -1184,5 +1212,88 @@ async fn only_the_mutation_authority_links() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(log.lock().unwrap().opens.is_empty());
     assert_eq!(state.client_links.state("remote-a"), None);
+    keeper.abort();
+}
+
+/// A link belongs to the consent it connected under. When the profile is
+/// pointed elsewhere and consent is given there, the old link's read in
+/// flight is cut at once, and the new link dials the new place.
+#[tokio::test]
+async fn a_replaced_consent_cuts_its_links_read_and_links_anew() {
+    let (_root, state, log) = linked(Remote::Silent).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| log.lock().unwrap().reads.len() == 1).await;
+    let mut moved = remote_profile("remote-a", false);
+    moved["transport"]["host"] = json!("other.example.test");
+    replace_catalog_profiles(&state.home, vec![moved]);
+    give(&state, put("remote-a", Some("other.example.test")))
+        .await
+        .unwrap();
+    eventually(|| log.lock().unwrap().cut_short == 1).await;
+    eventually(|| log.lock().unwrap().dialed.len() == 2).await;
+    assert_eq!(
+        log.lock().unwrap().dialed,
+        vec![HOST.to_owned(), "other.example.test".to_owned()]
+    );
+    keeper.abort();
+}
+
+/// A parked link begins again the next time the keeper looks: a consent
+/// change is enough.
+#[tokio::test]
+async fn a_parked_link_tries_again_when_a_consent_changes() {
+    let (_root, state, log) = linked(Remote::Unsupported).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| {
+        state
+            .client_links
+            .state("remote-a")
+            .is_some_and(|link| link.phase == crate::client_link::LinkPhase::Parked)
+    })
+    .await;
+    assert_eq!(log.lock().unwrap().opens.len(), 1);
+    state.client_links.consents_changed();
+    eventually(|| log.lock().unwrap().opens.len() == 2).await;
+    keeper.abort();
+}
+
+/// A sweep gives a link that parked after failing one try, not another
+/// eight: an offline backend costs one try a sweep.
+#[tokio::test]
+async fn a_sweep_gives_a_parked_link_one_try() {
+    let timing = crate::client_link::LinkTiming {
+        sweep: Duration::from_millis(1_500),
+        ..FAST
+    };
+    let (_root, state, log) = linked_with(Remote::Unreachable, true, timing).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| log.lock().unwrap().opens.len() == 8).await;
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    assert_eq!(log.lock().unwrap().opens.len(), 9);
+    let link = state.client_links.state("remote-a").unwrap();
+    assert_eq!(link.phase, crate::client_link::LinkPhase::Parked);
+    assert_eq!(link.failures_in_a_row, 9);
+    keeper.abort();
+}
+
+/// While nothing settles, a remote that keeps inventing entries is read no
+/// further than a computer may have waiting: the link parks.
+#[tokio::test]
+async fn a_remote_that_keeps_inventing_entries_is_not_read_on() {
+    let (_root, state, _log) = linked(Remote::Inventing).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| {
+        state
+            .client_links
+            .state("remote-a")
+            .is_some_and(|link| link.phase == crate::client_link::LinkPhase::Parked)
+    })
+    .await;
+    let link = state.client_links.state("remote-a").unwrap();
+    assert_eq!(
+        link.last_failure,
+        Some(crate::client_link::LinkFailure::Malformed)
+    );
+    assert!(link.read_undelivered <= u64::from(dure_app::CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1));
     keeper.abort();
 }

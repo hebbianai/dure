@@ -208,6 +208,8 @@ mod tests {
                 host: "build.example.test".into(),
                 port: 22,
                 user: "runner".into(),
+                endpoint: "tcp 127.0.0.1:4681".into(),
+                backend_id: "backend-1".into(),
             },
             host_key_pin: "a".repeat(64),
             scope,
