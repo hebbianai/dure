@@ -35,8 +35,10 @@ const CODEX_LAUNCHER_FILE: &str = "managed-codex-backend-launch.sh";
 const CODEX_USER_NOTIFY_PREFIX: &str = "managed-codex-backend-user-notify-";
 /// Where the backend writes the integrations whose hooks are scripts. They
 /// import their siblings by the app's file names, so the backend's set has a
-/// directory of its own, where an app's files never are.
-const HOOKS_DIRECTORY: &str = "backend";
+/// directory of its own, where an app's files never are. On the stable
+/// channel the channel's directory is the Dure home, so the name must not be
+/// one of the home's own (`backend/` holds the backend's state).
+const HOOKS_DIRECTORY: &str = "managed-backend-hooks";
 
 /// What a backend's start did about the managed terminal integrations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -158,7 +160,15 @@ pub(super) fn publish_at(
     contents.push(b'\n');
     let path = control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
     if published.is_some() {
-        // The backend's own document, from an earlier start or another path.
+        // The backend's own document, from an earlier start or another path,
+        // unless an app published its own while the files above were written.
+        let claude = ProviderIdV1::new("claude").expect("static provider ID is valid");
+        if source
+            .load()
+            .is_ok_and(|current| !ours(current.integration(&claude)))
+        {
+            return Ok(AppPublished);
+        }
         private_record::replace_bytes(&path, &contents, 0o600)?;
         return Ok(Published);
     }

@@ -154,7 +154,12 @@ pub fn managed_hook_integration_v1(
             .into_bytes(),
         mode: 0o600,
     };
-    let path = |name: &str| format!("{directory}/{name}");
+    let path = |name: &str| {
+        Path::new(directory)
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    };
     let (mut files, launcher, script) = match provider {
         "pi" => {
             let extension = hook((
@@ -334,6 +339,17 @@ mod tests {
             std::str::from_utf8(&pi.files.last().unwrap().contents)
                 .unwrap()
                 .contains("--extension '/home/a b/.dure/channel/managed-pi-extension.mjs'")
+        );
+        // A directory named with a trailing slash names the same files.
+        assert_eq!(
+            managed_hook_integration_v1(
+                "pi",
+                Path::new("/home/a b/.dure/channel/"),
+                Path::new("/opt/dure/hmux-runtime"),
+            )
+            .unwrap()
+            .unwrap(),
+            pi
         );
         let kilo = rendered("kilocode");
         let script = std::str::from_utf8(&kilo.files.last().unwrap().contents).unwrap();

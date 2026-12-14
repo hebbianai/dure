@@ -944,3 +944,75 @@ fn only_a_moved_claude_conversation_launches_without_the_account_question() {
         }
     }
 }
+
+/// A launcher integration bound to a channel, as a host's published
+/// document gives it.
+struct ChannelLauncher(String);
+
+impl ProviderRuntimeIntegrationSource for ChannelLauncher {
+    fn app_channel(&self) -> Option<&str> {
+        Some("stable")
+    }
+
+    fn integration(
+        &self,
+        _: &ProviderIdV1,
+    ) -> Result<ProviderRuntimeIntegrationV1, ExtensionFailureCodeV1> {
+        Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
+            path: self.0.clone(),
+        })
+    }
+}
+
+#[test]
+fn a_provider_missing_under_its_launcher_is_refused_before_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let launcher = root.path().join("launcher.sh");
+    write_fixture_executable(&launcher, "#!/bin/sh\nexec \"$@\"\n");
+    let installed = root.path().join("codex");
+    write_fixture_executable(&installed, "#!/bin/sh\nexit 0\n");
+    let codex = ProviderIdV1::new("codex").unwrap();
+    for (executable, refused) in [
+        (installed.to_str().unwrap(), false),
+        ("dure-missing-provider-fixture", true),
+    ] {
+        let provider = BundledAgentProvider::new(
+            "test.channel.codex",
+            "Codex",
+            "codex",
+            executable,
+            Arc::new(ChannelLauncher(launcher.to_str().unwrap().into())),
+            false,
+        );
+        let launch =
+            provider.launch_plan(&codex, &ProviderPermissionModeV1::Default, None, None, None);
+        let session = provider.session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+            provider_id: &codex,
+            permission_mode: &ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        });
+        if refused {
+            assert_eq!(
+                launch.unwrap_err().as_str(),
+                "provider_executable_unavailable"
+            );
+            assert_eq!(
+                session.unwrap_err().as_str(),
+                "provider_executable_unavailable"
+            );
+        } else {
+            let launch = launch.unwrap();
+            assert!(
+                launch
+                    .arguments
+                    .contains(&launcher.to_str().unwrap().into())
+            );
+            assert!(launch.arguments.contains(&executable.into()));
+            assert!(session.is_ok());
+        }
+    }
+}

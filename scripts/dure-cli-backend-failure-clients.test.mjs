@@ -345,6 +345,9 @@ it.each([
     .toBe(said && providerId === "codex");
   expect(report.error.message.includes("A backend that cannot write its hooks directory there leaves this provider out"))
     .toBe(said && !["claude", "codex"].includes(providerId));
+  // Doctor checks only Claude's and Codex's integrations.
+  expect(report.error.message.includes("dure doctor on that host reports the same check"))
+    .toBe(requirement !== undefined && ["claude", "codex"].includes(providerId));
   expect(report.error.message).toContain("run it with --runtime chat");
 });
 

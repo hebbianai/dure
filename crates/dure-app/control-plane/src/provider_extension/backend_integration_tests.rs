@@ -142,7 +142,7 @@ fn a_host_without_an_app_gets_claudes_integration_from_its_backend() {
     assert_eq!(mode(&launcher), 0o700);
     // The providers whose hooks are scripts get the files the app writes, in
     // a directory of the backend's own, naming this backend's broker.
-    let hooks = home.join("backend");
+    let hooks = home.join("managed-backend-hooks");
     assert_eq!(mode(&hooks), 0o700);
     for provider in MANAGED_HOOK_PROVIDERS_V1 {
         let rendered = managed_hook_integration_v1(provider, &hooks, &hmux_runtime)
@@ -338,7 +338,7 @@ fn an_earlier_backends_claude_only_document_gains_the_other_providers() {
 fn a_hooks_directory_others_can_open_leaves_its_providers_out_and_claude_and_codex_in() {
     let root = tempfile::tempdir().unwrap();
     let home = owner_directory(&root.path().join("home"));
-    let hooks = home.join("backend");
+    let hooks = home.join("managed-backend-hooks");
     fs::create_dir(&hooks).unwrap();
     fs::set_permissions(&hooks, fs::Permissions::from_mode(0o755)).unwrap();
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());

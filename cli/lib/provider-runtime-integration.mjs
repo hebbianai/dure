@@ -30,15 +30,17 @@ export function integrationRequirementText(requirement) {
 const TERMINAL_INTEGRATION_MISSING =
   "The execution host has no Dure-managed integration for this provider's terminal sessions.";
 
-/** The unmet requirement a current backend names, and where to look. */
-function terminalIntegrationRequirement(detail) {
+/** The unmet requirement a current backend names, and where to look. Doctor
+ * checks the providers in STATUS_PROVIDERS. */
+function terminalIntegrationRequirement(request, detail) {
   if (typeof detail.requirement !== "string") return "";
   const file = validIntegrationFile(detail.integrationFile)
     ? detail.integrationFile
     : PROVIDER_RUNTIME_INTEGRATION_FILE;
   const text = integrationRequirementText(detail.requirement);
   return ` Failed check: ${detail.requirement} for ${file} in that host's Dure home` +
-    `${text === null ? "" : ` (${text})`}. dure doctor on that host reports the same check.`;
+    `${text === null ? "" : ` (${text})`}.` +
+    (STATUS_PROVIDERS.includes(request.providerId) ? " dure doctor on that host reports the same check." : "");
 }
 
 /** The providers whose terminal launches stop without their integration.
@@ -68,7 +70,7 @@ function backendPublishes(request, detail) {
  * publishes every provider's integration, and a backend publishes the same
  * where no app did. */
 export function terminalIntegrationGuidance(request, detail) {
-  const missing = `${TERMINAL_INTEGRATION_MISSING}${terminalIntegrationRequirement(detail)}` +
+  const missing = `${TERMINAL_INTEGRATION_MISSING}${terminalIntegrationRequirement(request, detail)}` +
     backendPublishes(request, detail);
   const changes = [
     ...(request.setupCommand === undefined

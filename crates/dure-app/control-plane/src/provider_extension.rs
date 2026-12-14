@@ -298,7 +298,7 @@ fn require_owner_file(path: &Path, executable: bool) -> Result<fs::Metadata, Own
 
 /// The refusal of a native launch on a host where nobody published the
 /// provider's managed integration for this channel: a Dure app publishes
-/// every provider's, a backend without one only Claude's.
+/// every provider's, and so does a backend where no app did.
 pub(crate) const PROVIDER_RUNTIME_INTEGRATION_UNAVAILABLE: &str =
     "provider_runtime_integration_unavailable";
 

@@ -70,13 +70,38 @@ fn launch_integration(
     })
 }
 
+/// Apply `integration` to a launch of `provider`. A launcher integration runs
+/// the provider itself, so the check `bind_launch_channel` makes afterwards
+/// sees only the launcher: the provider is resolved first, and a missing one
+/// is refused before admission, as an unwrapped launch is.
+fn integrate_launch(
+    source: &dyn ProviderRuntimeIntegrationSource,
+    provider: &ProviderIdV1,
+    integration: &ProviderRuntimeIntegrationV1,
+    plan: &mut AgentProviderLaunchPlanV1,
+) -> Result<(), ExtensionFailureCodeV1> {
+    if source.app_channel().is_some()
+        && matches!(
+            integration,
+            ProviderRuntimeIntegrationV1::CommandWrapper { .. }
+        )
+    {
+        crate::resolve_provider_executable(&plan.executable).map_err(|_| {
+            ExtensionFailureCodeV1::new("provider_executable_unavailable")
+                .expect("static failure code is valid")
+        })?;
+    }
+    apply_provider_runtime_integration(provider, integration, plan)
+}
+
 fn integrate_session_launch(
+    source: &dyn ProviderRuntimeIntegrationSource,
     provider: &ProviderIdV1,
     integration: &ProviderRuntimeIntegrationV1,
     plan: &mut AgentProviderSessionLaunchPlanV1,
 ) -> Result<(), ExtensionFailureCodeV1> {
     let executable = plan.launch.executable.clone();
-    apply_provider_runtime_integration(provider, integration, &mut plan.launch)?;
+    integrate_launch(source, provider, integration, &mut plan.launch)?;
     if let Some(resume) = &mut plan.resume_arguments {
         let mut native = AgentProviderLaunchPlanV1 {
             executable,
@@ -159,7 +184,12 @@ impl BundledAgentProvider {
             launch_integration(self.integrations.as_ref(), request.provider_id, settings)?;
         let mut plan = native_session_plan(request, project_directory)?;
         plan.launch.executable = preflight.executable;
-        integrate_session_launch(request.provider_id, &integration, &mut plan)?;
+        integrate_session_launch(
+            self.integrations.as_ref(),
+            request.provider_id,
+            &integration,
+            &mut plan,
+        )?;
         bind_session_channel(self.integrations.as_ref(), &mut plan)?;
         Ok(plan)
     }
@@ -194,7 +224,8 @@ impl AgentProviderImplementation for BundledAgentProvider {
         )?
         .ok_or_else(missing_launch_plan)?;
         native.executable = preflight.executable;
-        apply_provider_runtime_integration(
+        integrate_launch(
+            self.integrations.as_ref(),
             provider_id,
             &launch_integration(
                 self.integrations.as_ref(),
@@ -270,7 +301,12 @@ impl NativeAgentProviders {
         let provider_id = request.provider_id;
         let mut plan = native_session_plan(request, project_directory)?;
         if let Some(integration) = self.native_integration(provider_id)? {
-            integrate_session_launch(provider_id, &integration, &mut plan)?;
+            integrate_session_launch(
+                self.integrations.as_ref(),
+                provider_id,
+                &integration,
+                &mut plan,
+            )?;
         }
         bind_session_channel(self.integrations.as_ref(), &mut plan)?;
         Ok(plan)
@@ -305,7 +341,12 @@ impl AgentProviderImplementation for NativeAgentProviders {
         )?
         .ok_or_else(missing_launch_plan)?;
         if let Some(integration) = self.native_integration(provider_id)? {
-            apply_provider_runtime_integration(provider_id, &integration, &mut plan)?;
+            integrate_launch(
+                self.integrations.as_ref(),
+                provider_id,
+                &integration,
+                &mut plan,
+            )?;
         }
         bind_launch_channel(self.integrations.as_ref(), &mut plan)?;
         Ok(plan)

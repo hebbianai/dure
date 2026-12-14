@@ -630,10 +630,11 @@ pub async fn prepare_with_agent_conversation_runtimes(
         Arc::new(registry)
     };
     let structured_providers = structured_runtimes.providers();
-    // On a host without a Dure app, the backend publishes Claude's and
-    // Codex's terminal integrations itself. Chat Runs and every route work
-    // without them, and `dure doctor` names the check a failed publication
-    // leaves unmet.
+    // On a host without a Dure app, the backend publishes the providers'
+    // terminal integrations itself. Chat Runs and every route work without
+    // them; `dure doctor` names the check a failed publication leaves unmet
+    // for Claude and Codex, and the backend's log names a provider it left
+    // out.
     match provider_extension::publish_backend_integrations(
         &options.home,
         &control_plane_executable,
