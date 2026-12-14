@@ -14,6 +14,7 @@ import { createChatView } from "../src/chatView";
 import type { SessionView } from "../src/chat";
 import { CHAT_QUEUE_STORAGE_KEY } from "../src/chatQueue";
 import { createChatFixture } from "./chatFixture";
+import { paintPicture } from "./pictures";
 import { applyQaLanguage } from "./language";
 
 const query = new URLSearchParams(location.search);
@@ -67,7 +68,8 @@ let prompt = "";
 // `&attach=<n>` pastes n synthetic pictures into the field, made ready as the
 // app makes them (and sent by `&say`); `&pictures=unavailable` is a computer
 // that takes none; `&history-pictures` puts earlier messages with attached
-// files above; `&lost=<text>` is a message with two pictures queued before
+// files above, which the computer names as pictures it shows with `=shown`
+// (`=missing`: one of them it cannot show); `&lost=<text>` is a message with two pictures queued before
 // the app closed, whose pictures were not kept.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
@@ -79,7 +81,9 @@ const chatFixture = createChatFixture({
 	held: Number(query.get("held") ?? 0),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
-	historyPictures: query.has("history-pictures"),
+	historyPictures: query.has("history-pictures")
+		? ((["shown", "missing"] as const).find((kind) => kind === query.get("history-pictures")) ?? "named")
+		: undefined,
 });
 const lost = query.get("lost");
 if (lost !== null) {
@@ -309,23 +313,9 @@ import.meta.hot?.dispose(dispose);
 
 /** Paste `count` synthetic pictures into the chat's field, as one paste. */
 async function pastePictures(count: number): Promise<void> {
-	const hues = [212, 28, 148, 280, 350, 90];
 	const files = await Promise.all(
 		Array.from({ length: count }, (_, index) => {
-			const canvas = document.createElement("canvas");
-			canvas.width = index % 2 === 0 ? 1600 : 900;
-			canvas.height = 1200;
-			const context = canvas.getContext("2d")!;
-			const hue = hues[index % hues.length];
-			const fill = context.createLinearGradient(0, 0, canvas.width, canvas.height);
-			fill.addColorStop(0, `hsl(${hue} 45% 62%)`);
-			fill.addColorStop(1, `hsl(${hue + 40} 40% 28%)`);
-			context.fillStyle = fill;
-			context.fillRect(0, 0, canvas.width, canvas.height);
-			context.fillStyle = "rgb(255 255 255 / 0.85)";
-			context.fillRect(canvas.width * 0.12, canvas.height * 0.18, canvas.width * 0.5, canvas.height * 0.08);
-			context.fillRect(canvas.width * 0.12, canvas.height * 0.34, canvas.width * 0.7, canvas.height * 0.05);
-			context.fillRect(canvas.width * 0.12, canvas.height * 0.44, canvas.width * 0.6, canvas.height * 0.05);
+			const canvas = paintPicture(index, index % 2 === 0 ? 1600 : 900, 1200);
 			return new Promise<File>((resolve) =>
 				canvas.toBlob((blob) => resolve(new File([blob!], `qa-${index}.png`, { type: "image/png" })), "image/png"),
 			);
