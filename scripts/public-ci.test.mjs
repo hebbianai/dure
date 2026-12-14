@@ -688,6 +688,19 @@ describe("public CI workflow wiring", () => {
     }
   });
 
+  it("stops each job it defines within an hour, and a hung macOS check within 45 minutes", () => {
+    // The merge queue merges nothing while the entry at its front waits for a
+    // job. A hung Hmux test once held it for the old 120-minute limit; green
+    // Hmux runs take up to 31 minutes, Desktop runs up to 23 (#1598). The
+    // macOS turn is a reusable workflow with its own limits, and queue runs
+    // pass it at once.
+    for (const [name, job] of jobs.filter(([, job]) => !job.uses)) {
+      expect(job["timeout-minutes"], name).toBeLessThanOrEqual(60);
+    }
+    expect(workflow.jobs.hmux["timeout-minutes"]).toBeLessThanOrEqual(45);
+    expect(workflow.jobs.desktop["timeout-minutes"]).toBeLessThanOrEqual(45);
+  });
+
   it("requires every other job, and its plan output, in the summary result", () => {
     expect([...summary.needs].sort()).toEqual(
       Object.keys(workflow.jobs).filter((name) => name !== "public-repository").sort(),
