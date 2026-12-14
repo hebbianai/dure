@@ -1168,7 +1168,7 @@ describe("deploy-dev-app", () => {
     expect(result.stderr).toMatch(/DURE_DEV_PORT/);
   });
 
-  it("이미 최신이면 워크트리를 건드리지 않는다 — 무의미한 재빌드를 만들지 않는다", () => {
+  it("leaves an up-to-date worktree alone, so it causes no pointless rebuild", () => {
     const live = join(workspace, "live");
     const before = git(live, ["rev-parse", "HEAD"]);
     const result = run(["--live-worktree", live, "--json"]);
@@ -1183,7 +1183,7 @@ describe("deploy-dev-app", () => {
     expect(git(live, ["rev-parse", "HEAD"])).toBe(before);
   });
 
-  it("--force는 밀린 커밋을 ff-only로 한 번에 옮긴다", () => {
+  it("--force fast-forwards the pending commits in one step", () => {
     const upstream = join(workspace, "upstream");
     const live = join(workspace, "live");
     commit(upstream, "one");
@@ -2733,7 +2733,7 @@ describe("deploy-dev-app", () => {
     }
   });
 
-  it("--dry-run은 배포할 상황에서도 워크트리를 옮기지 않는다", () => {
+  it("--dry-run does not move the worktree even when it would deploy", () => {
     const upstream = join(workspace, "upstream");
     const live = join(workspace, "live");
     const before = git(live, ["rev-parse", "HEAD"]);
@@ -3895,7 +3895,7 @@ describe("deploy-dev-app", () => {
     expectResidualChildRestart,
   );
 
-  it("살아 있는 소유자의 잠금이 있으면 배포하지 않는다 — 머신 단일 writer", () => {
+  it("does not deploy while a live owner holds the lock (one writer per machine)", () => {
     const upstream = join(workspace, "upstream");
     const live = join(workspace, "live");
     const before = git(live, ["rev-parse", "HEAD"]);
@@ -3909,7 +3909,7 @@ describe("deploy-dev-app", () => {
     expect(git(live, ["rev-parse", "HEAD"])).toBe(before);
   });
 
-  it("죽은 소유자의 잠금은 회수한다 — 중단된 배포가 이후를 영구히 막지 않는다", () => {
+  it("reclaims a dead owner's lock, so a stopped deploy does not block later ones forever", () => {
     const upstream = join(workspace, "upstream");
     const live = join(workspace, "live");
     const target = commit(upstream, "one");
@@ -3950,7 +3950,7 @@ describe("deploy-dev-app", () => {
     expect(git(live, ["rev-parse", "HEAD"])).toBe(target);
   });
 
-  it("워크트리를 지정하지 않으면 조용히 넘어가지 않고 실패한다", () => {
+  it("fails instead of passing silently when no worktree is given", () => {
     const result = run(["--json"], { DURE_DEV_LIVE_WORKTREE: "" });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(/live dev worktree is required/);
@@ -3989,7 +3989,7 @@ describe("deploy-dev-app", () => {
     expect(result.stderr).toMatch(/--live-worktree requires a value/);
   });
 
-  it("--restart-only는 ff 없이 재기동 dispatch만 한다", () => {
+  it("--restart-only only dispatches a restart, without a fast-forward", () => {
     const upstream = join(workspace, "upstream");
     const live = join(workspace, "live");
     const before = git(live, ["rev-parse", "HEAD"]);
@@ -4028,7 +4028,7 @@ describe("deploy-dev-app", () => {
     expect(result.status).toBe(1);
   });
 
-  it("--restart-only 텍스트 보고는 실제 재기동 결과를 숨기지 않는다", () => {
+  it("the --restart-only text report does not hide the restart's real result", () => {
     const live = join(workspace, "live");
     const result = run(["--live-worktree", live, "--restart-only", "--no-verify"]);
     expect(result.status).toBe(1);

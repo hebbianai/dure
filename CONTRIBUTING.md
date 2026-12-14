@@ -677,6 +677,13 @@ principles apply to both human contributors and coding agents.
 - When changing shared code, inspect its real consumers and verify their behavior
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
+- Use English for new code comments, test names and everything scripts, gates
+  and the CLI print, error and assertion messages included. Existing Korean
+  comments can stay until you edit them. Korean text that a test or QA client
+  sends or compares is test data and stays.
+  [hangul-output.test.mjs](scripts/lib/hangul-output.test.mjs) refuses Korean
+  strings in the source of `scripts/` and `cli/`, and Korean output, thrown
+  errors, test titles and assertion messages in their tests and QA clients.
 
 ### Backend capabilities
 
