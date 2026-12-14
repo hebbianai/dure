@@ -6,6 +6,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { devHmuxToolPaths, validateAppChannel } from "./app-channel.mjs";
+import { BUILD_STORAGE_POLICY_ENV_KEYS } from "./build-storage-host.mjs";
 import { DEV_HMUX_STANDALONE_OPERATION_CAPABILITY } from "./dev-hmux-operation-contract.mjs";
 import { resolvePosixShellExecutable } from "./unix-process-tools.mjs";
 import {
@@ -196,6 +197,7 @@ function preparationEnvironment(home, source = process.env) {
     "USER",
     "WAYLAND_DISPLAY",
     "XDG_RUNTIME_DIR",
+    ...BUILD_STORAGE_POLICY_ENV_KEYS,
   ]) {
     if (typeof source[key] === "string") environment[key] = source[key];
   }

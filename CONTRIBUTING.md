@@ -295,28 +295,53 @@ verified. [Official downloads](https://www.dureai.dev/download/mac/) are availab
 for users who want the distributed build.
 
 The build checks free disk space and concurrent reservations before it starts.
-A fresh local full build needs 110 GiB free (a 60 GiB floor plus a 50 GiB
-budget), plus other active build reservations. A rebuild requests its budget
-minus the warm output a completed cargo build already left in its own target
-directories, and never less than 8 GiB; the admission line and any refusal name
-the warm output counted. Follow the actual refusal message and inspect
-`pnpm disk:status` instead of bypassing admission. The build budgets are
-defined in [disk-space.mjs](scripts/lib/disk-space.mjs). Refusals and `pnpm disk:status`
-show up to eight reservation holders, including PID, worktree, build class,
-reserved size, elapsed age and observed liveness. `pnpm disk:status --json`
-provides the same bounded snapshot. Status inspection does not delete caches.
-Older reservations may identify only the main checkout or an unknown class.
-Age is not a completion estimate: live reservations remain held until their
-owner releases them or exits; an unknown process observation is not proof of
-exit. Coordinate with the listed build owner and retry after capacity or
-reservations change, rather than repeatedly rerunning the refused command.
+It asks for a floor that stays free plus a budget for what the build can write.
+On a personal machine the floor is 10 GiB, or 5 GiB for a frontend build, so a
+fresh checkout needs this much free space, plus what other running builds have
+reserved:
 
-To preserve generated caches, set `DURE_BUILD_PRESERVE_CACHES=1` in the build's
-environment. The shared admission check then refuses insufficient capacity
-before automatic reclamation, while retaining the same floor, build budget and
-peer reservations. The setting is inherited by child build commands. For example,
-on macOS/Linux: `DURE_BUILD_PRESERVE_CACHES=1 pnpm build:app`. This does not change
-explicit `pnpm disk:gc` operations; do not run those when preserving caches.
+| Command | Free space needed |
+| --- | --- |
+| `pnpm verify:frontend`, `pnpm build:frontend` | 15 GiB |
+| `pnpm app:dev` | 30 GiB |
+| `pnpm build:app` | 60 GiB |
+
+A rebuild requests its budget minus the warm output a completed cargo build
+already left in its own target directories, and never less than 8 GiB; the
+admission line and any refusal name the warm output counted. To use another
+floor, set `DURE_BUILD_FLOOR_GIB` to a whole number of GiB. The floors and
+budgets are defined in [disk-space.mjs](scripts/lib/disk-space.mjs). Follow the
+actual refusal message instead of bypassing admission.
+
+On a personal machine, admission never removes anything. A refusal names the
+shortfall and the `pnpm disk:gc` command that would remove the build outputs of
+your other landed, clean, idle worktrees; run it without `--apply` first to see
+what it would remove. `pnpm disk:status` shows free space and what could be
+reclaimed without deleting anything. Refusals and `pnpm disk:status` show up to
+eight reservation holders, including PID, worktree, build class, reserved size,
+elapsed age and observed liveness. `pnpm disk:status --json` provides the same
+bounded snapshot. Older reservations may identify only the main checkout or an
+unknown class. Age is not a completion estimate: live reservations remain held
+until their owner releases them or exits; an unknown process observation is not
+proof of exit. Wait for a listed build to finish, or stop one you no longer
+need, then retry, rather than repeatedly rerunning the refused command.
+
+A machine where many worktrees build at the same time can opt in as a shared
+build host: set `DURE_SHARED_BUILD_HOST=1` in the build's environment, or write
+`{"host": "shared"}` to `~/.dure/build-storage-host.json` for every build of
+that account. The variable reaches only the builds that inherit it; the file
+also covers builds that a background process starts. A shared build host keeps a 60 GiB floor for every build, so a
+fresh `pnpm build:app` there needs 110 GiB. When a build is short, admission
+first removes the build outputs of landed, clean, idle worktrees, then checks
+again. `DURE_SHARED_BUILD_HOST=0` treats the machine as personal for one build.
+
+To preserve generated caches on a shared build host, set
+`DURE_BUILD_PRESERVE_CACHES=1` in the build's environment. Admission then
+refuses insufficient capacity before automatic reclamation, while retaining the
+same floor, build budget and peer reservations. The setting is inherited by
+child build commands. For example, on macOS/Linux:
+`DURE_BUILD_PRESERVE_CACHES=1 pnpm build:app`. This does not change explicit
+`pnpm disk:gc` operations; do not run those when preserving caches.
 
 A source tree that is not a git checkout, such as an exported release archive,
 is admitted against its own volume with the same floor, budget and reservations.
