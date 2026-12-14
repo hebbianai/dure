@@ -17,6 +17,8 @@
 //! 기울어야 하므로, 남길 것만 적고 통째로 바꿔 쓴다.
 
 use super::identity::{self, DeviceToken, IdentityError, Redeemed};
+use super::push::PushApi;
+use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -279,11 +281,57 @@ impl DeviceRegistry {
 
     /// Recheck pairing under the same writer lock as revocation. An older
     /// authenticated connection must never recreate a revoked subscription.
+    ///
+    /// A V1 request: a grant the phone handed over before is kept only while
+    /// it still names the subscription (`push/record.rs`). Returns the device
+    /// as stored.
     pub fn set_push(
         &self,
         pairing_token: &str,
-        subscription: Option<dure_hub_protocol::push::PushSubscription>,
-    ) -> Result<(), IdentityError> {
+        subscription: Option<PushSubscription>,
+    ) -> Result<DeviceToken, IdentityError> {
+        self.update_paired(pairing_token, |device| {
+            device.push_api = device
+                .push_api
+                .as_ref()
+                .map(|api| api.kept_for(subscription.as_ref()));
+            subscription
+        })
+    }
+
+    /// A V2 request: the subscription and the grant the phone handed over
+    /// with it, or None when this computer refused it. The phone is a V2 one
+    /// from now on, also with alerts off. Returns the device as stored.
+    pub fn set_push_v2(
+        &self,
+        pairing_token: &str,
+        subscription: Option<PushSubscription>,
+        grant: Option<PushGrant>,
+    ) -> Result<DeviceToken, IdentityError> {
+        self.update_paired(pairing_token, |device| {
+            let record = device.push_api.take().unwrap_or(PushApi::V2 {
+                grant: None,
+                registered: false,
+            });
+            let grant = grant.filter(|_| subscription.is_some());
+            device.push_api = Some(record.handed(grant));
+            // v1's: false for every V2 phone, so a host from before V2 sends
+            // it nothing.
+            device.registered = false;
+            subscription
+        })
+    }
+
+    /// The device `pairing_token` names, given the subscription `change`
+    /// returns. The service has not answered about another subscription yet:
+    /// what it took of the one before is not this one's. A phone sends the
+    /// one it has again whenever it comes to the front, and that changes
+    /// nothing.
+    fn update_paired(
+        &self,
+        pairing_token: &str,
+        change: impl FnOnce(&mut DeviceToken) -> Option<PushSubscription>,
+    ) -> Result<DeviceToken, IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
         let id = identity::authenticate(pairing_token, &list.devices)
@@ -295,56 +343,117 @@ impl DeviceRegistry {
             .iter_mut()
             .find(|device| device.device_id == id)
             .ok_or(IdentityError::Corrupt("Device pairing was revoked"))?;
-        // The service has not answered for another one yet. A phone sends the
-        // one it has again whenever it comes to the front, and that changes
-        // nothing.
+        let subscription = change(device);
         if device.push != subscription {
             device.registered = false;
+            if let Some(PushApi::V2 { registered, .. }) = &mut device.push_api {
+                *registered = false;
+            }
         }
         device.push = subscription;
-        self.save(&list)
+        let stored = device.clone();
+        self.save(&list)?;
+        Ok(stored)
     }
 
-    /// Keep whether the push service took `subscription`, if it is still the
-    /// one this phone has: an answer about an older one says nothing.
+    /// Keep whether the push service took `subscription` over v1, if it is
+    /// still the one this phone has: an answer about an older one says
+    /// nothing. Nor does one about a phone that has since spoken V2: its v1
+    /// `registered` stays false, so a host from before V2 sends it nothing.
     pub fn note_registration(
         &self,
         device_id: &str,
-        subscription: &dure_hub_protocol::push::PushSubscription,
+        subscription: &PushSubscription,
         registered: bool,
+    ) -> Result<(), IdentityError> {
+        self.update_push(device_id, subscription, None, |device| {
+            if !device.asked_by_computer() {
+                return false;
+            }
+            let changed = device.registered != registered;
+            device.registered = registered;
+            changed
+        })
+    }
+
+    /// Keep whether the push service registered exactly `grant` for
+    /// `subscription` over v2. A slow answer about an older grant, of a lower
+    /// epoch, says nothing about the one the phone handed over since.
+    pub fn note_v2_registration(
+        &self,
+        device_id: &str,
+        subscription: &PushSubscription,
+        grant: &PushGrant,
+        registered: bool,
+    ) -> Result<(), IdentityError> {
+        self.update_push(device_id, subscription, Some(grant), |device| {
+            let Some(PushApi::V2 {
+                registered: held, ..
+            }) = &mut device.push_api
+            else {
+                return false;
+            };
+            let changed = *held != registered;
+            *held = registered;
+            changed
+        })
+    }
+
+    /// A V2 phone that the computer registered over v1 instead, with a
+    /// custom service that serves no `/v2`: from now on its alerts go over
+    /// v1, while the service takes them.
+    pub fn note_v1_fallback(
+        &self,
+        device_id: &str,
+        subscription: &PushSubscription,
+        grant: &PushGrant,
+    ) -> Result<(), IdentityError> {
+        self.update_push(device_id, subscription, Some(grant), |device| {
+            device.push_api = Some(PushApi::V1Fallback);
+            device.registered = true;
+            true
+        })
+    }
+
+    /// APNs may retire a token while the phone concurrently registers a new
+    /// one. Remove only the exact registration the rejected send used. A V2
+    /// phone stays one, with no grant.
+    pub fn retire_push(
+        &self,
+        device_id: &str,
+        rejected: &PushSubscription,
+    ) -> Result<(), IdentityError> {
+        self.update_push(device_id, rejected, None, |device| {
+            device.push = None;
+            device.registered = false;
+            device.push_api = device.push_api.as_ref().map(|api| api.kept_for(None));
+            true
+        })
+    }
+
+    /// Changes the device only while it still holds exactly `subscription`,
+    /// and, when `grant` is given, exactly that grant. `change` says whether
+    /// it changed anything to save.
+    fn update_push(
+        &self,
+        device_id: &str,
+        subscription: &PushSubscription,
+        grant: Option<&PushGrant>,
+        change: impl FnOnce(&mut DeviceToken) -> bool,
     ) -> Result<(), IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
         let Some(device) = list.devices.iter_mut().find(|device| {
             device.device_id == device_id
                 && device.push.as_ref() == Some(subscription)
-                && device.registered != registered
+                && grant.is_none_or(|grant| {
+                    matches!(&device.push_api, Some(PushApi::V2 { grant: Some(held), .. }) if held == grant)
+                })
         }) else {
             return Ok(());
         };
-        device.registered = registered;
-        self.save(&list)
-    }
-
-    /// APNs may retire a token while the phone concurrently registers a new
-    /// one. Remove only the exact registration the rejected send used.
-    pub fn retire_push(
-        &self,
-        device_id: &str,
-        rejected: &dure_hub_protocol::push::PushSubscription,
-    ) -> Result<(), IdentityError> {
-        let _guard = self.writer()?;
-        let mut list = self.snapshot()?;
-        if let Some(device) = list
-            .devices
-            .iter_mut()
-            .find(|device| device.device_id == device_id)
-        {
-            if device.push.as_ref() == Some(rejected) {
-                device.push = None;
-                device.registered = false;
-                self.save(&list)?;
-            }
+        if change(device) {
+            self.save(&list)?;
         }
         Ok(())
     }

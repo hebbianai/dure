@@ -21,7 +21,9 @@
 //! 하나를 공유하면 기기 하나를 취소할 때 나머지가 함께 죽는다. `hmux pair
 //! revoke` 가 서버별로 키를 지우는 것과 같은 이유다.
 
+use crate::push::{AlertRoute, PushApi};
 use base64::Engine as _;
+use dure_hub_protocol::push::PushSubscription;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq as _;
@@ -301,7 +303,7 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), IdentityErr
 }
 
 /// 페어링된 기기 하나가 이 허브에 자신을 증명하는 값.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceToken {
     /// 기기 id. 취소할 때 이것으로 고른다.
     pub device_id: String,
@@ -310,7 +312,7 @@ pub struct DeviceToken {
     /// base64url. 폰이 붙을 때 이 값을 보낸다.
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub push: Option<dure_hub_protocol::push::PushSubscription>,
+    pub push: Option<PushSubscription>,
     /// How this device got its token, when that was by redeeming a one-time
     /// code (`pairing_codes.rs`). A build from before them drops it when it
     /// rewrites the list: the device then has no date, and is never taken for
@@ -328,13 +330,62 @@ pub struct DeviceToken {
     /// again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub registered: bool,
+    /// How the phone registers its alerts here, once it spoke V2 (#660 S3).
+    /// A build from before it drops it when it rewrites the list; until the
+    /// phone's next sync the device is then a v1 one again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_api: Option<PushApi>,
 }
 
 impl DeviceToken {
+    /// How an alert reaches this phone now, and with which subscription: over
+    /// the API it registered with, once the service took it. None: nothing
+    /// is sent to it.
+    #[must_use]
+    pub fn alert_route(&self) -> Option<(&PushSubscription, AlertRoute<'_>)> {
+        let push = self.push.as_ref()?;
+        match &self.push_api {
+            None | Some(PushApi::V1Fallback) => self.registered.then_some((push, AlertRoute::V1)),
+            Some(PushApi::V2 {
+                grant: Some(grant),
+                registered: true,
+            }) => Some((push, AlertRoute::V2(grant))),
+            Some(PushApi::V2 { .. } | PushApi::Unknown) => None,
+        }
+    }
+
     /// Where this phone's alerts go: the subscription the service took.
     #[must_use]
-    pub fn alerted(&self) -> Option<&dure_hub_protocol::push::PushSubscription> {
-        self.push.as_ref().filter(|_| self.registered)
+    pub fn alerted(&self) -> Option<&PushSubscription> {
+        self.alert_route().map(|(subscription, _)| subscription)
+    }
+
+    /// Whether this computer may ask the service about this phone on its
+    /// own. Never once the phone spoke V2: only the phone's sync registers
+    /// it then (`push/record.rs`).
+    #[must_use]
+    pub fn asked_by_computer(&self) -> bool {
+        matches!(self.push_api, None | Some(PushApi::V1Fallback))
+    }
+}
+
+/// The pairing token and the redemption's digest stay out of logs.
+impl std::fmt::Debug for DeviceToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeviceToken")
+            .field("device_id", &self.device_id)
+            .field("label", &self.label)
+            .field("token", &"<redacted>")
+            .field("push", &self.push)
+            .field("redeemed", &self.redeemed)
+            .field(
+                "redemption",
+                &self.redemption.as_ref().map(|_| "<redacted>"),
+            )
+            .field("registered", &self.registered)
+            .field("push_api", &self.push_api)
+            .finish()
     }
 }
 
@@ -362,6 +413,7 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         redeemed: None,
         redemption: None,
         registered: false,
+        push_api: None,
     })
 }
 

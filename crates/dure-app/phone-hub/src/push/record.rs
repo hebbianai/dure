@@ -1,0 +1,123 @@
+//! What this computer keeps of how a phone registers its alerts (#660 S3).
+//!
+//! A phone that has spoken V2 to this computer is sent alerts over `/v2`
+//! only, with the grant it handed over: v1 has no epoch, so a phone that
+//! later forgot this computer could not take a v1 registration back. The
+//! device's own `registered` keeps its v1 meaning (#1605) and stays false for
+//! such a phone, so a host from before V2 sends it nothing.
+//!
+//! The record decides, not the last answer a host remembers: a host that
+//! starts again reads the same file, and never registers a V2 phone on its
+//! own (only the phone's sync does, in the foreground, where it answers the
+//! service's challenge without a banner).
+
+use dure_hub_protocol::push::{PushGrant, PushGrantClaims, PushGrantClaimsRead, PushSubscription};
+use serde::{Deserialize, Serialize};
+
+/// How a phone registers its alerts with this computer, once it spoke V2.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "api", rename_all = "snake_case")]
+pub enum PushApi {
+    /// Alerts go over `/v2` with `grant`, once the service registered it.
+    V2 {
+        /// The grant as the phone handed it over. None when it was refused
+        /// or alerts are off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<PushGrant>,
+        /// Whether the service answered `registered` for exactly `grant`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        registered: bool,
+    },
+    /// A V2 phone the computer registered over `/v1`, with a custom service
+    /// that serves no `/v2`. The device's `registered` says whether it took
+    /// it.
+    V1Fallback,
+    /// A record a later build keeps and this one does not know: nothing is
+    /// sent, and nothing is asked.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How an alert reaches a phone now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertRoute<'a> {
+    V1,
+    V2(&'a PushGrant),
+}
+
+impl PushApi {
+    /// The record once the phone hands over `grant` for a subscription: what
+    /// the service registered stays registered only for the very same grant.
+    #[must_use]
+    pub fn handed(&self, grant: Option<PushGrant>) -> Self {
+        let registered = matches!(
+            (self, &grant),
+            (Self::V2 { grant: Some(held), registered: true }, Some(new)) if held == new
+        );
+        Self::V2 { grant, registered }
+    }
+
+    /// The record once the phone sends `subscription` without a grant (V1):
+    /// the grant is kept only while it still names that subscription.
+    #[must_use]
+    pub fn kept_for(&self, subscription: Option<&PushSubscription>) -> Self {
+        match self {
+            Self::V2 { grant, registered } => {
+                let grant = grant
+                    .clone()
+                    .filter(|grant| subscription.is_some_and(|s| names(grant, s)));
+                let registered = *registered && grant.is_some();
+                Self::V2 { grant, registered }
+            }
+            other => other.clone(),
+        }
+    }
+}
+
+/// Whether a grant a phone hands over may be kept: it names this computer
+/// (`hub`, the fingerprint the phone pinned) and the subscription. These are
+/// cheap checks only. Whether the phone's key signed it is the service's to
+/// verify, and a later claims version is the phone's and the service's to
+/// agree on.
+#[must_use]
+pub fn fits(grant: &PushGrant, subscription: &PushSubscription, hub: &str) -> bool {
+    match grant.read_claims() {
+        Ok(PushGrantClaimsRead::Known(claims)) => {
+            claims.hub == hub && claims_name(&claims, subscription)
+        }
+        Ok(PushGrantClaimsRead::Unknown { .. }) => true,
+        Err(_) => false,
+    }
+}
+
+/// Whether the grant names this subscription: its token, environment and
+/// preference. A later claims version this build cannot read is the phone's
+/// and the service's to agree on, so it is taken as naming it.
+#[must_use]
+pub fn names(grant: &PushGrant, subscription: &PushSubscription) -> bool {
+    match grant.read_claims() {
+        Ok(PushGrantClaimsRead::Known(claims)) => claims_name(&claims, subscription),
+        Ok(PushGrantClaimsRead::Unknown { .. }) => true,
+        Err(_) => false,
+    }
+}
+
+fn claims_name(claims: &PushGrantClaims, subscription: &PushSubscription) -> bool {
+    claims.token == subscription.token
+        && claims.environment == subscription.environment
+        && claims.preference == subscription.preference
+}
+
+/// When the grant ends, in Unix seconds. None for a claims version this build
+/// cannot read: the service decides.
+#[must_use]
+pub fn expires_at(grant: &PushGrant) -> Option<u64> {
+    match grant.read_claims() {
+        Ok(PushGrantClaimsRead::Known(claims)) => Some(claims.expires_at),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod tests;
