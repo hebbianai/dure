@@ -6,7 +6,11 @@ import {
 	chatAlertCandidates,
 	chatAlertEventId,
 	chatAlertNotices,
+	listedAlert,
 	senderName,
+	unlistedMessages,
+	waitingAlertAfter,
+	waitingMessageAfter,
 } from "@/lib/team/chatAlerts";
 import type { TeamEvent, TeamWatched } from "@/lib/team/client/contract";
 import {
@@ -315,6 +319,170 @@ describe("chatAlertCandidates", () => {
 		expect(
 			alertsOf(before, posts, 1_000).map((alert) => alert.conversation),
 		).toEqual(["dm-ray", "design"]);
+	});
+});
+
+describe("a message before its conversation is listed", () => {
+	const start = held([]);
+	const brought = batch([
+		{ event: "posted", message: message("dm-ray", 3) },
+		{ event: "posted", message: message("design", 5, { mentions: ["mina"] }) },
+		{ event: "posted", message: message("dm-ray", 4, { author: "mina" }) },
+		{
+			event: "posted",
+			message: message("dm-ray", 6, { shownAs: "removed", body: "" }),
+		},
+	]);
+	const after = applyWatched(start, brought);
+
+	it("is no alert yet, and waits for the list unless it is the person's own or not signed", () => {
+		expect(chatAlertCandidates(start, brought, after, 0)).toEqual([]);
+		expect(unlistedMessages(brought, after).map((each) => each.seq)).toEqual([
+			3, 5,
+		]);
+		expect(unlistedMessages({ ...brought, gap: true }, after)).toEqual([]);
+		expect(unlistedMessages(brought, held())).toEqual([]);
+	});
+
+	it("alerts by what the list says once it is in, while it is unread", () => {
+		const dm = message("dm-ray", 3);
+		expect(listedAlert(dm, held(), 0)).toMatchObject({
+			reason: "direct",
+			seq: 3,
+		});
+		expect(
+			listedAlert(dm, held([design, { ...withRay, lastReadSeq: 3 }]), 0),
+		).toBeUndefined();
+		expect(
+			listedAlert(
+				message("design", 5, { mentions: ["mina"] }),
+				held([{ ...design, notifications: { level: "none" } }, withRay]),
+				0,
+			),
+		).toBeUndefined();
+		expect(listedAlert(dm, held([design]), 0)).toBeUndefined();
+	});
+
+	it("reads as a later batch leaves it while it waits, and goes when purged", () => {
+		const waiting = message("dm-ray", 3);
+		const edited = message("dm-ray", 3, { body: "fixed", editedAtMs: 9 });
+		expect(
+			waitingMessageAfter(
+				waiting,
+				"studio",
+				batch([{ event: "edited", message: edited }]),
+				after,
+			),
+		).toBe(edited);
+		expect(
+			waitingMessageAfter(
+				waiting,
+				"studio",
+				batch([{ event: "purged", conversation: "dm-ray", through: 3 }]),
+				after,
+			),
+		).toBeUndefined();
+		expect(
+			waitingMessageAfter(
+				waiting,
+				"harbor",
+				batch([{ event: "edited", message: edited }]),
+				after,
+			),
+		).toBe(waiting);
+	});
+});
+
+describe("waitingAlertAfter", () => {
+	const before = held();
+	const brought = batch([
+		{ event: "posted", message: message("design", 5, { mentions: ["mina"] }) },
+	]);
+	const state = applyWatched(before, brought);
+	const [found] = chatAlertCandidates(before, brought, state, 0);
+	const waiting = { ...found, sender: "Ray Kim" };
+	const later = (events: TeamEvent[]) =>
+		waitingAlertAfter(
+			waiting,
+			batch(events),
+			applyWatched(state, batch(events)),
+			0,
+		);
+
+	it("stays as it was when a later batch does not touch its message", () => {
+		expect(
+			later([
+				{ event: "posted", message: message("design", 6) },
+				{ event: "edited", message: message("design", 4, { body: "other" }) },
+				{ event: "deleted", message: message("dm-ray", 5, { deletedAtMs: 9 }) },
+			]),
+		).toBe(waiting);
+	});
+
+	it("reads as its message does after an edit that still names the person", () => {
+		expect(
+			later([
+				{
+					event: "edited",
+					message: message("design", 5, {
+						body: "**Now** at 3",
+						mentions: ["mina"],
+						editedAtMs: 9,
+					}),
+				},
+			]),
+		).toEqual({ ...waiting, preview: "Now at 3" });
+	});
+
+	it("goes when its message is deleted, taken down, or edited so it names the person no more", () => {
+		expect(
+			later([
+				{
+					event: "deleted",
+					message: message("design", 5, { deletedAtMs: 9, body: "" }),
+				},
+			]),
+		).toBeUndefined();
+		expect(
+			later([
+				{
+					event: "edited",
+					message: message("design", 5, { shownAs: "removed", body: "" }),
+				},
+			]),
+		).toBeUndefined();
+		expect(
+			later([
+				{ event: "edited", message: message("design", 5, { editedAtMs: 9 }) },
+			]),
+		).toBeUndefined();
+	});
+
+	it("goes when its conversation is purged through it, and stays when purged before it", () => {
+		expect(
+			later([{ event: "purged", conversation: "design", through: 5 }]),
+		).toBeUndefined();
+		expect(
+			later([{ event: "purged", conversation: "design", through: 4 }]),
+		).toBe(waiting);
+		expect(
+			later([{ event: "purged", conversation: "dm-ray", through: 9 }]),
+		).toBe(waiting);
+	});
+
+	it("stays as it was for a batch of another workspace", () => {
+		const elsewhere = { ...waiting, organization: "harbor" };
+		const events: TeamEvent[] = [
+			{ event: "deleted", message: message("design", 5, { deletedAtMs: 9 }) },
+		];
+		expect(
+			waitingAlertAfter(
+				elsewhere,
+				batch(events),
+				applyWatched(state, batch(events)),
+				0,
+			),
+		).toBe(elsewhere);
 	});
 });
 

@@ -30,7 +30,7 @@ import {
 } from "@/lib/workspace/layout/agentPaneLocations";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
-import { isMainWindow } from "@/lib/workspace/window/windows";
+import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 import { useStore } from "@/store";
 
 export type AgentNotificationKind = AttentionEpisodeKind | "exited" | "message";
@@ -86,7 +86,6 @@ export interface AgentNotificationSender {
 /** Why a surface was not asked to show the notification at all. */
 type NotificationSkip =
   | "no_agent"
-  | "not_main_window"
   | "dispatched_worker"
   | "managed_agent"
   | "muted"
@@ -242,7 +241,8 @@ function pushToPhone(
 /**
  * One notification for the person, from an agent or, with `agentId` null,
  * from a command run outside any agent. Sent only when it passes the kind's
- * policy, the preferences, visibility suppression and the throttle.
+ * policy, the preferences, visibility suppression and the throttle. Its
+ * callers run in the window that shows the app's alerts (alertingWindow.ts).
  */
 export async function notifyAgentEvent(
   agentId: string | null,
@@ -250,7 +250,6 @@ export async function notifyAgentEvent(
   body: string,
   options?: { eventId?: string },
 ): Promise<AgentNotificationReceipt> {
-  if (!isMainWindow()) return skippedAgentNotification(null, "not_main_window"); // 알림은 메인 창에서만 1회
   const policy = NOTIFICATION_POLICY[kind];
   const agent =
     agentId === null ? null : useStore.getState().agents.find((a) => a.id === agentId);
@@ -326,8 +325,16 @@ function agentPaneTarget(st: ReturnType<typeof useStore.getState>, agentId: stri
   );
 }
 
-/** 에피소드 → 알림 구독 설치. 메인 창에서 1회 호출한다. 권한 판정과 receipt는
- * native adapter가 소유하고, 부팅 중에는 권한을 요청하지 않는다. */
+/** An agent's process the Host reports gone, told once: every window sees
+ * the exit, and the window that shows the app's alerts tells it. */
+export async function notifyAgentExited(agentId: string): Promise<void> {
+  if (!(await isAlertingWindow().catch(() => false))) return;
+  await notifyAgentEvent(agentId, "exited", t("app.notifications.agentProcessExited"));
+}
+
+/** 에피소드 → 알림 구독 설치. The window that shows the app's alerts runs it
+ * while it does. 권한 판정과 receipt는 native adapter가 소유하고, 부팅 중에는
+ * 권한을 요청하지 않는다. */
 export function installAgentAttentionNotifier(): () => void {
   // The episodes this notifier last announced from. A listener's `previous`
   // is not that: an episode the watcher records while the store dispatches an

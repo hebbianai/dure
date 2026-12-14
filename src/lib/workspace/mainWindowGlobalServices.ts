@@ -1,5 +1,3 @@
-import { installAgentAttentionNotifier } from "@/lib/agents/agentAttentionNotifier";
-import { installAppIconBadge } from "@/lib/agents/appIconBadge";
 import { installAgentManagerLinkSync } from "@/lib/agents/agentManagerLinkSync";
 import { installAgentWorkTimeStats } from "@/lib/agents/agentWorkTimeStats";
 import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
@@ -32,11 +30,10 @@ import {
 	setLowDiskSpace,
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
 import { reconcilePersistedLocalProjects } from "@/lib/spaces/localProjectReconciliation";
+import { startWindowServices } from "@/lib/workspace/windowServices";
 import { useStore } from "@/store";
 
 interface MainWindowGlobalServices {
-	installAttentionNotifier(): () => void;
-	installAppIconBadge(): () => void;
 	installWorkTimeStats(): () => void;
 	installRuntimeProjectionReconciler(): AgentRuntimeProjectionReconciler;
 	installManagedAgentSemanticObserver(
@@ -55,8 +52,6 @@ interface MainWindowGlobalServices {
 }
 
 const defaultServices: MainWindowGlobalServices = {
-	installAttentionNotifier: installAgentAttentionNotifier,
-	installAppIconBadge: () => installAppIconBadge(),
 	installWorkTimeStats: installAgentWorkTimeStats,
 	installRuntimeProjectionReconciler:
 		installAgentRuntimeProjectionReconciliationRuntime,
@@ -90,47 +85,31 @@ const defaultServices: MainWindowGlobalServices = {
 	startRegistry: startRegistrySync,
 };
 
-/** Owns installed subscriptions through startup failure or main-window cleanup. */
+/** Owns installed subscriptions through startup failure or main-window cleanup.
+ * The app's alerts are not among them: they follow the window that shows
+ * them (alertingWindowServices.ts), main while it is open. */
 export function startMainWindowGlobalServices(
 	services: MainWindowGlobalServices = defaultServices,
 ): () => void {
-	const cleanups: Array<() => void> = [];
-	const retire = (): unknown[] => {
-		const failures: unknown[] = [];
-		// Drain the owned handles before invoking potentially reentrant cleanup.
-		for (const cleanup of cleanups.splice(0).reverse()) {
-			try {
-				cleanup();
-			} catch (error) {
-				failures.push(error);
-			}
-		}
-		for (const error of failures) {
-			console.error("[main-window services] cleanup failed", error);
-		}
-		return failures;
-	};
-	try {
-		cleanups.push(services.installAttentionNotifier());
-		cleanups.push(services.installAppIconBadge());
-		cleanups.push(services.installWorkTimeStats());
+	return startWindowServices("main-window services", (own) => {
+		own(services.installWorkTimeStats());
 		const runtimeProjectionReconciler =
 			services.installRuntimeProjectionReconciler();
-		cleanups.push(() => runtimeProjectionReconciler.stop());
-		cleanups.push(
+		own(() => runtimeProjectionReconciler.stop());
+		own(
 			services.installManagedAgentSemanticObserver(
 				runtimeProjectionReconciler.request,
 			),
 		);
-		cleanups.push(
+		own(
 			services.installRuntimeChangeWatch(runtimeProjectionReconciler.request),
 		);
-		cleanups.push(services.installProviderConversationMetadata());
-		cleanups.push(services.installManagerLinkSync());
-		cleanups.push(services.installDiscoveryStateGc());
-		cleanups.push(services.installLowDiskWorktrees());
+		own(services.installProviderConversationMetadata());
+		own(services.installManagerLinkSync());
+		own(services.installDiscoveryStateGc());
+		own(services.installLowDiskWorktrees());
 		void services.reconcileProjects();
-		cleanups.push(services.startRegistry());
+		own(services.startRegistry());
 		void services.reconcileCanonicalStops();
 
 		// Take initial snapshot on startup
@@ -140,15 +119,9 @@ export function startMainWindowGlobalServices(
 		if (typeof window !== "undefined") {
 			const beforeUnloadHandler = () => void snapshotAppStateOnQuit();
 			window.addEventListener("beforeunload", beforeUnloadHandler);
-			cleanups.push(() => window.removeEventListener("beforeunload", beforeUnloadHandler));
+			own(() =>
+				window.removeEventListener("beforeunload", beforeUnloadHandler),
+			);
 		}
-	} catch (error) {
-		retire();
-		throw error;
-	}
-
-	return () => {
-		const failures = retire();
-		if (failures.length > 0) throw failures[0];
-	};
+	});
 }

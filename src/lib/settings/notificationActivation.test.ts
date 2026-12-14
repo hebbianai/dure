@@ -207,3 +207,20 @@ describe("focusNotificationActivation", () => {
 		expect(unlisten).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("notification activation wiring", () => {
+	it("takes clicks on alerts in every full window, for the window's whole life", () => {
+		const app = readFileSync(
+			fileURLToPath(new URL("../../App.tsx", import.meta.url)),
+			"utf8",
+		);
+		// A full window only: an orphaned team message's click goes to the
+		// window that asks next, and it must be one that can show Channels.
+		expect(app).toMatch(
+			/\n\s+useEffect\(\(\) => \{\n\s+if \(!isFullWindow\(\)\) return;\n\s+return installNotificationActivationHandler\(\);\n\s+\}, \[\]\);\n/,
+		);
+		expect(app.match(/installNotificationActivationHandler\(/g)).toHaveLength(
+			1,
+		);
+	});
+});

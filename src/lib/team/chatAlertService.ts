@@ -33,6 +33,7 @@ export function installChatAlerts(store: TeamClientStore): () => void {
 		sender: (organization, author) =>
 			senderName(store.getState().workspaces.get(organization), author),
 		readPeople: (organization) => void store.readPeople(organization),
+		workspace: (organization) => store.getState().workspaces.get(organization),
 	});
 	const stopWatched = store.observeWatched(notifier.observe);
 	const stopHeld = store.subscribe(notifier.recheck);

@@ -4,12 +4,6 @@ const mocks = vi.hoisted(() => ({
 	inspectRuntime: vi.fn(),
 }));
 
-vi.mock("@/lib/agents/agentAttentionNotifier", () => ({
-	installAgentAttentionNotifier: () => () => undefined,
-}));
-vi.mock("@/lib/agents/appIconBadge", () => ({
-	installAppIconBadge: () => () => undefined,
-}));
 vi.mock("@/lib/agents/agentWorkTimeStats", () => ({
 	installAgentWorkTimeStats: () => () => undefined,
 }));

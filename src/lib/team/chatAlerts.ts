@@ -103,47 +103,145 @@ export function chatAlertCandidates(
 	nowMs: number,
 ): ChatAlertCandidate[] {
 	if (watched.gap) return [];
-	const viewer = after.workspace.principal;
 	return postedIn(watched).flatMap((message): ChatAlertCandidate[] => {
+		// One in a conversation not listed yet waits for it
+		// (`unlistedMessages`).
+		if (!after.listed.has(message.conversation)) return [];
 		const knew =
 			before.listed.get(message.conversation)?.conversation.lastSeq ?? 0;
 		if (message.seq <= knew) return [];
-		// Only what a person signed: whom it is from is checked, and their
-		// name is the membership log's. Nothing taken down or deleted.
-		if (
-			message.author === viewer ||
-			message.shownAs !== "signed" ||
-			message.deletedAtMs !== undefined
-		)
-			return [];
-		const listed = after.listed.get(message.conversation);
-		const conversation = listed?.conversation;
-		const reason: ChatAlertReason | undefined = message.mentions.includes(
-			viewer,
-		)
-			? "mention"
-			: conversation?.kind === "dm" && conversation.parties?.includes(viewer)
-				? "direct"
-				: undefined;
-		if (!reason || !alertsByChoice(reason, listed?.notifications, nowMs))
-			return [];
-		return [
-			{
-				organization: after.workspace.id,
-				conversation: message.conversation,
-				seq: message.seq,
-				...(message.threadRoot === undefined
-					? {}
-					: { thread: message.threadRoot }),
-				reason,
-				author: message.author,
-				...(conversation?.kind === "channel" && conversation.name
-					? { channel: conversation.name }
-					: {}),
-				preview: messagePreview(message.body),
-			},
-		];
+		const alert = alertOf(message, after, nowMs);
+		return alert ? [alert] : [];
 	});
+}
+
+/** The messages one applied batch brings in conversations the workspace
+ * does not list yet, as when the app starts: whether one alerts depends on
+ * its conversation and what the person chose there, so it is judged once
+ * the conversation is listed (`listedAlert`). Only what a person other than
+ * this one signed, and nothing deleted. */
+export function unlistedMessages(
+	watched: TeamWatched,
+	after: WorkspaceState,
+): TeamMessage[] {
+	if (watched.gap) return [];
+	const viewer = after.workspace.principal;
+	return postedIn(watched).filter(
+		(message) =>
+			!after.listed.has(message.conversation) &&
+			message.author !== viewer &&
+			message.shownAs === "signed" &&
+			message.deletedAtMs === undefined,
+	);
+}
+
+/** What a message that came before its conversation was listed alerts for
+ * once `state` lists that: as any other message, while the person has not
+ * read it. */
+export function listedAlert(
+	message: TeamMessage,
+	state: WorkspaceState,
+	nowMs: number,
+): ChatAlertCandidate | undefined {
+	const listed = state.listed.get(message.conversation);
+	if (!listed || message.seq <= listed.lastReadSeq) return undefined;
+	return alertOf(message, state, nowMs);
+}
+
+/** What `message` alerts this person for, as it reads in `after`: nothing
+ * when it is theirs, deleted or not signed by a person, or when it neither
+ * names them nor is in their direct conversation, or what they chose for
+ * the conversation does not let its reason through. */
+function alertOf(
+	message: TeamMessage,
+	after: WorkspaceState,
+	nowMs: number,
+): ChatAlertCandidate | undefined {
+	const viewer = after.workspace.principal;
+	// Only what a person signed: whom it is from is checked, and their
+	// name is the membership log's. Nothing taken down or deleted.
+	if (
+		message.author === viewer ||
+		message.shownAs !== "signed" ||
+		message.deletedAtMs !== undefined
+	)
+		return undefined;
+	const listed = after.listed.get(message.conversation);
+	const conversation = listed?.conversation;
+	const reason: ChatAlertReason | undefined = message.mentions.includes(viewer)
+		? "mention"
+		: conversation?.kind === "dm" && conversation.parties?.includes(viewer)
+			? "direct"
+			: undefined;
+	if (!reason || !alertsByChoice(reason, listed?.notifications, nowMs))
+		return undefined;
+	return {
+		organization: after.workspace.id,
+		conversation: message.conversation,
+		seq: message.seq,
+		...(message.threadRoot === undefined ? {} : { thread: message.threadRoot }),
+		reason,
+		author: message.author,
+		...(conversation?.kind === "channel" && conversation.name
+			? { channel: conversation.name }
+			: {}),
+		preview: messagePreview(message.body),
+	};
+}
+
+/** What a later batch did to the message at `conversation` and `seq`: the
+ * message as its last edit or deletion leaves it, `purged`, or nothing when
+ * the batch does not touch it. */
+function laterOf(
+	place: { conversation: ConversationId; seq: number },
+	watched: TeamWatched,
+): TeamMessage | "purged" | undefined {
+	let later: TeamMessage | undefined;
+	for (const event of watched.events) {
+		if (event.event === "purged") {
+			if (
+				event.conversation === place.conversation &&
+				place.seq <= event.through
+			)
+				return "purged";
+		} else if (
+			(event.event === "edited" || event.event === "deleted") &&
+			event.message.conversation === place.conversation &&
+			event.message.seq === place.seq
+		)
+			later = event.message;
+	}
+	return later;
+}
+
+/** An alert still waiting to go out, as a later applied batch leaves it:
+ * as it was when the batch does not touch its message, as the message
+ * reads now after an edit that still alerts, and nothing once the message
+ * is deleted, taken down, purged, or edited so that it no longer alerts. */
+export function waitingAlertAfter<Alert extends ChatAlertCandidate>(
+	waiting: Alert,
+	watched: TeamWatched,
+	after: WorkspaceState,
+	nowMs: number,
+): Alert | undefined {
+	if (waiting.organization !== after.workspace.id) return waiting;
+	const later = laterOf(waiting, watched);
+	if (later === undefined) return waiting;
+	const now = later === "purged" ? undefined : alertOf(later, after, nowMs);
+	return now ? { ...waiting, ...now } : undefined;
+}
+
+/** A message of `organization` waiting for its conversation to be listed,
+ * as a later applied batch leaves it: purged ones go. */
+export function waitingMessageAfter(
+	waiting: TeamMessage,
+	organization: OrganizationId,
+	watched: TeamWatched,
+	after: WorkspaceState,
+): TeamMessage | undefined {
+	if (organization !== after.workspace.id) return waiting;
+	const later = laterOf(waiting, watched);
+	return later === "purged" ? undefined : (later ?? waiting);
 }
 
 /** The name an alert's author is shown by: a person's, from the membership

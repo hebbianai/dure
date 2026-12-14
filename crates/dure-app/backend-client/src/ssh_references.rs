@@ -9,14 +9,14 @@ use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
 use super::{
-    valid_profile_id, DureBackendTransportError, FileIdentity, ProfileAuth, ProfileTrust,
-    SshReferences, MAX_SSH_REFERENCE_CATALOG_BYTES,
+    DureBackendTransportError, FileIdentity, MAX_SSH_REFERENCE_CATALOG_BYTES, ProfileAuth,
+    ProfileTrust, SshReferences, valid_profile_id,
 };
 
 #[cfg(test)]
 mod tests;
 
-pub(super) const CATALOG_FILE: &str = "backend-ssh-references.json";
+pub const CATALOG_FILE: &str = "backend-ssh-references.json";
 const MAX_REFERENCES: usize = 64;
 const MAX_MATERIAL_BYTES: u64 = 1024 * 1024;
 const PINNED_MATERIAL_PARENT: &str = "/tmp";
@@ -44,29 +44,29 @@ enum Kind {
     KnownHostsFile,
 }
 
-pub(super) struct Compatibility {
+pub struct Compatibility {
     pub profile_id: Option<String>,
     pub known_hosts_file: Option<PathBuf>,
     pub identity_file: Option<PathBuf>,
 }
 
-pub(super) struct PinnedSshReferences {
+pub struct PinnedSshReferences {
     _owner: TempDir,
     known_hosts_file: PathBuf,
     identity_file: Option<PathBuf>,
 }
 
 impl PinnedSshReferences {
-    pub(super) fn known_hosts_file(&self) -> &Path {
+    pub fn known_hosts_file(&self) -> &Path {
         &self.known_hosts_file
     }
 
-    pub(super) fn identity_file(&self) -> Option<&Path> {
+    pub fn identity_file(&self) -> Option<&Path> {
         self.identity_file.as_deref()
     }
 }
 
-pub(super) fn unavailable() -> DureBackendTransportError {
+pub fn unavailable() -> DureBackendTransportError {
     DureBackendTransportError::new(
         "backend_transport_reference_unavailable",
         "the backend SSH reference is unavailable",
@@ -96,9 +96,7 @@ fn owner_only_regular(metadata: &std::fs::Metadata, maximum: u64) -> bool {
 }
 
 fn owner_only_directory(metadata: &std::fs::Metadata) -> bool {
-    metadata.is_dir()
-        && current_user_owns(metadata.uid())
-        && metadata.mode() & 0o777 == 0o700
+    metadata.is_dir() && current_user_owns(metadata.uid()) && metadata.mode() & 0o777 == 0o700
 }
 
 fn valid_path(path: &Path) -> bool {
@@ -112,7 +110,7 @@ fn material_identity(path: PathBuf) -> Result<FileIdentity, DureBackendTransport
     material_identity_with_hook(path, || {})
 }
 
-pub(super) fn material_identity_with_hook(
+pub(crate) fn material_identity_with_hook(
     path: PathBuf,
     after_open: impl FnOnce(),
 ) -> Result<FileIdentity, DureBackendTransportError> {
@@ -129,9 +127,7 @@ pub(super) fn material_identity_with_hook(
         .open(&path)
         .map_err(|_| unavailable())?;
     let before = file.metadata().map_err(|_| unavailable())?;
-    if !owner_only_regular(&before, MAX_MATERIAL_BYTES)
-        || !same_snapshot(&path_before, &before)
-    {
+    if !owner_only_regular(&before, MAX_MATERIAL_BYTES) || !same_snapshot(&path_before, &before) {
         return Err(unavailable());
     }
     after_open();
@@ -193,9 +189,7 @@ fn read_exact_material(
         .open(&identity.path)
         .map_err(|_| unavailable())?;
     let before = file.metadata().map_err(|_| unavailable())?;
-    if !owner_only_regular(&before, MAX_MATERIAL_BYTES)
-        || !matches_identity(&before, identity)
-    {
+    if !owner_only_regular(&before, MAX_MATERIAL_BYTES) || !matches_identity(&before, identity) {
         return Err(unavailable());
     }
     after_open(&identity.path);
@@ -241,7 +235,7 @@ fn write_snapshot(
     Ok(path)
 }
 
-pub(super) fn pin_with_hook(
+pub(crate) fn pin_with_hook(
     references: &SshReferences,
     after_open: impl Fn(&Path),
 ) -> Result<PinnedSshReferences, DureBackendTransportError> {
@@ -289,9 +283,7 @@ fn parse_catalog(source: &[u8]) -> Result<BTreeMap<String, Entry>, DureBackendTr
     for entry in catalog.references {
         let valid_kind = match entry.kind {
             Kind::IdentityFile => valid_reference(&entry.reference, "credential-profile:"),
-            Kind::KnownHostsFile => {
-                valid_reference(&entry.reference, "known-hosts-profile:")
-            }
+            Kind::KnownHostsFile => valid_reference(&entry.reference, "known-hosts-profile:"),
         };
         if !valid_kind
             || !valid_path(&entry.path)
@@ -307,7 +299,7 @@ fn read_catalog(path: &Path) -> Result<Option<Vec<u8>>, DureBackendTransportErro
     read_catalog_with_hook(path, || {})
 }
 
-pub(super) fn read_catalog_with_hook(
+pub(crate) fn read_catalog_with_hook(
     path: &Path,
     after_open: impl FnOnce(),
 ) -> Result<Option<Vec<u8>>, DureBackendTransportError> {
@@ -393,7 +385,7 @@ fn from_catalog(
     }))
 }
 
-pub(super) fn resolve(
+pub fn resolve(
     root: &Path,
     selected_profile_id: &str,
     auth: &ProfileAuth,
@@ -406,11 +398,8 @@ pub(super) fn resolve(
     if compatibility.profile_id.as_deref() != Some(selected_profile_id) {
         return Err(unavailable());
     }
-    let known_hosts_file = material_identity(
-        compatibility
-            .known_hosts_file
-            .ok_or_else(unavailable)?,
-    )?;
+    let known_hosts_file =
+        material_identity(compatibility.known_hosts_file.ok_or_else(unavailable)?)?;
     let identity_file = match auth {
         ProfileAuth::IdentityFile { .. } => Some(material_identity(
             compatibility.identity_file.ok_or_else(unavailable)?,

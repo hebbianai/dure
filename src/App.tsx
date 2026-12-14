@@ -60,7 +60,9 @@ import { cn } from "@/lib/utils";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
 import { installDureClientViewWorkspaceSync } from "@/lib/workspace/clientViewWorkspaceSync";
 import { startMainWindowGlobalServices } from "@/lib/workspace/mainWindowGlobalServices";
+import { startAlertingWindowServices } from "@/lib/workspace/alertingWindowServices";
 import { installNotificationActivationHandler } from "@/lib/settings/notificationActivation";
+import { whileAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 import { useNativeWindowTheme } from "@/lib/platform/windowAppearance";
 import { useResolvedDark } from "@/lib/theme/themePreference";
 import { shellChromeClass, useWindowShellShape } from "@/lib/workspace/window/windowShellShape";
@@ -375,8 +377,14 @@ export default function App() {
     if (!isMainWindow()) return;
     return startMainWindowGlobalServices();
   }, []);
-  // Every full window opens what a notification click names for it, and a
-  // team message whose own window is gone, such as main once it is closed.
+  // The app's alerts come from one window: main while it is open, otherwise
+  // the full window torn out first, which also observes what they read in
+  // main's place.
+  useEffect(() => whileAlertingWindow(startAlertingWindowServices), []);
+  // Every full window opens what a notification click names for it: the
+  // native side queues a click for the window that sent the alert, and a
+  // team message whose own window is gone, such as main once it is closed,
+  // for the window that asks next.
   useEffect(() => {
     if (!isFullWindow()) return;
     return installNotificationActivationHandler();

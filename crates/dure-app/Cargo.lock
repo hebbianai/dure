@@ -682,6 +682,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-backend-client"
+version = "0.1.0"
+dependencies = [
+ "dure-app-protocol",
+ "getrandom 0.4.3",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "dure-control-plane"
 version = "0.1.0"
 dependencies = [
@@ -888,6 +902,8 @@ dependencies = [
  "getrandom 0.4.3",
  "hmux-client",
  "hmux-host",
+ "hmux-local-platform",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

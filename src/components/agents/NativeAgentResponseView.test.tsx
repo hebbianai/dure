@@ -1356,6 +1356,117 @@ describe("Pro conversation view", () => {
 		);
 	});
 
+	it("shows what a pending question asks and leads to the terminal until it closes", async () => {
+		const runtime = (fields: Record<string, unknown>) =>
+			act(() => {
+				useAgentAttention.setState({
+					displayStates: { [agent.id]: fields.attention === "none" ? "working" : "input" },
+				});
+				useStore.setState({
+					sessionAgentRuntimeState: {
+						[agent.sessionId]: {
+							terminalEpoch: "epoch-one",
+							revision: "2",
+							observedThroughOutputSeq: "1",
+							source: "provider_event",
+							lifecycle: "running",
+							activity: "waiting",
+							attention: "input_required",
+							attentionId: "attention-4",
+							turnCompletedCount: "1",
+							...fields,
+						},
+					},
+				});
+			});
+		runtime({
+			questionRequest: {
+				questions: [
+					{
+						header: "Database",
+						question: "Which database should the service use?",
+						options: [
+							{ label: "PostgreSQL", description: "Relational, with the team's tooling" },
+							{ label: "SQLite", description: "One file, no server to run" },
+						],
+						otherAnswer: true,
+					},
+				],
+			},
+		});
+		render(view());
+		showConversation();
+		await screen.findByText("Which database should the service use?");
+		for (const shown of [
+			"Database",
+			"PostgreSQL",
+			"One file, no server to run",
+			t("agents.chat.questionOtherOption"),
+			t("agents.nativeChat.question.inTerminal"),
+		]) {
+			expect(screen.getByText(shown)).toBeTruthy();
+		}
+		// Said once: the composer neither repeats it nor offers the way again.
+		for (const repeated of [
+			"agents.nativeChat.reason.attention",
+			"agents.chat.requestDetails",
+			"agents.chat.submitAnswer",
+			"agents.chat.declineQuestion",
+		]) {
+			expect(screen.queryByText(t(repeated))).toBeNull();
+		}
+		expect(
+			screen.queryByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.nativeChat.approval.openTerminal"),
+			}),
+		);
+		await screen.findByRole("textbox", { name: "Native prompt" });
+		showConversation();
+		expect(screen.getByText("Which database should the service use?")).toBeTruthy();
+
+		// Answered in the terminal, it leaves the chat at once.
+		runtime({ attention: "none", attentionId: undefined, activity: "working" });
+		await waitFor(() =>
+			expect(screen.queryByText("Which database should the service use?")).toBeNull(),
+		);
+		expect(screen.queryByText(t("agents.nativeChat.question.inTerminal"))).toBeNull();
+	});
+
+	it("leaves a question its Host says nothing of to the terminal, as before", async () => {
+		act(() => {
+			useAgentAttention.setState({ displayStates: { [agent.id]: "input" } });
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					[agent.sessionId]: {
+						terminalEpoch: "epoch-one",
+						revision: "2",
+						observedThroughOutputSeq: "1",
+						source: "provider_event",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "input_required",
+						attentionId: "attention-4",
+						turnCompletedCount: "1",
+					},
+				},
+			});
+		});
+		render(view());
+		showConversation();
+		await screen.findByText(t("agents.nativeChat.reason.attention"));
+		expect(screen.queryByText(t("agents.nativeChat.question.inTerminal"))).toBeNull();
+		expect(
+			screen.getByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		).toBeTruthy();
+	});
+
 	it("re-reads for a new presentation owner instead of staying on loading", async () => {
 		const mounted = render(view());
 		showConversation();

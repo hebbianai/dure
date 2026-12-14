@@ -4,8 +4,6 @@ import { startMainWindowGlobalServices } from "@/lib/workspace/mainWindowGlobalS
 afterEach(() => vi.restoreAllMocks());
 
 const serviceNames = [
-	"attention",
-	"app-icon-badge",
 	"work-time-stats",
 	"runtime-projection",
 	"managed-agent-semantic",
@@ -46,8 +44,6 @@ function lifecycleFixture(failedStart?: ServiceName) {
 			return [...received];
 		},
 		services: {
-			installAttentionNotifier: () => install("attention"),
-			installAppIconBadge: () => install("app-icon-badge"),
 			installWorkTimeStats: () => install("work-time-stats"),
 			installRuntimeProjectionReconciler: () => ({
 				request: vi.fn(),
@@ -90,7 +86,7 @@ test("repeated failed startup does not accumulate active subscriptions", () => {
 	expect(fixture.publish()).toEqual([]);
 });
 
-test.each(["attention", "managed-agent-semantic", "registry"] as const)(
+test.each(["work-time-stats", "managed-agent-semantic", "registry"] as const)(
 	"continues retiring independent services when %s cleanup fails",
 	(name) => {
 		const report = vi
@@ -116,20 +112,20 @@ test.each(["attention", "managed-agent-semantic", "registry"] as const)(
 test("keeps the installation error when rollback also fails and reports every cleanup error", () => {
 	const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
 	const fixture = lifecycleFixture("registry");
-	const attentionFailure = new Error("attention cleanup failed");
+	const workTimeFailure = new Error("work time cleanup failed");
 	const metadataFailure = new Error("metadata cleanup failed");
-	fixture.stopFailures.set("attention", attentionFailure);
+	fixture.stopFailures.set("work-time-stats", workTimeFailure);
 	fixture.stopFailures.set("provider-conversation-metadata", metadataFailure);
 	expect(() => startMainWindowGlobalServices(fixture.services)).toThrow(
 		fixture.startFailure,
 	);
 	expect(fixture.publish()).toEqual([
-		"attention",
+		"work-time-stats",
 		"provider-conversation-metadata",
 	]);
 	expect(report).toHaveBeenCalledWith(
 		"[main-window services] cleanup failed",
-		attentionFailure,
+		workTimeFailure,
 	);
 	expect(report).toHaveBeenCalledWith(
 		"[main-window services] cleanup failed",
@@ -182,8 +178,6 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 	});
 
 	const stop = startMainWindowGlobalServices({
-		installAttentionNotifier: start("attention"),
-		installAppIconBadge: start("app-icon-badge"),
 		installWorkTimeStats: start("work-time-stats"),
 		installRuntimeProjectionReconciler,
 		installManagedAgentSemanticObserver,
@@ -198,8 +192,6 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 	});
 
 	expect(calls).toEqual([
-		"start:attention",
-		"start:app-icon-badge",
 		"start:work-time-stats",
 		"start:runtime-projection",
 		"start:managed-agent-semantic",
@@ -233,7 +225,5 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		"stop:managed-agent-semantic",
 		"stop:runtime-projection",
 		"stop:work-time-stats",
-		"stop:app-icon-badge",
-		"stop:attention",
 	]);
 });
