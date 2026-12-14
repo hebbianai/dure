@@ -607,8 +607,8 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.failures).toEqual([]);
     const found = { id: "agent-term", name: "worker",
       runtimeBinding: { sessionId: "session-term", workspaceId: "workspace-term" } };
-    expect(c.sendDelivery).toHaveBeenCalledWith(found);
-    expect(c.sendTracked).toHaveBeenCalledWith(found, "hello", expect.anything());
+    expect(c.sendDelivery).toHaveBeenCalledWith(found, c.f.backend);
+    expect(c.sendTracked).toHaveBeenCalledWith(found, "hello", expect.anything(), c.f.backend);
     expect(c.sendExactSession).not.toHaveBeenCalled();
   });
 

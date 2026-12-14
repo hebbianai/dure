@@ -4668,14 +4668,13 @@ async function main() {
       sendExactSession,
       targetBackend: sendTargetBackend,
       findSuccessor: findAgentSessionSuccessor,
-      sendTracked: async (agent, text, opts) => {
+      sendTracked: async (agent, text, opts, backend) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
-        const backend = await sendTargetBackend(agent);
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
       },
-      sendDelivery: async (agent) => (await import("./lib/send-delivery.mjs"))
-        .sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent) }),
+      sendDelivery: async (agent, backend) => (await import("./lib/send-delivery.mjs"))
+        .sendTargetDelivery({ target: agent, backend }),
       fail,
     });
   }
