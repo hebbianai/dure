@@ -2,8 +2,8 @@ import { isProviderEffortSelection, isProviderModelSelection } from "./contracts
 
 /** The model and effort a new Run starts on, for dure run --help. */
 export const RUN_LAUNCH_SELECTION_HELP = `--model MODEL and --effort EFFORT start the provider on that model and reasoning effort instead of
-the ones its own configuration selects, as dure schedule create does. The backend passes them to the
-provider as given, and refuses a provider that takes no such selection before anything starts.`;
+the ones its own configuration selects, as dure schedule create does. The backend checks neither against
+a list of known values, and refuses a provider that takes no such selection before anything starts.`;
 
 /** Whether --model or --effort was given; only a command that plans a new Run takes them. */
 export function hasLaunchSelection(opts) {

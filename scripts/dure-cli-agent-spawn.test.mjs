@@ -1929,15 +1929,15 @@ describe("dure run and spawn CLI", () => {
     const result = runCli(
       root,
       ["spawn", "preview", "--project", "dure", "--provider", "codex", "--name", "codex-1",
-        "--idempotency-key", "spawn-request-1", "--no-worktree", "--model", "gpt-5.2-codex",
+        "--idempotency-key", "spawn-request-1", "--no-worktree", "--model", "gpt-6-sol",
         "--effort", "xhigh", "--backend", "remote-a", "--json"],
       { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
     );
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(JSON.parse(readFileSync(remote.log, "utf8")).request.body)
-      .toMatchObject({ model: "gpt-5.2-codex", effort: "xhigh" });
+      .toMatchObject({ model: "gpt-6-sol", effort: "xhigh" });
     expect(JSON.parse(result.stdout).receipt.plan.request)
-      .toMatchObject({ model: "gpt-5.2-codex", effort: "xhigh" });
+      .toMatchObject({ model: "gpt-6-sol", effort: "xhigh" });
   });
 
   it.each([
@@ -2418,12 +2418,12 @@ describe("dure run and spawn CLI", () => {
       return { preview: JSON.parse(readFileSync(remote.log, "utf8"))[0].request.body, output: JSON.parse(result.stdout) };
     };
 
-    const selected = run(["--name", "migration-review", "--model", "gpt-5.2-codex", "--effort", "high"], "run-model-1");
-    expect(selected.preview).toMatchObject({ agentName: "migration-review", model: "gpt-5.2-codex", effort: "high" });
+    const selected = run(["--name", "migration-review", "--model", "gpt-6-sol", "--effort", "high"], "run-model-1");
+    expect(selected.preview).toMatchObject({ agentName: "migration-review", model: "gpt-6-sol", effort: "high" });
     expect(selected.output.summary.state).toBe("succeeded");
-    expect(selected.output.receipt.plan.request).toMatchObject({ model: "gpt-5.2-codex", effort: "high" });
-    const modelOnly = run(["--model", "gpt-5.2-codex"], "run-model-2");
-    expect(modelOnly.preview.model).toBe("gpt-5.2-codex");
+    expect(selected.output.receipt.plan.request).toMatchObject({ model: "gpt-6-sol", effort: "high" });
+    const modelOnly = run(["--model", "gpt-6-sol"], "run-model-2");
+    expect(modelOnly.preview.model).toBe("gpt-6-sol");
     expect(modelOnly.preview).not.toHaveProperty("effort");
     const configured = run([], "run-model-3");
     expect(configured.preview).not.toHaveProperty("model");
@@ -2440,10 +2440,10 @@ describe("dure run and spawn CLI", () => {
       [...run, "--model", "gpt 5"],
       [...run, "--effort", ""],
       [...run, "--effort", "provider/high"],
-      ["spawn", "status", "--operation-id", "spawn-0123456789abcdef0123456789abcdef", "--model", "gpt-5.2-codex"],
+      ["spawn", "status", "--operation-id", "spawn-0123456789abcdef0123456789abcdef", "--model", "gpt-6-sol"],
       ["spawn", "apply", "--operation-id", "spawn-0123456789abcdef0123456789abcdef", "--plan-token",
         `sha256:${"b".repeat(64)}`, "--expected-sequence", "1", "--effort", "high"],
-      ["spawn", "--reuse", "--project", "dure", "--name", "codex-1", "--model", "gpt-5.2-codex"],
+      ["spawn", "--reuse", "--project", "dure", "--name", "codex-1", "--model", "gpt-6-sol"],
     ]) {
       const result = runCli(root, args, env);
       expect(result.status, args.join(" ")).not.toBe(0);
