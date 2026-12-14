@@ -218,7 +218,7 @@ export const settings: Record<string, string> = {
 	"settings.general.providerSkipPermissions": "跳过权限确认直接运行 {label}",
 	"settings.general.providerDefaults.failed": "无法加载或保存这些代理设置。请重试以重新加载设置，然后重新应用尚未保存的更改。",
 	"settings.general.launchFeature.experimental_code_mode.title": "Code Mode（实验性）",
-	"settings.general.launchFeature.experimental_code_mode.desc": "Claude Code 自身的实验性功能。此电脑上的 Claude 代理会在下次启动或恢复时采用更改，正在运行的代理保持启动时的设置。在未提供此功能的环境中（例如通过网关或代理），Claude Code 会关闭它并照常启动。",
+	"settings.general.launchFeature.experimental_code_mode.desc": "Claude Code 的实验性 Code Mode，通过网关或代理时不提供。Claude 代理从下次启动或恢复时开始使用，正在运行的代理保持启动时的设置。",
 	"settings.appearance.fontFamily.notInstalled": "{name}（未安装）",
 	"settings.stats.providers.scanning": "正在扫描 {name}",
 	"settings.stats.providers.enable": "启用 {name}",

@@ -219,7 +219,7 @@ export const settings: Record<string, string> = {
 	"settings.general.providerSkipPermissions": "Exécuter {label} sans demandes de permission",
 	"settings.general.providerDefaults.failed": "Impossible de charger ou d’enregistrer ces paramètres d’agent. Réessayez pour les recharger, puis appliquez à nouveau les modifications non enregistrées.",
 	"settings.general.launchFeature.experimental_code_mode.title": "Code Mode (expérimental)",
-	"settings.general.launchFeature.experimental_code_mode.desc": "Une fonctionnalité expérimentale propre à Claude Code. Les agents Claude de cet ordinateur appliquent un changement à leur prochain démarrage ou à leur reprise ; les agents en cours d’exécution gardent la configuration avec laquelle ils ont démarré. Claude Code la laisse désactivée là où elle n’est pas proposée, par exemple via une passerelle ou un proxy.",
+	"settings.general.launchFeature.experimental_code_mode.desc": "Le Code Mode expérimental de Claude Code, non proposé via une passerelle ou un proxy. Les agents Claude l’utilisent dès leur prochain démarrage ou leur reprise ; ceux en cours d’exécution gardent la configuration avec laquelle ils ont démarré.",
 	"settings.appearance.fontFamily.notInstalled": "{name} (non installée)",
 	"settings.stats.providers.scanning": "Analyse de {name}",
 	"settings.stats.providers.enable": "Activer {name}",
