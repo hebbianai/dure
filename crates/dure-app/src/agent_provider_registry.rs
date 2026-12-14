@@ -1,10 +1,17 @@
-use std::{collections::BTreeMap, fmt, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use crate::{
     AgentExecutionProfileV1, AgentInteractionProfileV1, AgentProviderConversationPlanV1,
     AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, ExtensionContractV1,
     ExtensionFailureCodeV1, ExtensionIdV1, ExtensionImplementation, ExtensionRegistry,
-    HostCompatibilityV1, ProviderIdV1, ProviderPermissionModeV1, RegistrationOutcomeV1,
+    HostCompatibilityV1, ProviderIdV1, ProviderLaunchFeatureIdV1, ProviderPermissionModeV1,
+    RegistrationOutcomeV1,
 };
 
 const MAX_PROVIDER_LAUNCH_PROMPT_BYTES_V1: usize = 16 * 1024;
@@ -75,6 +82,9 @@ pub struct AgentProviderSessionLaunchRequestV1<'a> {
     /// Dure put this conversation on an account other than the one it began
     /// on, because a person chose that account or recovery moved it there.
     pub account_moved: bool,
+    /// The provider features the launch defaults turn on when this process
+    /// starts. Resume arguments carry the same, so the session keeps them.
+    pub launch_features: &'a BTreeSet<ProviderLaunchFeatureIdV1>,
 }
 
 /// The first production AgentProvider capability.

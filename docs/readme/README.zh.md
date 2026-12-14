@@ -93,7 +93,7 @@ dure ls
 | --- | --- |
 | macOS · Apple Silicon | [官方下载](https://www.dureai.dev/download/mac/) |
 | Windows | 源代码已公开；原生桌面验证和公开安装包尚待完成。 |
-| Linux · x86_64, arm64 | 公开测试版：每个[版本](https://github.com/hebbianai/dure/releases)都提供 AppImage 和 Debian 软件包，并可在应用内更新。[在 Linux 上安装](https://docs.dureai.dev/cn/install#在-linux-上安装) · [限制](https://docs.dureai.dev/cn/install#linux-测试版的限制) |
+| Linux · x86_64, arm64 | 公开测试版：[下载](https://www.dureai.dev/download/#linux) AppImage 或 Debian 软件包，并可在应用内更新。[在 Linux 上安装](https://docs.dureai.dev/cn/install#在-linux-上安装) · [限制](https://docs.dureai.dev/cn/install#linux-测试版的限制) |
 | iOS | 源代码已公开；设备验证和官方分发尚待完成。 |
 | Android · ARM64 | [下载预览版 APK](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 及以上。已通过模拟器验证；尚未完成真机验证。 |
 
@@ -128,7 +128,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-这些命令会准备开发用运行时和 CLI，并启动应用。首次原生构建可能需要一些时间。本地 `.app` 安装、工具配置以及 Windows/Linux/iOS/Android 的步骤见[开发环境安装指南](../../CONTRIBUTING.md#development-installation)。
+这些命令会准备开发用运行时和 CLI，并启动应用。首次原生构建可能需要一些时间。想了解在你的操作系统上能构建和测试哪些部分，请先阅读[贡献指南](../../CONTRIBUTING.md#start-here)。本地 `.app` 安装、工具配置以及 Windows/Linux/iOS/Android 的步骤见[开发环境安装指南](../../CONTRIBUTING.md#development-installation)。
 
 ## 开源范围
 

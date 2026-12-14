@@ -175,10 +175,9 @@ use dure_app::{
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
     DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1, DelegateOnceRequestV1,
     DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1, DispatchIdV1,
-    DomainStore, DomainStoreErrorV1, PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, ProjectIdV1,
-    ProviderIdV1, ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionOverrideV1,
-    ProviderPermissionModeV1, RuntimeAdapterRegistry, RuntimeKindIdV1,
-    RuntimeSessionProbeReceiptV1, TaskIdV1, WorkflowDispatchStateV1,
+    DomainStore, DomainStoreErrorV1, ProjectIdV1, ProviderIdV1, ProviderLaunchDefaultsPutRequestV1,
+    ProviderLaunchPermissionOverrideV1, ProviderPermissionModeV1, RuntimeAdapterRegistry,
+    RuntimeKindIdV1, RuntimeSessionProbeReceiptV1, TaskIdV1, WorkflowDispatchStateV1,
     WorkflowEffectiveLaunchRepairRequestV1, WorkflowPromptActivityObservationRequestV1,
     WorkflowPromptActivityObserver, WorkflowPromptActivityReceiptV1, WorkflowPromptActivityStateV1,
     WorkflowPromptDeliverer, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryOutcomeV1,
@@ -395,7 +394,7 @@ struct ExpectedBackend {
     required_capabilities: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BackendRequest {
     schema_version: u16,
@@ -407,6 +406,23 @@ struct BackendRequest {
     body: Value,
     #[serde(default)]
     connection: Option<BackendConnection>,
+}
+
+/// Its `Debug` leaves the body out: a body may hold what a person wrote, such
+/// as a notice's text.
+impl std::fmt::Debug for BackendRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackendRequest")
+            .field("schema_version", &self.schema_version)
+            .field("api_version", &self.api_version)
+            .field("kind", &self.kind)
+            .field("request_id", &self.request_id)
+            .field("operation", &self.operation)
+            .field("expected", &self.expected)
+            .field("connection", &self.connection)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -740,6 +756,8 @@ struct ServiceState {
     /// fixed by the platform: the system's prompt on macOS, a typed host on
     /// Linux and Windows.
     consent_asking: client_link::ConsentAsking,
+    /// Where this backend keeps the key it seals each consent with.
+    consent_keys: client_link::ConsentKeys,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -949,6 +967,11 @@ impl BackendDispatchError {
 
     fn with_disposition(mut self, disposition: BackendFailureDispositionV1) -> Self {
         self.disposition = disposition;
+        self
+    }
+
+    fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
         self
     }
 
@@ -2299,6 +2322,13 @@ async fn apply_agent_spawn(
                 {
                     return Err("agent_spawn_runtime_unavailable".into());
                 }
+                // The features the plan resolved, as its permission mode, so
+                // every retry of this apply asks Hmux for the same launch.
+                let launch_features = state
+                    .store
+                    .agent_spawn_launch_features(&receipt.plan.operation_id)
+                    .await
+                    .map_err(provider_launch_defaults_error)?;
                 let provider = state
                     .agent_providers
                     .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
@@ -2314,6 +2344,7 @@ async fn apply_agent_spawn(
                         conversation_placeholder:
                             hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                         account_moved: receipt.plan.request.resumes_on_chosen_account(),
+                        launch_features: &launch_features,
                     })
                     .map_err(|error| {
                         state.provider_preflight_failure(
@@ -2564,6 +2595,7 @@ async fn workflow_launch_request(
             provider_conversation_ref: None,
             conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: provider_defaults.launch_features(&request.provider_id),
         })
         .map_err(|error| {
             state
@@ -3938,6 +3970,12 @@ async fn dispatch_authorized(
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }
+    if phone_hub::notices::OPERATIONS.contains(&request.operation.as_str()) {
+        return boxed_operation(|| {
+            phone_hub::notices::dispatch(state, &request.operation, &request.body)
+        })
+        .await;
+    }
     if phone_hub::OPERATIONS.contains(&request.operation.as_str()) {
         return boxed_operation(|| state.phone_hub.dispatch(&request.operation, &request.body))
             .await;
@@ -4582,6 +4620,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_manager::SUBSCRIBE_OPERATION {
             return agent_manager::handle_subscription(state, reader, request).await;
+        }
+        // Off, it is an operation this backend does not know.
+        if request.operation == phone_hub::notices::SUBSCRIBE_OPERATION
+            && state.phone_hub.notices.on()
+        {
+            return phone_hub::notices::handle_subscription(state, reader, request).await;
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();

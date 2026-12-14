@@ -53,3 +53,50 @@ fn outer_claude_session_markers_never_reach_the_conversation() {
     assert_eq!(environment["CLAUDE_CODE_OAUTH_TOKEN"], "ambient-token");
     assert_eq!(environment["CLAUDE_CODE_USE_BEDROCK"], "1");
 }
+
+#[test]
+fn code_mode_reaches_a_conversation_only_while_the_launch_defaults_turn_it_on() {
+    use dure_app::{
+        ProviderLaunchDefaultV1, ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1,
+        ProviderLaunchPermissionModeV1,
+    };
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let base = BTreeMap::from([
+        ("HOME".into(), "/home/test".into()),
+        ("PATH".into(), "/bin".into()),
+    ]);
+    let defaults = |features: BTreeSet<ProviderLaunchFeatureIdV1>| {
+        ProviderLaunchDefaultsV1::new(
+            1,
+            BTreeMap::from([(
+                claude.clone(),
+                ProviderLaunchDefaultV1 {
+                    permission_mode: ProviderLaunchPermissionModeV1::RequireApprovals,
+                    features,
+                },
+            )]),
+        )
+        .unwrap()
+    };
+    let on = launching_claude_environment(
+        &base,
+        &ProviderStateEnvironment::default(),
+        &defaults(BTreeSet::from([ProviderLaunchFeatureIdV1::new(
+            "experimental_code_mode",
+        )
+        .unwrap()])),
+        &claude,
+    )
+    .unwrap();
+    assert_eq!(on["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"], "1");
+    assert_eq!(on["HOME"], "/home/test");
+
+    let off = launching_claude_environment(
+        &base,
+        &ProviderStateEnvironment::default(),
+        &defaults(BTreeSet::new()),
+        &claude,
+    )
+    .unwrap();
+    assert_eq!(off, base);
+}

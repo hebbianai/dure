@@ -266,28 +266,8 @@ process.stdout.write(JSON.stringify({
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("reserves nothing on a disposable GitHub-hosted runner", () => {
-    const admit = vi.fn(() => ({ ok: true, reservation: null }));
-
-    expect(
-      runWithBuildStorage(["full", "--", "fixture"], {
-        admit,
-        environment: { RUNNER_ENVIRONMENT: "github-hosted" },
-        run: () => ({ status: 0 }),
-      }),
-    ).toBe(0);
-    expect(admit).toHaveBeenCalledWith({
-      cwd: process.cwd(),
-      environment: { RUNNER_ENVIRONMENT: "github-hosted" },
-      floorBytes: 0,
-      goalBytes: 0,
-      label: "full build",
-      buildClass: "full",
-      requestedBytes: 0,
-    });
-  });
-
   it("admits a hosted full build on less free space than the shared-host budget", () => {
+    // Admission reads the host from the environment the command was given.
     const run = vi.fn(() => ({ status: 0 }));
     const reserve = vi.fn();
     expect(
@@ -316,7 +296,7 @@ process.stdout.write(JSON.stringify({
           reserve: () => ({ ok: false, reason: "insufficient_unreserved_space", reservedBytes: 0 }),
           log: () => {},
         }),
-        environment: { RUNNER_ENVIRONMENT: "self-hosted" },
+        environment: { RUNNER_ENVIRONMENT: "self-hosted", DURE_SHARED_BUILD_HOST: "1" },
         run,
       }),
     ).toThrow("was not started");

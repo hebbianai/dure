@@ -38,6 +38,9 @@ getrandom = "0.4"
 futures-util = "0.3"
 hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
 hebbian-process-sampler = { path = "../../hebbian-process-sampler" }
+# Seals each consent to a remote backend with a key only this backend keeps
+# (#1799).
+hmac = "0.12"
 hmux-client = { path = "../../../hmux/crates/hmux-client", features = ["terminal-state-stream"] }
 hmux-host = { path = "../../../hmux/crates/hmux-host" }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
@@ -56,6 +59,10 @@ tempfile = "3"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 # 0.27 bounds partial-read initialization for large provider/history frames.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The login keychain, which keeps the consent key (#1799).
+security-framework = "3"
 
 [dev-dependencies]
 # The in-memory host the rules are held to, which only tests may build.

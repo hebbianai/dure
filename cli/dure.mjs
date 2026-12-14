@@ -14,19 +14,21 @@ import {
   mkdirSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, dirname, isAbsolute, relative, sep, resolve as resolvePath } from "node:path";
+import { basename, join, dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
+import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
+import { hasLaunchSelection, invalidLaunchSelection, RUN_LAUNCH_SELECTION_HELP } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
-import { agentDisplayName, agentPlacement, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { sessionExitedError } from "./lib/send-target-exited.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
@@ -1128,137 +1130,6 @@ async function sendText(
 
 // ---------- 명령 ----------
 
-/** A managed Session is authoritative; hints cannot replace an unknown owner. */
-function resolveSelf(reg, opts) {
-  const managed = process.env.HMUX_SESSION_ID;
-  const legacy = process.env.HEBBIAN_SESSION;
-  if (managed && legacy && managed !== legacy) {
-    failWhoami("dure_whoami_session_conflict", "Managed and legacy session identities disagree. Inspect the current session; no agent was selected.", opts.json);
-  }
-  const sess = managed || legacy;
-  const unique = (matches, source) => {
-    if (matches.length !== 1) {
-      failWhoami(`dure_whoami_${source}_${matches.length === 0 ? "unregistered" : "ambiguous"}`,
-        `Could not identify one agent from ${source}. Check dure diagnostics --json and dure ls; no other identity was substituted.`, opts.json);
-    }
-    return { agent: matches[0], source };
-  };
-  if (sess) {
-    return unique(agentsInSession(reg, sess), "session");
-  }
-  if (opts.agent) return unique(matchingAgents(reg, opts.agent), "explicit_agent");
-  if (process.env.HEBBIAN_AGENT) {
-    return unique(reg.agents.filter(
-      (x) =>
-        x.name === process.env.HEBBIAN_AGENT ||
-        agentDisplayName(x) === process.env.HEBBIAN_AGENT,
-    ), "legacy_agent");
-  }
-  const cwd = process.cwd();
-  const candidates = reg.agents.filter((agent) => {
-    if (typeof agent.worktree !== "string" || !isAbsolute(agent.worktree)) return false;
-    const child = relative(agent.worktree, cwd);
-    return child === "" || (!isAbsolute(child) && child !== ".." && !child.startsWith(`..${sep}`));
-  });
-  const depth = Math.max(...candidates.map((agent) => resolvePath(agent.worktree).length));
-  return unique(candidates.filter((agent) => resolvePath(agent.worktree).length === depth), "worktree");
-}
-
-function failWhoami(code, message, json) {
-  if (json) {
-    process.stderr.write(
-      `${JSON.stringify({ schemaVersion: 1, code, message })}\n`,
-    );
-    throw new CommandExit(1);
-  }
-  fail(`${code}: ${message}`);
-}
-
-function resolveStrictSessionIdentity(reg, sessionId, json) {
-  if (
-    typeof sessionId !== "string" ||
-    sessionId !== sessionId.trim() ||
-    !sessionId ||
-    Buffer.byteLength(sessionId, "utf8") > 512 ||
-    /[\u0000-\u001f\u007f]/.test(sessionId) ||
-    !Array.isArray(reg?.agents)
-  ) {
-    failWhoami(
-      "dure_whoami_strict_session_invalid",
-      "strict whoami requires one canonical session ID and a valid registry",
-      json,
-    );
-  }
-  const matches = reg.agents.filter((agent) => agent?.sessionId === sessionId);
-  // No match means this session is not an agent at all — a plain shell pane,
-  // or a terminal the user opened. That is a different answer from "more than
-  // one agent claims this session", and only the latter is unsafe to resolve.
-  if (matches.length === 0) {
-    failWhoami(
-      "dure_whoami_strict_session_unregistered",
-      `no registry agent owns this session: ${sessionId}`,
-      json,
-    );
-  }
-  if (matches.length !== 1) {
-    failWhoami(
-      "dure_whoami_strict_session_ambiguous",
-      `strict whoami requires exactly one registry session: ${sessionId}`,
-      json,
-    );
-  }
-  const agent = matches[0];
-  if (agent.kind !== "pty") {
-    failWhoami(
-      "dure_whoami_strict_transport_unsupported",
-      "strict whoami only accepts a local pty agent identity",
-      json,
-    );
-  }
-  if (
-    typeof agent.id !== "string" ||
-    !/^agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(agent.id) ||
-    reg.agents.filter((candidate) => candidate?.id === agent.id).length !== 1
-  ) {
-    failWhoami(
-      "dure_whoami_strict_agent_id_invalid",
-      "strict whoami requires one unique canonical stable agent ID",
-      json,
-    );
-  }
-  return agent;
-}
-
-function cmdWhoami(reg, opts) {
-  const strict = opts.strictSession !== undefined;
-  const { agent, source } = strict
-    ? { agent: resolveStrictSessionIdentity(reg, opts.strictSession, opts.json), source: "strict_session" }
-    : resolveSelf(reg, opts);
-  const displayName = agentDisplayName(agent);
-  if (opts.json) {
-    process.stdout.write(
-      JSON.stringify(
-        {
-          id: agent.id ?? null,
-          displayName,
-          name: agent.name,
-          project: agent.project,
-          provider: agent.provider,
-          sessionId: agent.sessionId,
-          worktree: agent.worktree,
-          branch: agent.branch,
-          source,
-          ...(strict ? { kind: agent.kind } : {}),
-        },
-        null,
-        2,
-      ) + "\n",
-    );
-    return;
-  }
-  process.stdout.write(displayName + "\n");
-}
-
 // A blank screen is a successful read, but empty output alone cannot be told
 // apart from an unreadable session. Hmux names the blank screen's geometry;
 // keep a generic note for readers that do not (older Hmux, backend reads).
@@ -1898,43 +1769,31 @@ async function cmdAgentSpawn(sub, opts) {
           opts.permissionOverride,
         )) ||
       invalidRunParentOptions(opts) ||
+      invalidLaunchSelection(opts) ||
       operationId !== undefined ||
       (opts.worktree === false &&
         (opts.baseCommit !== undefined || opts.branch !== undefined)));
+  // Options that shape a new plan; status and apply act on a planned one.
+  const planOptions =
+    opts.project !== "" ||
+    opts.pathSpecified === true ||
+    opts.provider !== undefined ||
+    opts.name !== "" ||
+    opts.worktreeSpecified === true ||
+    opts.baseCommit !== undefined ||
+    opts.branch !== undefined ||
+    opts.setupCommand !== undefined ||
+    opts.skipPermissions === true ||
+    opts.permissionOverride !== undefined ||
+    opts.account !== undefined ||
+    hasLaunchSelection(opts) ||
+    hasRunParentOptions(opts);
   const invalidStatus =
     action === "status" &&
-    (((operationId === undefined) === (idempotencyKey === undefined)) ||
-      opts.project !== "" ||
-      opts.pathSpecified === true ||
-      opts.provider !== undefined ||
-      opts.name !== "" ||
-      opts.prompt !== "" ||
-      opts.worktreeSpecified === true ||
-      opts.baseCommit !== undefined ||
-      opts.branch !== undefined ||
-      opts.setupCommand !== undefined ||
-      opts.skipPermissions === true ||
-      opts.permissionOverride !== undefined ||
-      opts.account !== undefined ||
-      hasRunParentOptions(opts));
+    ((operationId === undefined) === (idempotencyKey === undefined) || opts.prompt !== "" || planOptions);
   const invalidApply =
     action === "apply" &&
-    (!operationId ||
-      !opts.planToken ||
-      !opts.expectedSequence ||
-      idempotencyKey !== undefined ||
-      opts.project !== "" ||
-      opts.pathSpecified === true ||
-      opts.provider !== undefined ||
-      opts.name !== "" ||
-      opts.worktreeSpecified === true ||
-      opts.baseCommit !== undefined ||
-      opts.branch !== undefined ||
-      opts.setupCommand !== undefined ||
-      opts.skipPermissions === true ||
-      opts.permissionOverride !== undefined ||
-      opts.account !== undefined ||
-      hasRunParentOptions(opts));
+    (!operationId || !opts.planToken || !opts.expectedSequence || idempotencyKey !== undefined || planOptions);
   if (
     !["preview", "apply", "status"].includes(action) ||
     opts.rest.length !== 1 ||
@@ -1946,7 +1805,7 @@ async function cmdAgentSpawn(sub, opts) {
   ) {
     fail(
       "Usage: dure spawn preview (--project ID | --path PATH) --provider ID --name NAME --idempotency-key KEY " +
-        "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--setup-command COMMAND] [--prompt TEXT] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
+        "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
         "        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT] [--backend ID] [--json] [--verbose]\n" +
         "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
     );
@@ -2003,7 +1862,7 @@ async function cmdAgentSpawn(sub, opts) {
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
-    setupCommand: opts.setupCommand,
+    setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
     parent: runParent.parent,
     prompt: opts.prompt || undefined,
     operationId,
@@ -2045,6 +1904,7 @@ Usage:
   dure run [--project ID | --path PATH] [--provider ID] [--name NAME]
            [--worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery]
+           [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
            [--permission-override require_approvals|auto_edit|bypass_approvals]
            [--skip-permissions]
@@ -2086,6 +1946,7 @@ prompt can change it; the person keeps typing in the terminal. An inbox needs a 
 so it starts one (it cannot be combined with --runtime chat). summary.sendDelivery reports it.
 ${RUN_ACCOUNT_HELP}
 The Run receipt executionProfile identifies the credential reference and generation.
+${RUN_LAUNCH_SELECTION_HELP}
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
 interactionProfile, parent, parentAgent, sendDelivery, startupGate (login or workspace_trust when the provider is
@@ -2096,7 +1957,7 @@ identity, protocol and capabilityCount; --verbose adds its full capabilities lis
 Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or request failed
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps
-working headlessly: do not start it again; reopen a pane with dure runs open AGENT_ID --space ID.
+working headlessly: do not start it again; reopen a pane with dure runs open AGENT_ID --space ID|NAME.
 --lead starts a lead Run: the prompt is the goal, and the CLI prepends the bundled lead
 brief, which sends the agent to dure skills get dure-lead — split the goal into tracked
 issues, start one worker Run per item in its own worktree, watch them, merge what passes
@@ -2204,7 +2065,7 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
     opts.setupCommand !== undefined ||
     opts.runtime !== undefined || opts.sendDelivery !== undefined ||
     opts.backendSpecified === true || opts.account !== undefined || opts.noRecovery === true ||
-    opts.mergePolicy !== undefined ||
+    opts.mergePolicy !== undefined || hasLaunchSelection(opts) ||
     hasRunParentOptions(opts)
   ) {
     fail(RUN_HELP);
@@ -2303,7 +2164,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     opts.operationId !== undefined ||
     opts.planToken !== undefined ||
     opts.expectedSequence !== undefined ||
-    invalidRunParentOptions(opts) ||
+    invalidRunParentOptions(opts) || invalidLaunchSelection(opts) ||
     (opts.notify !== undefined && !CHILD_RESULT_NOTIFY_MODES.includes(opts.notify)) ||
     (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
     (opts.permissionOverride !== undefined &&
@@ -2437,7 +2298,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
-    setupCommand: opts.setupCommand,
+    setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
     includePresentationProject: presentationTarget.state === "requested" || loadServer()?.capabilities?.includes("agent.run_background_v1"),
     executionProfile,
     ...runInterface,
@@ -3328,8 +3189,9 @@ async function cmdEnvironmentDoctor(opts) {
     fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
     updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
   }));
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }] = await Promise.all([
+  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }] = await Promise.all([
     import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
+    import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/environment-doctor-lines.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
@@ -3350,51 +3212,14 @@ async function cmdEnvironmentDoctor(opts) {
         details: skillDetails,
       },
       await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
+      lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
     ],
   };
   if (opts.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return;
   }
-  for (const dep of report.dependencies) {
-    const mark = dep.ok
-      ? "\x1b[32m✓\x1b[0m"
-      : dep.state === "unknown"
-        ? "\x1b[33m?\x1b[0m"
-        : "\x1b[31m✗\x1b[0m";
-    process.stdout.write(
-      `${mark} ${dep.label}` +
-        (dep.ok ? "\n" : ` — ${dep.fixCommand ?? dep.guidance}\n`),
-    );
-    if (!dep.ok && dep.id === "terminal-launch-integration") {
-      for (const detail of dep.details) {
-        if (detail.status !== "current") {
-          process.stdout.write(
-            `    ${detail.provider} — ${detail.requirement}` +
-              `${detail.reason === null ? "" : `: ${detail.reason}`}` +
-              `${dep.document === null ? "" : ` (${dep.document})`}\n`,
-          );
-        }
-      }
-    }
-    if (dep.id === "orchestration-integration") {
-      for (const detail of dep.details) {
-        for (const notice of detail.notices) process.stdout.write(`    ${detail.provider} ${detail.version} — ${notice}\n`);
-      }
-    }
-    if (!dep.ok && dep.id === "backend-releases") {
-      for (const detail of dep.details) {
-        if (detail.summary) process.stdout.write(`    ${detail.summary}\n`);
-      }
-    }
-    if (!dep.ok && dep.id === "dure-skills") {
-      for (const detail of dep.details) {
-        if (detail.state !== "current") {
-          process.stdout.write(`    ${detail.provider}/${detail.name} — ${detail.state}\n`);
-        }
-      }
-    }
-  }
+  for (const line of environmentDoctorLines(report)) process.stdout.write(`${line}\n`);
 }
 
 async function cmdIntegration(sub, opts) {
@@ -3868,9 +3693,7 @@ async function cmdComputer(opts) {
     }
     case "menu": {
       const { menu, item } = opts;
-      osa(
-        `tell application "System Events" to tell process "${esc(app)}" to click menu item "${esc(item)}" of menu "${esc(menu)}" of menu bar 1`,
-      );
+      (await import("./lib/macos-computer-input.mjs")).clickMacMenu({ app, menu, item }, osa, fail);
       process.stdout.write(`\x1b[32m✓\x1b[0m ${app}: ${menu} > ${item}\n`);
       return;
     }
@@ -4223,25 +4046,6 @@ done resolves the exact generation of the current managed Hmux worker Session an
 --result records up to 16 KiB of result text in the same canonical receipt.
 show reads existing receipts without inferring Hmux Session state.
 done and show accept no Session or provider identities as flags.`;
-
-const WHOAMI_HELP = `dure whoami — print the current agent's latest IDE identity
-
-Usage:
-  dure whoami              Print only the latest display name
-  dure whoami --json       Print display name and stable identity fields
-  dure whoami --agent NAME Resolve an agent explicitly when run outside its pane
-  dure whoami --json --strict-session ID
-                           Require one unique local registry session and stable ID
-
-The command identifies the current agent by HMUX_SESSION_ID (or the legacy
-HEBBIAN_SESSION), then reads the latest Dure registry. A missing or ambiguous
-session owner fails; it never substitutes an agent from the working directory.
-Outside a session, --agent, a unique legacy name or the unique nearest worktree
-can identify an agent. JSON includes source: session, strict_session,
-explicit_agent, legacy_agent or worktree. Renaming changes only the
-display name. It does not move the worktree, rename the branch, restart the
-provider, or change the session ID. HMUX_SESSION_NAME remains the launch-time
-value because a running process environment cannot be rewritten.`;
 
 const LOGS_HELP = `dure logs — dump an agent's terminal scrollback
 
@@ -4894,7 +4698,7 @@ async function main() {
       break;
     case "whoami":
     case "name":
-      cmdWhoami(reg, opts);
+      runWhoamiCommand(reg, opts, { fail });
       break;
     case "skills":
       cmdSkills(reg, opts.rest[0], opts);

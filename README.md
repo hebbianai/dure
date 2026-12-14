@@ -93,7 +93,7 @@ Claude Code, Codex, OpenCode and Pi have structured-chat integrations where the 
 | --- | --- |
 | macOS · Apple Silicon | [Official download](https://www.dureai.dev/download/mac/) |
 | Windows | Source available; native desktop validation and public installer pending. |
-| Linux · x86_64, arm64 | Public beta: AppImage and Debian packages in every [release](https://github.com/hebbianai/dure/releases), updated from the app. [Install on Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limits](https://docs.dureai.dev/en/install#linux-beta-limits) |
+| Linux · x86_64, arm64 | Public beta: [download](https://www.dureai.dev/download/#linux) the AppImage or Debian package, updated from the app. [Install on Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limits](https://docs.dureai.dev/en/install#linux-beta-limits) |
 | iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone; pairs with the macOS app). |
 | Android · ARM64 | [Download APK preview](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0+. Emulator-tested; physical-device validation pending. |
 
@@ -128,7 +128,9 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-This starts the development app and prepares its runtime and CLI. The first native build can take time. For local `.app` installation, tool setup, and Windows/Linux/iOS/Android instructions, see the [development installation guide](CONTRIBUTING.md#development-installation).
+This starts the development app and prepares its runtime and CLI. The first native build can take time. To see what you can build and test on your operating system, start with the [contribution guide](CONTRIBUTING.md#start-here). For local `.app` installation, tool setup, and Windows/Linux/iOS/Android instructions, see the [development installation guide](CONTRIBUTING.md#development-installation).
+
+Builds check free disk space before they start. In a fresh checkout on a personal machine, `pnpm verify:frontend` needs 15 GiB free, `pnpm app:dev` 30 GiB and `pnpm build:app` 60 GiB; see [Build and install a local app](CONTRIBUTING.md#build-and-install-a-local-app).
 
 ## Open-source boundary
 
