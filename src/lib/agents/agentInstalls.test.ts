@@ -139,7 +139,7 @@ describe("provider rollout", () => {
 			installedAgents: Object.keys(PROVIDERS) as Provider[],
 			uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
 		});
-		expect(availableProviders()).toEqual(["claude", "codex", "kimi"]);
+		expect(availableProviders()).toEqual(["claude", "codex", "kimi", "antigravity"]);
 	});
 
 	it("uses effective Basic under the Basic-only policy even with a saved Beta preference", () => {

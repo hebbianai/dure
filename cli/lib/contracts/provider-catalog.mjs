@@ -385,6 +385,9 @@ export const PROVIDERS = {
     configEnv: "DURE_ANTIGRAVITY_CONFIG_DIR",
     accountsThroughDure: true,
     backendSignIn: true,
+    // Qualified on #1925: launch flags, turn end and conversation, folder
+    // trust and accounts each checked against the signed-in CLI.
+    basic: true,
     // The login stays in the account's folder on its host.
     credentialFiles: [],
     logo: "antigravity",
