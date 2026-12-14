@@ -287,11 +287,11 @@ fn load_granted(root: &Path, epoch: u64) -> Option<PushPreference> {
     }
 }
 
-/// The folder, made and excluded from backup before any key is written in it.
+/// The folder, made and excluded from backup before any key is written in
+/// it: a backup restored to another phone must not carry this phone's key
+/// there.
 fn prepare(root: &Path) -> Result<(), String> {
-    fs::create_dir_all(root)
-        .map_err(|error| format!("Could not create the alert key folder: {error}"))?;
-    exclude_from_backup(root)
+    crate::device_backup::exclude_from_backup(root)
 }
 
 fn load_or_create_epoch(root: &Path) -> Result<u64, String> {
@@ -314,36 +314,6 @@ fn parse_epoch(text: &str) -> Result<u64, String> {
     text.trim()
         .parse()
         .map_err(|_| "This phone's alert epoch is unreadable".to_string())
-}
-
-/// A backup restored to another phone must not carry this phone's key there.
-#[cfg(target_os = "ios")]
-fn exclude_from_backup(directory: &Path) -> Result<(), String> {
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::{NSNumber, NSString, NSURLIsExcludedFromBackupKey, NSURL};
-    let path = directory
-        .to_str()
-        .ok_or("The alert key folder's path is not UTF-8")?;
-    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
-    let excluded = NSNumber::new_bool(true);
-    let value: &AnyObject = &excluded;
-    // SAFETY: this resource key takes an NSNumber holding a BOOL, and the
-    // key is a framework constant valid for the process lifetime.
-    unsafe { url.setResourceValue_forKey_error(Some(value), NSURLIsExcludedFromBackupKey) }.map_err(
-        |error| {
-            format!(
-                "Could not exclude the alert key folder from backup ({})",
-                error.code()
-            )
-        },
-    )
-}
-
-/// Other platforms keep the app's data out of device backups already, or
-/// have no backup to keep it out of.
-#[cfg(not(target_os = "ios"))]
-fn exclude_from_backup(_directory: &Path) -> Result<(), String> {
-    Ok(())
 }
 
 #[cfg(test)]

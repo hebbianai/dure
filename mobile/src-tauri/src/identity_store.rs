@@ -3,11 +3,10 @@
 //! # This is not secure storage, and the UI says so
 //!
 //! The key is an ordinary file in the app's config directory. On iOS and
-//! Android that container is not readable by other apps, and on Android it is
-//! excluded from auto-backup by the manifest's default — but it *is* readable
-//! by anything running as this app, it is copied by a full device backup on
-//! iOS unless the file is excluded, and it survives on disk when the phone is
-//! unlocked. A key here is a key that can leave the device.
+//! Android that container is not readable by other apps, and it is kept out
+//! of device backups ([`crate::device_backup`]: the folder's own exclusion on
+//! iOS, the manifest's rules on Android) — but it *is* readable by anything
+//! running as this app, and it survives on disk when the phone is unlocked.
 //!
 //! That is a deliberate, temporary trade and it is written into the product,
 //! not just into this comment: [`crate::device_identity`] still reports

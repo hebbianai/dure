@@ -160,6 +160,8 @@ pub enum CheckoutHostResponseV1 {
 pub async fn open_application_store(
     application_home: &Path,
 ) -> Result<SqliteDomainStore, SessionCheckoutError> {
+    crate::application_home::ensure_application_home(application_home)
+        .map_err(std::io::Error::from)?;
     let backend = application_home.join("backend");
     let mut directory = std::fs::DirBuilder::new();
     directory.recursive(true);

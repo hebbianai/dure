@@ -210,6 +210,27 @@ describe("the activity line", () => {
 		expect("activity" in agentRowModel({ ...base, prompt: "  " })).toBe(false);
 	});
 
+	it("is the pending question's first question and how many more it asks", () => {
+		const asking = { ...base, needsPerson: { reason: "input" as const } };
+		expect(
+			agentRowModel({ ...asking, questions: ["Which\n database?"] }).activity,
+		).toEqual({ kind: "question", question: "Which database?", more: 0 });
+		expect(
+			agentRowModel({ ...asking, questions: ["Which database?", "Which checks?"] })
+				.activity,
+		).toEqual({ kind: "question", question: "Which database?", more: 1 });
+		// Not on a row listed for anything else, nor once it is answered.
+		for (const facts of [
+			{ ...base, questions: ["Which database?"] },
+			{ ...asking, questions: [] },
+		]) {
+			expect(agentRowModel(facts).activity).toEqual({
+				kind: "asked",
+				text: "Fix the build",
+			});
+		}
+	});
+
 	it("is the pending approval the Host projected, while one is pending", () => {
 		expect(
 			agentRowModel({

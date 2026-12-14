@@ -27,8 +27,8 @@ use crate::{ControlPlaneError, private_record};
 /// whom nothing else offers it, and keeps what they chose.
 const TEAM_LINK_OFFERED: bool = false;
 
-/// Offers the switch in a debug build, chosen unless the person said
-/// otherwise: the QA runners have no Settings to turn it on in yet.
+/// Offers the switch in a debug build, for the QA runners. They turn it on as
+/// a person does.
 const QA_VARIABLE: &str = "DURE_QA_TEAM_LINK";
 
 const CHOICE: &str = "phone-hub-team.json";
@@ -42,8 +42,6 @@ pub(crate) struct Offers {
     pub(super) build: bool,
     /// A maintainer's trial offer to this computer counts.
     pub(super) trial: bool,
-    /// On where nothing was chosen yet.
-    pub(super) chosen_at_first: bool,
 }
 
 impl Offers {
@@ -62,13 +60,11 @@ impl Offers {
             return Self {
                 build: asked_by_qa,
                 trial: false,
-                chosen_at_first: asked_by_qa,
             };
         }
         Self {
             build: macos && TEAM_LINK_OFFERED,
             trial: macos,
-            chosen_at_first: false,
         }
     }
 }
@@ -135,11 +131,7 @@ impl SwitchHome {
 
     pub(super) fn read(&self, _lock: &HostLock) -> TeamSwitch {
         let offered = self.offered(self.said(TRIAL) == Some(true));
-        let chosen = if self.dure_home.join(CHOICE).exists() {
-            self.said(CHOICE) == Some(true)
-        } else {
-            self.offers.chosen_at_first
-        };
+        let chosen = self.said(CHOICE) == Some(true);
         TeamSwitch { offered, chosen }
     }
 
@@ -210,7 +202,7 @@ mod tests {
         for macos in [false, true] {
             assert_eq!(Offers::of(true, macos, false), nothing);
             let qa = Offers::of(true, macos, true);
-            assert!(qa.build && qa.chosen_at_first && !qa.trial);
+            assert!(qa.build && !qa.trial);
         }
     }
 }
