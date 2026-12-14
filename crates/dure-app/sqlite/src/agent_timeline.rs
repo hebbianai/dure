@@ -1855,28 +1855,16 @@ async fn record_provider_gap_on(
 
 /// Appends a session start unless the current timeline already reads as
 /// running, the way the active-turn read and the clients' projections read
-/// it: its newest session lifecycle row is `session_ready`.
+/// it: its newest session lifecycle row is `session_ready`. A runtime
+/// replacement that closed a turn the old session left open ended that
+/// session, whether or not its exit was recorded, so its replacement's start
+/// is written after it.
 async fn start_session_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     item: &AgentTimelineItemDraftV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    if newest_session_state_on(connection, binding)
-        .await?
-        .as_deref()
-        == Some("session_ready")
-    {
-        return Ok(false);
-    }
-    append_item_on(connection, binding, item).await
-}
-
-/// The state of the conversation's newest session lifecycle row.
-async fn newest_session_state_on(
-    connection: &mut SqliteConnection,
-    binding: &AgentInteractionBindingV1,
-) -> Result<Option<String>, DomainStoreErrorV1> {
-    sqlx::query_scalar(
+    let newest: Option<String> = sqlx::query_scalar(
         r#"
         SELECT json_extract(body_json, '$.state')
         FROM agent_timeline_rows
@@ -1884,8 +1872,14 @@ async fn newest_session_state_on(
           AND timeline_epoch = ?2
           AND json_valid(body_json) = 1
           AND json_extract(body_json, '$.type') = 'lifecycle'
-          AND json_extract(body_json, '$.state') IN (
-              'session_ready', 'session_failed', 'session_exited'
+          AND (
+              json_extract(body_json, '$.state') IN (
+                  'session_ready', 'session_failed', 'session_exited'
+              )
+              OR (
+                  json_extract(body_json, '$.state') = 'turn_failed'
+                  AND json_extract(body_json, '$.detail') = 'runtime_replaced'
+              )
           )
         ORDER BY sequence DESC
         LIMIT 1
@@ -1895,7 +1889,11 @@ async fn newest_session_state_on(
     .bind(binding.timeline_epoch.as_str())
     .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("read_agent_session_lifecycle", error))
+    .map_err(|error| map_sqlx("read_agent_session_lifecycle", error))?;
+    if newest.as_deref() == Some("session_ready") {
+        return Ok(false);
+    }
+    append_item_on(connection, binding, item).await
 }
 
 pub(crate) async fn append_item_on(
@@ -3404,11 +3402,11 @@ pub(crate) async fn latest_failure_on(
         return Ok(None);
     };
     // A turn its runtime's replacement closed failed for that replacement
-    // alone. Once the replacement is up the conversation is no longer in
-    // error; the failed turn's row stays where it is. A replacement that never
-    // comes up, or ended again, keeps it.
+    // alone. Once the replacement's session is ready the conversation is no
+    // longer in error; the failed turn's row stays where it is. A replacement
+    // that never comes up keeps it.
     if reason == dure_app::AgentTurnFailureReasonV1::RuntimeReplaced
-        && current_runtime_up_on(connection, binding).await?
+        && session_ready_after_on(connection, binding, failure.cursor.sequence).await?
     {
         return Ok(None);
     }
@@ -3442,33 +3440,26 @@ pub(crate) async fn latest_failure_on(
     }))
 }
 
-/// Whether the runtime the conversation is bound to now is up: it has
-/// committed a provider event, and the conversation reads as running. A
-/// replacement's start is not written again while the conversation already
-/// reads as running ([`start_session_on`]), as it does after a provider that
-/// ended without recording its exit; its events still show it is up.
-async fn current_runtime_up_on(
+/// Whether a provider session became ready in the conversation after the row
+/// at `sequence`.
+async fn session_ready_after_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
+    sequence: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let committed = sqlx::query_scalar::<_, i64>(
-        "SELECT committed_through_sequence FROM agent_provider_streams \
-         WHERE interaction_session_id = ?1 AND runtime_generation = ?2 \
-         AND provider_epoch = ?3 AND retired_at_ms IS NULL",
+    sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS (SELECT 1 FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
+         AND json_extract(body_json, '$.type') = 'lifecycle' \
+         AND json_extract(body_json, '$.state') = 'session_ready')",
     )
     .bind(binding.interaction_session_id.as_str())
-    .bind(&binding.runtime.runtime_generation)
-    .bind(&binding.runtime.provider_epoch)
-    .fetch_optional(&mut *connection)
+    .bind(binding.timeline_epoch.as_str())
+    .bind(sequence)
+    .fetch_one(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("read_agent_provider_cursor", error))?;
-    if committed.unwrap_or(0) == 0 {
-        return Ok(false);
-    }
-    Ok(newest_session_state_on(connection, binding)
-        .await?
-        .as_deref()
-        == Some("session_ready"))
+    .map(|exists| exists != 0)
+    .map_err(|error| map_sqlx("read_agent_session_ready", error))
 }
 
 pub(crate) async fn active_turn_for_session(

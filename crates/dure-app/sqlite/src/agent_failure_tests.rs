@@ -218,14 +218,14 @@ fn start_session(item_id: &str, created_at_ms: i64) -> AgentTimelineMutationV1 {
 }
 
 /// A turn its runtime's replacement closed holds the conversation in error
-/// only until the replacement is up (#1992), whether the provider it replaced
-/// recorded its exit or ended without a word (a killed Host), when the
-/// replacement's start is not written again. The turn's input and the row
-/// that says why it failed stay in the conversation. A replacement that ends
-/// again is in error again. Every other failure outlasts a ready session, as
-/// above.
+/// only until the replacement's session is ready (#1992), whether the provider
+/// it replaced recorded its exit or ended without a word (a killed Host). Either
+/// way the replacement's start is written as a row, so readers are told. A
+/// later replacement does not bring the failure back. The turn's input and the
+/// row that says why it failed stay in the conversation. Every other failure
+/// outlasts a ready session, as above.
 #[tokio::test]
-async fn a_turn_its_runtime_replacement_closed_clears_once_the_replacement_is_up() {
+async fn a_turn_its_runtime_replacement_closed_clears_once_the_replacement_is_ready() {
     for exit_recorded in [true, false] {
         let root = TempDir::new().unwrap();
         let store = provision(&root.path().join("replaced-turn.sqlite")).await;
@@ -248,18 +248,20 @@ async fn a_turn_its_runtime_replacement_closed_clears_once_the_replacement_is_up
                 .await
                 .unwrap();
         }
-        store
-            .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+        let replacement =
+            |source: u32, target: u32, revision: i64, at_ms: i64| AgentRuntimeReplacementV1 {
                 schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
                 interaction_session_id: interaction_binding().interaction_session_id,
-                expected_binding_revision: 1,
-                source: runtime(1),
+                expected_binding_revision: revision,
+                source: runtime(source),
                 source_execution_profile: interaction_binding().execution_profile,
-                target: runtime(2),
+                target: runtime(target),
                 target_execution_profile: interaction_binding().execution_profile,
                 provider_conversation_ref: Some("conversation-1".into()),
-                replaced_at_ms: 160,
-            })
+                replaced_at_ms: at_ms,
+            };
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
             .await
             .unwrap();
 
@@ -271,15 +273,16 @@ async fn a_turn_its_runtime_replacement_closed_clears_once_the_replacement_is_up
         assert_eq!(failure.reason, AgentTurnFailureReasonV1::RuntimeReplaced);
         assert_eq!(failure.user_input.as_deref(), Some(intent.input.as_str()));
 
-        let replacement_event = |sequence, mutations| {
+        let on = |generation, sequence, mutations| {
             let mut event = provider_event(sequence, mutations);
-            event.event.runtime = runtime(2);
+            event.event.runtime = runtime(generation);
             event
         };
-        store
-            .apply_agent_provider_event(&replacement_event(1, vec![start_session("ready-2", 170)]))
+        let started = store
+            .apply_agent_provider_event(&on(2, 1, vec![start_session("ready-2", 170)]))
             .await
             .unwrap();
+        assert!(started.timeline_changed, "exit recorded: {exit_recorded}");
         let resumed = tail(&store).await;
         assert_eq!(
             resumed.latest_failure, None,
@@ -305,18 +308,25 @@ async fn a_turn_its_runtime_replacement_closed_clears_once_the_replacement_is_up
                 markdown,
             } if *markdown == intent.input
         )));
-
-        store
-            .apply_agent_provider_event(&replacement_event(
-                2,
-                vec![session_lifecycle(
-                    "replacement-exited",
-                    AgentTimelineLifecycleStateV1::SessionExited,
-                    180,
-                )],
-            ))
+        // The running session's start is not written twice.
+        let restarted = store
+            .apply_agent_provider_event(&on(2, 2, vec![start_session("ready-2-init", 175)]))
             .await
             .unwrap();
-        assert_eq!(tail(&store).await.latest_failure, Some(failure));
+        assert!(!restarted.timeline_changed);
+
+        // Another replacement with no turn open closes nothing, and the
+        // failure stays cleared before and after it comes up.
+        store
+            .replace_agent_interaction_runtime(&replacement(2, 3, 2, 180))
+            .await
+            .unwrap();
+        assert_eq!(tail(&store).await.latest_failure, None);
+        store
+            .apply_agent_provider_event(&on(3, 1, vec![start_session("ready-3", 190)]))
+            .await
+            .unwrap();
+        assert_eq!(tail(&store).await.latest_failure, None);
+        assert_eq!(tail(&store).await.rows.len(), resumed.rows.len());
     }
 }
