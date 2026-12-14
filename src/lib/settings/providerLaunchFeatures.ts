@@ -29,6 +29,23 @@ export function providerLaunchFeaturesTurnedOn(
 		.sort();
 }
 
+const FEATURE_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** A stored list of launch feature names, or undefined when it isn't one. */
+export function parseLaunchFeatureNames(value: unknown): string[] | undefined {
+	if (
+		!Array.isArray(value) ||
+		value.length > 32 ||
+		!value.every(
+			(name) => typeof name === "string" && FEATURE_NAME.test(name),
+		) ||
+		new Set(value).size !== value.length
+	) {
+		return undefined;
+	}
+	return [...value];
+}
+
 /** An SSH Agent's registration fields for the launch features it keeps;
  * nothing for other Agents or when none are on. */
 export function sshAgentLaunchFeatures(
