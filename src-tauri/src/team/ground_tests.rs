@@ -95,6 +95,16 @@ impl<'h> Script<'h> {
         self.uses += 1;
         self.host.then(opens(self.uses, ended));
     }
+
+    /// The host takes the next call, then it ends with no answer.
+    fn ends_unanswered(&mut self) {
+        self.uses += 1;
+        self.host.then(Step {
+            signs: true,
+            opened: open(self.uses),
+            ended: Err(dure_hub_client::HubClientError::ConnectionLost),
+        });
+    }
 }
 
 #[test]
@@ -112,7 +122,7 @@ fn a_direct_conversation_nothing_in_verifies_is_not_listed_nor_written_in() {
     script.then(page(&[]));
     let read = client.conversations(kept, None, 50).unwrap().document;
     assert!(read.items.is_empty(), "{:?}", read.items);
-    assert_eq!(read.unchecked, [ada.id.clone()]);
+    assert_eq!(read.unchecked, std::slice::from_ref(&ada.id));
     assert_eq!(read.unasked, 0);
     // The app keeps the host's word on it, for what a watch tells of it, but
     // nobody is led to write there on that word alone.
@@ -178,7 +188,7 @@ fn the_app_reads_a_bounded_number_of_pages_back_for_a_message_that_verifies() {
     host.seen();
     let read = client.conversations(kept, None, 50).unwrap().document;
     assert_eq!(ids(&read), ["dm-ada"]);
-    assert_eq!(read.unchecked, [kai.id.clone()]);
+    assert_eq!(read.unchecked, std::slice::from_ref(&kai.id));
     assert_eq!(read_back(&host).len(), GROUND_PAGES);
 }
 
@@ -366,4 +376,62 @@ fn a_watch_tells_of_a_direct_conversation_once_a_message_in_it_verifies() {
         seen_on_watch(&shown),
         ["conversation dm-kai", "dm-kai signed 1"]
     );
+}
+
+#[test]
+fn a_page_read_back_is_checked_no_further_than_was_asked() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let mut script = Script::after(&host, 1);
+    let ada = direct("dm-ada", 100);
+    script.then(listing(&[&ada]));
+    // Sixty where fifty were asked for: the newest fifty are checked, and the
+    // next page is asked for from before them.
+    let sixty = (41..=100)
+        .flat_map(|seq| changed(&organization, &ada, seq).into_iter().take(1))
+        .collect();
+    script.then(messages_on(sixty, true));
+    script.then(messages_on(Vec::new(), false));
+    let read = client.conversations(kept, None, 50).unwrap().document;
+    assert_eq!(read.unchecked, std::slice::from_ref(&ada.id));
+    assert_eq!(
+        read_back(&host),
+        [
+            json!(["dm-ada", "latest"]),
+            json!(["dm-ada", { "before": 51 }])
+        ]
+    );
+}
+
+#[test]
+fn a_read_back_the_host_does_not_answer_waits_and_one_it_answers_wrongly_counts() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let mut script = Script::after(&host, 1);
+    let [one, two] = ["dm-1", "dm-2"].map(|id| direct(id, 10));
+    // No answer: nothing more is read now, and both wait.
+    script.then(listing(&[&one, &two]));
+    script.ends_unanswered();
+    let read = client.conversations(kept, None, 50).unwrap().document;
+    assert!(read.unchecked.is_empty());
+    assert_eq!(read.unasked, 2);
+    assert_eq!(read_back(&host).len(), 1);
+
+    // An answer of another kind can't be read: that one holds something the
+    // app can't check, and the next is read all the same.
+    script.then(listing(&[&one, &two]));
+    script.then(answered(Answer::Granted(Vec::new())));
+    script.then(messages_on(changed(&organization, &two, 8), false));
+    let read = client.conversations(kept, None, 50).unwrap().document;
+    assert_eq!(read.unchecked, [one.id.clone(), two.id.clone()]);
+    assert_eq!(read.unasked, 0);
+
+    // Kept for the run, the one answered wrongly too.
+    host.seen();
+    script.then(listing(&[&one, &two]));
+    let read = client.conversations(kept, None, 50).unwrap().document;
+    assert_eq!(read.unchecked.len(), 2);
+    assert!(read_back(&host).is_empty(), "nothing read again");
 }

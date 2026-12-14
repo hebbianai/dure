@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use super::chained::{Body, Chained};
 use super::client::{ClientError, DeviceClient, Failed};
 use super::lock;
-use super::messages::Shown;
+use super::messages::{is_for, Shown};
 use super::pending::Own;
 use super::record::{Chain, HeldKey, Kept};
 
@@ -1270,6 +1270,9 @@ impl DeviceClient {
             .reset_chain(kept, Chain::Held)
             .map_err(ClientError::from)?;
         *memory = Memory::default();
+        drop(memory);
+        // What reading back found under the memory that went is read again.
+        self.forget_looked(kept);
         Ok(())
     }
 
@@ -1320,6 +1323,10 @@ impl DeviceClient {
         kept: &Kept,
         conversation: &Conversation,
     ) -> Result<bool, Failed> {
+        // Another two people's is none of this app's, whatever it holds.
+        if !is_for(conversation, &kept.joined().principal) {
+            return Ok(false);
+        }
         let memory = self.memory(kept)?;
         let mut memory = lock(&memory);
         memory

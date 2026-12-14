@@ -21,7 +21,7 @@ use dure_team::identity::Use;
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::held::{Asked, Page, Span};
 use super::lock;
-use super::messages::{numbers, Checked, Shown};
+use super::messages::{is_for, numbers, Checked, Shown};
 use super::record::Kept;
 use super::watch::WatchStop;
 
@@ -328,22 +328,36 @@ impl DeviceClient {
     }
 
     /// Of `items`, those this app has a ground for, or that are no direct
-    /// conversation (D0 8.3). A direct conversation without one is read back
-    /// for a message that verifies, at most [`GROUND_ASKS`] of them in one
-    /// listing and each once a run, until the host lists a newer message
-    /// there. A read that fails leaves the rest for a later listing. With
-    /// the most telling of what the host's counts said, when it was asked.
+    /// conversation (D0 8.3). Another two people's direct conversation is
+    /// left out and nothing is said of it. One of the person's without a
+    /// ground is read back for a message that verifies: at most
+    /// [`GROUND_ASKS`] in one listing, each once a run until the host lists a
+    /// newer message there, and none while the memory does not hold, since
+    /// it could learn nothing. With the most telling of what the host's
+    /// counts said, when it was asked.
     fn grounded(&self, kept: &Kept, items: Vec<Listed>) -> Result<(Grounded, Option<Use>), Failed> {
         let mut grounded = Grounded {
             items: Vec::with_capacity(items.len()),
             unchecked: Vec::new(),
             unasked: 0,
         };
+        let person = &kept.joined().principal;
+        let holds = self.memory_holds(kept)?;
         let mut said = None;
         let mut asks = GROUND_ASKS;
         for item in items {
             let conversation = &item.conversation;
-            if conversation.kind != ConversationKind::Dm || self.has_ground(kept, conversation)? {
+            if conversation.kind != ConversationKind::Dm {
+                grounded.items.push(item);
+                continue;
+            }
+            if !is_for(conversation, person) || !holds {
+                continue;
+            }
+            if self
+                .has_ground(kept, conversation)
+                .map_err(|failed| told_after(failed, said))?
+            {
                 grounded.items.push(item);
                 continue;
             }
@@ -358,22 +372,38 @@ impl DeviceClient {
                 }
                 None => {
                     asks -= 1;
-                    let looked = match self.look_for_ground(kept, conversation) {
-                        Ok(looked) => looked,
-                        Err(failed) => {
-                            said = heard(said, failed.key_use);
+                    let any = match self.look_for_ground(kept, conversation) {
+                        Ok(looked) => {
+                            said = heard(said, Some(looked.key_use));
+                            looked.document
+                        }
+                        // The host did not answer: it is not answering now,
+                        // and a later listing reads this one and the rest.
+                        Err(Failed {
+                            error: ClientError::Hub(_),
+                            key_use,
+                        }) => {
+                            said = heard(said, key_use);
                             asks = 0;
                             grounded.unasked += 1;
                             continue;
                         }
+                        // What it served can't be read: it holds something
+                        // this app can't check.
+                        Err(failed) => {
+                            said = heard(said, failed.key_use);
+                            true
+                        }
                     };
-                    said = heard(said, Some(looked.key_use));
-                    if self.has_ground(kept, conversation)? {
+                    if self
+                        .has_ground(kept, conversation)
+                        .map_err(|failed| told_after(failed, said))?
+                    {
                         grounded.items.push(item);
                         continue;
                     }
-                    self.note_looked(kept, conversation, looked.document);
-                    looked.document
+                    self.note_looked(kept, conversation, any);
+                    any
                 }
             };
             if any {
@@ -384,8 +414,9 @@ impl DeviceClient {
     }
 
     /// Reads `conversation` back from its newest message, at most
-    /// [`GROUND_PAGES`] pages, until a message there verifies: the memory then
-    /// holds its place. Says whether the host served any message.
+    /// [`GROUND_PAGES`] pages of [`MAX_PAGE_ITEMS`], until a message there
+    /// verifies: the memory then holds its place. Says whether the host
+    /// served any message.
     fn look_for_ground(
         &self,
         kept: &Kept,
@@ -394,10 +425,6 @@ impl DeviceClient {
         let mut range = Range::Latest;
         let mut any = false;
         let mut said = None;
-        let told = |failed: Failed, said: Option<Use>| match said {
-            Some(said) => told_too(failed, said),
-            None => failed,
-        };
         for _ in 0..GROUND_PAGES {
             let query = Query::Timeline {
                 conversation: conversation.id.clone(),
@@ -406,16 +433,25 @@ impl DeviceClient {
             };
             let page = self
                 .messages(kept, &[READ, SIGNATURES], &query)
-                .map_err(|failed| told(failed, said))?;
+                .map_err(|failed| told_after(failed, said))?;
             said = heard(said, Some(page.key_use));
-            let MessagePage { messages, more, .. } = page.document;
+            let MessagePage {
+                mut messages, more, ..
+            } = page.document;
             any |= !messages.is_empty();
+            // No more is checked than was asked for: what is past it is
+            // what the next page would read.
+            cut(&mut messages, MAX_PAGE_ITEMS, Keep::Newest);
             let lowest = messages.iter().map(|message| message.seq).min();
             let checked = self
                 .check_messages(kept, conversation, messages, None)
-                .map_err(|failed| told(failed, said))?;
+                .map_err(|failed| told_after(failed, said))?;
             said = heard(said, checked.key_use);
-            if !more || self.has_ground(kept, conversation)? {
+            if !more
+                || self
+                    .has_ground(kept, conversation)
+                    .map_err(|failed| told_after(failed, said))?
+            {
                 break;
             }
             match lowest {
@@ -435,6 +471,14 @@ impl DeviceClient {
         let all = lock(&self.home.conversations);
         let looked = *all.get(kept.id())?.looked.get(&conversation.id)?;
         (looked.last_seq == conversation.last_seq).then_some(looked)
+    }
+
+    /// Lets go of what reading back found, for every conversation of
+    /// `kept`: a memory begun again reads them again.
+    pub(super) fn forget_looked(&self, kept: &Kept) {
+        if let Some(known) = lock(&self.home.conversations).get_mut(kept.id()) {
+            known.looked.clear();
+        }
     }
 
     /// Keeps what reading `conversation` back found, beside the host's word on
@@ -819,7 +863,11 @@ impl DeviceClient {
         // before this page.
         let mut ungrounded = Vec::new();
         for (conversation, ..) in &held_in {
-            if conversation.kind == ConversationKind::Dm && !self.has_ground(kept, conversation)? {
+            if conversation.kind == ConversationKind::Dm
+                && !self
+                    .has_ground(kept, conversation)
+                    .map_err(|failed| told(failed, shown.key_use))?
+            {
                 ungrounded.push(conversation.id.clone());
             }
         }
@@ -866,10 +914,13 @@ impl DeviceClient {
         }
         // A conversation event awaiting a ground goes to the window once this
         // page gave one.
-        let mut told: Vec<ResourceId> = Vec::new();
+        let mut announced: Vec<ResourceId> = Vec::new();
         for (at, conversation) in awaiting {
-            if self.has_ground(kept, &conversation)? {
-                told.push(conversation.id.clone());
+            if self
+                .has_ground(kept, &conversation)
+                .map_err(|failed| told(failed, shown.key_use))?
+            {
+                announced.push(conversation.id.clone());
                 slots[at] = Some(ShownEvent::Other(Event::Conversation(conversation)));
             }
         }
@@ -893,13 +944,16 @@ impl DeviceClient {
             if ungrounded.contains(&conversation.id) {
                 // Still none: nothing of it reaches a window, an agent's post
                 // neither, nor is it a gap to read again.
-                if !self.has_ground(kept, &conversation)? {
+                if !self
+                    .has_ground(kept, &conversation)
+                    .map_err(|failed| told(failed, shown.key_use))?
+                {
                     shown.dropped += places.len();
                     continue;
                 }
                 let first = places.iter().map(|(at, _)| *at).min();
-                if let Some(first) = first.filter(|_| !told.contains(&conversation.id)) {
-                    told.push(conversation.id.clone());
+                if let Some(first) = first.filter(|_| !announced.contains(&conversation.id)) {
+                    announced.push(conversation.id.clone());
                     let event = Event::Conversation(conversation.clone());
                     before.push((first, ShownEvent::Other(event)));
                 }
@@ -1251,6 +1305,15 @@ pub(super) fn told_too(failed: Failed, said: Use) -> Failed {
     Failed {
         key_use: Some(most_telling(said, failed.key_use)),
         ..failed
+    }
+}
+
+/// A call that failed after the earlier ones of the same read said `said`,
+/// if any did.
+fn told_after(failed: Failed, said: Option<Use>) -> Failed {
+    match said {
+        Some(said) => told_too(failed, said),
+        None => failed,
     }
 }
 

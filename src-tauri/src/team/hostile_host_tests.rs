@@ -726,3 +726,139 @@ fn a_removal_an_owner_signed_wipes_the_members_app() {
         "left: {left:?}"
     );
 }
+
+/// A direct conversation is its two parties' alone (D0 8.3). A host lists Ada
+/// and Kai's to Zoe, with an unread message and a mention, serves her Ada's
+/// genuine words to Kai there, and tells her watch of both. None of it shows:
+/// it is not listed, so nothing of it is counted; her watch tells of neither,
+/// so nothing alerts; read there, a timeline or a thread shows nothing as
+/// signed; and nothing she writes there is sent.
+#[test]
+fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_shown() {
+    use dure_team::host::{Answer, Event, MessagePage, Reply};
+    let harbor = harbor();
+    let kai = device();
+    let kais = join_harbor(
+        &harbor.ada.client,
+        &kai.client,
+        "Kai",
+        &harbor.organization,
+        Vec::new(),
+    );
+    let open = Command::OpenDm {
+        with: kais.joined().principal.clone(),
+        via: harbor.plans.clone(),
+    };
+    let (opened, _) = harbor
+        .ada
+        .client
+        .send_change(&harbor.adas(), open, None, None, now_ms())
+        .unwrap();
+    let Reply::Conversation { id: theirs } = opened.document else {
+        panic!("a direct conversation: {:?}", opened.document);
+    };
+    post(&harbor.ada.client, &harbor.adas(), &theirs, "for Kai alone");
+    // As Ada's app is listed it, and shown her words there.
+    let adas = harbor.ada.client.conversations(&harbor.adas(), None, 50);
+    let of_theirs = |listed: &Listed| listed.conversation.id == theirs;
+    let listed = adas
+        .unwrap()
+        .document
+        .items
+        .into_iter()
+        .find(of_theirs)
+        .unwrap();
+    let read = harbor
+        .ada
+        .client
+        .timeline(&harbor.adas(), &theirs, Range::After(0), 50);
+    let words = message(read.unwrap().document.checked.shown.remove(0));
+    assert_eq!(words.body, "for Kai alone");
+
+    let item = json!(Listed {
+        unread: 1,
+        mentions: 1,
+        ..listed.clone()
+    });
+    let page = Answer::Messages(MessagePage {
+        messages: vec![words.clone()],
+        more: false,
+        following: None,
+    });
+    let served = json!({ "frame": "answer", "document": serde_json::to_value(page).unwrap() });
+    let posted: Arc<Mutex<usize>> = Arc::default();
+    let (sent, id) = (Arc::clone(&posted), theirs.clone());
+    let zoes_device = harbor.zoes().joined().device.clone();
+    harbor.host.tells(move |asked, honestly| {
+        if asked.by.id != zoes_device {
+            return vec![honestly()];
+        }
+        let there = asked.frame["document"]["conversation"] == json!(id);
+        match (asked.reads(), asked.does()) {
+            (Some("conversations"), _) => {
+                let mut frame = honestly();
+                let items = frame.pointer_mut("/document/with/items").unwrap();
+                items.as_array_mut().unwrap().push(item.clone());
+                vec![frame]
+            }
+            (Some("timeline" | "thread"), _) if there => vec![served.clone()],
+            (_, Some("post")) => {
+                *lock(&sent) += 1;
+                vec![honestly()]
+            }
+            _ => vec![honestly()],
+        }
+    });
+
+    let zoe = &harbor.zoe.client;
+    let kept = harbor.zoes();
+    let read = zoe.conversations(&kept, None, 50).unwrap().document;
+    let ids: Vec<&ResourceId> = read
+        .items
+        .iter()
+        .map(|listed| &listed.conversation.id)
+        .collect();
+    assert!(!ids.contains(&&theirs), "{ids:?}");
+    assert!(
+        read.unchecked.is_empty() && read.unasked == 0,
+        "not Zoe's to be told of"
+    );
+
+    let events = vec![
+        Event::Conversation(listed.conversation.clone()),
+        Event::Posted(words.clone()),
+    ];
+    let shown = zoe
+        .check_events(&kept, events, &super::watch::WatchStop::default())
+        .unwrap();
+    assert!(shown.events.is_empty(), "{:?}", shown.events);
+
+    let read = zoe
+        .timeline(&kept, &theirs, Range::Latest, 50)
+        .unwrap()
+        .document;
+    assert!(read.checked.shown.is_empty(), "{:?}", read.checked.shown);
+    let read = zoe
+        .thread(&kept, &theirs, words.seq, Range::Latest, 50)
+        .unwrap()
+        .document;
+    assert!(read.checked.shown.is_empty(), "{:?}", read.checked.shown);
+    assert!(
+        !matches!(read.root, Some(super::reading::RootShown::Checked(_))),
+        "{:?}",
+        read.root
+    );
+
+    let command = Command::Post {
+        conversation: theirs.clone(),
+        thread: None,
+        body: "hello, Ada".into(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: fresh_client_id().unwrap(),
+        signed: None,
+    };
+    let wrote = zoe.send_change(&kept, command, None, None, now_ms());
+    assert_eq!(wrote.unwrap_err().error, ClientError::Unsignable);
+    assert_eq!(*lock(&posted), 0, "nothing was sent");
+}
