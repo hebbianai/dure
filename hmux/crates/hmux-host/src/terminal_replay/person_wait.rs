@@ -115,8 +115,64 @@ impl TerminalReplay {
         {
             self.attention_input_since_raised = false;
         }
+        let mut published = published;
+        if let Some(request) = published.approval_request.as_mut() {
+            request.dialog_name = self.offered_dialog_name(observed);
+        }
         self.published_agent_runtime_state = Some(published.clone());
         Some(published)
+    }
+
+    /// The dialog a published approval names, over which surfaces offer its
+    /// answers: its request's, only while that takes an answer from outside
+    /// the terminal (`answerable_dialog`). While the program is in the middle
+    /// of an update, the name stays as it was published.
+    fn offered_dialog_name(&self, observed: &AgentRuntimeStateProjection) -> Option<String> {
+        let named = observed.approval_request.as_ref()?.dialog_name.as_ref()?;
+        if self.synchronized_update.is_open() {
+            return self
+                .published_agent_runtime_state
+                .as_ref()?
+                .approval_request
+                .as_ref()?
+                .dialog_name
+                .clone()
+                .filter(|published| published == named);
+        }
+        self.answerable_dialog()
+            .filter(|dialog| &dialog.name == named)
+            .map(|dialog| dialog.name.clone())
+    }
+
+    /// Whether the approval's dialog, published without a name, now takes an
+    /// answer: the program drew it whole after it reported it open. Output
+    /// can only bring the name, as a frame drawn in several reads never shows
+    /// a whole dialog it does not have; it goes on the poll or with what the
+    /// program or the provider reports.
+    pub(super) fn offered_dialog_appears(&self) -> bool {
+        let published = self
+            .published_agent_runtime_state
+            .as_ref()
+            .and_then(|published| published.approval_request.as_ref());
+        published.is_some_and(|request| request.dialog_name.is_none())
+            && self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|observed| self.offered_dialog_name(observed).is_some())
+    }
+
+    /// Whether publishing now would name another dialog, or none, for the
+    /// approval than was published.
+    pub(super) fn offered_dialog_changes(&self) -> bool {
+        let Some(observed) = self.agent_runtime_state.as_ref() else {
+            return false;
+        };
+        let published = self
+            .published_agent_runtime_state
+            .as_ref()
+            .and_then(|published| published.approval_request.as_ref())
+            .and_then(|request| request.dialog_name.clone());
+        observed.approval_request.is_some() && self.offered_dialog_name(observed) != published
     }
 
     /// Whether publishing at `now` would raise a wait, end it, or raise it

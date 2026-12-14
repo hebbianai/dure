@@ -27,6 +27,8 @@
 //! terminal's cursor stands on the pointer, where the dialog takes its keys.
 //! Whatever is cut, scrolled, half drawn or worded otherwise is not the
 //! dialog: its answer is refused, and the person gives it in the terminal.
+//! So is a dialog that counts more requests waiting (`1 of 3`) than the Host
+//! knows of: the answer might go to one it does not know.
 use super::line_reading::RowCell;
 use crate::local_protocol::AgentApprovalDialogDrawing;
 
@@ -45,24 +47,31 @@ const GUTTER_COLUMNS: usize = 2;
 const OPTION_INDENT: usize = 6;
 
 /// Whether `rows`, the live screen with its cursor at `cursor` (row, column),
-/// shows `dialog` whole, untouched and taking the keys.
+/// shows `dialog` whole, untouched and taking the keys, with no more requests
+/// waiting than `known` (any number when `None`).
 pub(super) fn takes_keys(
     dialog: &AgentApprovalDialogDrawing,
     rows: &[Vec<RowCell>],
     cursor: (u16, u16),
+    known: Option<usize>,
 ) -> bool {
     let rows: Vec<Row> = rows.iter().map(|cells| Row::new(cells)).collect();
     let cursor = (usize::from(cursor.0), usize::from(cursor.1));
-    find(dialog, &rows, cursor).is_some()
+    find(dialog, &rows, cursor).is_some_and(|waiting| known.is_none_or(|known| waiting <= known))
 }
 
-fn find(dialog: &AgentApprovalDialogDrawing, rows: &[Row], cursor: (usize, usize)) -> Option<()> {
+/// How many requests wait, by the dialog's count, when the screen shows it.
+fn find(
+    dialog: &AgentApprovalDialogDrawing,
+    rows: &[Row],
+    cursor: (usize, usize),
+) -> Option<usize> {
     let top = rows.iter().rposition(|row| row.is_rule(TOP_RULE))?;
     let mut parts = rows[top + 1..].splitn(3, |row| row.is_rule(REQUEST_RULE));
     let (head, request, asks) = (parts.next()?, parts.next()?, parts.next()?);
 
     let (title, under) = head.split_first()?;
-    let title = without_count(title.text_after(INDENT)?);
+    let (title, waiting) = without_count(title.text_after(INDENT)?);
     let under = without_blank_end(under);
     let is_titled = dialog.titles.contains(&title);
     let is_about_it = dialog.subjects.is_empty()
@@ -95,22 +104,23 @@ fn find(dialog: &AgentApprovalDialogDrawing, rows: &[Row], cursor: (usize, usize
     let is_hinted = unspaced(without_blank_end(hints))?
         .split('·')
         .any(|shown| shown == hint);
-    (is_asked && is_untouched && is_hinted && pointer == cursor).then_some(())
+    (is_asked && is_untouched && is_hinted && pointer == cursor).then_some(waiting)
 }
 
 /// `title` without the count of the dialogs that wait (`1 of 2`), which stands
-/// apart at the end of its row when there are more.
-fn without_count(title: String) -> String {
-    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    title
-        .rsplit_once("  ")
-        .filter(|(_, count)| {
-            count
-                .split_once(" of ")
-                .is_some_and(|(at, all)| is_number(at) && is_number(all))
-        })
-        .map(|(title, _)| title.trim_end().to_owned())
-        .unwrap_or(title)
+/// apart at the end of its row when there are more, and how many wait.
+fn without_count(title: String) -> (String, usize) {
+    let number = |text: &str| {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<usize>().ok())
+            .flatten()
+    };
+    let counted = title.rsplit_once("  ").and_then(|(title, count)| {
+        let (at, all) = count.split_once(" of ")?;
+        number(at)?;
+        Some((title.trim_end().to_owned(), number(all)?))
+    });
+    counted.unwrap_or((title, 1))
 }
 
 /// What follows the options after the first, which stand numbered on their

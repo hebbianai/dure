@@ -18,6 +18,7 @@ export const MACOS_EVERYWHERE_LABEL = "ci: macos on every pull request";
 export const MACOS_MODULE_FILES = Object.freeze([
   "crates/dure-app/control-plane/tests/support/native_process_sample.rs",
   "crates/dure-app/control-plane/tests/support/process_cpu_contract.rs",
+  "crates/dure-app/presence/src/macos.rs",
   "hmux/crates/hmux-client/src/legacy_terminate/platform.rs",
   "src-tauri/src/accounts.rs",
   "src-tauri/src/app_bundle_location.rs",
@@ -32,7 +33,6 @@ export const MACOS_MODULE_FILES = Object.freeze([
   "src-tauri/src/share.rs",
   "src-tauri/src/shell_corner.rs",
   "src-tauri/src/team/keystore.rs",
-  "src-tauri/src/team/presence_macos.rs",
   "src-tauri/src/traffic_lights.rs",
   "src-tauri/src/window_resize.rs",
 ]);
