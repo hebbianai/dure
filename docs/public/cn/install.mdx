@@ -40,9 +40,9 @@ Dure 有自己的更新流程（见下文），因此普通的 `brew upgrade` �
 
 Linux 版 Dure 是面向 glibc 2.35 及以上的 x86_64、arm64 计算机（如 Ubuntu 22.04 及以上、Debian 12）的公开测试版。每个版本都为两种架构提供 Debian 软件包和 AppImage。
 
-1. 打开 Dure 的[版本发布页](https://github.com/hebbianai/dure/releases)，在最新的版本下载适合你电脑的文件。运行 `uname -m` 会显示 `x86_64` 或 `aarch64`。
-   - x86_64：`Dure_<version>_amd64.deb` 或 `Dure_<version>_amd64.AppImage`
-   - arm64：`Dure_<version>_arm64.deb` 或 `Dure_<version>_aarch64.AppImage`
+1. 下载适合你电脑的文件。运行 `uname -m` 会显示 `x86_64` 或 `aarch64`。以下链接始终下载最新版本；所有文件都在 Dure 的[版本发布页](https://github.com/hebbianai/dure/releases)。
+   - x86_64：[Debian 软件包](https://www.dureai.dev/download/linux/x86_64/deb/) 或 [AppImage](https://www.dureai.dev/download/linux/x86_64/appimage/)
+   - arm64（`aarch64`）：[Debian 软件包](https://www.dureai.dev/download/linux/arm64/deb/) 或 [AppImage](https://www.dureai.dev/download/linux/arm64/appimage/)
 2. 安装。
    - **Debian 软件包**（Ubuntu、Debian 及基于它们的发行版）：在下载文件夹中运行 `sudo apt install ./Dure_<version>_amd64.deb`，文件名换成你下载的文件。然后从应用程序菜单打开 **Dure**，或运行 `dure-desktop`。
    - **AppImage**（其他发行版）：移到你自己拥有的文件夹，如 `~/Applications`，用 `chmod +x` 赋予执行权限后打开。它需要 FUSE 3（`fusermount3`）以及桌面发行版自带的 GTK 和图形库。

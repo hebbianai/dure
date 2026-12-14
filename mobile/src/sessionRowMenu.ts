@@ -82,17 +82,18 @@ export function renderSessionRowMenu(
   host.append(liftedRow(model), card);
 
   /**
-   * Ask [`placeRowMenu`] where the card goes, with the height it actually has.
+   * Ask [`placeRowMenu`] where the card goes, with the size it actually has.
    *
    * Twice, because a detached card measures zero: this returns the host before
    * the caller has put it anywhere, so the first pass has nothing to measure
    * and the second — a microtask later, once the caller has appended it — has
    * the laid-out card. In jsdom both passes read zero, because jsdom lays
-   * nothing out; the real height only exists on a device, and the placement
-   * function is what keeps a card of any height on the screen.
+   * nothing out; the real size only exists on a device, and the placement
+   * function is what keeps a card of any size on the screen.
    */
   const place = (): void => {
-    const placement = placeRowMenu(model.anchor, card.offsetHeight, viewportOf(host));
+    const size = { width: card.offsetWidth, height: card.offsetHeight };
+    const placement = placeRowMenu(model.anchor, size, viewportOf(host));
     card.style.top = `${placement.top}px`;
     card.style.left = `${placement.left}px`;
     card.classList.toggle("row-menu__card--above", placement.above);

@@ -149,20 +149,33 @@ async fn seed_dispatch_stop(
 }
 
 async fn seed_native_dispatch_stop(state: &ServiceState, root: &TempDir) -> DispatchStopSeed {
-    seed_native_dispatch_stop_with_outcome(state, root, SpawnOutcome::Succeeded).await
+    seed_native_dispatch_stop_with_outcome(
+        state,
+        root,
+        SpawnOutcome::Succeeded,
+        Some("dispatch-conversation-current"),
+    )
+    .await
 }
 
 async fn seed_retryable_native_dispatch_stop(
     state: &ServiceState,
     root: &TempDir,
 ) -> DispatchStopSeed {
-    seed_native_dispatch_stop_with_outcome(state, root, SpawnOutcome::PromptRetryRequired).await
+    seed_native_dispatch_stop_with_outcome(
+        state,
+        root,
+        SpawnOutcome::PromptRetryRequired,
+        Some("dispatch-conversation-current"),
+    )
+    .await
 }
 
 async fn seed_native_dispatch_stop_with_outcome(
     state: &ServiceState,
     root: &TempDir,
     outcome: SpawnOutcome,
+    provider_conversation_id: Option<&str>,
 ) -> DispatchStopSeed {
     let agent_id = AgentIdV1::new("dispatch-agent").unwrap();
     let provider_id = ProviderIdV1::new("codex").unwrap();
@@ -183,7 +196,7 @@ async fn seed_native_dispatch_stop_with_outcome(
             agent_id,
             runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
             session_id: "worker-session-rehosted".into(),
-            provider_conversation_id: Some("dispatch-conversation-current".into()),
+            provider_conversation_id: provider_conversation_id.map(Into::into),
             credential_reference_id: None,
             binding_generation: 2,
             bound_at_ms: 80,
@@ -1343,6 +1356,89 @@ async fn retired_native_runtime_converges_past_a_stale_active_dispatch() {
     assert_eq!(applied["receipt"]["state"]["status"], "succeeded");
     assert_eq!(runtime_close_count(&state, &seed.agent_id).await, 1);
     assert!(!seed.checkout.exists());
+}
+
+/// No app presented this Terminal Run, so its binding never learned the
+/// conversation its Host verified. The stop asks the exact Session's Host
+/// before it freezes the source, and the stopped Agent keeps the conversation
+/// that `dure runs resume` offers to continue.
+#[tokio::test]
+async fn dispatch_stop_keeps_the_conversation_the_exact_host_names() {
+    let (root, state, _, _) = fixture(Vec::new()).await;
+    let seed =
+        seed_native_dispatch_stop_with_outcome(&state, &root, SpawnOutcome::Succeeded, None).await;
+    retire_native_runtime(&state, seed.current_session.as_ref().unwrap());
+    let descriptor = state
+        .hmux_identity
+        .discovery_root
+        .join("current-session.json");
+    let mut session: Value = serde_json::from_slice(&fs::read(&descriptor).unwrap()).unwrap();
+    session["output_seq"] = json!("0");
+    session["providerConversationIdentity"] = json!({
+        "session_id": session["session_id"],
+        "workspace_id": session["workspace_id"],
+        "runner_principal": session["runner_principal"],
+        "runner_instance": session["runner_instance"],
+        "channel_epoch": session["channel_epoch"],
+        "host_instance_id": session["host_instance_id"],
+        "terminal_epoch": session["terminal_epoch"],
+        "provider_id": session["provider_id"],
+        "conversation_id": "dispatch-conversation-host",
+    });
+    fs::write(&descriptor, serde_json::to_vec(&session).unwrap()).unwrap();
+
+    let preview = preview_stop(
+        &state,
+        "dispatch-stop-learns-conversation",
+        &seed.spawn_operation_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        state
+            .store
+            .agent_checkpoint_binding_authority(&seed.agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .provider_conversation_id
+            .as_deref(),
+        Some("dispatch-conversation-host")
+    );
+    // The provider exits with the stop; the frozen source keeps what it ran.
+    session["lifecycle"] = json!("exited");
+    session["health"] = json!("exited");
+    session["providerConversationIdentity"] = Value::Null;
+    fs::write(&descriptor, serde_json::to_vec(&session).unwrap()).unwrap();
+    let applied = call_dispatch_stop(
+        &state,
+        "dispatch-stop-learns-conversation-apply",
+        "dispatch.stop.apply",
+        apply_body(&preview),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied["receipt"]["state"]["status"], "succeeded");
+
+    let observed = serde_json::to_value(
+        agent_runtime_transition_apply::inspect_projection(
+            &state,
+            agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+                schema_version: 1,
+                agent_id: seed.agent_id.clone(),
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(observed["state"], "closed", "{observed}");
+    assert_eq!(observed["closedBy"], "agent_removal", "{observed}");
+    assert_eq!(
+        observed["providerConversationRef"], "dispatch-conversation-host",
+        "{observed}"
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,9 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+
+use hmux_local_platform::transport::TransportInterrupt;
+use hmux_local_platform::transport::fd::SelfPipe;
 
 const MAX_PENDING_REPLIES: usize = 64 * 1024;
 /// What one PTY read takes at most.
@@ -88,7 +91,68 @@ impl PtyIo {
     }
 }
 
-pub(super) fn try_lock_input(mutex: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
+/// Serializes whole input frames and wakes the output loop when one ends.
+/// The output loop, which otherwise sleeps in `poll` until the provider
+/// writes, writes terminal replies only while no frame runs, and a frame can
+/// leave replies behind: the ones generated while it ran, or the part of its
+/// own flush the PTY did not take.
+pub(super) struct InputSerial {
+    frames: Mutex<()>,
+    output_wake: Arc<SelfPipe>,
+}
+
+/// One input frame, or another hold on input outside the output loop.
+pub(super) struct InputFrame<'a> {
+    frame: Option<MutexGuard<'a, ()>>,
+    output_wake: &'a SelfPipe,
+}
+
+impl Drop for InputFrame<'_> {
+    fn drop(&mut self) {
+        // Free the frame before the wake, so the woken loop can take it.
+        drop(self.frame.take());
+        self.output_wake.interrupt();
+    }
+}
+
+impl InputSerial {
+    pub(super) fn new() -> io::Result<Self> {
+        Ok(Self {
+            frames: Mutex::new(()),
+            output_wake: SelfPipe::new()?,
+        })
+    }
+
+    pub(super) fn lock(&self, operation: &str) -> InputFrame<'_> {
+        self.frame(super::lock_pty_writer_preserving_liveness(
+            &self.frames,
+            operation,
+        ))
+    }
+
+    pub(super) fn try_lock(&self) -> Option<InputFrame<'_>> {
+        try_lock_input(&self.frames).map(|frame| self.frame(frame))
+    }
+
+    /// The output loop's own hold, whose end has nobody to wake.
+    pub(super) fn try_lock_for_output(&self) -> Option<MutexGuard<'_, ()>> {
+        try_lock_input(&self.frames)
+    }
+
+    /// What the output loop polls beside the PTY.
+    pub(super) fn output_wake(&self) -> &SelfPipe {
+        &self.output_wake
+    }
+
+    fn frame<'a>(&'a self, frame: MutexGuard<'a, ()>) -> InputFrame<'a> {
+        InputFrame {
+            frame: Some(frame),
+            output_wake: &self.output_wake,
+        }
+    }
+}
+
+fn try_lock_input(mutex: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
     match mutex.try_lock() {
         Ok(guard) => Some(guard),
         Err(TryLockError::WouldBlock) => None,
@@ -168,5 +232,57 @@ mod tests {
         budget.store(MAX_PENDING_REPLIES, Ordering::Release);
         assert!(io.flush_replies().unwrap());
         assert_eq!(*written.lock().unwrap(), first);
+    }
+
+    fn raised(wake: &SelfPipe, timeout_ms: libc::c_int) -> bool {
+        let mut descriptor = libc::pollfd {
+            fd: wake.read_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: descriptor points to one initialized pollfd for the call.
+        let ready = unsafe { libc::poll(&mut descriptor, 1, timeout_ms) };
+        assert!(ready >= 0, "poll the output wake");
+        ready > 0
+    }
+
+    #[test]
+    fn every_end_of_input_outside_the_output_loop_wakes_it() {
+        let serial = InputSerial::new().unwrap();
+
+        drop(serial.lock("test frame"));
+        assert!(raised(serial.output_wake(), 0));
+        serial.output_wake().clear();
+
+        drop(serial.try_lock().expect("a free serial admits a frame"));
+        assert!(raised(serial.output_wake(), 0));
+        serial.output_wake().clear();
+
+        drop(serial.try_lock_for_output());
+        assert!(
+            !raised(serial.output_wake(), 0),
+            "the output loop's own hold must not wake it"
+        );
+    }
+
+    #[test]
+    fn a_frame_end_wakes_an_output_loop_polling_for_it_to_a_free_input_lock() {
+        let serial = Arc::new(InputSerial::new().unwrap());
+        let frame = serial.lock("test frame");
+        let output_loop = {
+            let serial = Arc::clone(&serial);
+            std::thread::spawn(move || {
+                let woken = raised(serial.output_wake(), 5_000);
+                serial.output_wake().clear();
+                woken && serial.try_lock_for_output().is_some()
+            })
+        };
+
+        drop(frame);
+
+        assert!(
+            output_loop.join().unwrap(),
+            "the polling loop was not woken to a free input lock"
+        );
     }
 }

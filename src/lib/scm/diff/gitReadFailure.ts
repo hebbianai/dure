@@ -38,9 +38,23 @@ function isGitReadFailure(code: string): code is GitReadFailure {
 /** Found anywhere in the text: a backend caller may prefix its own context. */
 const TOKEN = /\bgit_read:([a-z_]+)/;
 
+/** The SSH route's own ceilings (`src-tauri/src/ssh/exec.rs`). For a read on
+ *  an SSH Host they are the same facts as the local reader's, so they read
+ *  the same. */
+const SSH_EXEC_TOKEN = /\bssh_exec_[a-z_]+/;
+const SSH_EXEC_FAILURES: ReadonlyMap<string, GitReadFailure> = new Map<
+	string,
+	GitReadFailure
+>([
+	["ssh_exec_output_limit", "output_too_large"],
+	["ssh_exec_timeout", "timed_out"],
+]);
+
 export function gitReadFailureOf(error: unknown): GitReadFailure | null {
-	const code = TOKEN.exec(errorText(error))?.[1];
-	return code !== undefined && isGitReadFailure(code) ? code : null;
+	const text = errorText(error);
+	const code = TOKEN.exec(text)?.[1];
+	if (code !== undefined && isGitReadFailure(code)) return code;
+	return SSH_EXEC_FAILURES.get(SSH_EXEC_TOKEN.exec(text)?.[0] ?? "") ?? null;
 }
 
 /** For a screen with room for a detail line (the diff pane). */

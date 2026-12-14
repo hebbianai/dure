@@ -1687,7 +1687,7 @@ esac
       JSON.stringify({ agents: [{ name: "codex-1", sessionId: "sess-xyz", project: "p" }] }),
     );
     const environment = colorCapableEnvironment({ HOME: home });
-    for (const key of ["HEBBIAN_SESSION", "HEBBIAN_AGENT", "HMUX_SESSION_ID"]) {
+    for (const key of ["HEBBIAN_SESSION", "HEBBIAN_AGENT", "HMUX_SESSION_ID", "DURE_AGENT_ID"]) {
       delete environment[key];
     }
     // A managed Hmux runtime provides only the provider-neutral session identity.
@@ -1704,7 +1704,7 @@ esac
   it("fails self-resolution when no session env is present at all", async () => {
     const { home } = isolatedHome("hebbian-cli-noself-");
     const environment = isolatedEnvironment({ HOME: home });
-    for (const key of ["HEBBIAN_SESSION", "HEBBIAN_AGENT", "HMUX_SESSION_ID"]) {
+    for (const key of ["HEBBIAN_SESSION", "HEBBIAN_AGENT", "HMUX_SESSION_ID", "DURE_AGENT_ID"]) {
       delete environment[key];
     }
     const result = await runCli(["whoami", "--json"], environment);
