@@ -6,6 +6,7 @@ import {
   readBackendSshCatalog,
   selectBackendSshMaterial,
 } from "./backend-ssh-material.mjs";
+import { readBackendSshRoute } from "./backend-ssh-routes.mjs";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
 
 export const BACKEND_SSH_REFERENCES_SCHEMA_VERSION = 1;
@@ -141,6 +142,9 @@ function resolveCompatibilityReferences({ auth, profileId }, environment) {
   return resolved;
 }
 
+/** What this computer connects an SSH profile with: `pin()` snapshots its
+ * known_hosts and key for one connection, and `route` is the SSH config alias
+ * the profile follows, which only the profile catalog's own Dure home holds. */
 export function resolveBackendSshReferencesFromEnvironment(
   { auth, profileId, trust },
   environment = process.env,
@@ -165,5 +169,9 @@ export function resolveBackendSshReferencesFromEnvironment(
   const selected =
     catalogResolved ??
     resolveCompatibilityReferences({ auth, profileId, trust }, environment);
-  return Object.freeze({ pin: () => pinBackendSshMaterial(selected) });
+  const route = catalogResolved && readBackendSshRoute(profileId, environment);
+  return Object.freeze({
+    pin: () => pinBackendSshMaterial(selected),
+    ...(route ? { route } : {}),
+  });
 }

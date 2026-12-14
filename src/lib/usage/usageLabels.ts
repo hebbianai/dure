@@ -155,7 +155,7 @@ export function resetWindowView(
 	reset: ResetWindow,
 	nowSec: number,
 	language: Lang,
-	fallbackName = t("usage.limit.separateModel"),
+	fallbackName = t("usage.limit.another"),
 ): { label: string; time: string } {
 	return {
 		label: reset.general

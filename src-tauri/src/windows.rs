@@ -302,6 +302,12 @@ pub fn run() {
     crate::ssh::accepted::make_record_at_start();
     let mut context = tauri::generate_context!();
     crate::worktree_release::apply(&mut context).expect("invalid worktree release profile");
+    // Before any service, as on Unix: the Dure folder's one owner makes it
+    // this account's, or refuses a folder another account owns.
+    if let Err(error) = crate::app_channel::current() {
+        eprintln!("[app-startup] app_channel_ownership_unavailable: {error}");
+        return;
+    }
     let app = tauri::Builder::default()
         .manage(std::sync::Arc::new(
             crate::windows_hmux::WindowsHmuxState::default(),

@@ -33,6 +33,19 @@ import {
 const modulePath = fileURLToPath(
   new URL("../cli/lib/backend-transport.mjs", import.meta.url),
 );
+// The fixed options the app's backend client (crates/dure-app/backend-client
+// ssh.rs) passes as well.
+const sharedSshOptions = JSON.parse(
+  readFileSync(
+    fileURLToPath(
+      new URL(
+        "../crates/dure-app/backend-client/testdata/profile-ssh-options.json",
+        import.meta.url,
+      ),
+    ),
+    "utf8",
+  ),
+).options;
 const temporaryRoots = [];
 
 describe("backend capability contract", () => {
@@ -425,16 +438,14 @@ describe("Dure backend profile transport", () => {
       },
     );
 
-    expect(observedArgv).toContain("BatchMode=yes");
-    expect(observedArgv).toContain("StrictHostKeyChecking=yes");
-    expect(observedArgv).toContain("PasswordAuthentication=no");
-    // Only the profile's own known_hosts file vouches for the host key, and
-    // nothing is written to it.
-    expect(observedArgv.slice(0, 3)).toEqual(["ssh", "-F", "/dev/null"]);
-    expect(observedArgv).toContain("GlobalKnownHostsFile=/dev/null");
-    expect(observedArgv).toContain("VerifyHostKeyDNS=no");
-    expect(observedArgv).toContain("CheckHostIP=no");
-    expect(observedArgv).toContain("UpdateHostKeys=no");
+    const fixed = [
+      "ssh",
+      "-F",
+      "/dev/null",
+      "-T",
+      ...sharedSshOptions.flatMap((option) => ["-o", option]),
+    ];
+    expect(observedArgv.slice(0, fixed.length)).toEqual(fixed);
     expect(observedArgv).toContain("127.0.0.1:4681");
     expect(observedArgv.at(-1)).toBe("build.example.test");
     expect(JSON.stringify(observedArgv)).not.toContain(

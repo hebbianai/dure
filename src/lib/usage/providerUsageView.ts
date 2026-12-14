@@ -168,7 +168,7 @@ interface ClaudeFacts {
 	snapshot: ClaudeUsageSnapshot | undefined;
 	/** The limits came from the account usage check, not the statusLine. */
 	fromCheck: boolean;
-	/** The check reads the account again only once it is next used. */
+	/** The check reads the account again only once its login is renewed. */
 	unchecked: UncheckedUsage | null;
 	usage: ProviderUsage;
 	usedTokens: number;
@@ -233,7 +233,7 @@ function claudeTip(facts: ClaudeFacts): string {
 		headline,
 		...separateLimitTipLines(
 			facts.separateMeters,
-			t("usage.limit.separateModel"),
+			t("usage.limit.another"),
 		),
 		t("usage.tokens.breakdown", {
 			input: fmtTokens(usage.input),
@@ -301,7 +301,7 @@ function claudeLimits(
 			nowSec,
 			weekdayResetLabel(usage.weeklyResetsAt, nowSec, language),
 		),
-		...separateLimitRows(facts.separateMeters, t("usage.limit.separateModel")),
+		...separateLimitRows(facts.separateMeters, t("usage.limit.another")),
 		...claudeResetRows(facts, nowSec, language),
 	];
 }

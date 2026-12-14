@@ -97,7 +97,8 @@ impl WindowsTokenFacts {
     }
 }
 
-/// Owner/System-only protected DACL shared by discovery files and named pipes.
+/// Owner/System-only protected DACL shared by discovery files, their folders
+/// and named pipes.
 ///
 /// Keeping the SDDL in one place is security-relevant: a carrier and the
 /// manifest that names it must expose the same user boundary, rather than two
@@ -106,8 +107,19 @@ pub(crate) struct PrivateSecurityDescriptor(PSECURITY_DESCRIPTOR);
 
 impl PrivateSecurityDescriptor {
     pub(crate) fn new() -> Result<Self, WindowsSecurityError> {
+        Self::with_inheritance("")
+    }
+
+    /// For a folder: the same two entries, also inherited (`OICI`) by what
+    /// is made inside it without a descriptor of its own, so a file another
+    /// writer creates there is the owner's and SYSTEM's alone too.
+    pub(crate) fn for_directories() -> Result<Self, WindowsSecurityError> {
+        Self::with_inheritance("OICI")
+    }
+
+    fn with_inheritance(flags: &str) -> Result<Self, WindowsSecurityError> {
         let sid = current_process_sid()?.to_string()?;
-        let sddl = format!("O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)");
+        let sddl = format!("O:{sid}D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)");
         let mut encoded = sddl.encode_utf16().collect::<Vec<_>>();
         encoded.push(0);
         let mut descriptor = null_mut();
