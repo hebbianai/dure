@@ -87,8 +87,7 @@ const REFUSALS = {
   client_link_request_invalid: () => ["profile_messages_request_invalid",
     "This computer's backend refused the request as malformed. Update Dure on this computer. Nothing was changed."],
   client_link_key_unavailable: () => ["profile_messages_key_unavailable",
-    "This computer's backend can't read or make the key it seals consent with; on a Mac, the login keychain " +
-    "may be locked. Nothing was changed."],
+    "This computer's backend can't read or keep the key it seals consent with. Nothing was changed."],
   client_link_store_failed: () => ["profile_messages_store_failed",
     "This computer's backend couldn't read or record the consent. Nothing was changed."],
 };
