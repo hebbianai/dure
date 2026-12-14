@@ -9,7 +9,11 @@ import {
 	newestMarks,
 	startChatAlertCatchUp,
 } from "@/lib/team/chatAlertCatchUp";
-import { readAlertMarks, writeAlertMarks } from "@/lib/team/chatAlertMarks";
+import {
+	type KeptAlertMarks,
+	readAlertMarks,
+	writeAlertMarks,
+} from "@/lib/team/chatAlertMarks";
 import {
 	createChatAlertNotifier,
 	GATHER_MS,
@@ -228,7 +232,7 @@ function harness(
 		),
 		sends: vi.fn(async () => true),
 		wanted: vi.fn(() => true),
-		stored: vi.fn((): ReadonlyMap<string, number> | undefined => undefined),
+		stored: vi.fn((): KeptAlertMarks | undefined => undefined),
 		prune: vi.fn(),
 		notifier: { marks: vi.fn(() => new Map()), catchUp: vi.fn() },
 		...overrides,
@@ -245,6 +249,10 @@ function harness(
 }
 
 const settled = () => vi.advanceTimersByTimeAsync(0);
+const kept = (...marks: [string, number][]): KeptAlertMarks => ({
+	marks: new Map(marks),
+	alerted: [],
+});
 const none = { messages: 0, conversations: 0 };
 
 describe("startChatAlertCatchUp", () => {
@@ -263,6 +271,7 @@ describe("startChatAlertCatchUp", () => {
 			[],
 			none,
 			new Map([["dm-ray", 9]]),
+			new Map(),
 		);
 		expect(ports.prune).toHaveBeenCalledWith(new Set(["studio"]));
 	});
@@ -270,7 +279,7 @@ describe("startChatAlertCatchUp", () => {
 	it("reads what came past the marks and alerts it by the live rule", async () => {
 		const { ports, pages } = harness(
 			[listed(dm("dm-ray", 9, 3), dm("dm-zoe", 6, 2))],
-			{ stored: vi.fn(() => new Map([["dm-ray", 5]])) },
+			{ stored: vi.fn(() => kept(["dm-ray", 5])) },
 		);
 		pages.set("dm-ray", page(...from(4, 9)));
 		await settled();
@@ -320,7 +329,7 @@ describe("startChatAlertCatchUp", () => {
 		expect(elsewhere.ports.notifier.catchUp).not.toHaveBeenCalled();
 		const off = harness([listed(dm("dm-ray", 9, 3))], {
 			wanted: vi.fn(() => false),
-			stored: vi.fn(() => new Map([["dm-ray", 5]])),
+			stored: vi.fn(() => kept(["dm-ray", 5])),
 		});
 		await settled();
 		expect(off.ports.query).not.toHaveBeenCalled();
@@ -329,6 +338,7 @@ describe("startChatAlertCatchUp", () => {
 			[],
 			none,
 			new Map([["dm-ray", 9]]),
+			new Map(),
 		);
 	});
 
@@ -355,8 +365,8 @@ describe("startChatAlertCatchUp", () => {
 				sender: () => "Ray Kim",
 				readPeople: () => {},
 				workspace: () => state,
-				keep: (organization, marks) =>
-					writeAlertMarks(organization, marks, state.listed.keys(), place),
+				keep: (organization, judged) =>
+					writeAlertMarks(organization, judged, state.listed.keys(), place),
 			});
 			const { pages, stop } = harness([state], {
 				stored: (organization) => readAlertMarks(organization, place),
@@ -373,15 +383,24 @@ describe("startChatAlertCatchUp", () => {
 			return sent;
 		};
 		// Judged through 5 when the app last ran; 6 to 9 came while closed.
-		writeAlertMarks("studio", new Map([["dm-ray", 5]]), ["dm-ray"], place);
+		writeAlertMarks(
+			"studio",
+			{ marks: new Map([["dm-ray", 5]]) },
+			["dm-ray"],
+			place,
+		);
 		expect(await start(listed(dm("dm-ray", 9, 3)))).toMatchObject([
 			{ title: "Ray Kim", body: "message 9\n3 more" },
 		]);
-		expect(readAlertMarks("studio", place)).toEqual(new Map([["dm-ray", 9]]));
+		expect(readAlertMarks("studio", place)?.marks).toEqual(
+			new Map([["dm-ray", 9]]),
+		);
 		expect(await start(listed(dm("dm-ray", 9, 3)))).toEqual([]);
 		// Cleared: a first run, which marks at the newest and alerts nothing.
 		items.clear();
 		expect(await start(listed(dm("dm-ray", 12, 3)))).toEqual([]);
-		expect(readAlertMarks("studio", place)).toEqual(new Map([["dm-ray", 12]]));
+		expect(readAlertMarks("studio", place)?.marks).toEqual(
+			new Map([["dm-ray", 12]]),
+		);
 	});
 });

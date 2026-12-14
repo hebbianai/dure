@@ -38,9 +38,15 @@ export function installChatAlerts(
 			senderName(store.getState().workspaces.get(organization), author),
 		readPeople: (organization) => void store.readPeople(organization),
 		workspace: (organization) => store.getState().workspaces.get(organization),
-		keep: (organization, marks) => {
+		keep: (organization, { marks, alerted }) => {
 			const state = store.getState().workspaces.get(organization);
-			if (state) writeAlertMarks(organization, marks, state.listed.keys());
+			if (!state) return;
+			// Marks only against a list that is there: none would let them go.
+			writeAlertMarks(
+				organization,
+				{ ...(state.listed.size > 0 ? { marks } : {}), alerted },
+				state.listed.keys(),
+			);
 		},
 	});
 	const stopWatched = store.observeWatched(notifier.observe);

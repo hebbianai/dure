@@ -16,7 +16,11 @@ import {
 	waitingAlertAfter,
 	waitingMessageAfter,
 } from "@/lib/team/chatAlerts";
-import { type AlertMarks, createJudgedMarks } from "@/lib/team/chatAlertMarks";
+import {
+	type AlertMarks,
+	createJudgedMarks,
+	type MessagePlace,
+} from "@/lib/team/chatAlertMarks";
 import type { AppliedWatch } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
 import type {
@@ -42,9 +46,13 @@ export interface ChatAlertPorts {
 	/** What this app holds of the organization now: a message that came
 	 * before its conversation was listed is judged once it is. */
 	workspace(organization: OrganizationId): WorkspaceState | undefined;
-	/** Keeps this computer's marks of a workspace (`chatAlertMarks.ts`):
-	 * only the window that sends the app's alerts keeps them. */
-	keep?(organization: OrganizationId, marks: AlertMarks): void;
+	/** Keeps this computer's marks of a workspace, and the messages that
+	 * alerted above them (`chatAlertMarks.ts`): only the window that sends
+	 * the app's alerts keeps them. */
+	keep?(
+		organization: OrganizationId,
+		kept: { marks?: AlertMarks; alerted?: readonly MessagePlace[] },
+	): void;
 	now?(): number;
 }
 
@@ -85,6 +93,10 @@ export function createChatAlertNotifier(
 	const taken = new Set<string>();
 	/** Through which message each conversation's alerts were decided here. */
 	const judged = createJudgedMarks();
+	/** The workspaces caught up since they were last read whole: only
+	 * there do the marks move, and are they kept. Before, and while a gap
+	 * is read again, the catch-up decides what came. */
+	const caughtUp = new Set<OrganizationId>();
 	/** Whether this window was last found to send the app's alerts: only
 	 * then does it keep the marks. */
 	let alerting = false;
@@ -170,12 +182,17 @@ export function createChatAlertNotifier(
 			if (!kept(JSON.parse(key)[0])) together.delete(key);
 	};
 
-	const keep = (organization: OrganizationId) => {
-		if (alerting)
-			ports.keep?.(
-				organization,
-				judged.marks(organization, waitingOf(organization)),
-			);
+	const keep = (
+		organization: OrganizationId,
+		alerted: readonly MessagePlace[] = [],
+	) => {
+		if (!alerting) return;
+		if (caughtUp.has(organization))
+			ports.keep?.(organization, {
+				marks: judged.marks(organization, waitingOf(organization)),
+				alerted,
+			});
+		else if (alerted.length > 0) ports.keep?.(organization, { alerted });
 	};
 
 	/** Live alerts each, as they came; a catch-up's as one. */
@@ -185,7 +202,6 @@ export function createChatAlertNotifier(
 			...chatAlertNotices(alerts.filter((alert) => !inTogether(alert))),
 			...chatAlertNotices(caught, { together: true, rest: togetherRest }),
 		];
-		if (caught.length > 0) togetherRest = { messages: 0, conversations: 0 };
 		for (const notice of notices) void ports.notify(notice).catch(() => {});
 	};
 
@@ -200,6 +216,7 @@ export function createChatAlertNotifier(
 		const going = {
 			alerts: wanted ? due.filter((alert) => !ports.inView(alert)) : [],
 		};
+		const hadTogether = due.some(inTogether);
 		if (going.alerts.length > 0) {
 			leaving.add(going);
 			try {
@@ -214,9 +231,16 @@ export function createChatAlertNotifier(
 		}
 		for (const alert of due)
 			together.delete(placeKey(alert.organization, alert));
+		if (hadTogether) togetherRest = { messages: 0, conversations: 0 };
 		if (stopped) return;
+		const sent = alerting ? going.alerts : [];
 		for (const organization of new Set(due.map((alert) => alert.organization)))
-			keep(organization);
+			keep(
+				organization,
+				sent
+					.filter((alert) => alert.organization === organization)
+					.map(({ conversation, seq }) => ({ conversation, seq })),
+			);
 	};
 
 	/** Judges what its conversation's listing lets it, names what it can;
@@ -281,12 +305,12 @@ export function createChatAlertNotifier(
 				for (const { conversation, seq } of waitingOf(organization))
 					judged.undecided(organization, conversation, seq);
 				forget(organization);
-				keep(organization);
+				caughtUp.delete(organization);
 				return;
 			}
 			// What it brings is decided here, whether it alerts or not. While
 			// the workspace is read again after a gap, the catch-up decides.
-			if (!batch.after.stale)
+			if (caughtUp.has(organization) && !batch.after.stale)
 				for (const event of batch.watched.events)
 					if (event.event === "posted")
 						judged.judged(
@@ -340,15 +364,19 @@ export function createChatAlertNotifier(
 		},
 		/** A catch-up's alerts, found by the window that sends the app's
 		 * alerts: they go out as one notification at most, which also counts
-		 * `rest`. Each conversation is decided through `through`. */
+		 * `rest`. Each conversation is decided through `through`, except
+		 * those it could not read (`unread`), held where it read from. */
 		catchUp(
 			organization: OrganizationId,
 			alerts: readonly ChatAlertCandidate[],
 			rest: UncountedAlerts,
 			through: AlertMarks,
+			unread: AlertMarks = new Map(),
 		) {
 			if (stopped) return;
 			alerting = true;
+			caughtUp.add(organization);
+			judged.hold(organization, unread);
 			for (const [conversation, seq] of through)
 				judged.judged(organization, conversation, seq);
 			const at = now();
@@ -361,11 +389,8 @@ export function createChatAlertNotifier(
 					together.add(placeKey(organization, candidate));
 					added += 1;
 				}
-			if (added > 0)
-				togetherRest = {
-					messages: togetherRest.messages + rest.messages,
-					conversations: togetherRest.conversations + rest.conversations,
-				};
+			// What the list counted is this catch-up's alone.
+			if (added > 0) togetherRest = rest;
 			keep(organization);
 			if (unnamed.length > 0) settle();
 		},

@@ -7,7 +7,7 @@ import {
 	listedAlert,
 	type UncountedAlerts,
 } from "@/lib/team/chatAlerts";
-import type { AlertMarks } from "@/lib/team/chatAlertMarks";
+import type { AlertMarks, KeptAlertMarks } from "@/lib/team/chatAlertMarks";
 import type {
 	TeamAnswer,
 	TeamQuery,
@@ -102,7 +102,7 @@ export interface CatchUpPorts {
 	/** Whether the person wants team chat alerts now. */
 	wanted(): boolean;
 	/** This computer's marks of a workspace, if it kept any. */
-	stored(organization: OrganizationId): AlertMarks | undefined;
+	stored(organization: OrganizationId): KeptAlertMarks | undefined;
 	/** Lets go the marks of the workspaces this computer no longer has. */
 	prune(joined: ReadonlySet<OrganizationId>): void;
 	notifier: {
@@ -112,6 +112,7 @@ export interface CatchUpPorts {
 			alerts: readonly ChatAlertCandidate[],
 			rest: UncountedAlerts,
 			through: AlertMarks,
+			unread: AlertMarks,
 		): void;
 	};
 	now?(): number;
@@ -124,19 +125,29 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 	/** Caught up since last read whole. */
 	const done = new Set<OrganizationId>();
 	const running = new Set<OrganizationId>();
+	/** Gone stale while a catch-up read: what it found is let go, and the
+	 * catch-up after the reread decides. */
+	const interrupted = new Set<OrganizationId>();
 	let stopped = false;
 
 	const run = async (organization: OrganizationId) => {
 		if (!(await ports.sends()) || stopped) return;
 		const state = ports.state().workspaces.get(organization);
 		if (!state) return;
+		interrupted.delete(organization);
 		const through = newestMarks(state);
+		const unread = new Map<ConversationId, number>();
 		const stored = ports.stored(organization);
 		const found: ChatAlertCandidate[] = [];
 		let rest: UncountedAlerts = { messages: 0, conversations: 0 };
 		// None kept, or lost: a first run, which only marks.
 		if (stored !== undefined && ports.wanted()) {
-			const marks = new Map(stored);
+			const alerted = new Set(
+				stored.alerted.map(({ conversation, seq }) =>
+					JSON.stringify([conversation, seq]),
+				),
+			);
+			const marks = new Map(stored.marks);
 			for (const [conversation, seq] of ports.notifier.marks(organization))
 				marks.set(conversation, Math.max(marks.get(conversation) ?? 0, seq));
 			const plan = catchUpPlan(state, marks, now());
@@ -150,17 +161,24 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 						limit: CAUGHT_UP_PAGE,
 					})
 					.catch(() => undefined);
-				if (stopped) return;
+				if (stopped || interrupted.has(organization)) return;
 				if (!answer || "refused" in answer || answer.answer !== "messages") {
-					// Not read: the next catch-up reads it.
+					// Not read: held here until a catch-up reads it.
 					through.set(conversation, after);
+					unread.set(conversation, after);
 					continue;
 				}
 				const current = ports.state().workspaces.get(organization) ?? state;
-				found.push(...caughtUpAlerts(answer.messages, after, current, now()));
+				found.push(
+					...caughtUpAlerts(answer.messages, after, current, now()).filter(
+						(alert) =>
+							!alerted.has(JSON.stringify([alert.conversation, alert.seq])),
+					),
+				);
 			}
 		}
-		ports.notifier.catchUp(organization, found, rest, through);
+		if (stopped || interrupted.has(organization)) return;
+		ports.notifier.catchUp(organization, found, rest, through, unread);
 		const all = ports.state();
 		if (all.read) ports.prune(new Set(all.workspaces.keys()));
 	};
@@ -168,8 +186,10 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 	const check = () => {
 		if (stopped) return;
 		for (const [organization, state] of ports.state().workspaces) {
-			if (state.stale) done.delete(organization);
-			else if (
+			if (state.stale) {
+				done.delete(organization);
+				if (running.has(organization)) interrupted.add(organization);
+			} else if (
 				state.listed.size > 0 &&
 				!done.has(organization) &&
 				!running.has(organization)
