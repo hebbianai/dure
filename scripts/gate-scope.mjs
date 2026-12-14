@@ -8,8 +8,8 @@
 //   node scripts/gate-scope.mjs --json
 //
 // Each suite comes with what it needs besides Node (PUSH_GATE_NEEDS), and a
-// suite this computer can't run says so. `pnpm verify:changed` runs the part
-// of them that needs no build.
+// suite this computer can't run says so. `pnpm verify:changed` runs the quick
+// checks of a change and lists the rest.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
