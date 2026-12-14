@@ -11,8 +11,9 @@
  * rather than re-deriving policy.
  *
  * The caller's `mustShow` attention signal (a credential switch pending or
- * failed, or skip approvals active) overrides hiding and usually the mode.
- * Permissions remains Pro-only even when skip approvals is active.
+ * failed, a failed turn that asks for another model, skip approvals active)
+ * overrides the person's hide, never the mode: a Pro-tier control such as
+ * Permissions stays out of Basic even while skip approvals is active.
  *
  * One toolbar renders on two surfaces: the Agent's pane and its large window
  * (#624). Each descriptor's `largeWindow` rule is the only place a control
@@ -109,15 +110,16 @@ export const AGENT_TOOLBAR_CONTROLS: readonly AgentToolbarControlDescriptorV1[] 
 			labelKey: "common.paneAccount",
 			largeWindow: { offered: true, runs: "source_pane" },
 		},
+		// #1977: choosing the model and effort is a core action in every mode.
 		{
 			id: "launch-model",
-			tier: "pro",
+			tier: "basic",
 			labelKey: "agents.chat.modelLabel",
 			largeWindow: LAUNCH_SELECTION_FROM_SOURCE_PANE,
 		},
 		{
 			id: "launch-effort",
-			tier: "pro",
+			tier: "basic",
 			labelKey: "agents.chat.effortLabel",
 			largeWindow: LAUNCH_SELECTION_FROM_SOURCE_PANE,
 		},
@@ -161,12 +163,13 @@ export function agentToolbarControlVisible(
 	signals: AgentToolbarControlSignals = {},
 ): boolean {
 	if (!agentToolbarControlOffered(id, prefs.surface ?? "pane")) return false;
-	if (id === "launch-permissions" && prefs.interfaceMode === "basic")
+	if (
+		prefs.interfaceMode === "basic" &&
+		CONTROLS_BY_ID.get(id)?.tier !== "basic"
+	)
 		return false;
 	if (signals.mustShow === true) return true;
-	if (prefs.hiddenToolbarControls?.includes(id)) return false;
-	if (prefs.interfaceMode === "pro") return true;
-	return CONTROLS_BY_ID.get(id)?.tier === "basic";
+	return !prefs.hiddenToolbarControls?.includes(id);
 }
 
 /** Descriptors for the explicitly hidden controls, in catalog order — the

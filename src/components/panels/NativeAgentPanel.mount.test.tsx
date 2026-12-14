@@ -896,12 +896,13 @@ describe("NativeAgentPanel mount", () => {
 			/>,
 		);
 
+		// Model and Effort are Basic controls (#1977); Permissions stays Pro.
 		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
-		).toBeNull();
+			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+		).toBeTruthy();
 		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.effortLabel") }),
-		).toBeNull();
+			screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }),
+		).toBeTruthy();
 		expect(
 			screen.queryByRole("combobox", {
 				name: t("agents.chat.permissionLabel"),

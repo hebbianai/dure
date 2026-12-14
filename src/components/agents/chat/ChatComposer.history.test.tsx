@@ -13,7 +13,7 @@ import { openSelect } from "@/test/select";
 beforeEach(() => {
 	useStore.setState((state) => ({
 		chatDrafts: {},
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
+		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro", hiddenToolbarControls: [] },
 	}));
 });
 
@@ -190,11 +190,15 @@ function refusedModelRows(): AgentTimelineRowV1[] {
 const modelPill = () =>
 	screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") });
 
-it("keeps the model pill on screen in Basic mode while the latest failure asks for another model", () => {
-	// Basic mode folds the model pill; a failure that asks for another model
+it("keeps a hidden model pill on screen while the latest failure asks for another model", () => {
+	// The person hid the model pill; a failure that asks for another model
 	// brings it back, and the composer says nothing more about the failure.
 	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
+		uiPrefs: {
+			...state.uiPrefs,
+			interfaceMode: "basic",
+			hiddenToolbarControls: ["launch-model"],
+		},
 	}));
 	const value = session("codex");
 	const failed = (rows: AgentTimelineRowV1[], reason: "provider_error" | "usage_limit") => ({
@@ -222,7 +226,11 @@ it("keeps the model pill on screen in Basic mode while the latest failure asks f
 
 it("follows a running turn without revisiting unchanged rows", () => {
 	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
+		uiPrefs: {
+			...state.uiPrefs,
+			interfaceMode: "basic",
+			hiddenToolbarControls: ["launch-model"],
+		},
 	}));
 	const value = session("codex");
 	const history = countedRows(refusedModelRows());

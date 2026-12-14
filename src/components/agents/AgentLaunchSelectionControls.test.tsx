@@ -68,6 +68,43 @@ describe("AgentLaunchSelectionControls", () => {
 		expect(screen.queryByRole("option", { name: t("agents.chat.permissionSkip") })).toBeNull();
 	});
 
+	it("shows Model and Effort in Basic, and a pill the person hides stays hidden", async () => {
+		const previousPrefs = useStore.getState().uiPrefs;
+		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" });
+		function Toolbar() {
+			const presentation = useAgentLaunchControlsPresentation(launch);
+			return (
+				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch}
+					catalog={codexModelCatalog} busy={false} presentation={presentation} />
+			);
+		}
+		const pill = (key: string) => screen.queryByRole("combobox", { name: t(key) });
+		try {
+			useStore.setState({
+				uiPrefs: { ...previousPrefs, interfaceMode: "basic", hiddenToolbarControls: [] },
+			});
+			render(<Toolbar />);
+			expect(pill("agents.chat.modelLabel")).toBeTruthy();
+			expect(pill("agents.chat.effortLabel")).toBeTruthy();
+			expect(pill("agents.chat.permissionLabel")).toBeNull();
+
+			fireEvent.contextMenu(pill("agents.chat.modelLabel") as HTMLElement);
+			fireEvent.click(screen.getByRole("menuitem", {
+				name: t("panels.agent.toolbar.hideControl", { label: t("agents.chat.modelLabel") }),
+			}));
+			await waitFor(() => expect(pill("agents.chat.modelLabel")).toBeNull());
+			expect(useStore.getState().uiPrefs.hiddenToolbarControls).toEqual(["launch-model"]);
+			expect(pill("agents.chat.effortLabel")).toBeTruthy();
+			act(() => useStore.setState((state) => ({
+				uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
+			})));
+			expect(pill("agents.chat.modelLabel")).toBeNull();
+		} finally {
+			cleanup();
+			useStore.setState({ uiPrefs: previousPrefs });
+		}
+	});
+
 	it("keeps loaded Skip approvals hidden in Basic without changing permissions", () => {
 		const previousPrefs = useStore.getState().uiPrefs;
 		const launch = launchView({
