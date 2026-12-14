@@ -7,6 +7,7 @@ import type { UsageRecentReport } from "@/lib/ipc";
 
 const {
 	addPanel,
+	checkWhenBehindMock,
 	openCommandTerminalOn,
 	useRecentUsageMock,
 	useRegisteredAccountSyncMock,
@@ -14,6 +15,7 @@ const {
 	const addPanel = vi.fn();
 	return {
 		addPanel,
+		checkWhenBehindMock: vi.fn(async (_providers: readonly string[]) => {}),
 		useRegisteredAccountSyncMock: vi.fn(
 			():
 				| { providerId: string; agentRan: unknown[] | null; profiles?: unknown[] }[]
@@ -50,7 +52,10 @@ vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
 	openCommandTerminalOn,
 }));
 vi.mock("@/components/usage/useRecentUsage", () => ({
-	useRecentUsage: useRecentUsageMock,
+	useRecentUsage: (...args: unknown[]) => ({
+		checkWhenBehind: checkWhenBehindMock,
+		...(useRecentUsageMock as (...args: unknown[]) => object)(...args),
+	}),
 }));
 vi.mock("@/lib/agents/registeredAccountSync", () => ({
 	useRegisteredAccountSync: useRegisteredAccountSyncMock,
@@ -140,6 +145,7 @@ afterEach(() => {
 		collector: null,
 		setCollector: vi.fn(),
 	});
+	checkWhenBehindMock.mockClear();
 });
 
 /** The account providers this page lists without accounts: those detected
@@ -148,6 +154,11 @@ const listedAccountProviders = () =>
 	accountProviders().filter((provider) => availableProviders().includes(provider));
 
 describe("AccountsPage", () => {
+	it("checks every provider's account readings again when the page opens behind schedule", () => {
+		render(<AccountsPage onClose={vi.fn()} />);
+		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude"]]]);
+	});
+
 	it("opens a new account login with success-only auto-close", async () => {
 		const onClose = vi.fn();
 		render(<AccountsPage onClose={onClose} />);

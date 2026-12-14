@@ -93,7 +93,7 @@ Claude Code, Codex, OpenCode, Pi는 설치된 런타임이 지원할 때 구조�
 | --- | --- |
 | macOS · Apple Silicon | [공식 다운로드](https://www.dureai.dev/download/mac/) |
 | Windows | 소스 공개 · 네이티브 데스크톱 검증과 공개 설치 파일은 준비 단계 |
-| Linux · x86_64, arm64 | 공개 베타: 모든 [릴리스](https://github.com/hebbianai/dure/releases)에 AppImage와 Debian 패키지가 있고, 앱에서 업데이트됩니다. [Linux에 설치](https://docs.dureai.dev/ko/install#linux에-설치) · [제한](https://docs.dureai.dev/ko/install#linux-베타의-제한) |
+| Linux · x86_64, arm64 | 공개 베타: AppImage나 Debian 패키지를 [다운로드](https://www.dureai.dev/ko/download/#linux)하면 앱에서 업데이트됩니다. [Linux에 설치](https://docs.dureai.dev/ko/install#linux에-설치) · [제한](https://docs.dureai.dev/ko/install#linux-베타의-제한) |
 | iOS | 소스 공개 · 기기 검증과 공식 배포는 준비 단계 |
 | Android · ARM64 | [APK 프리뷰 다운로드](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 이상. 에뮬레이터 검증 완료 · 실제 기기 미검증 |
 
@@ -128,7 +128,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-개발용 런타임과 CLI를 준비하고 앱을 실행합니다. 첫 네이티브 빌드에는 시간이 걸릴 수 있습니다. 로컬 `.app` 설치, 도구 설정과 Windows/Linux/iOS/Android 안내는 [개발 환경 설치 가이드](../../CONTRIBUTING.md#development-installation)를 참고하세요.
+개발용 런타임과 CLI를 준비하고 앱을 실행합니다. 첫 네이티브 빌드에는 시간이 걸릴 수 있습니다. 내 운영체제에서 무엇을 빌드하고 테스트할 수 있는지는 먼저 [기여 가이드](../../CONTRIBUTING.md#start-here)에서 확인하세요. 로컬 `.app` 설치, 도구 설정과 Windows/Linux/iOS/Android 안내는 [개발 환경 설치 가이드](../../CONTRIBUTING.md#development-installation)를 참고하세요.
 
 ## 오픈소스 공개 범위
 

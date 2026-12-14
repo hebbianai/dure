@@ -37,6 +37,7 @@ import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Titled } from "@/components/ui/tooltip";
+import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
@@ -63,6 +64,7 @@ import {
 	providerAccountMeter,
 	supportsProviderAccountMeter,
 } from "@/lib/usage/accountUsageMeter";
+import { CHECKED_PROVIDERS } from "@/lib/usage/accountUsageProfiles";
 import {
 	accountLimitLines,
 	uncheckedUsageNote,
@@ -427,7 +429,8 @@ export function AccountsPage({
 		removeAccount,
 		setActiveAccount,
 	} = useAccountsPageState();
-	const { u5 } = useRecentUsage(accounts);
+	const { u5, checkWhenBehind } = useRecentUsage(accounts);
+	useOnShown(() => void checkWhenBehind(CHECKED_PROVIDERS), "accounts");
 	// Opening the page lists the logins registered from the CLI too.
 	const registry = useRegisteredAccountSync();
 	const withoutAgentRuns = useMemo(

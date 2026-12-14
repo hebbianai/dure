@@ -3,6 +3,7 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { devTauriCliInvocation } from "./lib/dev-tauri-cli.mjs";
+import { packagedNodeProblem } from "./lib/packaged-node.mjs";
 import { runBuildStorageCli } from "./run-with-build-storage.mjs";
 
 export async function buildLocalApp(arguments_, {
@@ -10,6 +11,7 @@ export async function buildLocalApp(arguments_, {
   architecture = process.arch,
   execute = runBuildStorageCli,
   log = console.log,
+  nodeProblem = packagedNodeProblem,
 } = {}) {
   if (arguments_.length === 1 && ["--help", "-h"].includes(arguments_[0])) {
     log("Usage: pnpm build:app\nBuild an unsigned Apple Silicon macOS app from committed source.\nOutput: src-tauri/target/release/bundle/macos/Dure.app");
@@ -23,6 +25,10 @@ export async function buildLocalApp(arguments_, {
   if (realpathSync(process.cwd()) !== root) {
     throw new Error("run build:app from its own repository root");
   }
+  // The app carries the Node that stages its CLI. Say so before a long build
+  // instead of at its packaging step.
+  const problem = nodeProblem(root);
+  if (problem) throw new Error(problem);
   const build = devTauriCliInvocation([
     "build", "--ci", "--no-sign", "--bundles", "app",
     "--config", JSON.stringify({ bundle: { createUpdaterArtifacts: false } }),

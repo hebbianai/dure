@@ -1382,6 +1382,8 @@ const completed = applied ? [
       provider_id: "codex",
       provider_conversation_ref: plan.request.providerConversationRef,
       permission_mode: plan.request.permissionMode,
+      ...(plan.request.model === undefined ? {} : { model: plan.request.model }),
+      ...(plan.request.effort === undefined ? {} : { effort: plan.request.effort }),
       ...(plan.request.setupCommand === undefined
         ? {}
         : { setup_command: plan.request.setupCommand })
@@ -1723,6 +1725,13 @@ describe("dure run and spawn CLI", () => {
     expect(
       resolveRunPresentationTarget({ registry: projection, environment: {} }),
     ).toEqual({ state: "headless", reason: "source_pane_unavailable" });
+    // A Space that isn't there names the command that lists them.
+    expect(() =>
+      resolveRunPresentationTarget({ registry: projection, environment: {}, spaceSelector: "Deploy" }),
+    ).toThrow(expect.objectContaining({
+      code: "client_space_not_found",
+      message: "The requested Space was not found. dure spaces list prints each Space's ID and name.",
+    }));
 
     expect(() =>
       resolveRunPresentationTarget({
@@ -1925,9 +1934,29 @@ describe("dure run and spawn CLI", () => {
       .toBe("provider_recovery.get");
   });
 
+  it("plans a spawn preview on the model and effort dure run would use", () => {
+    const root = temporaryRoot();
+    const remote = installRemoteFixture(root);
+    const result = runCli(
+      root,
+      ["spawn", "preview", "--project", "dure", "--provider", "codex", "--name", "codex-1",
+        "--idempotency-key", "spawn-request-1", "--no-worktree", "--model", "gpt-6-sol",
+        "--effort", "xhigh", "--backend", "remote-a", "--json"],
+      { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
+    );
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(JSON.parse(readFileSync(remote.log, "utf8")).request.body)
+      .toMatchObject({ model: "gpt-6-sol", effort: "xhigh" });
+    expect(JSON.parse(result.stdout).receipt.plan.request)
+      .toMatchObject({ model: "gpt-6-sol", effort: "xhigh" });
+  });
+
   it.each([
     ["an invalid worktree name", ["--worktree", "Web UI"]],
     ["an empty account", ["--no-worktree", "--account", ""]],
+    ["an empty model", ["--no-worktree", "--model", ""]],
+    ["a model that reads as a flag", ["--no-worktree", "--model", "-c"]],
+    ["an effort with a context qualifier", ["--no-worktree", "--effort", "high[1m]"]],
   ])("refuses a spawn preview with %s before any backend request", (_label, extra) => {
     const root = temporaryRoot();
     const remote = installAccountRemoteFixture(root);
@@ -2383,6 +2412,55 @@ describe("dure run and spawn CLI", () => {
     const madeUp = run([], "run-made-up-1");
     expect(madeUp.body.agentName).toMatch(/^codex-[0-9a-f]{12}$/);
     expect(madeUp.body).not.toHaveProperty("agentNameSupplied");
+  });
+
+  it("starts a Run on the given model and effort instead of the provider's configured ones", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const run = (extra, key) => {
+      rmSync(remote.log, { force: true });
+      const result = runCli(
+        root,
+        ["run", prompt, "--project", "dure", "--provider", "codex", ...extra,
+          "--idempotency-key", key, "--backend", "remote-a", "--json"],
+        { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
+      );
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      return { preview: JSON.parse(readFileSync(remote.log, "utf8"))[0].request.body, output: JSON.parse(result.stdout) };
+    };
+
+    const selected = run(["--name", "migration-review", "--model", "gpt-6-sol", "--effort", "high"], "run-model-1");
+    expect(selected.preview).toMatchObject({ agentName: "migration-review", model: "gpt-6-sol", effort: "high" });
+    expect(selected.output.summary.state).toBe("succeeded");
+    expect(selected.output.receipt.plan.request).toMatchObject({ model: "gpt-6-sol", effort: "high" });
+    const modelOnly = run(["--model", "gpt-6-sol"], "run-model-2");
+    expect(modelOnly.preview.model).toBe("gpt-6-sol");
+    expect(modelOnly.preview).not.toHaveProperty("effort");
+    const configured = run([], "run-model-3");
+    expect(configured.preview).not.toHaveProperty("model");
+    expect(configured.preview).not.toHaveProperty("effort");
+  });
+
+  it("refuses a model or effort no provider can be passed, and one where no Run is planned", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const env = { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` };
+    const run = ["run", prompt, "--project", "dure", "--provider", "codex", "--backend", "remote-a"];
+    for (const args of [
+      [...run, "--model", ""],
+      [...run, "--model", "gpt 5"],
+      [...run, "--effort", ""],
+      [...run, "--effort", "provider/high"],
+      ["spawn", "status", "--operation-id", "spawn-0123456789abcdef0123456789abcdef", "--model", "gpt-6-sol"],
+      ["spawn", "apply", "--operation-id", "spawn-0123456789abcdef0123456789abcdef", "--plan-token",
+        `sha256:${"b".repeat(64)}`, "--expected-sequence", "1", "--effort", "high"],
+      ["spawn", "--reuse", "--project", "dure", "--name", "codex-1", "--model", "gpt-6-sol"],
+    ]) {
+      const result = runCli(root, args, env);
+      expect(result.status, args.join(" ")).not.toBe(0);
+      expect(result.stderr).toMatch(/Usage: dure spawn preview|dure run — backend-owned Run/);
+    }
+    expect(existsSync(remote.log)).toBe(false);
   });
 
   it("leaves the send delivery to dure run, never a lower-level spawn command", () => {

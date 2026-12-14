@@ -213,6 +213,18 @@ it("skips the remote diff exec when the status exec already failed", async () =>
 	expect(fixture.setStatus).not.toHaveBeenCalled();
 });
 
+it("words an unreachable Host's failure in the backend's own reason", async () => {
+	agents(1, true);
+	fixture.remoteHostId = "host-1";
+	fixture.sshExec.mockRejectedValue("ssh connect: Connection refused");
+	stop = startGitStatusPoller();
+	await vi.advanceTimersByTimeAsync(10_000);
+	expect(fixture.setError).toHaveBeenCalledWith(
+		"agent-0",
+		"ssh connect: Connection refused",
+	);
+});
+
 it("clears the SSH badge when the remote diff fails but keeps the status", async () => {
 	agents(1, true);
 	fixture.remoteHostId = "host-1";

@@ -192,8 +192,13 @@ pub fn validate_wire_backend(
     required: &[&str],
 ) -> Result<(), DureBackendTransportError> {
     let observed_capabilities = backend.capabilities.iter().collect::<BTreeSet<_>>();
+    // The same backend at another generation replaced the one pinned.
+    if backend.id == selected.profile.expected.backend_id
+        && backend.generation != selected.profile.expected.generation
+    {
+        return Err(DureBackendTransportError::backend_replaced());
+    }
     if backend.id != selected.profile.expected.backend_id
-        || backend.generation != selected.profile.expected.generation
         || compare_version(
             &backend.protocol,
             &selected.profile.expected.protocol.minimum,
