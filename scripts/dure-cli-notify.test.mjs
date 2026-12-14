@@ -200,26 +200,28 @@ describe("dure notify", () => {
 
 /** `dure notify` with this host's backend, as `runNotifyCommand` is given it:
  * `answer` is the backend's, `app` the running app's descriptor and receipt. */
-function withBackend({ answer, app, capabilities = ["phone_hub.v1"] } = {}) {
+function withBackend({ answer, app, capabilities = ["phone_hub.v1"], loadBackend } = {}) {
   const backendRequests = [];
+  const backendOptions = [];
   const appRequests = [];
   const output = { stdout: "", stderr: "" };
   const run = (args, environment = {}) => runNotifyCommand(args, {
     loadDescriptor: () => app?.descriptor ?? null,
-    loadBackend: async () => ({ profile: { id: "local", expected: { capabilities } }, transportOptions: {} }),
+    loadBackend: loadBackend ?? (async () => ({ profile: { id: "local", expected: { capabilities } }, transportOptions: {} })),
     environment,
     stdout: (text) => { output.stdout += text; },
     stderr: (text) => { output.stderr += text; },
     request: async (request) => {
       appRequests.push(request);
-      return app.receipt;
+      return typeof app.receipt === "function" ? app.receipt() : app.receipt;
     },
-    requestBackend: async (_profile, request) => {
+    requestBackend: async (_profile, request, options) => {
       backendRequests.push(request);
+      backendOptions.push(options);
       return answer(request);
     },
   });
-  return { run, output, backendRequests, appRequests };
+  return { run, output, backendRequests, backendOptions, appRequests };
 }
 
 const refusedBy = (code) => () => {
@@ -235,8 +237,11 @@ describe("dure notify through this host's backend", () => {
   it("asks the backend first, as the agent this process runs as", async () => {
     const queued = { schemaVersion: 1, status: "delivered", notice: "n.1", agent: { id: "agent-1", name: "Builder" },
       desktop: { status: "shown" }, phone: { status: "queued" } };
-    const { run, output, backendRequests, appRequests } = withBackend({ answer: () => ({ result: queued }), app: APP });
+    const { run, output, backendRequests, backendOptions, appRequests } =
+      withBackend({ answer: () => ({ result: queued }), app: APP });
     expect(await run(["Build", "is", "green"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    // Longer than the backend's 3 s wait for its apps, and no longer.
+    expect(backendOptions[0].deadlineMs).toBe(6_000);
     expect(backendRequests).toEqual([{
       operation: "phone_hub.notify",
       body: { schemaVersion: 1, text: "Build is green", sender: { agentId: "agent-1" } },
@@ -307,5 +312,45 @@ describe("dure notify through this host's backend", () => {
     const refused = JSON.parse(nobody.output.stderr);
     expect(refused.error.code).toBe("client_unavailable");
     expect(refused.error.receipt.notice).toBe("n.2");
+  });
+
+  it("prints the backend's receipt as the app's, with ok", async () => {
+    const answered = { schemaVersion: 1, status: "not_delivered", notice: "n.3", agent: null,
+      desktop: { status: "not_sent", reason: "no_answer" }, phone: { status: "not_sent", reason: "off" } };
+    const silent = withBackend({ answer: () => ({ result: answered }), app: APP });
+    expect(await silent.run(["hi", "--json"])).toBe(1);
+    expect(JSON.parse(silent.output.stdout)).toEqual({ ok: true, ...answered });
+    // Told, but no app answered in time: it is not asked again.
+    expect(silent.appRequests).toEqual([]);
+  });
+
+  it("keeps the backend's phone part when the app fails or is outdated", async () => {
+    const noApp = (phone) => () => ({ result: { status: phone.status === "queued" ? "delivered" : "not_delivered",
+      notice: "n.4", agent: null, desktop: { status: "not_sent", reason: "no_app" }, phone } });
+    const failing = { ...APP, receipt: () => { throw Object.assign(new Error("connection refused"), { code: "client_request_failed" }); } };
+
+    const queuedAppFails = withBackend({ answer: noApp({ status: "queued" }), app: failing });
+    expect(await queuedAppFails.run(["hi", "--json"])).toBe(0);
+    expect(JSON.parse(queuedAppFails.output.stdout)).toMatchObject({ ok: true, notice: "n.4", phone: { status: "queued" } });
+
+    const nothingQueued = withBackend({ answer: noApp({ status: "not_sent", reason: "no_phone" }), app: failing });
+    expect(await nothingQueued.run(["hi", "--json"])).toBe(1);
+    expect(JSON.parse(nothingQueued.output.stderr).error).toMatchObject({
+      code: "client_request_failed", receipt: { notice: "n.4" },
+    });
+
+    const outdated = { descriptor: { port: 1, token: "t", capabilities: [] }, receipt: DELIVERED };
+    const old = withBackend({ answer: noApp({ status: "not_sent", reason: "no_phone" }), app: outdated });
+    expect(await old.run(["hi", "--json"])).toBe(1);
+    expect(JSON.parse(old.output.stderr).error).toMatchObject({ code: "client_outdated", receipt: { notice: "n.4" } });
+    expect(old.appRequests).toEqual([]);
+
+    const limitedApp = { ...APP, receipt: { ...DELIVERED, status: "rate_limited", retryAfterMs: 9_000,
+      desktop: { status: "not_sent", reason: "rate_limited" } } };
+    const phoneTookIt = withBackend({ answer: noApp({ status: "queued" }), app: limitedApp });
+    expect(await phoneTookIt.run(["hi", "--json"])).toBe(0);
+    const merged = JSON.parse(phoneTookIt.output.stdout);
+    expect(merged.status).toBe("delivered");
+    expect(merged).not.toHaveProperty("retryAfterMs");
   });
 });

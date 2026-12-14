@@ -10,6 +10,9 @@ const PHONE_HUB_CAPABILITY = "phone_hub.v1";
 /** What a backend answers while it does not take notices, or is busy: the
  * app's path is then the one that reaches the person. */
 const BACKEND_STEPS_ASIDE = new Set(["backend_operation_unsupported", "recovering", "backend_busy"]);
+/** How long this host's backend may take: it waits up to 3 s for the apps it
+ * told, and a backend that does not answer by then is not waited for. */
+const BACKEND_DEADLINE_MS = 6_000;
 const MAX_CODE_POINTS = 280;
 const MAX_SESSION_ID_LENGTH = 512;
 /** Where reaching the person from a host without the app is tracked. */
@@ -111,12 +114,8 @@ function backendRefusal(error) {
  * names the sender from the agent this process runs as.
  */
 async function noticeFromBackend({ loadBackend, message, environment, requestBackend }) {
-  let backend;
-  try {
-    backend = await loadBackend?.();
-  } catch {
-    return undefined;
-  }
+  // Reading the recorded profile neither starts nor fails: no backend is null.
+  const backend = await loadBackend?.();
   if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return undefined;
   const sender = callerClaim(environment);
   try {
@@ -124,8 +123,9 @@ async function noticeFromBackend({ loadBackend, message, environment, requestBac
       operation: "phone_hub.notify",
       body: { schemaVersion: 1, text: message, ...(sender ? { sender } : {}) },
       requiredCapabilities: [PHONE_HUB_CAPABILITY],
-    }, backend.transportOptions);
-    return response.result;
+    }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS });
+    // A receipt reads as the app's does.
+    return { ok: true, ...response.result };
   } catch (error) {
     const code = backendRefusal(error);
     if (code === undefined || BACKEND_STEPS_ASIDE.has(code)) return undefined;
@@ -140,13 +140,15 @@ async function noticeFromBackend({ loadBackend, message, environment, requestBac
 function withAppDesktop(backend, app) {
   const shown = app.desktop?.status === "shown";
   const queued = backend.phone?.status === "queued";
-  return {
+  const merged = {
     ...app,
     notice: backend.notice ?? app.notice,
     agent: app.agent ?? backend.agent,
     phone: backend.phone,
     status: shown || queued ? "delivered" : app.status,
   };
+  if (merged.status === "delivered") delete merged.retryAfterMs;
+  return merged;
 }
 
 /**
@@ -208,10 +210,18 @@ export async function runNotifyCommand(args, {
   if (fromBackend && fromBackend.desktop?.reason !== "no_app") return print(fromBackend);
   const descriptor = loadDescriptor();
   const appTakesNotices = Array.isArray(descriptor?.capabilities) && descriptor.capabilities.includes(NOTIFY_CAPABILITY);
+  // The backend told no app. A phone it queued the message for is the answer
+  // when no app can show it; the receipt goes with any refusal.
   if (fromBackend && !appTakesNotices) {
     if (fromBackend.phone?.status === "queued") return print(fromBackend);
-    refuse("client_unavailable",
-      "No running Dure app could show the message, and no phone could be sent it.", { receipt: fromBackend });
+    if (descriptor) {
+      refuse("client_outdated",
+        "Please update the running Dure app: it does not support dure notify yet. Nothing was shown.",
+        { receipt: fromBackend });
+    } else {
+      refuse("client_unavailable",
+        "No running Dure app could show the message, and no phone could be sent it.", { receipt: fromBackend });
+    }
     return 1;
   }
   if (!descriptor) {
@@ -231,8 +241,9 @@ export async function runNotifyCommand(args, {
   try {
     receipt = await request({ descriptor, path: "/agent/notify", body: { message, ...(sessionId ? { sessionId } : {}) } });
   } catch (error) {
+    if (fromBackend?.phone?.status === "queued") return print(fromBackend);
     const code = typeof error?.code === "string" ? error.code : "client_request_failed";
-    refuse(code, error instanceof Error ? error.message : String(error));
+    refuse(code, error instanceof Error ? error.message : String(error), fromBackend ? { receipt: fromBackend } : {});
     return code === "notify_message_invalid" ? 2 : 1;
   }
   return print(fromBackend ? withAppDesktop(fromBackend, receipt) : receipt);
