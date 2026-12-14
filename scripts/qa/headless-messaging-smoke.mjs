@@ -33,9 +33,9 @@
 //
 // The messages "from" an agent are sent with that agent's environment, as its
 // terminal or a Chat agent's tool shell gives it (HMUX_SESSION_ID or
-// DURE_AGENT_ID); the fakes run no commands themselves. Until the backend
-// names such a sender, the dure send header says "unregistered", so the
-// smoke checks only that it is there.
+// DURE_AGENT_ID); the fakes run no commands themselves. Each must arrive with
+// the dure send header naming that agent by its Run, as no app lists it, and a
+// message from outside any agent as "unregistered".
 //
 // Afterwards it stops the agents, then the backend by the process ID its
 // record names when that process carries this run's root, then any process
@@ -255,12 +255,14 @@ try {
   if (!agents.worker.agentId || !agents.chatty.agentId) throw new Error("an agent did not start");
   await sleep(6000);
 
-  /** How often `word` reached `name` after a dure send header: as a line
-   * submitted to its terminal, or as a user message its conversation's turn
-   * took up (a message still held for a turn does not count). */
-  const arrivals = (name, word) => {
+  /** How often `word` reached `name` after `header`, or after any dure send
+   * header: as a line submitted to its terminal, or as a user message its
+   * conversation's turn took up (a message still held for a turn does not
+   * count). */
+  const arrivals = (name, word, header) => {
     const agent = agents[name];
-    const sent = (text) => typeof text === "string" && text.startsWith("[dure send · ") && text.endsWith(` ${word}`);
+    const sent = (text) => typeof text === "string" && (header ? text === `${header} ${word}`
+      : text.startsWith("[dure send · ") && text.endsWith(` ${word}`));
     if (agent.sessionId) {
       const inputs = path.join(capture, "provider-inputs", agent.sessionId);
       return (fs.existsSync(inputs) ? fs.readdirSync(inputs) : [])
@@ -272,11 +274,12 @@ try {
       .length;
   };
   // Who sends: no agent, or one agent's environment as its terminal or a
-  // Chat agent's tool shell gives it.
+  // Chat agent's tool shell gives it, and the header that names it.
   const senders = {
-    outside: {},
-    "chatty's tool shell": { DURE_AGENT_ID: agents.chatty.agentId },
-    "worker's terminal": { HMUX_SESSION_ID: agents.worker.sessionId, HMUX_WORKSPACE_ID: agents.worker.workspaceId },
+    outside: { environment: {}, header: "[dure send · unregistered]" },
+    "chatty's tool shell": { environment: { DURE_AGENT_ID: agents.chatty.agentId }, header: "[dure send · from chatty]" },
+    "worker's terminal": { header: "[dure send · from worker]",
+      environment: { HMUX_SESSION_ID: agents.worker.sessionId, HMUX_WORKSPACE_ID: agents.worker.workspaceId } },
   };
   const sends = [];
   for (const [from, to] of [["outside", "worker"], ["outside", "chatty"], ["chatty's tool shell", "worker"],
@@ -286,7 +289,7 @@ try {
     }
   }
   for (const send of sends) {
-    const sent = dure(["send", send.target, "--json", send.word], senders[send.from]);
+    const sent = dure(["send", send.target, "--json", send.word], senders[send.from].environment);
     check(`from ${send.from} to ${send.to} by ${send.by}: dure send succeeds`, sent.status === 0,
       sent.status === 0 ? "" : sent.stderr.trim().slice(0, 300));
     await sleep(2500);
@@ -294,7 +297,7 @@ try {
   // A tracked message to the Chat agent is its conversation input, which
   // dure wait --message follows until a turn takes it up.
   const trackedWord = `m-${sends.length + 1}-to-chatty`;
-  const tracked = dure(["send", "chatty", "--track", "--json", trackedWord], senders["worker's terminal"]);
+  const tracked = dure(["send", "chatty", "--track", "--json", trackedWord], senders["worker's terminal"].environment);
   const receiptPath = json(tracked)?.receipt?.receiptPath;
   check("from worker's terminal to chatty, tracked: dure send keeps a tracking file",
     tracked.status === 0 && Boolean(receiptPath), tracked.status === 0 ? "" : tracked.stderr.trim().slice(0, 300));
@@ -306,10 +309,13 @@ try {
   }
   await sleep(3000);
   for (const send of sends) {
-    const count = arrivals(send.to, send.word);
+    const { header } = senders[send.from];
+    const count = arrivals(send.to, send.word, header);
+    const any = arrivals(send.to, send.word);
     const elsewhere = arrivals(send.to === "worker" ? "chatty" : "worker", send.word);
-    check(`from ${send.from} to ${send.to} by ${send.by}: arrived once, and only there`, count === 1 && elsewhere === 0,
-      `seen ${count}, at the other agent ${elsewhere}`);
+    check(`from ${send.from} to ${send.to} by ${send.by}: arrived once as ${header}, and only there`,
+      count === 1 && any === 1 && elsewhere === 0,
+      `seen ${count} with that header, ${any} with any, at the other agent ${elsewhere}`);
   }
 } catch (error) {
   check("the smoke ran to its end", false, error instanceof Error ? error.message : String(error));
