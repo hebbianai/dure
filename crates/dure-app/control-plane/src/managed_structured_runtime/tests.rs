@@ -629,6 +629,44 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         None,
         "no runtime is live yet"
     );
+    // Before it is attached, as after a restart, its checkpoint names its
+    // relay: the source Session until a managed create is recorded, then the
+    // one Hmux made effective (#1893).
+    let files = runtime_files(&manager.configuration, &binding).unwrap();
+    assert_eq!(
+        manager.recorded_relay_session(&binding),
+        Some(files.session_id.clone())
+    );
+    ensure_runtime_directory(&files.directory).unwrap();
+    let request_digest = digest("canonical-request");
+    let workspace_id = agent.workspace_id.as_str();
+    managed_create_checkpoint::prepare_managed_create_checkpoint(
+        &files,
+        workspace_id,
+        &files.session_id,
+        &files.idempotency_key,
+        &request_digest,
+    )
+    .unwrap();
+    managed_create_checkpoint::persist_effective_managed_create_identity(
+        &files,
+        workspace_id,
+        &request_digest,
+        "codex-chat-successor",
+        "codex-create-successor",
+    )
+    .unwrap();
+    assert_eq!(
+        manager.recorded_relay_session(&binding).as_deref(),
+        Some("codex-chat-successor")
+    );
+    let mut replaced = binding.clone();
+    replaced.runtime.runtime_generation = "generation-replaced".into();
+    assert_ne!(
+        manager.recorded_relay_session(&replaced).as_deref(),
+        Some("codex-chat-successor"),
+        "a later runtime has a checkpoint of its own"
+    );
 
     let socket_path = root.path().join("bridge.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
