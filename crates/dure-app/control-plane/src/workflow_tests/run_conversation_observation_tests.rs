@@ -109,6 +109,32 @@ async fn a_runs_status_tells_a_watcher_what_its_chat_agent_is_doing() {
         .unwrap();
     assert!(next > first.parse::<i64>().unwrap());
 
+    // A provider whose session ended runs nothing until it is relaunched; a
+    // watcher reads that as waiting on an error, and the relaunched
+    // provider's start ends it.
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-3", AgentTimelineMessageRoleV1::User, "And #14"),
+            chat.lifecycle("started-3", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.session_ended("exited-3", json!({ "code": 76, "signal": null })),
+        ],
+    )
+    .await;
+    let ended = run_status(&state, run, true).await["conversation"].clone();
+    assert_eq!(ended["activity"], "waiting");
+    assert_eq!(ended["attention"], "error");
+    assert_eq!(ended["turnCompletedSequence"], json!(next.to_string()));
+    chat.commit(
+        &state,
+        vec![chat.lifecycle("ready-4", AgentTimelineLifecycleStateV1::SessionReady)],
+    )
+    .await;
+    assert_eq!(
+        run_status(&state, run, true).await["conversation"]["attention"],
+        "none"
+    );
+
     // A stopped chat runtime says so instead of reading as unobservable.
     chat.stop(&state).await;
     assert_eq!(

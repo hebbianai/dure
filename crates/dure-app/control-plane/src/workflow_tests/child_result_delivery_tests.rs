@@ -537,6 +537,18 @@ impl ChatConversation {
         )
     }
 
+    /// The provider session ended, as the Claude bridge records a Query that
+    /// exited with this status.
+    pub(super) fn session_ended(&self, id: &str, status: Value) -> AgentTimelineMutationV1 {
+        self.row(
+            id,
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionExited,
+                detail: Some(status.to_string()),
+            },
+        )
+    }
+
     pub(super) fn ask(&self, id: &str, kind: AgentPendingRequestKindV1) -> AgentTimelineMutationV1 {
         AgentTimelineMutationV1::PutPending {
             request: AgentPendingRequestDraftV1 {
@@ -786,6 +798,141 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 6);
+}
+
+/// A chat child whose provider session ended outside a stop is not resting:
+/// its parent hears so once per ending, and still hears from it once a
+/// resume started the provider again.
+#[tokio::test]
+async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting() {
+    let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let agent = child.plan.agent_id.clone();
+    let parent = ChildParent::Session(AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    });
+    let message = |marker: String| {
+        let id = child_result_delivery::interaction_id(&child.operation_id, &parent, &marker);
+        let state = &state;
+        let context = &context;
+        async move { parent_message(state, context, &id).await }
+    };
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let binding = move_child_to_chat(&state, &agent).await;
+    let session = binding.interaction_session_id.as_str().to_owned();
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    let ready = |chat: &ChatConversation, id: &str| {
+        chat.lifecycle(id, AgentTimelineLifecycleStateV1::SessionReady)
+    };
+
+    chat.commit(
+        &state,
+        vec![
+            ready(&chat, "ready-1"),
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.message(
+                "answer-1",
+                AgentTimelineMessageRoleV1::Assistant,
+                "Tests run in the background.",
+            ),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(
+        message(format!("turn_completed:{session}:completed-1")).await["common"]["title"],
+        "fix-12 finished a turn"
+    );
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+    parent_reads_inbox(&state, &context, "read-turn-1").await;
+
+    // Its session ends after that turn. The parent hears it once, with the
+    // answer it last gave and how to start it again.
+    chat.commit(
+        &state,
+        vec![chat.session_ended(
+            "exited-1",
+            json!({ "reason": "sdk_stream_failed:initialize_cwd_mismatch" }),
+        )],
+    )
+    .await;
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    let ended = message(format!("exited:{session}:exited-1")).await;
+    assert_eq!(ended["common"]["title"], "fix-12's session ended");
+    let body = ended["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(body.contains("Final response:\n\n> Tests run in the background.\n"));
+    assert!(body.contains(&format!(
+        "`dure transcript {agent}`. Start it again with `dure runs resume {agent} --confirm-restart`, then send it work with `dure send fix-12 <text>`."
+    )));
+    assert!(body.contains("outcome `exited`"));
+    assert_eq!(prompt_deliverer.requests().len(), 2);
+    parent_reads_inbox(&state, &context, "read-ended-1").await;
+
+    // The Run goes on: a resume started the provider again, and its next
+    // turn reaches the parent.
+    chat.commit(
+        &state,
+        vec![
+            ready(&chat, "ready-2"),
+            chat.message("user-2", AgentTimelineMessageRoleV1::User, "Continue"),
+            chat.lifecycle("started-2", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.message("answer-2", AgentTimelineMessageRoleV1::Assistant, "Done."),
+            chat.lifecycle("completed-2", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(
+        message(format!("turn_completed:{session}:completed-2")).await["common"]["title"],
+        "fix-12 finished a turn"
+    );
+    assert_eq!(prompt_deliverer.requests().len(), 3);
+    parent_reads_inbox(&state, &context, "read-turn-2").await;
+
+    // A session that ends inside a turn is another ending, reported once,
+    // also by a restarted control plane.
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-3", AgentTimelineMessageRoleV1::User, "And #13"),
+            chat.lifecycle("started-3", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.session_ended("exited-3", json!({ "code": 76, "signal": null })),
+        ],
+    )
+    .await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(
+        message(format!("exited:{session}:exited-3")).await["common"]["title"],
+        "fix-12's session ended"
+    );
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 4);
 }
 
 /// A Chat coordinator's provider, as far as input goes: it records the input

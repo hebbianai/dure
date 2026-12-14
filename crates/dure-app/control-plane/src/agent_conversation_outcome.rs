@@ -99,11 +99,15 @@ impl ConversationActivity {
     /// to the `schedule_runtime_not_native` code so a client that predates it
     /// keeps reading the occurrence as before.
     pub(crate) fn observation(&self) -> Value {
-        json!({
-            "activity": if self.working { "working" } else { "waiting" },
-            "attention": self.attention.as_str(),
-        })
+        activity_observation(self.working, self.attention)
     }
+}
+
+fn activity_observation(working: bool, attention: ConversationAttention) -> Value {
+    json!({
+        "activity": if working { "working" } else { "waiting" },
+        "attention": attention.as_str(),
+    })
 }
 
 /// The newest finished turn a conversation tail holds.
@@ -127,6 +131,10 @@ pub(crate) struct ConversationOutcome {
     pub(crate) turn_completed: Option<CompletedTurn>,
     /// The failed turn the conversation last ended on.
     pub(crate) latest_failure: Option<AgentTimelineItemIdV1>,
+    /// The `SessionExited` row of a provider that ended and has not started
+    /// again ([`provider_exit`]). Nothing runs the conversation until a
+    /// relaunch starts it, whatever its other facts say.
+    pub(crate) provider_exit: Option<AgentTimelineItemIdV1>,
 }
 
 impl ConversationOutcome {
@@ -146,6 +154,7 @@ impl ConversationOutcome {
                 .latest_failure
                 .as_ref()
                 .map(|failure| failure.item_id.clone()),
+            provider_exit: provider_exit(page),
         }
     }
 
@@ -153,13 +162,18 @@ impl ConversationOutcome {
     /// `turnCompletedSequence` is the newest finished turn's position
     /// ([`latest_turn_completed`]), so a watcher that saw a smaller one in
     /// the same conversation and timeline knows a turn finished since. It is
-    /// null when no turn has finished.
+    /// null when no turn has finished. An ended provider reads as waiting on
+    /// an error: the observation has no word of its own for an exit, and the
+    /// clients that read it accept only these.
     pub(crate) fn observation(
         &self,
         binding: &AgentInteractionBindingV1,
         latest_turn_completed: Option<i64>,
     ) -> Value {
-        let mut value = self.activity.observation();
+        let mut value = match self.provider_exit {
+            Some(_) => activity_observation(false, ConversationAttention::Error),
+            None => self.activity.observation(),
+        };
         value["state"] = json!("observed");
         value["interactionSessionId"] = json!(binding.interaction_session_id.as_str());
         value["timelineEpoch"] = json!(binding.timeline_epoch.as_str());
@@ -289,6 +303,32 @@ fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {
         item_id: completed.item.item_id.clone(),
         final_response,
     })
+}
+
+/// The provider behind the conversation has ended: of the tail's
+/// `SessionReady` and `SessionExited` rows, the newest is its exit. A
+/// relaunched provider records its start as soon as it is up, which ends the
+/// episode, so an exit that lasts stays at the end of the tail. The desktop
+/// reads the same fact (`observedProviderExit`).
+fn provider_exit(page: &AgentTimelinePageV1) -> Option<AgentTimelineItemIdV1> {
+    let newest = page.rows.iter().rev().find(|row| {
+        matches!(
+            row.item.body,
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionReady
+                    | AgentTimelineLifecycleStateV1::SessionExited,
+                ..
+            }
+        )
+    })?;
+    matches!(
+        newest.item.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::SessionExited,
+            ..
+        }
+    )
+    .then(|| newest.item.item_id.clone())
 }
 
 fn starts_or_ends_turn(body: &AgentTimelineItemBodyV1) -> bool {
@@ -597,5 +637,74 @@ mod tests {
         assert_eq!(outcome.activity.attention, ConversationAttention::Error);
         assert_eq!(outcome.latest_failure.unwrap().as_str(), "item-3");
         assert_eq!(outcome.turn_completed, None);
+    }
+
+    fn exited(detail: &str) -> AgentTimelineItemBodyV1 {
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::SessionExited,
+            detail: Some(detail.into()),
+        }
+    }
+
+    #[test]
+    fn the_newest_session_row_says_whether_the_provider_exited() {
+        // A tail without a session row says nothing about the provider.
+        assert_eq!(
+            ConversationOutcome::from_page(&page(turn(Some("Done")))).provider_exit,
+            None
+        );
+
+        // An exit after a finished turn ends the session; the turn is still
+        // its newest answer.
+        let mut rows = vec![lifecycle(AgentTimelineLifecycleStateV1::SessionReady)];
+        rows.extend(turn(Some("Tests run in the background")));
+        rows.push(exited(
+            r#"{"reason":"sdk_stream_failed:initialize_cwd_mismatch"}"#,
+        ));
+        let outcome = ConversationOutcome::from_page(&page(rows.clone()));
+        assert_eq!(outcome.provider_exit.unwrap().as_str(), "item-8");
+        assert_eq!(outcome.turn_completed.unwrap().item_id.as_str(), "item-7");
+
+        // A relaunched provider's start ends that episode.
+        rows.push(lifecycle(AgentTimelineLifecycleStateV1::SessionReady));
+        assert_eq!(
+            ConversationOutcome::from_page(&page(rows)).provider_exit,
+            None
+        );
+
+        // An exit inside a turn ends the session too.
+        let inside = page(vec![
+            lifecycle(AgentTimelineLifecycleStateV1::SessionReady),
+            message(AgentTimelineMessageRoleV1::User, "Fix it"),
+            lifecycle(AgentTimelineLifecycleStateV1::TurnStarted),
+            exited(r#"{"code":76,"signal":null}"#),
+        ]);
+        let outcome = ConversationOutcome::from_page(&inside);
+        assert_eq!(outcome.provider_exit.unwrap().as_str(), "item-4");
+        assert_eq!(outcome.turn_completed, None);
+    }
+
+    #[test]
+    fn a_watcher_reads_an_exited_provider_as_waiting_on_an_error() {
+        let mut rows = turn(Some("Tests run in the background"));
+        rows.push(exited(r#"{"code":76,"signal":null}"#));
+        let ended = page(rows);
+        assert_eq!(
+            ConversationOutcome::from_page(&ended).observation(&ended.binding, Some(6)),
+            json!({
+                "state": "observed",
+                "interactionSessionId": "interaction-1",
+                "timelineEpoch": "timeline-1",
+                "activity": "waiting",
+                "attention": "error",
+                "quiescent": true,
+                "turnCompletedSequence": "6",
+            })
+        );
+        // The conversation's own activity, which the desktop and schedules
+        // read, is unchanged.
+        let outcome = ConversationOutcome::from_page(&ended);
+        assert_eq!(outcome.activity.attention, ConversationAttention::None);
+        assert!(outcome.activity.quiescent);
     }
 }

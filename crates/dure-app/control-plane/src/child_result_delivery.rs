@@ -259,6 +259,11 @@ pub(crate) enum ChildOutcome {
     ApprovalRequired,
     Error,
     Exited,
+    /// A chat child's provider ended outside a stop. Its runtime stays, and
+    /// a resume starts the provider again on the same conversation, so the
+    /// Run goes on. Clients read it as `exited`, as they read a terminal
+    /// whose provider exited.
+    SessionEnded,
     Stopped,
 }
 
@@ -306,7 +311,7 @@ impl ChildOutcome {
             Self::HeldPrompts => "held_prompts",
             Self::ApprovalRequired => "approval_required",
             Self::Error => "error",
-            Self::Exited => "exited",
+            Self::Exited | Self::SessionEnded => "exited",
             Self::Stopped => "stopped",
         }
     }
@@ -554,28 +559,36 @@ async fn read_settlement(
     })
 }
 
-/// The outcome a chat conversation reports, if any. A question or approval
-/// is known by the request the person must answer, so two in one turn are
-/// two outcomes; a failure by its failed turn; a result by the turn's
-/// `TurnCompleted` row. A running turn, queued input or an active goal
-/// reports nothing.
+/// The outcome a chat conversation reports, if any. An ended provider is
+/// known by its exit, and outranks everything the conversation read before
+/// it, since nothing runs it now; like a terminal's exit, it carries the
+/// newest answer. A question or approval is known by the request the person
+/// must answer, so two in one turn are two outcomes; a failure by its failed
+/// turn; a result by the turn's `TurnCompleted` row. A running turn, queued
+/// input or an active goal reports nothing.
 fn chat_outcome(
     interaction_session_id: &AgentInteractionSessionIdV1,
     reading: &ConversationOutcome,
 ) -> Option<ObservedOutcome> {
-    let (outcome, id, result) = match (reading.activity.attention, &reading.attention_id) {
-        (ConversationAttention::ApprovalRequired, Some(id)) => {
+    let attention = (reading.activity.attention, &reading.attention_id);
+    let (outcome, id, result) = match (&reading.provider_exit, attention) {
+        (Some(exit), _) => (
+            ChildOutcome::SessionEnded,
+            exit.as_str(),
+            chat_answer(reading),
+        ),
+        (None, (ConversationAttention::ApprovalRequired, Some(id))) => {
             (ChildOutcome::ApprovalRequired, id.as_str(), None)
         }
-        (ConversationAttention::InputRequired, Some(id)) => {
+        (None, (ConversationAttention::InputRequired, Some(id))) => {
             (ChildOutcome::InputRequired, id.as_str(), None)
         }
-        (ConversationAttention::Error, _) => (
+        (None, (ConversationAttention::Error, _)) => (
             ChildOutcome::Error,
             reading.latest_failure.as_ref()?.as_str(),
             None,
         ),
-        (ConversationAttention::None, _) if reading.activity.quiescent => {
+        (None, (ConversationAttention::None, _)) if reading.activity.quiescent => {
             let turn = reading.turn_completed.as_ref()?;
             (
                 ChildOutcome::TurnCompleted,
@@ -758,6 +771,10 @@ pub(crate) fn result_message(
             "stopped on an error and is waiting",
         ),
         ChildOutcome::Exited => (format!("{name} exited"), "exited"),
+        ChildOutcome::SessionEnded => (
+            format!("{name}'s session ended"),
+            "is not running: its session ended",
+        ),
         ChildOutcome::Stopped => (format!("{name} was stopped"), "was stopped"),
     };
     let mut body = format!("Your child Run **{name}** {state}.\n");
@@ -797,6 +814,12 @@ pub(crate) fn result_message(
         ChildOutcome::Exited | ChildOutcome::Stopped => {
             format!("Read its {record} with `{command} {target}`.")
         }
+        // Its runtime stays. Input to an ended provider is refused, so a
+        // resume starts it again first.
+        ChildOutcome::SessionEnded => format!(
+            "Read why in its {record} with `{command} {target}`. Start it again with `dure runs resume {} --confirm-restart`, then send it work with `dure send {name} <text>`.",
+            agent_id.as_str()
+        ),
         // Guarded input waits while the dialog is open; only an explicit
         // `--ignore-draft` answers it from outside the terminal.
         ChildOutcome::DialogOpen => format!(
@@ -1415,6 +1438,7 @@ mod tests {
                     final_response: Some("Done.".into()),
                 }),
                 latest_failure: Some(AgentTimelineItemIdV1::new("failed-2").unwrap()),
+                provider_exit: None,
             };
         let observed = |reading: &ConversationOutcome| {
             chat_outcome(&session, reading).map(|observed| (observed.outcome, observed.marker))
@@ -1466,6 +1490,50 @@ mod tests {
         let mut fresh = reading(ConversationAttention::None, true, None);
         fresh.turn_completed = None;
         assert_eq!(observed(&fresh), None);
+
+        // An ended session is known by its exit, whatever the conversation
+        // read before it: a running turn, queued input or a failure. It
+        // carries the newest answer, as a terminal's exit does.
+        for before in [
+            reading(ConversationAttention::None, false, None),
+            reading(ConversationAttention::Error, true, None),
+            fresh,
+        ] {
+            let mut ended = before;
+            ended.provider_exit = Some(AgentTimelineItemIdV1::new("exited-4").unwrap());
+            let answered = ended.turn_completed.is_some();
+            let outcome = chat_outcome(&session, &ended).unwrap();
+            assert_eq!(outcome.outcome, ChildOutcome::SessionEnded);
+            assert_eq!(outcome.marker, "exited:interaction-1:exited-4");
+            assert_eq!(outcome.result.is_some(), answered);
+        }
+        // Clients read it as an exit, but it does not end the Run: a resume
+        // starts the provider again.
+        assert_eq!(ChildOutcome::SessionEnded.code(), "exited");
+        assert!(!ChildOutcome::SessionEnded.ends_run());
+        assert!(ChildOutcome::SessionEnded.reported_under(ChildResultNotifyV1::Attention));
+    }
+
+    #[test]
+    fn an_ended_chat_session_says_how_to_start_it_again() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let operation = OperationIdV1::new("operation-1").unwrap();
+        let (title, body) = result_message(
+            "fix-12",
+            &agent,
+            &operation,
+            ChildOutcome::SessionEnded,
+            AgentInterface::Chat,
+            Some("Tests run in the background."),
+        );
+        assert_eq!(title, "fix-12's session ended");
+        assert_eq!(
+            body,
+            "Your child Run **fix-12** is not running: its session ended.\n\
+             \nFinal response:\n\n> Tests run in the background.\n\
+             \nRead why in its conversation with `dure transcript agent-1`. Start it again with `dure runs resume agent-1 --confirm-restart`, then send it work with `dure send fix-12 <text>`.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `exited`.\n"
+        );
     }
 
     #[test]
