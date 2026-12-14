@@ -94,6 +94,9 @@ pub(crate) async fn read_on(
     let document = ProviderLaunchDefaultsV1::new(revision, defaults)
         .map_err(|error| storage("corrupt_provider_launch_defaults", error.to_string()))?;
     let stored_fingerprint: String = row.try_get("fingerprint").map_err(corrupt_authority)?;
+    // The column names the storage layout, which launch features left as it
+    // was: they ride in `defaults_json`. The document's own version follows
+    // from what it carries.
     if schema_version != PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1
         || stored_fingerprint != document.fingerprint.as_str()
     {
@@ -125,34 +128,36 @@ async fn put_on(
     }
 
     let current = read_on(connection).await?;
-    let (disposition, document) =
-        if request.expected_revision == 0 && current.revision > 0 {
-            (
-                ProviderLaunchDefaultsPutDispositionV1::PreservedExisting,
-                current,
+    let (disposition, document) = if request.expected_revision == 0 && current.revision > 0 {
+        (
+            ProviderLaunchDefaultsPutDispositionV1::PreservedExisting,
+            current,
+        )
+    } else {
+        if current.revision != request.expected_revision {
+            return Err(DomainStoreErrorV1::ProviderLaunchDefaultsRevisionConflict {
+                expected_revision: request.expected_revision,
+                actual_revision: current.revision,
+            });
+        }
+        let revision = current.revision.checked_add(1).ok_or_else(|| {
+            storage(
+                "provider_launch_defaults_revision_exhausted",
+                "revision cannot be incremented",
             )
-        } else {
-            if current.revision != request.expected_revision {
-                return Err(DomainStoreErrorV1::ProviderLaunchDefaultsRevisionConflict {
-                    expected_revision: request.expected_revision,
-                    actual_revision: current.revision,
-                });
+        })?;
+        // A version 1 writer keeps each provider's launch features.
+        let defaults = request.defaults_over(&current);
+        let document = ProviderLaunchDefaultsV1::new(revision, defaults).map_err(|error| {
+            DomainStoreErrorV1::InvalidRecord {
+                field: error.field,
+                reason: error.reason.into(),
             }
-            let revision = current.revision.checked_add(1).ok_or_else(|| {
-                storage(
-                    "provider_launch_defaults_revision_exhausted",
-                    "revision cannot be incremented",
-                )
-            })?;
-            let document = ProviderLaunchDefaultsV1::new(revision, request.defaults.clone())
-                .map_err(|error| DomainStoreErrorV1::InvalidRecord {
-                    field: error.field,
-                    reason: error.reason.into(),
-                })?;
-            let defaults_json = serde_json::to_string(&document.defaults)
-                .map_err(|error| serialization("provider_launch_defaults", error))?;
-            sqlx::query(
-                r#"
+        })?;
+        let defaults_json = serde_json::to_string(&document.defaults)
+            .map_err(|error| serialization("provider_launch_defaults", error))?;
+        sqlx::query(
+            r#"
             INSERT INTO provider_launch_defaults (
                 singleton, schema_version, revision, defaults_json, fingerprint, updated_at_ms
             ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
@@ -163,29 +168,36 @@ async fn put_on(
                 fingerprint = excluded.fingerprint,
                 updated_at_ms = excluded.updated_at_ms
             "#,
+        )
+        .bind(i64::from(PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1))
+        .bind(i64::try_from(document.revision).map_err(|_| {
+            storage(
+                "provider_launch_defaults_revision_exhausted",
+                "revision is outside SQLite i64",
             )
-            .bind(i64::from(document.schema_version))
-            .bind(i64::try_from(document.revision).map_err(|_| {
-                storage(
-                    "provider_launch_defaults_revision_exhausted",
-                    "revision is outside SQLite i64",
-                )
-            })?)
-            .bind(defaults_json)
-            .bind(document.fingerprint.as_str())
-            .bind(updated_at_ms)
-            .execute(&mut *connection)
-            .await
-            .map_err(|error| map_sqlx("put_provider_launch_defaults", error))?;
-            let disposition = if current.revision == 0 {
-                ProviderLaunchDefaultsPutDispositionV1::Created
-            } else {
-                ProviderLaunchDefaultsPutDispositionV1::Updated
-            };
-            (disposition, document)
+        })?)
+        .bind(defaults_json)
+        .bind(document.fingerprint.as_str())
+        .bind(updated_at_ms)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("put_provider_launch_defaults", error))?;
+        let disposition = if current.revision == 0 {
+            ProviderLaunchDefaultsPutDispositionV1::Created
+        } else {
+            ProviderLaunchDefaultsPutDispositionV1::Updated
         };
+        (disposition, document)
+    };
+    // The writer reads back the document in the version it wrote.
+    let document = document
+        .for_reader(request.schema_version)
+        .map_err(|error| DomainStoreErrorV1::InvalidRecord {
+            field: error.field,
+            reason: error.reason.into(),
+        })?;
     let receipt = ProviderLaunchDefaultsPutReceiptV1 {
-        schema_version: PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1,
+        schema_version: request.schema_version,
         idempotency_key: request.idempotency_key.clone(),
         expected_revision: request.expected_revision,
         disposition,
@@ -248,6 +260,7 @@ async fn receipt_on(
                 | ProviderLaunchDefaultsPutDispositionV1::Updated
         );
         if receipt.idempotency_key != request.idempotency_key
+            || receipt.schema_version != request.schema_version
             || receipt.expected_revision != request.expected_revision
             || (exact_write && receipt.document.defaults != request.defaults)
         {

@@ -173,10 +173,9 @@ use dure_app::{
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
     DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1, DelegateOnceRequestV1,
     DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1, DispatchIdV1,
-    DomainStore, DomainStoreErrorV1, PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, ProjectIdV1,
-    ProviderIdV1, ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionOverrideV1,
-    ProviderPermissionModeV1, RuntimeAdapterRegistry, RuntimeKindIdV1,
-    RuntimeSessionProbeReceiptV1, TaskIdV1, WorkflowDispatchStateV1,
+    DomainStore, DomainStoreErrorV1, ProjectIdV1, ProviderIdV1, ProviderLaunchDefaultsPutRequestV1,
+    ProviderLaunchPermissionOverrideV1, ProviderPermissionModeV1, RuntimeAdapterRegistry,
+    RuntimeKindIdV1, RuntimeSessionProbeReceiptV1, TaskIdV1, WorkflowDispatchStateV1,
     WorkflowEffectiveLaunchRepairRequestV1, WorkflowPromptActivityObservationRequestV1,
     WorkflowPromptActivityObserver, WorkflowPromptActivityReceiptV1, WorkflowPromptActivityStateV1,
     WorkflowPromptDeliverer, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryOutcomeV1,
@@ -2267,6 +2266,13 @@ async fn apply_agent_spawn(
                 {
                     return Err("agent_spawn_runtime_unavailable".into());
                 }
+                // Read when the process starts, as a runtime transition does,
+                // so a person's change reaches the next launch.
+                let provider_defaults = state
+                    .store
+                    .provider_launch_defaults()
+                    .await
+                    .map_err(provider_launch_defaults_error)?;
                 let provider = state
                     .agent_providers
                     .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
@@ -2282,6 +2288,8 @@ async fn apply_agent_spawn(
                         conversation_placeholder:
                             hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                         account_moved: receipt.plan.request.resumes_on_chosen_account(),
+                        launch_features: provider_defaults
+                            .launch_features(&receipt.plan.request.provider_id),
                     })
                     .map_err(|error| {
                         state.provider_preflight_failure(
@@ -2532,6 +2540,7 @@ async fn workflow_launch_request(
             provider_conversation_ref: None,
             conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
+            launch_features: provider_defaults.launch_features(&request.provider_id),
         })
         .map_err(|error| {
             state

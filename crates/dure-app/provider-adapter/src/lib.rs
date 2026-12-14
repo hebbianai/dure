@@ -5,7 +5,14 @@
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
 pub mod cli_channel;
+mod launch_features;
 pub mod managed_environment;
+
+use launch_features::{CLAUDE_LAUNCH_FEATURES, LaunchFeature};
+pub use launch_features::{
+    native_provider_launch_feature_environment, native_provider_launch_feature_settings,
+    native_provider_launch_features, native_provider_offers_launch_feature,
+};
 
 use dure_app::{
     AgentProviderLaunchPlanV1, AgentProviderPreflightPlanV1, AgentProviderPromptTargetV1,
@@ -174,6 +181,8 @@ struct NativeProviderAdapter {
     /// queues the text or steers the turn with it, so a prompt need not wait
     /// for the turn to end. Reviewed per provider; unknown stays idle-only.
     accepts_input_while_working: bool,
+    /// The provider features a person can have Dure turn on at launch.
+    launch_features: &'static [LaunchFeature],
 }
 
 const ADAPTERS: &[NativeProviderAdapter] = &[
@@ -191,6 +200,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: true,
+        launch_features: CLAUDE_LAUNCH_FEATURES,
     },
     NativeProviderAdapter {
         provider_id: "codex",
@@ -211,6 +221,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "kimi",
@@ -226,6 +237,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["-S"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "gemini",
@@ -241,6 +253,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "cursor",
@@ -256,6 +269,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Inline("--resume"),
         exact_identity_is_uuid: true,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "copilot",
@@ -271,6 +285,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Inline("--resume"),
         exact_identity_is_uuid: true,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "opencode",
@@ -286,6 +301,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--session"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "grok",
@@ -301,6 +317,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: true,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "pi",
@@ -316,6 +333,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--session"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "amp",
@@ -331,6 +349,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["threads", "continue"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "droid",
@@ -346,6 +365,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "auggie",
@@ -361,6 +381,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "qwen-code",
@@ -377,6 +398,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "cline",
@@ -392,6 +414,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--id"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "continue",
@@ -407,6 +430,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Unsupported,
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "codebuff",
@@ -422,6 +446,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--continue"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "kilocode",
@@ -437,6 +462,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--session"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "mistral-vibe",
@@ -452,6 +478,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "antigravity",
@@ -470,6 +497,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--conversation"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "openclaude",
@@ -485,6 +513,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "oh-my-pi",
@@ -500,6 +529,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "command-code",
@@ -515,6 +545,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "goose",
@@ -530,6 +561,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume", "--session-id"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "hermes",
@@ -545,6 +577,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
+        launch_features: &[],
     },
 ];
 

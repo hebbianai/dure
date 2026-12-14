@@ -1,29 +1,47 @@
 use super::*;
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProviderLaunchDefaultsGetRequestV1 {
+    schema_version: u16,
+}
+
 pub(super) async fn dispatch(
     state: &ServiceState,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
     match request.operation.as_str() {
         "provider_launch_defaults.get" => {
-            if request.body
-                != json!({
-                    "schemaVersion": PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1,
-                })
-            {
-                return Err("provider_launch_defaults_request_invalid".into());
-            }
+            // A reader asks in the version it reads; version 1 knows no
+            // launch features.
+            let body: ProviderLaunchDefaultsGetRequestV1 =
+                serde_json::from_value(request.body.clone())
+                    .map_err(|_| "provider_launch_defaults_request_invalid".to_string())?;
             let document = state
                 .store
                 .provider_launch_defaults()
                 .await
-                .map_err(provider_launch_defaults_error)?;
+                .map_err(provider_launch_defaults_error)?
+                .for_reader(body.schema_version)
+                .map_err(|_| "provider_launch_defaults_request_invalid".to_string())?;
             Ok(json!({ "schemaVersion": 1, "document": document }))
         }
         "provider_launch_defaults.put" => {
             let body: ProviderLaunchDefaultsPutRequestV1 =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "provider_launch_defaults_request_invalid".to_string())?;
+            // Only a feature the reviewed adapter offers its provider is
+            // stored; a launch reads nothing else.
+            if !body.defaults.iter().all(|(provider_id, entry)| {
+                entry.features.iter().all(|feature| {
+                    dure_provider_adapter::native_provider_offers_launch_feature(
+                        provider_id,
+                        feature,
+                    )
+                })
+            }) {
+                return Err("provider_launch_defaults_feature_unsupported".into());
+            }
             let updated_at_ms = now_ms().map_err(|_| {
                 BackendDispatchError::from("provider_launch_defaults_clock_unavailable")
             })?;

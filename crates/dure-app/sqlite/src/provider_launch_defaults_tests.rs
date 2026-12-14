@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,9 +8,10 @@ use dure_app::{
     AgentSpawnPlanIntentDraftV1, AgentSpawnPreviewIntentV1, AgentSpawnRuntimePlanV1,
     AgentSpawnWorktreePolicyV1, CURRENT_STORE_SCHEMA_VERSION, CapabilityIdV1, DomainStore,
     DomainStoreErrorV1, OperationEventIdV1, OperationIdV1,
-    PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, ProjectIdV1, ProviderIdV1, ProviderLaunchDefaultV1,
-    ProviderLaunchDefaultsPutDispositionV1, ProviderLaunchDefaultsPutRequestV1,
-    ProviderLaunchDefaultsV1, ProviderLaunchPermissionModeV1, RuntimeKindIdV1, WorkspaceIdV1,
+    PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+    ProjectIdV1, ProviderIdV1, ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutDispositionV1,
+    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1,
+    ProviderLaunchPermissionModeV1, RuntimeKindIdV1, WorkspaceIdV1,
 };
 use tokio::sync::Barrier;
 
@@ -22,7 +23,7 @@ fn defaults(
 ) -> BTreeMap<ProviderIdV1, ProviderLaunchDefaultV1> {
     BTreeMap::from([(
         ProviderIdV1::new("codex").unwrap(),
-        ProviderLaunchDefaultV1 { permission_mode },
+        ProviderLaunchDefaultV1::new(permission_mode),
     )])
 }
 
@@ -146,6 +147,108 @@ async fn cas_put_if_absent_converges_across_windows_and_survives_restart() {
     assert_eq!(
         reopened.provider_launch_defaults().await.unwrap(),
         receipts[0].document
+    );
+}
+
+#[tokio::test]
+async fn an_older_writer_keeps_the_launch_features_a_newer_one_turned_on() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("application-state.sqlite3");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let code_mode = ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap();
+    let featured = BTreeMap::from([(
+        codex.clone(),
+        ProviderLaunchDefaultV1 {
+            permission_mode: ProviderLaunchPermissionModeV1::RequireApprovals,
+            features: BTreeSet::from([code_mode.clone()]),
+        },
+    )]);
+    let turned_on = store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+                idempotency_key: "newer-window".into(),
+                expected_revision: 0,
+                defaults: featured.clone(),
+            },
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        turned_on.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2
+    );
+    assert_eq!(turned_on.document.defaults, featured);
+
+    // An older app or CLI writes the permission it knows, and reads back
+    // the document of its own version.
+    let older = put_request(
+        "older-window",
+        1,
+        ProviderLaunchPermissionModeV1::BypassApprovals,
+    );
+    let kept = store
+        .put_provider_launch_defaults(&older, 20)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1
+    );
+    assert_eq!(
+        kept.document.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1
+    );
+    assert_eq!(
+        kept.document.defaults,
+        defaults(ProviderLaunchPermissionModeV1::BypassApprovals)
+    );
+    assert_eq!(
+        store
+            .put_provider_launch_defaults(&older, 30)
+            .await
+            .unwrap(),
+        kept
+    );
+
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    let stored = reopened.provider_launch_defaults().await.unwrap();
+    assert_eq!(stored.revision, 2);
+    assert_eq!(
+        stored.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2
+    );
+    assert_eq!(stored.launch_features(&codex), &BTreeSet::from([code_mode]));
+    assert_eq!(
+        stored.defaults[&codex].permission_mode,
+        ProviderLaunchPermissionModeV1::BypassApprovals
+    );
+    assert_eq!(
+        stored
+            .for_reader(PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1)
+            .unwrap(),
+        kept.document
+    );
+
+    // Turning the feature off again is a newer writer's exact write.
+    let turned_off = store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+                idempotency_key: "newer-window-off".into(),
+                expected_revision: 2,
+                defaults: defaults(ProviderLaunchPermissionModeV1::BypassApprovals),
+            },
+            40,
+        )
+        .await
+        .unwrap();
+    assert!(turned_off.document.launch_features(&codex).is_empty());
+    assert_eq!(
+        turned_off.document.schema_version,
+        PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1
     );
 }
 

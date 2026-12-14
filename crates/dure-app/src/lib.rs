@@ -334,11 +334,12 @@ pub use provider_credential_profile::{
 };
 pub use provider_execution::ProviderPermissionModeV1;
 pub use provider_launch_defaults::{
-    PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, ProviderLaunchDefaultV1,
-    ProviderLaunchDefaultsContractErrorV1, ProviderLaunchDefaultsFingerprintV1,
-    ProviderLaunchDefaultsPutDispositionV1, ProviderLaunchDefaultsPutReceiptV1,
-    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchDefaultsResolutionV1,
-    ProviderLaunchDefaultsV1, ProviderLaunchPermissionModeV1, ProviderLaunchPermissionOverrideV1,
+    PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V2,
+    ProviderLaunchDefaultV1, ProviderLaunchDefaultsContractErrorV1,
+    ProviderLaunchDefaultsFingerprintV1, ProviderLaunchDefaultsPutDispositionV1,
+    ProviderLaunchDefaultsPutReceiptV1, ProviderLaunchDefaultsPutRequestV1,
+    ProviderLaunchDefaultsResolutionV1, ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1,
+    ProviderLaunchPermissionModeV1, ProviderLaunchPermissionOverrideV1,
 };
 pub use provider_recovery::*;
 pub use provider_runtime_integration::{

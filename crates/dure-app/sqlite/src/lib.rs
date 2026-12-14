@@ -277,12 +277,6 @@ impl SqliteDomainStore {
         agent_runtime_rehost::receipt(&self.pool, agent_id).await
     }
 
-    pub async fn provider_launch_defaults(
-        &self,
-    ) -> Result<ProviderLaunchDefaultsV1, DomainStoreErrorV1> {
-        provider_launch_defaults::read(&self.pool).await
-    }
-
     pub async fn put_provider_launch_defaults(
         &self,
         request: &ProviderLaunchDefaultsPutRequestV1,
@@ -831,6 +825,10 @@ impl ProviderCredentialProfileStore for SqliteDomainStore {
 impl DomainStore for SqliteDomainStore {
     fn schema_info(&self) -> &StoreSchemaInfoV1 {
         &self.schema_info
+    }
+
+    fn provider_launch_defaults(&self) -> DomainStoreFuture<'_, ProviderLaunchDefaultsV1> {
+        Box::pin(provider_launch_defaults::read(&self.pool))
     }
 
     fn upsert_project<'a>(&'a self, record: &'a ProjectRecordV1) -> DomainStoreFuture<'a, ()> {
