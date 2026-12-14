@@ -79,6 +79,8 @@ pub enum Held {
     ManagedAgent,
     /// A dispatched worker: its lead follows its turns and questions.
     DispatchedWorker,
+    /// The person turned messages from agents off.
+    MessagesOff,
 }
 
 /// What became of an alert.
@@ -119,6 +121,10 @@ pub struct AgentFacts {
 pub struct AlertRules {
     /// Tell of the finished turns of agents another agent manages.
     pub managed_agent_done: bool,
+    /// Tell of agents' notices (`dure notify`): the desktop's "Messages from
+    /// agents". Off until a screen says it is on, so a screen that predates
+    /// it sends no notice to a phone, as before.
+    pub agent_messages: bool,
 }
 
 /// Whether the person's rules hold back an alert of the hub's own watch.
@@ -128,6 +134,10 @@ pub struct AlertRules {
 pub fn held_by_rules(occasion: &Occasion, facts: AgentFacts, rules: AlertRules) -> Option<Held> {
     if facts.muted {
         return Some(Held::Muted);
+    }
+    // A sender's name is its own claim, so only this switch holds them all.
+    if matches!(occasion, Occasion::Notice(_)) && !rules.agent_messages {
+        return Some(Held::MessagesOff);
     }
     let finished = matches!(occasion, Occasion::TurnFinished { .. });
     if facts.dispatched_worker && (finished || *occasion == Occasion::Question) {
