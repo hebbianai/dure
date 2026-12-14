@@ -128,7 +128,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-개발용 런타임과 CLI를 준비하고 앱을 실행합니다. 첫 네이티브 빌드에는 시간이 걸릴 수 있습니다. 로컬 `.app` 설치, 도구 설정과 Windows/Linux/iOS/Android 안내는 [개발 환경 설치 가이드](../../CONTRIBUTING.md#development-installation)를 참고하세요.
+개발용 런타임과 CLI를 준비하고 앱을 실행합니다. 첫 네이티브 빌드에는 시간이 걸릴 수 있습니다. 내 운영체제에서 무엇을 빌드하고 테스트할 수 있는지는 먼저 [기여 가이드](../../CONTRIBUTING.md#start-here)에서 확인하세요. 로컬 `.app` 설치, 도구 설정과 Windows/Linux/iOS/Android 안내는 [개발 환경 설치 가이드](../../CONTRIBUTING.md#development-installation)를 참고하세요.
 
 ## 오픈소스 공개 범위
 
