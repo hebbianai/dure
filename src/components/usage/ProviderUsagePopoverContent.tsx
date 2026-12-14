@@ -1,5 +1,6 @@
 import { ExternalLink, Plus, UserCog } from "lucide-react";
 import { Popover } from "radix-ui";
+import { useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Titled } from "@/components/ui/tooltip";
@@ -55,51 +56,56 @@ export function ProviderUsagePopoverContent({
 		(account) => account.provider === provider && account.id === activeId,
 	);
 	const identity = useLoginIdentity(provider, active?.dir);
+	// The account menu stays above the card's actions and scrolls there.
+	const [menuBoundary, setMenuBoundary] = useState<HTMLDivElement | null>(null);
 	return (
 		<div data-slot="provider-usage-popover-content" data-provider={provider}>
-			<div
-				data-slot="provider-usage-popover-header"
-				className="flex min-h-usage-popover-header flex-col gap-0.5 pb-1"
-			>
-				<div className="flex min-h-6 min-w-0 items-center gap-2 px-2">
-					<ProviderGlyph
-						provider={provider}
-						className="size-3.5 shrink-0 text-muted-foreground"
-					/>
-					<span className="min-w-0 flex-1 truncate text-xs font-medium">
-						{title}
-					</span>
-					{identity?.plan && (
-						<Titled title={identity.plan}>
-							<span className="max-w-[40%] truncate text-meta text-muted-foreground">
-								{identity.plan}
-							</span>
-						</Titled>
-					)}
-					{refresh && (
-						<RefreshButton
-							busy={refresh.busy}
-							aria-busy={refresh.busy}
-							disabled={refresh.disabled}
-							onClick={refresh.onRefresh}
-							className="shrink-0"
+			<div ref={setMenuBoundary}>
+				<div
+					data-slot="provider-usage-popover-header"
+					className="flex min-h-usage-popover-header flex-col gap-0.5 pb-1"
+				>
+					<div className="flex min-h-6 min-w-0 items-center gap-2 px-2">
+						<ProviderGlyph
+							provider={provider}
+							className="size-3.5 shrink-0 text-muted-foreground"
 						/>
-					)}
+						<span className="min-w-0 flex-1 truncate text-xs font-medium">
+							{title}
+						</span>
+						{identity?.plan && (
+							<Titled title={identity.plan}>
+								<span className="max-w-[40%] truncate text-meta text-muted-foreground">
+									{identity.plan}
+								</span>
+							</Titled>
+						)}
+						{refresh && (
+							<RefreshButton
+								busy={refresh.busy}
+								aria-busy={refresh.busy}
+								disabled={refresh.disabled}
+								onClick={refresh.onRefresh}
+								className="shrink-0"
+							/>
+						)}
+					</div>
+					<UsageAccountMenu
+						provider={provider}
+						title={title}
+						activeLabel={identity?.email ?? active?.name ?? t("common.default")}
+						accountLimit={accountLimit}
+						menuBoundary={menuBoundary}
+					/>
 				</div>
-				<UsageAccountMenu
-					provider={provider}
-					title={title}
-					activeLabel={identity?.email ?? active?.name ?? t("common.default")}
-					accountLimit={accountLimit}
-				/>
+				{refresh?.failed && (
+					<p role="alert" className="px-2 py-1 text-xs text-destructive">
+						{t("usage.source.refreshFailedKeepLast")}
+					</p>
+				)}
+				<UsageDivider />
+				<ProviderUsageReadout provider={provider} view={view} />
 			</div>
-			{refresh?.failed && (
-				<p role="alert" className="px-2 py-1 text-xs text-destructive">
-					{t("usage.source.refreshFailedKeepLast")}
-				</p>
-			)}
-			<UsageDivider />
-			<ProviderUsageReadout provider={provider} view={view} />
 			<UsageDivider />
 			<Popover.Close asChild>
 				<UsageActionRow

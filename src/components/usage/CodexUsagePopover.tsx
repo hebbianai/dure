@@ -49,7 +49,7 @@ export function CodexUsagePopover({
 		return {
 			pct: null,
 			reset: null,
-			...accountMenuLimit(accountMeter, t("usage.codex.separateModel")),
+			...accountMenuLimit(accountMeter, nowSec, t("usage.codex.separateModel")),
 			credits: [
 				codexResetCreditsLabel(accountSnapshot, nowSec),
 				codexCreditsLabel(

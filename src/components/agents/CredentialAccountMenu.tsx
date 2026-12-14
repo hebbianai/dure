@@ -69,6 +69,7 @@ export function CredentialAccountMenu({
 	// caller's `accounts` follow the app's account list.
 	useRegisteredAccountSync(open);
 	const limit = (account?: CredentialAccountChoice) => {
+		const nowSec = Date.now() / 1000;
 		return accountMenuLimit(
 			usage
 				? providerAccountMeter(
@@ -76,9 +77,10 @@ export function CredentialAccountMenu({
 						usage,
 						account?.id,
 						account?.dir,
-						Date.now() / 1000,
+						nowSec,
 					)
 				: null,
+			nowSec,
 		);
 	};
 	const choices = [
