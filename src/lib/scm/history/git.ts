@@ -32,19 +32,28 @@ export class GitHostUnreachable extends Error {
  *  stay the request's own failure. Any other rejection is the connection. */
 const EXEC_REFUSAL = /\bssh_exec_[a-z_]+/;
 
+/** Runs a command on the SSH Host with this id. It resolves with the
+ *  command's result, its own failures included, and rejects with
+ *  GitHostUnreachable when the connection to the Host fails before the
+ *  command runs. */
+export async function sshHostExec(
+  hostId: string | undefined,
+  command: string,
+): Promise<ExecResult> {
+  const host = useStore.getState().sshHosts.find((h) => h.id === hostId);
+  if (!host) return { stdout: "", stderr: t("common.sshHostNotFound"), code: -1 };
+  return sshExecOnce(hostToOpts(host), command).catch((error: unknown) => {
+    const reason = errorMessage(error);
+    throw EXEC_REFUSAL.test(reason) ? error : new GitHostUnreachable(host.name, reason);
+  });
+}
+
 /** Runs a git subcommand in the project's repository: locally through
- *  git_exec, on an SSH Host through ssh. It resolves with git's result, git's
- *  own failures included, and rejects with GitHostUnreachable when the
- *  connection to the Host fails before git runs. */
+ *  git_exec, on an SSH Host through ssh (see sshHostExec). */
 export async function gitExec(project: Project, args: string[]): Promise<ExecResult> {
   if (project.kind === "ssh") {
-    const host = useStore.getState().sshHosts.find((h) => h.id === project.sshHostId);
-    if (!host) return { stdout: "", stderr: t("common.sshHostNotFound"), code: -1 };
     const cmd = `git -C ${shellQuote(project.path)} ${args.map(shellQuote).join(" ")}`;
-    return sshExecOnce(hostToOpts(host), cmd).catch((error: unknown) => {
-      const reason = errorMessage(error);
-      throw EXEC_REFUSAL.test(reason) ? error : new GitHostUnreachable(host.name, reason);
-    });
+    return sshHostExec(project.sshHostId, cmd);
   }
   return gitExecLocal(project.path, args);
 }

@@ -13,21 +13,17 @@ import {
   Send,
   X,} from "lucide-react";
 import { vcsStatusTone } from "@/lib/scm/status/vcsStatusTone";
-import {
-  createDiffReviewTarget,
-  diffReviewSnapshot,
-  type ReviewSnapshotV1,
-} from "@/lib/ipc";
+import type { ReviewSnapshotV1 } from "@/lib/ipc";
 import { clampPanelWidth, panelWidthCeiling } from "@/lib/workspace/panelResize";
 import { statLabel, statTotals } from "@/lib/scm/diff/diffReview";
-import { type GitReadFailureView, gitReadFailureView } from "@/lib/scm/diff/gitReadFailure";
+import type { GitReadFailureView } from "@/lib/scm/diff/gitReadFailure";
 import { splitDiffSections } from "@/lib/scm/diff/diffSections";
 import { diffLineHighlight } from "@/lib/scm/diff/diffReviewExtensions";
 import { formatDiffComments, unsentComments } from "@/lib/scm/review/diffComments";
 import { deliverAgentPrompt } from "@/lib/agents/agentDelivery";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 import { type DiffReviewPanelParams, newDiffReviewId, resolveDiffReviewTarget } from "@/lib/scm/review/diffReviewTarget";
-import { syncCurrentDiffReviewTargets } from "@/lib/scm/review/diffReviewRetention";
+import { diffReviewFailureView, readDiffReview } from "@/lib/scm/review/diffReviewReader";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
@@ -45,8 +41,9 @@ import {
 } from "@/components/scm/useDiffPanelState";
 
 /**
- * 읽기 전용 Diff Review pane — 로컬 worktree가 fork-point(기본 브랜치와의
+ * 읽기 전용 Diff Review pane — worktree가 fork-point(기본 브랜치와의
  * merge-base) 대비 무엇을 바꿨는지 보여준다. 커밋 + 미커밋 + untracked 전부.
+ * SSH 프로젝트의 worktree는 git이 그 Host에서 돌고 화면은 여기 남는다.
  * managed agent는 코멘트→프롬프트 회신도 제공하고 standalone은 읽기 전용이다.
  */
 export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
@@ -57,7 +54,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
   const standaloneCwd = props.params.cwd;
   const {
     legacyAgent,
-    project,
+    sshHostId,
     storedListWidth,
     diffWordWrap,
     defaultDiffFileTree,
@@ -130,7 +127,6 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
 
   const sourcePath = target.status === "ready" ? target.sourcePath : undefined;
   const sourceSessionId = props.params.sessionId ?? legacyAgent?.sessionId;
-  const remote = project?.kind === "ssh";
   // 연속 새로고침의 순서 보장 — 늦게 도착한 이전 스냅샷이 최신을 덮지 않게.
   const refreshSeqRef = useRef(0);
 
@@ -164,22 +160,16 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
   }, [parameterReviewId, props.api, props.params, reviewId]);
 
   const refresh = useCallback(async () => {
-    if (remote) return;
     const seq = ++refreshSeqRef.current;
     setBusy(true);
     setError(null);
     try {
-      const durableTarget = await createDiffReviewTarget({
+      const snapshot = await readDiffReview(sshHostId, {
         reviewId,
         path: sourcePath ?? "",
         sourceSessionId,
         feedbackAgentId: target.status === "ready" ? target.feedbackAgentId : undefined,
       });
-      // The pane parameter and target creation can complete in either order.
-      // A second complete-root reconciliation makes the resulting target
-      // active once both durable halves exist.
-      syncCurrentDiffReviewTargets();
-      const snapshot = await diffReviewSnapshot(durableTarget.reviewId);
       if (seq !== refreshSeqRef.current) return;
       const rv = snapshot.review;
       setSnapshot(snapshot);
@@ -187,11 +177,11 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
       // 사라진 파일을 가리키는 stale 선택은 전체 보기로 되돌린다.
       setSelected((prev) => (prev && rv.files.some((f) => f.path === prev) ? prev : null));
     } catch (e) {
-      if (seq === refreshSeqRef.current) setReadFailure(gitReadFailureView(e));
+      if (seq === refreshSeqRef.current) setReadFailure(diffReviewFailureView(e));
     } finally {
       if (seq === refreshSeqRef.current) setBusy(false);
     }
-  }, [remote, reviewId, sourcePath, sourceSessionId, target]);
+  }, [sshHostId, reviewId, sourcePath, sourceSessionId, target]);
 
   // 명시적인 재-open은 새 reviewId를 부여한다. 이전 비동기 응답도 무효화해
   // 다른 review의 스냅샷이 잠깐 보이지 않게 한다.
@@ -253,12 +243,6 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
     return <div className="p-3 text-xs text-muted-foreground">{t("common.agentNotFound")}</div>;
   if (!parameterReviewId && !reviewTarget && target.status === "missing-path")
     return <div className="p-3 text-xs text-muted-foreground">{t("panels.diff.noWorkingDirectory")}</div>;
-  if (remote)
-    return (
-      <div className="p-3 text-xs text-muted-foreground">
-        {t("panels.diff.localOnly")}
-      </div>
-    );
 
   const revisionLabel =
     reviewTarget?.headCommitSha.slice(0, 8) ?? (target.status === "ready" ? target.revisionLabel : "HEAD");
