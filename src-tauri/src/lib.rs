@@ -2419,6 +2419,7 @@ pub fn run() {
             usage_recent,
             usage_recent_snapshot,
             account_usage_collector::account_usage_profiles_sync,
+            account_usage_collector::account_usage_check_behind,
             agent_naming::agent_name_suggestion,
             session_credentials::credential_session_bindings,
             claude_collector::claude_collector_status,

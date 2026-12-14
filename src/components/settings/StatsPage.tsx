@@ -24,6 +24,7 @@ import {
   ClaudeUsageDetail,
   CodexUsageDetail,
 } from "@/components/usage/ProviderUsageDetail";
+import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { Button, ConfirmationButton } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -32,6 +33,7 @@ import {
   usageStats,
   type UsageStatsReport,
 } from "@/lib/ipc";
+import { isCheckedProvider } from "@/lib/usage/accountUsageProfiles";
 import { normalizeTokenUsage, summarizeUsage } from "@/lib/usage/usageAccounting";
 import { fmtTokens } from "@/lib/usage/usageMeter";
 import {
@@ -216,7 +218,13 @@ export function StatsPage() {
 
   // 공급자 상세는 배지와 같은 출처(usage_recent)를 쓴다 — 한도·계정 귀속은
   // 선택한 기간의 로그 스캔(usage_stats)에 없고, 두 화면이 다른 값을 말하면 안 된다.
-  const { u5, u24, collector, setCollector } = useRecentUsage(accounts);
+  const { u5, u24, collector, setCollector, checkWhenBehind } =
+    useRecentUsage(accounts);
+  // A provider's detail shows its account readings; the overview does not.
+  useOnShown(
+    isCheckedProvider(scope) ? () => void checkWhenBehind([scope]) : undefined,
+    scope,
+  );
   const [installing, setInstalling] = useState(false);
 
   // 스코프와 스캔 스위치가 함께 어떤 공급자를 집계할지 정한다.
