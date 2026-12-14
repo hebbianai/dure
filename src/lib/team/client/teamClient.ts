@@ -58,6 +58,9 @@ export interface TeamClient {
 	/** Resets this app's record of what it checked in the organization, while
 	 * it does not hold, once the person confirmed it. */
 	resetMemory(organization: OrganizationId): Promise<TeamReply | TeamRefused>;
+	/** Signs again the person's own changes the host lost, under the
+	 * system's prompt for each batch (#1402). */
+	signAgain(organization: OrganizationId): Promise<{ signed: number; moved?: true } | TeamRefused>;
 	/** What the host's hello says of the organization: its name. */
 	hello(organization: OrganizationId): Promise<{ name: string } | TeamRefused>;
 	/** The changes the person made there that the host has not answered,

@@ -11,6 +11,7 @@ import {
 	readPeople,
 	readReplied,
 	readShown,
+	readSignedAgain,
 	readTeamError,
 	readUnsent,
 	type TeamCommand,
@@ -163,6 +164,7 @@ export function createTauriTeamClient(): TeamClient {
 			settled(call<unknown>("try_all_again", { organization, except }), readAgain),
 		resetMemory: (organization) =>
 			settled(call<unknown>("reset_memory", { organization }), () => ({ reply: "done" as const })),
+		signAgain: (organization) => settled(call<unknown>("sign_again", { organization }), readSignedAgain),
 		takeDown: (organization, { conversation, seq, thread, target }) =>
 			settled(call<unknown>("take_down", { organization, conversation, seq, thread, target }), readReplied),
 		hello: (organization) =>

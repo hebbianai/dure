@@ -259,6 +259,7 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 				: { taken: false, notice: outcome.taken ? { reason: "unreadable" } : outcome.notice };
 		},
 		resetMemory: (organization) => store.resetMemory(organization),
+		signAgain: (organization) => store.signAgain(organization),
 		writeAnyway(key) {
 			const { organization, conversation } = conversationOf(key);
 			store.writeAnyway(organization, conversation);

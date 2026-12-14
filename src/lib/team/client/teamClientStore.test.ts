@@ -303,6 +303,9 @@ describe("the team client store over a fake host", () => {
 			resetMemory: async () => {
 				throw new Error("offline");
 			},
+			signAgain: async () => {
+				throw new Error("offline");
+			},
 			hello: async () => {
 				throw new Error("offline");
 			},
