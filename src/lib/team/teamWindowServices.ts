@@ -2,13 +2,17 @@
 // chat alerts, read marks shared with the other windows, and the unread
 // count the rail and the app badge show.
 import { installChatAlerts } from "@/lib/team/chatAlertService";
+import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { publishTeamUnread } from "@/lib/team/teamUnreadStore";
 
-export function attachTeamWindowServices(store: TeamClientStore): () => void {
+export function attachTeamWindowServices(
+	store: TeamClientStore,
+	client: TeamClient,
+): () => void {
 	const stops = [
-		installChatAlerts(store),
+		installChatAlerts(store, client),
 		shareReadMarks(store),
 		publishTeamUnread(store),
 	];

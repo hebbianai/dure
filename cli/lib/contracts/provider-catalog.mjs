@@ -37,6 +37,7 @@ export const PROVIDERS = {
     // the backend can continue that turn once after the reset.
     limitResetContinuation: true,
     loginCmd: "claude auth login",
+    backendSignIn: true,
     modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.claude/settings.json",
@@ -57,6 +58,7 @@ export const PROVIDERS = {
     skipPermFlag: "--dangerously-bypass-approvals-and-sandbox",
     loginCmd: "codex login",
     remoteLoginCmd: "codex login --device-auth",
+    backendSignIn: true,
     accountUrl: "https://chatgpt.com/#settings/Account",
     // The launch adapter projects each account as a credential-only overlay:
     // reviewed directories are symlinked, append logs are hard-linked, and

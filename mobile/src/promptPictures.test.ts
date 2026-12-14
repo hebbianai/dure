@@ -100,14 +100,22 @@ describe("preparePicture", () => {
     }
   });
 
-  it("sends a GIF or an animated WebP as it is", async () => {
+  it("sends a GIF or an animated WebP as it is, never marked redrawn", async () => {
     const redraw = vi.fn<Redraw>();
     for (const source of [bytes(ascii("GIF89a"), 900), webp(0x02)]) {
       const prepared = await preparePicture(blob(source), redraw);
       if (!prepared.ok) throw new Error(prepared.problem);
       expect(base64ToBytes(prepared.picture.dataB64)).toEqual(source);
+      expect(prepared.picture).not.toHaveProperty("redrawn");
     }
     expect(redraw).not.toHaveBeenCalled();
+  });
+
+  it("marks every picture it drew again", async () => {
+    for (const source of [bytes(PNG), bytes(JPEG), webp()]) {
+      const prepared = await preparePicture(blob(source), fakeRedraw().redraw);
+      expect(prepared.ok && prepared.picture.redrawn).toBe(true);
+    }
   });
 
   it("says why a picture cannot go", async () => {

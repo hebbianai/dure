@@ -334,6 +334,14 @@ pub enum ShownAnswer {
         /// the app can't say that of.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         conflicting: Vec<ShownConflict>,
+        /// Direct conversations this app has no ground for that hold
+        /// messages, none of which verified: not among the items (D0 8.3).
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        unchecked: Vec<ResourceId>,
+        /// Direct conversations without a ground this listing did not read:
+        /// a later listing does.
+        #[serde(skip_serializing_if = "is_zero")]
+        unasked: usize,
     },
     Messages(ShownPage),
     Granted(Vec<Action>),
@@ -2450,6 +2458,8 @@ async fn query<R: Runtime>(
                     next,
                     dropped,
                     conflicting,
+                    unchecked,
+                    unasked,
                 } = read.document;
                 let items = items.into_iter().map(named).collect();
                 let conflicting: Vec<ShownConflict> =
@@ -2460,6 +2470,8 @@ async fn query<R: Runtime>(
                     next,
                     dropped,
                     conflicting,
+                    unchecked,
+                    unasked,
                 };
                 (shown, read.key_use)
             }

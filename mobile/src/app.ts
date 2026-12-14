@@ -75,6 +75,7 @@ import {
   type LaunchScreen,
 } from "./folderBrowserFlow";
 import { describePairingError, pairedNotice } from "./pairingCopy";
+import { forgetEverything } from "./phoneForget";
 import {
   renderCodeEntry,
   renderConfirm,
@@ -3539,18 +3540,7 @@ export function startApp(root: HTMLElement): () => void {
       queueMicrotask(() => settingsRow("reset")?.focus());
       return;
     }
-    // This phone forgets everything, not just its hosts. The origin holds only
-    // the app-owned stores (settings, commands, key strip) and no dependency
-    // writes there, so a whole-origin clear is the one authority for "this
-    // phone forgets": it covers the next store without another edit, and a
-    // store an older build left behind too.
-    // `Webview::clear_all_browsing_data()` would do the same from Rust, but it
-    // is fire-and-forget on both platforms and unobservable in jsdom.
-    try {
-      localStorage.clear();
-    } catch {
-      // Private mode or a blocked store: nothing was kept to forget.
-    }
+    forgetEverything();
     setState({
       screen: { kind: "home" },
       hubs: [],

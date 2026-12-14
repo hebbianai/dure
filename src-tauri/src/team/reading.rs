@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use dure_team::conversation::{check_called, Conversation, Message, Range};
+use dure_team::conversation::{check_called, Conversation, ConversationKind, Message, Range};
 use dure_team::host::{
     Answer, ChannelMember, ChannelMembersPage, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS,
 };
@@ -21,13 +21,23 @@ use dure_team::identity::Use;
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::held::{Asked, Page, Span};
 use super::lock;
-use super::messages::{numbers, Checked, Shown};
+use super::messages::{is_for, numbers, Checked, Shown};
+use super::pending::{bearing, Refused};
 use super::record::Kept;
 use super::watch::WatchStop;
 
 /// The most conversations the app keeps the host's word on, for each
 /// organization. Past it, one it kept goes for each it learns.
 const MAX_CONVERSATIONS: usize = 4096;
+
+/// How many pages of a direct conversation, the newest and those before it,
+/// the app reads for a message that verifies before it gives up: at most
+/// 150 messages.
+pub(super) const GROUND_PAGES: usize = 3;
+
+/// How many direct conversations without a ground one listing reads: the
+/// rest wait for a later listing.
+pub(super) const GROUND_ASKS: usize = 8;
 
 /// What the host lists the conversations with, and the features asked.
 const READ: &str = "conversations.read.v1";
@@ -45,6 +55,18 @@ pub(super) type Conversations = HashMap<String, Known>;
 pub(super) struct Known {
     places: HashMap<ResourceId, (Conversation, u64)>,
     clock: u64,
+    /// What reading back a direct conversation without a ground found, for
+    /// this run: asked again only once the host lists a newer message there.
+    looked: HashMap<ResourceId, Looked>,
+}
+
+/// What reading back a direct conversation found: no message that verified.
+#[derive(Clone, Copy, Debug)]
+struct Looked {
+    /// Its newest message's number as listed when it was read.
+    last_seq: u64,
+    /// Whether it held any message at all.
+    any: bool,
 }
 
 impl Known {
@@ -77,6 +99,13 @@ pub struct ConversationsRead {
     /// item says what the conversation is as the app holds it, and one the app
     /// can't say that of is not among the items.
     pub conflicting: Vec<Conflicting>,
+    /// Direct conversations this app has no ground for, which hold messages
+    /// of which none verified: not among the items, and nothing can be
+    /// written there (D0 8.3). One with no messages is in neither.
+    pub unchecked: Vec<ResourceId>,
+    /// Direct conversations without a ground this listing did not read, past
+    /// [`GROUND_ASKS`]: not among the items until a later listing reads them.
+    pub unasked: usize,
 }
 
 /// A conversation that is another place to the host than to this app.
@@ -245,14 +274,20 @@ impl DeviceClient {
                     conversations(),
                 );
                 let items = self.as_held(kept, items, &conflicting)?;
+                let (grounded, also) = self
+                    .grounded(kept, items)
+                    .map_err(|failed| told_too(failed, answered.key_use))?;
+                let key_use = most_telling(answered.key_use, also);
                 Ok(Answered {
                     document: ConversationsRead {
-                        items,
+                        items: grounded.items,
                         next,
                         dropped,
                         conflicting,
+                        unchecked: grounded.unchecked,
+                        unasked: grounded.unasked,
                     },
-                    key_use: answered.key_use,
+                    key_use,
                 })
             }
             _ => Err(not_an_answer(answered.key_use)),
@@ -291,6 +326,180 @@ impl DeviceClient {
             listed.push(item);
         }
         Ok(listed)
+    }
+
+    /// Of `items`, those this app has a ground for, or that are no direct
+    /// conversation (D0 8.3). Another two people's direct conversation is
+    /// left out and nothing is said of it. One of the person's without a
+    /// ground is read back for a message that verifies: at most
+    /// [`GROUND_ASKS`] in one listing, each once a run until the host lists a
+    /// newer message there, and none while the memory does not hold, since
+    /// it could learn nothing. With the most telling of what the host's
+    /// counts said, when it was asked.
+    fn grounded(&self, kept: &Kept, items: Vec<Listed>) -> Result<(Grounded, Option<Use>), Failed> {
+        let mut grounded = Grounded {
+            items: Vec::with_capacity(items.len()),
+            unchecked: Vec::new(),
+            unasked: 0,
+        };
+        let person = &kept.joined().principal;
+        let holds = self.memory_holds(kept)?;
+        let mut said = None;
+        let mut asks = GROUND_ASKS;
+        for item in items {
+            let conversation = &item.conversation;
+            if conversation.kind != ConversationKind::Dm {
+                grounded.items.push(item);
+                continue;
+            }
+            if !is_for(conversation, person) || !holds {
+                continue;
+            }
+            if self
+                .has_ground(kept, conversation)
+                .map_err(|failed| told_after(failed, said))?
+            {
+                grounded.items.push(item);
+                continue;
+            }
+            let any = match self.looked(kept, conversation) {
+                Some(looked) => looked.any,
+                // The host lists no message there: nothing to read, nor to
+                // tell of.
+                None if conversation.last_seq == 0 => false,
+                None if asks == 0 => {
+                    grounded.unasked += 1;
+                    continue;
+                }
+                None => {
+                    asks -= 1;
+                    let any = match self.look_for_ground(kept, conversation) {
+                        Ok(looked) => {
+                            said = heard(said, Some(looked.key_use));
+                            looked.document
+                        }
+                        Err(failed) => match says_nothing_of_it(&failed.error) {
+                            // The host did not answer, or says only that it
+                            // can't now: a later listing reads this one and
+                            // the rest.
+                            Some(true) => {
+                                said = heard(said, failed.key_use);
+                                asks = 0;
+                                grounded.unasked += 1;
+                                continue;
+                            }
+                            // What it answered of it can't be read, or it
+                            // refused it: it holds something this app can't
+                            // check.
+                            Some(false) => {
+                                said = heard(said, failed.key_use);
+                                true
+                            }
+                            // Anything else is the listing's, as from any
+                            // other call: the person's removal too.
+                            None => return Err(told_after(failed, said)),
+                        },
+                    };
+                    if self
+                        .has_ground(kept, conversation)
+                        .map_err(|failed| told_after(failed, said))?
+                    {
+                        grounded.items.push(item);
+                        continue;
+                    }
+                    self.note_looked(kept, conversation, any);
+                    any
+                }
+            };
+            if any {
+                grounded.unchecked.push(conversation.id.clone());
+            }
+        }
+        Ok((grounded, said))
+    }
+
+    /// Reads `conversation` back from its newest message, at most
+    /// [`GROUND_PAGES`] pages of [`MAX_PAGE_ITEMS`], until a message there
+    /// verifies: the memory then holds its place. Says whether the host
+    /// served any message.
+    fn look_for_ground(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+    ) -> Result<Answered<bool>, Failed> {
+        let mut range = Range::Latest;
+        let mut any = false;
+        let mut said = None;
+        for _ in 0..GROUND_PAGES {
+            let query = Query::Timeline {
+                conversation: conversation.id.clone(),
+                range,
+                limit: MAX_PAGE_ITEMS,
+            };
+            let page = self
+                .messages(kept, &[READ, SIGNATURES], &query)
+                .map_err(|failed| told_after(failed, said))?;
+            said = heard(said, Some(page.key_use));
+            let MessagePage {
+                mut messages, more, ..
+            } = page.document;
+            any |= !messages.is_empty();
+            // No more is checked than was asked for: what is past it is
+            // what the next page would read.
+            cut(&mut messages, MAX_PAGE_ITEMS, Keep::Newest);
+            let lowest = messages.iter().map(|message| message.seq).min();
+            let checked = self
+                .check_messages(kept, conversation, messages, None)
+                .map_err(|failed| told_after(failed, said))?;
+            said = heard(said, checked.key_use);
+            if !more
+                || self
+                    .has_ground(kept, conversation)
+                    .map_err(|failed| told_after(failed, said))?
+            {
+                break;
+            }
+            match lowest {
+                Some(lowest) => range = Range::Before(lowest),
+                None => break,
+            }
+        }
+        Ok(Answered {
+            document: any,
+            key_use: said.unwrap_or(Use::Own),
+        })
+    }
+
+    /// What reading `conversation` back found this run, while the host lists
+    /// the same newest message there.
+    fn looked(&self, kept: &Kept, conversation: &Conversation) -> Option<Looked> {
+        let all = lock(&self.home.conversations);
+        let looked = *all.get(kept.id())?.looked.get(&conversation.id)?;
+        (looked.last_seq == conversation.last_seq).then_some(looked)
+    }
+
+    /// Lets go of what reading back found, for every conversation of
+    /// `kept`: a memory begun again reads them again.
+    pub(super) fn forget_looked(&self, kept: &Kept) {
+        if let Some(known) = lock(&self.home.conversations).get_mut(kept.id()) {
+            known.looked.clear();
+        }
+    }
+
+    /// Keeps what reading `conversation` back found, beside the host's word on
+    /// it: the two go together.
+    fn note_looked(&self, kept: &Kept, conversation: &Conversation, any: bool) {
+        let mut all = lock(&self.home.conversations);
+        let Some(known) = all.get_mut(kept.id()) else {
+            return;
+        };
+        if known.places.contains_key(&conversation.id) {
+            let looked = Looked {
+                last_seq: conversation.last_seq,
+                any,
+            };
+            known.looked.insert(conversation.id.clone(), looked);
+        }
     }
 
     /// Who is in `conversation`, after `after`, as the host says: at most
@@ -402,16 +611,23 @@ impl DeviceClient {
         Ok(read)
     }
 
-    /// The conversation `id`, as the host listed it to this app. The app does
-    /// not search the host's list for one it was not shown: a window lists
-    /// the conversations, page by page, first.
+    /// The conversation `id`, as the host listed it to this app, to be read
+    /// or written in. The app does not search the host's list for one it was
+    /// not shown: a window lists the conversations, page by page, first. A
+    /// direct conversation it has no ground for is not one it was shown
+    /// (D0 8.3), another two people's neither.
     pub(super) fn conversation(
         &self,
         kept: &Kept,
         id: &ResourceId,
     ) -> Result<Conversation, Failed> {
-        self.kept_conversation(kept, id)
-            .ok_or_else(|| ClientError::UnknownConversation.into())
+        let conversation = self
+            .kept_conversation(kept, id)
+            .ok_or(ClientError::UnknownConversation)?;
+        if conversation.kind == ConversationKind::Dm && !self.has_ground(kept, &conversation)? {
+            return Err(ClientError::UnknownConversation.into());
+        }
+        Ok(conversation)
     }
 
     /// Message `seq` of `conversation`, when it begins a thread there. With
@@ -480,6 +696,7 @@ impl DeviceClient {
         stop: &WatchStop,
         gap: bool,
     ) -> Result<EventsShown, Failed> {
+        let person = &kept.joined().principal;
         let told_of = || {
             events.iter().filter_map(|event| match event {
                 Event::Conversation(conversation) => Some(conversation),
@@ -501,6 +718,9 @@ impl DeviceClient {
         }
         let mut otherwise = otherwise.into_iter();
         let mut slots: Vec<Option<ShownEvent>> = Vec::with_capacity(events.len());
+        // Direct conversations told of that this app has no ground for yet:
+        // a window is told of one once a message of this page gives it one.
+        let mut awaiting: Vec<(usize, Conversation)> = Vec::new();
         // The messages, by conversation and thread, each with its place.
         let mut groups: Vec<Group> = Vec::new();
         for (at, event) in events.into_iter().enumerate() {
@@ -515,13 +735,23 @@ impl DeviceClient {
                 Event::Conversation(conversation) => {
                     if otherwise.next().unwrap_or(true) {
                         slots.push(None);
+                    } else if conversation.kind == ConversationKind::Dm
+                        && !self.has_ground(kept, &conversation)?
+                    {
+                        slots.push(None);
+                        awaiting.push((at, conversation));
                     } else {
                         slots.push(Some(ShownEvent::Other(Event::Conversation(conversation))));
                     }
                     continue;
                 }
                 other => {
-                    slots.push(Some(ShownEvent::Other(other)));
+                    // Of another two people's conversation, nothing reaches a
+                    // window.
+                    let theirs = told_in(&other)
+                        .and_then(|id| self.kept_conversation(kept, id))
+                        .is_some_and(|conversation| !is_for(&conversation, person));
+                    slots.push((!theirs).then_some(ShownEvent::Other(other)));
                     continue;
                 }
             };
@@ -647,6 +877,18 @@ impl DeviceClient {
                 pages.push((root_verdicts, verdicts, delivered));
             }
         }
+        // The direct conversations among them this app has no ground for
+        // before this page.
+        let mut ungrounded = Vec::new();
+        for (conversation, ..) in &held_in {
+            if conversation.kind == ConversationKind::Dm
+                && !self
+                    .has_ground(kept, conversation)
+                    .map_err(|failed| told(failed, shown.key_use))?
+            {
+                ungrounded.push(conversation.id.clone());
+            }
+        }
         // A root is fetched, not delivered: it reads nothing on. Messages
         // left unchecked are a gap in what the watch delivered.
         let gap = gap || shown.incomplete;
@@ -688,6 +930,30 @@ impl DeviceClient {
                 }
             }
         }
+        // A conversation event awaiting a ground goes to the window once this
+        // page gave one.
+        let mut announced: Vec<ResourceId> = Vec::new();
+        // Events told before the one at each index: a direct conversation
+        // this page gave a ground, ahead of its first message.
+        let mut before: Vec<(usize, ShownEvent)> = Vec::new();
+        for (at, conversation) in awaiting {
+            if self
+                .has_ground(kept, &conversation)
+                .map_err(|failed| told(failed, shown.key_use))?
+            {
+                announced.push(conversation.id.clone());
+                let first = held_in
+                    .iter()
+                    .filter(|(held, ..)| held.id == conversation.id)
+                    .flat_map(|(_, _, places, ..)| places.iter().map(|(at, _)| *at))
+                    .min();
+                let event = ShownEvent::Other(Event::Conversation(conversation));
+                match first {
+                    Some(first) if first < at => before.push((first, event)),
+                    _ => slots[at] = Some(event),
+                }
+            }
+        }
         let mut remembered = remembered.pages.into_iter();
         for (conversation, thread, places, root, checked_root) in held_in {
             let root_verdict = if checked_root {
@@ -702,6 +968,25 @@ impl DeviceClient {
             };
             let root = root.map(|root| Box::new(RootShown::of(root_verdict, &root)));
             let verdicts = remembered.next().unwrap_or_default();
+            if ungrounded.contains(&conversation.id) {
+                // Still none: nothing of it reaches a window, an agent's post
+                // neither, nor is it a gap to read again.
+                if !self
+                    .has_ground(kept, &conversation)
+                    .map_err(|failed| told(failed, shown.key_use))?
+                {
+                    if is_for(&conversation, person) {
+                        shown.dropped += places.len();
+                    }
+                    continue;
+                }
+                let first = places.iter().map(|(at, _)| *at).min();
+                if let Some(first) = first.filter(|_| !announced.contains(&conversation.id)) {
+                    announced.push(conversation.id.clone());
+                    let event = Event::Conversation(conversation.clone());
+                    before.push((first, ShownEvent::Other(event)));
+                }
+            }
             let mut missing = None;
             for ((at, seq), verdict) in places.into_iter().zip(verdicts) {
                 match verdict {
@@ -733,7 +1018,16 @@ impl DeviceClient {
         for group in unknown {
             shown.dropped += group.places.len();
         }
-        shown.events = slots.into_iter().flatten().collect();
+        before.sort_by_key(|(at, _)| *at);
+        let mut before = before.into_iter().peekable();
+        let mut events = Vec::with_capacity(slots.len());
+        for (at, slot) in slots.into_iter().enumerate() {
+            while let Some((_, event)) = before.next_if(|(first, _)| *first == at) {
+                events.push(event);
+            }
+            events.extend(slot);
+        }
+        shown.events = events;
         Ok(shown)
     }
 
@@ -895,6 +1189,7 @@ impl DeviceClient {
                     .map(|(id, _)| id.clone());
                 if let Some(oldest) = oldest {
                     known.places.remove(&oldest);
+                    known.looked.remove(&oldest);
                 }
             }
             known
@@ -988,6 +1283,13 @@ fn cut<T>(items: &mut Vec<T>, limit: usize, keep: Keep) -> usize {
 
 /// A conversation and thread's messages of a watch page, as judged before
 /// the memory has its say.
+/// What a listing keeps of its items by the app's own ground.
+struct Grounded {
+    items: Vec<Listed>,
+    unchecked: Vec<ResourceId>,
+    unasked: usize,
+}
+
 struct Judged {
     conversation: Option<Conversation>,
     thread: Option<u64>,
@@ -1035,6 +1337,45 @@ pub(super) fn told_too(failed: Failed, said: Use) -> Failed {
     }
 }
 
+/// The conversation an event other than a message's or a conversation's
+/// tells of.
+fn told_in(event: &Event) -> Option<&ResourceId> {
+    match event {
+        Event::Reacted { conversation, .. }
+        | Event::Purged { conversation, .. }
+        | Event::Entered { conversation, .. }
+        | Event::Left { conversation, .. } => Some(conversation),
+        _ => None,
+    }
+}
+
+/// How a read back's failure bears on its conversation: `Some(true)` when
+/// it says nothing of it (no answer, or a host busy, limited, frozen or low
+/// on disk), `Some(false)` when the host answered of it what can't be read or
+/// refused it, and `None` for what is not the conversation's: this app's own
+/// faults, and the person's being gone.
+fn says_nothing_of_it(error: &ClientError) -> Option<bool> {
+    match error {
+        ClientError::Hub(_) => Some(true),
+        ClientError::Refused(document) => match bearing(document) {
+            Refused::Unjudged => Some(true),
+            Refused::Judged => Some(false),
+            Refused::Revoked => None,
+        },
+        ClientError::Frame => Some(false),
+        _ => None,
+    }
+}
+
+/// A call that failed after the earlier ones of the same read said `said`,
+/// if any did.
+fn told_after(failed: Failed, said: Option<Use>) -> Failed {
+    match said {
+        Some(said) => told_too(failed, said),
+        None => failed,
+    }
+}
+
 /// Whether a page of who is in a conversation goes on from `after`: each
 /// member after the one before and after `after`, and its `next`, when it has
 /// one, past `after` and not before its last member.
@@ -1064,3 +1405,7 @@ fn not_an_answer(key_use: Use) -> Failed {
 #[cfg(test)]
 #[path = "reading_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ground_tests.rs"]
+mod ground_tests;

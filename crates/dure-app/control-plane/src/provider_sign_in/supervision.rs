@@ -1,0 +1,239 @@
+//! One running provider sign-in: the provider's process, read until it ends.
+//!
+//! A supervisor owns the process, reads both of its pipes the whole time,
+//! publishes what it asks of the person, writes the answers it is sent, and
+//! ends it on exit, cancel, expiry, or once no client asked about it for its
+//! caller lease. Dropping the supervisor, also when its
+//! task is aborted at shutdown, kills the provider's process group.
+
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStdin};
+use tokio::sync::{Notify, mpsc, watch};
+
+use super::prompt::{SignInProgram, plain_text};
+use super::{Control, ProviderSignInV1, SignInFailureV1, SignInLaunch, SignInStageV1};
+use crate::owned_process_group::OwnedProcessGroup;
+
+pub(super) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+/// How long the provider is quiet after an answer before what it said shows.
+const ANSWER_SETTLE: Duration = Duration::from_millis(500);
+/// How long a finished provider's last output is still read.
+const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
+
+/// One running provider sign-in. Dropping it, also when its task is aborted,
+/// stops the provider and everything it started.
+pub(super) struct Supervision {
+    program: &'static SignInProgram,
+    child: Child,
+    group: Option<OwnedProcessGroup>,
+    _workspace: tempfile::TempDir,
+    lifetime: Duration,
+    caller_lease: Duration,
+    /// Notified whenever a client asks about the sign-in.
+    pub(super) attended: Arc<Notify>,
+    pub(super) state: watch::Sender<ProviderSignInV1>,
+    pub(super) control: mpsc::Sender<Control>,
+    controls: mpsc::Receiver<Control>,
+}
+
+enum Ending {
+    Exited(Option<std::process::ExitStatus>),
+    Expired,
+    Canceled,
+    /// No client asked about it for the caller lease.
+    Abandoned,
+}
+
+impl Supervision {
+    pub(super) fn spawn(
+        launch: SignInLaunch,
+        initial: ProviderSignInV1,
+        lifetime: Duration,
+        caller_lease: Duration,
+    ) -> Result<Self, SignInFailureV1> {
+        let unavailable = || SignInFailureV1::new("provider_sign_in_unavailable", None);
+        // The provider starts in a folder of its own, so nothing it writes
+        // beside its login lands in a person's folder.
+        let workspace = tempfile::tempdir().map_err(|_| unavailable())?;
+        let mut command = tokio::process::Command::new(&launch.executable);
+        command
+            .args(launch.program.arguments)
+            .current_dir(workspace.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0);
+        crate::provider_executable::apply_provider_environment(&mut command, &launch.environment);
+        let child = command.spawn().map_err(|_| unavailable())?;
+        let group = OwnedProcessGroup::of(&child).ok_or_else(unavailable)?;
+        let (control, controls) = mpsc::channel(4);
+        Ok(Self {
+            program: launch.program,
+            child,
+            group: Some(group),
+            _workspace: workspace,
+            lifetime,
+            caller_lease,
+            attended: Arc::new(Notify::new()),
+            state: watch::channel(initial).0,
+            control,
+            controls,
+        })
+    }
+
+    pub(super) async fn run(mut self) {
+        let mut stdout = self.child.stdout.take();
+        let mut stderr = self.child.stderr.take();
+        let mut input = self.child.stdin.take();
+        let (mut stdout_chunk, mut stderr_chunk) = ([0u8; 4096], [0u8; 4096]);
+        let mut output = Vec::new();
+        let mut answered_at = None;
+        let expiry = tokio::time::sleep(self.lifetime);
+        tokio::pin!(expiry);
+        let lease = tokio::time::sleep(self.caller_lease);
+        tokio::pin!(lease);
+        let attended = Arc::clone(&self.attended);
+        // What the provider says after an answer is shown once it has been
+        // quiet for a moment, so its last word before it exits is not.
+        let mut settling: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+        let ending = loop {
+            tokio::select! {
+                read = next_chunk(&mut stdout, &mut stdout_chunk) => {
+                    append(&mut output, &stdout_chunk[..read]);
+                    self.heard(&output, answered_at, &mut settling);
+                }
+                read = next_chunk(&mut stderr, &mut stderr_chunk) => {
+                    append(&mut output, &stderr_chunk[..read]);
+                    self.heard(&output, answered_at, &mut settling);
+                }
+                () = async { settling.as_mut().unwrap().await }, if settling.is_some() => {
+                    settling = None;
+                    self.publish(&output, answered_at);
+                }
+                status = self.child.wait() => break Ending::Exited(status.ok()),
+                () = &mut expiry => break Ending::Expired,
+                () = attended.notified() => {
+                    lease.as_mut().reset(tokio::time::Instant::now() + self.caller_lease);
+                }
+                () = &mut lease => break Ending::Abandoned,
+                control = self.controls.recv() => match control {
+                    Some(Control::Answer { text, written }) => {
+                        if let Some(writer) = input.as_mut() {
+                            write_answer(writer, &text).await;
+                        }
+                        answered_at = Some(plain_text(&output).len());
+                        self.publish(&output, answered_at);
+                        let _ = written.send(());
+                    }
+                    Some(Control::Cancel) | None => break Ending::Canceled,
+                },
+            }
+        };
+        // Nothing the provider started outlives it, and its pipes close.
+        let _ = self.child.start_kill();
+        drop(self.group.take());
+        if let Ending::Exited(_) = ending {
+            // What the provider printed last says why it stopped.
+            let _ = tokio::time::timeout(OUTPUT_DRAIN, async {
+                append(&mut output, &rest_of(stdout).await);
+                append(&mut output, &rest_of(stderr).await);
+            })
+            .await;
+        }
+        let (stage, failure) = match ending {
+            Ending::Exited(Some(status)) if status.success() => (SignInStageV1::SignedIn, None),
+            Ending::Exited(_) => {
+                let plain = plain_text(&output);
+                let said = answered_at
+                    .and_then(|offset| plain.get(offset..))
+                    .and_then(|answered| self.program.last_line(answered))
+                    .or_else(|| self.program.last_line(&plain));
+                (
+                    SignInStageV1::Failed,
+                    Some(SignInFailureV1::new("provider_sign_in_refused", said)),
+                )
+            }
+            Ending::Expired => (
+                SignInStageV1::Failed,
+                Some(SignInFailureV1::new("provider_sign_in_expired", None)),
+            ),
+            Ending::Canceled => (
+                SignInStageV1::Failed,
+                Some(SignInFailureV1::new("provider_sign_in_canceled", None)),
+            ),
+            Ending::Abandoned => (
+                SignInStageV1::Failed,
+                Some(SignInFailureV1::new("provider_sign_in_abandoned", None)),
+            ),
+        };
+        let _ = self.child.wait().await;
+        self.state
+            .send_if_modified(|state| state.end(stage, failure));
+    }
+
+    /// Publishes new output at once before an answer, and once it settles
+    /// after one.
+    fn heard(
+        &self,
+        output: &[u8],
+        answered_at: Option<usize>,
+        settling: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    ) {
+        if answered_at.is_some() {
+            *settling = Some(Box::pin(tokio::time::sleep(ANSWER_SETTLE)));
+        } else {
+            self.publish(output, answered_at);
+        }
+    }
+
+    fn publish(&self, output: &[u8], answered_at: Option<usize>) {
+        let asked = self.program.read(&plain_text(output), answered_at);
+        let stage = if asked.url.is_some() {
+            SignInStageV1::WaitingForPerson
+        } else {
+            SignInStageV1::Starting
+        };
+        self.state
+            .send_if_modified(|state| state.advance(stage, asked));
+    }
+}
+
+/// How many bytes `pipe` put in `chunk` next. A pipe that closes is let go
+/// and reads nothing ever after.
+async fn next_chunk(pipe: &mut Option<impl AsyncRead + Unpin>, chunk: &mut [u8]) -> usize {
+    if let Some(reader) = pipe.as_mut() {
+        match reader.read(chunk).await {
+            Ok(read) if read > 0 => return read,
+            _ => *pipe = None,
+        }
+    }
+    std::future::pending().await
+}
+
+/// What a closed provider's `pipe` still holds, up to the output's bound.
+async fn rest_of(pipe: Option<impl AsyncRead + Unpin>) -> Vec<u8> {
+    let mut rest = Vec::new();
+    if let Some(reader) = pipe {
+        let _ = reader
+            .take(MAX_OUTPUT_BYTES as u64)
+            .read_to_end(&mut rest)
+            .await;
+    }
+    rest
+}
+
+/// Keeps the provider's output up to its bound.
+fn append(output: &mut Vec<u8>, bytes: &[u8]) {
+    let room = MAX_OUTPUT_BYTES.saturating_sub(output.len());
+    output.extend_from_slice(&bytes[..bytes.len().min(room)]);
+}
+
+async fn write_answer(input: &mut ChildStdin, text: &str) {
+    let _ = input.write_all(format!("{text}\n").as_bytes()).await;
+    let _ = input.flush().await;
+}

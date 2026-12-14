@@ -14,6 +14,7 @@ import {
 } from "./lib/architecture-fitness-base.mjs";
 import { orphanModuleViolations } from "./lib/orphan-modules.mjs";
 import { productMediaBoundaryViolations } from "./lib/product-media-boundary.mjs";
+import { programLaunchBoundaryViolations } from "./lib/program-launch-boundary.mjs";
 
 const root = path.resolve(process.cwd());
 if (process.argv.includes("--print-current")) {
@@ -34,6 +35,7 @@ const baseGodFileLines = baseSha
   : null;
 const violations = [
   ...productMediaBoundaryViolations(root),
+  ...programLaunchBoundaryViolations(root),
   ...orphanModuleViolations(root),
   ...evaluateArchitectureFitness(
     root,

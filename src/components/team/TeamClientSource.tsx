@@ -46,7 +46,7 @@ export function TeamClientSource({
 	flows?: TeamFlowsCalls;
 	/** What else runs over the store while it is there, such as alerts;
 	 * returns how it stops. */
-	attach?: (store: TeamClientStore) => () => void;
+	attach?: (store: TeamClientStore, client: TeamClient) => () => void;
 	children: ReactNode;
 }) {
 	// Turning team chat on or off makes another client. It is the same
@@ -68,7 +68,7 @@ export function TeamClientSource({
 		void store.start();
 		return () => store.stop();
 	}, [store]);
-	useEffect(() => (store && attach ? attach(store) : undefined), [store, attach]);
+	useEffect(() => (store && client && attach ? attach(store, client) : undefined), [store, client, attach]);
 	const subscribe = useCallback(
 		(listener: () => void) => store?.subscribe(listener) ?? (() => {}),
 		[store],
