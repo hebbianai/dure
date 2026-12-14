@@ -7,7 +7,7 @@ import {
   availableBytes, discoverBuildOutputs, listWorktrees, repositoryRoots,
 } from "./disk-reclaim.mjs";
 import { DiskGcScopeError, selectRegisteredWorktrees } from "./disk-gc-scope.mjs";
-import { DEFAULT_FLOOR_BYTES, DEFAULT_GOAL_BYTES, planReclaim, reclaimNeed } from "./disk-space.mjs";
+import { BUILD_HOSTS, planReclaim, reclaimNeed } from "./disk-space.mjs";
 import { observeWorktreeProcesses } from "./worktree-inventory.mjs";
 
 const helper = fileURLToPath(new URL("../native/cargo-cache-reclaim.py", import.meta.url));
@@ -67,7 +67,7 @@ function operate(entry, operation) {
  * Cargo owns exclusion; cache classes, not a pane's presence, own disposability. */
 export function reclaimCargoCaches({
   cwd = process.cwd(), worktree = null, apply = false, all = false,
-  floorBytes = DEFAULT_FLOOR_BYTES, goalBytes = DEFAULT_GOAL_BYTES,
+  floorBytes = BUILD_HOSTS.shared.floorBytes, goalBytes = BUILD_HOSTS.shared.goalBytes,
 } = {}) {
   if (worktree === null) {
     throw new DiskGcScopeError("cache-worktree-scope-required", "--cache-only requires one explicit --worktree");

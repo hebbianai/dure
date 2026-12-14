@@ -46,7 +46,7 @@ mod managed_create_checkpoint;
 use binding::*;
 use managed_connection_driver::*;
 use managed_create_checkpoint::{
-    persist_presentation_predecessor, resolve_presentation_predecessor,
+    persist_presentation_predecessor, recorded_relay_session, resolve_presentation_predecessor,
 };
 
 #[cfg(test)]
@@ -1210,6 +1210,13 @@ where
             let runtime = active.as_ref()?;
             runs_session_generation(&runtime.descriptor, session).then(|| runtime.binding.clone())
         })
+    }
+
+    /// The Session ID the managed create checkpoint of `binding`'s exact
+    /// runtime gives its relay, whether or not this manager has attached it.
+    fn recorded_relay_session(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
+        let files = runtime_files(&self.configuration, binding).ok()?;
+        recorded_relay_session(&files).ok()
     }
 }
 

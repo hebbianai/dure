@@ -13,7 +13,7 @@ Coordonnez Claude Code, Codex et Pi entre vos projets et hôtes SSH, avec des wo
 
 **[Télécharger pour macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Site web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation (anglais)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
-<sub>Apple Silicon · Gardez vos outils de programmation en ligne de commande et vos comptes</sub>
+<sub>Apple Silicon · Linux bêta · Gardez vos outils de programmation en ligne de commande et vos comptes</sub>
 
 [English](../../README.md) · [한국어](README.ko.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Español](README.es.md) · **Français** · [Português](README.pt.md)
 
@@ -95,7 +95,7 @@ Claude Code, Codex, OpenCode et Pi disposent d'intégrations de chat structuré 
 | --- | --- |
 | macOS · Apple Silicon | [Téléchargement officiel](https://www.dureai.dev/download/mac/) |
 | Windows | Code disponible ; validation native de bureau et installateur public en attente. |
-| Linux · x86_64, arm64 | Le workflow de publication produit des paquets AppImage et Debian ; la première version publique est en attente. Les panneaux de terminal fonctionnent ; la CLI Dure et son backend d’agents ne sont pas encore inclus. |
+| Linux · x86_64, arm64 | Bêta publique : [téléchargez](https://www.dureai.dev/download/#linux) le paquet AppImage ou Debian, mis à jour depuis l’application. [Installer sous Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limites](https://docs.dureai.dev/en/install#linux-beta-limits) |
 | iOS | Code disponible ; validation sur appareil et distribution officielle en attente. |
 | Android · ARM64 | [Télécharger l’APK en préversion](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 ou version ultérieure. Testé sur émulateur ; validation sur appareil physique en attente. |
 
@@ -130,7 +130,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-Ces commandes préparent le moteur d’exécution et la CLI, puis lancent l’application de développement. La première compilation native peut prendre du temps. Consultez le [guide d’installation pour le développement](../../CONTRIBUTING.md#development-installation) pour installer la `.app` locale, configurer les outils et travailler sur Windows/Linux/iOS/Android.
+Ces commandes préparent le moteur d’exécution et la CLI, puis lancent l’application de développement. La première compilation native peut prendre du temps. Pour savoir ce que vous pouvez compiler et tester sur votre système d’exploitation, commencez par le [guide de contribution](../../CONTRIBUTING.md#start-here). Consultez le [guide d’installation pour le développement](../../CONTRIBUTING.md#development-installation) pour installer la `.app` locale, configurer les outils et travailler sur Windows/Linux/iOS/Android.
 
 ## Périmètre open source
 

@@ -1212,12 +1212,17 @@ pub fn hub_publish_launch_offer(
 
 /// The person's alert rules, from the notification settings: at start-up and
 /// on each change. They reach the backend's hub only when it takes them
-/// (`host.rs`); its own alerts follow them while the app is closed.
+/// (`host.rs`); its own alerts follow them while the app is closed. Messages
+/// from agents stay off for phones until the app sends that switch (#1246 S3
+/// PR 8).
 #[tauri::command]
 pub fn hub_publish_alert_rules(state: tauri::State<'_, HubState>, managed_agent_done: bool) {
     state
         .screen
-        .publish_alert_rules(dure_phone_hub::alerts::AlertRules { managed_agent_done });
+        .publish_alert_rules(dure_phone_hub::alerts::AlertRules {
+            managed_agent_done,
+            ..Default::default()
+        });
 }
 
 /// 화면이 띄운 결과를 기다리는 왕복에 돌려준다.

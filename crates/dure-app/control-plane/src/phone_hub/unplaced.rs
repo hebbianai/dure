@@ -104,7 +104,7 @@ async fn describe(
 /// first agent made there, often a worktree. So such a workspace, like one
 /// whose project cannot be read, is named by the folder of the repository it
 /// is checked out from, or by its own when it is none.
-async fn project_name(backend: &ServiceState, workspace_id: &WorkspaceIdV1) -> String {
+pub(super) async fn project_name(backend: &ServiceState, workspace_id: &WorkspaceIdV1) -> String {
     let Ok(Some(workspace)) = backend.store.workspace(workspace_id).await else {
         return String::new();
     };

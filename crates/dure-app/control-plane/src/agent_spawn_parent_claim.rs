@@ -21,7 +21,7 @@ pub(crate) struct ParentFields {
 }
 
 /// Where an Agent runs now, as the backend's records name it.
-enum CurrentBinding {
+pub(crate) enum CurrentBinding {
     /// Its current binding is this terminal Session.
     Terminal(AgentSpawnParentV1),
     /// It runs on a chat runtime, with no terminal Session.
@@ -144,7 +144,7 @@ async fn record(state: &ServiceState, claim: &AgentSpawnParentClaimV1) -> Parent
 /// switch moves when it publishes the successor. Both are read as they stand
 /// now, without waiting out an operation on the Agent: a Run started while
 /// one commits records the side it read. A failed read counts as no record.
-async fn current_binding(state: &ServiceState, agent_id: &AgentIdV1) -> CurrentBinding {
+pub(crate) async fn current_binding(state: &ServiceState, agent_id: &AgentIdV1) -> CurrentBinding {
     let selection = state
         .store
         .agent_runtime_selection(agent_id)

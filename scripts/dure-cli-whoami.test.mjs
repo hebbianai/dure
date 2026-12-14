@@ -55,7 +55,7 @@ function fixture() {
 /** Remove inherited session markers so the fixture owns its identity. */
 function sessionScrubbedEnvironment(overrides) {
   const environment = { ...process.env, ...overrides };
-  for (const marker of ["HEBBIAN_SESSION", "HEBBIAN_AGENT"]) {
+  for (const marker of ["HEBBIAN_SESSION", "HEBBIAN_AGENT", "DURE_AGENT_ID"]) {
     delete environment[marker];
   }
   return environment;
@@ -152,6 +152,34 @@ describe("dure whoami", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ id: "agent-2", source: "worktree" });
   });
+
+  // A Chat agent's tool shell runs in no terminal the agent owns: the backend
+  // names its Agent (DURE_AGENT_ID) and HMUX_SESSION_ID, when set, is the
+  // runtime's own Session (#2003).
+  it.each([
+    ["without a Session", {}],
+    ["in the runtime's own Session", { HMUX_SESSION_ID: "claude-chat-relay" }],
+  ])("names the Agent a Chat agent's tool shell runs for %s", (_, session) => {
+    const { agent, agentsPath, root, environment } = fixture();
+    fs.writeFileSync(agentsPath, JSON.stringify({ agents: [
+      { ...agent, worktree: root },
+      { ...agent, id: "agent-chat", name: "lead-remote", displayName: undefined, sessionId: undefined, worktree: root },
+    ] }));
+    delete environment.HMUX_SESSION_ID;
+    const result = run(["whoami", "--json"], { ...environment, ...session, DURE_AGENT_ID: "agent-chat" }, root);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ id: "agent-chat", displayName: "lead-remote", source: "caller_agent" });
+  });
+
+  it.each([[[]], [["--agent", "codex-1"]]])(
+    "refuses an Agent the app does not list rather than another agent %j", (agentOption) => {
+      const { agent, agentsPath, root, environment } = fixture();
+      fs.writeFileSync(agentsPath, JSON.stringify({ agents: [{ ...agent, worktree: root }] }));
+      delete environment.HMUX_SESSION_ID;
+      const result = run(["whoami", "--json", ...agentOption], { ...environment, DURE_AGENT_ID: "agent-headless" }, root);
+      expect(strictFailure(result).code).toBe("dure_whoami_caller_agent_unregistered");
+    },
+  );
 
   it.each([["logs", "--help"], ["logs", "-h"], ["help", "logs"]])(
     "shows offline logs help for %j", (...args) => {

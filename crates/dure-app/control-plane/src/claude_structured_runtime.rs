@@ -946,17 +946,8 @@ where
         cwd: &Path,
     ) -> Result<Option<PreparedClaudeRuntime>, ClaudeStructuredRuntimeErrorV1> {
         let files = runtime_files(&self.configuration, binding)?;
-        let metadata = match fs::symlink_metadata(&files.runtime_directory) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed),
-        };
-        if !metadata.is_dir()
-            || metadata.file_type().is_symlink()
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.permissions().mode() & 0o077 != 0
-        {
-            return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
+        if !runtime_directory_exists(&files.runtime_directory)? {
+            return Ok(None);
         }
         let journal = read_journal(&files.runtime_directory)?;
         if !journal.matches(
@@ -1127,10 +1118,31 @@ where
                 detail: failure.detail,
                 ..ClaudeStructuredReplacementFailureV1::from(map_credential_error(failure.error))
             })?;
-        Ok(prepared_claude_environment(
+        Ok(self
+            .launch_environment(provider_id, &prepared_profile.environment())
+            .await?)
+    }
+
+    /// The environment a Claude process starts with, with the launch
+    /// defaults as they stand now: read at every start, so a change reaches
+    /// new and resumed conversations, and a running one keeps what it
+    /// started with.
+    async fn launch_environment(
+        &self,
+        provider_id: &ProviderIdV1,
+        mutation: &ProviderStateEnvironment,
+    ) -> Result<BTreeMap<String, String>, ClaudeStructuredRuntimeErrorV1> {
+        let defaults = self
+            .store
+            .provider_launch_defaults()
+            .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
+        launching_claude_environment(
             &self.configuration.environment,
-            &prepared_profile.environment(),
-        )?)
+            mutation,
+            &defaults,
+            provider_id,
+        )
     }
 
     /// Returns the replacement carrier rather than the bare error: this is the
@@ -1418,10 +1430,12 @@ where
             )
             .await
             .map_err(map_credential_error)?;
-        let environment = prepared_claude_environment(
-            &self.configuration.environment,
-            &prepared_profile.environment(),
-        )?;
+        let environment = self
+            .launch_environment(
+                &authoritative_binding.provider_id,
+                &prepared_profile.environment(),
+            )
+            .await?;
         let conversation_observer = self.relay_conversation_observer(&relay);
         let attachment = self
             .host
@@ -1560,10 +1574,12 @@ where
         workspace: Option<&dure_app::WorkspaceRecordV1>,
     ) -> Result<ClaudeStructuredOpenReceiptV1, ClaudeStructuredReplacementFailureV1> {
         let dispatch = replacement_dispatch(transition, &request)?;
-        let environment = prepared_claude_environment(
-            &self.configuration.environment,
-            &provider_state_environment,
-        )?;
+        let environment = self
+            .launch_environment(
+                &transition.intent.source.provider_id,
+                &provider_state_environment,
+            )
+            .await?;
         let failed_target = self.failed_target_binding(transition)?;
         request.provider_conversation_ref = replacement_provider_conversation_ref(
             request.provider_conversation_ref.as_deref(),
@@ -1762,6 +1778,26 @@ where
             let runtime = active.as_ref()?;
             runs_session_generation(&runtime.relay, session).then(|| runtime.binding.clone())
         })
+    }
+
+    /// The Session ID the launch journal of `binding`'s exact runtime gives
+    /// its relay, whether or not this manager has attached that runtime.
+    pub(crate) fn recorded_relay_session(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<String> {
+        let files = runtime_files(&self.configuration, binding).ok()?;
+        if !runtime_directory_exists(&files.runtime_directory).ok()? {
+            return None;
+        }
+        read_journal(&files.runtime_directory)
+            .ok()?
+            .relay_session_of(
+                binding,
+                &files.relay_session_id,
+                &files.create_idempotency_key,
+            )
+            .map(str::to_owned)
     }
 
     /// What the connected SDK host reports this exact source's Query doing.
@@ -2616,6 +2652,25 @@ fn prepared_claude_environment(
     Ok(environment)
 }
 
+/// The backend's own environment less what never reaches a conversation, the
+/// credential's changes, and what the provider features `defaults` turn on
+/// set.
+fn launching_claude_environment(
+    base: &BTreeMap<String, String>,
+    mutation: &ProviderStateEnvironment,
+    defaults: &dure_app::ProviderLaunchDefaultsV1,
+    provider_id: &ProviderIdV1,
+) -> Result<BTreeMap<String, String>, ClaudeStructuredRuntimeErrorV1> {
+    let mut environment = prepared_claude_environment(base, mutation)?;
+    environment.extend(
+        dure_provider_adapter::native_provider_launch_feature_environment(
+            provider_id,
+            defaults.launch_features(provider_id),
+        ),
+    );
+    Ok(environment)
+}
+
 fn control_environment(key: &str) -> bool {
     key == "HMUX" || key.starts_with("HMUX_") || key.starts_with("DURE_")
 }
@@ -2947,6 +3002,24 @@ fn runtime_files(
         relay_session_id: format!("claude-chat-{identity}"),
         runtime_directory,
     })
+}
+
+/// Whether a runtime's directory exists. Anything there but an owner-only
+/// directory of this account is not one this manager made.
+fn runtime_directory_exists(directory: &Path) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+    let metadata = match fs::symlink_metadata(directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed),
+    };
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
+    }
+    Ok(true)
 }
 
 fn runtime_directory_for_query(
