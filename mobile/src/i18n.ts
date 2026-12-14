@@ -1,3 +1,4 @@
+import { catalogMessage } from "@/lib/ui/catalogMessage";
 import { messageLanguage } from "@/lib/ui/messageLanguage";
 import { en } from "./locales/en";
 import { ko } from "./locales/ko";
@@ -22,11 +23,12 @@ export function messageLang(text: string): string | undefined {
 }
 
 /**
- * Resolve semantic message IDs through the selected catalog while preserving
- * legacy Korean source strings until those callers migrate.
+ * Resolve semantic message IDs through the selected catalog, in English while
+ * an ID waits for its Korean (pending-translations.json), and keep legacy
+ * Korean source strings as their own text until those callers migrate.
  */
 export function t(source: string, vars: Record<string, string | number> = {}): string {
-  const template = (currentLanguage() === "en" ? en[source] : ko[source]) ?? source;
+  const template = catalogMessage(source, currentLanguage() === "en" ? en : ko, en);
   return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
     name in vars ? String(vars[name]) : whole,
   );
