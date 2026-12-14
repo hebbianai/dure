@@ -1,5 +1,5 @@
-//! A backend profile that follows its SSH config alias, end to end through
-//! real OpenSSH (#1906).
+//! A backend profile's SSH link, end to end through real OpenSSH: it follows
+//! its SSH config alias (#1906), and it ends when the link goes quiet (#1947).
 //!
 //! Two private `sshd`s on loopback play two machines with their own host
 //! keys, and a TCP listener behind `ssh -W` plays the backend. The lab's
@@ -9,14 +9,14 @@
 //! nobody), so a profile connects only where its alias leads.
 #![cfg(unix)]
 
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -206,6 +206,62 @@ impl Backend {
             }
         });
         Self { port, connections }
+    }
+}
+
+/// A link to a machine that can go quiet the way one does through a laptop's
+/// sleep or a NAT that forgot it: nothing is closed, and nothing gets through
+/// any more. A connection made after that gets through again.
+struct Link {
+    port: u16,
+    quiet_flags: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
+}
+
+impl Link {
+    fn to(machine: &Machine) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let machine_port = machine.port;
+        let quiet_flags = Arc::new(Mutex::new(Vec::new()));
+        let accepted = Arc::clone(&quiet_flags);
+        thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(client) = client else { return };
+                let server = TcpStream::connect(("127.0.0.1", machine_port)).unwrap();
+                let quiet = Arc::new(AtomicBool::new(false));
+                accepted.lock().unwrap().push(Arc::clone(&quiet));
+                let back = (server.try_clone().unwrap(), client.try_clone().unwrap());
+                let back_quiet = Arc::clone(&quiet);
+                thread::spawn(move || carry(client, server, &quiet));
+                thread::spawn(move || carry(back.0, back.1, &back_quiet));
+            }
+        });
+        Self { port, quiet_flags }
+    }
+
+    /// Every connection made so far gets nothing through any more.
+    fn go_quiet(&self) {
+        for quiet in self.quiet_flags.lock().unwrap().iter() {
+            quiet.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Copies `from` to `to` until either ends, and drops what it reads once the
+/// link went quiet.
+fn carry(mut from: TcpStream, mut to: TcpStream, quiet: &AtomicBool) {
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let read = match from.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => read,
+        };
+        if !quiet.load(Ordering::SeqCst) && to.write_all(&buffer[..read]).is_err() {
+            return;
+        }
+    }
+    if !quiet.load(Ordering::SeqCst) {
+        let _ = to.shutdown(Shutdown::Write);
     }
 }
 
@@ -407,8 +463,13 @@ impl Lab {
         })
     }
 
-    /// One request over profile `id`, and what came back.
-    fn exchange(&self, root: &Path, id: &str) -> Result<Vec<u8>, String> {
+    /// `work` on one new connection over profile `id`, closed afterwards.
+    fn on_connection<T>(
+        &self,
+        root: &Path,
+        id: &str,
+        work: impl AsyncFnOnce(&mut PersistentConnection) -> Result<T, String>,
+    ) -> Result<T, String> {
         let config = RuntimeConfig {
             ssh_command: self.path("ssh"),
             ..RuntimeConfig::default()
@@ -423,11 +484,25 @@ impl Lab {
             let mut connection = PersistentConnection::connect(&selected, &config, deadline)
                 .await
                 .map_err(|error| error.code)?;
-            let answer = connection.exchange(b"{}\n", deadline).await;
+            let result = work(&mut connection).await;
             connection.close().await;
-            answer.map_err(|error| error.code)
+            result
         })
     }
+
+    /// One request over profile `id`, and what came back.
+    fn exchange(&self, root: &Path, id: &str) -> Result<Vec<u8>, String> {
+        self.on_connection(root, id, request)
+    }
+}
+
+/// One request on `connection`, and what came back.
+async fn request(connection: &mut PersistentConnection) -> Result<Vec<u8>, String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    connection
+        .exchange(b"{}\n", deadline)
+        .await
+        .map_err(|error| error.code)
 }
 
 #[test]
@@ -533,4 +608,41 @@ fn a_profile_without_an_alias_is_unchanged() {
         Err("backend_transport_ssh_failed".to_string())
     );
     assert!(lab.lookups().is_empty(), "no alias was looked up");
+}
+
+/// Longer than ssh takes to give up on a server that stopped answering its
+/// keepalives, so the request ends because ssh noticed, not at its deadline.
+const QUIET_REQUEST_DEADLINE: Duration = Duration::from_secs(150);
+
+#[test]
+#[ignore = "waits out ssh's keepalive window, about a minute"]
+fn a_link_that_goes_quiet_ends_the_request_long_before_its_deadline() {
+    let lab = Lab::start();
+    let link = Link::to(&lab.machine);
+    let key = lab.machine.host_key.clone();
+    let root = lab.dure_home(&[Saved {
+        id: "quiet",
+        host: "127.0.0.1",
+        port: link.port,
+        pinned_key: &key,
+        alias: None,
+    }]);
+    let (answer, ended, waited) = lab
+        .on_connection(&root, "quiet", async |connection| {
+            let answer = request(connection).await?;
+            link.go_quiet();
+            let asked = tokio::time::Instant::now();
+            let ended = connection
+                .exchange(b"{}\n", asked + QUIET_REQUEST_DEADLINE)
+                .await
+                .map_err(|error| error.code);
+            Ok((answer, ended, asked.elapsed()))
+        })
+        .unwrap();
+    assert_eq!(answer, BACKEND_ANSWER);
+    eprintln!("the quiet link ended the request after {waited:?}: {ended:?}");
+    assert_eq!(ended, Err("backend_transport_ssh_failed".to_string()));
+    assert!(waited < Duration::from_secs(75), "waited {waited:?}");
+    // What the next request does: a new connection, which gets through.
+    assert_eq!(lab.exchange(&root, "quiet").as_deref(), Ok(BACKEND_ANSWER));
 }
