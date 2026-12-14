@@ -5235,9 +5235,7 @@ async fn explicit_source_permission_overrides_provider_default_and_replays_once(
                 expected_revision: 0,
                 defaults: BTreeMap::from([(
                     ProviderIdV1::new("codex").unwrap(),
-                    ProviderLaunchDefaultV1 {
-                        permission_mode: ProviderLaunchPermissionModeV1::RequireApprovals,
-                    },
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
                 )]),
             },
             999,

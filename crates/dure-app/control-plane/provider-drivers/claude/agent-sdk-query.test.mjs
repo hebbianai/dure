@@ -175,7 +175,8 @@ function successResult(sdkUserMessageId, result = "hello from Claude") {
 	};
 }
 
-function errorResult(secret) {
+// A failed turn's result names the prompt it failed, as the pinned CLI's do.
+function errorResult(secret, sdkUserMessageId) {
 	return {
 		duration_api_ms: 5,
 		duration_ms: 8,
@@ -191,24 +192,66 @@ function errorResult(secret) {
 		total_cost_usd: 0,
 		type: "result",
 		usage: {},
+		user_message_uuid: sdkUserMessageId,
 		uuid: "cccccccc-dddd-4eee-8fff-000000000000",
 	};
 }
 
-// A turn Claude runs on its own, as the pinned CLI does when a background
-// task it started reports back: no host prompt, a fresh init, the answer, and
-// a result that names the task notification instead of a prompt uuid. The
-// init names the directory Claude's shell is in by then.
-function pushProviderInitiatedTurn(output, prepared, text, { cwd = prepared.cwd } = {}) {
+// The turns Claude runs on its own, with no host prompt, as the pinned CLI
+// streams them (#803, #1992). A background task it started reports back, and
+// that turn's result names the task notification as its origin. A wakeup it
+// scheduled (ScheduleWakeup) fires, and that turn first reports its command,
+// which the host never sent, as started; its result names no origin.
+const WAKEUP_COMMAND_UUID = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+const OWN_TURNS = Object.freeze([
+	Object.freeze({
+		name: "a background task's report",
+		opening: () => [],
+		result: Object.freeze({ origin: { kind: "task-notification", producer: "session-task" } }),
+	}),
+	Object.freeze({
+		name: "a scheduled wakeup",
+		opening: () => [
+			commandLifecycle(WAKEUP_COMMAND_UUID, "started", { wakeup_source: "loop_wakeup" }),
+		],
+		result: Object.freeze({}),
+	}),
+]);
+
+// How a turn of Claude's own opens: whatever its kind reports first, then a
+// fresh init that names the directory Claude's shell is in by then.
+function pushOwnTurnOpening(output, prepared, { cwd = prepared.cwd, ownTurn = OWN_TURNS[0] } = {}) {
+	for (const message of ownTurn.opening()) output.push(message);
 	output.push({ ...initializationMessage(prepared), cwd });
+}
+
+// The result of a turn of Claude's own. It names no prompt unless Claude
+// took up a host prompt at one of the turn's tool boundaries.
+function ownTurnResultMessage(ownTurn, text, foldedPrompt) {
+	const result = { ...successResult(foldedPrompt, text), duration_ms: 99, ...ownTurn.result };
+	if (foldedPrompt === undefined) delete result.user_message_uuid;
+	return result;
+}
+
+function pushOwnTurn(output, prepared, text, { cwd, ownTurn = OWN_TURNS[0] } = {}) {
+	pushOwnTurnOpening(output, prepared, { cwd, ownTurn });
 	pushAssistantMessage(output, { delta: text, providerMessageId: "message-provider-turn" });
-	const result = {
-		...successResult(undefined, text),
-		duration_ms: 99,
-		origin: { kind: "task-notification" },
+	output.push(ownTurnResultMessage(ownTurn, text));
+}
+
+// What the CLI writes back when a main-thread tool call returns.
+function toolResultMessage(toolUseId) {
+	return {
+		message: {
+			content: [{ content: "tool output", tool_use_id: toolUseId, type: "tool_result" }],
+			role: "user",
+		},
+		parent_tool_use_id: null,
+		session_id: SESSION_ID,
+		tool_use_result: { bytes: 11, content: "tool output" },
+		type: "user",
+		uuid: "aaaaaaaa-0000-4111-8222-444444444444",
 	};
-	delete result.user_message_uuid;
-	output.push(result);
 }
 
 function createRelaySpawnerProbe(observations) {
@@ -379,7 +422,7 @@ function scriptedQuery(
 					output.push(initializationEvent());
 				}
 				if (resultError) {
-					output.push(errorResult(resultError));
+					output.push(errorResult(resultError, message.uuid));
 					continue;
 				}
 				if (toolPreamble !== null) {
@@ -608,7 +651,7 @@ function interactiveQuery(observed) {
 					// tool boundary left; the CLI queued it and begins a turn for it
 					// once that turn's result is out.
 					output.push(commandLifecycle(message.uuid, "queued"));
-					pushProviderInitiatedTurn(output, observed.bindings.at(-1), "background task finished");
+					pushOwnTurn(output, observed.bindings.at(-1), "background task finished");
 					output.push(commandLifecycle(message.uuid, "started"));
 				} else if (turnInput.startsWith("background ")) {
 					// The CLI's level signal: every live background task after a change.
@@ -629,11 +672,11 @@ function interactiveQuery(observed) {
 				activeMessage = undefined;
 				if (turnInput === "provider turn after") {
 					// The turn left a background task that reports back after it.
-					pushProviderInitiatedTurn(output, observed.bindings.at(-1), "background task finished");
+					pushOwnTurn(output, observed.bindings.at(-1), "background task finished");
 				} else if (turnInput === "provider turn after cd") {
 					// The turn also ran `cd crates/app`, and Claude's shell stays there.
 					const prepared = observed.bindings.at(-1);
-					pushProviderInitiatedTurn(output, prepared, "background task finished", {
+					pushOwnTurn(output, prepared, "background task finished", {
 						cwd: `${prepared.cwd}/crates/app`,
 					});
 				}
@@ -2211,7 +2254,7 @@ for (const [name, autoMemoryDirectory] of [
 	assert.equal(stderr, "");
 });
 
-test("through the pinned SDK, a result no turn accounts for ends the session with its reason", async () => {
+test("through the pinned SDK, a message the driver cannot follow ends the session with its reason", async () => {
 	const runtime = await loadPinnedClaudeSdkRuntime();
 	const executable = path.resolve(
 		path.dirname(fileURLToPath(import.meta.url)),
@@ -2252,11 +2295,11 @@ test("through the pinned SDK, a result no turn accounts for ends the session wit
 		terminal: (value) => observed.terminals.push(value),
 	});
 	await controller.startTurn({
-		clientMessageId: "pinned-sdk-stray-result-message-1",
-		input: "stray-result-after-turn",
+		clientMessageId: "pinned-sdk-invalid-message-1",
+		input: "invalid-message-after-turn",
 	});
 	await waitForCondition(() => observed.terminals.length === 1);
-	const reason = "sdk_stream_failed:result_without_turn";
+	const reason = "sdk_stream_failed:assistant_content_invalid";
 	assert.deepEqual(observed.terminals, [{ reason }]);
 	assert.deepEqual(hostFailures, [reason]);
 });
@@ -2264,13 +2307,14 @@ test("through the pinned SDK, a result no turn accounts for ends the session wit
 // What the pinned CLI reports for each uuid-stamped prompt it queues: queued
 // on arrival, started once folded into the running turn or begun as a turn
 // of its own, completed after the turn that answered it.
-function commandLifecycle(commandUuid, state) {
+function commandLifecycle(commandUuid, state, fields = {}) {
 	return {
 		command_uuid: commandUuid,
 		session_id: SESSION_ID,
 		state,
 		type: "command_lifecycle",
 		uuid: "abababab-cdcd-4efe-8a0a-121212121212",
+		...fields,
 	};
 }
 
@@ -2560,7 +2604,7 @@ test("a host prompt Claude folds into a turn of its own ends with that turn's re
 			}
 			output.push(commandLifecycle(prompt, "queued"));
 			output.push(commandLifecycle(prompt, "started"));
-			pushProviderInitiatedTurn(output, observed.bindings.at(-1), "answered inside Claude's turn");
+			pushOwnTurn(output, observed.bindings.at(-1), "answered inside Claude's turn");
 			output.push(commandLifecycle(prompt, "completed"));
 		}),
 	);
@@ -2611,7 +2655,7 @@ test("a prompt Claude holds behind a turn of its own reads as waiting until Clau
 			const prompt = inputs[0].uuid;
 			output.push(commandLifecycle(prompt, "queued"));
 			setTimeout(() => {
-				pushProviderInitiatedTurn(output, observed.bindings.at(-1), "the task finished");
+				pushOwnTurn(output, observed.bindings.at(-1), "the task finished");
 				output.push(commandLifecycle(prompt, "started"));
 				pushAssistantMessage(output, { delta: "answered", providerMessageId: "message-1" });
 				output.push(successResult(prompt, "answered"));
@@ -2780,13 +2824,199 @@ for (const [steerTiming, steeredDurationMs] of [["folded in", 11], ["answered on
 	});
 }
 
+// hebbianai/dure#1992: Claude runs turns of its own beside the host's. What
+// they stream is not the host turn's, so none of it ends the session: their
+// results and the results of their tool calls stay provider evidence, and a
+// host turn open beside them waits for its own answer. Each order below is
+// the one the pinned CLI streams.
+function answerPrompt(output, prompt, text, providerMessageId, durationMs = 11) {
+	output.push(commandLifecycle(prompt, "queued"));
+	output.push(commandLifecycle(prompt, "started"));
+	pushAssistantMessage(output, { delta: text, providerMessageId });
+	output.push({ ...successResult(prompt, text), duration_ms: durationMs });
+	output.push(commandLifecycle(prompt, "completed"));
+}
+
+function turnResults(observed) {
+	return observed.events
+		.filter(({ kind }) => kind === "provider_turn_result")
+		.map(({ payload }) => [payload.sdkUserMessageId, payload.durationMs]);
+}
+
+async function ownTurnOpened(observed, providerMessageId) {
+	await waitForCondition(
+		() =>
+			observed.terminals.length > 0 ||
+			observed.events.some(
+				({ kind, payload }) =>
+					kind === "assistant_message_completed" &&
+					payload.providerMessageId === providerMessageId,
+			),
+	);
+}
+
+for (const ownTurn of OWN_TURNS) {
+	test(`${ownTurn.name} between host turns stays provider evidence`, { timeout: 5_000 }, async () => {
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				const prompt = inputs.at(-1).uuid;
+				answerPrompt(output, prompt, `answer ${inputs.length}`, `message-${inputs.length}`);
+				if (inputs.length > 1) return;
+				pushOwnTurn(output, observed.bindings.at(-1), "Claude's own answer", {
+					ownTurn,
+				});
+			}),
+		);
+
+		await controller.startTurn({ clientMessageId: "own-between-message-1", input: "go" });
+		await waitForCondition(
+			() =>
+				observed.terminals.length > 0 ||
+				observed.events.some(
+					({ kind, payload }) => kind === "provider_event" && payload.type === "result",
+				),
+		);
+		assert.deepEqual(observed.terminals, [], "Claude's own result is not a stream failure");
+		assert.deepEqual(observed.children[0].hostFailures, []);
+		assert.ok(
+			observed.events.some(
+				({ kind, payload }) => kind === "assistant_delta" && payload.text === "Claude's own answer",
+			),
+			"what Claude said in its own turn still reaches the timeline",
+		);
+
+		const next = await controller.startTurn({ clientMessageId: "own-between-message-2", input: "hello" });
+		assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
+		assert.deepEqual(
+			turnResults(observed),
+			observed.inputs.map(({ uuid }) => [uuid, 11]),
+			"only the host's turns have turn results",
+		);
+		assert.deepEqual(observed.terminals, []);
+		await controller.close();
+	});
+
+	test(`a prompt and a steer sent while ${ownTurn.name} has a tool call open are answered`, { timeout: 5_000 }, async () => {
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				const latest = inputs.at(-1).uuid;
+				if (inputs.length === 1) {
+					answerPrompt(output, latest, "first answer", "message-1");
+					// Then Claude's own turn calls a tool, with no host turn open.
+					pushOwnTurnOpening(output, observed.bindings.at(-1), { ownTurn });
+					pushAssistantMessage(output, {
+						delta: "checking on its own",
+						providerMessageId: "message-own",
+						toolUse: true,
+					});
+					return;
+				}
+				if (inputs.length > 3) {
+					answerPrompt(output, latest, "next answer", "message-next");
+					return;
+				}
+				// The prompt, then a steer, reach Claude while that call runs.
+				output.push(commandLifecycle(latest, "queued"));
+				if (inputs.length === 2) return;
+				// The call returns, and Claude takes both up at that boundary and
+				// answers them inside its own turn, whose result names the last.
+				const [, prompt, steer] = inputs.map(({ uuid }) => uuid);
+				output.push(toolResultMessage("tool-use-1"));
+				output.push(commandLifecycle(prompt, "started"));
+				output.push(commandLifecycle(steer, "started"));
+				pushAssistantMessage(output, { delta: "answered both", providerMessageId: "message-2" });
+				output.push(ownTurnResultMessage(ownTurn, "answered both", steer));
+			}),
+		);
+
+		await controller.startTurn({ clientMessageId: "own-tool-message-1", input: "go" });
+		await ownTurnOpened(observed, "message-own");
+		const turn = controller.startTurn({ clientMessageId: "own-tool-message-2", input: "a prompt" });
+		await waitForCondition(() => observed.inputs.length === 2);
+		controller.steerTurn({ clientMessageId: "own-tool-message-3", input: "and a steer" });
+		const result = await turn;
+		assert.equal(result.durationMs, 99, "Claude's own turn answered the prompt and the steer");
+		assert.equal(result.sdkUserMessageId, observed.inputs[1].uuid);
+		assert.deepEqual(observed.terminals, [], "the call's result is not a stream failure");
+		assert.deepEqual(
+			observed.events
+				.filter(({ kind }) => kind === "tool_started" || kind === "tool_result")
+				.map(({ payload }) => payload.toolCallId),
+			[],
+			"the call was Claude's own, not the host turn's",
+		);
+
+		const next = await controller.startTurn({ clientMessageId: "own-tool-message-4", input: "hello" });
+		assert.equal(next.sdkUserMessageId, observed.inputs[3].uuid);
+		assert.deepEqual(observed.terminals, []);
+		assert.equal(observed.closeCalls, 0);
+		await controller.close();
+	});
+
+	test(`a prompt Claude holds behind ${ownTurn.name} ends with its own answer`, { timeout: 5_000 }, async () => {
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				const latest = inputs.at(-1).uuid;
+				if (inputs.length === 1) {
+					answerPrompt(output, latest, "first answer", "message-1");
+					// Then Claude's own turn streams its last reply.
+					pushOwnTurnOpening(output, observed.bindings.at(-1), { ownTurn });
+					pushAssistantMessage(output, { delta: "Claude's own answer", providerMessageId: "message-own" });
+					return;
+				}
+				// The prompt arrives with no tool boundary left: Claude ends its
+				// own turn first, then answers the prompt in a turn for it.
+				output.push(commandLifecycle(latest, "queued"));
+				output.push(ownTurnResultMessage(ownTurn, "Claude's own answer"));
+				output.push(commandLifecycle(latest, "started"));
+				output.push(initializationMessage(observed.bindings.at(-1)));
+				pushAssistantMessage(output, { delta: "the prompt's answer", providerMessageId: "message-2" });
+				output.push({ ...successResult(latest, "the prompt's answer"), duration_ms: 22 });
+				output.push(commandLifecycle(latest, "completed"));
+			}),
+		);
+
+		await controller.startTurn({ clientMessageId: "own-held-message-1", input: "go" });
+		await ownTurnOpened(observed, "message-own");
+		const result = await controller.startTurn({ clientMessageId: "own-held-message-2", input: "hello" });
+		assert.equal(result.durationMs, 22, "the prompt's own result ends its turn, not Claude's");
+		assert.deepEqual(observed.terminals, []);
+		assert.deepEqual(turnResults(observed), [
+			[observed.inputs[0].uuid, 11],
+			[observed.inputs[1].uuid, 22],
+		]);
+		assert.deepEqual(
+			observed.events
+				.filter(({ kind }) => kind === "assistant_delta")
+				.map(({ payload }) => payload.text),
+			["first answer", "Claude's own answer", "the prompt's answer"],
+		);
+		await controller.close();
+	});
+}
+
 test("a result naming a prompt the turn never sent still fails the stream", async () => {
 	const prepared = binding();
 	const observed = observations(prepared);
 	const controller = await createController(
 		prepared,
 		observed,
-		steeredQuery(observed, (output) => {
+		steeredQuery(observed, (output, inputs) => {
+			// Claude took the turn's prompt up, then names another in its result.
+			output.push(commandLifecycle(inputs[0].uuid, "queued"));
+			output.push(commandLifecycle(inputs[0].uuid, "started"));
 			output.push(successResult("12345678-1234-4234-8234-0000000000ff"));
 		}),
 	);
@@ -2808,17 +3038,21 @@ test("a stream failure between turns names its adapter error to the timeline and
 		observed,
 		steeredQuery(observed, (output, inputs) => {
 			output.push(successResult(inputs[0].uuid));
-			// A result no turn and no provider origin accounts for: the
-			// driver fails closed and ends the session (#802, #1081).
-			const stray = successResult(undefined);
-			delete stray.user_message_uuid;
-			output.push(stray);
+			// A message the driver cannot follow: it fails closed and ends
+			// the session (#1081).
+			output.push({
+				message: { content: "not a list of blocks", id: "message-invalid", role: "assistant" },
+				parent_tool_use_id: null,
+				session_id: SESSION_ID,
+				type: "assistant",
+				uuid: "ffffffff-0000-4111-8222-444444444444",
+			});
 		}),
 	);
 
-	await controller.startTurn({ clientMessageId: "stray-result-message-1", input: "hello" });
+	await controller.startTurn({ clientMessageId: "invalid-message-1", input: "hello" });
 	await waitForCondition(() => observed.terminals.length === 1);
-	const reason = "sdk_stream_failed:result_without_turn";
+	const reason = "sdk_stream_failed:assistant_content_invalid";
 	assert.deepEqual(observed.terminals, [{ reason }]);
 	assert.deepEqual(observed.children[0].hostFailures, [reason]);
 	assert.equal(observed.closeCalls, 1);
