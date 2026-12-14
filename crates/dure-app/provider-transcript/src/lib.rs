@@ -25,6 +25,7 @@ mod image_size;
 mod images;
 pub mod inbox_wake;
 mod pi;
+pub mod prompt_attachments;
 mod tools;
 mod transcript_file;
 pub use accounts::{

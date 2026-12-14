@@ -549,7 +549,7 @@ pub fn prompt_target(
 
 /// The text a prompt is written as: its words, and with pictures a
 /// reference to each where the session's program reads it, in the format a
-/// paste into the desktop's composer writes (`dure_app::prompt_with_attachments`).
+/// paste into the desktop's composer writes (`prompt_attachments::prompt_with_attachments`).
 /// Nothing has been written when this refuses.
 fn delivered_text(
     catalog: &LocalSessionCatalog,
@@ -573,7 +573,7 @@ fn delivered_text(
             ),
         }
     })?;
-    Ok(dure_app::prompt_with_attachments(&request.text, &routed))
+    Ok(dure_provider_profile::transcript::prompt_attachments::prompt_with_attachments(&request.text, &routed))
 }
 
 /// The pictures' paths as the session's program reads them, the route a
