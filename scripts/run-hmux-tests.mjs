@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildsGhosttyProof } from "./ensure-ghostty-vt-proof.mjs";
 import { launchDetachedGuardian } from "./lib/guardian-launcher.mjs";
 import { waitForHostResources } from "./lib/host-resource-admission.mjs";
 import { requireNativeProcessGroupSupport } from "./lib/process-identity.mjs";
@@ -66,8 +67,7 @@ function defaultTemporaryRoot() {
 function configureLocalGhosttyProof(environment) {
   if (
     environment.HMUX_GHOSTTY_VT_PROOF_PREFIX ||
-    process.platform !== "darwin" ||
-    process.arch !== "arm64" ||
+    !buildsGhosttyProof({ platform: process.platform, arch: process.arch }) ||
     !environment.HOME
   ) {
     return;
