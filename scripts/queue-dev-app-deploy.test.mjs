@@ -360,6 +360,28 @@ function waitForChild(child) {
   });
 }
 
+// For a fixture spawned with `detached: true`, which leads its own process
+// group. A process the fixture starts keeps the fixture's output pipes open
+// after the fixture itself ends, and `completed` resolves only once they
+// close, so `end` stops the whole group.
+function watchFixtureGroup(child) {
+  let closed = false;
+  const completed = waitForChild(child).finally(() => {
+    closed = true;
+  });
+  const end = async () => {
+    if (!closed) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+    return completed;
+  };
+  return { completed, end };
+}
+
 async function waitUntil(predicate, timeoutMs = 5_000) {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
@@ -1087,12 +1109,16 @@ for (;;) {
         [legacySupervisor, legacyRunner, home, statePath(), legacyLaunches],
         {
           env: { ...fixtureEnvironment, HOME: home },
+          detached: true,
           stdio: ["ignore", "pipe", "pipe"],
         },
       );
-      const legacyCompleted = waitForChild(legacy);
+      // The frozen runner outlives a supervisor that is stopped on its own.
+      const legacyGroup = watchFixtureGroup(legacy);
+      const legacyCompleted = legacyGroup.completed;
       let migrator;
       let staged;
+      let stagedGroup;
       let stagedCompleted;
       try {
         const attachedDeadline = Date.now() + 5_000;
@@ -1132,10 +1158,16 @@ for (;;) {
               HOME: home,
               DURE_DEV_DEPLOY_QUEUE_POLL_MS: "10",
             },
+            detached: true,
             stdio: ["ignore", "pipe", "pipe"],
           },
         );
-        stagedCompleted = waitForChild(staged);
+        stagedGroup = watchFixtureGroup(staged);
+        stagedCompleted = stagedGroup.completed;
+        let stagedStderr = "";
+        staged.stderr.on("data", (chunk) => {
+          stagedStderr += chunk;
+        });
 
         const handoffDeadline = Date.now() + 5_000;
         let successor;
@@ -1151,7 +1183,8 @@ for (;;) {
           }
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
-        expect(successor).toMatchObject({
+        // The staged supervisor's events say how far the handoff got.
+        expect(successor, stagedStderr).toMatchObject({
           pid: expect.any(Number),
           executorGeneration: executor.generation,
         });
@@ -1172,18 +1205,11 @@ for (;;) {
         expect(readFileSync(legacyLaunches, "utf8")).toBe("launch\n");
       } finally {
         migrator?.close();
-        if (legacy.exitCode === null && legacy.signalCode === null) {
-          legacy.kill("SIGTERM");
-          await legacyCompleted;
-        }
-        if (
-          staged &&
-          staged.exitCode === null &&
-          staged.signalCode === null
-        ) {
-          staged.kill("SIGTERM");
-          await stagedCompleted;
-        }
+        // Stopping only the supervisors left this wait to vitest's timeout
+        // when the runner outlived them, and hid the failure that brought
+        // the test here.
+        await legacyGroup.end();
+        await stagedGroup?.end();
       }
     },
   );
