@@ -12,9 +12,6 @@ mod build_upgrade;
 #[cfg(target_os = "linux")]
 #[path = "default_checkpoint/client_link_ssh.rs"]
 mod client_link_ssh;
-#[cfg(target_os = "linux")]
-#[path = "../../backend-client/tests/support/sshd.rs"]
-mod sshd;
 #[path = "default_checkpoint/launch_umask.rs"]
 mod launch_umask;
 #[path = "default_checkpoint/provider_sign_in.rs"]
@@ -27,6 +24,9 @@ mod replacement_failure;
 mod schedule_tests;
 #[path = "default_checkpoint/selected_account.rs"]
 mod selected_account;
+#[cfg(target_os = "linux")]
+#[path = "../../backend-client/tests/support/sshd.rs"]
+mod sshd;
 #[path = "default_checkpoint/unanswered_owner.rs"]
 mod unanswered_owner;
 
