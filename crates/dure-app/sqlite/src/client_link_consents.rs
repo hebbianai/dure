@@ -2,7 +2,9 @@
 //! agents (#1799): one row per backend profile, and the pause between the
 //! prompts that ask for them.
 
-use dure_app::{ClientLinkConsentV1, ClientLinkPromptPauseV1, DomainStoreErrorV1};
+use dure_app::{
+    ClientLinkConsentV1, ClientLinkPromptPauseV1, ClientOutboxClientV1, DomainStoreErrorV1,
+};
 
 use crate::SqliteDomainStore;
 use crate::error::{map_sqlx, serialization};
@@ -11,6 +13,14 @@ pub(crate) const CREATE_CONSENTS: &str = r#"
 CREATE TABLE IF NOT EXISTS client_link_consents (
     profile_id TEXT PRIMARY KEY NOT NULL,
     record_json TEXT NOT NULL
+)
+"#;
+
+pub(crate) const CREATE_CLIENT: &str = r#"
+CREATE TABLE IF NOT EXISTS client_link_client (
+    id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+    client_id TEXT NOT NULL,
+    label TEXT NOT NULL
 )
 "#;
 
@@ -75,6 +85,33 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("remove_client_link_consent", error))?;
         Ok(())
+    }
+
+    /// This computer as the remote backends it links to know it: kept the
+    /// first time it is asked for, as `candidate`, and the same ever after.
+    pub async fn client_link_client(
+        &self,
+        candidate: &ClientOutboxClientV1,
+    ) -> Result<ClientOutboxClientV1, DomainStoreErrorV1> {
+        candidate.validate()?;
+        sqlx::query(
+            "INSERT INTO client_link_client (id, client_id, label) VALUES (1, ?1, ?2) \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&candidate.client_id)
+        .bind(&candidate.label)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("keep_client_link_client", error))?;
+        let (client_id, label) = sqlx::query_as::<_, (String, String)>(
+            "SELECT client_id, label FROM client_link_client WHERE id = 1",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_client", error))?;
+        let kept = ClientOutboxClientV1 { client_id, label };
+        kept.validate()?;
+        Ok(kept)
     }
 
     /// The pause between prompts, once a prompt has been shown.
@@ -227,6 +264,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn this_computer_is_kept_once() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let first = ClientOutboxClientV1 {
+            client_id: "a".repeat(32),
+            label: "this computer 3fa2".into(),
+        };
+        let second = ClientOutboxClientV1 {
+            client_id: "b".repeat(32),
+            label: "this computer 0000".into(),
+        };
+        assert_eq!(store.client_link_client(&first).await.unwrap(), first);
+        assert_eq!(store.client_link_client(&second).await.unwrap(), first);
+        let unnamed = ClientOutboxClientV1 {
+            label: String::new(),
+            ..second
+        };
+        assert!(store.client_link_client(&unnamed).await.is_err());
+    }
+
+    #[tokio::test]
     async fn the_pause_is_replaced_only_from_what_was_seen() {
         let root = TempDir::new().unwrap();
         let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
@@ -273,13 +333,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_sixty_eight_gains_consents_and_the_prompt_pause() {
+    async fn schema_sixty_eight_gains_consents_the_prompt_pause_and_this_computer() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
         for statement in [
             "DROP TABLE client_link_consents",
             "DROP TABLE client_link_prompt_pause",
+            "DROP TABLE client_link_client",
             "UPDATE store_metadata SET schema_version = 68",
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();

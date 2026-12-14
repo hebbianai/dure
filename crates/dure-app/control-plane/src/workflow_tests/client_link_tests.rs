@@ -2,6 +2,7 @@
 //! slice 3a), over the backend wire. The system's prompt is a fake here:
 //! no test shows the real one, except one that runs only when asked to, on
 //! a hosted macOS runner.
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -845,4 +846,250 @@ async fn the_real_prompt_closes_unanswered_and_pauses_the_next() {
         refused(ask(&state, "remote-a", "any").await),
         "client_link_consent_paused"
     );
+}
+
+/// Link timing for tests: waits in milliseconds.
+const FAST: crate::client_link::LinkTiming = crate::client_link::LinkTiming {
+    read_wait: Duration::from_millis(200),
+    first_retry: Duration::from_millis(20),
+    longest_retry: Duration::from_millis(160),
+    sweep: Duration::from_secs(60),
+    least_between_reads: Duration::from_millis(20),
+};
+
+/// What a fake remote does.
+#[derive(Clone, Copy)]
+enum Remote {
+    /// One message waits there, unsettled, at sequence 1; after it the
+    /// remote waits the read's whole wait for more.
+    OneUnsettled,
+    /// It can't be reached.
+    Unreachable,
+    /// It answers with more entries than a page holds.
+    TooMany,
+}
+
+#[derive(Default)]
+struct RemoteLog {
+    opens: Vec<String>,
+    /// Each read's profile and cursor.
+    reads: Vec<(String, u64)>,
+    /// Reads dropped before they answered.
+    cut_short: usize,
+}
+
+struct FakeRemotes {
+    remote: Remote,
+    log: Arc<Mutex<RemoteLog>>,
+}
+
+struct FakeRemote {
+    remote: Remote,
+    profile_id: String,
+    log: Arc<Mutex<RemoteLog>>,
+}
+
+/// Counts a read dropped before it answered.
+struct CutShort(Arc<Mutex<RemoteLog>>, bool);
+
+impl Drop for CutShort {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.lock().unwrap().cut_short += 1;
+        }
+    }
+}
+
+impl crate::client_link::RemoteOutboxes for FakeRemotes {
+    fn open<'a>(
+        &'a self,
+        _home: &'a Path,
+        consent: &'a dure_app::ClientLinkConsentV1,
+    ) -> crate::client_link::Boxed<
+        'a,
+        Result<Box<dyn crate::client_link::RemoteOutbox>, crate::client_link::LinkFailure>,
+    > {
+        Box::pin(async move {
+            self.log
+                .lock()
+                .unwrap()
+                .opens
+                .push(consent.profile_id.clone());
+            match self.remote {
+                Remote::Unreachable => Err(crate::client_link::LinkFailure::Unreachable),
+                remote => Ok(Box::new(FakeRemote {
+                    remote,
+                    profile_id: consent.profile_id.clone(),
+                    log: Arc::clone(&self.log),
+                })
+                    as Box<dyn crate::client_link::RemoteOutbox>),
+            }
+        })
+    }
+}
+
+impl crate::client_link::RemoteOutbox for FakeRemote {
+    fn read<'a>(
+        &'a mut self,
+        request: &'a dure_app::ClientOutboxReadRequestV1,
+    ) -> crate::client_link::Boxed<
+        'a,
+        Result<dure_app::ClientOutboxPageV1, crate::client_link::LinkFailure>,
+    > {
+        Box::pin(async move {
+            self.log
+                .lock()
+                .unwrap()
+                .reads
+                .push((self.profile_id.clone(), request.after_sequence));
+            let mut cut_short = CutShort(Arc::clone(&self.log), false);
+            let page = |entries: usize, next_sequence| dure_app::ClientOutboxPageV1 {
+                schema_version: 1,
+                epoch: "e".repeat(32),
+                entries: vec![json!({ "entryId": "x" }); entries],
+                next_sequence,
+                more: false,
+            };
+            let answer = match self.remote {
+                Remote::OneUnsettled if request.after_sequence < 1 => page(1, 1),
+                Remote::OneUnsettled => {
+                    tokio::time::sleep(Duration::from_millis(request.wait_ms)).await;
+                    page(0, request.after_sequence)
+                }
+                Remote::TooMany => page(dure_app::CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1 + 1, 17),
+                Remote::Unreachable => unreachable!("never opened"),
+            };
+            cut_short.1 = true;
+            Ok(answer)
+        })
+    }
+}
+
+/// A fixture with remote-a consented to at a terminal, links timed for
+/// tests, and the fake remote.
+async fn linked(remote: Remote) -> (TempDir, Arc<ServiceState>, Arc<Mutex<RemoteLog>>) {
+    linked_as(remote, true).await
+}
+
+async fn linked_as(
+    remote: Remote,
+    authority: bool,
+) -> (TempDir, Arc<ServiceState>, Arc<Mutex<RemoteLog>>) {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    if authority {
+        make_fixture_mutation_authority(&mut state);
+    }
+    profiles(&state);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    let log = Arc::new(Mutex::new(RemoteLog::default()));
+    state.client_links = Arc::new(crate::client_link::Links::new(FAST));
+    state.remote_outboxes = Arc::new(FakeRemotes {
+        remote,
+        log: Arc::clone(&log),
+    });
+    let state = Arc::new(state);
+    assert_eq!(state.is_mutation_authority(), authority);
+    (root, state, log)
+}
+
+/// A message that waits unsettled is fetched once: the link reads on from
+/// where the last read ended, so each later read waits on the remote for
+/// the read's whole wait instead of coming back at once. Only consents that
+/// hold have a link, and the listing shows it.
+#[tokio::test]
+async fn a_link_reads_on_without_fetching_a_waiting_message_again() {
+    let (_root, state, log) = linked(Remote::OneUnsettled).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    {
+        let log = log.lock().unwrap();
+        assert_eq!(log.opens, vec!["remote-a".to_owned()]);
+        assert!(log.reads[0] == ("remote-a".to_owned(), 0));
+        assert!(log.reads[1..].iter().all(|(_, after)| *after == 1));
+        // 200 ms a read: five or six in a second, never a spin.
+        assert!(
+            (3..=8).contains(&log.reads.len()),
+            "{} reads",
+            log.reads.len()
+        );
+    }
+    let list = listed(&state).await;
+    let link = &list["consents"][0]["link"];
+    assert_eq!(link["phase"], "reading");
+    assert_eq!(link["readUndelivered"], 1);
+    assert_eq!(link["failuresInARow"], 0);
+    assert!(link["lastReadAtMs"].is_i64());
+    keeper.abort();
+}
+
+/// Withdrawing a consent stops its link at once, the read in flight with
+/// it.
+#[tokio::test]
+async fn a_withdrawal_stops_the_read_in_flight() {
+    let (_root, state, log) = linked(Remote::OneUnsettled).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let reads = log.lock().unwrap().reads.len();
+    assert!(reads >= 2);
+    link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-a" }),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(log.lock().unwrap().cut_short, 1);
+    assert_eq!(state.client_links.state("remote-a"), None);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(log.lock().unwrap().reads.len(), reads);
+    keeper.abort();
+}
+
+/// A backend that can't be reached is tried again after a wait that
+/// doubles, up to the longest; the link says why, in this computer's words.
+#[tokio::test]
+async fn an_unreachable_backend_is_tried_less_and_less_often() {
+    let (_root, state, log) = linked(Remote::Unreachable).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    // At 0, 20, 60, 140, 300, then every 160 ms: about nine in a second.
+    let opens = log.lock().unwrap().opens.len();
+    assert!((5..=12).contains(&opens), "{opens} opens");
+    let link = state.client_links.state("remote-a").unwrap();
+    assert_eq!(link.phase, crate::client_link::LinkPhase::Retrying);
+    assert!(link.failures_in_a_row >= 4);
+    assert_eq!(
+        link.last_failure,
+        Some(crate::client_link::LinkFailure::Unreachable)
+    );
+    keeper.abort();
+}
+
+/// A page with more entries than a page holds is not read: the remote is
+/// not trusted.
+#[tokio::test]
+async fn a_page_past_its_bounds_is_not_read() {
+    let (_root, state, _log) = linked(Remote::TooMany).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let link = state.client_links.state("remote-a").unwrap();
+    assert_eq!(link.read_undelivered, 0);
+    assert_eq!(
+        link.last_failure,
+        Some(crate::client_link::LinkFailure::Malformed)
+    );
+    keeper.abort();
+}
+
+/// A backend that isn't the mutation authority keeps no link: the one that
+/// is does.
+#[tokio::test]
+async fn only_the_mutation_authority_links() {
+    let (_root, state, log) = linked_as(Remote::OneUnsettled, false).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(log.lock().unwrap().opens.is_empty());
+    assert_eq!(state.client_links.state("remote-a"), None);
+    keeper.abort();
 }

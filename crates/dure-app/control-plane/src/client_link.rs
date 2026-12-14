@@ -67,8 +67,12 @@ use crate::capability_wire::{CapabilityWire, clock, random_id};
 use crate::{BackendDispatchError, ServiceState, SqliteDomainStore};
 
 mod consent_key;
+mod link;
 pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
+#[cfg(test)]
+pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
+pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
 
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
@@ -266,6 +270,7 @@ impl Prompt {
         let store = Arc::clone(&state.store);
         let home = state.home.clone();
         let keys = state.consent_keys.clone();
+        let links = Arc::clone(&state.client_links);
         let consent = ClientLinkConsentV1 {
             schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
             consent_id: random_id()?,
@@ -324,6 +329,7 @@ impl Prompt {
                 }),
                 Err(error) => Err(Unanswered::Prompt(error)),
             };
+            links.consents_changed();
             let _ = tell.send(Some(answer));
         });
         let mut early = answer;
@@ -512,7 +518,9 @@ pub(crate) async fn invoke(
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
-            let withdrawn = withdraw(state, &request.profile_id).await?;
+            let withdrawn = withdraw(state, &request.profile_id).await;
+            state.client_links.consents_changed();
+            let withdrawn = withdrawn?;
             Ok(json!({
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "removed": withdrawn.removed,
@@ -528,7 +536,8 @@ pub(crate) async fn invoke(
                 .into_iter()
                 .map(|consent| {
                     let holds = honours(state, key.as_ref(), &consent);
-                    json!({ "consent": consent, "holds": holds })
+                    let link = state.client_links.state(&consent.profile_id);
+                    json!({ "consent": consent, "holds": holds, "link": link })
                 })
                 .collect::<Vec<_>>();
             Ok(json!({
@@ -546,9 +555,8 @@ pub(crate) async fn invoke(
 
 /// Whether this backend honours `consent` now: it is sealed under this
 /// backend's consent key, `key`, it was given in a way this backend takes,
-/// and the profile still points where it did and pins what it did. The
-/// link that will read remote outboxes reads only under consent this
-/// backend honours.
+/// and the profile still points where it did and pins what it did. A link
+/// reads a remote outbox only under consent this backend honours.
 /// A backend that shows the prompt, on macOS, honours only consent given at
 /// its prompt: a terminal's can have come from an agent that sent the host
 /// itself.
@@ -597,9 +605,9 @@ async fn put(
         granted_at_ms: clock()?,
         mac: String::new(),
     };
-    let consent = record(&state.store, &state.home, &state.consent_keys, consent)
-        .await
-        .map_err(|error| error.into_error(&state.consent_keys))?;
+    let consent = record(&state.store, &state.home, &state.consent_keys, consent).await;
+    state.client_links.consents_changed();
+    let consent = consent.map_err(|error| error.into_error(&state.consent_keys))?;
     Ok(consent.encode())
 }
 
@@ -910,9 +918,9 @@ async fn consents(
     if key.is_none() || !rows.iter().any(removed) {
         return Ok((rows, key));
     }
-    let change = change_consents(&state.store, &state.home, &state.consent_keys, |_| {})
-        .await
-        .map_err(|error| error.into_error(&state.consent_keys))?;
+    let change = change_consents(&state.store, &state.home, &state.consent_keys, |_| {}).await;
+    state.client_links.consents_changed();
+    let change = change.map_err(|error| error.into_error(&state.consent_keys))?;
     Ok((change.consents, Some(change.key)))
 }
 
@@ -928,6 +936,17 @@ fn profile_now(
     };
     let selected = selected_profile(&state.home, &RuntimeConfig::default(), Some(profile_id))
         .map_err(unavailable)?;
+    pointed(&selected).ok_or_else(|| {
+        BackendDispatchError::terminal("client_link_profile_not_remote")
+            .with_message("consent is for a remote backend reached over SSH")
+    })
+}
+
+/// Where a selected SSH profile points, and the digest of the host-key
+/// material it pins; `None` for a profile that isn't SSH.
+fn pointed(
+    selected: &dure_backend_client::SelectedProfile,
+) -> Option<(ClientLinkDestinationV1, String)> {
     let (
         ProfileTransport::Ssh {
             host, port, user, ..
@@ -935,16 +954,13 @@ fn profile_now(
         Some(references),
     ) = (&selected.profile.transport, &selected.ssh_references)
     else {
-        return Err(
-            BackendDispatchError::terminal("client_link_profile_not_remote")
-                .with_message("consent is for a remote backend reached over SSH"),
-        );
+        return None;
     };
     let mut pin = String::with_capacity(64);
     for byte in references.known_hosts_file.digest {
         let _ = write!(pin, "{byte:02x}");
     }
-    Ok((
+    Some((
         ClientLinkDestinationV1 {
             host: host.clone(),
             port: *port,

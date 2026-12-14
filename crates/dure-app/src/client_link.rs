@@ -1,7 +1,7 @@
 //! The person's consent that a remote backend may reach this computer's
 //! agents (#1799). The computer's backend keeps one consent per backend
-//! profile. Nothing reads a remote backend's client outbox yet; the link
-//! that will (#1799) reads only while the consent holds.
+//! profile, and links to that backend's client outbox only while it holds.
+//! Nothing delivers what the link reads yet (#1799).
 //!
 //! A consent names what it was given for: the profile, the host, port and
 //! user it points at, and the host key it pins. A profile that now points

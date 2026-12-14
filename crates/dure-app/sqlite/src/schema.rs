@@ -2204,6 +2204,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_ALL[6],
     crate::client_link_consents::CREATE_CONSENTS,
     crate::client_link_consents::CREATE_PROMPT_PAUSE,
+    crate::client_link_consents::CREATE_CLIENT,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3441,6 +3442,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::client_link_consents::CREATE_PROMPT_PAUSE,
                     ],
                     "migrate_v68_to_v69",
+                )
+                .await?;
+            }
+            69 => {
+                // This computer as the remote backends it links to know it
+                // (#1799), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    69,
+                    70,
+                    &[crate::client_link_consents::CREATE_CLIENT],
+                    "migrate_v69_to_v70",
                 )
                 .await?;
             }
