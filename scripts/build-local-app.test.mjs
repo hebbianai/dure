@@ -72,9 +72,12 @@ test("help works before platform admission and unexpected options cannot change 
   expect(execute).not.toHaveBeenCalled();
 });
 
+// The packaged-Node check reads the running executable; these cases stand in for it.
+const packagedNode = () => null;
+
 test("keeps storage admission outside Tauri and returns a failed build status", async () => {
   const execute = vi.fn(() => 23);
-  expect(await buildLocalApp([], { platform: "darwin", architecture: "arm64", execute })).toBe(23);
+  expect(await buildLocalApp([], { platform: "darwin", architecture: "arm64", execute, nodeProblem: packagedNode })).toBe(23);
   const [kind, separator, command, entrypoint, ...args] = execute.mock.calls[0][0];
   expect([kind, separator, command]).toEqual(["full", "--", process.execPath]);
   expect(entrypoint).toBe(fileURLToPath(new URL("./lib/dev-tauri-cli.mjs", import.meta.url)));
@@ -86,8 +89,18 @@ test("keeps storage admission outside Tauri and returns a failed build status", 
 
 test("propagates an admission refusal without starting another build path", async () => {
   const execute = vi.fn(() => { throw new Error("storage admission refused"); });
-  await expect(buildLocalApp([], { platform: "darwin", architecture: "arm64", execute })).rejects.toThrow("storage admission refused");
+  await expect(buildLocalApp([], { platform: "darwin", architecture: "arm64", execute, nodeProblem: packagedNode })).rejects.toThrow("storage admission refused");
   expect(execute).toHaveBeenCalledOnce();
+});
+
+test("names a Node the app can't carry before the build starts", async () => {
+  const execute = vi.fn();
+  const nodeProblem = vi.fn(() => "Dure packages the Node that runs this build, and /opt/homebrew/bin/node can't be packaged");
+  await expect(buildLocalApp([], { platform: "darwin", architecture: "arm64", execute, nodeProblem })).rejects.toThrow(
+    "/opt/homebrew/bin/node can't be packaged",
+  );
+  expect(nodeProblem).toHaveBeenCalledWith(fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""));
+  expect(execute).not.toHaveBeenCalled();
 });
 
 test.skipIf(process.platform === "win32")("the real Cargo runner preserves arguments and the leaf exit status", () => {

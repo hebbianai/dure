@@ -183,7 +183,6 @@ const DESIGN_DENOMINATOR_PATHS = new Set([
 const SHARED_OR_GATE_PREFIXES = [
   ".cargo/",
   ".github/",
-  ".githooks/",
   "src/contracts/generated/",
 ];
 
