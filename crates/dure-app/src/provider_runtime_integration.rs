@@ -196,18 +196,65 @@ pub fn claude_native_hook_shim_v1(
     control_plane: &Path,
     hmux_runtime: &Path,
 ) -> Result<Vec<u8>, ProviderRuntimeIntegrationContractErrorV1> {
-    let absolute = |path: &Path| {
-        path.to_str()
-            .filter(|path| valid_bounded_value(path) && Path::new(path).is_absolute())
-            .map(crate::shell_words::quote)
-            .ok_or(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
-    };
     Ok(format!(
         "#!/bin/sh\nexport DURE_HMUX_RUNTIME_EXECUTABLE={}\nexec {} managed-claude-hook\n",
-        absolute(hmux_runtime)?,
-        absolute(control_plane)?,
+        crate::shell_words::quote(absolute_executable(hmux_runtime)?),
+        crate::shell_words::quote(absolute_executable(control_plane)?),
     )
     .into_bytes())
+}
+
+/// The file of the app's managed Codex notify hook. A person's own notify
+/// chain read from Codex's config never includes it.
+pub const CODEX_NOTIFY_SCRIPT_FILE_V1: &str = "managed-codex-notify.sh";
+
+/// The owner-only wrapper that runs a person's own Codex `notify` argv after
+/// the managed reporter, with the original Codex JSON as its last argument.
+/// The argv stays out of the launch command and Host discovery records.
+pub const CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1: &str = "#!/bin/sh\n# Dure managed Codex user notify chain — content addressed\nexec __DURE_NOTIFY_ARGV__ \"$@\"\n";
+
+/// The user notify wrapper for `chain`, and its content address, which names
+/// its file so that different chains never race on one path.
+pub fn codex_user_notify_wrapper_v1(chain: &[String]) -> (String, Vec<u8>) {
+    use sha2::{Digest, Sha256};
+    let serialized = serde_json::to_vec(chain).expect("a string list serializes");
+    let digest = format!("{:x}", Sha256::digest(&serialized));
+    let argv = crate::shell_words::join(chain);
+    let contents = CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1.replacen("__DURE_NOTIFY_ARGV__", &argv, 1);
+    (digest, contents.into_bytes())
+}
+
+/// The launcher a native Codex terminal starts through on a Unix host. It
+/// receives the provider executable first, keeping the pinned program, and
+/// runs it under the control plane's Codex driver, which reports lifecycle to
+/// the `hmux-runtime` broker. Codex's `notify` carries only the person's own
+/// chain, through its wrapper. The app and a backend without one publish the
+/// same launcher, each with its own executables.
+pub fn codex_native_launcher_v1(
+    control_plane: &Path,
+    hmux_runtime: &Path,
+    user_notify: Option<&Path>,
+) -> Result<Vec<u8>, ProviderRuntimeIntegrationContractErrorV1> {
+    let notify = user_notify
+        .map(absolute_executable)
+        .transpose()?
+        .into_iter()
+        .collect::<Vec<_>>();
+    let notification = serde_json::to_string(&notify)
+        .map_err(|_| ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)?;
+    Ok(format!(
+        "#!/bin/sh\nprovider_executable=$1\nshift\nexec {} codex-native-driver --runtime {} -- \"$provider_executable\" -c {} \"$@\"\n",
+        crate::shell_words::quote(absolute_executable(control_plane)?),
+        crate::shell_words::quote(absolute_executable(hmux_runtime)?),
+        crate::shell_words::quote(&format!("notify={notification}")),
+    )
+    .into_bytes())
+}
+
+fn absolute_executable(path: &Path) -> Result<&str, ProviderRuntimeIntegrationContractErrorV1> {
+    path.to_str()
+        .filter(|path| valid_bounded_value(path) && Path::new(path).is_absolute())
+        .ok_or(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
 }
 
 /// Whether `value` names an app channel, which is also a directory name.
