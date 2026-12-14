@@ -172,6 +172,11 @@ pub(super) fn restorable(role: &RoleName) -> bool {
     named(role, RESTORE_ADMIT).is_ok()
 }
 
+/// How much of a reason, in UTF-16 units, the system's panel shows: on a
+/// hosted macOS 15 runner it cut a longer one at 512 (#1904). A restore's
+/// words stay within this, with room to spare, or are not shown at all.
+pub(super) const MOST_SHOWN: usize = 500;
+
 /// The most changes one restore's prompt lists: each is named, and a prompt
 /// longer than that is not read.
 pub(super) const MOST_RESTORED: usize = 10;
@@ -204,26 +209,53 @@ pub(super) fn approve(class: Class, request: &Request<'_>) -> Result<Presence, P
     })
 }
 
-/// Asks the person once to approve what `request` names: for a restore, one
-/// approval for each change it lists, each taken by attesting that change's
-/// command; for anything else, the one command, as [`approve`] does.
+/// Asks the person once to approve what `request` names, as [`approve`]
+/// does. For a restore, the prompt lists the first of its changes that one
+/// prompt shows whole, at most ten, and the person gives one approval for
+/// each of those, taken by attesting that change's command; the rest wait for
+/// another prompt (the lead's review of #1904).
 pub(super) fn approve_each(
     class: Class,
     request: &Request<'_>,
 ) -> Result<Vec<Presence>, PresenceError> {
-    let count = match request.action {
-        Action::Restore { items } => items.len(),
-        _ => 1,
+    let Action::Restore { items } = request.action else {
+        return approve(class, request).map(|approved| vec![approved]);
+    };
+    let count = shown_whole(&system::languages(), request, items).max(1);
+    let request = Request {
+        organization: request.organization,
+        workspace: request.workspace,
+        action: Action::Restore {
+            items: &items[..count],
+        },
     };
     #[cfg(test)]
-    if matches!(request.action, Action::Restore { .. }) {
+    {
         RESTORES_ASKED.with(|asked| asked.borrow_mut().push(request.in_english()));
         if let Some(answer) = RESTORE_ANSWER.with(std::cell::Cell::take) {
             return Err(answer);
         }
     }
-    let Presence(()) = approve(class, request)?;
+    let Presence(()) = approve(class, &request)?;
     Ok((0..count).map(|_| Presence(())).collect())
+}
+
+/// How many of `items`, from the first and at most ten, one restore prompt in
+/// `languages` shows whole; none when not even the first fits.
+fn shown_whole(languages: &Languages, request: &Request<'_>, items: &[Restoring<'_>]) -> usize {
+    (1..=items.len().min(MOST_RESTORED))
+        .rev()
+        .find(|count| {
+            let request = Request {
+                organization: request.organization,
+                workspace: request.workspace,
+                action: Action::Restore {
+                    items: &items[..*count],
+                },
+            };
+            request.words(languages).is_ok()
+        })
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -350,6 +382,13 @@ impl Request<'_> {
         if !std::ptr::eq(computer, account) {
             words.push_str("\n\n");
             words.push_str(&self.reason(account)?);
+        }
+        // The panel cuts a longer reason short: a restore that would lose a
+        // change, or the second language, is not shown at all.
+        if matches!(self.action, Action::Restore { .. })
+            && words.encode_utf16().count() > MOST_SHOWN
+        {
+            return Err(PresenceError::Unnamed);
         }
         Ok(words)
     }
@@ -719,6 +758,103 @@ mod tests {
             format!("join “Harbor ••” only if “Ada ••” told you that {compared} matched")
         );
         assert_eq!(kept("Harbor", "A\u{202e}da"), Err(PresenceError::Unnamed));
+    }
+
+    /// The longest restore: handles of 32 bytes, names that are cut, and a
+    /// long workspace name. Removals and admissions to each role in turn.
+    fn longest_restore<T>(then: impl FnOnce(&OrgId, &str, &[Restoring<'_>]) -> T) -> T {
+        let handles: Vec<Handle> = (0..MOST_RESTORED)
+            .map(|nth| Handle::new(format!("member{nth}{}", "x".repeat(25))).unwrap())
+            .collect();
+        let names: Vec<String> = (0..MOST_RESTORED)
+            .map(|nth| format!("{nth} 이름이 아주 긴 사람 Long Display Name Person {nth}"))
+            .collect();
+        let roles = [
+            role("organization.owner"),
+            role("organization.member"),
+            role("organization.viewer"),
+        ];
+        let items: Vec<Restoring<'_>> = (0..MOST_RESTORED)
+            .map(|nth| match nth % 2 {
+                0 => Restoring::Remove {
+                    person: &names[nth],
+                    handle: &handles[nth],
+                },
+                _ => Restoring::Admit {
+                    person: &names[nth],
+                    handle: &handles[nth],
+                    role: &roles[nth % 3],
+                },
+            })
+            .collect();
+        let organization = OrgId::new("org-harbor").unwrap();
+        then(
+            &organization,
+            "Harbor of the very long workspace name 0123456789",
+            &items,
+        )
+    }
+
+    /// The lead's review of #1904: the system's panel cut a reason at 512
+    /// UTF-16 units, and with it changes and the second language. A restore
+    /// prompt lists only as many changes as it shows whole, in any two of the
+    /// languages: at the longest, at least one; one more is never shown.
+    #[test]
+    fn a_restore_prompt_lists_only_what_the_panel_shows_whole() {
+        let all = ["en", "ko", "ja", "zh", "es", "fr", "pt"];
+        longest_restore(|organization, workspace, items| {
+            let request = |items| Request {
+                organization,
+                workspace,
+                action: Action::Restore { items },
+            };
+            let mut fewest = MOST_RESTORED;
+            for computer in all {
+                for account in all {
+                    let languages = read(computer, account);
+                    let count = shown_whole(&languages, &request(items), items);
+                    assert!(count >= 1, "{computer} {account}");
+                    fewest = fewest.min(count);
+                    let words = request(&items[..count]).words(&languages).unwrap();
+                    assert!(words.encode_utf16().count() <= MOST_SHOWN);
+                    let all_named = (0..count).all(|nth| {
+                        let (Restoring::Remove { handle, .. } | Restoring::Admit { handle, .. }) =
+                            &items[nth];
+                        words.matches(handle.as_str()).count()
+                            == 1 + usize::from(computer != account)
+                    });
+                    assert!(all_named, "{computer} {account}: {words}");
+                    assert_eq!(
+                        request(&items[..=count]).words(&languages),
+                        Err(PresenceError::Unnamed),
+                        "{computer} {account}"
+                    );
+                }
+            }
+            // At the longest, some two languages show one change at a time.
+            assert_eq!(fewest, 1);
+        });
+        // Short names in one language: all ten at a time.
+        let handles: Vec<Handle> = (0..MOST_RESTORED)
+            .map(|nth| Handle::new(format!("p{nth}")).unwrap())
+            .collect();
+        let items: Vec<Restoring<'_>> = handles
+            .iter()
+            .map(|handle| Restoring::Remove {
+                person: "Pat",
+                handle,
+            })
+            .collect();
+        let organization = OrgId::new("org-harbor").unwrap();
+        let request = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Restore { items: &items },
+        };
+        assert_eq!(
+            shown_whole(&read("en", "en"), &request, &items),
+            MOST_RESTORED
+        );
     }
 
     /// PR 4 of #1402: one prompt lists every change a restore signs again,

@@ -362,3 +362,50 @@ fn stopped_partway_it_says_what_was_signed() {
         stopped.failed
     );
 }
+
+/// The lead's review of #1904: a batch too long for one prompt to show whole
+/// takes more prompts, and each names exactly what is signed under it.
+#[test]
+fn changes_too_long_for_one_prompt_take_more_each_naming_all_it_signs() {
+    let handle = |nth: u8| format!("p{nth}{}", "x".repeat(29));
+    let (organization, host, app) = set_aside_after(|organization, common| {
+        let mut log = common.to_vec();
+        for nth in 0..6u8 {
+            let mut member = someone(&format!("prn-p{nth}"), &handle(nth), 70 + nth);
+            member.display_name = format!("{nth} A Very Long Display Name For Person {nth}");
+            let entry = by_theo(
+                organization,
+                &log,
+                Change::Member {
+                    by: principal(THEO),
+                    member,
+                },
+            );
+            log.push(entry);
+        }
+        log[common.len()..].to_vec()
+    });
+    let _ = asked();
+    let before = host.log().len();
+    assert_eq!(
+        app.sign_again(&organization.member.kept, &mut fresh()).ok(),
+        Some(SignedAgain::Done { signed: 6 })
+    );
+    let prompts: Vec<String> = asked().into_iter().map(Result::unwrap).collect();
+    assert!(prompts.len() >= 2, "{prompts:?}");
+    let log = host.log();
+    let mut signed = log[before..].iter();
+    for prompt in &prompts {
+        let named = (0..6).filter(|nth| prompt.contains(&handle(*nth))).count();
+        assert!(named >= 1, "{prompt}");
+        // What the host took next is what this prompt named.
+        for _ in 0..named {
+            let given = signed.next().unwrap();
+            let Change::Member { member, .. } = &given.statement.change else {
+                panic!("{given:?}")
+            };
+            assert!(prompt.contains(member.handle.as_str()), "{prompt}");
+        }
+    }
+    assert!(signed.next().is_none());
+}

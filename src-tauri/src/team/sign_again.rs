@@ -167,6 +167,9 @@ impl DeviceClient {
             };
             let sent = self
                 .with_workspace(kept, state, |workspace| {
+                    // One approval for each change the prompt named: the first
+                    // of them, as many as it showed whole. The rest wait for
+                    // the next prompt.
                     let approvals = workspace.approve_restore(&changes)?;
                     for (restoring, approved) in changes.iter().zip(approvals) {
                         let client_id = fresh()?;

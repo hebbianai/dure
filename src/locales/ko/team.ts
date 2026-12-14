@@ -146,7 +146,7 @@ export const team: Record<string, string> = {
 	"team.restore.own.notAnOwner": "이 변경은 소유자만 다시 서명할 수 있습니다.",
 	"team.restore.noOwnerLeft": "서명할 수 있는 사람이 이제 호스트에서 이 워크스페이스의 소유자가 아닙니다. 새로 만들어야 합니다.",
 	"team.restore.sheet.title": "내 변경 다시 서명",
-	"team.restore.sheet.description": "“{workspace}” 호스트에 새 기록으로 보냅니다. 제거부터 보내며, 10건마다 시스템이 확인을 요청합니다.",
+	"team.restore.sheet.description": "“{workspace}” 호스트에 새 기록으로 보냅니다. 제거부터 보내며, 최대 10건씩 시스템이 확인을 요청합니다.",
 	"team.restore.sheet.remove": "{handle} 제거",
 	"team.restore.sheet.admit.owner": "{handle}님을 소유자로 받아들이기",
 	"team.restore.sheet.admit.member": "{handle}님을 멤버로 받아들이기",

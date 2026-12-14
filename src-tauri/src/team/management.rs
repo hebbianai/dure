@@ -498,10 +498,11 @@ impl Workspace<'_> {
         }
     }
 
-    /// Asks the person once about every change `batch` lists, at most
-    /// [`presence::MOST_RESTORED`], each named (#1402, PR 4): one approval
-    /// for each change, taken by signing it again with
-    /// [`Self::sign_restored`]. Only an owner is asked.
+    /// Asks the person once about the first changes of `batch`, as many as
+    /// one prompt shows whole and at most [`presence::MOST_RESTORED`], each
+    /// named (#1402, PR 4): one approval for each change it names, in order,
+    /// taken by signing it again with [`Self::sign_restored`]. Only an owner
+    /// is asked.
     ///
     /// Blocks while they are asked, so never call it on the main thread.
     pub(super) fn approve_restore(
