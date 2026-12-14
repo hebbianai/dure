@@ -1,0 +1,95 @@
+// What `pnpm ui:capture` renders and where it writes, kept apart from the
+// browser and git work in ../ui-capture.mjs.
+
+export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
+
+/** Branches the merge-base for `--before` is taken with, first that exists:
+ * a fork's clone names the project's repository `upstream`. */
+export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
+
+/**
+ * The pages a capture can show. `app` is the whole app over the canned
+ * backend; the others are QA browser fixtures that render their components
+ * without their driver's steps, at the size their driver uses. A new fixture
+ * page becomes capturable with one entry here.
+ */
+export const UI_CAPTURE_FIXTURES = Object.freeze({
+  app: {
+    page: "index.html",
+    viewport: { width: 1440, height: 900 },
+    about: "The whole app, with no projects or agents yet",
+  },
+  "iphone-mirroring": {
+    page: "scripts/qa/iphone-mirroring.fixture.html",
+    viewport: { width: 440, height: 900 },
+    about: "The iPhone panel beside a sample phone screen",
+  },
+  "pane-toolbar-responsive": {
+    page: "scripts/qa/pane-toolbar-responsive.fixture.html",
+    viewport: { width: 1440, height: 900 },
+    about: "An agent pane's toolbar, a form selector and the chat composer",
+  },
+  "project-move": {
+    page: "scripts/qa/project-move.fixture.html",
+    viewport: { width: 1000, height: 800 },
+    about: "A conversation whose project moved",
+  },
+  "provider-cli-update": {
+    page: "scripts/qa/provider-cli-update.fixture.html",
+    viewport: { width: 980, height: 700 },
+    about: "Agent CLI update results",
+  },
+  "schedule-workspace": {
+    page: "scripts/qa/schedule-workspace.fixture.html",
+    viewport: { width: 1000, height: 900 },
+    about: "A schedule's trigger, agent and result steps",
+  },
+  "space-pane-controls": {
+    page: "scripts/qa/space-pane-controls.fixture.html",
+    viewport: { width: 1360, height: 780 },
+    about: "Space and pane controls",
+  },
+});
+
+export const UI_CAPTURE_USAGE = `Usage: pnpm ui:capture <fixture> [--before [<ref>]]
+       pnpm ui:capture --list
+
+Captures <fixture> in English, light and dark, in Chromium with no native app.
+--before also captures it from the merge-base with main (or from <ref>) in a
+temporary checkout, so the images show the change before and after.`;
+
+/** The command line as `{ help: true }`, `{ list: true }` or
+ * `{ fixture, before }`, where `before` is null, `{ ref: null }` for the
+ * merge-base, or `{ ref }`. */
+export function parseUiCaptureArguments(argv) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return { help: true };
+  if (argv.length === 1 && argv[0] === "--list") return { list: true };
+  const [fixture, flag, ref, ...rest] = argv;
+  if (fixture === undefined || fixture.startsWith("-")) {
+    throw new Error(`Name a fixture to capture.\n\n${UI_CAPTURE_USAGE}`);
+  }
+  if (!Object.hasOwn(UI_CAPTURE_FIXTURES, fixture)) {
+    throw new Error(
+      `There is no fixture named ${fixture}. Fixtures: ${Object.keys(UI_CAPTURE_FIXTURES).join(", ")}.`,
+    );
+  }
+  if (flag === undefined) return { fixture, before: null };
+  if (flag !== "--before" || rest.length > 0 || ref?.startsWith("-")) {
+    throw new Error(`Unexpected arguments: ${argv.slice(1).join(" ")}\n\n${UI_CAPTURE_USAGE}`);
+  }
+  return { fixture, before: { ref: ref ?? null } };
+}
+
+/** One line per fixture, for --list. */
+export function uiCaptureFixtureList() {
+  const width = Math.max(...Object.keys(UI_CAPTURE_FIXTURES).map((name) => name.length));
+  return Object.entries(UI_CAPTURE_FIXTURES)
+    .map(([name, { about }]) => `${name.padEnd(width)}  ${about}`)
+    .join("\n");
+}
+
+/** `light.png` for a single capture; `before-light.png` and
+ * `after-light.png` for a comparison. */
+export function uiCaptureFileName(stage, theme) {
+  return stage === null ? `${theme}.png` : `${stage}-${theme}.png`;
+}

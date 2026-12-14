@@ -1013,6 +1013,7 @@ mod tests {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         crate::describe("hub-1", "Laptop", false, ack, &catalog)
     }

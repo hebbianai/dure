@@ -178,6 +178,8 @@ export interface HubSessions {
   readonly hubLabel: string;
   readonly reachable: boolean;
   readonly sessions: readonly HubProbeSession[];
+  /** The newest phone feature the computer serves, while this phone shows less (`phoneUpdate.ts`). */
+  readonly newerPhoneFeature?: number;
 }
 
 /** 열 수 있는 경로가 먼저고, 같은 상태면 직접 SSH가 먼저다. */

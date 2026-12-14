@@ -10,7 +10,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { createServer } from "vite";
+import { startFixtureViteServer } from "./lib/fixture-vite-server.mjs";
 import {
   assertPaneToolbarSnapshot,
   assertChatComposerSnapshot,
@@ -42,12 +42,11 @@ if (
 
 await mkdir(outputRoot, { recursive: true });
 
-const server = await createServer({
+const fixturePage = "scripts/qa/pane-toolbar-responsive.fixture.html";
+const { server, origin } = await startFixtureViteServer({
   root: repoRoot,
   cacheDir: resolve(outputRoot, "node_modules/.vite"),
-  configFile: resolve(repoRoot, "vite.config.ts"),
-  logLevel: "warn",
-  server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false },
+  entries: [fixturePage],
 });
 let browser;
 
@@ -56,12 +55,6 @@ async function sha256(file) {
 }
 
 try {
-  await server.listen();
-  const address = server.httpServer?.address();
-  if (!address || typeof address === "string") {
-    throw new Error("isolated Vite server did not expose a TCP port");
-  }
-
   browser = await chromium.launch();
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
@@ -75,10 +68,7 @@ try {
     pageErrors.push(String(error.stack ?? error.message).slice(0, 2_000));
   });
 
-  await page.goto(
-    `http://127.0.0.1:${address.port}/scripts/qa/pane-toolbar-responsive.fixture.html`,
-    { waitUntil: "networkidle" },
-  );
+  await page.goto(`${origin}/${fixturePage}`, { waitUntil: "networkidle" });
   await page.waitForFunction(() => window.__PANE_TOOLBAR_FIXTURE__?.dock);
   const pane = page.locator(".dv-groupview").filter({ has: page.locator("[data-toolbar-fixture-pane]") });
   await pane.locator("[data-agent-panel-toolbar]").waitFor();
@@ -219,7 +209,7 @@ try {
   const report = {
     schemaVersion: 1,
     fixture: "pane-toolbar-responsive",
-    appUrl: `http://127.0.0.1:${address.port}`,
+    appUrl: origin,
     widths: PANE_TOOLBAR_WIDTHS,
     snapshots,
     chatSnapshots,

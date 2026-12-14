@@ -106,9 +106,13 @@ fn the_screen_publishes() {
         FromScreen::AlertRules {
             rules: AlertRules {
                 managed_agent_done: true,
+                agent_messages: true,
             },
         },
-        json!({ "type": "alert_rules", "rules": { "managed_agent_done": true } }),
+        json!({
+            "type": "alert_rules",
+            "rules": { "managed_agent_done": true, "agent_messages": true },
+        }),
     );
     // A rule the screen does not name is off.
     assert_eq!(
@@ -145,6 +149,7 @@ fn a_hub_before_the_alert_rules_reads_them_as_unknown() {
     let rules = FromScreen::AlertRules {
         rules: AlertRules {
             managed_agent_done: true,
+            ..AlertRules::default()
         },
     };
     let framed = frame::encode(&rules, MAX_CONTROL_BYTES).unwrap();
