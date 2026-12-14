@@ -752,6 +752,11 @@ impl PhoneHost for Named<'_> {
     async fn alert(&self, _event: PushEvent, _provider: Option<&str>) -> Result<(), String> {
         self.log.note(format!("{} alert", self.name))
     }
+
+    async fn push_service_in_use(&self) -> Result<Option<ServiceInUse>, String> {
+        self.log.note(format!("{} push_service", self.name))?;
+        Ok(Some(ServiceInUse::Official))
+    }
 }
 
 impl SshInvites for &Recorded {
@@ -813,6 +818,57 @@ fn each_route_picks_its_hub_and_the_move_picks_none() {
     assert_eq!(serving(Route::InApp), Ok(Serving::InApp));
     assert_eq!(serving(Route::Backend), Ok(Serving::Backend));
     assert_eq!(serving(Route::Moving), Err(MOVING));
+}
+
+#[tokio::test]
+async fn the_push_service_named_is_the_routes_hubs_and_none_while_it_moves() {
+    for (route, asked) in [
+        (Route::InApp, "in_app push_service"),
+        (Route::Backend, "backend push_service"),
+    ] {
+        let hubs = Recorded::default();
+        let named = push_service_in_use(&hubs, route).await;
+        assert_eq!(named, Ok(Some(ServiceInUse::Official)), "{route:?}");
+        assert_eq!(hubs.log(), [asked], "{route:?}");
+    }
+    let hubs = Recorded::default();
+    assert_eq!(
+        push_service_in_use(&hubs, Route::Moving).await,
+        Err(MOVING.to_string())
+    );
+    assert!(hubs.log().is_empty());
+}
+
+/// The backend names its push service in `phone_hub.status`. One from
+/// before #660 said only "configured" or "none", which names none.
+#[tokio::test]
+async fn the_backend_names_its_push_service_in_its_status() {
+    for (said, named) in [
+        (
+            json!({ "kind": "custom", "origin": "https://push.example.org" }),
+            Some(ServiceInUse::Custom {
+                origin: "https://push.example.org".into(),
+            }),
+        ),
+        (
+            json!({
+                "kind": "unusable",
+                "file": "/home/me/.dure/phone-hub/hub-push-service.json",
+            }),
+            Some(ServiceInUse::Unusable {
+                file: "/home/me/.dure/phone-hub/hub-push-service.json".into(),
+            }),
+        ),
+        (json!("configured"), None),
+        (json!("none"), None),
+        (Value::Null, None),
+    ] {
+        let mut answer = registered_here();
+        answer["pushService"] = said.clone();
+        let script = ScriptedBackend::default().then("phone_hub.status", Ok(answer));
+        let read = PhoneHost::push_service_in_use(&hub(&script)).await;
+        assert_eq!(read, Ok(named), "{said}");
+    }
 }
 
 #[tokio::test]
