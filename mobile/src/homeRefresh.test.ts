@@ -196,7 +196,7 @@ it("keeps unchanged Home nodes and focus, and preserves row identity when anothe
   expect(root.querySelector(".tabs")?.scrollLeft).toBe(100);
 });
 
-it("pauses while hidden, caches an in-flight result without redrawing, and displays it on return", async () => {
+it("pauses while hidden, caches an in-flight result without redrawing, and reads again at once on return", async () => {
   await launch();
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
@@ -210,8 +210,22 @@ it("pauses while hidden, caches an in-flight result without redrawing, and displ
   expect(native.hubOpen).toHaveBeenCalledTimes(2);
   hidden(false);
   expect(root.querySelectorAll(".list__open")).toHaveLength(2);
-  await vi.advanceTimersByTimeAsync(2_000);
   expect(native.hubOpen).toHaveBeenCalledTimes(3);
+  await settle();
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(native.hubOpen).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(native.hubOpen).toHaveBeenCalledTimes(4);
+});
+
+it("keeps the two-second rhythm after a moment away", async () => {
+  await launch();
+  hidden(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  hidden(false);
+  expect(native.hubOpen).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
 });
 
 it("does not refresh settings or replace its focused control when an earlier Home request completes", async () => {
@@ -317,7 +331,7 @@ it("stops startup after teardown instead of launching a census for a retired app
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("starts the direct census at once and queues exactly one Hub read behind an automatic one", async () => {
+it("starts the direct census at once and joins the Hub read a poll began under a second ago", async () => {
   await launch();
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
@@ -329,12 +343,31 @@ it("starts the direct census at once and queues exactly one Hub read behind an a
   release();
   await settle();
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  expect(root.querySelector(".home__pull--busy")).toBeNull();
+  expect(button('[data-session-id="desktop-created"]').disabled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(native.hubOpen).toHaveBeenCalledTimes(3);
+});
+
+it("asks a Hub again when the poll's ask is older, and keeps the newer answer when the older lands late", async () => {
+  await launch();
+  const release = holdHub();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.advanceTimersByTimeAsync(1_500);
+  native.hubOpen.mockResolvedValueOnce(probe([session("existing"), session("newer")]));
+  button(".home__refresh").click();
+  await settle();
   expect(native.hubOpen).toHaveBeenCalledTimes(3);
   expect(root.querySelector(".home__pull--busy")).toBeNull();
-  await vi.advanceTimersByTimeAsync(1_999);
-  expect(native.hubOpen).toHaveBeenCalledTimes(3);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(native.hubOpen).toHaveBeenCalledTimes(4);
+  expect(button('[data-session-id="newer"]').disabled).toBe(false);
+
+  release([session("existing"), session("older")]);
+  await settle();
+  expect(root.querySelector('[data-session-id="older"]')).toBeNull();
+  expect(button('[data-session-id="newer"]').disabled).toBe(false);
 });
 
 it("does not overlap automatic reads with an in-flight manual census", async () => {
@@ -351,13 +384,12 @@ it("does not overlap automatic reads with an in-flight manual census", async () 
   expect(native.hubOpen).toHaveBeenCalledTimes(3);
 });
 
-it("suspends for pagehide and resumes for pageshow without a background poll", async () => {
+it("suspends for pagehide and reads at once on pageshow after a while away", async () => {
   await launch();
   window.dispatchEvent(new Event("pagehide"));
   await vi.advanceTimersByTimeAsync(60_000);
   expect(native.hubOpen).toHaveBeenCalledTimes(1);
   window.dispatchEvent(new Event("pageshow"));
-  await vi.advanceTimersByTimeAsync(2_000);
   expect(native.hubOpen).toHaveBeenCalledTimes(2);
 });
 
