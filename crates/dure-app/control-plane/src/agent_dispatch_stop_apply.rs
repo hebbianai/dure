@@ -19,7 +19,7 @@ use tokio::sync::OwnedMutexGuard;
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 use crate::{
     BackendDispatchError, BackendFailureDispositionV1, ServiceState, agent_runtime_projection,
-    now_ms,
+    agent_runtime_transition_apply, now_ms,
 };
 
 mod checkout;
@@ -347,6 +347,8 @@ impl DispatchStopRuntimeObservation {
     }
 }
 
+/// The runtime a stop plans against. A stable source first records the
+/// conversation its exact Host names, so the stopped Agent keeps it.
 async fn observe_runtime_for_stop_locked(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
@@ -359,10 +361,16 @@ async fn observe_runtime_for_stop_locked(
         AgentRuntimeObservedV1::Stable {
             selection,
             authority,
-        } => Ok(DispatchStopRuntimeObservation::Stable {
-            selection,
-            authority,
-        }),
+        } => {
+            let authority = agent_runtime_transition_apply::close_source_authority(
+                state, &selection, *authority,
+            )
+            .await;
+            Ok(DispatchStopRuntimeObservation::Stable {
+                selection,
+                authority: Box::new(authority),
+            })
+        }
         AgentRuntimeObservedV1::Closed { close, .. } => {
             Ok(DispatchStopRuntimeObservation::Closed(close))
         }

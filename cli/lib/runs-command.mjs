@@ -9,7 +9,7 @@ import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { collectManagedRehostNamed, managedRecoveryExitCode } from "./managed-rehost-named.mjs";
 import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
-import { collectRunAccountSwitch, formatRunAccountSwitch } from "./run-account-switch.mjs";
+import { collectRunAccountSwitch, formatAccountSwitchWaiting, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
 import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, formatAgentManagerChoice }
   from "./agent-manager-choice.mjs";
@@ -34,7 +34,7 @@ export const RUNS_HELP = `Usage:
   dure runs move <agent> --project ID [--backend ID] [--json]
   dure runs move <agent-id> --project ID --move-plan PLAN --confirm-restart [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
-                           [--confirm-restart] [--backend ID] [--json]
+                           [--confirm-restart [--when-idle [--timeout SECONDS]]] [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
   dure runs response <agent> [--backend ID] [--json]
@@ -141,6 +141,15 @@ account settings. Busy work is retained, never interrupted or silently resent.
 A busy refusal names its reason (a running turn, background work, a pending
 approval or unsent input) and changes nothing; retry the same command when idle.
 For Claude it also lists the background work still running in the session.
+--when-idle waits instead: it sends the same request again until the backend
+admits it or answers otherwise, for up to --timeout SECONDS (default 86400).
+Nothing changes while it waits. The backend decides when the session is idle, as
+for any switch, so it waits only for work the session reports. Stderr names what
+it waits on, and again when the reason or the amount of work it names changes
+(JSON lines with --json). Each later try first reads the runtime and stops, sending
+nothing, if another change replaced it. Ctrl-C stops waiting (exit 130) and running
+out of time exits 124; neither stops or switches anything. It is refused inside
+the Agent it would switch, which cannot become idle while the command waits.
 After response loss, retry only with the exact runtime switch command it returns.
 Automatic account recovery is separate: see dure recovery --help; it is opt-in.
 
@@ -181,7 +190,8 @@ export function parseRunsOptions(args) {
       conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "run-parent": { type: "boolean" },
-      "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, json: { type: "boolean" } } });
+      "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
+      timeout: { type: "string" }, json: { type: "boolean" } } });
   // Parent takes only its own options, and no other action takes them.
   if (positionals[0] === "parent"
     ? Object.keys(values).some((option) => !PARENT_OPTIONS.has(option))
@@ -193,7 +203,7 @@ export function parseRunsOptions(args) {
   if (positionals[0] !== "move" && values.conversation === undefined) assertNoConversationProjectOptions({ ...values,
     projectSpecified: Object.hasOwn(values, "project"), pathSpecified: Object.hasOwn(values, "path") });
   return { ...values, movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
-    noParent: values["no-parent"], runParent: values["run-parent"],
+    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"],
     confirmRestart: values["confirm-restart"], backendSpecified: values.backend !== undefined };
 }
 
@@ -213,12 +223,16 @@ function exactRunRetry({ action, agentId, opts, backendId }) {
 const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES });
 // What a person types to select one Agent or registered account: a name or ID.
 const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
+/** How long --when-idle waits by default, and at most, in seconds. */
+const WHEN_IDLE_MAX_SECONDS = 86_400;
+const validWaitSeconds = (value) => /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= WHEN_IDLE_MAX_SECONDS;
 
 export async function collectRunsCommand({
   opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
   presentRuntime = presentAgentRuntime, loadRegistry = () => ({ state: "absent", agents: [] }),
-  currentDirectory = process.cwd,
+  currentDirectory = process.cwd, signal, environment = process.env, now, pause,
+  errorOutput = (text) => process.stderr.write(`${text}\n`),
 }) {
   const [action, selector] = opts.rest;
   const base = { schemaVersion: 1, apiVersion: "dure.runs/v1", action };
@@ -256,6 +270,8 @@ export async function collectRunsCommand({
       (opts.cursor !== undefined && (action !== "list" || !isDureDomainIdV1(opts.cursor))) ||
       (action === "open" ? !opts.space : opts.space !== undefined) ||
       (opts.confirmRestart && !["resume", "switch-account", "move"].includes(action)) ||
+      (opts.whenIdle && (action !== "switch-account" || !opts.confirmRestart)) ||
+      (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
       (action === "move" ? (!isDureDomainIdV1(opts.project) || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
@@ -329,7 +345,11 @@ export async function collectRunsCommand({
     if (action === "switch-account") {
       const accountSwitch = await collectRunAccountSwitch({ run: selected, observation: runtime.result,
         account: opts.account, confirmRestart: opts.confirmRestart, backend, requestBackend,
-        native: { command, run, settle } });
+        native: { command, run, settle }, whenIdle: opts.whenIdle ? {
+          timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
+          onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
+            : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
+        } : undefined });
       return { ...base, ok: accountSwitch.ok, ...owner(), accountSwitch,
         ...(!accountSwitch.ok ? { error: accountSwitch.error } : {}) };
     }
@@ -361,7 +381,8 @@ async function collectConversationResume({ opts, base, failure, resolveBackend, 
       (opts.project !== undefined && (opts.path !== undefined || !isDureDomainIdV1(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
-      opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined) {
+      opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
+      opts.whenIdle || opts.timeout !== undefined) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
   }
   let backend;
@@ -390,9 +411,12 @@ async function collectConversationResume({ opts, base, failure, resolveBackend, 
   }
 }
 
+/** A --when-idle wait that ended before the backend answered exits as dure wait does. */
+const WAIT_EXIT_CODES = Object.freeze({ timed_out: 124, interrupted: 130 });
+
 /** Resume, and an account switch that restarts its exited target, is
  * finished only after native execution and binding publication. */
-export const runsCommandExitCode = (report) =>
+export const runsCommandExitCode = (report) => (!report.ok && WAIT_EXIT_CODES[report.accountSwitch?.waited?.outcome]) ||
   managedRecoveryExitCode({ ok: report.ok, state: report.recovery?.state ?? report.accountSwitch?.state }, 2);
 
 export function formatRunsCommand(report, nowMs = Date.now()) {
