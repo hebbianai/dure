@@ -116,7 +116,7 @@ export const team: Record<string, string> = {
 	"team.host.membersOwner": "托管此工作区的电脑所显示的成员记录与之前不同，例如恢复备份后就会这样。这里列出的人可能不准确。请确认有哪些人在其中，以及那台电脑是否从备份恢复过。",
 	"team.host.leftOut": "托管此工作区的电脑现在对部分对话的描述与之前不同，因此 Dure 没有显示它们。请向所有者确认。",
 	"team.host.leftOutOwner": "托管此工作区的电脑现在对部分对话的描述与之前不同，因此 Dure 没有显示它们。请检查那台电脑。",
-	"team.host.unchecked": "部分私信中没有 Dure 能核对的内容，因此 Dure 没有显示它们。要给某人发消息，请发起私信。",
+	"team.host.unchecked": "Dure 会隐藏部分无法核实的私信。要给某人发消息，请发起私信。",
 	"team.restore.heading": "托管此工作区的电脑已从较早的副本恢复。",
 	"team.restore.removal": "{by} 移除了 {person}",
 	"team.restore.admission": "{by} 准入了 {person}",
