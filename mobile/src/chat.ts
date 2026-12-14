@@ -13,12 +13,14 @@
 
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
+import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
 import { isCommandError } from "./commandError";
+import { t } from "./i18n";
 import type {
   AgentPromptAnswer,
   ConversationCursor,
@@ -451,9 +453,18 @@ export interface ChatRow {
 export interface ChatFile {
   readonly path: string;
   readonly name: string;
+  /**
+   * What the screen calls it, as its chip, its thumbnail and the viewer:
+   * its own name, or for a pasted picture, whose name the person never
+   * chose, its place among the message's pictures.
+   */
+  readonly label: string;
   /** The picture of it the computer shows when asked, where its answer named one (#1749). */
   readonly picture?: ConversationImage;
 }
+
+/** A picture whose name the person never chose: what a paste is called. */
+const PASTED_PICTURE = /^image\.(?:png|jpe?g|gif|webp)$/i;
 
 /**
  * The computer numbers a message's files in order (`<index>-<name>`); the
@@ -465,12 +476,17 @@ function attachedFiles(
   named: readonly Pick<ConversationImage, "record" | "index">[] = [],
 ): ChatFile[] {
   const numbered = attachments.every(({ fileName }, index) => fileName.startsWith(`${index}-`));
+  let pictures = 0;
   return attachments.map(({ path, fileName }, index) => {
+    const name = numbered ? fileName.slice(`${index}-`.length) : fileName;
+    if (isShownImageFile(name)) pictures += 1;
+    const label = isShownImageFile(name) && PASTED_PICTURE.test(name) ? t("chat.pictures.picture", { n: pictures }) : name;
     const record = named.find((picture) => picture.index === index)?.record;
     return {
       path,
-      name: numbered ? fileName.slice(`${index}-`.length) : fileName,
-      ...(record === undefined ? {} : { picture: { record, index, attached: true } }),
+      name,
+      label,
+      ...(record === undefined ? {} : { picture: { record, index, attached: true, label } }),
     };
   });
 }

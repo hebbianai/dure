@@ -360,7 +360,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
                 row.truncated,
                 options.copyText,
                 messagePictures(images, conversationId, row.images, files),
-                files.names,
+                files.others,
               ),
           };
         }),

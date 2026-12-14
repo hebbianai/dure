@@ -1,15 +1,15 @@
 /**
  * The images of a person's message in Chat (#951): one row of thumbnails in
- * their bubble that scrolls sideways when it does not fit, then one line for
- * those that cannot be shown.
+ * their bubble that scrolls sideways when it does not fit.
  *
  * Each thumbnail holds the box the phone's layout gives it
  * (`THUMBNAIL_LAYOUT.phone`) from before its bytes arrive, so the
  * conversation does not move when they do. It reads them as it nears the
  * chat's view (`ImageReads`) and opens the viewer when tapped. An image the
- * computer says it cannot show gives its place up to its message's one
- * line, never a broken picture. An ask that got no answer keeps the box and
- * asks again a few times (`IMAGE_RETRY_DELAYS_MS`), then waits for a tap.
+ * computer says it cannot show keeps its place in the row as its chip, by
+ * the name the screen gives it, never a broken picture (#1749). An ask that
+ * got no answer keeps the box and asks again a few times
+ * (`IMAGE_RETRY_DELAYS_MS`), then waits for a tap.
  */
 
 import "./chatImagesView.css";
@@ -19,6 +19,7 @@ import iconRefresh from "./assets/icon-refresh-cw.svg";
 import { type AskImage, createImageReads, IMAGE_RETRY_DELAYS_MS, type ImageRead } from "./chatImages";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
+import { fileChip } from "./fileChip";
 import { type ImageViewer, openImageViewer } from "./imageViewer";
 import type { ConversationImage } from "./ipc";
 
@@ -57,6 +58,7 @@ export interface ChatImages {
 const rem = (pixels: number) => `${pixels / 16}rem`;
 
 function imageLabel(image: ConversationImage): string {
+  if (image.label) return image.label;
   if (image.attached) return t("chat.pictures.picture", { n: image.index + 1 });
   return image.paste_id === undefined
     ? t("chat.image.label")
@@ -131,23 +133,17 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
   ): HTMLElement {
     const holder = element("div", "chat__images");
     const row = element("div", "chat__images-row");
-    const note = element("p", "chat__images-unavailable");
-    note.hidden = true;
     row.append(...leading);
-    holder.append(row, note);
-    let missing = 0;
-
-    const giveUp = (thumb: HTMLElement) => {
-      thumb.remove();
-      missing += 1;
-      note.textContent =
-        missing === 1 ? t("chat.image.unavailable") : t("chat.image.unavailableCount", { count: missing });
-      note.hidden = false;
-      row.hidden = row.childElementCount === 0;
-    };
+    holder.append(row);
 
     for (const image of images) {
       const label = imageLabel(image);
+      // One the phone cannot show keeps its place, as its chip.
+      const giveUp = (thumb: HTMLElement) => {
+        const chip = fileChip("span", label, true);
+        chip.title = t("chat.image.unavailable");
+        thumb.replaceWith(chip);
+      };
       const size = image.width && image.height ? { width: image.width, height: image.height } : undefined;
       const thumb = element("button", "chat__image");
       thumb.type = "button";

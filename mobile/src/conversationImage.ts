@@ -16,4 +16,6 @@ export interface ConversationImage {
   paste_id?: number;
   /** A picture attached as a file: `index` is its reference line's place. */
   attached?: true;
+  /** What the phone calls a picture attached as a file (`ChatFile.label`); never sent. */
+  label?: string;
 }

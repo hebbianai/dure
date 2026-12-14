@@ -26,6 +26,7 @@ import {
 } from "./chat";
 import type { ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
 import type { RemoteSession } from "./sessions";
+import { t } from "./i18n";
 
 function runtime(overrides: Partial<AgentRuntimeState> = {}): AgentRuntimeState {
   return {
@@ -614,8 +615,8 @@ describe("chatRows", () => {
     ].join("\n");
     // The number the computer puts in front of each file of a message is not its name.
     const files = [
-      { path: "/tmp/drop/0-ci.png", name: "ci.png" },
-      { path: "/tmp/drop/1-build.log", name: "build.log" },
+      { path: "/tmp/drop/0-ci.png", name: "ci.png", label: "ci.png" },
+      { path: "/tmp/drop/1-build.log", name: "build.log", label: "build.log" },
     ];
     expect(chatRows([{ role: "user", text }, { role: "user", text: text.split("\n").slice(2).join("\n") }])).toEqual([
       { role: "user", text: "This is what CI shows", truncated: false, images: [], files },
@@ -635,9 +636,21 @@ describe("chatRows", () => {
     const text = buildPromptWithAttachments("look", ["/a/0-shot.png", "/a/1-build.log", "/a/2-chart.png"]);
     const [row] = chatRows([{ role: "user", text, attachments: [{ record: 512, index: 2 }] }]);
     expect(row?.files).toEqual([
-      { path: "/a/0-shot.png", name: "shot.png" },
-      { path: "/a/1-build.log", name: "build.log" },
-      { path: "/a/2-chart.png", name: "chart.png", picture: { record: 512, index: 2, attached: true } },
+      { path: "/a/0-shot.png", name: "shot.png", label: "shot.png" },
+      { path: "/a/1-build.log", name: "build.log", label: "build.log" },
+      {
+        path: "/a/2-chart.png",
+        name: "chart.png",
+        label: "chart.png",
+        picture: { record: 512, index: 2, attached: true, label: "chart.png" },
+      },
+    ]);
+    // A pasted picture is called by its place among the message's pictures.
+    const pasted = buildPromptWithAttachments("", ["/p/0-image.png", "/p/1-notes.txt", "/p/2-image.jpg"]);
+    expect(chatRows([{ role: "user", text: pasted }])[0]?.files.map((file) => file.label)).toEqual([
+      t("chat.pictures.picture", { n: 1 }),
+      "notes.txt",
+      t("chat.pictures.picture", { n: 2 }),
     ]);
     // A computer that names none: every file by name, as before.
     expect(chatRows([{ role: "user", text }])[0]?.files.every((file) => file.picture === undefined)).toBe(true);
