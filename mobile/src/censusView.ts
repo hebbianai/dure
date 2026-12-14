@@ -307,12 +307,19 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     const filtered = Object.values(options.filters).some(values => values.length);
     // A filter hides nothing while no session has been read.
     const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
-    // Sessions on a computer this version can't read may be running.
-    const unreadable = unread && Boolean(model.unread?.outdated.length);
+    // Sessions on a computer this version can't read may be running. With no
+    // other computer, an agent started there wouldn't show either.
+    const outdated = new Set(model.unread?.outdated.map((hub) => hub.hubId));
+    const unreadable = unread && outdated.size > 0;
+    const startable = !unreadable || model.hubs.some((hub) => !outdated.has(hub.hubId));
     body.append(
       unread && model.unread?.awaiting.length
         ? awaitingBody(model, model.unread.awaiting)
-        : emptyBody(model, unreadable ? t("home.phoneUpdate.empty") : filtered ? t("spaces.empty.noMatches") : hidden),
+        : emptyBody(
+            model,
+            unreadable ? t("home.phoneUpdate.empty") : filtered ? t("spaces.empty.noMatches") : hidden,
+            startable,
+          ),
     );
   }
   screen.append(body);
@@ -371,10 +378,12 @@ function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => 
  *   answering. Painting "연결됨" over a census that failed would be the screen
  *   claiming a success it did not have.
  *
- * The second line is unconditional because the FAB it points at is: `app.ts`
- * draws it for every home screen that gets this far.
+ * The second line points at the FAB, which `app.ts` draws for every home
+ * screen that gets this far. It is left out (`startable`) only where every
+ * paired computer lists in a format this version can't read: an agent started
+ * there would not show either.
  */
-function emptyBody(model: CensusModel, note: string | undefined): HTMLElement {
+function emptyBody(model: CensusModel, note: string | undefined, startable: boolean): HTMLElement {
   const block = element("div", "home__empty");
   // The Dure mark, not `loader()`. This screen has finished asking; a spinner
   // here would say it is still fetching the list it just finished fetching.
@@ -398,8 +407,10 @@ function emptyBody(model: CensusModel, note: string | undefined): HTMLElement {
         : t("{hub}에 연결됨.", { hub: connected }),
     ),
   );
-  body.append(element("br"));
-  body.append(element("span", undefined, t("+를 눌러 에이전트를 시작하세요.")));
+  if (startable) {
+    body.append(element("br"));
+    body.append(element("span", undefined, t("+를 눌러 에이전트를 시작하세요.")));
+  }
   block.append(body);
   return block;
 }

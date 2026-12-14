@@ -167,7 +167,7 @@ export const en: Record<string, string> = {
   "pairing.error.listFull": "This phone's list of computers is full. Remove one in Settings and try again",
   "pairing.error.notCode": "This is not an hmux pairing code",
   "pairing.notice.listUnread": "{computer} is paired. Dure keeps trying to load its sessions",
-  "pairing.notice.phoneOutdated": "{computer} is paired. Update Dure on this phone to see its sessions",
+  "pairing.notice.paired": "{computer} is paired.",
   "home.awaiting.one": "Waiting for {computer}",
   "home.awaiting.many": "Waiting for {count} computers",
   "home.awaiting.body": "Dure keeps trying. Sessions appear here as soon as they load.",

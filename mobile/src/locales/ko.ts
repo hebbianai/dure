@@ -167,7 +167,7 @@ export const ko: Record<string, string> = {
   "pairing.error.listFull": "이 폰의 컴퓨터 목록이 가득 찼습니다. 설정에서 하나를 지우고 다시 시도하세요",
   "pairing.error.notCode": "hmux 페어링 코드가 아닙니다",
   "pairing.notice.listUnread": "{computer} 페어링을 마쳤습니다. 세션을 계속 불러오는 중입니다",
-  "pairing.notice.phoneOutdated": "{computer} 페어링을 마쳤습니다. 세션을 보려면 이 폰의 Dure를 업데이트하세요",
+  "pairing.notice.paired": "{computer} 페어링을 마쳤습니다.",
   "home.awaiting.one": "{computer} 응답을 기다리는 중",
   "home.awaiting.many": "컴퓨터 {count}대의 응답을 기다리는 중",
   "home.awaiting.body": "Dure가 계속 시도합니다. 불러오는 대로 세션이 여기에 나타납니다.",

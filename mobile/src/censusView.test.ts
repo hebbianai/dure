@@ -1003,6 +1003,25 @@ describe("phone update line", () => {
   });
 
   /**
+   * With nothing listed, Home says the sessions appear once the phone is
+   * updated. It offers "+" only beside a computer an agent could show from.
+   */
+  it("offers + on the empty screen only beside a computer this version reads", () => {
+    const empty = (hubs: CensusModel["hubs"]) =>
+      renderHomeScreen(
+        model({ census: [], hubs, unread: { awaiting: [], outdated: [{ hubId: "h3", hubLabel: "Mini" }] } }),
+        noActions,
+      ).querySelector(".home__empty-body")?.textContent;
+    const start = t("+를 눌러 에이전트를 시작하세요.");
+
+    expect(empty([])).toBe(t("home.phoneUpdate.empty"));
+    expect(empty([{ hubId: "h3", hubLabel: "Mini", reachable: false, sessions: [] }])).not.toContain(start);
+    const beside = empty([{ hubId: "h1", hubLabel: "Studio", reachable: true, sessions: [] }]);
+    expect(beside).toContain(t("home.phoneUpdate.empty"));
+    expect(beside).toContain(start);
+  });
+
+  /**
    * Nothing of a computer whose list this version can't read shows, so the
    * line says why instead, on every tab and before the store lists a newer
    * phone, without a close. Update waits for the store, as everywhere.
