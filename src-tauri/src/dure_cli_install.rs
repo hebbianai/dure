@@ -279,17 +279,6 @@ fn use_app_catalog(command: &mut CommandSpec, app_root: &Path) {
         .env("DURE_ORCHESTRATION_HOME", "");
 }
 
-/// The catalog variables `command` sets, in order.
-#[cfg(test)]
-fn app_catalog_environment(command: &CommandSpec) -> Vec<(&str, &str)> {
-    command
-        .environment()
-        .iter()
-        .filter_map(|(key, value)| Some((key.to_str()?, value.to_str()?)))
-        .filter(|(key, _)| matches!(*key, "DURE_HOME" | "DURE_ORCHESTRATION_HOME"))
-        .collect()
-}
-
 fn backend_reconcile_command(
     cli: &Path,
     channel: &str,
@@ -501,6 +490,16 @@ fn valid_digest(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The catalog variables `command` sets, in order.
+    pub(super) fn app_catalog_environment(command: &CommandSpec) -> Vec<(&str, &str)> {
+        command
+            .environment()
+            .iter()
+            .filter_map(|(key, value)| Some((key.to_str()?, value.to_str()?)))
+            .filter(|(key, _)| matches!(*key, "DURE_HOME" | "DURE_ORCHESTRATION_HOME"))
+            .collect()
+    }
 
     #[test]
     fn backend_reconcile_reads_the_catalog_the_app_shows() {

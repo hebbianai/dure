@@ -166,7 +166,7 @@ fn the_cli_reads_the_catalog_the_app_shows() {
     .unwrap();
 
     assert_eq!(
-        crate::dure_cli_install::app_catalog_environment(&command),
+        crate::dure_cli_install::tests::app_catalog_environment(&command),
         [("DURE_HOME", "/app/.dure"), ("DURE_ORCHESTRATION_HOME", "")]
     );
 }
