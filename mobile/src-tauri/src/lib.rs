@@ -686,8 +686,9 @@ async fn ssh_conversation_transcript(
 
 /// The images of one message a server's transcript answer named, asked of
 /// the server itself over this phone's SSH connection, from the conversation
-/// that answer was from (#951): one answer per image, in order. The attach
-/// key, as for the transcript.
+/// that answer was from (#951), or with `attached` its pictures attached as
+/// files (#1749): each answer by its place or line. The attach key, as for
+/// the transcript.
 #[tauri::command]
 async fn ssh_conversation_images(
     app: AppHandle,
@@ -695,12 +696,17 @@ async fn ssh_conversation_images(
     session: RemoteSession,
     conversation_id: String,
     record: u64,
-) -> Result<Vec<dure_hub_protocol::conversation::HubConversationImageResult>, CommandError> {
+    attached: Option<bool>,
+) -> Result<Vec<dure_hub_protocol::conversation::AttachedPictureAnswer>, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let key = identity_store::load(&keys, &entry.id, KeyRole::Attach)?;
         let config = relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
-        server_conversation::images(config, &session, conversation_id, record)
+        if attached == Some(true) {
+            server_conversation::attachments(config, &session, conversation_id, record)
+        } else {
+            server_conversation::images(config, &session, conversation_id, record)
+        }
     })
     .await
     .map_err(|error| CommandError {

@@ -181,57 +181,105 @@ describe("createImageReads", () => {
 describe("askByRecord", () => {
   const UNAVAILABLE: ConversationImageAnswer = { outcome: "unavailable" };
   const REFUSED: ConversationImageAnswer = { outcome: "refused", code: "probe_timeout" };
-
-  it("answers a picture attached as a file unavailable, never with an inline image at its place", async () => {
-    const read = vi.fn(async () => [PNG]);
-    const ask = askByRecord(read);
-    expect(await ask("c", { record: 4_096, index: 0, attached: true })).toEqual(UNAVAILABLE);
-    expect(read).not.toHaveBeenCalled();
-  });
+  /** An answer at its place or line, as a server sends it. */
+  const at = (index: number, answer: ConversationImageAnswer) => ({ ...answer, index });
+  // What a server found unavailable is kept for the run: each test asks about its own conversation.
+  let conversations = 0;
+  const conversation = () => {
+    conversations += 1;
+    return `conversation-${conversations}`;
+  };
 
   it("reads a message's record once for all of its thumbnails", async () => {
-    const read = vi.fn(async () => [PNG, UNAVAILABLE]);
+    const c = conversation();
+    const read = vi.fn(async () => [at(0, PNG), at(1, UNAVAILABLE)]);
     const ask = askByRecord(read);
-    const answers = await Promise.all([ask("c", image(0)), ask("c", image(1)), ask("c", image(0))]);
-    expect(answers).toEqual([PNG, UNAVAILABLE, PNG]);
+    const answers = await Promise.all([ask(c, image(0)), ask(c, image(1)), ask(c, image(0))]);
+    expect(answers).toEqual([at(0, PNG), at(1, UNAVAILABLE), at(0, PNG)]);
     // A place past what the record holds has nothing to show.
-    expect(await ask("c", image(5))).toEqual(UNAVAILABLE);
+    expect(await ask(c, image(5))).toEqual(UNAVAILABLE);
     expect(read).toHaveBeenCalledTimes(1);
-    expect(read).toHaveBeenCalledWith("c", 4_096);
+    expect(read).toHaveBeenCalledWith(c, 4_096, false);
 
     // Another record, or the same place in another conversation, is read anew.
-    await ask("c", image(0, { record: 8_192 }));
-    await ask("d", image(0));
-    expect(read.mock.calls).toEqual([["c", 4_096], ["c", 8_192], ["d", 4_096]]);
+    const d = conversation();
+    await ask(c, image(0, { record: 8_192 }));
+    await ask(d, image(0));
+    expect(read.mock.calls).toEqual([
+      [c, 4_096, false],
+      [c, 8_192, false],
+      [d, 4_096, false],
+    ]);
+  });
+
+  it("reads a message's pictures attached as files apart from its inline images, by their lines", async () => {
+    const c = conversation();
+    const read = vi.fn(async (_: string, __: number, attached: boolean) =>
+      attached ? [at(2, PNG)] : [at(0, UNAVAILABLE)],
+    );
+    const ask = askByRecord(read);
+    expect(await ask(c, { record: 4_096, index: 2, attached: true })).toEqual(at(2, PNG));
+    // The inline image at place 0 is another read, and another answer.
+    expect(await ask(c, image(0))).toEqual(at(0, UNAVAILABLE));
+    // A line the server named no picture for has nothing to show.
+    expect(await ask(c, { record: 4_096, index: 0, attached: true })).toEqual(UNAVAILABLE);
+    expect(read.mock.calls).toEqual([
+      [c, 4_096, true],
+      [c, 4_096, false],
+    ]);
+  });
+
+  it("asks no more this run for what a server could not show, but asks again after a refusal", async () => {
+    vi.useFakeTimers();
+    try {
+      const c = conversation();
+      const late = at(1, { outcome: "refused", code: "probe_timeout" });
+      const read = vi.fn(async () => [at(0, UNAVAILABLE), late]);
+      await askByRecord(read, { keptMs: 1 })(c, { record: 64, index: 0, attached: true });
+      await vi.advanceTimersByTimeAsync(10);
+      // Another chat of the same run: unavailable stays so, unread.
+      const again = askByRecord(read, { keptMs: 1 });
+      expect(await again(c, { record: 64, index: 0, attached: true })).toEqual(UNAVAILABLE);
+      expect(read).toHaveBeenCalledTimes(1);
+      // A picture the server did not reach in time is asked for again.
+      expect(await again(c, { record: 64, index: 1, attached: true })).toEqual(late);
+      await vi.advanceTimersByTimeAsync(10);
+      await again(c, { record: 64, index: 1, attached: true });
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("answers every image with a refusal, and does not keep it or a failed read", async () => {
+    const c = conversation();
     const read = vi
-      .fn<(conversationId: string, record: number) => Promise<readonly ConversationImageAnswer[]>>()
+      .fn<(conversationId: string, record: number, attached: boolean) => Promise<readonly ConversationImageAnswer[]>>()
       .mockResolvedValueOnce([REFUSED])
       .mockRejectedValueOnce(new Error("unreachable"))
-      .mockResolvedValue([PNG]);
+      .mockResolvedValue([at(0, PNG)]);
     const ask = askByRecord(read);
-    const refused = await Promise.all([ask("c", image(0)), ask("c", image(1))]);
+    const refused = await Promise.all([ask(c, image(0)), ask(c, image(1))]);
     expect(refused).toEqual([REFUSED, REFUSED]);
     await flush();
-    await expect(ask("c", image(0))).rejects.toThrow("unreachable");
+    await expect(ask(c, image(0))).rejects.toThrow("unreachable");
     await flush();
-    expect(await ask("c", image(0))).toEqual(PNG);
+    expect(await ask(c, image(0))).toEqual(at(0, PNG));
     expect(read).toHaveBeenCalledTimes(3);
   });
 
   it("lets go of a record's images once the rest of its thumbnails had time to ask", async () => {
     vi.useFakeTimers();
     try {
-      const read = vi.fn(async () => [PNG]);
+      const c = conversation();
+      const read = vi.fn(async () => [at(0, PNG)]);
       const ask = askByRecord(read, { keptMs: 10_000 });
-      await ask("c", image(0));
+      await ask(c, image(0));
       await vi.advanceTimersByTimeAsync(9_000);
-      await ask("c", image(0));
+      await ask(c, image(0));
       expect(read).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(2_000);
-      await ask("c", image(0));
+      await ask(c, image(0));
       expect(read).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
