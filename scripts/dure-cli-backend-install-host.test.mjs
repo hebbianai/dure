@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -13,12 +13,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
   HOST_INSTALL_SCRIPT,
-  HOST_READINESS_SCRIPT,
-  HOST_ROLLBACK_SCRIPT,
+  hostInstallCommand,
+  hostReadinessScript,
+  hostRollbackScript,
   assessHost,
   hostReadiness,
   hostSteps,
@@ -26,6 +28,7 @@ import {
   installedBuild,
   parseHostFacts,
   spaceRefusal,
+  stepRefusal,
   stepRollsBack,
 } from "../cli/lib/backend-install-host.mjs";
 import { LINUX_DEB_DURE_CLI_PAYLOAD } from "../cli/lib/release-assets.mjs";
@@ -50,12 +53,27 @@ const linux = (facts = {}) => ({
   longBit: "64",
   libc: "glibc 2.39",
   freeKiB: "50000000",
+  flock: "/usr/bin/flock",
   ...facts,
 });
+
+/** Whether this machine has `flock`, as every Linux host the install takes
+ * does. Where it has none, the host scripts get a stand-in that takes no lock. */
+const HAS_FLOCK = spawnSync("/bin/sh", ["-c", "command -v flock"]).status === 0;
+const LOCK = "dure-backend-install.lock";
+/** This run's token, and another computer's. */
+const RUN = "0123456789abcdef0123456789abcdef";
+const OTHER_RUN = "fedcba9876543210fedcba9876543210";
+const HOST_ROLLBACK_SCRIPT = hostRollbackScript(RUN);
+const HOST_READINESS_SCRIPT = hostReadinessScript(RUN);
 
 describe("what the host says about itself", () => {
   it("passes through any login shell as one single-quoted argument", () => {
     expect(HOST_INSTALL_SCRIPT).not.toMatch(/['\\\n]/);
+    expect(hostInstallCommand(RUN)).toBe(`/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN}`);
+    for (const made of [hostInstallCommand, hostRollbackScript, hostReadinessScript]) {
+      expect(() => made("$(reboot)")).toThrow("backend_install_run_invalid");
+    }
   });
 
   it("is read without writing anything on the host", () => {
@@ -65,7 +83,7 @@ describe("what the host says about itself", () => {
     const facts = parseHostFacts(result.stdout);
 
     expect(result.status).toBe(0);
-    expect(Object.keys(facts)).toEqual(["system", "machine", "longBit", "libc", "freeKiB"]);
+    expect(Object.keys(facts)).toEqual(["system", "machine", "longBit", "libc", "freeKiB", "flock"]);
     expect(facts.freeKiB).toMatch(/^\d+$/);
     expect(readdirSync(home)).toEqual([]);
   });
@@ -75,6 +93,7 @@ describe("what the host says about itself", () => {
       expect(assessHost(linux({ libc }), { packageVersion: VERSION })).toEqual({
         arch: "x86_64",
         installedVersion: null,
+        runningVersion: null,
         freeKiB: 50000000,
       });
     }
@@ -98,6 +117,25 @@ describe("what the host says about itself", () => {
     expect(
       assessHost(linux({ machine: "arm64", installed: "not json" }), { packageVersion: VERSION }),
     ).toMatchObject({ arch: "aarch64", installedVersion: null });
+  });
+
+  it("refuses a release older than the one running, and a host without flock", () => {
+    const running = (version) =>
+      `/home/dure/.local/share/hebbian-ide-cli/versions/${version}+0123456789abcdef/bin/dure-control-plane`;
+    expect(assessHost(linux({ running: running("0.2.80") }), { packageVersion: VERSION })).toMatchObject({
+      runningVersion: "0.2.80",
+    });
+    expect(assessHost(linux({ running: running("0.2.90") }), { packageVersion: VERSION }).refusal).toEqual({
+      code: "backend_install_downgrade_refused",
+      detail: `that host has Dure 0.2.90, newer than this computer's ${VERSION}; pass --allow-downgrade to install ${VERSION} there anyway`,
+    });
+    // A source build's path names no release.
+    expect(assessHost(linux({ running: "/opt/dure/bin/dure-control-plane" }), { packageVersion: VERSION })).toMatchObject({
+      runningVersion: null,
+    });
+    expect(assessHost(linux({ flock: "" }), { packageVersion: VERSION }).refusal.code).toBe(
+      "backend_install_host_unsupported",
+    );
   });
 
   it("asks for twice the package's installed size", () => {
@@ -133,7 +171,11 @@ cat > "$root/launcher/dure.mjs" <<'EOF'
 case "$1 $2" in
   "backend activate")
     echo "\${DURE_TEST_LOGIN_VARIABLE:-unset}" > "$HOME/activate-login-variable"
+    echo x >> "$HOME/activate-tries"
     if [ -f "$HOME/activate-fails" ]; then echo "local_backend_root_unsafe"; exit 1; fi
+    if [ "$(wc -l < "$HOME/activate-tries")" -le "$(cat "$HOME/activate-recovering" 2>/dev/null || echo 0)" ]; then
+      echo '{"error":{"code":"recovering"}}'; exit 2
+    fi
     mkdir -p "$HOME/.dure/backend"
     echo '{"generation":"${GENERATION}","controlPlaneIdentity":{"executablePath":"'"$HOME"'/.local/share/hebbian-ide-cli/versions/new/bin/dure-control-plane"}}' > "$HOME/.dure/backend/control-plane.json"
     echo '{"status":"ready","authority":{"generation":"${GENERATION}"}}' ;;
@@ -226,11 +268,14 @@ function hostHome(root, { system = "running", allowLingering = true } = {}) {
   const home = join(root, "home");
   mkdirSync(home);
   fakeSystemd(home, { system, allowLingering });
+  if (!HAS_FLOCK) writeFileSync(join(home, "bin", "flock"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   return home;
 }
 
-function hostShell(home, script, input) {
-  return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script], {
+/** `script` as the install's `/bin/sh -c`, with this run's token, or the
+ * input as a script on stdin. */
+function hostShell(home, script, input, run = RUN) {
+  return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script, "dure-backend-install", run], {
     input,
     env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, SHELL: "/bin/sh" },
   });
@@ -250,7 +295,7 @@ describe("the host scripts under a real shell", () => {
       runningExecutable: `${home}/.local/share/hebbian-ide-cli/versions/new/bin/dure-control-plane`,
       current: true,
     });
-    expect(readdirSync(join(home, ".cache"))).toEqual([]);
+    expect(readdirSync(join(home, ".cache"))).toEqual([LOCK]);
     expect(readiness.status).toBe(0);
     expect(hostReadiness(hostSteps(readiness.stdout).steps)).toEqual([
       { id: "dure-skills", label: "Dure skills", state: null, fixCommand: "dure skills install --global", guidance: null },
@@ -285,7 +330,71 @@ describe("the host scripts under a real shell", () => {
     }).toEqual(before);
     expect(readFileSync(join(installRoot, "launcher", "dure.mjs"), "utf8")).toBe("#!/bin/sh\necho old launcher\n");
     expect(existsSync(join(home, ".local", "bin", "hebbian-ade"))).toBe(false);
-    expect(readdirSync(join(home, ".cache"))).toEqual([]);
+    expect(readdirSync(join(home, ".cache"))).toEqual([LOCK]);
+  });
+
+  it("leaves what another install backed up since alone, in its rollback and its check", () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+    const installRoot = homeWithOldInstall(home);
+    writeFileSync(join(home, "activate-fails"), "");
+    expect(hostShell(home, HOST_INSTALL_SCRIPT, packageData(root), OTHER_RUN).status).not.toBe(0);
+
+    const rolledBack = hostShell(home, undefined, HOST_ROLLBACK_SCRIPT);
+    hostShell(home, undefined, HOST_READINESS_SCRIPT);
+
+    expect(rolledBack.stdout.toString()).toBe("superseded\n");
+    expect(readlinkSync(join(installRoot, "current"))).toBe("versions/new");
+    expect(readFileSync(join(home, ".cache", "dure-backend-install-rollback", "run"), "utf8")).toBe(`${OTHER_RUN}\n`);
+  });
+
+  it("asks activate again while the backend still answers recovering, and keeps its last answer", () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+    writeFileSync(join(home, "activate-recovering"), "2");
+
+    const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(root));
+
+    expect(installed.status, installed.stderr.toString()).toBe(0);
+    expect(readFileSync(join(home, "activate-tries"), "utf8").split("\n").filter(Boolean)).toHaveLength(3);
+    expect(installedBuild(hostSteps(installed.stdout).steps)).toMatchObject({ current: true });
+  }, 30_000);
+
+  it("gives up after its last try, and the failure rolls back", () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+    writeFileSync(join(home, "activate-recovering"), "99");
+
+    const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(root));
+    const { steps, last } = hostSteps(installed.stdout);
+
+    expect(installed.status).not.toBe(0);
+    expect(last).toBe("activate");
+    expect(stepRollsBack(last)).toBe(true);
+    expect(steps.get("activate").join("\n").trim()).toBe('{"error":{"code":"recovering"}}');
+    expect(readFileSync(join(home, "activate-tries"), "utf8").split("\n").filter(Boolean)).toHaveLength(10);
+  }, 60_000);
+
+  it.skipIf(!HAS_FLOCK)("refuses at once while another computer installs there", async () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+    mkdirSync(join(home, ".cache"));
+    const lock = join(home, ".cache", LOCK);
+    const holder = spawn("flock", [lock, "sleep", "30"], { stdio: "ignore" });
+    try {
+      while (spawnSync("flock", ["-n", lock, "true"]).status === 0) await delay(20);
+
+      const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(root));
+      const { last } = hostSteps(installed.stdout);
+
+      expect(installed.status).not.toBe(0);
+      expect(last).toBe("lock");
+      expect(stepRefusal(last)).toBe("backend_install_host_busy");
+      expect(stepRollsBack(last)).toBe(false);
+      expect(existsSync(join(home, ".local"))).toBe(false);
+    } finally {
+      holder.kill();
+    }
   });
 
   it("stops at a broken archive before backing anything up", () => {
@@ -298,7 +407,7 @@ describe("the host scripts under a real shell", () => {
     expect(installed.status).not.toBe(0);
     expect(last).toBe("extract");
     expect(stepRollsBack(last)).toBe(false);
-    expect(readdirSync(join(home, ".cache"))).toEqual([]);
+    expect(readdirSync(join(home, ".cache"))).toEqual([LOCK]);
   });
 });
 

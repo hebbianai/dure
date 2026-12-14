@@ -91,6 +91,8 @@ const MESSAGES = Object.freeze({
   backend_profiles_add_profile_exists:
     "that backend profile ID already points to a different destination",
   backend_profiles_add_ssh_failed: "could not connect to that SSH host",
+  backend_profiles_update_not_ssh:
+    "dure backend update updates a backend that a profile reaches over SSH with its own known_hosts file",
 });
 
 export const BACKEND_SETUP_GUIDE =
