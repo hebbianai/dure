@@ -17,7 +17,8 @@ import { summarizedPrompt } from "../../cli/lib/contracts/conversation-summary.m
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import { isCommandError } from "./commandError";
 import type { AgentChatQuestion } from "./agentChatPendingWire";
-import type { AgentChatActionAnswer, AgentChatItem, AgentChatTimeline, AgentChatTimelineAnswer } from "./ipc";
+import type { AgentChatItem } from "./agentChatItemWire";
+import type { AgentChatActionAnswer, AgentChatTimeline, AgentChatTimelineAnswer } from "./ipc";
 
 /** How often an open chat asks again while the agent works or waits for an answer. */
 export const AGENT_CHAT_ACTIVE_POLL_MS = 4_000;
