@@ -8,13 +8,14 @@
 // other languages until a maintainer translates it. `remove` deletes an ID
 // nothing uses any more from every language and from the pending list.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { SEMANTIC_ID } from "../src/lib/ui/catalogMessage.ts";
 import {
   DESKTOP_CATALOGS,
   englishFiles,
+  inCatalogFile,
   PHONE_CATALOGS,
   pendingFile,
   pendingText,
@@ -41,8 +42,14 @@ function read(repo, file) {
   return readFileSync(join(repo, file), "utf8");
 }
 
-function write(repo, file, text) {
-  writeFileSync(join(repo, file), text);
+/** Writes every planned file, only once every edit has been worked out. */
+function writeAll(repo, edits) {
+  for (const [file, text] of edits) writeFileSync(join(repo, file), text);
+}
+
+/** A path as the catalogs name it: relative to the repository, with "/". */
+function repoPath(repo, file) {
+  return relative(repo, resolve(repo, file.replaceAll("\\", "/"))).split(sep).join("/");
 }
 
 /** Adds `id` in English and lists it as waiting for its translations. */
@@ -60,42 +67,49 @@ export function addText(repo, set, id, english, file) {
     }
   }
   const choices = () => [...files.keys()].map((path) => `  ${path}`).join("\n");
-  if (file !== undefined && !files.has(file)) {
+  const named = file === undefined ? undefined : repoPath(repo, file);
+  if (named !== undefined && !files.has(named)) {
     throw new Error(`${file} is not an English catalog file. Choose one of:\n${choices()}`);
   }
-  const place = placeFor(id, file === undefined ? files : new Map([[file, files.get(file)]]));
-  const target = file ?? place?.file;
+  // With one English file (the phone's), every ID belongs in it.
+  const only = files.size === 1 ? [...files.keys()][0] : undefined;
+  const chosen = named ?? only;
+  const place = placeFor(
+    id,
+    chosen === undefined ? files : new Map([[chosen, files.get(chosen)]]),
+  );
+  const target = chosen ?? place?.file;
   if (target === undefined) {
     throw new Error(
       `No English file has an ID that starts with "${id.split(".")[0]}." yet. Name one with --file:\n${choices()}`,
     );
   }
-  write(repo, target, withEntry(read(repo, target), id, english, place?.after));
-  write(repo, pendingFile(set), pendingText([...readPending(repo, set), id]));
+  writeAll(repo, [
+    [target, inCatalogFile(target, () => withEntry(read(repo, target), id, english, place?.after))],
+    [pendingFile(set), pendingText([...readPending(repo, set), id])],
+  ]);
   return `Added ${id} to ${target} and listed it in ${pendingFile(set)}. The app shows the English text in every language until a maintainer translates it.`;
 }
 
 /** Deletes `id` from every language's catalog and from the pending list. */
 export function removeText(repo, set, id) {
-  const changed = [];
+  const edits = [];
   for (const english of englishFiles(repo, set)) {
     const copies = set.languages.map((language) => translationFile(set, english, language));
     for (const file of [english, ...copies]) {
       if (!existsSync(join(repo, file))) continue;
       const text = read(repo, file);
-      const without = withoutEntry(text, id);
-      if (without === text) continue;
-      write(repo, file, without);
-      changed.push(file);
+      const without = inCatalogFile(file, () => withoutEntry(text, id));
+      if (without !== text) edits.push([file, without]);
     }
   }
   const pending = readPending(repo, set);
   if (pending.includes(id)) {
-    write(repo, pendingFile(set), pendingText(pending.filter((other) => other !== id)));
-    changed.push(pendingFile(set));
+    edits.push([pendingFile(set), pendingText(pending.filter((other) => other !== id))]);
   }
-  if (changed.length === 0) throw new Error(`No catalog has ${id}.`);
-  return `Removed ${id} from:\n${changed.map((file) => `  ${file}`).join("\n")}`;
+  if (edits.length === 0) throw new Error(`No catalog has ${id}.`);
+  writeAll(repo, edits);
+  return `Removed ${id} from:\n${edits.map(([file]) => `  ${file}`).join("\n")}`;
 }
 
 /** Runs one command line against the catalogs under `repo`. */

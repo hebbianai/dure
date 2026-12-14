@@ -8,7 +8,7 @@
 // the file the command edits. Node runs it directly, so it imports by
 // relative `.ts` path only.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import ts from "typescript";
 import { SEMANTIC_ID } from "../lib/ui/catalogMessage.ts";
 import { LANGUAGES } from "../locales/languages.ts";
@@ -88,9 +88,16 @@ interface CatalogEntry {
 	readonly end: number;
 }
 
-/** The entries a catalog file writes out, in order. Entries it spreads in
- *  from another file are that file's. */
-function catalogEntries(text: string): CatalogEntry[] {
+/** What follows an entry on its last line: its comma and a comment. */
+const ENTRY_TAIL =
+	/^[ \t]*,?[ \t]*(?:\/\/[^\r\n]*|\/\*[^\r\n]*?\*\/[ \t]*)?(?:\r?\n|$)/;
+
+/** The entries a catalog file writes out, in order, and the JSON modules it
+ *  spreads in (en/app.ts takes the quit dialog's English from src-tauri). */
+function parseCatalog(text: string): {
+	entries: CatalogEntry[];
+	jsonSpreads: string[];
+} {
 	const source = ts.createSourceFile(
 		"catalog.ts",
 		text,
@@ -98,22 +105,38 @@ function catalogEntries(text: string): CatalogEntry[] {
 		true,
 	);
 	const entries: CatalogEntry[] = [];
+	const jsonImports = new Map<string, string>();
+	const spreads: string[] = [];
 	const visit = (node: ts.Node): void => {
+		if (
+			ts.isImportDeclaration(node) &&
+			node.importClause?.name &&
+			ts.isStringLiteral(node.moduleSpecifier) &&
+			node.moduleSpecifier.text.endsWith(".json")
+		) {
+			jsonImports.set(node.importClause.name.text, node.moduleSpecifier.text);
+		}
 		if (!ts.isObjectLiteralExpression(node)) {
 			ts.forEachChild(node, visit);
 			return;
 		}
 		for (const property of node.properties) {
+			if (
+				ts.isSpreadAssignment(property) &&
+				ts.isIdentifier(property.expression)
+			) {
+				spreads.push(property.expression.text);
+			}
 			if (!ts.isPropertyAssignment(property)) continue;
 			if (!ts.isStringLiteral(property.name)) continue;
 			const from = property.getStart(source);
 			const start = text.lastIndexOf("\n", from - 1) + 1;
 			const textEnd = property.getEnd();
-			const tail = /^[ \t]*,?[ \t]*(?:\r?\n|$)/.exec(text.slice(textEnd));
+			const tail = ENTRY_TAIL.exec(text.slice(textEnd));
 			const indent = text.slice(start, from);
 			if (!tail || !/^[ \t]*$/.test(indent)) {
 				throw new Error(
-					`${property.name.text} shares a line with other text; give each entry its own line`,
+					`${property.name.text} shares its line with other code; give each entry a line of its own`,
 				);
 			}
 			entries.push({
@@ -126,15 +149,27 @@ function catalogEntries(text: string): CatalogEntry[] {
 		}
 	};
 	visit(source);
-	return entries;
+	const jsonSpreads = spreads.flatMap((name) => jsonImports.get(name) ?? []);
+	return { entries, jsonSpreads };
 }
 
 /** The IDs a catalog file writes out, in order. */
 export function catalogIds(text: string): string[] {
-	return catalogEntries(text).map(({ id }) => id);
+	return parseCatalog(text).entries.map(({ id }) => id);
 }
 
-/** Each English file and the IDs it writes out, in order. */
+/** Runs a step on one catalog file, naming the file in its error. */
+export function inCatalogFile<T>(file: string, step: () => T): T {
+	try {
+		return step();
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		throw new Error(`${file}: ${message}`);
+	}
+}
+
+/** Each English file and its IDs: the ones it writes out, in order, then the
+ *  ones it spreads in from JSON. */
 export function readEnglishIds(
 	repo: string,
 	set: CatalogSet,
@@ -142,7 +177,17 @@ export function readEnglishIds(
 	return new Map(
 		englishFiles(repo, set).map((file) => [
 			file,
-			catalogIds(readFileSync(join(repo, file), "utf8")),
+			inCatalogFile(file, () => {
+				const { entries, jsonSpreads } = parseCatalog(
+					readFileSync(join(repo, file), "utf8"),
+				);
+				const spread = jsonSpreads.flatMap((module) =>
+					Object.keys(
+						JSON.parse(readFileSync(join(repo, dirname(file), module), "utf8")),
+					),
+				);
+				return [...entries.map(({ id }) => id), ...spread];
+			}),
 		]),
 	);
 }
@@ -195,7 +240,7 @@ export function withEntry(
 	value: string,
 	after?: string,
 ): string {
-	const entries = catalogEntries(text);
+	const entries = parseCatalog(text).entries;
 	const anchor =
 		entries.find((entry) => entry.id === after) ?? entries[entries.length - 1];
 	if (!anchor) throw new Error("The file has no entry to add beside");
@@ -209,7 +254,7 @@ export function withEntry(
 
 /** A catalog file's text without an ID's entry. */
 export function withoutEntry(text: string, id: string): string {
-	const entry = catalogEntries(text).find((candidate) => candidate.id === id);
+	const entry = parseCatalog(text).entries.find((candidate) => candidate.id === id);
 	return entry ? text.slice(0, entry.start) + text.slice(entry.end) : text;
 }
 
@@ -244,8 +289,9 @@ export function untranslated(
 	);
 }
 
-/** Pending entries that should go: one no English entry has, one listed
- *  twice, or one every language has translated. */
+/** Pending entries that should go: one listed twice, one that is no
+ *  semantic ID, one no English entry has, or one every language has
+ *  translated. */
 export function stalePending(
 	pending: readonly string[],
 	english: Catalog,
@@ -255,6 +301,7 @@ export function stalePending(
 	const stale: string[] = [];
 	for (const id of pending) {
 		if (seen.has(id)) stale.push(`${id}: listed twice`);
+		else if (!SEMANTIC_ID.test(id)) stale.push(`${id}: not a semantic ID`);
 		else if (english[id] === undefined) stale.push(`${id}: no English entry`);
 		else if (translations.every((catalog) => catalog[id] !== undefined)) {
 			stale.push(`${id}: every language has it`);

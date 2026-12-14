@@ -8,9 +8,11 @@ import {
 	DESKTOP_CATALOGS,
 	englishFileFor,
 	englishFiles,
+	inCatalogFile,
 	PHONE_CATALOGS,
 	pendingText,
 	placeFor,
+	readEnglishIds,
 	readPending,
 	removeCommand,
 	stalePending,
@@ -91,9 +93,32 @@ describe("catalog entries", () => {
 		]);
 	});
 
-	it("refuses an entry that shares its line", () => {
-		expect(() => catalogIds('export const x = {\n\t"a.b": "1", "a.c": "2",\n};\n')).toThrow(
-			/a\.b shares a line/,
+	it("refuses an entry that shares its line with other code, naming the file", () => {
+		expect(() =>
+			inCatalogFile("src/locales/fr/x.ts", () =>
+				catalogIds('export const x = {\n\t"a.b": "1", "a.c": "2",\n};\n'),
+			),
+		).toThrow("src/locales/fr/x.ts: a.b shares its line with other code");
+	});
+
+	it("keeps a comment after an entry with that entry", () => {
+		const commented = 'export const x = {\n\t"a.b": "1", // why\n\t"a.c": "2", /* note */\n};\n';
+		expect(catalogIds(commented)).toEqual(["a.b", "a.c"]);
+		expect(withoutEntry(commented, "a.b")).toBe('export const x = {\n\t"a.c": "2", /* note */\n};\n');
+	});
+
+	it("counts the IDs an English file spreads in from JSON as its own", () => {
+		const repo = scratchRepo({
+			"src/locales/en/app.ts": FRAGMENT.replace("./other.json", "../../quit.en.json"),
+			"src/quit.en.json": '{ "app.quit.title": "Quit?" }',
+		});
+		expect(readEnglishIds(repo, DESKTOP_CATALOGS)).toEqual(
+			new Map([
+				[
+					"src/locales/en/app.ts",
+					["agents.chat.send", "agents.chat.longHelp", "agents.list.empty", "app.quit.title"],
+				],
+			]),
 		);
 	});
 
@@ -170,7 +195,7 @@ describe("pending translations", () => {
 	it("names entries that should go", () => {
 		expect(
 			stalePending(
-				["agents.send", "agents.gone", "agents.stop", "agents.stop"],
+				["agents.send", "agents.gone", "agents.stop", "agents.stop", "에이전트"],
 				english,
 				[{ "agents.send": "보내기" }, { "agents.send": "发送" }],
 			),
@@ -178,6 +203,7 @@ describe("pending translations", () => {
 			"agents.send: every language has it",
 			"agents.gone: no English entry",
 			"agents.stop: listed twice",
+			"에이전트: not a semantic ID",
 		]);
 	});
 

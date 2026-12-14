@@ -79,13 +79,22 @@ describe("pnpm i18n:add", () => {
     ]);
   });
 
-  it("needs --file for a namespace no English file has yet", () => {
+  it("needs --file for a namespace no English file has yet, however the path is written", () => {
     const repo = scratchRepo();
     expect(() => runI18n(["add", "team.title", "Team"], repo)).toThrow(
       'No English file has an ID that starts with "team." yet. Name one with --file:\n  src/locales/en/agents.ts\n  src/locales/en/settings.ts',
     );
-    runI18n(["add", "--file", "src/locales/en/settings.ts", "team.title", "Team"], repo);
-    expect(read(repo, "src/locales/en/settings.ts")).toContain('\t"team.title": "Team",\n');
+    runI18n(["add", "--file", "./src/locales/en/settings.ts", "team.title", "Team"], repo);
+    runI18n(["add", "--file", "src\\locales\\en\\settings.ts", "team.members", "Members"], repo);
+    expect(read(repo, "src/locales/en/settings.ts")).toContain(
+      '\t"team.title": "Team",\n\t"team.members": "Members",\n',
+    );
+  });
+
+  it("puts any new phone ID in the phone's one English file", () => {
+    const repo = scratchRepo();
+    runI18n(["add", "--phone", "pairing.title", "Pair"], repo);
+    expect(read(repo, "mobile/src/locales/en.ts")).toContain('\t"pairing.title": "Pair",\n');
   });
 
   it("refuses an ID that is not semantic or already has English", () => {
@@ -95,6 +104,18 @@ describe("pnpm i18n:add", () => {
       "agents.chat.send is already in src/locales/en/agents.ts. Change its English there.",
     );
     expect(() => runI18n(["add", "agents.chat.stop"], repo)).toThrow(/^Usage:/);
+  });
+
+  it("refuses an ID an English file spreads in from JSON", () => {
+    const repo = scratchRepo();
+    writeFileSync(join(repo, "src/quit.en.json"), '{ "app.quit.title": "Quit?" }');
+    writeFileSync(
+      join(repo, "src/locales/en/app.ts"),
+      `import quit from "../../quit.en.json";\n\nexport const app: Record<string, string> = {\n\t...quit,\n\t"app.name": "Dure",\n};\n`,
+    );
+    expect(() => runI18n(["add", "app.quit.title", "Quit"], repo)).toThrow(
+      "app.quit.title is already in src/locales/en/app.ts. Change its English there.",
+    );
   });
 });
 
@@ -113,6 +134,19 @@ describe("pnpm i18n:remove", () => {
     expect(() => runI18n(["remove", "agents.chat.stop"], repo)).toThrow(
       "No catalog has agents.chat.stop.",
     );
+  });
+
+  it("changes no file when one of them cannot be edited, and names it", () => {
+    const repo = scratchRepo();
+    writeFileSync(
+      join(repo, "src/locales/zh/agents.ts"),
+      'export const agents: Record<string, string> = {\n\t"agents.chat.send": "发送", "agents.list.empty": "没有代理",\n};\n',
+    );
+    const english = read(repo, "src/locales/en/agents.ts");
+    expect(() => runI18n(["remove", "agents.chat.send"], repo)).toThrow(
+      "src/locales/zh/agents.ts: agents.chat.send shares its line with other code",
+    );
+    expect(read(repo, "src/locales/en/agents.ts")).toBe(english);
   });
 });
 
