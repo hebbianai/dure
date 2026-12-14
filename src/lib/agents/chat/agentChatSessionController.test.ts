@@ -3278,11 +3278,11 @@ describe("input whose sender keeps its own text", () => {
 	});
 
 	it.each([
-		["a turn started under its new turn", read(), "startTurn", "the same"],
-		["the running turn ended under its steer", running(), "steerTurn", "new"],
+		["a turn started under its new turn", "the same", read(), "startTurn"],
+		["the running turn ended under its steer", "new", running(), "steerTurn"],
 	] as const)(
 		"is queued when %s, under %s IDs",
-		async (_case, page, write, ids) => {
+		async (_case, ids, page, write) => {
 			const fixture = client(page);
 			vi.mocked(fixture.transport[write]).mockRejectedValueOnce(
 				refusal("agent_conversation_conflict"),
@@ -3303,9 +3303,11 @@ describe("input whose sender keeps its own text", () => {
 				expect(queued.clientMessageId).not.toBe(refused.clientMessageId);
 				expect(queued.turnId).not.toBe(refused.turnId);
 			}
-			expect(
-				controller.getSnapshot().queuedMessages.map((input) => input.preview),
-			).toEqual(["first"]);
+			await vi.waitFor(() =>
+				expect(
+					controller.getSnapshot().queuedMessages.map((input) => input.preview),
+				).toEqual(["first"]),
+			);
 			expect(controller.getSnapshot()).toMatchObject({
 				sending: false,
 				retryTurnAvailable: false,
@@ -3583,9 +3585,11 @@ describe("the composer's input at a turn boundary", () => {
 				retryTurnAvailable: false,
 				actionError: undefined,
 			});
-			expect(
-				controller.getSnapshot().queuedMessages.map((input) => input.preview),
-			).toEqual(["first"]);
+			await vi.waitFor(() =>
+				expect(
+					controller.getSnapshot().queuedMessages.map((input) => input.preview),
+				).toEqual(["first"]),
+			);
 			expect(storedSubmissions.size).toBe(0);
 		},
 	);
@@ -3704,6 +3708,60 @@ describe("the composer's input at a turn boundary", () => {
 		);
 		admit();
 		expect(await sender).toBe("steered");
+	});
+	it("releases sending before the conversation's refresh, which may run on", async () => {
+		const fixture = client(running());
+		const controller = await started(fixture);
+		// Reads after the steer do not answer yet, as while a turn streams.
+		vi.mocked(fixture.transport.read).mockImplementation(
+			() => new Promise(() => {}),
+		);
+
+		await controller.send("first");
+		await vi.waitFor(() => expect(fixture.transport.read).toHaveBeenCalled());
+		expect(controller.getSnapshot().sending).toBe(false);
+	});
+
+	it("gives a steer's text back even while another window's send is retained", async () => {
+		const fixture = client(running());
+		const controller = await started(fixture);
+		const other: AgentChatSubmission = {
+			agentId: "agent-1",
+			kind: "start",
+			routeAuthority: ROUTE_AUTHORITY,
+			request: {
+				schemaVersion: 1,
+				interactionSessionId: "interaction-1",
+				runtime: { runtimeGeneration: "runtime-1", providerEpoch: "query-1" },
+				turnId: "chat-turn-other",
+				clientMessageId: "chat-message-other",
+				input: "from the other window",
+				requestedAtMs: 5,
+			},
+		};
+		const lost = new DureBackendRequestError("backend_unreachable", "lost", {
+			kind: "transport",
+		});
+		vi.mocked(fixture.transport.steerTurn).mockImplementationOnce(async () => {
+			// The other window retains its send meanwhile.
+			storedSubmissions.set(agentChatSubmissionKey(other), other);
+			fixture.invalidation()?.({
+				kind: "changed",
+				interactionSessionId: "interaction-1",
+				timelineCursor: { epoch: "timeline-1", sequence: 0 },
+				kinds: ["timeline"],
+			});
+			await vi.waitFor(() =>
+				expect(controller.getSnapshot().retryTurnAvailable).toBe(true),
+			);
+			throw lost;
+		});
+		const restore = vi.fn();
+
+		await expect(controller.send("mine", restore)).rejects.toBe(lost);
+		expect(restore).toHaveBeenCalledWith("mine", lost);
+		expect(controller.getSnapshot().actionError).toBeUndefined();
+		expect([...storedSubmissions.values()]).toEqual([other]);
 	});
 });
 

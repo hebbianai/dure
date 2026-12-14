@@ -53,10 +53,12 @@ interface SubmissionControllerOptions {
 
 const STEER_UNSUPPORTED = "agent_conversation_steer_unsupported";
 
-/** Who keeps the text of input the conversation did not take: this
- * session, which retains it for Retry or Edit (the composer's input), or
- * the sender, which is told where its input landed (`dure send`). */
-type AgentChatInputKeeper = "session" | "sender";
+/** What the session retained of one composer input for Retry or Edit, until
+ * it is delivered. A sender outside the pane (`dure send`) keeps its own
+ * text and is told where it landed, so nothing is retained for it. */
+interface AgentChatRetention {
+	turn?: AgentChatDeliverySubmission;
+}
 
 /** The first write of one input: a new turn or queued input, or a steer
  * into the running turn. */
@@ -176,16 +178,20 @@ export class AgentChatSubmissionController {
 			retryTurnAvailable: false,
 			actionError: undefined,
 		});
+		const retention: AgentChatRetention = {};
 		try {
-			await this.deliver("session", first(parseAgentChatInput(input)));
+			await this.deliver(first(parseAgentChatInput(input)), retention);
 		} catch (error) {
-			if (this.retryableTurn)
+			// What this send retained is offered as Retry or Edit while it stays
+			// retained; anything else goes back to the composer.
+			if (!retention.turn) restore?.(input, error);
+			else if (this.pendingInputs.has(agentChatSubmissionKey(retention.turn)))
 				this.update({ actionError: agentChatErrorMessage(error) });
-			else restore?.(input, error);
 			throw error;
 		} finally {
 			this.update({ sending: false, retryTurnAvailable: !!this.retryableTurn });
 		}
+		void this.refresh();
 	}
 
 	/**
@@ -200,11 +206,14 @@ export class AgentChatSubmissionController {
 		while (this.snapshot.sending)
 			await new Promise<void>((wake) => this.sendWaiters.push(wake));
 		this.update({ sending: true });
+		let delivery: AgentInputDelivery;
 		try {
-			return await this.deliver("sender", this.firstWrite(text));
+			delivery = await this.deliver(this.firstWrite(text));
 		} finally {
 			this.update({ sending: false });
 		}
+		void this.refresh();
+		return delivery;
 	}
 
 	/** A steer while a turn runs, a new turn otherwise. */
@@ -237,19 +246,19 @@ export class AgentChatSubmissionController {
 	 * conversation did not take because a turn started or ended between the
 	 * read that chose that write and the write goes into its queue: a new
 	 * turn as the same input, under the same IDs, and a steer as a new input,
-	 * since a refused steer may be recorded under its ID. The session retains
-	 * each new turn or queued input before it is written, until it is
-	 * delivered; a new turn's queued copy shares its record.
+	 * since a refused steer may be recorded under its ID. With `retention`, the
+	 * session retains each new turn or queued input before it is written,
+	 * until it is delivered; a new turn's queued copy shares its record. The
+	 * caller holds `sending` and refreshes once it is released.
 	 */
 	private async deliver(
-		keeper: AgentChatInputKeeper,
 		first: AgentChatInputWrite,
+		retention?: AgentChatRetention,
 	): Promise<AgentInputDelivery> {
 		let refusal: DureBackendRequestError | undefined;
-		let retained: AgentChatDeliverySubmission | undefined;
 		const retain = async (turn: AgentChatDeliverySubmission) => {
-			if (keeper !== "session") return;
-			retained = turn;
+			if (!retention) return;
+			retention.turn = turn;
 			await this.retain(turn);
 		};
 		const outcomeOf = async (
@@ -312,8 +321,7 @@ export class AgentChatSubmissionController {
 			throw "uncertain" in outcome
 				? deliveryUnconfirmed()
 				: (refusal ?? deliveryUnconfirmed());
-		if (retained) await this.release(retained);
-		await this.refresh();
+		if (retention?.turn) await this.release(retention.turn);
 		return outcome.delivery;
 	}
 
@@ -433,9 +441,8 @@ export class AgentChatSubmissionController {
 			actionError: undefined,
 		});
 		try {
-			if (await this.confirmSubmission(turn, routeAuthority))
-				await this.refresh();
-			else await this.deliver("session", { turn });
+			if (!(await this.confirmSubmission(turn, routeAuthority)))
+				await this.deliver({ turn }, {});
 		} catch (error) {
 			this.update({ actionError: agentChatErrorMessage(error) });
 			this.reconnectAfterActionFailure(error);
@@ -443,6 +450,7 @@ export class AgentChatSubmissionController {
 		} finally {
 			this.update({ sending: false, retryTurnAvailable: !!this.retryableTurn });
 		}
+		void this.refresh();
 	}
 
 	async editRetryableTurn(restore: (input: string) => void): Promise<void> {
