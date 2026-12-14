@@ -319,8 +319,12 @@ function formatCheck(usage, nowMs) {
   return [...observed, `check failed ${duration(nowMs - lastCheck.checkedAtMs)} ago (${reason})`];
 }
 
+/** What a window Dure does not know reads as: the provider's name for it is
+ * an identifier, not a name to show. */
+const OTHER_WINDOW_LABEL = "another limit";
+
 const RESET_LABELS = { fiveHour: () => "5h", weekly: () => "weekly", modelWeekly: (name) => `weekly ${name}`,
-  other: (name) => name };
+  other: () => OTHER_WINDOW_LABEL };
 
 /** When each window of the last reading reset, under the label its current
  * reading would have; the weekly window alone once both general ones reset,
@@ -360,7 +364,7 @@ function formatUsage(usage, nowMs) {
   };
   const windows = [["5h", "fiveHour", usage.fiveHour], ["weekly", "weekly", usage.weekly],
     ...(usage.modelWeekly ?? []).map((value) => [`weekly ${value.model}`, "modelWeekly", value]),
-    ...(usage.otherWindows ?? []).map((value) => [value.name, "other", value])]
+    ...(usage.otherWindows ?? []).map((value) => [OTHER_WINDOW_LABEL, "other", value])]
     .filter(([, , value]) => value).map(([label, kind, value]) => window(label, kind, value))
     .concat(formatResets(usage.resetWindows ?? [], nowMs));
   const { credits, usageResetsAvailable } = usage;

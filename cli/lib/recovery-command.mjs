@@ -37,7 +37,8 @@ and neither a new sign-in nor a usage reading since shows it signed in again,
 with the command that signs a local profile in again; and the usage the app
 there last observed:
 each limit window the provider reports, with its reset time (unknown until
-observed), and a failed latest check. A backend that predates this reports
+observed; a window Dure does not know reads "another limit"), and a failed
+latest check. A backend that predates this reports
 neither. For Claude that includes each model's own weekly window (such as
 "weekly Fable"); for Codex it adds the credit balance and available usage
 resets. A 5h or weekly window also shows its pace once a tenth of it has

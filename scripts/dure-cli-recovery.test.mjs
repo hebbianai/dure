@@ -371,7 +371,7 @@ test("each window's pace is measured from the reading that reported it", async (
   assert.equal(await human.run(), true);
   assert.deepEqual(human.output.join("\n").split("\n").slice(1, 4), [
     "  acc-fable  claude-fable  weekly 41% (resets in 2d 2h, 8.4%/day) · weekly Fable 5.1 100% (resets in 1d 2h) · " +
-      "weekly Opus 7% (reset time unknown) · seven_day_lantern 3% (resets in 2h) · " +
+      "weekly Opus 7% (reset time unknown) · another limit 3% (resets in 2h) · " +
       "not checked for 20m (login expired; updates when this account is next used on this backend's host)",
     "  acc-busy   claude-busy   5h 64% (resets in 1h, 16%/h) · weekly 33% (resets in 4d 3h, 11%/day) · " +
       "weekly Fable 80% (resets in 4d 3h, 28%/day, full in 17h 2m) · observed 1m ago",
@@ -423,7 +423,7 @@ test("an expired login says when its windows reset and how long its usage has no
   const human = accountsCommand({ result, home, environment });
   assert.equal(await human.run(), true);
   assert.deepEqual(human.output.join("\n").split("\n").slice(1, 4), [
-    "  acc-idle  claude-idle  weekly limits reset 2h ago · seven_day_lantern reset 3h ago · " +
+    "  acc-idle  claude-idle  weekly limits reset 2h ago · another limit reset 3h ago · " +
       "not checked for 4d (login expired; updates when this account is next used on this backend's host)",
     "  acc-new   claude-new   usage unknown · not checked yet (login expired; updates when this account is next used on this backend's host)",
     "  acc-used  claude-used  weekly 12% (resets in 3d, 3%/day) · observed 1m ago · check failed 5m ago (login expired)",
@@ -459,7 +459,7 @@ test("a backend that predates the server's meter kinds never shows them as raw n
   assert.equal(await human.run(), true);
   const rows = human.output.join("\n").split("\n").slice(1, 3);
   assert.equal(rows[0], "  acc-old   claude-old   5h 21% (resets in 1h, 5.3%/h) · weekly 41% (resets in 2d, 8.2%/day) · " +
-    "seven_day_lantern 3% (resets in 2h) · observed <1m ago");
+    "another limit 3% (resets in 2h) · observed <1m ago");
   assert.equal(rows[1], "  acc-rows  claude-rows  weekly 41% (resets in 2d, 8.2%/day) · observed <1m ago");
   assert.ok(!rows.join("").includes("weekly_all") && !rows.join("").includes("session"));
 });
@@ -486,7 +486,7 @@ test("get shows how fast each window fills and when it fills before it resets", 
   assert.equal(await human.run(), true);
   assert.deepEqual(human.output.join("\n").split("\n").slice(1, 3), [
     "  acc-busy   claude-busy   5h 10% (resets in 4h, 10%/h) · weekly 43% (resets in 6d, 43%/day, full in 1d 7h) · " +
-      "weekly Fable 90% (resets in 5d, 45%/day, full in 5h 20m) · seven_day_lantern 3% (resets in 2h) · " +
+      "weekly Fable 90% (resets in 5d, 45%/day, full in 5h 20m) · another limit 3% (resets in 2h) · " +
       "observed <1m ago",
     "  acc-stale  claude-stale  weekly 99% (resets in 1d, 33%/day, full by now) · observed 3d ago",
   ]);
@@ -686,7 +686,7 @@ test("the login the backend serves is presented as the control plane's test tabl
     return output.join("\n");
   };
   const usage = "weekly 40% " +
-    "(reset time unknown) · weekly Fable 100% (resets in 1m) · seven_day_lantern 3% (resets in 1m) · " +
+    "(reset time unknown) · weekly Fable 100% (resets in 1m) · another limit 3% (resets in 1m) · " +
     "weekly Opus reset <1m ago · " +
     "unlimited credits · usage resets 1 · observed 1m ago · check failed <1m ago (rate limited)";
   // A backend that predates the organization boundary reports no organization.
