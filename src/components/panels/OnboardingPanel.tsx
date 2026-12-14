@@ -20,61 +20,49 @@ import { IconButton } from "@/components/ui/icon-button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import {
-	detectInstalledProviders,
+	refreshInstalledProviders,
 	useVisibleProviders,
 } from "@/lib/agents/agentInstalls";
 import {
-	INSTALLABLE_PROVIDER_IDS,
+	missingProviderInstallCommands,
 	type ProviderInstallCommand,
-	providerInstallCommand,
-	providerInstallExecutionCommand,
 } from "@/lib/agents/providerInstallCommand";
+import { providerInstallPane } from "@/lib/agents/providerInstallPane";
 import { t } from "@/lib/i18n";
 import { hasPendingOnboardingImportJournal } from "@/lib/onboarding/onboardingImportJournal";
 import { onboardingSteps } from "@/lib/onboarding/onboardingSteps";
 import { cn } from "@/lib/utils";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
 import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
-import { PROVIDERS, type Provider } from "@/types";
+import type { Provider } from "@/types";
 
 export function OnboardingPanel(props: IDockviewPanelProps) {
 	const git = useGitAvailability(null);
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	const {
 		projects,
-		installedAgents: storeInstalled,
+		installedAgents,
 		accounts,
 		activeAccounts,
-		publishInstalledAgents,
 	} = useOnboardingPanelState();
-	// 가이드는 열릴 때마다 직접 프로브한다 — 재진입의 의미가 "다시 확인"이기
-	// 때문이다. 기동 시 캐시된 store 값을 신뢰하면 방금 설치한 CLI를 계속
-	// "감지되지 않음"으로 보여준다. undefined = 확인 중.
-	const [probed, setProbed] = useState<Provider[] | undefined>();
+	// 가이드는 열릴 때마다 다시 감지한다 — 재진입의 의미가 "다시 확인"이기
+	// 때문이다. 결과는 store에 실려 앱 전체(메뉴의 provider 목록 등)가 같은 값을
+	// 쓰고, 이 pane도 store를 읽으므로 여기서 연 설치가 끝나면 바로 반영된다.
+	// 감지가 실패하면 store 값으로 계속 진행한다(fail-open).
+	const [detectionPending, setDetectionPending] = useState(true);
 	useEffect(() => {
 		let disposed = false;
-		void detectInstalledProviders()
-			.then((providers) => {
-				if (disposed) return;
-				setProbed(providers);
-				// 앱 전체가 같은 결과를 쓰게 store도 갱신한다(메뉴의 provider 목록 등).
-				publishInstalledAgents(providers);
-			})
-			// 프로브 실패는 막지 않는다 — store 값으로 계속 진행한다(fail-open).
-			.catch(() => {
-				if (!disposed) setProbed(storeInstalled);
-			});
+		void refreshInstalledProviders().finally(() => {
+			if (!disposed) setDetectionPending(false);
+		});
 		return () => {
 			disposed = true;
 		};
-		// storeInstalled는 위 setInstalledAgents로 바뀌므로 의존성에 넣지 않는다.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 	const visibleProviders = useVisibleProviders();
-	const installed = (probed ?? storeInstalled).filter((provider) =>
+	const installed = installedAgents.filter((provider) =>
 		visibleProviders.includes(provider),
 	);
-	const detectionPending = probed === undefined;
 	const { pickLocalFolder } = useLocationAdd();
 	const [paneCount, setPaneCount] = useState(0);
 	const [sessionImportAvailable, setSessionImportAvailable] = useState<
@@ -123,14 +111,7 @@ export function OnboardingPanel(props: IDockviewPanelProps) {
 		paneCount,
 	});
 	// 설치 명령을 아는 provider 중 아직 감지되지 않은 것 — 더 쓸 수 있다는 안내.
-	const missingCommands = INSTALLABLE_PROVIDER_IDS.flatMap(
-		(candidate) => {
-			if (!visibleProviders.includes(candidate) || installed.includes(candidate))
-				return [];
-			const command = providerInstallCommand(candidate);
-			return command ? [{ provider: candidate, command }] : [];
-		},
-	);
+	const missingCommands = missingProviderInstallCommands(visibleProviders, installed);
 
 	const openTerminal = () => {
 		if (desktopId) void openTerminalPanel(desktopId, { kind: "local" });
@@ -140,14 +121,7 @@ export function OnboardingPanel(props: IDockviewPanelProps) {
 		if (project) props.api.close();
 	};
 	const installProvider = (entry: ProviderInstallCommand) => {
-		openCommandTerminalOn(props.containerApi, {
-			title: `${PROVIDERS[entry.provider].label} ${t("common.install")}`,
-			command: providerInstallExecutionCommand(
-				entry.provider,
-				entry.command,
-			),
-			closeOnSuccess: true,
-		});
+		openCommandTerminalOn(props.containerApi, providerInstallPane(entry));
 	};
 
 	const onboardingImportVisible =

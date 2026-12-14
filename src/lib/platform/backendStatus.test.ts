@@ -95,6 +95,14 @@ describe("backendStatus", () => {
 		}
 	});
 
+	it("was replaced when another generation runs there, whatever its profile lacks", () => {
+		for (const profile of [{}, LACKS]) {
+			expect(
+				backendStatus(observed({ state: "replaced" }, profile), APP),
+			).toEqual({ profileId: "vm", remote: REMOTE, kind: "replaced" });
+		}
+	});
+
 	it("is still being checked when an answer without a release leaves nothing to judge", () => {
 		expect(backendStatus(observed({ state: "unknown" }), APP)).toMatchObject({
 			kind: "checking",
@@ -112,6 +120,7 @@ describe("parseBackendStatuses", () => {
 			version: "0.2.94",
 		},
 		{ profileId: "b", remote: null, kind: "unreachable" },
+		{ profileId: "e", remote: REMOTE, kind: "replaced" },
 		{ profileId: "c", remote: REMOTE, kind: "behind", version: "0.2.110" },
 		{
 			profileId: "d",
@@ -158,13 +167,14 @@ describe("backendsByAttention", () => {
 			status("gpu", "behind"),
 			status("beta", "outdated"),
 			status("away", "unreachable"),
+			status("lab", "replaced"),
 			status("alpha", "outdated"),
 			status("ci", "current"),
 		];
 
 		expect(
 			backendsByAttention(backends).map(({ profileId }) => profileId),
-		).toEqual(["alpha", "beta", "away", "gpu", "ci", "zeta", "new"]);
+		).toEqual(["alpha", "beta", "lab", "away", "gpu", "ci", "zeta", "new"]);
 		// The store's own order stays the catalog's.
 		expect(backends[0]?.profileId).toBe("zeta");
 	});

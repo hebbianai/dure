@@ -645,8 +645,32 @@ jobs:
             ${{ runner.temp }}/dure-ghostty-vt/artifacts
             ${{ runner.temp }}/dure-ghostty-vt/targets
           key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
+      - name: Stand in for the Hmux CLI
+        # The checks run the staged hmux-runtime, but only need the CLI's file:
+        # tauri-build copies it. The stand-in leaves a mark and fails, and the
+        # last step fails on a mark. `pnpm verify:push:desktop` stages the CLI.
+        id: stand-in
+        run: |
+          runs="$RUNNER_TEMP/hmux-stand-in-runs"
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          test -n "$triple"
+          mkdir -p "$runs" src-tauri/binaries
+          program="src-tauri/binaries/hmux-$triple"
+          printf '#!/bin/sh\n: > "%s/hmux"\nexit 97\n' "$runs" > "$program"
+          chmod 755 "$program"
+          printf 'HMUX_STAND_IN_RUNS=%s\n' "$runs" >> "$GITHUB_ENV"
       - name: Verify the desktop app
-        run: pnpm verify:push:desktop
+        run: pnpm desktop:verify:ci
+      - name: Check that no check ran the stand-in
+        if: ${{ !cancelled() && steps.stand-in.outcome == 'success' }}
+        shell: bash
+        run: |
+          test -d "$HMUX_STAND_IN_RUNS"
+          ran="$(ls -A "$HMUX_STAND_IN_RUNS" | paste -sd ' ' -)"
+          if [ -n "$ran" ]; then
+            echo "::error::A desktop check ran the stand-in for $ran. Give that check the real program (pnpm hmux:runtime:stage:dev), or keep it from running one."
+            exit 1
+          fi
 
   relay:
     name: Relay checks

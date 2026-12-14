@@ -77,6 +77,21 @@ describe("git read failures", () => {
 		);
 	});
 
+	it.each([
+		["ssh_exec_output_limit", "output_too_large"],
+		["ssh_exec_timeout", "timed_out"],
+	] as const)("reads the SSH route's %s ceiling as the reader's %s", (refusal, code) => {
+		expect(gitReadFailureOf(refusal)).toBe(code);
+		expect(gitReadFailureView(new Error(refusal))).toEqual({
+			message: gitReadErrorMessage(`git_read:${code}`),
+			detail: null,
+		});
+	});
+
+	it("leaves the SSH route's other refusals in their own words", () => {
+		expect(gitReadFailureOf("ssh_exec_stdin_closed")).toBeNull();
+	});
+
 	it("does not treat an unknown code as one of its own", () => {
 		expect(gitReadFailureOf("git_read:constructor")).toBeNull();
 		expect(gitReadErrorMessage("git_read:something_new")).toBe(

@@ -130,3 +130,64 @@ fn a_page_outside_the_app_calls_nothing_from_any_window() {
         }
     }
 }
+
+/// A server key's card is answered from the main window's own page only. No
+/// page from elsewhere reaches the answer, in any window, and the app's own
+/// page in another window is refused by the command itself (#1787).
+#[test]
+fn only_the_main_windows_own_page_answers_a_key_card() {
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(tauri::generate_handler![
+        crate::ssh::trust::ssh_host_key_answer,
+        crate::ssh::accepted::asks::ssh_host_key_ask_again,
+    ]));
+    let main = app.get_webview_window("main").unwrap();
+    let pages = [
+        main.clone(),
+        window(&app, crate::design_mode::DESIGN_MODE_WINDOW_LABEL),
+        window(&app, "win-popout-desk-a"),
+    ];
+    let fingerprint = format!("SHA256:{}", "k".repeat(43));
+    let question = json!({ "host": "db.example", "port": 22, "user": "dev", "auth": "auto", "hostId": "host-1" });
+    let answer = json!({ "question": question, "fingerprint": fingerprint, "accept": true });
+    let ask_again = json!({ "hostId": "host-1", "name": "db.example", "fingerprint": fingerprint });
+    for page in &pages {
+        let label = page.label();
+        for url in [
+            "https://example.com/",
+            "http://localhost:3000/",
+            "https://tauri.localhost.example.com/",
+            "file:///tmp/page.html",
+            "about:srcdoc",
+        ] {
+            for (command, body) in [("ssh_host_key_answer", &answer), ("ssh_host_key_ask_again", &ask_again)] {
+                let refused = invoke_from(page, url, command, body.clone())
+                    .expect_err(&format!("{command} from {url} in {label}"));
+                assert!(refused.contains("not allowed"), "{command} from {url} in {label}: {refused}");
+            }
+        }
+    }
+    // The app's own page in another window: the command refuses it before it
+    // reads anything.
+    let refused = invoke(&pages[2], "ssh_host_key_answer", answer.clone()).unwrap_err();
+    assert!(refused.contains("ssh_host_key_answer_refused"), "{refused}");
+    // In main, the call reaches the command, which checks what it is given.
+    let invalid = json!({ "question": question, "fingerprint": "MD5:00", "accept": true });
+    let reached = invoke(&main, "ssh_host_key_answer", invalid).unwrap_err();
+    assert!(reached.contains("ssh_host_key_answer_invalid"), "{reached}");
+}
+
+/// No window shows a second page beside the app's own, such as another site
+/// in a pane of the main window: the window-label checks of commands like
+/// the key card's answer rely on one page per window. Tauri's API for it
+/// is behind its `unstable` feature.
+#[test]
+fn no_window_holds_a_page_beside_the_apps_own() {
+    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+    assert!(!manifest.contains("\"unstable\""), "Cargo.toml turns on a feature named unstable");
+    for (path, source) in test_support::sources() {
+        if path.ends_with(file!().rsplit(['/', '\\']).next().unwrap()) {
+            continue;
+        }
+        assert!(!source.contains(".add_child("), "{} adds a webview to a window", path.display());
+    }
+}

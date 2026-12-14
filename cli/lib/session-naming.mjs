@@ -1,7 +1,8 @@
 // Which Agents a listed Session's row names, and the account each runs on.
 // The app's Agent list names most rows; a live Session it names none for is
 // named by the Chat runtime that runs in it (#1791) or by the backend's
-// terminal binding (#1295).
+// terminal binding (#1295), each with the name the backend records for the
+// Agent (#2003).
 
 const MAX_PROJECTED_AGENTS = 8;
 
@@ -27,7 +28,7 @@ export function namingProjection(session) {
   if (session.clientProjection.agents.length > 0) return session.clientProjection;
   const chat = session.chatRuntime;
   if (chat) {
-    return { state: "current", agents: [{ id: chat.agentId, name: null, accountReference: chat.accountReference }] };
+    return { state: "current", agents: [{ id: chat.agentId, name: chat.name, accountReference: chat.accountReference }] };
   }
   return session.backendProjection?.agents.length ? session.backendProjection : session.clientProjection;
 }

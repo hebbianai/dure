@@ -32,7 +32,7 @@
   --primary-foreground: oklch(0.205 0 0);
   --secondary: oklch(0.269 0 0);
   --destructive: oklch(0.704 0.191 22.216);
-  --radius: 0.625rem;
+  --radius: 10px;
   --surface-sunken: #171717;
 
   /* Motion (#851): entrances only, transform and opacity only; exits are
@@ -113,13 +113,40 @@
   box-sizing: border-box;
 }
 
+/* # Text follows iOS Text Size (Dynamic Type, #1749)
+ *
+ * WebKit gives the person's text size as `-apple-system-body`: 17px at the
+ * default size, 23px at the largest standard size, 53px at the largest
+ * accessibility size. `--type` is one "type pixel" of it (1px at the default),
+ * and every font size and fixed line box in the phone's CSS is a count of it,
+ * so text grows with the setting, live. Fixed-height chrome (the Chat |
+ * Terminal switch, the header, badges and chips, the key bar) takes
+ * `--type-chrome`, which stops at the largest standard size. Layout stays in
+ * px: boxes grow only where their text needs room. Android has no
+ * `-apple-system-body`; the declaration is dropped, the root stays 17px and the
+ * scale 1, and the WebView's own text zoom follows Android's font size.
+ *
+ * `rem` and not `em`: the property is not registered (`@property` is iOS 16.4
+ * and later, and the app runs from 15), so every use computes it afresh, and
+ * only `rem` means the root's size wherever it is used. Line heights are ratios
+ * of their own size, rounded up so none is under its old pixel height. Text
+ * that must not grow says why, with the words "at every Text Size"
+ * (`typeScale.test.ts`). */
+html {
+  font-size: 17px;
+  font: -apple-system-body;
+  line-height: normal;
+  --type: calc(1rem / 17);
+  --type-chrome: min(var(--type), 1.35px);
+}
+
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
   font-family:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
-  font-size: 15px;
+  font-size: calc(15 * var(--type));
 }
 
 /* The rubber band is not a feature here. Every screen is exactly as tall as the
@@ -249,7 +276,7 @@ body {
 
   .workspace__empty h1 {
     margin: 0;
-    font-size: 18px;
+    font-size: calc(18 * var(--type));
     font-weight: 500;
   }
 
@@ -272,7 +299,7 @@ body {
 
 .screen__header h1 {
   flex: 1;
-  font-size: 20px;
+  font-size: calc(20 * var(--type-chrome));
   margin: 0;
 }
 
@@ -283,7 +310,7 @@ body {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text);
-  font-size: 15px;
+  font-size: calc(15 * var(--type));
 }
 
 .button--primary {
@@ -325,12 +352,12 @@ body {
   border: 0;
   color: inherit;
   text-align: left;
-  font-size: 15px;
+  font-size: calc(15 * var(--type));
 }
 
 .list__endpoint {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -341,7 +368,7 @@ body {
 }
 
 .empty__hint {
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
 }
 
 .form {
@@ -358,7 +385,7 @@ body {
 
 .form__label {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
 }
 
 .form__input {
@@ -368,12 +395,12 @@ body {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text);
-  font-size: 16px; /* iOS가 16px 미만 입력에서 자동 확대한다 */
+  font-size: max(16px, calc(16 * var(--type))); /* iOS가 16px 미만 입력에서 자동 확대한다 */
 }
 
 .form__error {
   color: var(--error);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
 }
 
 .form__actions {
@@ -385,7 +412,7 @@ body {
 .banner {
   padding: 10px 14px;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   border-radius: 10px;
   margin: 8px 16px;
 }
@@ -418,7 +445,7 @@ body {
 .endpoint {
   color: var(--muted-foreground);
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
 }
 
 .terminal {
@@ -433,7 +460,7 @@ body {
 /* 서버 줄의 세 번째 줄: 이 서버로 지금 무엇을 할 수 있는지. */
 .list__note {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12 * var(--type));
 }
 
 .list__actions {
@@ -444,7 +471,7 @@ body {
 
 .form__hint {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12 * var(--type));
 }
 
 /* 개인키는 여러 줄이라 한 줄 입력 칸에 넣으면 붙여넣기가 잘린 것처럼 보인다. */
@@ -452,7 +479,7 @@ body {
   min-height: 96px;
   padding: 8px 12px;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: calc(12 * var(--type));
   resize: vertical;
 }
 
@@ -460,7 +487,7 @@ body {
 .attestation {
   margin: 4px 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12 * var(--type));
   line-height: 1.4;
 }
 
@@ -517,7 +544,7 @@ body {
   color: var(--muted-foreground);
   background: rgb(11 13 16 / 92%);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: calc(11 * var(--type));
 }
 
 .structured-terminal-dom {
@@ -594,7 +621,7 @@ body {
 .failures__title {
   margin: 0 0 8px;
   color: var(--warn);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
 }
 
 .failures__list {
@@ -618,18 +645,18 @@ body {
 }
 
 .failures__server {
-  font-size: 14px;
+  font-size: calc(14 * var(--type));
 }
 
 .failures__message {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12 * var(--type));
 }
 
 .failures__detail {
   color: var(--muted-foreground);
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 11px;
+  font-size: calc(11 * var(--type));
   word-break: break-all;
 }
 
@@ -646,7 +673,7 @@ body {
 
 .pair__summary {
   margin: 0;
-  font-size: 14px;
+  font-size: calc(14 * var(--type));
 }
 
 .census__refresh {
@@ -670,7 +697,7 @@ body {
 .app-bar__title {
   flex: 1;
   margin: 0;
-  font-size: 19px;
+  font-size: calc(19 * var(--type-chrome));
   font-weight: 700;
   letter-spacing: -0.01em;
 }
@@ -686,7 +713,7 @@ body {
   border-radius: 12px;
   background: none;
   color: var(--muted-foreground);
-  font-size: 18px;
+  font-size: calc(18 * var(--type-chrome));
 }
 
 .icon-button:active {
@@ -709,7 +736,7 @@ body {
   gap: 6px;
   margin-top: 2px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -717,7 +744,7 @@ body {
 
 .card__row-mono {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12 * var(--type));
 }
 
 /* 제공자 뱃지. 알려진 에이전트만 색을 갖고, 나머지는 회색으로 남는다. */
@@ -726,7 +753,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: calc(12 * var(--type-chrome));
 }
 
 .agent-badge__dot {
@@ -771,7 +798,7 @@ body {
   background: none;
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: calc(13 * var(--type-chrome));
 }
 
 .chip[aria-pressed="true"] {
@@ -789,7 +816,7 @@ body {
   gap: 8px;
   margin: 16px 0 8px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   font-weight: 600;
 }
 
@@ -832,7 +859,7 @@ body {
 
 .sheet__title {
   margin: 0 0 4px;
-  font-size: 17px;
+  font-size: calc(17 * var(--type));
   font-weight: 700;
 }
 
@@ -841,8 +868,8 @@ body {
   margin: 0 0 10px;
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 /* ── The tray sheet: 추가 (3096:86354) and 보기 옵션 ─────────────────────────
@@ -877,8 +904,8 @@ body {
 
 .sheet--tray .sheet__title {
   margin: 0 4px;
-  font-size: 16px;
-  line-height: 24px;
+  font-size: calc(16 * var(--type-chrome));
+  line-height: 1.5;
   font-weight: 600;
 }
 
@@ -946,7 +973,7 @@ body {
 .add-sheet__name {
   overflow: hidden;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: calc(14 * var(--type));
   line-height: 1;
   font-weight: 500;
   text-overflow: ellipsis;
@@ -959,7 +986,7 @@ body {
    at 402px; longer translations take two, and the row's 64px absorbs it. */
 .add-sheet__note {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   line-height: 1.3;
 }
 
@@ -1029,8 +1056,8 @@ body {
 .scm__select-label {
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 /* The path and its counts, as their own tap target beside the checkbox. */
@@ -1067,7 +1094,7 @@ button.scm__file-open:active {
   display: flex;
   align-items: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   cursor: default;
 }
 
@@ -1085,7 +1112,7 @@ button.scm__file-open:active {
  * 유일한 용도이고, 비례 글꼴에서는 O와 0의 폭이 달라 오히려 헷갈린다. */
 .form__input--code {
   font-family: var(--font-mono);
-  font-size: 22px;
+  font-size: max(16px, calc(22 * var(--type)));
   letter-spacing: 0.22em;
   text-align: center;
   text-transform: uppercase;
@@ -1203,8 +1230,8 @@ button.scm__file-open:active {
 
 .pair-bar__title {
   margin: 0;
-  font-size: 18px;
-  line-height: 28px;
+  font-size: calc(18 * var(--type-chrome));
+  line-height: 1.5556;
   font-weight: 600;
   color: var(--foreground);
 }
@@ -1227,8 +1254,8 @@ button.scm__file-open:active {
   background: none;
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14 * var(--type));
+  line-height: 1.429;
   font-weight: 600;
 }
 
@@ -1296,8 +1323,8 @@ button.scm__file-open:active {
 
 .first-run__title {
   margin: 0;
-  font-size: 18px;
-  line-height: 28px;
+  font-size: calc(18 * var(--type));
+  line-height: 1.5556;
   font-weight: 500;
   color: var(--foreground);
 }
@@ -1305,8 +1332,8 @@ button.scm__file-open:active {
 .first-run__body {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 .first-run__actions {
@@ -1333,8 +1360,8 @@ button.scm__file-open:active {
 
 .first-run__guide-title {
   margin: 0;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14 * var(--type));
+  line-height: 1.429;
   font-weight: 600;
   color: var(--foreground);
 }
@@ -1359,8 +1386,8 @@ button.scm__file-open:active {
 .pair-steps__index {
   flex: none;
   font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 20px;
+  font-size: calc(11 * var(--type));
+  line-height: 1.8182;
   color: var(--muted-foreground);
 }
 
@@ -1371,15 +1398,15 @@ button.scm__file-open:active {
 }
 
 .pair-steps__title {
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14 * var(--type));
+  line-height: 1.429;
   font-weight: 500;
   color: var(--foreground);
 }
 
 .pair-steps__note {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
   color: var(--muted-foreground);
 }
 
@@ -1407,14 +1434,14 @@ button.scm__file-open:active {
 }
 
 .pair-field__label {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
   font-weight: 500;
   color: var(--foreground);
 }
 
 .pair-field__hint {
-  font-size: 11px;
+  font-size: calc(11 * var(--type));
   color: var(--muted-foreground);
 }
 
@@ -1430,8 +1457,8 @@ button.scm__file-open:active {
   /* The mockup says 13px, but iOS zooms the page when focus lands on an input
      under 16px. The other input rules in this file are 16px for the same
      reason, and finishing pairing on a zoomed screen is worse than 3px. */
-  font-size: 16px;
-  line-height: 20px;
+  font-size: max(16px, calc(16 * var(--type)));
+  line-height: 1.25;
 }
 
 .pair-input::placeholder {
@@ -1454,8 +1481,8 @@ button.scm__file-open:active {
   border-radius: 10px;
   background: var(--warn-surface);
   color: var(--warn-ink);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 /* ── 3. Scan (2865:76794) ────────────────────────────────────────────────── */
@@ -1545,8 +1572,8 @@ html[data-scan="on"] .view {
 .scan__hint {
   margin: 0;
   color: var(--foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
   text-align: center;
 }
 
@@ -1573,7 +1600,7 @@ html[data-scan="on"] .view {
 
 .confirm__title {
   margin: 0;
-  font-size: 18px;
+  font-size: calc(18 * var(--type));
   line-height: 1;
   font-weight: 500;
   color: var(--foreground);
@@ -1581,8 +1608,8 @@ html[data-scan="on"] .view {
 
 .confirm__lede {
   margin: 0;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
   color: var(--muted-foreground);
 }
 
@@ -1609,16 +1636,16 @@ html[data-scan="on"] .view {
   gap: 8px;
   min-width: 0;
   color: var(--foreground);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14 * var(--type));
+  line-height: 1.429;
   font-weight: 500;
 }
 
 .confirm__sessions {
   flex: none;
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 .confirm__facts {
@@ -1632,7 +1659,7 @@ html[data-scan="on"] .view {
    the compared thing a part of the value. */
 .confirm__fact {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   color: var(--muted-foreground);
   word-break: break-all;
 }
@@ -1644,13 +1671,13 @@ html[data-scan="on"] .view {
   flex-direction: column;
   gap: 2px;
   margin: 0;
-  line-height: 18px;
+  line-height: calc(18 * var(--type));
 }
 
 .confirm__notice-detail {
   color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: calc(11 * var(--type));
+  line-height: 1.364;
 }
 
 .confirm__footer {
@@ -1787,8 +1814,8 @@ html[data-scan="on"] .view {
   background: none;
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type-chrome));
+  line-height: 1.385;
   white-space: nowrap;
   /* A location label ("mac-studio · /Users/seung/Dev/Payments") is a sentence;
      capped so the next tab's head still shows, which is what says the strip
@@ -1834,7 +1861,7 @@ html[data-scan="on"] .view {
   gap: 8px;
   padding: 4px 12px 4px 8px;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
   list-style: none;
 }
 
@@ -1878,16 +1905,16 @@ html[data-scan="on"] .view {
 .home__empty-title {
   margin: 6px 0 0;
   color: var(--foreground);
-  font-size: 16px;
-  line-height: 24px;
+  font-size: calc(16 * var(--type));
+  line-height: 1.5;
   font-weight: 600;
 }
 
 .home__empty-body {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
   text-wrap: balance;
 }
 
@@ -1929,7 +1956,7 @@ html[data-scan="on"] .view {
   background: none;
   color: var(--foreground);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
 }
 
 .home__refresh:focus-visible {
@@ -1974,11 +2001,11 @@ html[data-scan="on"] .view {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  min-height: 30px;
   padding: 6px 12px 6px 10px;
   color: var(--foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
   font-weight: 500;
 }
 
@@ -1996,8 +2023,8 @@ html[data-scan="on"] .view {
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  font-size: 11px;
-  line-height: 18px;
+  font-size: calc(11 * var(--type-chrome));
+  line-height: 1.637;
   font-weight: 500;
 }
 
@@ -2103,11 +2130,19 @@ html[data-scan="on"] .view {
      the frame's two-line row (12 + 14 + 4 + 15 + 10 = 55) grows to 57 by.
      The row had been 66 on a 16/22 title and 12/18 note (2026-09-15 승연:
      "시안의 크기감으로 돌려봐", then "조정하는게 나으면 조정"). */
-  font-size: 14px;
-  line-height: 16px;
+  font-size: calc(14 * var(--type));
+  line-height: 1.143;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* At the accessibility sizes, two lines before it ellipsizes (#1749). */
+html[data-text-size="accessibility"] .session-row__title {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .session-row__meta {
@@ -2134,8 +2169,8 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
   color: color-mix(in srgb, var(--foreground) 70%, transparent);
   font-family: var(--font-ui);
   /* 11 in a 15px line, 3356:85222's info text. */
-  font-size: 11px;
-  line-height: 15px;
+  font-size: calc(11 * var(--type));
+  line-height: 1.364;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2155,12 +2190,12 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 /* The shared agent row's relation lines (`agentRowText.ts`): who manages it,
    above the title, and what it manages, under the details. */
 .session-row__path,
-.session-row__managed { overflow: hidden; color: var(--muted-foreground); font: 11px/15px var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
-.session-row__stats { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; color: var(--muted-foreground); font: 12px/16px var(--font-mono); }
+.session-row__managed { overflow: hidden; color: var(--muted-foreground); font: calc(11 * var(--type))/1.364 var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
+.session-row__stats { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; color: var(--muted-foreground); font: calc(12 * var(--type-chrome))/1.3334 var(--font-mono); }
 .session-row__git { display: flex; gap: 5px; }
 .session-row__committed { color: var(--status-run); }
 .session-row__dirty { color: var(--status-warn); }
-.session-row__updated { font-size: 11px; line-height: 15px; margin-top: auto; white-space: nowrap; }
+.session-row__updated { font-size: calc(11 * var(--type-chrome)); line-height: 1.364; margin-top: auto; white-space: nowrap; }
 /* ── 보기 옵션: the Home list's view menu, on the tray sheet ─────────────────
  *
  * The same sheet as 추가 — surface, grip, title and rhythm come from
@@ -2198,7 +2233,7 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
   border-radius: 12px;
   background: none;
   color: var(--foreground);
-  font: 500 15px/20px var(--font-ui);
+  font: 500 calc(15 * var(--type))/1.3334 var(--font-ui);
   text-align: left;
   -webkit-tap-highlight-color: transparent;
 }
@@ -2226,7 +2261,7 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
   white-space: nowrap;
   text-align: right;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   font-weight: 400;
 }
 
@@ -2253,8 +2288,8 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 .home-menu__filters {
   padding: 8px 4px 0;
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.539;
 }
 
 /* The reset is a row of the list (`.home-menu__row`), the last, under its own
@@ -2299,8 +2334,8 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 .home-menu__card-label {
   padding: 6px 8px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12 * var(--type));
+  line-height: 1.3334;
 }
 
 /* The DS item — 13px/16 text, rounded-sm, the indicator at the right in a
@@ -2312,14 +2347,14 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 44px;
+  min-height: 44px;
   margin: 2px 0;
-  padding: 0 32px 0 8px;
+  padding: calc(4 * var(--type)) 32px calc(4 * var(--type)) 8px;
   border: 0;
   border-radius: 4px;
   background: none;
   color: var(--foreground);
-  font: 400 13px/16px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.231 var(--font-ui);
   text-align: left;
   -webkit-tap-highlight-color: transparent;
 }
@@ -2652,8 +2687,8 @@ html[data-screen="session"] .session > .session__header {
   margin: 0;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 16px;
-  line-height: 24px;
+  font-size: calc(16 * var(--type-chrome));
+  line-height: 1.5;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2675,8 +2710,8 @@ html[data-screen="session"] .session > .session__header {
 .session__detail {
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type-chrome));
+  line-height: 1.385;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2921,8 +2956,9 @@ html[data-screen="session"] .session > .session__header {
   background: none;
   color: var(--foreground);
   font-family: var(--font-ui);
+  /* A key cap, as the iOS keyboard's: the default size at every Text Size. */
   font-size: 14px;
-  line-height: 20px;
+  line-height: 1.429;
   font-weight: 500;
 }
 
@@ -3092,7 +3128,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   font-family: var(--font-ui);
   /* The mockup sets 13px. iOS zooms the whole page when a focused input is
      under 16px, which moves every other element on the screen, so this one
-     value is held back. */
+     value is held back. Never read (the field is invisible), and the size
+     of the pad's cells below, so the same at every Text Size. */
   font-size: 16px;
   /* The pad's cells: one full-width character (16px) per 28px line. A row is
      taller than a column on purpose — a line of history is worth more finger
@@ -3220,8 +3257,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .tray__panel-label {
   padding: 4px 8px;
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type-chrome));
+  line-height: 1.385;
   font-weight: 500;
 }
 
@@ -3252,8 +3289,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3314,6 +3351,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   background: var(--glass-keycap);
   color: var(--foreground);
   font-family: var(--font-mono);
+  /* A key cap, as the iOS keyboard's: the default size at every Text Size. */
   font-size: 13px;
 }
 
@@ -3343,8 +3381,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   display: flex;
   gap: 10px;
   padding: 6px 8px;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 .connection-row__label {
@@ -3389,7 +3427,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   background: none;
   color: var(--foreground);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: calc(13 * var(--type-chrome));
   line-height: 1;
   font-weight: 500;
 }
@@ -3447,8 +3485,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-ui);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14 * var(--type));
+  line-height: 1.429;
   font-weight: 500;
 }
 
@@ -3458,8 +3496,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   flex: none;
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12 * var(--type));
+  line-height: 1.3334;
 }
 
 /* "main에서 분기" 와 "14 changed" — 이름 아래, 아이콘을 지나 정렬. 서로 다른
@@ -3471,8 +3509,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   padding: 0 14px 12px 38px;
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12 * var(--type));
+  line-height: 1.3334;
 }
 
 /* 브랜치 자리에 이유가 들어간 경우. 이름이 아니라 설명이라 톤을 낮춘다. */
@@ -3557,8 +3595,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   text-align: center;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12 * var(--type));
+  line-height: 1.3334;
   font-weight: 600;
 }
 
@@ -3581,8 +3619,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 /* A rename's source, dimmed: the destination is the file you are looking for,
@@ -3597,8 +3635,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   display: flex;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12 * var(--type));
+  line-height: 1.3334;
 }
 
 .scm__file-added {
@@ -3626,8 +3664,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   margin: 0;
   color: var(--foreground);
   font-family: var(--font-ui);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14 * var(--type));
+  line-height: 1.429;
   font-weight: 500;
 }
 
@@ -3635,8 +3673,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   margin: 0;
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 /* One file's patch. Figma 3048:81027.
@@ -3664,8 +3702,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   padding: 0 14px;
   min-height: 20px;
   font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 20px;
+  font-size: calc(12 * var(--type));
+  line-height: calc(20 * var(--type));
   /* Wide enough for the longest row, so a row's background colour reaches the
      end of the scrolled area instead of stopping at the viewport edge. */
   min-width: max-content;
@@ -3729,8 +3767,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   padding: 0 14px;
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: calc(12 * var(--type));
+  line-height: 1.5;
 }
 
 /* The header centres the file name on the screen, not in what the back button
@@ -3755,8 +3793,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   display: flex;
   gap: 8px;
   font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12 * var(--type));
+  line-height: 1.3334;
   color: var(--muted-foreground);
 }
 
@@ -3791,21 +3829,21 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .prform__label {
   color: var(--muted-foreground);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 .prform__textarea {
   min-height: 96px;
   padding: 10px 12px;
-  line-height: 22px;
+  line-height: calc(22 * var(--type));
   resize: none;
 }.prform__error {
   margin: 0;
   color: var(--status-error);
   font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 /* The diff's own two controls sit side by side, unlike the single wide button
@@ -3902,9 +3940,9 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .launch__title {
   margin: 0;
-  font-size: 18px;
+  font-size: calc(18 * var(--type-chrome));
   font-weight: 600;
-  line-height: 28px;
+  line-height: 1.5556;
 }
 
 .launch__body {
@@ -3925,9 +3963,9 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .launch-field__label {
   padding-left: 4px;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   font-weight: 500;
-  line-height: 18px;
+  line-height: 1.385;
 }
 
 /* 시안의 `field-row` — 눌러서 목록을 펼치는 줄. */
@@ -3958,9 +3996,9 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 }
 
 .launch-field__value {
-  font-size: 16px;
+  font-size: calc(16 * var(--type));
   font-weight: 500;
-  line-height: 24px;
+  line-height: 1.5;
 }
 
 /* 경로는 고정폭이다 — 같은 이름의 폴더 둘을 사람이 가르는 곳이라, 글자가
@@ -3969,7 +4007,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   overflow: hidden;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4021,7 +4059,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .launch-menu__name {
   overflow: hidden;
-  font-size: 16px;
+  font-size: calc(16 * var(--type));
   font-weight: 500;
   line-height: 1;
   text-overflow: ellipsis;
@@ -4032,7 +4070,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   overflow: hidden;
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   line-height: 1;
   opacity: 0.7;
   text-overflow: ellipsis;
@@ -4054,7 +4092,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   background: none;
   color: var(--foreground);
   font-family: var(--font-ui);
-  font-size: 16px;
+  font-size: calc(16 * var(--type));
   font-weight: 500;
   text-align: left;
 }
@@ -4091,7 +4129,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 }
 
 .launch-chip__label {
-  font-size: 16px;
+  font-size: calc(16 * var(--type-chrome));
   font-weight: 500;
   line-height: 1;
 }
@@ -4133,14 +4171,14 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 }
 
 .launch-worktree__title {
-  font-size: 16px;
-  line-height: 24px;
+  font-size: calc(16 * var(--type));
+  line-height: 1.5;
 }
 
 .launch-worktree__hint {
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
 }
 
 .launch-switch {
@@ -4174,7 +4212,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .launch-branch {
   width: 100%;
-  height: 44px;
+  min-height: 44px;
   box-sizing: border-box;
   padding: 4px 12px;
   border: 1px solid var(--glass-hairline-glass);
@@ -4182,20 +4220,20 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   background: var(--glass-pane);
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
 }
 
 .launch__why {
   margin: 8px 0 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12 * var(--type));
   line-height: 1.5;
 }
 
 .launch__empty {
   margin: 18px 0;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   line-height: 1.5;
 }
 
@@ -4206,7 +4244,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .launch__start {
   display: flex;
   width: 100%;
-  height: 44px;
+  min-height: 44px;
   align-items: center;
   justify-content: center;
   border: 0;
@@ -4215,7 +4253,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   box-shadow: 0 1px 1px rgb(0 0 0 / 5%);
   color: var(--primary-foreground);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: calc(14 * var(--type));
   font-weight: 600;
 }
 
@@ -4240,13 +4278,13 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .launch-outcome__text {
   margin: 0;
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
 }
 
 .launch-outcome__hint {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12 * var(--type));
 }
 
 /* Other-folder flow. Figma 3369:35182, 3372:85638, 3372:85748. */
@@ -4270,9 +4308,9 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .folder-browser__title {
   margin: 0;
-  font-size: 18px;
+  font-size: calc(18 * var(--type-chrome));
   font-weight: 600;
-  line-height: 28px;
+  line-height: 1.5556;
 }
 
 .folder-browser__body {
@@ -4293,23 +4331,23 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .folder-browser__label {
   padding-left: 4px;
-  font-size: 13px;
+  font-size: calc(13 * var(--type));
   font-weight: 500;
-  line-height: 18px;
+  line-height: 1.385;
 }
 
 .folder-browser__host {
   display: flex;
-  height: 48px;
+  min-height: 48px;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  padding: calc(4 * var(--type)) 16px;
   border: 0;
   border-radius: 12px;
   background: var(--glass-tray-surface);
   color: var(--foreground);
   font-family: var(--font-ui);
-  font-size: 16px;
+  font-size: calc(16 * var(--type));
   font-weight: 500;
 }
 
@@ -4329,20 +4367,20 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .folder-browser__host-option {
   display: flex;
   width: 100%;
-  height: 40px;
+  min-height: 40px;
   align-items: center;
   justify-content: space-between;
-  padding: 0 8px;
+  padding: calc(4 * var(--type)) 8px;
   border: 0;
   background: none;
   color: var(--foreground);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: calc(14 * var(--type));
 }
 
 .folder-browser__heading {
   display: flex;
-  height: 24px;
+  min-height: 24px;
   align-items: center;
   justify-content: space-between;
 }
@@ -4351,6 +4389,9 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   display: grid;
   width: 32px;
   height: 32px;
+  /* A 32px target in the 24px heading, standing out of it as before rather
+     than making it taller; the heading grows only for its own text. */
+  margin-block: -4px;
   place-items: center;
   border: 0;
   background: none;
@@ -4366,7 +4407,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .folder-tree__row {
   display: grid;
   min-width: 0;
-  height: 40px;
+  min-height: 40px;
   grid-template-columns: 16px 16px minmax(0, 1fr) 16px;
   align-items: center;
   gap: 8px;
@@ -4390,8 +4431,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .folder-tree__name {
   overflow: hidden;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14 * var(--type));
+  line-height: 1.429;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4403,8 +4444,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .folder-browser__status {
   margin: 24px 4px;
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.539;
 }
 
 .folder-browser__footer {
@@ -4413,13 +4454,13 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .folder-browser__choose {
   width: 100%;
-  height: 44px;
+  min-height: 44px;
   border: 0;
   border-radius: 12px;
   background: var(--primary);
   color: var(--primary-foreground);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: calc(14 * var(--type));
   font-weight: 600;
 }
 
@@ -4452,14 +4493,14 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .folder-create__title {
   margin: 0 0 4px;
-  font-size: 18px;
+  font-size: calc(18 * var(--type));
   font-weight: 600;
-  line-height: 28px;
+  line-height: 1.5556;
 }
 
 .folder-create__input {
   width: 100%;
-  height: 44px;
+  min-height: 44px;
   box-sizing: border-box;
   padding: 0 12px;
   border: 1px solid var(--glass-hairline-glass);
@@ -4467,15 +4508,15 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   background: var(--glass-pane);
   color: var(--foreground);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: calc(14 * var(--type));
 }
 
 .folder-create__preview,
 .folder-create__error {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: calc(12 * var(--type));
+  line-height: 1.5;
 }
 
 .folder-create__error {
@@ -4490,13 +4531,13 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 }
 
 .folder-create__button {
-  height: 40px;
+  min-height: 40px;
   border: 0;
   border-radius: 10px;
   background: var(--glass-tray-surface);
   color: var(--foreground);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: calc(14 * var(--type));
   font-weight: 600;
 }
 
@@ -4531,13 +4572,12 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   --settings-safe-bottom: 40px;
   --settings-label-height: 18px;
   --settings-version-height: 14px;
-  --settings-label-font: 400 13px/18px var(--font-ui);
-  --settings-row-font: 500 14px/20px var(--font-ui);
-  --settings-detail-font: 400 13px/18px var(--font-ui);
-  --settings-input-font: 400 13px/18px var(--font-ui);
-  --settings-endpoint-font: 400 13px/18px var(--font-mono);
-  --settings-type-font: 400 14px/16px var(--font-ui);
-  --settings-version-font: 400 11px/14px var(--font-mono);
+  --settings-label-font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  --settings-row-font: 500 calc(14 * var(--type))/1.429 var(--font-ui);
+  --settings-detail-font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  --settings-input-font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  --settings-endpoint-font: 400 calc(13 * var(--type))/1.385 var(--font-mono);
+  --settings-version-font: 400 calc(11 * var(--type))/1.273 var(--font-mono);
   --settings-switch-height: 26px;
   --settings-switch-thumb-size: 20px;
   background: var(--glass-pane);
@@ -4594,7 +4634,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 }
 
 .settings__label {
-  height: var(--settings-label-height);
+  min-height: var(--settings-label-height);
   margin: 0;
   padding-left: var(--settings-label-gap);
   color: var(--muted-foreground);
@@ -4609,12 +4649,16 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .settings__row {
   display: grid;
-  grid-template-columns: var(--settings-gutter) minmax(0, 1fr) auto auto;
+  /* The title is what the row is, so it takes its own width and the detail
+     is the one that gives way (#1749), down to its own minimum width. */
+  grid-template-columns: var(--settings-gutter) auto minmax(auto, 1fr) auto;
   column-gap: var(--settings-card-radius);
   align-items: center;
   width: 100%;
-  height: var(--settings-row-height);
-  padding: 0 var(--settings-gutter);
+  /* 48 at the default size; at larger Text Sizes the row grows with its
+     text, its padding with it (#1749). */
+  min-height: var(--settings-row-height);
+  padding: calc(4 * var(--type)) var(--settings-gutter);
   border: 0;
   /* No line between rows: the desktop's settings rows stand apart with air
      alone, and the card already says which rows belong together
@@ -4656,7 +4700,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   width: var(--settings-gutter);
   height: var(--settings-gutter);
   place-items: center;
-  font: var(--settings-type-font);
+  /* An icon beside the SVG ones, so the same at every Text Size. */
+  font: 400 14px/16px var(--font-ui);
 }
 
 .settings__row-title {
@@ -4669,15 +4714,68 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .settings__row-detail {
   grid-column: 3;
+  /* A few words and an ellipsis rather than nothing, on the narrowest phones
+     too. On the detail and not its column, so a row without one keeps the
+     room for its title. */
+  min-width: calc(48 * var(--type));
   overflow: hidden;
   color: var(--muted-foreground);
   font: var(--settings-label-font);
+  text-align: end;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .settings__chevron {
   grid-column: 4;
+}
+
+/* At the accessibility sizes a row's detail goes under its title, which
+   keeps the width; the icon and the control stay centred beside both
+   (#1749). A stacked row (`settingsView.ts`) does so at every size: at the
+   default one its two lines and padding come to its 48px. */
+html[data-text-size="accessibility"] .settings__row,
+.settings__row--stacked {
+  grid-template-columns: var(--settings-gutter) minmax(0, 1fr) auto auto;
+  row-gap: 2px;
+}
+
+html[data-text-size="accessibility"] .settings__row-detail,
+.settings__row--stacked .settings__row-detail {
+  grid-column: 2;
+  grid-row: 2;
+  text-align: start;
+}
+
+html[data-text-size="accessibility"] .settings__row > :first-child,
+html[data-text-size="accessibility"] .settings__chevron,
+html[data-text-size="accessibility"] .settings__switch,
+.settings__row--stacked > :first-child,
+.settings__row--stacked .settings__switch {
+  grid-row: 1 / span 2;
+}
+
+/* A row's title is the only name its control has, and Settings has few rows,
+   so from AX1 it and the detail under it wrap in full: no clamp and no
+   ellipsis, unlike the denser home card and session row titles (#1749).
+   Wrapped text is clipped, never ellipsized, so no line ends in "…" with
+   more text below it. */
+html[data-text-size="accessibility"] .settings__row-title,
+html[data-text-size="accessibility"] .settings__row-detail {
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-overflow: clip;
+}
+
+/* A title is the app's own words, so it hyphenates in the page's language,
+   with at least three letters either side of a hyphen. A detail is not: it
+   is often a name the person chose (a host, a computer), which may carry
+   hyphens of its own, so it only ever breaks bare. */
+html[data-text-size="accessibility"] .settings__row-title {
+  -webkit-hyphens: auto;
+  hyphens: auto;
+  -webkit-hyphenate-limit-before: 3;
+  -webkit-hyphenate-limit-after: 3;
 }
 
 /*
@@ -4723,8 +4821,14 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   opacity: 0.5;
 }
 
+/* Beside a detail the switch takes the last column alone, never the
+   detail's. */
+.settings__row-detail ~ .settings__switch {
+  grid-column: 4;
+}
+
 .settings__version {
-  height: var(--settings-version-height);
+  min-height: var(--settings-version-height);
   margin: calc(var(--settings-section-gap) + var(--settings-label-gap)) 0 0;
   color: var(--muted-foreground);
   font: var(--settings-version-font);
