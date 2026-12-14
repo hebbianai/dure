@@ -101,6 +101,7 @@ mod private_driver_socket;
 mod private_record;
 mod project_catalog;
 mod project_resolve;
+mod provider_account_process;
 mod provider_commands;
 pub mod provider_credential_profile;
 mod provider_executable;
@@ -4064,6 +4065,7 @@ async fn dispatch_authorized(
         | provider_sign_in::READ_OPERATION
         | provider_sign_in::ANSWER_OPERATION
         | provider_sign_in::CANCEL_OPERATION
+        | provider_sign_in::REMOVE_OPERATION
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

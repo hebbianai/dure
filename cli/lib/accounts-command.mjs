@@ -1,24 +1,26 @@
 import { homedir } from "node:os";
+import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
 import { addAccount, processInterrupt, requestRegistration, SIGN_IN_ID, signInGuidance,
   terminalCodeReader, validAnswer, validProfileDirectory, validSignInName } from "./accounts-sign-in.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { formatRegisteredAccounts, readRegisteredAccounts, SIGN_IN_PROVIDERS } from "./recovery-accounts.mjs";
+import { formatRegisteredAccounts, readRegisteredAccounts, SIGN_IN_PROVIDERS, wordList } from "./recovery-accounts.mjs";
 
 const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
 const ACCOUNT_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].configEnv);
 
-export const ACCOUNTS_HELP = `dure accounts — sign in, list and register provider logins on a backend host
+export const ACCOUNTS_HELP = `dure accounts — sign in, list, register and remove provider logins on a backend host
 
   dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
   dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
   dure accounts list [PROVIDER] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
+  dure accounts remove PROVIDER --account ID [--backend ID] [--json]
 
-add signs ${SIGN_IN_PROVIDERS.join(" or ")} in on the backend's host, also over --backend from
+add signs ${wordList(SIGN_IN_PROVIDERS, "or")} in on the backend's host, also over --backend from
 another computer. The backend makes the folder PROVIDER-NAME under that host's
 ~/.dure/accounts (without --name, the first free PROVIDER-N; NAME takes
 lowercase letters, digits, - and _), runs the provider's own sign-in there,
@@ -64,6 +66,11 @@ the ones to move out.
 NAME is the directory name, not a path, and it is also the account ID, so
 running the command again keeps the same ID. Without --backend either command
 uses the default backend, normally local.
+
+remove removes a ${wordList(REMOVABLE_PROVIDERS, "or")} account, whose sign-in Dure keeps in
+the account's own folder: the backend has the provider sign it out there,
+then deletes the folder with its sign-in and forgets the account. ID is the
+account ID dure accounts list shows, or the folder name.
 
 Use the ID with dure run --account ID or dure runs switch-account RUN --account
 ID on the same backend. A directory the app already registered keeps its app
@@ -171,6 +178,16 @@ const ACTIONS = {
     },
     failure: ({ directory }) => `Could not register ${directory}`,
     guidance: registerGuidance,
+  },
+  remove: {
+    options: ["--account", "--backend"], providerRequired: true, run: removeAccount,
+    fields: (_, options) => {
+      const accountId = options["--account"];
+      if (accountId === undefined || !isDureDomainIdV1(accountId)) throw new Error(ACCOUNTS_HELP);
+      return { accountId };
+    },
+    failure: ({ providerId, accountId }) => `Could not remove ${providerId} account ${accountId}`,
+    guidance: removeGuidance,
   },
 };
 

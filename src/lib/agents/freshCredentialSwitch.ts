@@ -1,7 +1,8 @@
+import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { credentialMigrationIdentityBlock } from "@/lib/sessions/managed/conversationIdentityReadiness";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
-import type { Agent } from "@/types";
+import { type Agent, PROVIDERS } from "@/types";
 
 export type FreshCredentialSwitchEligibility =
 	| { eligible: true }
@@ -50,11 +51,28 @@ export function freshCredentialSwitchEligibility(
 }
 
 /** Established-session migration remains identity-gated. A source without a
- * conversation may take the journaled fresh replacement path. */
+ * conversation may take the journaled fresh replacement path. A provider
+ * whose accounts each keep their conversations in their own folder
+ * (`accountsThroughDure`) takes only that fresh path: a conversation it
+ * started stays on its account. */
 export function managedCredentialSwitchIdentityBlock(
 	agent: Agent,
 	runtime?: HmuxAgentRuntimeState,
 ) {
+	const provider = PROVIDERS[agent.provider];
+	if (
+		provider?.accountsThroughDure &&
+		!freshCredentialSwitchEligibility(agent, runtime).eligible
+	) {
+		const code = "account_switch_conversation_stays";
+		return {
+			code,
+			message: code,
+			reason: t("agents.account.conversationStaysOnAccount", {
+				label: provider.label,
+			}),
+		};
+	}
 	const identityBlock = credentialMigrationIdentityBlock(
 		managedConversationId(agent),
 		agent.conversationIdentity,

@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   accountProviders,
+  accountThroughDureFolderName,
   agentAccount,
+	ProviderAccountThroughDureError,
+	providerAccountRemoveCmd,
 	providerLoginCmd,
 	providerCredentialCapability,
 	providerFreshManagedCmd,
@@ -291,8 +294,64 @@ describe("명령을 다 모르는 에이전트", () => {
   });
 
   it("계정 UI에는 per-process adapter(alias/overlay) 프로바이더만 올린다", () => {
-		expect(accountProviders()).toEqual(["claude", "codex", "kimi"]);
+		expect(accountProviders()).toEqual(["claude", "codex", "kimi", "antigravity"]);
   });
+
+	it("keeps Antigravity on its own login on Windows, where Dure's launcher can't run", () => {
+		expect(
+			providerCredentialCapability("antigravity", "windows").credentialSelection,
+		).toBe("runtime_default");
+		for (const platform of ["macos", "linux"] as const) {
+			expect(providerCredentialCapability("antigravity", platform)).toMatchObject({
+				credentialSelection: "legacy_config_directory_alias",
+				environmentVariable: "DURE_ANTIGRAVITY_CONFIG_DIR",
+			});
+		}
+		expect(
+			providerCredentialCapability("kimi", "windows").credentialSelection,
+		).toBe("legacy_config_directory_alias");
+	});
+});
+
+describe("accounts that reach their provider only through Dure", () => {
+	const work: AccountProfile = {
+		id: "acc-agy",
+		provider: "antigravity",
+		name: "Work",
+		dir: "/Users/a/.dure/accounts/antigravity-work",
+	};
+
+	it("signs in and removes through the backend, never with a shell prefix", () => {
+		expect(providerLoginCmd("antigravity", work)).toBe(
+			"dure accounts add antigravity --name 'work'",
+		);
+		expect(providerAccountRemoveCmd(work)).toBe(
+			"dure accounts remove antigravity --account 'antigravity-work'",
+		);
+		// The person's own login is signed in as before.
+		expect(providerLoginCmd("antigravity")).toBe("agy");
+		expect(() => providerRunCmd("antigravity", { account: work })).toThrow(
+			ProviderAccountThroughDureError,
+		);
+		expect(() => remoteLoginCmd(work)).toThrow(ProviderAccountThroughDureError);
+		expect(
+			providerAccountRemoveCmd({
+				...work,
+				provider: "codex",
+				dir: "/Users/a/.dure/accounts/codex-work",
+			}),
+		).toBeUndefined();
+	});
+
+	it("names a new account's folder as the backend's sign-in takes it", () => {
+		expect(accountThroughDureFolderName("Work", [])).toBe("work");
+		expect(accountThroughDureFolderName("My Work!", [])).toBe("my-work");
+		expect(accountThroughDureFolderName("업무", [])).toBe("account");
+		expect(accountThroughDureFolderName("업무", ["account", "account-2"])).toBe(
+			"account-3",
+		);
+		expect(accountThroughDureFolderName("work", ["work"])).toBe("work-2");
+	});
 });
 
 describe("로컬 명령과 원격 디렉터리", () => {

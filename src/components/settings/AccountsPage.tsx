@@ -43,8 +43,15 @@ import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePref
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import { openProviderSignIn } from "@/lib/agents/providerSignIn";
-import { supportsAccounts } from "@/lib/agents/providers";
+import {
+	openProviderAccountRemoval,
+	openProviderSignIn,
+} from "@/lib/agents/providerSignIn";
+import {
+	accountThroughDureFolderName,
+	providerAccountDirectoryName,
+	supportsAccounts,
+} from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import { registryKeeps } from "@/lib/agents/registeredLoginAccounts";
 import { currentLang, t } from "@/lib/i18n";
@@ -508,7 +515,19 @@ export function AccountsPage({
 		setError(null);
 		try {
 			await preflightAccountProfileCreation(provider);
-			const dir = await createAccountDir(provider, name);
+			// Such a provider's account signs in through the backend, which
+			// names its folder with lowercase letters, digits, - and _ only.
+			const folder = PROVIDERS[provider].accountsThroughDure
+				? accountThroughDureFolderName(
+						name,
+						accounts
+							.filter((a) => a.provider === provider)
+							.map((a) =>
+								providerAccountDirectoryName(a).slice(provider.length + 1),
+							),
+					)
+				: name;
+			const dir = await createAccountDir(provider, folder);
 			const acc = addAccount({ provider, name, dir });
 			setDraft("");
 			setAdding(null);
@@ -658,15 +677,27 @@ export function AccountsPage({
 												<Separator />
 												{confirmingRemoveId === a.id ? (
 													<InlineConfirmRow
-														question={t("settings.accounts.removeConfirm", {
-															name: a.name,
-														})}
+														question={t(
+															PROVIDERS[provider].accountsThroughDure
+																? "settings.accounts.removeSignedInConfirm"
+																: "settings.accounts.removeConfirm",
+															{ name: a.name },
+														)}
 														confirmLabel={t(
 															"settings.accounts.removeConfirmLabel",
 														)}
 														onConfirm={() => {
-															removeAccount(a.id);
+															// Its sign-in goes with it; the pane says how
+															// that went, and a removal that failed brings
+															// the account back on the next sync.
 															setConfirmingRemoveId(null);
+															if (
+																PROVIDERS[provider].accountsThroughDure &&
+																!openProviderAccountRemoval(a)
+															) {
+																return;
+															}
+															removeAccount(a.id);
 														}}
 														onCancel={() => setConfirmingRemoveId(null)}
 													/>
@@ -759,8 +790,10 @@ export function AccountsPage({
 																	</DropdownMenuItem>
 																)}
 																{/* A login the backend still lists for the CLI
-																    would come back on the next sync. */}
-																{!registryKeeps(a, registry) && (
+																    would come back on the next sync, unless
+																    removing it also removes it there. */}
+																{(PROVIDERS[provider].accountsThroughDure ||
+																	!registryKeeps(a, registry)) && (
 																	<>
 																		<DropdownMenuSeparator />
 																		<DropdownMenuItem
@@ -768,7 +801,11 @@ export function AccountsPage({
 																			onSelect={() => setConfirmingRemoveId(a.id)}
 																		>
 																			<Trash2 />
-																			{t("settings.accounts.removeFromApp")}
+																			{t(
+																				PROVIDERS[provider].accountsThroughDure
+																					? "settings.accounts.removeAccount"
+																					: "settings.accounts.removeFromApp",
+																			)}
 																		</DropdownMenuItem>
 																	</>
 																)}

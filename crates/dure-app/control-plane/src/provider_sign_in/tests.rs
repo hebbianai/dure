@@ -59,6 +59,31 @@ exit 3
     path
 }
 
+/// Prints what `agy login --no-browser` printed, records its arguments and
+/// whether its login stays in files, and on the right code writes its login
+/// where `--gemini_dir` says, readable by others as a careless provider
+/// might.
+fn antigravity_fixture(root: &Path) -> PathBuf {
+    let record = root.display();
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$@" > '{record}/arguments'
+printf '%s\n' "${{AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-unset}}" > '{record}/file-storage'
+printf 'Open this URL in a browser to sign in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?client_id=test&redirect_uri=https%%3A%%2F%%2Fantigravity.google%%2Foauth-callback\n\nPaste the authorization code (or full callback URL) and press Enter:\n'
+IFS= read -r code
+[ "$code" = good-code ] || {{ echo 'Error: exchange failed' >&2; exit 1; }}
+mkdir -p "$2/antigravity-cli"
+chmod 755 "$2" "$2/antigravity-cli"
+printf token > "$2/antigravity-cli/antigravity-oauth-token-unified"
+chmod 644 "$2/antigravity-cli/antigravity-oauth-token-unified"
+echo 'Signed in.'
+"#
+    );
+    let path = root.join("agy");
+    write_fixture_executable(&path, script);
+    path
+}
+
 fn provider(id: &str) -> ProviderIdV1 {
     ProviderIdV1::new(id).unwrap()
 }
@@ -78,14 +103,20 @@ fn target(provider_id: &str, directory: &str) -> SignInTarget {
 }
 
 fn launch(provider_id: &str, executable: PathBuf, home: &Path) -> SignInLaunch {
+    let state_root = match provider_id {
+        "antigravity" => "DURE_ANTIGRAVITY_CONFIG_DIR",
+        _ => "CODEX_HOME",
+    };
+    let environment = ProviderStateEnvironment::from_mutations(
+        BTreeMap::from([(state_root.into(), home.display().to_string())]),
+        BTreeSet::new(),
+    )
+    .unwrap();
     SignInLaunch {
         program: sign_in_program(provider_id).unwrap(),
         executable,
-        environment: ProviderStateEnvironment::from_mutations(
-            BTreeMap::from([("CODEX_HOME".into(), home.display().to_string())]),
-            BTreeSet::new(),
-        )
-        .unwrap(),
+        account: SignInAccount::of(&provider(provider_id), &environment).unwrap(),
+        environment,
     }
 }
 
@@ -263,6 +294,66 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
     assert!(
         gone(&child_pid),
         "what the provider started outlived its sign-in"
+    );
+}
+
+#[tokio::test]
+async fn antigravity_signs_in_on_the_account_s_folder_and_leaves_its_login_owner_only() {
+    let root = tempfile::tempdir().unwrap();
+    let account = root.path().join("antigravity-work");
+    fs::create_dir(&account).unwrap();
+    fs::set_permissions(&account, fs::Permissions::from_mode(0o700)).unwrap();
+    let sign_ins = ProviderSignIns::default();
+    let executable = antigravity_fixture(root.path());
+
+    let started = start(&sign_ins, "antigravity", "antigravity-work", executable, &account).await;
+    let (provider_id, sign_in_id) = id(&started);
+    let waiting = read_until(&sign_ins, &started, |state| state.asks_for_code).await;
+    assert!(
+        waiting
+            .url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("https://accounts.google.com/o/oauth2/auth?"))
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("arguments")).unwrap(),
+        format!("--gemini_dir\n{}/.gemini\nlogin\n--no-browser\n", account.display())
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("file-storage")).unwrap(),
+        "1\n"
+    );
+
+    sign_ins
+        .answer(provider_id, sign_in_id, "good-code".into())
+        .await
+        .unwrap();
+    let signed_in = read_until(&sign_ins, &started, |state| state.stage.finished()).await;
+    assert_eq!(signed_in.stage, SignInStageV1::SignedIn);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let login = account.join(".gemini/antigravity-cli");
+    assert_eq!(mode(&account.join(".gemini")), 0o700);
+    assert_eq!(mode(&login), 0o700);
+    assert_eq!(mode(&login.join("antigravity-oauth-token-unified")), 0o600);
+}
+
+#[tokio::test]
+async fn an_antigravity_sign_in_never_runs_without_an_account_folder() {
+    let environment = ProviderStateEnvironment::from_mutations(
+        BTreeMap::new(),
+        BTreeSet::from(["DURE_ANTIGRAVITY_CONFIG_DIR".to_string()]),
+    )
+    .unwrap();
+    assert_eq!(
+        SignInAccount::of(&provider("antigravity"), &environment)
+            .err()
+            .map(|failure| failure.code),
+        Some("provider_sign_in_unavailable".to_string())
+    );
+    assert!(
+        SignInAccount::of(&provider("codex"), &environment)
+            .unwrap()
+            .is_none()
     );
 }
 

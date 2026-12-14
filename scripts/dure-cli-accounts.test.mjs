@@ -223,7 +223,8 @@ test("list without a provider lists every provider that has accounts, with the s
   assert.equal(await runAccountsCommand(["list"], f.options), true);
   assert.deepEqual(f.routes, [{ backend: undefined, backendSpecified: false }]);
   assert.deepEqual(f.requests.map(({ request }) => request.body),
-    ["claude", "codex", "kimi"].map((providerId) => ({ schemaVersion: 1, providerId, observeLogins: true })));
+    ["claude", "codex", "kimi", "antigravity"].map((providerId) =>
+      ({ schemaVersion: 1, providerId, observeLogins: true })));
   assert.equal(f.output.join("\n"), [
     "claude accounts on backend vm (automatic recovery: off, revision 2)",
     "  claude-work  name unknown  usage unknown",
@@ -231,10 +232,12 @@ test("list without a provider lists every provider that has accounts, with the s
     "  No codex accounts are registered on this backend.",
     "kimi accounts on backend vm (automatic recovery: not configured)",
     "  No kimi accounts are registered on this backend.",
+    "antigravity accounts on backend vm (automatic recovery: not configured)",
+    "  No antigravity accounts are registered on this backend.",
     "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
     ...FOOTER,
-    "Sign claude or codex in on this backend's host: dure accounts add PROVIDER --backend vm, or add a login " +
-      "signed in there: dure accounts register PROVIDER --dir NAME --backend vm (see dure accounts help)",
+    "Sign claude, codex or antigravity in on this backend's host: dure accounts add PROVIDER --backend vm, " +
+      "or add a login signed in there: dure accounts register PROVIDER --dir NAME --backend vm (see dure accounts help)",
   ].join("\n"));
 });
 
@@ -301,4 +304,42 @@ test("list reports a backend that cannot list accounts instead of a partial list
     assert.deepEqual(invalid.output, []);
     assert.match(invalid.errors[0], /invalid account list/u);
   }
+});
+
+test("remove asks the backend to sign an Antigravity account out and delete it with its sign-in", async () => {
+  const f = fixture(({ body }) => ({ result: { schemaVersion: 1,
+    removed: { providerId: body.providerId, accountId: body.accountId, signedOut: true } } }));
+  assert.equal(await runAccountsCommand(["remove", "antigravity", "--account", "antigravity-work",
+    "--backend", "vm"], f.options), true);
+  assert.deepEqual(f.requests.map(({ request }) => request), [{
+    operation: "provider_credential_profile.remove",
+    requiredCapabilities: [SIGN_IN_CAPABILITY],
+    body: { schemaVersion: 1, providerId: "antigravity", accountId: "antigravity-work" },
+  }]);
+  assert.deepEqual(f.output, [
+    "Signed antigravity account antigravity-work out on backend vm and removed it with its sign-in.",
+  ]);
+
+  const unsigned = fixture(({ body }) => ({ result: { schemaVersion: 1,
+    removed: { providerId: body.providerId, accountId: body.accountId, signedOut: null } } }));
+  assert.equal(await runAccountsCommand(["remove", "antigravity", "--account", "acc-agy", "--json"],
+    unsigned.options), true);
+  assert.deepEqual(JSON.parse(unsigned.output[0]), { schemaVersion: 1, kind: "dure.accounts.remove",
+    complete: true, backend: "vm", providerId: "antigravity", accountId: "acc-agy", signedOut: null });
+});
+
+test("remove says why the backend refused it", async () => {
+  const refusal = (reasonCode) => new BackendTransportError("backend_transport_remote_error",
+    { details: { code: "provider_credential_profile_request_invalid", reasonCode } });
+  const missing = fixture(() => { throw refusal("provider_account_not_found"); });
+  assert.equal(await runAccountsCommand(["remove", "antigravity", "--account", "antigravity-gone"],
+    missing.options), false);
+  assert.deepEqual(missing.errors, ["Backend vm has no antigravity account antigravity-gone. " +
+    "dure accounts list antigravity --backend vm shows its accounts."]);
+
+  const codex = fixture(() => { throw refusal("provider_account_remove_unsupported"); });
+  assert.equal(await runAccountsCommand(["remove", "codex", "--account", "codex-work"], codex.options), false);
+  assert.match(codex.errors[0], /^dure accounts remove removes only antigravity accounts/u);
+
+  assert.throws(() => parseAccountsCommand(["remove", "antigravity"]), { message: ACCOUNTS_HELP });
 });

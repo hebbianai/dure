@@ -40,6 +40,27 @@ pub(crate) struct RegisterProviderCredentialProfileBodyV1 {
     pub profile_directory_name: String,
 }
 
+/// Removes one Dure account of a provider whose login stays in the account's
+/// folder: the provider signs it out there, the folder goes with its login,
+/// and the backend forgets it. `accountId` is the account ID or its folder.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RemoveProviderCredentialProfileBodyV1 {
+    pub schema_version: u16,
+    pub provider_id: String,
+    pub account_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemovedProviderCredentialProfileV1 {
+    pub provider_id: String,
+    pub account_id: String,
+    /// Whether the provider signed the account out; `None` when it could not
+    /// be asked. The folder and its login are deleted either way.
+    pub signed_out: Option<bool>,
+}
+
 #[derive(Clone)]
 pub struct ResolvedProviderCredentialProfileV1 {
     profile: ProviderCredentialProfileV1,
@@ -114,6 +135,27 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         provider_id: &ProviderIdV1,
     ) -> Result<ProviderStateEnvironment, ProviderCredentialProfileErrorV1> {
         native_provider_state_environment(provider_id, None)
+    }
+
+    /// Signs the account in folder `name` out through its provider, for a
+    /// provider whose login stays in that folder. `None` when the provider
+    /// could not be asked or there is no such folder.
+    fn sign_out_profile_directory<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _name: &'a ProviderCredentialProfileDirectoryNameV1,
+    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+        Box::pin(async { None })
+    }
+
+    /// Deletes the account folder `name` with its login. False when there
+    /// was none.
+    fn remove_profile_directory(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _name: &ProviderCredentialProfileDirectoryNameV1,
+    ) -> Result<bool, ProviderCredentialLaunchFailureV1> {
+        Err(ProviderCredentialProfileErrorV1::Unavailable.into())
     }
 
     /// What this host last recorded about one login (`None` directory is the
@@ -249,6 +291,36 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         })
     }
 
+    fn sign_out_profile_directory<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        name: &'a ProviderCredentialProfileDirectoryNameV1,
+    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+        Box::pin(async move {
+            let directory = self.dure_home.join("accounts").join(name.as_str());
+            let metadata = std::fs::symlink_metadata(&directory).ok()?;
+            if !metadata.is_dir() {
+                return None;
+            }
+            crate::provider_account_process::sign_out_account(provider_id, &directory).await
+        })
+    }
+
+    fn remove_profile_directory(
+        &self,
+        provider_id: &ProviderIdV1,
+        name: &ProviderCredentialProfileDirectoryNameV1,
+    ) -> Result<bool, ProviderCredentialLaunchFailureV1> {
+        dure_provider_profile::remove_account_profile_directory_at_app_root(
+            provider_id.as_str(),
+            &self.dure_home,
+            name.as_str(),
+        )
+        .map_err(|error| {
+            ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
+        })
+    }
+
     fn prepare_default(
         &self,
         provider_id: &ProviderIdV1,
@@ -292,10 +364,10 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         observed_at_ms: i64,
     ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async move {
-            if provider_id.as_str() != "claude" {
-                return None;
+            if provider_id.as_str() == "claude" {
+                return claude_auth_status(environment, observed_at_ms).await;
             }
-            claude_auth_status(environment, observed_at_ms).await
+            crate::provider_account_process::account_signed_in(provider_id, environment).await
         })
     }
 
@@ -795,6 +867,63 @@ where
             .launch_preparer
             .prepare(provider_id, &directory)?
             .into_environment())
+    }
+
+    /// Removes one account of a provider whose login stays in the account's
+    /// folder (`dure_app::provider_account_invocation_v1`): the provider
+    /// signs it out there first, then the folder goes with its login, and
+    /// then its registration. Accounts of other providers are refused.
+    pub(crate) async fn remove(
+        &self,
+        body: RemoveProviderCredentialProfileBodyV1,
+    ) -> Result<RemovedProviderCredentialProfileV1, ProviderCredentialLaunchFailureV1> {
+        if body.schema_version != PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1 {
+            return Err(ProviderCredentialProfileErrorV1::RequestInvalid.into());
+        }
+        let provider_id = ProviderIdV1::new(body.provider_id)
+            .map_err(|_| ProviderCredentialProfileErrorV1::RequestInvalid)?;
+        if dure_app::provider_account_invocation_v1(provider_id.as_str()).is_none() {
+            return Err(ProviderCredentialLaunchFailureV1 {
+                error: ProviderCredentialProfileErrorV1::RequestInvalid,
+                detail: Some("provider_account_remove_unsupported".into()),
+            });
+        }
+        let registered = self
+            .store
+            .provider_credential_profile_for_launch_reference(&provider_id, &body.account_id)
+            .await
+            .map_err(map_store_error)?;
+        let name = match &registered {
+            Some(registration) => registration.profile_directory_name.clone(),
+            None => ProviderCredentialProfileDirectoryNameV1::new(&provider_id, &body.account_id)
+                .map_err(|_| ProviderCredentialLaunchFailureV1 {
+                    error: ProviderCredentialProfileErrorV1::RequestInvalid,
+                    detail: Some("provider_account_not_found".into()),
+                })?,
+        };
+        let signed_out = self
+            .launch_preparer
+            .sign_out_profile_directory(&provider_id, &name)
+            .await;
+        let removed = self
+            .launch_preparer
+            .remove_profile_directory(&provider_id, &name)?;
+        let forgotten = self
+            .store
+            .unregister_provider_credential_profile_directory(&provider_id, &name)
+            .await
+            .map_err(map_store_error)?;
+        if !removed && forgotten == 0 {
+            return Err(ProviderCredentialLaunchFailureV1 {
+                error: ProviderCredentialProfileErrorV1::RequestInvalid,
+                detail: Some("provider_account_not_found".into()),
+            });
+        }
+        Ok(RemovedProviderCredentialProfileV1 {
+            provider_id: provider_id.as_str().to_owned(),
+            account_id: body.account_id,
+            signed_out,
+        })
     }
 
     pub(crate) async fn register(
@@ -1611,6 +1740,130 @@ pub(crate) fn map_store_error(error: DomainStoreErrorV1) -> ProviderCredentialPr
 
 #[cfg(test)]
 mod tests {
+    /// Removal first asks the provider to sign the account out, then deletes
+    /// its folder, then forgets it; another provider's account is refused
+    /// before anything happens.
+    #[tokio::test]
+    async fn removing_an_account_signs_it_out_then_deletes_its_folder_then_forgets_it() {
+        use std::sync::Mutex;
+
+        use dure_app_sqlite::SqliteDomainStore;
+
+        use super::*;
+
+        #[derive(Default)]
+        struct Recorded(Mutex<Vec<String>>);
+
+        impl ProviderCredentialProfileLaunchPreparer for Recorded {
+            fn prepare(
+                &self,
+                _provider_id: &ProviderIdV1,
+                _directory: &Path,
+            ) -> Result<
+                dure_provider_profile::PreparedProviderProfileLaunch,
+                ProviderCredentialLaunchFailureV1,
+            > {
+                Err(ProviderCredentialProfileErrorV1::Unavailable.into())
+            }
+
+            fn sign_out_profile_directory<'a>(
+                &'a self,
+                _provider_id: &'a ProviderIdV1,
+                name: &'a ProviderCredentialProfileDirectoryNameV1,
+            ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+                self.0.lock().unwrap().push(format!("sign out {}", name.as_str()));
+                Box::pin(async { Some(true) })
+            }
+
+            fn remove_profile_directory(
+                &self,
+                _provider_id: &ProviderIdV1,
+                name: &ProviderCredentialProfileDirectoryNameV1,
+            ) -> Result<bool, ProviderCredentialLaunchFailureV1> {
+                let mut calls = self.0.lock().unwrap();
+                let removed = format!("remove {}", name.as_str());
+                let existed = !calls.contains(&removed);
+                calls.push(removed);
+                Ok(existed)
+            }
+        }
+
+        let temporary = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            SqliteDomainStore::open(&temporary.path().join("state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let antigravity = ProviderIdV1::new("antigravity").unwrap();
+        store
+            .register_provider_credential_profile(
+                None,
+                &dure_app::ProviderCredentialProfileRegistrationV1 {
+                    profile: ProviderCredentialProfileV1 {
+                        schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                        provider_id: antigravity.clone(),
+                        reference_id: "acc-agy".into(),
+                        credential_generation: "credential-v1-first".into(),
+                    },
+                    profile_directory_name: ProviderCredentialProfileDirectoryNameV1::new(
+                        &antigravity,
+                        "antigravity-work",
+                    )
+                    .unwrap(),
+                    profile_device: 1,
+                    profile_inode: 2,
+                },
+            )
+            .await
+            .unwrap();
+        let preparer = Arc::new(Recorded::default());
+        let registry = ProviderCredentialProfileRegistry::with_launch_preparer(
+            temporary.path().into(),
+            store.clone(),
+            preparer.clone(),
+        );
+        let remove = |provider: &str, account: &str| {
+            registry.remove(RemoveProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: provider.into(),
+                account_id: account.into(),
+            })
+        };
+
+        assert_eq!(
+            remove("codex", "codex-work").await.err().and_then(|failure| failure.detail),
+            Some("provider_account_remove_unsupported".into())
+        );
+        assert!(preparer.0.lock().unwrap().is_empty());
+
+        assert_eq!(
+            remove("antigravity", "acc-agy").await.unwrap(),
+            RemovedProviderCredentialProfileV1 {
+                provider_id: "antigravity".into(),
+                account_id: "acc-agy".into(),
+                signed_out: Some(true),
+            }
+        );
+        assert_eq!(
+            *preparer.0.lock().unwrap(),
+            ["sign out antigravity-work", "remove antigravity-work"]
+        );
+        assert!(
+            store
+                .provider_credential_profiles(&antigravity)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            remove("antigravity", "antigravity-work")
+                .await
+                .err()
+                .and_then(|failure| failure.detail),
+            Some("provider_account_not_found".into())
+        );
+    }
+
     #[test]
     fn antigravity_trust_reads_the_folders_agy_recorded_in_the_platform_home() {
         use super::*;

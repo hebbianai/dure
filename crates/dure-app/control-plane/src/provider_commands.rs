@@ -46,6 +46,20 @@ pub(super) async fn dispatch(
                 .map_err(provider_credential_profile_error)?;
             Ok(json!({ "schemaVersion": 1, "profile": profile }))
         }
+        // Served with the sign-in, which a backend advertises as
+        // `provider_credential_profile.sign_in.v1`.
+        provider_sign_in::REMOVE_OPERATION => {
+            let body: provider_credential_profile::RemoveProviderCredentialProfileBodyV1 =
+                serde_json::from_value(request.body.clone()).map_err(|_| {
+                    BackendDispatchError::from("provider_credential_profile_request_invalid")
+                })?;
+            let removed = state
+                .credential_profiles
+                .remove(body)
+                .await
+                .map_err(provider_credential_launch_error)?;
+            Ok(json!({ "schemaVersion": 1, "removed": removed }))
+        }
         provider_sign_in::START_OPERATION
         | provider_sign_in::READ_OPERATION
         | provider_sign_in::ANSWER_OPERATION
@@ -83,4 +97,18 @@ pub(super) async fn dispatch(
         }
         _ => Err("provider_operation_unsupported".into()),
     }
+}
+
+/// A refused account removal, with the check that refused it as its reason.
+/// The detail names the failed check, never the account's folder.
+fn provider_credential_launch_error(
+    failure: provider_credential_profile::ProviderCredentialLaunchFailureV1,
+) -> BackendDispatchError {
+    let mut error = provider_credential_profile_error(failure.error);
+    if let Some(detail) = failure.detail {
+        let reason = detail.split(':').next().unwrap_or_default().to_owned();
+        error.message = detail;
+        error.details = Some(json!({ "reasonCode": reason }));
+    }
+    error
 }

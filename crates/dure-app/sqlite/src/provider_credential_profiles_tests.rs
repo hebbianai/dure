@@ -448,3 +448,70 @@ async fn schema_23_migrates_additively_to_credential_profiles() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn unregistering_a_directory_forgets_it_with_its_aliases_and_nothing_else() {
+    let temporary = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(&temporary.path().join("domain.sqlite"))
+        .await
+        .unwrap();
+    let original = registration();
+    let provider_id = original.profile.provider_id.clone();
+    store
+        .register_provider_credential_profile(None, &original)
+        .await
+        .unwrap();
+    let mut alias = original.clone();
+    alias.profile.reference_id = "acc-other-client".into();
+    store
+        .register_provider_credential_profile(None, &alias)
+        .await
+        .unwrap();
+    let mut other = registration();
+    other.profile.reference_id = "acc-profile-b".into();
+    other.profile_directory_name =
+        ProviderCredentialProfileDirectoryNameV1::new(&provider_id, "claude-home").unwrap();
+    other.profile_inode = 21;
+    store
+        .register_provider_credential_profile(None, &other)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store
+            .unregister_provider_credential_profile_directory(
+                &provider_id,
+                &original.profile_directory_name
+            )
+            .await
+            .unwrap(),
+        2
+    );
+    let left = store.provider_credential_profiles(&provider_id).await.unwrap();
+    assert_eq!(left, vec![other.profile.clone()]);
+    for reference in ["acc-profile-a", "acc-other-client", "claude-work"] {
+        assert_eq!(
+            store
+                .provider_credential_profile_for_launch_reference(&provider_id, reference)
+                .await
+                .unwrap(),
+            None,
+            "{reference}"
+        );
+    }
+    // Forgetting it again changes nothing, and the folder can be registered anew.
+    assert_eq!(
+        store
+            .unregister_provider_credential_profile_directory(
+                &provider_id,
+                &original.profile_directory_name
+            )
+            .await
+            .unwrap(),
+        0
+    );
+    store
+        .register_provider_credential_profile(None, &original)
+        .await
+        .unwrap();
+}

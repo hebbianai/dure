@@ -112,6 +112,30 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
     }
 }
 
+/// Only agy's launcher moves a launch onto a Dure account, so without it an
+/// agy launch is refused, while a provider whose integration only reports
+/// activity still starts.
+#[test]
+fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() {
+    let registry = crate::provider_extension::test_unintegrated_provider_registry();
+    let launch = |provider: &str| {
+        registry.session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+            provider_id: &ProviderIdV1::new(provider).unwrap(),
+            permission_mode: &ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        })
+    };
+    assert_eq!(
+        launch("antigravity").unwrap_err().code.as_str(),
+        "provider_runtime_integration_unavailable"
+    );
+    assert!(launch("opencode").unwrap().is_some());
+}
+
 struct ChangingIntegration(AtomicUsize);
 
 #[test]

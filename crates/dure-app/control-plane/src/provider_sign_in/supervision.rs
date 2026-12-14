@@ -28,6 +28,8 @@ const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
 /// stops the provider and everything it started.
 pub(super) struct Supervision {
     program: &'static SignInProgram,
+    /// The account folder of a provider whose accounts need an invocation.
+    account: Option<super::SignInAccount>,
     child: Child,
     group: Option<OwnedProcessGroup>,
     _workspace: tempfile::TempDir,
@@ -60,6 +62,9 @@ impl Supervision {
         // beside its login lands in a person's folder.
         let workspace = tempfile::tempdir().map_err(|_| unavailable())?;
         let mut command = tokio::process::Command::new(&launch.executable);
+        if let Some(account) = &launch.account {
+            command.args(account.invocation.arguments(&account.directory));
+        }
         command
             .args(launch.program.arguments)
             .current_dir(workspace.path())
@@ -69,11 +74,15 @@ impl Supervision {
             .kill_on_drop(true)
             .process_group(0);
         crate::provider_executable::apply_provider_environment(&mut command, &launch.environment);
+        if let Some(account) = &launch.account {
+            command.envs(account.invocation.environment().iter().copied());
+        }
         let child = command.spawn().map_err(|_| unavailable())?;
         let group = OwnedProcessGroup::of(&child).ok_or_else(unavailable)?;
         let (control, controls) = mpsc::channel(4);
         Ok(Self {
             program: launch.program,
+            account: launch.account,
             child,
             group: Some(group),
             _workspace: workspace,
@@ -146,7 +155,21 @@ impl Supervision {
             .await;
         }
         let (stage, failure) = match ending {
-            Ending::Exited(Some(status)) if status.success() => (SignInStageV1::SignedIn, None),
+            // A login kept in the account's folder is left owner-only.
+            Ending::Exited(Some(status)) if status.success() => match self
+                .account
+                .as_ref()
+                .map(|account| account.invocation.secure_login(&account.directory))
+            {
+                Some(Err(refusal)) => (
+                    SignInStageV1::Failed,
+                    Some(SignInFailureV1::new(
+                        refusal.code(),
+                        Some(refusal.message().to_owned()),
+                    )),
+                ),
+                _ => (SignInStageV1::SignedIn, None),
+            },
             Ending::Exited(_) => {
                 let plain = plain_text(&output);
                 let said = answered_at
