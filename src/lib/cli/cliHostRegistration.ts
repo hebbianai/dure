@@ -3,6 +3,27 @@ import { claimCliRequest } from "@/lib/cli/cliRequestBroker";
 import { presenterAgentIdForSession } from "@/lib/files/filePresentation";
 import { sshConfigHosts } from "@/lib/ipc";
 import {
+	listRemotePorts,
+	remotePortForwards,
+	remotePortsSupported,
+} from "@/lib/ipc/remotePorts";
+import { prepareTrustedSshTarget } from "@/lib/ipc/sessions";
+import { errorMessage } from "@/lib/payloadGuards";
+import {
+	forwardRemotePort,
+	reopenSavedPortForwards,
+	stopRemotePortForward,
+} from "@/lib/ssh/remotePortForwardLifecycle";
+import {
+	failureWords,
+	forwardedUrl,
+	type RemoteListeningPortV1,
+	type RemotePortForwardV1,
+	type RemotePortRow,
+	remotePortRows,
+} from "@/lib/ssh/remotePorts";
+import { isPortForwardSaved } from "@/lib/ssh/savedPortForwards";
+import {
 	sshConfigHostDraft,
 	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
@@ -67,6 +88,23 @@ const keyDependencies = {
 };
 
 export type CliHostKeyDependencies = typeof keyDependencies;
+
+const portsDependencies = {
+	isMainWindow: dependencies.isMainWindow,
+	claim: dependencies.claim,
+	hosts: lookupDependencies.hosts,
+	supported: remotePortsSupported,
+	list: async (hosts: readonly SshHostConfig[], hostId: string) =>
+		(await listRemotePorts(await prepareTrustedSshTarget(hosts, hostId))).ports,
+	forwards: remotePortForwards,
+	kept: (hostId: string, remotePort: number) =>
+		isPortForwardSaved(useStore.getState().savedPortForwards, hostId, remotePort),
+	reopen: reopenSavedPortForwards,
+	forward: forwardRemotePort,
+	stop: stopRemotePortForward,
+};
+
+export type CliHostPortsDependencies = typeof portsDependencies;
 
 function invalid(message: string): never {
 	throw Object.assign(new Error(message), { code: "invalid_request" });
@@ -294,5 +332,131 @@ export async function handleCliHostRegistration(
 		};
 	} catch (error) {
 		return { ok: false, error: failureDetail(error, "ssh_host_add_failed") };
+	}
+}
+
+function optionalPort(value: unknown, field: string): number | undefined {
+	if (value === undefined) return undefined;
+	if (
+		typeof value !== "number" ||
+		!Number.isInteger(value) ||
+		value < 1 ||
+		value > 65535
+	)
+		invalid(`${field} must be a port from 1 to 65535`);
+	return value;
+}
+
+const cliForward = (forward: RemotePortForwardV1) => ({
+	remotePort: forward.remotePort,
+	localPort: forward.localPort,
+	url: forwardedUrl(forward),
+	...(forward.failure && { failure: forward.failure }),
+});
+
+/** `listening` is left out when the ports could not be read. */
+const cliPortRow = (row: RemotePortRow, listed: boolean) => ({
+	port: row.port,
+	...(listed && { listening: row.listening }),
+	...(row.processName !== undefined && { process: row.processName }),
+	...(row.forward && { forward: cliForward(row.forward) }),
+});
+
+/** A registered Host's ports and this computer's forwards to them, for
+ *  `dure client host ports`, after reopening the Host's kept forwards as its
+ *  Ports do. `forward` forwards one first and `stop` stops one: a forward is
+ *  kept until it is stopped. Only a port the Host user's own processes
+ *  listen on now is forwarded, or one already forwarded. When only the
+ *  listing fails, the answer still carries the forwards. */
+export async function handleCliHostPorts(
+	params: Record<string, unknown>,
+	reqId: string,
+	deps: CliHostPortsDependencies = portsDependencies,
+) {
+	if (!deps.isMainWindow() || !(await deps.claim(reqId))) return null;
+	try {
+		if (
+			Object.keys(params).some(
+				(key) => key !== "hostId" && key !== "forward" && key !== "stop",
+			)
+		)
+			invalid("Unsupported SSH host field");
+		const forward = optionalPort(params.forward, "forward");
+		const stop = optionalPort(params.stop, "stop");
+		if (forward !== undefined && stop !== undefined)
+			invalid("Choose forward or stop, not both");
+		const host = registeredHost(params, deps.hosts());
+		if (!(await deps.supported().catch(() => false)))
+			throw Object.assign(
+				new Error("This Dure app can't forward a host's ports; update it"),
+				{ code: "ssh_host_ports_unsupported" },
+			);
+		let listed: readonly RemoteListeningPortV1[] = [];
+		let listError: string | undefined;
+		const list = async () => {
+			try {
+				listed = await deps.list(deps.hosts(), host.id);
+			} catch (error) {
+				const message = errorMessage(error);
+				listError =
+					failureWords(message).trim() ||
+					message.trim() ||
+					"the Host gave no reason";
+			}
+		};
+		await deps.reopen(host.id).catch((error) =>
+			console.error("[remote port forwards]", error),
+		);
+		let stopped: { remotePort: number; forwarded: boolean } | undefined;
+		if (stop !== undefined) {
+			const forwarded =
+				deps.kept(host.id, stop) ||
+				(await deps.forwards(host.id)).some((open) => open.remotePort === stop);
+			await deps.stop(host.id, stop);
+			stopped = { remotePort: stop, forwarded };
+		}
+		await list();
+		let forwarded: RemotePortForwardV1 | undefined;
+		if (forward !== undefined) {
+			const own = listed.find((port) => port.port === forward);
+			const open = (await deps.forwards(host.id)).find(
+				(earlier) => earlier.remotePort === forward,
+			);
+			// An open forward is kept again, where it connects already.
+			const remoteAddress = own?.forwardAddress ?? open?.remoteAddress;
+			if (remoteAddress === undefined) {
+				throw Object.assign(
+					new Error(
+						listError === undefined
+							? `Nothing of yours listens on port ${forward} there now; start it, then forward it`
+							: `Dure couldn't read the ports there, so it forwards none: ${listError}`,
+					),
+					{
+						code:
+							listError === undefined
+								? "ssh_host_port_not_listening"
+								: "ssh_host_ports_unlisted",
+					},
+				);
+			}
+			forwarded = await deps.forward(host.id, {
+				remotePort: forward,
+				remoteAddress,
+			});
+		}
+		const rows = remotePortRows(listed, await deps.forwards(host.id));
+		return {
+			ok: true,
+			host: { id: host.id, name: host.name },
+			ports: rows.map((row) => cliPortRow(row, listError === undefined)),
+			...(listError !== undefined && { listError }),
+			...(forwarded && { forwarded: cliForward(forwarded) }),
+			...(stopped && { stopped }),
+		};
+	} catch (error) {
+		return {
+			ok: false,
+			error: failureDetail(error, "ssh_host_ports_failed"),
+		};
 	}
 }

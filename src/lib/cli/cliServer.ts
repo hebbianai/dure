@@ -79,6 +79,7 @@ import { handleCliProjectRegistration } from "@/lib/cli/cliProjectRegistration";
 import {
   handleCliHostKey,
   handleCliHostLookup,
+  handleCliHostPorts,
   handleCliHostRegistration,
 } from "@/lib/cli/cliHostRegistration";
 import { installCliSpaceOwnerReporter, routeCliRequestToSpaceOwner } from "@/lib/cli/cliSpaceOwnerRouting";
@@ -224,6 +225,9 @@ export async function startCliServer(
         if (result) await completeCliRequest(reqId, result, action);
       } else if (action === "ssh.host.key") {
         const result = await handleCliHostKey(params, reqId);
+        if (result) await completeCliRequest(reqId, result, action);
+      } else if (action === "ssh.host.ports") {
+        const result = await handleCliHostPorts(params, reqId);
         if (result) await completeCliRequest(reqId, result, action);
       } else if (action === "project.add") {
         const result = await handleCliProjectRegistration(params, reqId);

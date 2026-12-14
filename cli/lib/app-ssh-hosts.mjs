@@ -1,7 +1,8 @@
 // What the CLI says about setting up a server through the Dure app's SSH host
 // list, and the `dure client host` commands. The desktop app owns that list:
 // `dure client host add` adds to it, and every `--host` that takes an app SSH
-// host ID reads from it through the running app.
+// host ID reads from it through the running app. `dure client host ports`
+// lists a host's ports and forwards them through the app as its Ports do.
 
 import { AppControlClientError, appCapabilityFeature } from "./app-control-client.mjs";
 import {
@@ -34,6 +35,8 @@ export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app o
                                       Check that host's key again; --fingerprint as for host add
   dure client host key <APP_SSH_HOST_ID> --wait [--timeout SECONDS] [--json]
                                       Wait for the person's answer on the app's card about its key
+  dure client host ports <APP_SSH_HOST_ID> [--forward PORT | --stop PORT] [--json]
+                                      List the ports your processes listen on there; forward one here
   dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
                                       Install this release's backend on that Linux host and add profile ID
   dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
@@ -41,7 +44,7 @@ export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app o
   dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]
                                       Add an app project, on that host with --host; creates no pane or worktree`;
 
-/** What `dure client --help` says about `host add` and `host key`. */
+/** What `dure client --help` says about `host add`, `host key` and `host ports`. */
 export const CLIENT_HOST_ADD_HELP = `Host add uses the app's durable SSH registration, so it needs the app running on this computer.
 The returned host.id works with --host here and with dure profiles add and dure backend install.
 An alias imports ~/.ssh/config. Explicit destinations use a key file or normal SSH authentication.
@@ -60,7 +63,10 @@ the person or the server's provider gave, on the first host add: afterwards, and
 fingerprint Dure printed, a person accepts the key. trust.given says what became of it; any
 outcome but accepted or alreadyTrusted exits 1. The key is kept in Dure's own known_hosts,
 never in ~/.ssh.
-Registration creates no session. The first terminal open installs Hmux if it is missing.`;
+Registration creates no session. The first terminal open installs Hmux if it is missing.
+Host ports lists the TCP ports the host user's own processes listen on, and this computer's
+forwards to them. --forward PORT forwards one to a loopback port here, the same number when it
+is free, and the app opens it again at every launch until --stop PORT.`;
 
 const KEY_CHECK_STATES = new Set(["known", "unknown", "changed", "unchecked"]);
 const GIVEN_OUTCOMES = new Set([
@@ -95,8 +101,37 @@ function hostKeyCheck(trust, fingerprint) {
   };
 }
 
-/** `dure client host add` or `dure client host key`, as a request to the app. */
+/** The `dure client host` actions; each is one request to the app. */
+export const HOST_ACTIONS = new Set(["add", "key", "ports"]);
+
+function tcpPort(value, flag) {
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535) {
+    throw invalidRequest(`${flag} takes a port from 1 to 65535.`);
+  }
+  return Number(value);
+}
+
+/** `dure client host ports`: list, or forward or stop one port first. */
+function parseHostPortsCommand(tail) {
+  const { options, target } = readCommandTail(tail, {
+    values: new Map([["--forward", "forward"], ["--stop", "stop"]]),
+    flags: new Map([["--json", "json"]]),
+    optionLabel: "client host ports",
+  });
+  if (options.forward !== undefined && options.stop !== undefined) {
+    throw invalidRequest("Choose --forward or --stop, not both.");
+  }
+  const forward = tcpPort(options.forward, "--forward");
+  const stop = tcpPort(options.stop, "--stop");
+  const body = { hostId: boundedIdentity(target, "SSH host ID"),
+    ...(forward !== undefined && { forward }), ...(stop !== undefined && { stop }) };
+  return { domain: "host", action: "ports", path: "/ssh/hosts/ports", body, advice: APP_SSH_HOST_ADVICE };
+}
+
+/** `dure client host add`, `key` or `ports`, as a request to the app. */
 export function parseHostCommand(action, tail) {
+  if (action === "ports") return parseHostPortsCommand(tail);
   const fingerprint = (value) => {
     if (value === undefined) return {};
     if (!FINGERPRINT.test(value)) {
@@ -148,7 +183,8 @@ export function parseHostCommand(action, tail) {
  * a host add or key check the app can take it with: the card then names the
  * Agent in it. It is the CLI's word, never an identity the app checks. */
 export function addHostAsker(command, descriptor, sessionId) {
-  if (command.wait || !sessionId || !appCapabilityFeature(descriptor, "ssh_hosts.add_v1", "asked_by_v1")) return;
+  if (command.action === "ports" || command.wait || !sessionId
+    || !appCapabilityFeature(descriptor, "ssh_hosts.add_v1", "asked_by_v1")) return;
   command.body.askerSessionId = sessionId;
 }
 
@@ -157,12 +193,14 @@ export function addHostAsker(command, descriptor, sessionId) {
 export function requireHostCapability(command, descriptor) {
   if (!descriptor) return;
   const required = command.wait ? "key_wait_v1" : command.action === "key" ? "key_v1"
-    : command.body.fingerprint !== undefined ? "given_fingerprint_v1" : null;
+    : command.action === "ports" ? "ports_v1"
+      : command.body.fingerprint !== undefined ? "given_fingerprint_v1" : null;
   if (!descriptor.capabilities?.includes("ssh_hosts.add_v1")) {
     throw new AppControlClientError("client_capability_missing", "Update the running Dure app; ssh_hosts.add_v1 is required.");
   }
   if (required && !appCapabilityFeature(descriptor, "ssh_hosts.add_v1", required)) {
-    const what = { key_v1: "check a registered host's key", key_wait_v1: "wait for the answer about a host's key" }[required]
+    const what = { key_v1: "check a registered host's key", key_wait_v1: "wait for the answer about a host's key",
+      ports_v1: "list or forward a host's ports" }[required]
       ?? "take a host key fingerprint";
     throw new AppControlClientError("client_capability_missing", `Update the running Dure app; it can't ${what}.`);
   }
@@ -171,6 +209,7 @@ export function requireHostCapability(command, descriptor) {
 /** The report of a host command, from the app's answer `member`. */
 export function hostReport(command, member) {
   const fingerprint = command.body.fingerprint;
+  if (command.action === "ports") return hostPortsReport(command, member);
   if (command.action === "key") {
     if (member.ok !== true || member.host?.id !== command.body.hostId) {
       throw new AppControlClientError("client_response_invalid", "The Dure app answered about another SSH host.");
@@ -183,10 +222,59 @@ export function hostReport(command, member) {
   return { kind: "dure.client_host.add", action: "add", registration: { ...member, trust: hostKeyCheck(member.trust, fingerprint) } };
 }
 
+const isPort = (value) => Number.isSafeInteger(value) && value >= 1 && value <= 65535;
+const isText = (value) => typeof value === "string";
+const LOCAL_URL = /^http:\/\/localhost:(\d{1,5})\/$/;
+
+/** A forward as the app reported it, rebuilt from the fields this CLI knows,
+ * or undefined: `url` must open the forward's own loopback port here. */
+function portForward(forward, remotePort) {
+  const failure = forward?.failure;
+  if (forward?.remotePort !== remotePort || !isPort(forward.localPort)
+    || LOCAL_URL.exec(forward.url ?? "")?.[1] !== String(forward.localPort)
+    || (failure !== undefined && !(isText(failure?.code) && isText(failure?.message)))) return undefined;
+  return { remotePort, localPort: forward.localPort, url: forward.url,
+    ...(failure && { failure: { code: failure.code, message: failure.message } }) };
+}
+
+/** One port as the app reported it, rebuilt, or undefined. `listening` is
+ * absent when the ports could not be read. */
+function portRow(row, listed) {
+  if (!isPort(row?.port) || (listed ? typeof row.listening !== "boolean" : row.listening !== undefined)
+    || (row.process !== undefined && !isText(row.process))) return undefined;
+  const forward = row.forward === undefined ? undefined : portForward(row.forward, row.port);
+  if (row.forward !== undefined && !forward) return undefined;
+  return { port: row.port, ...(listed && { listening: row.listening }),
+    ...(row.process !== undefined && { process: row.process }), ...(forward && { forward }) };
+}
+
+function hostPortsReport(command, member) {
+  const { forward, stop, hostId } = command.body;
+  const listed = member.listError === undefined;
+  const ports = Array.isArray(member.ports) ? member.ports.map((row) => portRow(row, listed)) : [undefined];
+  const forwarded = forward === undefined ? undefined : portForward(member.forwarded, forward);
+  const stopped = stop === undefined ? undefined : member.stopped;
+  if (member.ok !== true || member.host?.id !== hostId || !isText(member.host.name)
+    || ports.includes(undefined) || new Set(ports.map((row) => row.port)).size !== ports.length
+    || (!listed && !(isText(member.listError) && member.listError.trim()))
+    || (forward !== undefined && !forwarded)
+    || (stop !== undefined && (stopped?.remotePort !== stop || typeof stopped.forwarded !== "boolean"))) {
+    throw new AppControlClientError("client_response_invalid", "The Dure app's answer about the host's ports is invalid.");
+  }
+  return { kind: "dure.client_host.ports", action: "ports", host: { id: hostId, name: member.host.name }, ports,
+    ...(!listed && { listError: member.listError }),
+    ...(forwarded && { forwarded }),
+    ...(stopped && { stopped: { remotePort: stop, forwarded: stopped.forwarded } }) };
+}
+
 /** 1 where a fingerprint was given and not taken. The host is added all the
- * same: the receipt says what is missing. */
+ * same: the receipt says what is missing. 1 too where the ports could not be
+ * read and nothing else was asked. */
 export function hostExitCode(report) {
   if (report.kind === "dure.client_host.key_wait") return keyWaitExitCode(report);
+  if (report.kind === "dure.client_host.ports") {
+    return report.listError !== undefined && !report.forwarded && !report.stopped ? 1 : 0;
+  }
   const given = (report.registration ?? report).trust?.given?.outcome;
   return given === undefined || given === "accepted" || given === "alreadyTrusted" ? 0 : 1;
 }
@@ -194,13 +282,44 @@ export function hostExitCode(report) {
 /** A host command's report as text. */
 export function formatHostReport(report) {
   if (report.kind === "dure.client_host.key_wait") return formatKeyWait(report);
+  if (report.kind === "dure.client_host.ports") return formatHostPorts(report);
   return report.kind === "dure.client_host.add"
     ? formatHostRegistration(report.registration)
     : formatHostKey(report);
 }
 
-/** Text from the app, on one terminal line. */
-const printable = (text) => String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+/** Each port on one line: what holds it there and where it opens here. */
+function formatHostPorts({ host, ports, listError, forwarded, stopped }) {
+  const lines = [`Ports on SSH host ${printable(host.id)}:`];
+  if (listError !== undefined) lines.push(`  Dure couldn't read the ports: ${printable(listError)}`);
+  else if (ports.length === 0) lines.push("  Nothing of yours listens on a port there.");
+  const width = Math.max(0, ...ports.map((row) => printable(row.process ?? "").length));
+  for (const row of ports) {
+    const what = row.listening === false ? "not listening now" : printable(row.process ?? "");
+    const here = row.forward
+      ? `${row.forward.localPort === row.port ? "" : "→ "}${printable(row.forward.url)}`
+      : "";
+    lines.push(`  ${String(row.port).padStart(5)}  ${what.padEnd(Math.max(width, 17))}  ${here}`.trimEnd());
+    if (row.forward?.failure) {
+      lines.push(`         The last connection failed: ${printable(row.forward.failure.message)}`);
+    }
+  }
+  if (forwarded) {
+    lines.push(`✓ Forwarded port ${forwarded.remotePort} to ${printable(forwarded.url)}; it opens again at every launch until --stop ${forwarded.remotePort}.`);
+  }
+  if (stopped) {
+    lines.push(stopped.forwarded
+      ? `✓ Stopped forwarding port ${stopped.remotePort}.`
+      : `Port ${stopped.remotePort} was not forwarded; nothing to stop.`);
+  }
+  return lines.join("\n");
+}
+
+/** Text from the app, on one terminal line, without the invisible marks that
+ * would reorder or hide it: some comes from a remote host. */
+const printable = (text) => String(text)
+  .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+  .replace(/\p{Cf}/gu, "");
 
 /** The `host add` receipt as text: the Host's ID and what its key check found.
  * What a route printed is quoted apart from Dure's own words. */

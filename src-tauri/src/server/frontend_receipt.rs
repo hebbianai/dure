@@ -14,7 +14,12 @@ use super::{claimed_request_timeout, json_response, CliRequestBroker, REQUEST_TI
 pub(super) fn waits_on_remote_host(action: &str) -> bool {
     matches!(
         action,
-        "hmux.remote-shell" | "project.add" | "ssh.host.add" | "ssh.host.get" | "ssh.host.key"
+        "hmux.remote-shell"
+            | "project.add"
+            | "ssh.host.add"
+            | "ssh.host.get"
+            | "ssh.host.key"
+            | "ssh.host.ports"
     )
 }
 
@@ -191,8 +196,15 @@ mod tests {
 
     #[test]
     fn a_project_add_waiting_on_its_ssh_host_leaves_http_service_available() {
-        // Adding or reading an SSH host reads its key through its route.
-        for action in ["project.add", "ssh.host.add", "ssh.host.get", "ssh.host.key"] {
+        // Adding or reading an SSH host reads its key through its route, and
+        // its ports from the host itself.
+        for action in [
+            "project.add",
+            "ssh.host.add",
+            "ssh.host.get",
+            "ssh.host.key",
+            "ssh.host.ports",
+        ] {
             assert!(waits_on_remote_host(action), "{action}");
         }
         let server = Server::http("127.0.0.1:0").unwrap();
