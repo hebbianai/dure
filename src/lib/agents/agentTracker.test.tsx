@@ -2,7 +2,7 @@
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const notifierMocks = vi.hoisted(() => ({ notifyAgentEvent: vi.fn() }));
+const notifierMocks = vi.hoisted(() => ({ notifyAgentExited: vi.fn() }));
 vi.mock("@/lib/agents/agentAttentionNotifier", () => notifierMocks);
 
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
@@ -27,7 +27,7 @@ describe("installAgentTracker", () => {
 	let stop: (() => void) | undefined;
 
 	beforeEach(() => {
-		notifierMocks.notifyAgentEvent.mockClear();
+		notifierMocks.notifyAgentExited.mockClear();
 		clearHmuxPaneHealth(paneHealthId);
 		useStore.setState({
 			agents: [],
@@ -162,7 +162,7 @@ describe("installAgentTracker", () => {
 			});
 		});
 		expect(useStore.getState().agentActivity[agent.id]).toBe("waiting");
-		expect(notifierMocks.notifyAgentEvent).not.toHaveBeenCalled();
+		expect(notifierMocks.notifyAgentExited).not.toHaveBeenCalled();
 
 		act(() => {
 			useStore.getState().setSessionAgentRuntimeState("session-lifecycle", {
@@ -177,12 +177,8 @@ describe("installAgentTracker", () => {
 		});
 
 		expect(useStore.getState().agentActivity[agent.id]).toBe("exited");
-		expect(notifierMocks.notifyAgentEvent).toHaveBeenCalledOnce();
-		expect(notifierMocks.notifyAgentEvent).toHaveBeenCalledWith(
-			agent.id,
-			"exited",
-			expect.any(String),
-		);
+		expect(notifierMocks.notifyAgentExited).toHaveBeenCalledOnce();
+		expect(notifierMocks.notifyAgentExited).toHaveBeenCalledWith(agent.id);
 	});
 
 	it("does not announce an exit it never saw alive (boot replay)", () => {
@@ -209,7 +205,7 @@ describe("installAgentTracker", () => {
 		});
 
 		expect(useStore.getState().agentActivity[agent.id]).toBe("exited");
-		expect(notifierMocks.notifyAgentEvent).not.toHaveBeenCalled();
+		expect(notifierMocks.notifyAgentExited).not.toHaveBeenCalled();
 	});
 
 	it("does not re-announce an exit on a newer epoch of the same dead session", () => {
@@ -238,7 +234,7 @@ describe("installAgentTracker", () => {
 		});
 
 		expect(useStore.getState().agentActivity[agent.id]).toBe("exited");
-		expect(notifierMocks.notifyAgentEvent).not.toHaveBeenCalled();
+		expect(notifierMocks.notifyAgentExited).not.toHaveBeenCalled();
 	});
 
 	it("announces an exit once when a connecting launch dies before running", () => {
@@ -266,6 +262,6 @@ describe("installAgentTracker", () => {
 			});
 		});
 
-		expect(notifierMocks.notifyAgentEvent).toHaveBeenCalledOnce();
+		expect(notifierMocks.notifyAgentExited).toHaveBeenCalledOnce();
 	});
 });

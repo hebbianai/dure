@@ -696,7 +696,7 @@ describe("Dure backend profiles", () => {
   it("reads a catalog larger than older readers took, up to the accepted size", () => {
     const root = temporaryRoot();
     // Profiles store their backend's whole capability list, so a catalog of
-    // profiles at the accepted list size outgrows the 64 KiB writers produce.
+    // profiles at the accepted list size outgrows the 64 KiB older readers take.
     const capabilities = Array.from(
       { length: MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 },
       (_, index) => `capability.${String(index).padStart(117, "0")}`,

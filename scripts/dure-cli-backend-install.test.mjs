@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import {
   createReadStream,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -13,11 +14,15 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
-  HOST_INSTALL_COMMAND,
-  HOST_READINESS_SCRIPT,
-  HOST_ROLLBACK_SCRIPT,
+  hostInstallCommand,
+  hostReadinessScript,
+  hostRollbackScript,
 } from "../cli/lib/backend-install-host.mjs";
-import { formatBackendInstallReport, installSshBackend } from "../cli/lib/backend-install.mjs";
+import {
+  formatBackendInstallReport,
+  installSshBackend,
+  updateSshBackend,
+} from "../cli/lib/backend-install.mjs";
 import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
 import { debDataArchive, debInstalledSizeKiB } from "../cli/lib/deb-archive.mjs";
@@ -43,7 +48,11 @@ const DEB = `Dure_${VERSION}_amd64.deb`;
 const GENERATION = "local-v1-0123456789abcdef0123456789abcdef";
 const SOCKET_PATH = "/home/dure/.dure/backend/control-plane.sock";
 const CAPABILITIES = ["backend.transport.ssh_gateway", "projects.list", "sessions.list"];
-const KNOWN_HOST = "vm.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfixture";
+const TRUSTED_KEY = {
+  keyType: "ssh-ed25519",
+  blob: "AAAAC3NzaC1lZDI1NTE5AAAAIfixture",
+  fingerprint: `SHA256:${"f".repeat(43)}`,
+};
 const HOST = { id: "host-vm1", name: "VM", host: "vm.example.test", port: 22, user: "dure", auth: "auto" };
 const BUILD_ID = "0.2.88+8c934ba45c70709e";
 const INSTALL_ROOT = "/home/dure/.local/share/hebbian-ide-cli";
@@ -291,7 +300,9 @@ function factsOutput({
   longBit = "64",
   libc = "glibc 2.39",
   freeKiB = "50000000",
+  flock = "/usr/bin/flock",
   installed,
+  running,
 } = {}) {
   return [
     `system=${system}`,
@@ -299,7 +310,9 @@ function factsOutput({
     `longBit=${longBit}`,
     `libc=${libc}`,
     `freeKiB=${freeKiB}`,
+    `flock=${flock}`,
     ...(installed === undefined ? [] : [`installed=${installed}`]),
+    ...(running === undefined ? [] : [`running=${running}`]),
     "",
   ].join("\n");
 }
@@ -378,9 +391,17 @@ function linuxHost({
 } = {}) {
   const calls = [];
   const streamed = [];
+  const knownHosts = [];
+  const tokens = [];
   const sshExchange = async (argv, input) => {
     const command = argv.at(-1);
-    if (command === HOST_INSTALL_COMMAND) {
+    const file = argv.find((arg) => arg.startsWith("UserKnownHostsFile="))?.slice(19);
+    knownHosts.push(file === undefined ? null : readFileSync(file, "utf8"));
+    // The install names its run last; the rollback and the check that follow
+    // must name the same one.
+    const token = /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32})$/s.exec(command)?.[1];
+    if (token !== undefined && command === hostInstallCommand(token)) {
+      tokens.push(token);
       calls.push("install");
       const chunks = [];
       for await (const chunk of input) chunks.push(chunk);
@@ -391,8 +412,8 @@ function linuxHost({
       const script = input.toString("utf8");
       const named = [
         [HOST_FACTS_SCRIPT, "facts", () => success(facts)],
-        [HOST_ROLLBACK_SCRIPT, "rollback", () => success("restored\n")],
-        [HOST_READINESS_SCRIPT, "readiness", readiness],
+        [hostRollbackScript(tokens.at(-1) ?? "0".repeat(32)), "rollback", () => success("restored\n")],
+        [hostReadinessScript(tokens.at(-1) ?? "0".repeat(32)), "readiness", readiness],
       ].find(([known]) => known === script);
       if (named) {
         calls.push(named[1]);
@@ -420,7 +441,7 @@ function linuxHost({
       }),
     );
   };
-  return { calls, streamed, sshExchange };
+  return { calls, streamed, knownHosts, sshExchange };
 }
 
 describe("dure backend install", () => {
@@ -453,8 +474,7 @@ describe("dure backend install", () => {
           {
             environment,
             loadCatalog: async () => loadBackendProfiles({ environment }),
-            lookupHost: async () => HOST,
-            readKnownHostKeys: () => [KNOWN_HOST],
+            lookupHost: async () => ({ ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } }),
             sshExchange: host.sshExchange,
             packageVersion: VERSION,
             allowDowngrade,
@@ -685,5 +705,174 @@ describe("dure backend install", () => {
 
     expect(error.code).toBe("backend_install_ssh_failed");
     expect(host.calls).toEqual(["facts", "install"]);
+  });
+});
+
+describe("dure backend update", () => {
+  const data = Buffer.from("the package's data.tar.gz");
+  const bytes = debPackage(data);
+  const OLD_GENERATION = "local-v1-ffffffffffffffffffffffffffffffff";
+  const PINNED_KEY = "[vm.example.test]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n";
+
+  /** A computer with profile vm-1, pinned to the backend the host ran before,
+   * with its own known_hosts file. */
+  function computer(host, { profile = {} } = {}) {
+    const root = scratch("dure-backend-update-");
+    const material = join(root, "backend-ssh");
+    mkdirSync(material, { mode: 0o700 });
+    const knownHostsPath = join(material, "vm-1.known_hosts");
+    writeFileSync(knownHostsPath, PINNED_KEY, { mode: 0o600 });
+    writeFileSync(
+      join(root, "backend-ssh-references.json"),
+      `${json({
+        schemaVersion: 1,
+        kind: "dure.backend_ssh_references",
+        references: [{ reference: "known-hosts-profile:vm-1", kind: "known_hosts_file", path: knownHostsPath }],
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const pinned = {
+      ...sshBackendProfile({
+        id: "vm-1",
+        host: "vm.example.test",
+        backendId: "dure-local",
+        generation: OLD_GENERATION,
+        capabilities: ["backend.transport.ssh_gateway", "projects.list"],
+      }),
+      ...profile,
+    };
+    writeFileSync(
+      join(root, "backend-profiles.json"),
+      `${json({
+        schemaVersion: 1,
+        kind: BACKEND_PROFILES_KIND,
+        profiles: [sshBackendProfile({ id: "other", defaultProfile: true }), pinned],
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const { key, signFor } = releaseKey();
+    const server = releaseServer({ bytes, signature: signFor(bytes, DEB) });
+    const environment = { DURE_HOME: root };
+    return {
+      knownHostsPath,
+      profile: (id = "vm-1") =>
+        loadBackendProfiles({ environment }).profiles.find((candidate) => candidate.id === id),
+      run: (profileId = "vm-1") =>
+        updateSshBackend(
+          { profileId },
+          {
+            environment,
+            sshExchange: host.sshExchange,
+            packageVersion: VERSION,
+            fetchImpl: server.fetchImpl,
+            publicKey: key,
+            temporaryRoot: scratch("dure-backend-update-download-"),
+          },
+        ),
+    };
+  }
+
+  it("connects with only the profile's own known_hosts file, installs, and pins the new backend", async () => {
+    const host = linuxHost({
+      facts: factsOutput({ running: `${INSTALL_ROOT}/versions/0.2.80+0123456789abcdef/bin/dure-control-plane` }),
+    });
+    const { run, profile, knownHostsPath } = computer(host);
+
+    const report = await run();
+
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
+    expect(host.streamed).toEqual([data]);
+    // Every connection checked the host key against that file's copy alone.
+    expect(host.knownHosts).toEqual(host.calls.map(() => PINNED_KEY));
+    expect(readFileSync(knownHostsPath, "utf8")).toBe(PINNED_KEY);
+    expect(report).toMatchObject({
+      kind: "dure.backend.update",
+      hostId: null,
+      destination: "dure@vm.example.test:22",
+      previousRelease: "0.2.80",
+      release: { version: VERSION, package: DEB },
+      replaced: true,
+    });
+    expect(profile().expected.generation).toBe(GENERATION);
+    expect(profile("other").expected.generation).not.toBe(GENERATION);
+    expect(formatBackendInstallReport(report)).toContain(
+      `Updated Dure ${VERSION} (${BUILD_ID}) on dure@vm.example.test:22, the backend of vm-1 (it had 0.2.80)`,
+    );
+  });
+
+  it("reads a profile written by hand without the optional fields", async () => {
+    const host = linuxHost();
+    const { run, profile } = computer(host, {
+      profile: {
+        deadlineMs: undefined,
+        transport: { kind: "ssh", host: "vm.example.test", port: 22, user: "dure", endpoint: { kind: "tcp", host: "127.0.0.1", port: 6767 } },
+      },
+    });
+
+    await run();
+
+    expect(profile().expected.generation).toBe(GENERATION);
+  });
+
+  it("refuses a release older than the one running there, before downloading", async () => {
+    const host = linuxHost({
+      facts: factsOutput({ running: `${INSTALL_ROOT}/versions/0.2.90+0123456789abcdef/bin/dure-control-plane` }),
+    });
+    const { run, profile } = computer(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_downgrade_refused");
+    expect(error.message).toBe(
+      "that host runs a newer Dure release: that host has Dure 0.2.90, newer than this computer's 0.2.88",
+    );
+    expect(host.calls).toEqual(["facts"]);
+    expect(profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
+  it("refuses while another computer installs there, and changes nothing", async () => {
+    const host = linuxHost({
+      install: () => ({ kind: "nonzero", code: 1, stdout: Buffer.from(`${STEP} lock\n`) }),
+    });
+    const { run } = computer(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_busy");
+    expect(host.calls).not.toContain("rollback");
+  });
+
+  it("pins the backend that runs after a failed activation, not the one that stopped", async () => {
+    const other = `${INSTALL_ROOT}/versions/0.2.90+0123456789abcdef/bin/dure-control-plane`;
+    const host = linuxHost({ install: () => success(installOutput({ running: other })) });
+    const { run, profile } = computer(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_backend_mismatch");
+    expect(host.calls).toEqual(["facts", "install", "rollback", "descriptor", "ping"]);
+    expect(profile().expected.generation).toBe(GENERATION);
+  });
+
+  it("keeps the profile as it was when nothing answers after a failure", async () => {
+    const host = linuxHost({ install: () => ({ kind: "timeout", stdout: Buffer.from(`${STEP} activate\n`) }) });
+    const unreachable = { ...host, sshExchange: async (argv, input) => {
+      const exchange = await host.sshExchange(argv, input);
+      return host.calls.at(-1) === "descriptor" ? { kind: "timeout", stdout: Buffer.alloc(0) } : exchange;
+    } };
+    const { run, profile } = computer(unreachable);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_ssh_failed");
+    expect(profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
+  it("updates only a profile that reaches its backend over SSH", async () => {
+    const host = linuxHost();
+    const { run } = computer(host);
+
+    expect((await refusal(run("missing"))).code).toBe("backend_profiles_selection_not_found");
+    expect(host.calls).toEqual([]);
   });
 });

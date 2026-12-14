@@ -7,6 +7,7 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
 import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
+import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
 import { findUnlistedTarget, sendToUnlistedTarget } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
@@ -15,6 +16,7 @@ Usage: dure send <name> <text...> [options]
        dure send <name> --file PATH [options]
        dure send <name> --stdin [options]
        dure send <session-id> --workspace <workspace-id> <text...> [options]
+       dure send --to-client <agent> <text...> [--client ID] [--json]
 
 Options:
   --file PATH            Read exact UTF-8 text from a regular file (up to 64 KiB)
@@ -30,6 +32,8 @@ Options:
   --replaces KEY         Let this tracked message replace your older unread one with the same
                          KEY (up to 64 characters), such as a status you keep updating
   --json                 Print the delivery receipt as JSON, without prompt text
+  --to-client AGENT      Leave the message for AGENT on a computer that uses this backend
+  --client ID            The computer, when several take messages from this backend
   --window-label LABEL   Select the app window for input delivery
   --idempotency-key KEY   Reuse an input key through the running app broker
   -h, --help             Show this help before specifying a recipient
@@ -49,7 +53,9 @@ projects share applies. A terminal Agent takes the text in the Session its backe
 in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
 conversation through its backend, never in that runtime's terminal, and the receipt reports
 sent, steered or queued only when the backend confirms it; --no-enter and --window-label
-need the app. A repeated send with the same --idempotency-key is not delivered twice.
+need the app, and --track refuses a Chat agent found by Run name, Agent ID or operation
+ID, since its conversation has no inbox. A repeated send with the same --idempotency-key
+is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent.
@@ -116,6 +122,13 @@ code and keeps no tracking file, and can be sent again. Any other outcome stays 
 since a backend that did not answer may still store the message; read its state with
 'dure wait --message <receiptPath> --timeout 0' and do not resend.
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
+--to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
+on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
+backend until that computer reads it over the backend profile it holds and puts it in its
+agent's inbox. No computer reads these messages yet, so for now the send is refused and
+nothing is kept. The backend names the sending agent itself, from
+the agent this command runs in, so it works only inside an agent of this backend. With
+several such computers, --client names one. Nothing is written to a terminal.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a
 turn that stops the same way. On current Hosts a tracked message waits instead
@@ -296,9 +309,18 @@ function printDelivery(agent, input, opts) {
  * target whose Run chose inbox delivery when it started (send-delivery.mjs).
  * That choice never falls back to terminal input: what has no inbox form is
  * refused, and so is a send whose target's choice cannot be read. */
-async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery }) {
-  if (track) return { inbox: true };
+async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendDelivery }) {
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
+  // A Chat agent found by Run name, Agent ID or operation ID has no Session,
+  // so no inbox for a tracked message to open in.
+  const noInbox = Boolean(agent.chat && !agent.runtimeBinding);
+  const tracked = track ? "--track" : replaces ? "--replaces" : null;
+  if (tracked && noInbox) {
+    return { refusal: `${name} is a Chat agent: dure send reaches it through its conversation, which has no ` +
+      `inbox for ${tracked}. Send without ${tracked}; dure transcript ${agent.id} shows the conversation. ` +
+      "Nothing was sent." };
+  }
+  if (track) return { inbox: true };
   let delivery;
   try {
     delivery = await sendDelivery(agent);
@@ -306,10 +328,11 @@ async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery })
     // --track needs the same backend, so only a readable backend leaves it open.
     if (isSendBackendUnavailable(error)) return { refusal: error.message };
     return { refusal: `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
-      "Retry, or send with --track." };
+      (noInbox ? "Retry." : "Retry, or send with --track.") };
   }
   if (delivery !== "inbox") return { inbox: false };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
+  if (noInbox) return { refusal: `${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.` };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
   if (parseSlashCommandDraft(text)?.name) {
     return { refusal: `${reason}; a provider command such as /compact runs only as terminal input. Nothing was sent.` };
@@ -348,7 +371,7 @@ export async function runSendCommand(
   args,
   {
     parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, requestBackend, sendTracked,
-    sendDelivery, findSuccessor, fail,
+    sendDelivery, findSuccessor, sendToClient = sendToClientOutbox, fail,
     environment = process.env,
   },
 ) {
@@ -356,12 +379,19 @@ export async function runSendCommand(
     process.stdout.write(SEND_HELP);
     return;
   }
+  let target;
+  try {
+    target = extractToClient(args);
+  } catch (error) {
+    return fail(error.message);
+  }
+  if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient, fail });
   let sender;
   let replaceKey;
   let parsed;
   let guard;
   try {
-    const attributed = extractSender(args);
+    const attributed = extractSender(target.remaining);
     sender = attributed.sender;
     replaceKey = attributed.replaceKey;
     parsed = extractSource(attributed.remaining);
@@ -413,7 +443,9 @@ export async function runSendCommand(
     agentName: senders.length === 1 ? agentDisplayName(senders[0]) : undefined,
     label: sender,
   });
-  const route = await deliveryRoute({ track, agent, text, terminalOnly, sendDelivery });
+  const route = await deliveryRoute({
+    track, replaces: replaceKey !== undefined, agent, text, terminalOnly, sendDelivery,
+  });
   if (route.refusal) return fail(route.refusal);
   const { inbox } = route;
   if (replaceKey !== undefined && !inbox) {
@@ -485,6 +517,51 @@ export async function runSendCommand(
     });
   }
   printDelivery(agent, input, opts);
+}
+
+/** Flags a message to a computer has no use for: it is always durable, its
+ * sender is the agent this runs in, and no terminal is involved. */
+const NOT_FOR_CLIENT = ["--track", "--from", "--replaces", "--workspace", "--backend", "--no-enter",
+  "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key"];
+
+/** `dure send --to-client AGENT [--client ID] <text...>`. */
+async function runSendToClient({ toClient, clientId, remaining }, { parseOptions, targetBackend, sendToClient, fail }) {
+  let parsed;
+  try {
+    parsed = extractSource(remaining);
+  } catch (error) {
+    return fail(error.message);
+  }
+  const terminator = parsed.remaining.indexOf("--");
+  const flags = parsed.remaining.slice(0, terminator < 0 ? undefined : terminator);
+  const unsupported = NOT_FOR_CLIENT.filter((flag) => flags.includes(flag));
+  if (unsupported.length) {
+    return fail(`--to-client takes no ${unsupported.join(", ")}: the message is always kept for the computer, from the agent this runs in. Nothing was sent.`);
+  }
+  const opts = parseOptions(parsed.remaining);
+  if (parsed.source !== undefined && opts.rest.length > 0) {
+    return fail("Choose exactly one input source: argv text, --file, or --stdin");
+  }
+  let text;
+  try {
+    if (parsed.source === 0 && process.stdin.isTTY) {
+      throw new Error("--stdin requires piped or redirected input, terminated by EOF");
+    }
+    text = parsed.source === undefined ? opts.rest.join(" ")
+      : parsed.source === 0 ? await readUtf8Stdin() : readUtf8Input(parsed.source);
+  } catch (error) {
+    return fail(error.message);
+  }
+  if (!text) return fail("Input text must not be empty");
+  let receipt;
+  try {
+    // The outbox is this host's own backend's, where a target with no runtime
+    // binding is, whichever profile is selected.
+    receipt = await sendToClient({ agent: toClient, text, clientId, backend: await targetBackend() });
+  } catch (error) {
+    return fail(error.message);
+  }
+  process.stdout.write(formatToClient(toClient, receipt, { json: opts.json }));
 }
 
 /** `dure enter`: one Enter to a registered Agent's terminal, written through

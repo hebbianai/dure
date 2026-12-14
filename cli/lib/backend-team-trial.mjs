@@ -18,8 +18,8 @@ const offeredText = (on) => `Team chat is now offered on this Mac, for an intern
 
 ${
   on
-    ? "  - It's on now: it was turned on here before, and is as it was."
-    : "  - Nothing is on until it's turned on in Settings → Workspaces (this version doesn't show that switch yet)."
+    ? "  - It's on now: it was turned on here before, and is as it was. An open Dure app shows it once you open Settings."
+    : "  - Nothing is on until it's turned on in Settings → Workspaces."
 }
   - ${WONT_MOVE}
   - To take the offer back: dure backend team-trial withdraw
@@ -27,6 +27,7 @@ ${
 `;
 const WITHDRAWN_TEXT = `The trial offer is taken back, and team chat is off on this computer.
 Teammates find it offline. Workspaces, keys and history stay.
+An open Dure app stops reaching their workspaces within a minute.
 `;
 
 /** What the backend refused, in words, by what was asked of it. */

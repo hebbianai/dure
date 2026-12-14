@@ -1,9 +1,10 @@
 #!/bin/sh
 # #1402: two Dure apps on one Linux computer, each in disposable roots, take
-# the team space end to end through their own windows: Ada creates a
-# workspace her app's backend hosts and invites Zoe, Zoe joins with the link,
-# Ada admits her at the number both apps show, both chat, Ada takes Zoe's
-# message down, Ada removes Zoe,
+# the team space end to end through their own windows: both turn team chat on
+# in Settings, Ada creates a workspace her app's backend hosts and invites
+# Zoe, Zoe joins with the link, Ada admits her at the number both apps show,
+# both chat, each turns team chat off and on again, Ada takes Zoe's message
+# down, Ada removes Zoe,
 # and Zoe's app is left with nothing of the workspace. The apps, their
 # backends, Hmux and the relay are real; the relay is this run's own, on
 # 127.0.0.1. Both apps are development builds started with

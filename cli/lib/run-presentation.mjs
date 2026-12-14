@@ -8,9 +8,8 @@ import {
   AGENT_SPAWN_SEND_DELIVERIES,
   agentSpawnLaunchProjection,
   stoppedAtStartupGate,
-  validSpawnParent,
-  validSpawnParentAgent,
 } from "./agent-spawn-query.mjs";
+import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
 import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { validProjectPath } from "./project-contract.mjs";
