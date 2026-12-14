@@ -167,6 +167,47 @@ describe("AgentCredentialSwitcher", () => {
 		expect(onRemoteLogin).toHaveBeenCalledWith(account);
 	});
 
+	it("says why its accounts can't be chosen at the top of the open menu", async () => {
+		const reason = t("agents.account.conversationStaysOnAccount", {
+			label: "Antigravity",
+		});
+		render(
+			<AgentCredentialSwitcher
+				agentId="agent-agy"
+				provider="antigravity"
+				accounts={[
+					{
+						id: "acc-home",
+						provider: "antigravity",
+						name: "home",
+						dir: "/Users/a/.dure/accounts/antigravity-home",
+					},
+				]}
+				followsGlobal={false}
+				accountBusy={false}
+				disabled
+				disabledTitle={reason}
+				onSwitch={vi.fn()}
+				onApplyNow={vi.fn()}
+				onCancel={vi.fn()}
+				onRemoteLogin={vi.fn()}
+				onCopyToHost={vi.fn()}
+				onManageAccounts={vi.fn()}
+			/>,
+		);
+		fireEvent.pointerDown(screen.getByRole("button"), {
+			button: 0,
+			ctrlKey: false,
+			pointerType: "mouse",
+		});
+		expect(await screen.findByText(reason)).toBeTruthy();
+		expect(
+			screen
+				.getByRole("menuitem", { name: /home/ })
+				.getAttribute("aria-disabled"),
+		).toBe("true");
+	});
+
 	it("does not request a switch when the effective account is selected again", async () => {
 		const onSwitch = vi.fn();
 		render(

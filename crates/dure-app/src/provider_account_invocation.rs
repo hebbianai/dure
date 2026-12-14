@@ -189,6 +189,12 @@ impl ProviderAccountInvocationV1 {
         lines
     }
 
+    /// Whether `account` holds a login, judged by its files' names alone:
+    /// nothing is read.
+    pub fn holds_login(&self, account: &Path) -> std::io::Result<bool> {
+        Ok(!self.login_files(account)?.is_empty())
+    }
+
     fn login_directories(&self, account: &Path) -> [PathBuf; 2] {
         let folder = self.provider_folder(account);
         let login = folder.join(self.login_directory);
@@ -492,6 +498,16 @@ mod tests {
             antigravity().require_private_login(linked.path()),
             Err(ProviderAccountLoginRefusalV1::Untrusted)
         );
+    }
+
+    #[test]
+    fn an_account_holds_a_login_when_its_login_files_are_there() {
+        assert!(antigravity().holds_login(signed_in(0o600).path()).unwrap());
+        let empty = ScratchDir::new();
+        assert!(!antigravity().holds_login(empty.path()).unwrap());
+        std::fs::create_dir_all(empty.path().join(".gemini/antigravity-cli")).unwrap();
+        std::fs::write(empty.path().join(".gemini/antigravity-cli/settings.json"), b"{}").unwrap();
+        assert!(!antigravity().holds_login(empty.path()).unwrap());
     }
 
     #[test]
