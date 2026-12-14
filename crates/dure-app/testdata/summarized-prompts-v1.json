@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "about": "Which person's messages a compaction's summary stands for, so a reader shows the summary in their place. Read by dure-app's SummarizedPrompts, which the phone's chat uses, and by summarizedPrompt in cli/lib/contracts/conversation-summary.mjs, which the desktop chat and dure transcript use. Each case lists the rows of a page and the item ids of the messages the summary row replaces, in page order.",
+  "cases": [
+    {
+      "case": "a typed /compact is the summary's row",
+      "rows": [
+        {"cursor": {"epoch": "timeline-1", "sequence": 1}, "item": {"itemId": "item-1", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "/compact"}, "createdAtMs": 1}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 2}, "item": {"itemId": "item-2", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "trigger": "manual", "command": "/compact"}}, "createdAtMs": 2}}
+      ],
+      "summarized": ["item-1"]
+    },
+    {
+      "case": "a command with instructions, written with spaces around it",
+      "rows": [
+        {"cursor": {"epoch": "timeline-1", "sequence": 1}, "item": {"itemId": "item-1", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "  /compact keep the tests\n"}, "createdAtMs": 1}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 2}, "item": {"itemId": "item-2", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "trigger": "manual", "command": "/compact keep the tests"}}, "createdAtMs": 2}}
+      ],
+      "summarized": ["item-1"]
+    },
+    {
+      "case": "other messages of the same id stay",
+      "rows": [
+        {"cursor": {"epoch": "timeline-1", "sequence": 1}, "item": {"itemId": "item-1", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "Fix the menu"}, "createdAtMs": 1}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 2}, "item": {"itemId": "item-2", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "assistant", "markdown": "/compact"}, "createdAtMs": 2}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 3}, "item": {"itemId": "item-3", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "/compact"}, "createdAtMs": 3}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 4}, "item": {"itemId": "item-4", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "trigger": "manual", "command": "/compact"}}, "createdAtMs": 4}}
+      ],
+      "summarized": ["item-3"]
+    },
+    {
+      "case": "a summary stands only for its own client message id",
+      "rows": [
+        {"cursor": {"epoch": "timeline-1", "sequence": 1}, "item": {"itemId": "item-1", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "/compact"}, "createdAtMs": 1}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 2}, "item": {"itemId": "item-2", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "/compact"}, "createdAtMs": 2}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 3}, "item": {"itemId": "item-3", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "trigger": "manual", "command": "/compact"}}, "createdAtMs": 3}}
+      ],
+      "summarized": ["item-2"]
+    },
+    {
+      "case": "an automatic summary stands for no prompt",
+      "rows": [
+        {"cursor": {"epoch": "timeline-1", "sequence": 1}, "item": {"itemId": "item-1", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "/compact"}, "createdAtMs": 1}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 2}, "item": {"itemId": "item-2", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "trigger": "auto"}}, "createdAtMs": 2}}
+      ],
+      "summarized": []
+    },
+    {
+      "case": "a summary without a client message id stands for no prompt",
+      "rows": [
+        {"cursor": {"epoch": "timeline-1", "sequence": 1}, "item": {"itemId": "item-1", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "/compact"}, "createdAtMs": 1}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 2}, "item": {"itemId": "item-2", "turnId": null, "clientMessageId": null, "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "command": "/compact"}}, "createdAtMs": 2}}
+      ],
+      "summarized": []
+    },
+    {
+      "case": "evidence that does not read as a summary stands for no prompt",
+      "rows": [
+        {"cursor": {"epoch": "timeline-1", "sequence": 1}, "item": {"itemId": "item-1", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "/compact"}, "createdAtMs": 1}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 2}, "item": {"itemId": "item-2", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "command": "/compact", "extra": true}}, "createdAtMs": 2}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 3}, "item": {"itemId": "item-3", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": " "}, "createdAtMs": 3}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 4}, "item": {"itemId": "item-4", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "command": " "}}, "createdAtMs": 4}}
+      ],
+      "summarized": []
+    },
+    {
+      "case": "the trim is Unicode White_Space: a byte order mark stays, a next-line character goes",
+      "rows": [
+        {"cursor": {"epoch": "timeline-1", "sequence": 1}, "item": {"itemId": "item-1", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "\ufeff/compact"}, "createdAtMs": 1}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 2}, "item": {"itemId": "item-2", "turnId": "turn-1", "clientMessageId": "prompt-1", "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "command": "/compact"}}, "createdAtMs": 2}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 3}, "item": {"itemId": "item-3", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": {"type": "message", "role": "user", "markdown": "\u0085/compact\u0085"}, "createdAtMs": 3}},
+        {"cursor": {"epoch": "timeline-1", "sequence": 4}, "item": {"itemId": "item-4", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": {"type": "provider_evidence", "namespace": "provider.claude", "kind": "conversation_summary", "value": {"markdown": "Summary", "command": "/compact"}}, "createdAtMs": 4}}
+      ],
+      "summarized": ["item-3"]
+    }
+  ]
+}

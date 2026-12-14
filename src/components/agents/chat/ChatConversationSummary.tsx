@@ -7,7 +7,7 @@ import {
 import type { AgentTimelineItemBodyV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
-import { commandWithInstructions } from "../../../../cli/lib/agent-transcript.mjs";
+import { commandWithInstructions } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 
 /** Where the provider compacted the conversation: that it did, what had it do
  * so, and when. Behind the line is the summary the agent goes on from, when

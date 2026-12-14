@@ -81,6 +81,48 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelector<HTMLButtonElement>(".agent-chat__stop")?.hidden).toBe(true);
   });
 
+  it("draws a compaction as one quiet line that opens onto its summary", async () => {
+    const at = new Date(2026, 11, 14, 9, 5).getTime();
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
+              {
+                kind: "conversation_summary",
+                sequence: 2,
+                text: "Summary:\n- Fix the `menu`",
+                command: "/compact keep the tests",
+                at_ms: at,
+              },
+              { kind: "conversation_summary", sequence: 3, text: "Kept going", automatic: true },
+              { kind: "conversation_summary", sequence: 4, command: "/compact" },
+            ],
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const rows = [...container.querySelectorAll<HTMLElement>(".agent-chat__summary")];
+    expect(rows.map((row) => row.tagName)).toEqual(["DETAILS", "DETAILS", "P"]);
+    const [typed, automatic, bare] = rows;
+    const line = typed?.querySelector("summary");
+    expect(line?.textContent).toContain(t("agentChat.summary.label"));
+    expect(line?.textContent).toContain(t("agentChat.summary.typed"));
+    expect(line?.querySelector("time")?.dateTime).toBe(new Date(at).toISOString());
+    // Folded: the summary is behind the line, below the command that said
+    // more than its name, and read as Markdown.
+    expect(typed?.hasAttribute("open")).toBe(false);
+    expect(typed?.querySelector(".agent-chat__summary-command")?.textContent).toBe("/compact keep the tests");
+    expect(typed?.querySelector(".chat__inline-code")?.textContent).toBe("menu");
+    expect(automatic?.querySelector("summary")?.textContent).toBe(t("agentChat.summary.automatic"));
+    expect(automatic?.querySelector(".agent-chat__summary-command")).toBeNull();
+    // Nothing to open: no summary, and a command that is just its name.
+    expect(bare?.textContent).toBe(`${t("agentChat.summary.label")}·${t("agentChat.summary.typed")}`);
+    expect(container.querySelectorAll(".chat__row--user")).toHaveLength(1);
+  });
+
   it("draws a tool that finished again alone and keeps the rows before it", async () => {
     const running = timeline({
       items: [

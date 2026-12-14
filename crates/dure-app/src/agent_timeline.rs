@@ -360,7 +360,7 @@ pub use prompt_take_up::waiting_prompts;
 mod conversation_summary;
 pub use conversation_summary::{
     AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1, AgentCompactionTriggerV1,
-    AgentConversationSummaryV1,
+    AgentConversationSummaryV1, SummarizedPrompts,
 };
 
 /// The provider evidence kind a runtime records in a failed turn, before its

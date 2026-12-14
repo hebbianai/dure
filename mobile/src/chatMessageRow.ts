@@ -38,6 +38,20 @@ function block(item: ChatBlock, copyText: CopyText): HTMLElement {
 }
 
 /**
+ * `text` read as Markdown, as an agent's answer is: its words carry their own
+ * language where the phone's would wrap them wrong (`messageLang`), and each
+ * code block copies through `copyText`.
+ */
+export function markdownBlocks(text: string, copyText: CopyText): HTMLElement[] {
+  const lang = messageLang(text);
+  return chatBlocks(text).map((item) => {
+    const node = block(item, copyText);
+    if (lang && item.kind !== "code") node.lang = lang;
+    return node;
+  });
+}
+
+/**
  * One message as a bubble. The chat of a chat-owned agent draws the same rows.
  * The agent's answer is read as markdown, and each of its code blocks copies
  * through `copyText`; the person's own words are drawn as written. `images`
@@ -64,12 +78,7 @@ export function messageRow(
   };
   if (images) bubble.append(images);
   if (files.length > 0) bubble.append(attachedFiles(files));
-  if (role === "agent")
-    bubble.append(
-      ...chatBlocks(text).map((item) =>
-        item.kind === "code" ? block(item, copyText) : words(block(item, copyText)),
-      ),
-    );
+  if (role === "agent") bubble.append(...markdownBlocks(text, copyText));
   else if (text.trim() !== "") bubble.append(words(element("p", "chat__p", text)));
   else if (images) bubble.classList.add("chat__bubble--pictures");
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));

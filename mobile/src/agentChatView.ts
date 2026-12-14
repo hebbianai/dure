@@ -43,13 +43,17 @@ import {
   toolStateKey,
 } from "./agentChat";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
+import { commandWithInstructions } from "../../cli/lib/contracts/conversation-summary.mjs";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
+import iconChevronRight from "./assets/icon-chevron-right.svg";
+import iconFoldVertical from "./assets/icon-fold-vertical.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import { messageRow } from "./chatMessageRow";
+import { markdownBlocks, messageRow } from "./chatMessageRow";
 import { element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type {
   AgentChatAction,
@@ -114,6 +118,48 @@ function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
   return row;
 }
 
+type ConversationSummaryItem = Extract<AgentChatItem, { kind: "conversation_summary" }>;
+
+/**
+ * Where the agent's provider summarized the conversation, as the desktop chat
+ * draws it: one quiet line saying so, whether the person ran `/compact`, and
+ * when. It opens onto the summary, below the command when that told it more
+ * than its name; with neither, it is just the line.
+ */
+function summaryRow(item: ConversationSummaryItem, copyText: CopyText): HTMLElement {
+  const line: (Node | string)[] = [
+    glyph(iconFoldVertical, 14, "agent-chat__summary-icon"),
+    element(
+      "span",
+      "agent-chat__summary-label",
+      t(item.automatic ? "agentChat.summary.automatic" : "agentChat.summary.label"),
+    ),
+  ];
+  const separator = () => element("span", "agent-chat__summary-separator", "·");
+  if (item.command) line.push(separator(), element("span", "agent-chat__summary-label", t("agentChat.summary.typed")));
+  if (item.at_ms) {
+    const time = element("time", "agent-chat__summary-time", clockTimeLabel(item.at_ms, currentLanguage()));
+    time.dateTime = new Date(item.at_ms).toISOString();
+    line.push(separator(), time);
+  }
+  const text = item.text ?? "";
+  const told = commandWithInstructions(item.command ?? undefined);
+  if (text.trim() === "" && !told) {
+    const row = element("p", "agent-chat__summary agent-chat__summary-line");
+    row.append(...line);
+    return row;
+  }
+  const summary = element("summary", "agent-chat__summary-line");
+  summary.append(...line, glyph(iconChevronRight, 12, "agent-chat__summary-chevron"));
+  const body = element("div", "agent-chat__summary-text");
+  if (told) body.append(withMessageLang(element("p", "agent-chat__summary-command", told), told));
+  body.append(...markdownBlocks(text, copyText));
+  if (item.truncated) body.append(element("p", "chat__truncated", t("agentChat.summary.truncated")));
+  const row = element("details", "agent-chat__summary");
+  row.append(summary, body);
+  return row;
+}
+
 function itemRow(item: AgentChatItem, copyText: CopyText): LogRow | undefined {
   const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify(item), draw });
   switch (item.kind) {
@@ -139,6 +185,8 @@ function itemRow(item: AgentChatItem, copyText: CopyText): LogRow | undefined {
       return row(() => element("p", "agent-chat__status-row", t(statusKey(item.state))));
     case "error":
       return row(() => element("p", "agent-chat__error-row", item.message));
+    case "conversation_summary":
+      return row(() => summaryRow(item, copyText));
     default:
       return undefined;
   }

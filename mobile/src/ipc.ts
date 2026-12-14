@@ -291,6 +291,10 @@ export type AgentChatItem =
   | { kind: "tool"; sequence: number; name: string; state: "running" | "completed" | "failed" | "canceled" | "unknown" }
   | { kind: "status"; sequence: number; state: "turn_failed" | "turn_canceled" | "session_failed" | "session_exited" | "unknown" }
   | { kind: "error"; sequence: number; message: string }
+  /** A compaction, one folded row nobody said: its Markdown (none when the provider kept it), whether the provider
+   * did it by itself, the command typed for it (whose own message it stands in for), and when (`at_ms`). */
+  | { kind: "conversation_summary"; sequence: number; text?: string; truncated?: boolean; automatic?: boolean;
+      command?: string | null; at_ms?: number | null }
   /** A kind of row a later computer sends. */
   | { kind: "unknown" };
 

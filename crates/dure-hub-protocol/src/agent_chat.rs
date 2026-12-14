@@ -200,6 +200,31 @@ pub enum AgentChatItem {
         sequence: u64,
         message: String,
     },
+    /// Where the agent's provider summarized the conversation to go on with
+    /// less of it (`dure_app::AgentConversationSummaryV1`): one folded row,
+    /// which nobody said. An older phone reads it as [`Self::Unknown`] and
+    /// leaves it out.
+    ConversationSummary {
+        sequence: u64,
+        /// The summary as Markdown; empty when the provider kept it to itself.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+        /// The text was longer than [`MAX_AGENT_CHAT_TEXT_BYTES`] and was cut.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+        /// The provider summarized by itself, as the conversation outgrew
+        /// what its model reads.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
+        /// The command the person typed for it, such as `/compact`. The row
+        /// stands in for that message, which the answer leaves out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        /// When the provider recorded it, in Unix milliseconds; absent when
+        /// it recorded no time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+    },
     /// A kind of row a later build sends.
     #[serde(other)]
     Unknown,
@@ -213,7 +238,8 @@ impl AgentChatItem {
             Self::Message { sequence, .. }
             | Self::Tool { sequence, .. }
             | Self::Status { sequence, .. }
-            | Self::Error { sequence, .. } => Some(*sequence),
+            | Self::Error { sequence, .. }
+            | Self::ConversationSummary { sequence, .. } => Some(*sequence),
             Self::Unknown => None,
         }
     }
@@ -644,6 +670,17 @@ fn bound_item(item: &mut AgentChatItem) {
         AgentChatItem::Error { message, .. } => {
             truncate_on_char_boundary(message, MAX_AGENT_CHAT_LABEL_BYTES);
         }
+        AgentChatItem::ConversationSummary {
+            text,
+            truncated,
+            command,
+            ..
+        } => {
+            *truncated |= truncate_on_char_boundary(text, MAX_AGENT_CHAT_TEXT_BYTES);
+            if let Some(command) = command {
+                truncate_on_char_boundary(command, MAX_AGENT_CHAT_LABEL_BYTES);
+            }
+        }
         AgentChatItem::Status { .. } | AgentChatItem::Unknown => {}
     }
 }
@@ -882,6 +919,72 @@ mod tests {
         assert!(!shown.history_complete);
         let encoded = serde_json::to_vec(&HubAgentChatTimelineResult::timeline(shown)).unwrap();
         assert!(encoded.len() <= 50_000);
+    }
+
+    /// A summary carries only what it knows; one whose provider said
+    /// nothing is the bare row.
+    #[test]
+    fn a_conversation_summary_uses_its_wire_names() {
+        let summary = AgentChatItem::ConversationSummary {
+            sequence: 5,
+            text: "Summary".to_string(),
+            truncated: false,
+            automatic: false,
+            command: Some("/compact keep the tests".to_string()),
+            at_ms: Some(1_765_000_000_000),
+        };
+        assert_eq!(
+            serde_json::to_value(&summary).expect("to value"),
+            serde_json::json!({"kind": "conversation_summary", "sequence": 5, "text": "Summary",
+                "command": "/compact keep the tests", "at_ms": 1_765_000_000_000_u64})
+        );
+        let bare: AgentChatItem = serde_json::from_value(
+            serde_json::json!({"kind": "conversation_summary", "sequence": 6, "automatic": true}),
+        )
+        .expect("reads");
+        assert_eq!(
+            bare,
+            AgentChatItem::ConversationSummary {
+                sequence: 6,
+                text: String::new(),
+                truncated: false,
+                automatic: true,
+                command: None,
+                at_ms: None,
+            }
+        );
+        assert_eq!(bare.sequence(), Some(6));
+    }
+
+    #[test]
+    fn a_long_summary_is_cut_and_marked() {
+        let summary = AgentChatItem::ConversationSummary {
+            sequence: 1,
+            text: "가".repeat(MAX_AGENT_CHAT_TEXT_BYTES),
+            truncated: false,
+            automatic: true,
+            command: Some(format!(
+                "/compact {}",
+                "x".repeat(MAX_AGENT_CHAT_LABEL_BYTES)
+            )),
+            at_ms: None,
+        };
+        let result = HubAgentChatTimelineResult::timeline(timeline(vec![summary]));
+        match &result.timeline.expect("a timeline").items[0] {
+            AgentChatItem::ConversationSummary {
+                text,
+                truncated,
+                command,
+                ..
+            } => {
+                assert!(*truncated);
+                assert!(text.len() <= MAX_AGENT_CHAT_TEXT_BYTES);
+                assert!(command.as_ref().is_some_and(|command| {
+                    command.len() <= MAX_AGENT_CHAT_LABEL_BYTES && command.starts_with("/compact ")
+                }));
+            }
+            other => panic!("not a summary: {other:?}"),
+        }
     }
 
     #[test]

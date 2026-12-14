@@ -622,6 +622,65 @@ fn a_message_the_agent_has_not_taken_up_crosses_as_held() {
     assert!(!timeline.turn.expect("a turn").held);
 }
 
+/// A compaction crosses as its own row, as the desktop chat draws it, and a
+/// typed `/compact` is that row rather than a message of its own
+/// (`dure_app::SummarizedPrompts`). Evidence that does not read as a summary
+/// stays on the desktop.
+#[test]
+fn a_compaction_crosses_as_its_summary_row_in_place_of_its_command() {
+    let summary = |value: Value| {
+        json!({"type": "provider_evidence", "namespace": "provider.claude",
+            "kind": "conversation_summary", "value": value})
+    };
+    let mut typed = of_prompt(
+        8,
+        "compact-c",
+        summary(json!({"markdown": "Summary:\n1. Fix the menu",
+            "trigger": "manual", "command": "/compact keep the tests"})),
+    );
+    typed["item"]["createdAtMs"] = json!(1_765_000_000_000_i64);
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(vec![
+            of_prompt(7, "compact-c", said("user", "/compact keep the tests")),
+            typed,
+            row(9, summary(json!({"markdown": "", "trigger": "auto"}))),
+            row(10, summary(json!({"markdown": "Summary", "hook": true}))),
+            of_prompt(11, "steer-d", said("user", "/compact")),
+        ])),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(
+        timeline.items[3..],
+        [
+            AgentChatItem::ConversationSummary {
+                sequence: 8,
+                text: "Summary:\n1. Fix the menu".to_string(),
+                truncated: false,
+                automatic: false,
+                command: Some("/compact keep the tests".to_string()),
+                at_ms: Some(1_765_000_000_000),
+            },
+            AgentChatItem::ConversationSummary {
+                sequence: 9,
+                text: String::new(),
+                truncated: false,
+                automatic: true,
+                command: None,
+                at_ms: Some(1),
+            },
+            AgentChatItem::Message {
+                sequence: 11,
+                role: AgentChatRole::User,
+                text: "/compact".to_string(),
+                truncated: false,
+                held: false,
+            },
+        ]
+    );
+}
+
 #[test]
 fn an_older_page_is_read_before_the_named_item_on_the_current_epoch() {
     let backend = backend(false, |_, _| unreachable!());

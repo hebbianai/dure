@@ -4,6 +4,12 @@ import { record } from "./wire-validation.mjs";
  * `AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1`). */
 const CONVERSATION_SUMMARY_EVIDENCE = "conversation_summary";
 
+/** `text` without the Unicode White_Space around it, as Rust's `str::trim`
+ * reads it: `String.prototype.trim` also drops U+FEFF and keeps U+0085. */
+function trimmed(text) {
+  return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
 /** A timeline row's body as a reader shows it: a compaction's evidence as a
  * summary of its own (`{type: "conversation_summary", markdown, trigger?,
  * command?}`, dure-app `AgentConversationSummaryV1`), any other body as it
@@ -19,7 +25,7 @@ export function readConversationSummary(body) {
     typeof markdown !== "string" ||
     Object.keys(value).some((key) => !["markdown", "trigger", "command"].includes(key)) ||
     (trigger !== undefined && trigger !== "manual" && trigger !== "auto") ||
-    (command !== undefined && (typeof command !== "string" || command.trim() === ""))
+    (command !== undefined && (typeof command !== "string" || trimmed(command) === ""))
   ) {
     return body;
   }
@@ -31,12 +37,19 @@ export function readConversationSummary(body) {
   };
 }
 
+/** `command` when the person told it more than its name, which says it all
+ * otherwise: what a summary's row opens onto above the summary. */
+export function commandWithInstructions(command) {
+  return /\S\s+\S/u.test(command ?? "") ? trimmed(command) : undefined;
+}
+
 /** Whether a row is a prompt a compaction stands for: a summary that holds
  * the command its person typed (`/compact`) is shown in place of the message
  * that is that command, under the same client message id, never after it.
  * Any other message of that id stays. `rows` are read with
  * `readConversationSummary`. The desktop chat and `dure transcript` read the
- * rule from here. */
+ * rule from here, the phone's chat from dure-app's `SummarizedPrompts`; both
+ * are held to `crates/dure-app/testdata/summarized-prompts-v1.json`. */
 export function summarizedPrompt(rows) {
   const commands = new Map();
   for (const { item } of rows) {
@@ -45,7 +58,7 @@ export function summarizedPrompt(rows) {
       item.body.command !== undefined &&
       typeof item.clientMessageId === "string"
     ) {
-      commands.set(item.clientMessageId, item.body.command.trim());
+      commands.set(item.clientMessageId, trimmed(item.body.command));
     }
   }
   return (item) =>
@@ -53,5 +66,5 @@ export function summarizedPrompt(rows) {
     item.body.type === "message" &&
     item.body.role === "user" &&
     typeof item.clientMessageId === "string" &&
-    commands.get(item.clientMessageId) === item.body.markdown.trim();
+    commands.get(item.clientMessageId) === trimmed(item.body.markdown);
 }
