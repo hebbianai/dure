@@ -70,7 +70,7 @@ fn ensure_control_dir(path: &Path, channel: &str) -> io::Result<()> {
     if channel == STABLE_CHANNEL {
         // Stable writes directly below the canonical app root. The resolver
         // never redirects this write to the legacy migration input.
-        ensure_application_home(path)?;
+        crate::app_home::ensure_app_root(path)?;
         ensure_isolated_control_dir(&path.join("channels"))?;
     } else {
         let channels_root = path
@@ -80,18 +80,10 @@ fn ensure_control_dir(path: &Path, channel: &str) -> io::Result<()> {
         let app_root = channels_root
             .parent()
             .ok_or_else(|| io::Error::other("isolated app channel has no app root"))?;
-        ensure_application_home(app_root)?;
+        crate::app_home::ensure_app_root(app_root)?;
         ensure_isolated_control_dir(channels_root)?;
         ensure_isolated_control_dir(path)?;
     }
-    Ok(())
-}
-
-/// The app root's one owner of its mode (`dure_session_runtime::application_home`):
-/// created owner-only, made owner-only when this account owns it, refused
-/// when another does, and a link left to its target.
-fn ensure_application_home(path: &Path) -> io::Result<()> {
-    dure_session_runtime::application_home::ensure_application_home(path)?;
     Ok(())
 }
 

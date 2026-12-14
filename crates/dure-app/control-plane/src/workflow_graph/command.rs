@@ -6,28 +6,14 @@ use hebbian_bounded_process::launch_umask;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
+use crate::owned_process_group::OwnedProcessGroup;
+
 const MAX_STREAM_BYTES: u64 = 16 * 1024;
 
 pub(super) struct ActionFailure {
     pub code: &'static str,
     pub uncertain: bool,
     pub outputs: Option<ActionValues>,
-}
-
-/// A process group created by this invocation, retained only for the lifetime of
-/// its Child. It contains no caller-supplied PID or discovered process identity.
-struct OwnedCommandGroup(u32);
-
-impl Drop for OwnedCommandGroup {
-    fn drop(&mut self) {
-        if let Ok(pid) = i32::try_from(self.0) {
-            // SAFETY: process_group(0) creates this owned group at spawn. Kill
-            // outstanding descendants when the command finishes or is canceled.
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
-        }
-    }
 }
 
 pub(super) async fn execute(
@@ -55,11 +41,10 @@ pub(super) async fn execute(
     let mut child = command
         .spawn()
         .map_err(|_| failure("command_spawn_failed", false))?;
-    let group = OwnedCommandGroup(
-        child
-            .id()
-            .ok_or(failure("command_identity_unavailable", true))?,
-    );
+    // Retained only for the lifetime of the Child: it kills outstanding
+    // descendants when the command finishes or is canceled.
+    let group =
+        OwnedProcessGroup::of(&child).ok_or(failure("command_identity_unavailable", true))?;
     let mut stdin = child
         .stdin
         .take()

@@ -378,6 +378,30 @@ describe("applyTranscriptAnswer", () => {
     expect(applyTranscriptAnswer(shown(withImage), withImage)).toMatchObject({ kind: "show", changed: false });
   });
 
+  it("repaints when a compaction's summary changes, and keeps one with no text as its row", () => {
+    const summary = transcriptAnswer({
+      entries: [
+        { role: "user", text: "Fix the menu" },
+        { role: "user", text: "", summary: { text: "Summary", automatic: true } },
+        { role: "user", text: "/compact keep the tests", summary: { text: "Kept" } },
+      ],
+    });
+    const previous = shown(summary);
+    const rows = chatRows(previous.entries);
+    expect(rows.map((row) => [row.text, row.summary?.automatic === true, row.summary?.command ?? null])).toEqual([
+      ["Fix the menu", false, null],
+      ["", true, null],
+      ["/compact keep the tests", false, "/compact keep the tests"],
+    ]);
+    const longer = transcriptAnswer({
+      entries: summary.entries?.map((entry, index) =>
+        index === 1 ? { ...entry, summary: { text: "Summary, longer", automatic: true } } : entry,
+      ),
+    });
+    expect(applyTranscriptAnswer(previous, longer)).toMatchObject({ kind: "show", changed: true });
+    expect(applyTranscriptAnswer(shown(longer), longer)).toMatchObject({ kind: "show", changed: false });
+  });
+
   it("falls back to the terminal for remote and non-agent sessions", () => {
     for (const code of ["remote_unsupported", "unsupported_runtime"] as const) {
       expect(

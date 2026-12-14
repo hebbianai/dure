@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PROVIDER_SIGN_IN_NEXT } from "./app-ssh-hosts.mjs";
+import { providerSignInNext } from "./app-ssh-hosts.mjs";
 import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
   HOST_FACTS_SCRIPT,
@@ -352,6 +352,6 @@ export function formatBackendInstallReport(report) {
     `  backend: ${expected.backendId}@${expected.generation}`,
     ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
-    PROVIDER_SIGN_IN_NEXT,
+    providerSignInNext(id),
   ].join("\n");
 }

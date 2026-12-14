@@ -40,6 +40,12 @@ export interface PromptPicture {
   readonly id: string;
   readonly mediaType: PictureType;
   readonly dataB64: string;
+  /**
+   * Drawn again on a canvas, which keeps nothing of the file it came from.
+   * Only such a picture is kept past the app (keptPictures.ts); a GIF or an
+   * animated WebP goes as the file's own bytes and is not.
+   */
+  readonly redrawn?: true;
 }
 
 /** Why a picture cannot go. */
@@ -103,7 +109,11 @@ interface Redrawn {
  */
 export type Redraw = (picture: Blob, edge: number, opaque: boolean) => Promise<Redrawn | undefined>;
 
-let prepared = 0;
+/** An id no picture of another run has either: a kept set is matched by its ids. */
+function pictureId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return `picture-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
 
 /**
  * Make one picture ready to go, or say why it cannot. A still picture is drawn
@@ -133,7 +143,8 @@ export async function preparePicture(picture: Blob, redraw: Redraw = redrawOnCan
   // The type is what the bytes show, whatever the encoder was asked for.
   const mediaType = pictureType(bytes);
   if (!mediaType || bytes.length === 0) return { ok: false, problem: "unreadable" };
-  return { ok: true, picture: { id: `picture-${++prepared}`, mediaType, dataB64: bytesToBase64(bytes) } };
+  const ready = { id: pictureId(), mediaType, dataB64: bytesToBase64(bytes) };
+  return { ok: true, picture: output === picture ? ready : { ...ready, redrawn: true } };
 }
 
 /** Where a picture is shown on the phone: its own bytes, with nothing to release. */

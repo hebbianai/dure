@@ -94,10 +94,10 @@ pub fn transcript_answer(
 }
 
 /// What a read after the cursor's position answers: `unchanged` when nothing
-/// appended is a message, the appended messages when they all fit one answer,
-/// and `None` when only a whole read answers — the read could not reach back
-/// to the position or names none to continue from, or holds more than one
-/// answer.
+/// appended is an entry (a message, or a compaction's summary), the appended
+/// entries when they all fit one answer, and `None` when only a whole read
+/// answers — the read could not reach back to the position or names none to
+/// continue from, or holds more than one answer.
 fn appended_answer(
     conversation: &ObservedConversation,
     cursor: &ConversationCursor,
@@ -120,9 +120,9 @@ fn appended_answer(
     HubConversationTranscriptResult::appended_within(parts, limit, max_bytes)
 }
 
-/// One read of the transcript as the phone's messages, with the cursor naming
-/// where the read ended. Tool calls, and what is no message
-/// ([`hub::conversation_entry`]), stay with the reader.
+/// One read of the transcript as the phone's messages
+/// ([`hub::conversation_entry`]), with the cursor naming where the read
+/// ended. Tool calls stay with the reader.
 fn transcript_parts(
     conversation: &ObservedConversation,
     cursor: &ConversationCursor,
@@ -140,7 +140,7 @@ fn transcript_parts(
             .transcript
             .entries
             .into_iter()
-            .filter_map(|entry| hub::conversation_entry(entry, attachments_under))
+            .map(|entry| hub::conversation_entry(entry, attachments_under))
             .collect(),
         final_response: page.transcript.final_response,
         history_complete: page.transcript.history_complete,

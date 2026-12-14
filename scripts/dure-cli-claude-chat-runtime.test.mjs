@@ -48,10 +48,9 @@ function payload(provision) {
     path.join(sdkRoot, "package.json"),
     JSON.stringify({ version: SDK_VERSION, claudeCodeVersion: CLAUDE_CODE_VERSION }),
   );
-  fs.copyFileSync(
-    path.join(DRIVER_SOURCE, "claude-runtime-artifact.mjs"),
-    path.join(driverRoot, "claude-runtime-artifact.mjs"),
-  );
+  for (const name of ["claude-runtime-artifact.mjs", "program-launch.mjs"]) {
+    fs.copyFileSync(path.join(DRIVER_SOURCE, name), path.join(driverRoot, name));
+  }
   fs.writeFileSync(
     path.join(driverRoot, "sdk-runtime.mjs"),
     `import { claudeRuntimeTarget } from "./claude-runtime-artifact.mjs";

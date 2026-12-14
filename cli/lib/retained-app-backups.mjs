@@ -10,7 +10,7 @@
 // cut off from their executables. Nothing is deleted; an explicit rollback
 // copies a backup back to /Applications/Dure.app.
 
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./program-launch.mjs";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import {

@@ -670,7 +670,7 @@ kept. The branch always stays, and a wake restores a removed worktree at its pat
 A schedule occurrence starts on the provider's chat runtime when the provider
 has one on the backend's host, like a new agent under the app's Chat default;
 otherwise it is a terminal session, which needs the Dure app on that host
-unless the provider is Claude. A
+unless the provider is Claude or Codex. A
 chat-runtime occurrence has no terminal Session: `dure schedule runs` names the
 `dure runs show <operation-id>` command, and `dure transcript <agent-id>` reads
 it, and `dure schedule runs` shows whether its turn is working, idle, waiting on
@@ -1235,8 +1235,10 @@ first leaves it unknown (`wait_message_turn_ended`). A Chat agent the app lists
 takes `--track` the same way, through the backend the app's list places it on.
 
 Every `dure send` starts terminal and chat input with a header the CLI builds
-from the Session it runs in: `[dure send · from AGENT]` inside a registered
-Agent's managed Session, `[dure send · unregistered]` otherwise. There is no way
+from the Agent it runs for: `[dure send · from AGENT]` in an Agent's managed
+Session or a Chat agent's tool shell, `[dure send · unregistered]` otherwise.
+AGENT is the name the app's Agent list shows or, where no app lists Agents, the
+name of the Run that started the Agent, when its backend has one. There is no way
 to turn it off. `--from NAME` adds a self-chosen ` · label NAME` inside it, for
 example when a script or a bot on another machine sends on someone's behalf. A
 `--track` message carries the header as its title and keeps its body exact. A

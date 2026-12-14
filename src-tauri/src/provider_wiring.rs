@@ -133,7 +133,7 @@ pub fn provider_wiring_file(
             let name = if kind == "claudeManagedSettings" {
                 "managed-claude-settings.json"
             } else {
-                "managed-codex-notify.sh"
+                dure_app::CODEX_NOTIFY_SCRIPT_FILE_V1
             };
             wiring_file(channel.control_dir.join(name))
         }

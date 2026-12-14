@@ -90,6 +90,7 @@ mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
 mod orchestration_wake_inspection;
+mod owned_process_group;
 mod owner_write_access;
 mod phone_hub;
 pub mod pi_connection_driver;
@@ -105,6 +106,7 @@ pub mod provider_credential_profile;
 mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
+mod provider_sign_in;
 mod slack_connector;
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
@@ -4058,6 +4060,10 @@ async fn dispatch_authorized(
         | "provider_launch_defaults.put"
         | "provider_credential_profile.register"
         | "provider_credential_profile.select"
+        | provider_sign_in::START_OPERATION
+        | provider_sign_in::READ_OPERATION
+        | provider_sign_in::ANSWER_OPERATION
+        | provider_sign_in::CANCEL_OPERATION
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

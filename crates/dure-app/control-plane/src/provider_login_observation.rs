@@ -15,9 +15,9 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 /// The Claude statusLine collector writes one cache per profile directory
-/// under the platform home, keyed by that directory's name ("default" for the
-/// provider's own login), as the app's account usage meter reads it.
-const CLAUDE_USAGE_CACHE: &str = ".dure/usage/claude-rate-limits";
+/// in the application home, keyed by that directory's name ("default" for
+/// the provider's own login), as the app's account usage meter reads it.
+const CLAUDE_USAGE_CACHE: &str = "usage/claude-rate-limits";
 /// The app's account usage check keeps each provider's latest readings by
 /// account ID in the application home, beside `accounts/`: Claude's from the
 /// account usage request, Codex's from App Server.
@@ -267,7 +267,7 @@ pub(crate) fn observe(
                 .and_then(|key| {
                     read_json(
                         &location
-                            .platform_home
+                            .application_home
                             .join(CLAUDE_USAGE_CACHE)
                             .join(format!("{key}.json")),
                         MAX_USAGE_CACHE_BYTES,
