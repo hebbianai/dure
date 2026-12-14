@@ -707,6 +707,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         projects_catalog_path,
         home: options.home.clone(),
         consent_asking: crate::client_link::ConsentAsking::of_this_platform(),
+        consent_keys: crate::client_link::ConsentKeys::of_this_build(&root),
         store,
         credential_profiles,
         structured_runtimes,

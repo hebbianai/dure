@@ -11,10 +11,11 @@ const perfSource = readFileSync(
   "utf8",
 );
 
-function loadMock() {
+function loadMock({ window = {}, ...page } = {}) {
   const sandbox = {
     atob,
-    window: {},
+    window,
+    ...page,
   };
   runInNewContext(mockSource, sandbox);
   return sandbox.window.__TAURI_INTERNALS__;
@@ -67,5 +68,27 @@ describe("frontend performance Tauri mock contracts", () => {
     ).resolves.toHaveProperty("byteLength", 631);
     expect(perfSource).toContain('dock.openTerminalPanel(id, { kind: "local" })');
     expect(perfSource).not.toContain("openLegacyLocalTerminalOn");
+  });
+});
+
+describe("Tauri stand-in in a plain browser", () => {
+  test("answers as the frontend build of the page that loaded it", async () => {
+    const tauri = loadMock({
+      document: { currentScript: { dataset: { buildId: "0.2.124+abc" } } },
+    });
+
+    await expect(tauri.invoke("app_caps")).resolves.toMatchObject({ buildId: "0.2.124+abc" });
+  });
+
+  test("keeps its own build when injected by a harness", async () => {
+    await expect(loadMock().invoke("app_caps")).resolves.toMatchObject({
+      buildId: "perf-mock-build",
+    });
+  });
+
+  test("leaves the bridge of a real Tauri window alone", () => {
+    const bridge = { invoke: () => Promise.resolve("native") };
+
+    expect(loadMock({ window: { __TAURI_INTERNALS__: bridge } })).toBe(bridge);
   });
 });

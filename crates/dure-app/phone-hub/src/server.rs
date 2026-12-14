@@ -951,7 +951,7 @@ pub struct LocalSessions {
 const CHAT_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long a list waits for one remote box, when its own time allows.
-const REMOTE_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const REMOTE_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// How long a list waits for the host to name the agents no seat names.
 const UNPLACED_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
