@@ -18,6 +18,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 }));
 
 import { ProvidersPage } from "@/components/settings/ProvidersPage";
+import { availableProviders } from "@/lib/agents/agentInstalls";
 import { accountProviders } from "@/lib/agents/providers";
 import { useStore } from "@/store";
 import { PROVIDERS, type Provider } from "@/types";
@@ -42,7 +43,7 @@ describe("ProvidersPage 열거", () => {
 		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
 		expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy();
 		// core 셋은 감지와 무관하게 항상 실린다.
-		for (const provider of accountProviders()) {
+		for (const provider of accountProviders().filter((id) => PROVIDERS[id].core)) {
 			expect(screen.getByText(PROVIDERS[provider].label)).toBeTruthy();
 		}
 		// 설치가 감지되지 않은 비-core는 싣지 않는다.
@@ -67,7 +68,7 @@ describe("ProvidersPage 능력 표", () => {
 		setInstalled([]);
 		render(<ProvidersPage />);
 		await waitFor(() => expect(screen.getAllByText("이 앱이 쓸 수 있는 것").length).toBeGreaterThan(0));
-		expect(screen.getAllByText("이 앱이 쓸 수 있는 것")).toHaveLength(accountProviders().length);
+		expect(screen.getAllByText("이 앱이 쓸 수 있는 것")).toHaveLength(availableProviders().length);
 	});
 
 	it("지원하는 능력은 그것을 수행하는 명령을 함께 보여준다", async () => {

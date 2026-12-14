@@ -48,6 +48,7 @@ import {
 	openProviderSignIn,
 } from "@/lib/agents/providerSignIn";
 import {
+	accountProviders,
 	accountThroughDureFolderName,
 	providerAccountDirectoryName,
 	supportsAccounts,
@@ -438,7 +439,21 @@ export function AccountsPage({
 	// "인식이 안 된다"로 읽힌다. useAvailableProviders는 core 셋을 항상 포함하고
 	// 나머지는 설치가 감지된 것만 주므로, 계정을 가진 제공업체가 감지 실패로
 	// 사라지는 경우도 없다(계정을 가질 수 있는 셋이 곧 core 셋이다).
-	const providers = useAvailableProviders();
+	const available = useAvailableProviders();
+	// A provider whose accounts exist stays listed when it isn't detected or
+	// offered in this interface mode: this page alone renames, switches and
+	// removes them.
+	const providers = useMemo(
+		() => [
+			...available,
+			...accountProviders().filter(
+				(provider) =>
+					!available.includes(provider) &&
+					accounts.some((account) => account.provider === provider),
+			),
+		],
+		[available, accounts],
+	);
 	const [adding, setAdding] = useState<Provider | null>(
 		recovery?.provider ??
 			(initialAddingProvider && supportsAccounts(initialAddingProvider)
