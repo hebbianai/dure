@@ -3,14 +3,17 @@
 // again every few seconds so a forward's failure shows while it is open.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-	closeRemotePortForward,
 	listRemotePorts,
-	openRemotePortForward,
 	remotePortForwards,
 	remotePortsSupported,
 } from "@/lib/ipc/remotePorts";
 import { prepareTrustedSshTarget } from "@/lib/ipc/sessions";
 import { errorMessage } from "@/lib/payloadGuards";
+import {
+	forwardRemotePort,
+	reopenSavedPortForwards,
+	stopRemotePortForward,
+} from "@/lib/ssh/remotePortForwardLifecycle";
 import {
 	type RemoteListeningPortV1,
 	type RemotePortForwardV1,
@@ -60,6 +63,11 @@ export function useRemotePorts(hostId: string) {
 	const refresh = useCallback(async () => {
 		const asked = ++listed.current;
 		setRefreshing(true);
+		// A kept forward the launch could not open opens with the listing,
+		// whose own failure then says why.
+		await reopenSavedPortForwards(hostId).catch((error) =>
+			console.error("[remote port forwards]", error),
+		);
 		try {
 			const receipt = await listRemotePorts(await target());
 			if (asked === listed.current) {
@@ -73,7 +81,7 @@ export function useRemotePorts(hostId: string) {
 			if (asked === listed.current) setRefreshing(false);
 		}
 		await readForwards();
-	}, [readForwards, target]);
+	}, [hostId, readForwards, target]);
 
 	useEffect(() => {
 		void refresh();
@@ -124,15 +132,15 @@ export function useRemotePorts(hostId: string) {
 		actionErrors,
 		refresh,
 		forward: (row: RemotePortRow) =>
-			act(row.port, "ssh.ports.forwardFailed", async () =>
-				openRemotePortForward(await target(), {
-					port: row.port,
-					forwardAddress: row.forwardAddress,
+			act(row.port, "ssh.ports.forwardFailed", () =>
+				forwardRemotePort(hostId, {
+					remotePort: row.port,
+					remoteAddress: row.forwardAddress,
 				}),
 			),
 		stop: (row: RemotePortRow) =>
 			act(row.port, "ssh.ports.stopFailed", () =>
-				closeRemotePortForward(hostId, row.port),
+				stopRemotePortForward(hostId, row.port),
 			),
 	};
 }

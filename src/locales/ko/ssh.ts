@@ -125,7 +125,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.keepsRemoteData": "원격 폴더와 워크트리는 삭제하지 않습니다.",
 	"ssh.ports.menu": "포트…",
 	"ssh.ports.title": "{name}의 포트",
-	"ssh.ports.description": "그곳에서 내 프로세스가 열어 둔 포트입니다. 포트를 포워딩하면 이 컴퓨터에서 열 수 있습니다.",
+	"ssh.ports.description": "그곳에서 내 프로세스가 열어 둔 포트입니다. 포워딩한 포트는 이 컴퓨터에서 열리고, 중지할 때까지 시작할 때마다 다시 열립니다.",
 	"ssh.ports.loading": "포트를 읽는 중…",
 	"ssh.ports.empty": "지금 그곳에서 내 프로세스가 열어 둔 포트가 없습니다.",
 	"ssh.ports.listFailed": "포트를 읽지 못했습니다: {message}",
