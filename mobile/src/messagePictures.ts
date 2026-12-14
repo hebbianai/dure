@@ -7,7 +7,7 @@
 
 import type { ChatImages } from "./chatImagesView";
 import { localPictures, pictureStrip } from "./composerPictures";
-import type { ConversationImage } from "./ipc";
+import type { ConversationImage } from "./conversationEntryWire";
 import type { HeldFiles } from "./sentPictures";
 
 export function messagePictures(

@@ -87,16 +87,16 @@ import {
   saveReturnedDraft,
   settleDelivery,
 } from "./chatQueue";
+import { chatLogRow } from "./chatLogRow";
 import { messageRow } from "./chatMessageRow";
 import { attentionNoticeText, type ComposerNote, FALLBACK_TEXT, noteText, WAIT_TEXT } from "./chatCopy";
 import { createComposerPictures, pictureStrip } from "./composerPictures";
 import { agentDot, element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
-import { messagePictures, picturesKey } from "./messagePictures";
 import type { PromptPicture } from "./promptPictures";
 import { createRequestPresses } from "./requestPress";
-import { heldPictures, holdSentPictures } from "./sentPictures";
+import { holdSentPictures } from "./sentPictures";
 import type {
   AgentPromptAnswer,
   ConversationCursor,
@@ -341,6 +341,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const images = createChatImages({ ask: options.readImage, root: frame.scroll, holdBack: options.holdBack });
 
+  const openedSummaries = new Set<string>();
   // An appended message adds its row and, with the window full, takes the
   // oldest off the front; every other row stays as drawn, images and all.
   const paintRows = () =>
@@ -348,22 +349,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
       older.hidden = !transcript || transcript.historyComplete;
       const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
       frame.showRows(
-        chatRows(transcript?.entries ?? []).map((row) => {
-          // Pictures this phone sent show while it holds them; other files by name.
-          const files = heldPictures(row.files);
-          return {
-            key: JSON.stringify([row.role, row.text, row.truncated, picturesKey(conversationId, row.images, files)]),
-            draw: () =>
-              messageRow(
-                row.role,
-                row.text,
-                row.truncated,
-                options.copyText,
-                messagePictures(images, conversationId, row.images, files),
-                files.others,
-              ),
-          };
-        }),
+        chatRows(transcript?.entries ?? []).map((row) =>
+          chatLogRow(row, { copyText: options.copyText, images, conversationId, opened: openedSummaries }),
+        ),
       );
       images.prune();
     });

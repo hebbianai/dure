@@ -10,10 +10,8 @@ import type { ServerEntry } from "./servers";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { AgentChatItem } from "./agentChatItemWire";
+import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
-import type { ConversationImage } from "./conversationImage";
-
-export type { ConversationImage };
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -182,21 +180,6 @@ export type ConversationRefusal =
   | "probe_timeout"
   | "unavailable"
   | "unknown";
-
-/** One message of an agent's conversation, oldest first. */
-export interface ConversationEntry {
-  role: "user" | "agent";
-  text: string;
-  /** The computer cut a very long message. */
-  truncated?: boolean;
-  /**
-   * The images the person attached, by their place in the transcript. Only a
-   * computer that answers `hubConversationImage` names them.
-   */
-  images?: ConversationImage[];
-  /** The pictures the person attached as files, by their reference line's place (#1749). */
-  attachments?: Pick<ConversationImage, "record" | "index">[];
-}
 
 /** Rust `HubConversationImageResult`. */
 export interface ConversationImageAnswer {

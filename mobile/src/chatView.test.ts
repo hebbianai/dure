@@ -8,9 +8,9 @@ import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
+import type { ConversationImage } from "./conversationEntryWire";
 import type {
   AgentPromptAnswer,
-  ConversationImage,
   ConversationImageAnswer,
   ConversationTranscriptAnswer,
   WatchNotice,
@@ -370,6 +370,27 @@ describe("the chat view", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].classList.contains("chat__row--user")).toBe(true);
     expect(rows[1].querySelector("pre.chat__code")?.textContent).toBe("ok 12");
+  });
+
+  it("draws a compaction as the folded summary row, the typed command inside it", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () => ({
+        ...TRANSCRIPT,
+        entries: [
+          { role: "user" as const, text: "Run the tests" },
+          { role: "user" as const, text: "", summary: { text: "Kept going", automatic: true } },
+          { role: "user" as const, text: "/compact keep the tests", summary: { text: "**Request**\n- Fix the menu" } },
+        ],
+      })),
+    });
+    controller?.setVisible(true);
+    await flush();
+    expect(container.querySelectorAll(".chat__row")).toHaveLength(1);
+    const [automatic, typed] = container.querySelectorAll<HTMLDetailsElement>("details.chat__summary");
+    expect(automatic?.querySelector("summary")?.textContent?.trim()).toBe(t("chat.summary.automatic"));
+    expect(typed?.querySelector("summary")?.textContent).toContain(t("chat.summary.typed"));
+    expect(typed?.querySelector(".chat__summary-command")?.textContent).toBe("/compact keep the tests");
+    expect(typed?.querySelector("strong")?.textContent).toBe("Request");
   });
 
   it("gives each code block in the agent's answer a copy button, and inline code none", async () => {

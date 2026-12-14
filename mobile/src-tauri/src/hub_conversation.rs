@@ -1036,6 +1036,7 @@ mod tests {
                     truncated: false,
                     images: Vec::new(),
                     attachments: Vec::new(),
+                    summary: None,
                 }],
                 final_response: None,
                 history_complete: true,

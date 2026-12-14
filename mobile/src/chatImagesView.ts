@@ -21,7 +21,7 @@ import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import { fileChip } from "./fileChip";
 import { type ImageViewer, openImageViewer } from "./imageViewer";
-import type { ConversationImage } from "./ipc";
+import type { ConversationImage } from "./conversationEntryWire";
 
 export interface ChatImagesOptions {
   /** How the chat asks the computer or server for an image. */

@@ -65,6 +65,8 @@ let prompt = "";
 // sent then waits on the phone, `&draft=<text>` types text into the field
 // without sending it, and `&say=<text>` types and sends text after the
 // agent's first message, or after the error when the turn fails.
+// `&compacted` puts two compactions before the turn, and `&summary-open`
+// opens the last one's row once the turn's steps have run.
 // `&attach=<n>` pastes n synthetic pictures into the field, made ready as the
 // app makes them (and sent by `&say`); `&pictures=unavailable` is a computer
 // that takes none; `&history-pictures` puts earlier messages with attached
@@ -81,6 +83,7 @@ const chatFixture = createChatFixture({
 	held: Number(query.get("held") ?? 0),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
+	compacted: query.has("compacted"),
 	historyPictures: query.has("history-pictures")
 		? ((["shown", "missing"] as const).find((kind) => kind === query.get("history-pictures")) ?? "named")
 		: undefined,
@@ -251,6 +254,17 @@ if (view === "chat" && query.has("work-open")) {
 		if (rows) rows.scrollTop = rows.scrollHeight;
 	};
 	openWork();
+}
+if (view === "chat" && query.has("summary-open")) {
+	// Once the turn's steps have run, so following the newest row no longer
+	// moves the log.
+	setTimeout(() => {
+		const rows = document.querySelectorAll<HTMLDetailsElement>("details.chat__summary");
+		const row = rows[rows.length - 1];
+		if (!row) return;
+		row.open = true;
+		row.scrollIntoView({ block: "start" });
+	}, Number(query.get("step") ?? 2_500) * 8);
 }
 const draft = query.get("draft");
 if (view === "chat" && draft !== null) {

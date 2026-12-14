@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createChatImages } from "./chatImagesView";
 import { t } from "./i18n";
-import type { ConversationImage } from "./ipc";
+import type { ConversationImage } from "./conversationEntryWire";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 

@@ -13,7 +13,8 @@
  */
 
 import { withoutImageTokens } from "@/lib/agents/chat/imagePresentation";
-import type { ConversationImage, ConversationImageAnswer } from "./ipc";
+import type { ConversationImage } from "./conversationEntryWire";
+import type { ConversationImageAnswer } from "./ipc";
 
 /** The largest image the computer sends, decoded (`MAX_CONVERSATION_IMAGE_BYTES`). */
 export const MAX_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;

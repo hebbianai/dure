@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatImages } from "./chatImagesView";
-import type { ConversationImage } from "./ipc";
+import type { ConversationImage } from "./conversationEntryWire";
 import { messagePictures, picturesKey } from "./messagePictures";
 import type { PromptPicture } from "./promptPictures";
 import type { HeldFiles } from "./sentPictures";

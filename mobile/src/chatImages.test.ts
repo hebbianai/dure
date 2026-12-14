@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { askable, askByRecord, createImageReads, MAX_CHAT_IMAGE_BYTES, presentImages } from "./chatImages";
-import type { ConversationImage, ConversationImageAnswer } from "./ipc";
+import type { ConversationImage } from "./conversationEntryWire";
+import type { ConversationImageAnswer } from "./ipc";
 
 function image(index: number, overrides: Partial<ConversationImage> = {}): ConversationImage {
   return {

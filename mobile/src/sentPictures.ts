@@ -6,7 +6,7 @@
  */
 
 import type { ChatFile } from "./chat";
-import type { ConversationImage } from "./ipc";
+import type { ConversationImage } from "./conversationEntryWire";
 import type { PromptPicture } from "./promptPictures";
 
 /** The most held, in base64 characters: the last few messages' worth, however large each is. */

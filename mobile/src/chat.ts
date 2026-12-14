@@ -11,6 +11,7 @@
  * DOM or a computer; `chatView.ts` draws it.
  */
 
+import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
@@ -20,12 +21,11 @@ import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
 import { isCommandError } from "./commandError";
+import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
 import { t } from "./i18n";
 import type {
   AgentPromptAnswer,
   ConversationCursor,
-  ConversationEntry,
-  ConversationImage,
   ConversationRefusal,
   ConversationTranscriptAnswer,
   HubProbeSession,
@@ -239,7 +239,8 @@ function sameEntries(
       entry.role === right[index].role &&
       entry.text === right[index].text &&
       Boolean(entry.truncated) === Boolean(right[index].truncated) &&
-      JSON.stringify(entry.images ?? []) === JSON.stringify(right[index].images ?? []),
+      JSON.stringify(entry.images ?? []) === JSON.stringify(right[index].images ?? []) &&
+      JSON.stringify(entry.summary ?? null) === JSON.stringify(right[index].summary ?? null),
   );
 }
 
@@ -440,6 +441,8 @@ export function sentPromptSettled(sent: SentPrompt, transcript: ChatTranscript):
 
 /** One message as the chat lists it. */
 export interface ChatRow {
+  /** A compaction, drawn as its folded row (`chatSummaryRow.ts`) instead of the rest. */
+  readonly summary?: ChatSummary;
   readonly role: "user" | "agent";
   readonly text: string;
   readonly truncated: boolean;
@@ -513,23 +516,28 @@ export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): 
 }
 
 /**
- * Entries become rows one for one; empty messages are left out. A person's
- * message shows the images it names in place of their `[Image #N]` tokens
- * (`presentImages`), and lists the files a composer attached by path, whose
- * reference lines leave its text (`splitPromptAttachments`, the computer's
- * own rule). A file the computer names as a picture it shows carries it;
- * any other shows by name.
+ * Entries become rows one for one; empty messages are left out. A compaction
+ * is a row whatever its text, which is then the command the person typed for
+ * it (`ConversationEntry::summary`). A person's message shows the images it
+ * names in place of their `[Image #N]` tokens (`presentImages`), and lists
+ * the files a composer attached by path, whose reference lines leave its
+ * text (`splitPromptAttachments`, the computer's own rule). A file the
+ * computer names as a picture it shows carries it; any other shows by name.
  */
 export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
   return entries
     .map((entry): ChatRow => {
       const truncated = entry.truncated === true;
+      if (entry.summary) {
+        const command = entry.text.trim() === "" ? null : entry.text;
+        return { summary: { ...entry.summary, command }, role: "user", text: entry.text, truncated, images: [], files: [] };
+      }
       if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
       const { body, attachments } = splitPromptAttachments(entry.text);
       const { text, images } = presentImages(body, entry.images);
       return { role: "user", text, truncated, images, files: attachedFiles(attachments, entry.attachments) };
     })
-    .filter((row) => row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
+    .filter((row) => row.summary || row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
 }
 
 /** A send now goes straight to the agent rather than into the queue. */
