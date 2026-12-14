@@ -7,6 +7,7 @@ import {
   PUBLIC_CI_JOB_NAMES,
 } from "./fixtures/public-release-cli.mjs";
 import { RELEASE_CARGO_INVENTORY_PATH } from "./lib/release-candidate.mjs";
+import { PRE_0_2_94_READER_CAPABILITIES } from "./lib/release-notes.mjs";
 
 const script = path.resolve("scripts/release-public.mjs"),
   roots = [];
@@ -1007,6 +1008,51 @@ test.each(["version", "stage"])("refuses a non-admin rerun of privileged %s", (c
   expect(result.stderr).toContain("release_admin_required");
   expect(value.git("rev-parse", "HEAD")).toBe(command === "stage" ? value.tagSha : value.sourceSha);
   expect(writes(value)).toEqual([]);
+});
+
+describe("compatibility notes", () => {
+  const capabilitiesNote =
+    "Compatibility:\n- An agent session or app older than 0.2.94 stops reaching this backend until it is restarted or updated.\n\n" +
+    "Full release regression completed.";
+  const tags = (...versions) => versions.map((version) => ({ ref: `refs/tags/v${version}` }));
+  const published = (version, sourceSha) => ({
+    tag_name: `v${version}`,
+    draft: false,
+    body: `<!-- dure-release-v2 ${JSON.stringify({
+      runId: "4100",
+      sourceRef: "main",
+      workflowSha: sourceSha,
+      sourceSha,
+      tagSha: "c".repeat(40),
+      verification: "full",
+    })} -->`,
+  });
+
+  test("the first release whose source advertises more than readers before 0.2.94 accept says so", () => {
+    const value = fixture({ capabilities: PRE_0_2_94_READER_CAPABILITIES + 1 });
+    success(stage(value));
+    expect(value.state().release.body).toContain(capabilitiesNote);
+  });
+
+  test("a release does not repeat what the previous published release said", () => {
+    const value = fixture({ capabilities: PRE_0_2_94_READER_CAPABILITIES + 1 });
+    value.change({
+      routes: {
+        "repos/hebbianai/dure/git/matching-refs/tags/v": tags("0.2.29", "0.2.28", "0.2.27"),
+        // Reserved by a run that never published it: the release before it counts.
+        "repos/hebbianai/dure/releases/tags/v0.2.28": 404,
+        "repos/hebbianai/dure/releases/tags/v0.2.27": published("0.2.27", value.sourceSha),
+      },
+    });
+    success(stage(value));
+    expect(value.state().release.body).not.toContain("Compatibility:");
+  });
+
+  test("a release whose source stays within every older reader's limit says nothing", () => {
+    const value = fixture();
+    success(stage(value));
+    expect(value.state().release.body).not.toContain("Compatibility:");
+  });
 });
 
 const stageWithLinux = (value) =>

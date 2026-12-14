@@ -13,6 +13,7 @@ import {
   planBetaMetadataUpdate,
 } from "./lib/beta-release-metadata.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { draftReleaseNotes } from "./lib/release-notes.mjs";
 import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
 import {
   RELEASE_CANDIDATE_FILES,
@@ -591,20 +592,11 @@ function stage() {
       })
     : macosDirectory;
   const { assets, linux } = inspectReleaseFiles(directory, tag, publicKey);
-  const notice =
-    verification === "full"
-      ? "Full release regression completed."
-      : "Full regression is DEFERRED for this emergency 0.2.x beta; no full-suite success is claimed. Focused and packaged checks do not certify every provider, platform or previously reported incident.";
-  const platforms = linux
-    ? "macOS Apple Silicon and Linux (x86_64, arm64)"
-    : "macOS Apple Silicon";
-  const signing = linux
-    ? "The macOS app is Developer ID signed, notarized and stapled. The Linux AppImage and Debian packages carry the same updater signature as the macOS archive; they are not signed by a Linux distribution."
-    : "Developer ID signed; the app is notarized and stapled.";
-  const notes = `Dure ${tag} Public Beta for ${platforms}.\n\nBasic and Beta interfaces. ${signing} Installation and restart require your explicit action.\n\n${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
-  releaseProvenance({ body: notes, tag_name: tag });
   let current = release(tag);
   if (!current) {
+    const read = (route) => api(route, { absent: true });
+    const notes = draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification, linux, read, env: environment });
+    releaseProvenance({ body: notes, tag_name: tag });
     try {
       gh(
         "release",
