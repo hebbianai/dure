@@ -1,25 +1,50 @@
 // Team chat alerts over one window's team client store: the notifier fed by
 // the store's watch, with the app's notification preferences, the views
 // every window says it shows, and the one window that sends app-wide alerts.
-// Every full window runs it; only that window sends.
+// Every full window runs it; only that window sends, and only it catches
+// up on what came while the app was closed and keeps this computer's marks.
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
-import { senderName } from "@/lib/team/chatAlerts";
+import { startChatAlertCatchUp } from "@/lib/team/chatAlertCatchUp";
+import {
+	pruneAlertMarks,
+	readAlertMarks,
+	writeAlertMarks,
+} from "@/lib/team/chatAlertMarks";
 import { createChatAlertNotifier } from "@/lib/team/chatAlertNotifier";
+import { senderName } from "@/lib/team/chatAlerts";
 import { listenChatViews, windowChatViews } from "@/lib/team/chatViews";
+import { isPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
+import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 
-export function installChatAlerts(store: TeamClientStore): () => void {
+/** Whether team chat was off in this window since its alerts last ran. */
+let offMeanwhile = false;
+
+export function installChatAlerts(
+	store: TeamClientStore,
+	client: Pick<TeamClient, "query">,
+): () => void {
+	// Off, nothing alerts. On again, nothing from before or meanwhile
+	// alerts (#1853): the first catch-up only marks.
+	if (isPausedTeamClient(client)) {
+		offMeanwhile = true;
+		return () => {};
+	}
+	const marksFirst = offMeanwhile;
+	offMeanwhile = false;
 	const stopViews = listenChatViews(windowChatViews);
+	const wanted = () => {
+		const prefs = notifyPrefs();
+		return prefs.enabled && prefs.teamMessages;
+	};
+	const sends = () => isAlertingWindow().catch(() => false);
 	const notifier = createChatAlertNotifier({
-		wanted: () => {
-			const prefs = notifyPrefs();
-			return prefs.enabled && prefs.teamMessages;
-		},
+		wanted,
 		inView: (place) =>
 			notifyPrefs().suppressWhenVisible && windowChatViews.shows(place),
-		sends: () => isAlertingWindow().catch(() => false),
+		sends,
 		notify: ({ title, body, eventId, opens }) =>
 			systemNotify(title, body, {
 				eventId,
@@ -34,11 +59,33 @@ export function installChatAlerts(store: TeamClientStore): () => void {
 			senderName(store.getState().workspaces.get(organization), author),
 		readPeople: (organization) => void store.readPeople(organization),
 		workspace: (organization) => store.getState().workspaces.get(organization),
+		keep: (organization, { marks, alerted }) => {
+			const state = store.getState().workspaces.get(organization);
+			if (!state) return;
+			// Marks only against a list that is there: none would let them go.
+			writeAlertMarks(
+				organization,
+				{ ...(state.listed.size > 0 ? { marks } : {}), alerted },
+				state.listed.keys(),
+			);
+		},
 	});
 	const stopWatched = store.observeWatched(notifier.observe);
 	const stopHeld = store.subscribe(notifier.recheck);
+	const stopCatchUp = startChatAlertCatchUp({
+		state: store.getState,
+		subscribe: store.subscribe,
+		query: (organization, query) => client.query(organization, query),
+		sends,
+		wanted,
+		stored: (organization) => readAlertMarks(organization),
+		prune: (joined) => pruneAlertMarks(joined),
+		marksFirst,
+		notifier,
+	});
 	return () => {
 		stopViews();
+		stopCatchUp();
 		stopWatched();
 		stopHeld();
 		notifier.stop();
