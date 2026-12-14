@@ -98,6 +98,7 @@
 		4EC776D859E0A96940624EEA /* bindings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bindings.h; sourceTree = "<group>"; };
 		50660470EE7FE09B458F016C /* pairing.rs */ = {isa = PBXFileReference; path = pairing.rs; sourceTree = "<group>"; };
 		506DCA907D3FF020DBBE7305 /* NotificationService.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A1C0FD3E6B24C9A8D7E2F10 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		6D1768370392D70D20F5FCAF /* attach.rs */ = {isa = PBXFileReference; path = attach.rs; sourceTree = "<group>"; };
 		6EBDC78B4BB97FD63775A544 /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
 		713FE02827E9CD010603D096 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
@@ -273,6 +274,7 @@
 				9E11EA2A17FD39F9A236123F /* assets */,
 				FBE4AFB9266BD073776CE310 /* Assets.xcassets */,
 				206A94E45BCC2D3B7856CB42 /* LaunchScreen.storyboard */,
+				5A1C0FD3E6B24C9A8D7E2F10 /* Signing.xcconfig */,
 				5171EFB49D685D6A29AF0161 /* Externals */,
 				D0AA910756604210AB39681A /* dure-mobile_iOS */,
 				8FD406FA1B6FC772C28B58DC /* NotificationService */,
@@ -344,7 +346,7 @@
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
 					9F4682EA7C36D4B038E27F9B = {
-						DevelopmentTeam = 8L5WFHS4F9;
+						DevelopmentTeam = "$(DURE_DEVELOPMENT_TEAM)";
 					};
 					E78B6F680F81C0FE93CC1DBC = {
 						DevelopmentTeam = 8L5WFHS4F9;
@@ -529,7 +531,7 @@
 					arm64,
 				);
 				CODE_SIGN_ENTITLEMENTS = NotificationService/NotificationService.entitlements;
-				DEVELOPMENT_TEAM = 8L5WFHS4F9;
+				DEVELOPMENT_TEAM = "$(DURE_DEVELOPMENT_TEAM)";
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -544,7 +546,7 @@
 				);
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
-				PRODUCT_BUNDLE_IDENTIFIER = dev.hebbian.ide.mobile.NotificationService;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(DURE_BUNDLE_IDENTIFIER).NotificationService";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = 1;
 				VALID_ARCHS = arm64;
@@ -553,6 +555,7 @@
 		};
 		B4B044AFB520C46A333B92BC /* debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A1C0FD3E6B24C9A8D7E2F10 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -654,7 +657,7 @@
 					arm64,
 				);
 				CODE_SIGN_ENTITLEMENTS = NotificationService/NotificationService.entitlements;
-				DEVELOPMENT_TEAM = 8L5WFHS4F9;
+				DEVELOPMENT_TEAM = "$(DURE_DEVELOPMENT_TEAM)";
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -669,7 +672,7 @@
 				);
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
-				PRODUCT_BUNDLE_IDENTIFIER = dev.hebbian.ide.mobile.NotificationService;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(DURE_BUNDLE_IDENTIFIER).NotificationService";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = 1;
 				VALID_ARCHS = arm64;
@@ -678,6 +681,7 @@
 		};
 		F013BD7D0AB973D259020FAD /* release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A1C0FD3E6B24C9A8D7E2F10 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
