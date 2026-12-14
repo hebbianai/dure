@@ -334,32 +334,22 @@ export function ChatComposer({
 				return;
 			}
 			setAttachmentError(null);
-			// While a turn runs, steer at the next provider boundary. Providers
-			// without a steering channel fall back to the conversation service queue.
-			if (activeSession.sending || activeSession.activeTurn) {
-				setDraft("");
-				clearAttachments();
-				try {
-					await activeSession.steerOrQueue(input);
-					if (binding) track("message_sent", { provider: binding.providerId });
-				} catch (cause) {
-					if (authorityRef.current === authority) {
-						setAttachmentError(
-							cause instanceof Error ? cause.message : String(cause),
-						);
-						setDraft((current) => (current ? current : input));
-					}
-				}
-				return;
-			}
+			// The session steers the running turn, starts a new one, or queues the
+			// message when a turn starts or ends meanwhile.
 			setDraft("");
 			clearAttachments();
 			try {
-				await activeSession.send(input);
+				await activeSession.send(input, (returned, cause) => {
+					if (authorityRef.current !== authority) return;
+					setAttachmentError(
+						cause instanceof Error ? cause.message : String(cause),
+					);
+					setDraft((current) => (current ? current : returned));
+				});
 				if (binding) track("message_sent", { provider: binding.providerId });
 			} catch {
-				// The controller retains the exact retry intent; restoring the draft
-				// could invite a second, differently identified send.
+				// A send the session retains is offered as Retry or Edit; restoring
+				// the draft could invite a second, differently identified send.
 			}
 		} catch (cause) {
 			if (authorityRef.current === authority) {
