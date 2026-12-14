@@ -17,7 +17,8 @@ use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJEC
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid,
     GetAce, GetSecurityDescriptorControl, INHERITED_ACE, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_MAX_SID_SIZE, WinLocalSystemSid,
+    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_MAX_SID_SIZE, WELL_KNOWN_SID_TYPE,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS,
@@ -46,7 +47,7 @@ pub fn create_directory(path: &Path) -> Result<(), StorageError> {
         return validate_directory(path);
     }
     let encoded = wide_path(path)?;
-    let descriptor = PrivateSecurityDescriptor::new().map_err(|error| {
+    let descriptor = PrivateSecurityDescriptor::for_directories().map_err(|error| {
         StorageError::io(
             "create private Windows security descriptor",
             path,
@@ -74,6 +75,82 @@ pub fn validate_directory(path: &Path) -> Result<(), StorageError> {
         "open private directory",
     )?;
     validate_handle(path, handle.raw(), ExpectedKind::Directory).map(|_| ())
+}
+
+/// Who owns an entry on Windows, as [`path_owner`] reads it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PathOwner {
+    /// This process's account.
+    CurrentUser,
+    /// LocalSystem.
+    LocalSystem,
+    /// The Administrators group: Windows Server gives it what an elevated
+    /// process makes.
+    Administrators,
+    /// Any other account or group.
+    Other,
+}
+
+/// What [`path_owner`] read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PathOwnerFacts {
+    pub owner: PathOwner,
+    pub directory: bool,
+}
+
+/// The owner of the entry at `path`, and whether it is a folder. A link (a
+/// symbolic link or a junction) is read itself, or with `follow` what it
+/// leads to. Nothing is changed and the access list is not judged, unlike
+/// [`validate_directory`]: this serves a caller that keeps a folder it did
+/// not make.
+pub fn path_owner(path: &Path, follow: bool) -> Result<PathOwnerFacts, StorageError> {
+    let flags = if follow {
+        FILE_FLAG_BACKUP_SEMANTICS
+    } else {
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+    };
+    let handle = open_path_handle(
+        path,
+        FILE_READ_ATTRIBUTES | READ_CONTROL,
+        flags,
+        "open path to read its owner",
+    )?;
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: information is writable and handle is live for this call.
+    if unsafe { GetFileInformationByHandle(handle.raw(), &raw mut information) } == 0 {
+        return Err(StorageError::io(
+            "inspect path to read its owner",
+            path,
+            io::Error::last_os_error(),
+        ));
+    }
+    let security = SecurityInfo::read(path, handle.raw(), OWNER_SECURITY_INFORMATION)?;
+    let current = current_process_sid()
+        .map_err(|error| StorageError::io("read current Windows SID", path, error.into_io()))?;
+    let is = |sid: &OwnedSid| {
+        // SAFETY: the owner is non-null (checked below before use) and both
+        // SIDs are owned by live values.
+        unsafe { EqualSid(security.owner, sid.as_ptr()) != 0 }
+    };
+    let owner = if security.owner.is_null() {
+        PathOwner::Other
+    } else if is(&current) {
+        PathOwner::CurrentUser
+    } else if is(&well_known_sid(WinLocalSystemSid, "LocalSystem", path)?) {
+        PathOwner::LocalSystem
+    } else if is(&well_known_sid(
+        WinBuiltinAdministratorsSid,
+        "Administrators",
+        path,
+    )?) {
+        PathOwner::Administrators
+    } else {
+        PathOwner::Other
+    };
+    Ok(PathOwnerFacts {
+        owner,
+        directory: information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+    })
 }
 
 pub fn directory_identity(path: &Path) -> Result<(u64, u64), StorageError> {
@@ -377,31 +454,58 @@ fn file_time(value: windows_sys::Win32::Foundation::FILETIME) -> u64 {
     (u64::from(value.dwHighDateTime) << 32) | u64::from(value.dwLowDateTime)
 }
 
-fn validate_security(path: &Path, handle: *mut c_void) -> Result<(), StorageError> {
-    let mut owner: PSID = null_mut();
-    let mut dacl: *mut ACL = null_mut();
-    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: output pointers are writable and descriptor is freed below.
-    let result = unsafe {
-        GetSecurityInfo(
-            handle,
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &raw mut owner,
-            null_mut(),
-            &raw mut dacl,
-            null_mut(),
-            &raw mut descriptor,
-        )
-    };
-    if result != ERROR_SUCCESS {
-        return Err(StorageError::io(
-            "read private path security",
-            path,
-            io::Error::from_raw_os_error(i32::try_from(result).unwrap_or(i32::MAX)),
-        ));
+/// A handle's owner and DACL, as far as asked for, with the descriptor that
+/// holds them.
+struct SecurityInfo {
+    owner: PSID,
+    dacl: *mut ACL,
+    descriptor: LocalSecurityDescriptor,
+}
+
+impl SecurityInfo {
+    fn read(path: &Path, handle: *mut c_void, information: u32) -> Result<Self, StorageError> {
+        let mut owner: PSID = null_mut();
+        let mut dacl: *mut ACL = null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: output pointers are writable and descriptor is freed by
+        // LocalSecurityDescriptor; owner and dacl point into it.
+        let result = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                information,
+                &raw mut owner,
+                null_mut(),
+                &raw mut dacl,
+                null_mut(),
+                &raw mut descriptor,
+            )
+        };
+        if result != ERROR_SUCCESS {
+            return Err(StorageError::io(
+                "read private path security",
+                path,
+                io::Error::from_raw_os_error(i32::try_from(result).unwrap_or(i32::MAX)),
+            ));
+        }
+        Ok(Self {
+            owner,
+            dacl,
+            descriptor: LocalSecurityDescriptor(descriptor),
+        })
     }
-    let descriptor = LocalSecurityDescriptor(descriptor);
+}
+
+fn validate_security(path: &Path, handle: *mut c_void) -> Result<(), StorageError> {
+    let SecurityInfo {
+        owner,
+        dacl,
+        descriptor,
+    } = SecurityInfo::read(
+        path,
+        handle,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+    )?;
     let current = current_process_sid()
         .map_err(|error| StorageError::io("read current Windows SID", path, error.into_io()))?;
     // SAFETY: owner and current are valid SIDs owned by live descriptors.
@@ -440,7 +544,7 @@ fn validate_security(path: &Path, handle: *mut c_void) -> Result<(), StorageErro
 }
 
 fn validate_dacl(path: &Path, dacl: *mut ACL, current: &OwnedSid) -> Result<(), StorageError> {
-    let system = local_system_sid(path)?;
+    let system = well_known_sid(WinLocalSystemSid, "LocalSystem", path)?;
     // SAFETY: dacl is non-null and belongs to the live security descriptor.
     let ace_count = unsafe { (*dacl).AceCount };
     let mut owner_rights = false;
@@ -516,14 +620,18 @@ fn validate_dacl(path: &Path, dacl: *mut ACL, current: &OwnedSid) -> Result<(), 
     Ok(())
 }
 
-fn local_system_sid(path: &Path) -> Result<OwnedSid, StorageError> {
+fn well_known_sid(
+    kind: WELL_KNOWN_SID_TYPE,
+    name: &'static str,
+    path: &Path,
+) -> Result<OwnedSid, StorageError> {
     let bytes = usize::try_from(SECURITY_MAX_SID_SIZE).expect("SID size fits usize");
     let mut storage = vec![0_usize; bytes.div_ceil(size_of::<usize>())];
     let mut length = SECURITY_MAX_SID_SIZE;
     // SAFETY: storage is aligned and has SECURITY_MAX_SID_SIZE writable bytes.
     if unsafe {
         CreateWellKnownSid(
-            WinLocalSystemSid,
+            kind,
             null_mut(),
             storage.as_mut_ptr().cast::<c_void>(),
             &raw mut length,
@@ -531,16 +639,13 @@ fn local_system_sid(path: &Path) -> Result<OwnedSid, StorageError> {
     } == 0
     {
         return Err(StorageError::io(
-            "create LocalSystem SID",
+            "create a well-known SID",
             path,
-            io::Error::last_os_error(),
+            io::Error::other(format!("{name}: {}", io::Error::last_os_error())),
         ));
     }
-    crate::windows_security::copy_sid(
-        storage.as_mut_ptr().cast::<c_void>(),
-        "CreateWellKnownSid(LocalSystem)",
-    )
-    .map_err(|error| StorageError::io("copy LocalSystem SID", path, error.into_io()))
+    crate::windows_security::copy_sid(storage.as_mut_ptr().cast::<c_void>(), "CreateWellKnownSid")
+        .map_err(|error| StorageError::io("copy a well-known SID", path, error.into_io()))
 }
 
 fn wide_path(path: &Path) -> Result<Vec<u16>, StorageError> {
@@ -596,6 +701,131 @@ mod tests {
 
         create_directory(&path).unwrap();
         validate_directory(&path).unwrap();
+    }
+
+    /// Who each entry of `path`'s DACL is for, and whether it was inherited.
+    fn dacl_entries(path: &Path) -> Vec<(&'static str, bool)> {
+        let handle = open_path_handle(
+            path,
+            READ_CONTROL,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            "open test path",
+        )
+        .unwrap();
+        let security = SecurityInfo::read(path, handle.raw(), DACL_SECURITY_INFORMATION).unwrap();
+        let current = current_process_sid().unwrap();
+        let system = well_known_sid(WinLocalSystemSid, "LocalSystem", path).unwrap();
+        // SAFETY: the DACL belongs to the live descriptor in `security`.
+        let count = unsafe { (*security.dacl).AceCount };
+        (0..u32::from(count))
+            .map(|index| {
+                let mut raw_ace = null_mut();
+                // SAFETY: index is bounded by AceCount and raw_ace is writable.
+                assert_ne!(unsafe { GetAce(security.dacl, index, &raw mut raw_ace) }, 0);
+                // SAFETY: GetAce returned an ACE within the ACL; these tests
+                // make only access-allowed entries.
+                let ace = unsafe { &*raw_ace.cast::<ACCESS_ALLOWED_ACE>() };
+                let sid = std::ptr::from_ref(&ace.SidStart)
+                    .cast_mut()
+                    .cast::<c_void>();
+                // SAFETY: SidStart is the SID tail of this access-allowed ACE.
+                let who = if unsafe { EqualSid(sid, current.as_ptr()) } != 0 {
+                    "owner"
+                } else if unsafe { EqualSid(sid, system.as_ptr()) } != 0 {
+                    "system"
+                } else {
+                    "other"
+                };
+                let inherited = ace.Header.AceFlags
+                    & u8::try_from(INHERITED_ACE).expect("ACE flag fits u8")
+                    != 0;
+                (who, inherited)
+            })
+            .collect()
+    }
+
+    /// Give `path` to `sid` with icacls. Only an elevated test run may.
+    fn give_owner(path: &Path, sid: &str) -> bool {
+        let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        std::process::Command::new(Path::new(&system_root).join("System32").join("icacls.exe"))
+            .arg(path)
+            .args(["/setowner", sid])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }
+
+    #[test]
+    fn a_private_folder_passes_its_two_entries_to_what_is_made_inside() {
+        let temporary = tempfile::tempdir().unwrap();
+        let folder = temporary.path().join("private");
+        create_directory(&folder).unwrap();
+        validate_directory(&folder).unwrap();
+        fs::write(folder.join("plain.txt"), b"plain").unwrap();
+        fs::create_dir(folder.join("plain")).unwrap();
+
+        for child in ["plain.txt", "plain"] {
+            assert_eq!(
+                dacl_entries(&folder.join(child)),
+                [("owner", true), ("system", true)],
+                "{child}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_owner_of_a_folder_a_link_and_what_the_link_leads_to() {
+        let temporary = tempfile::tempdir().unwrap();
+        let target = temporary.path().join("target");
+        create_directory(&target).unwrap();
+        assert_eq!(
+            path_owner(&target, false).unwrap(),
+            PathOwnerFacts {
+                owner: PathOwner::CurrentUser,
+                directory: true,
+            }
+        );
+        // What this process makes without a descriptor is the token's default
+        // owner: this account, or the Administrators group on Windows Server.
+        let plain = temporary.path().join("plain");
+        fs::create_dir(&plain).unwrap();
+        let made = path_owner(&plain, false).unwrap().owner;
+        assert_ne!(made, PathOwner::Other);
+
+        let link = temporary.path().join("link");
+        symlink_dir(&target, &link).unwrap();
+        assert_eq!(path_owner(&link, false).unwrap().owner, made);
+        assert_eq!(
+            path_owner(&link, true).unwrap(),
+            PathOwnerFacts {
+                owner: PathOwner::CurrentUser,
+                directory: true,
+            }
+        );
+        let file = target.join("file");
+        fs::write(&file, b"").unwrap();
+        assert!(!path_owner(&file, false).unwrap().directory);
+    }
+
+    #[test]
+    fn reads_an_owner_icacls_gave() {
+        let temporary = tempfile::tempdir().unwrap();
+        let folder = temporary.path().join("given");
+        fs::create_dir(&folder).unwrap();
+        if !give_owner(&folder, "*S-1-5-32-545") {
+            eprintln!("skipped: setting another owner needs an elevated test run");
+            return;
+        }
+        assert_eq!(path_owner(&folder, false).unwrap().owner, PathOwner::Other);
+        assert!(give_owner(&folder, "*S-1-5-32-544"));
+        assert_eq!(
+            path_owner(&folder, false).unwrap().owner,
+            PathOwner::Administrators
+        );
+        assert!(give_owner(&folder, "*S-1-5-18"));
+        assert_eq!(
+            path_owner(&folder, false).unwrap().owner,
+            PathOwner::LocalSystem
+        );
     }
 
     #[test]
