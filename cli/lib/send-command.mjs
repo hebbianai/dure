@@ -9,6 +9,7 @@ import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { callerRunName } from "./run-agent-selection.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { findUnlistedTarget, sendToUnlistedTarget } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
@@ -374,9 +375,9 @@ async function senderName({ registry, environment, targetBackend, requestBackend
 export async function runSendCommand(
   args,
   {
-    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, requestBackend, sendTracked,
+    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, sendTracked,
     sendDelivery, findSuccessor, fail,
-    environment = process.env,
+    requestBackend = performBackendProfileRequest, environment = process.env,
   },
 ) {
   if (args[0] === "--help" || args[0] === "-h") {
