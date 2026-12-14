@@ -32,6 +32,7 @@ pub mod browser_recording;
 pub mod browser_resource;
 pub mod browser_tracing;
 pub mod browser_workspace;
+mod capability_limits;
 pub mod discovery;
 pub mod exit;
 pub mod provider_exit_diagnostic;
@@ -49,6 +50,7 @@ mod terminal_frames;
 mod validation;
 mod wire_frame;
 
+pub use capability_limits::{MAX_ACCEPTED_CAPABILITIES_V1, MAX_ADVERTISED_CAPABILITIES_V1};
 pub use frame_codec::{DecodedFrame, FrameCodec, FrameCodecError};
 pub use handshake::{AttachMode, AuthorizationPosture, Hello, HelloAck, LifecycleState};
 pub use session_identity::{

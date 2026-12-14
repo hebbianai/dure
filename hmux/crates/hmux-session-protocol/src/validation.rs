@@ -34,7 +34,7 @@ impl Default for FrameLimits {
         Self {
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             max_identifier_bytes: 256,
-            max_capabilities: 64,
+            max_capabilities: crate::MAX_ACCEPTED_CAPABILITIES_V1,
             max_capability_bytes: 128,
             max_capability_token_bytes: 512,
             max_input_bytes: 64 * 1024,
