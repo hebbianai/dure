@@ -18,6 +18,8 @@ export interface ConversationEntry {
   images?: ConversationImage[];
   /** The provider compacted the conversation here: drawn as its folded row (`chatSummaryRow.ts`). */
   summary?: ConversationSummary | null;
+  /** The pictures the person attached as files, by their reference line's place (#1749). */
+  attachments?: Pick<ConversationImage, "record" | "index">[];
 }
 
 /** Rust `ConversationSummary`: the summary as Markdown, and what led to it. */
@@ -40,4 +42,8 @@ export interface ConversationImage {
   height?: number;
   /** The `[Image #N]` token that stands for it in the entry's text. */
   paste_id?: number;
+  /** A picture attached as a file: `index` is its reference line's place (#1749). */
+  attached?: true;
+  /** What the phone calls a picture attached as a file (`ChatFile.label`); never sent. */
+  label?: string;
 }
