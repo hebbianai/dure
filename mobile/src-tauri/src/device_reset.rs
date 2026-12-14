@@ -9,7 +9,9 @@
 //! The push key ([`crate::push_key`]) lives in a folder of its own, outside
 //! the configuration directory that may move into the App Group. The reset
 //! takes that folder the same way, right after, so "device keys will be
-//! deleted" stays true for it too.
+//! deleted" stays true for it too. The tokens and keys the platform's
+//! credential store keeps ([`crate::credential_store`]) go after the folders
+//! that named them.
 
 use std::ffi::OsString;
 use std::fs;
@@ -88,7 +90,8 @@ pub fn reset(roots: &[PathBuf]) -> Result<(), DeviceResetError> {
     let result = roots
         .iter()
         .map(|root| reset_root(root))
-        .fold(Ok(()), Result::and);
+        .fold(Ok(()), Result::and)
+        .and(forget_credentials());
     CONFIG_GENERATION.fetch_add(1, Ordering::AcqRel);
     result
 }
@@ -104,6 +107,18 @@ fn reset_root(root: &Path) -> Result<(), DeviceResetError> {
             source,
         }),
     }
+}
+
+/// Remove every credential the platform's store keeps for this phone. A
+/// failure is returned, and the next reset tries again.
+fn forget_credentials() -> Result<(), DeviceResetError> {
+    let Some(store) = crate::credential_store::platform() else {
+        return Ok(());
+    };
+    crate::credential_store::forget_all(store).map_err(|error| DeviceResetError::Io {
+        operation: "delete the device's credentials",
+        source: io::Error::other(error.to_string()),
+    })
 }
 
 fn config_guard() -> MutexGuard<'static, ()> {

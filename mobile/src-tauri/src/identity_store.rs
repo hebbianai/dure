@@ -2,11 +2,12 @@
 //!
 //! # This is not secure storage, and the UI says so
 //!
-//! The key is an ordinary file in the app's config directory. On iOS and
-//! Android that container is not readable by other apps, and it is kept out
-//! of device backups ([`crate::device_backup`]: the folder's own exclusion on
-//! iOS, the manifest's rules on Android) — but it *is* readable by anything
-//! running as this app, and it survives on disk when the phone is unlocked.
+//! On iOS the key is a Keychain item that stays on this device, in the app's
+//! own access group ([`crate::credential_store`]); elsewhere, and where the
+//! Keychain did not give it back, it is an ordinary file in the app's config
+//! directory. Either way it is left out of device backups
+//! ([`crate::device_backup`]) and not readable by other apps — but it *is*
+//! readable by anything running as this app, and it is a software key.
 //!
 //! That is a deliberate, temporary trade and it is written into the product,
 //! not just into this comment: [`crate::device_identity`] still reports
@@ -35,6 +36,7 @@
 //! own line. When no list key is stored the attach key is reused, which is now
 //! the normal path rather than a fallback with a caveat.
 
+use crate::credential_store::{self, CredentialError, CredentialKind};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -159,7 +161,7 @@ pub fn store(
     if role == KeyRole::Attach {
         drop_list_copy_of(root, server_id, &path)?;
     }
-    write_private_file(&path, private_key_pem.trim_end().as_bytes())
+    write_slot(&path, private_key_pem.trim_end().as_bytes())
 }
 
 /// Removes the list key when it is byte-for-byte the attach key at `attach_path`.
@@ -169,16 +171,13 @@ fn drop_list_copy_of(
     attach_path: &Path,
 ) -> Result<(), IdentityStoreError> {
     let list_path = key_path(root, server_id, KeyRole::List);
-    let (Some(list), Some(attach)) = (read_key(&list_path)?, read_key(attach_path)?) else {
+    let (Some(list), Some(attach)) = (read_slot(&list_path)?, read_slot(attach_path)?) else {
         return Ok(());
     };
     if list != attach {
         return Ok(());
     }
-    fs::remove_file(&list_path).map_err(|source| IdentityStoreError::Io {
-        operation: "delete the SSH key",
-        source,
-    })
+    remove_slot(&list_path)
 }
 
 /// Where a key is staged before it replaces the live one.
@@ -273,10 +272,10 @@ fn restrict_new_file(_options: &mut OpenOptions) {}
 /// would run a listing, and a handshake reply that is a catalog document is
 /// far more confusing than a missing key.
 pub fn load(root: &Path, server_id: &str, role: KeyRole) -> Result<String, IdentityStoreError> {
-    match read_key(&key_path(root, server_id, role)) {
+    match read_slot(&key_path(root, server_id, role)) {
         Ok(Some(key)) => Ok(key),
         Ok(None) if role == KeyRole::List => {
-            match read_key(&key_path(root, server_id, KeyRole::Attach))? {
+            match read_slot(&key_path(root, server_id, KeyRole::Attach))? {
                 Some(key) => Ok(key),
                 None => Err(IdentityStoreError::Missing {
                     server_id: server_id.to_string(),
@@ -299,6 +298,127 @@ fn read_key(path: &Path) -> Result<Option<String>, IdentityStoreError> {
             source,
         }),
     }
+}
+
+// # Key slots
+//
+// A key is kept under its file's name: as a credential where the platform
+// has a store for them ([`crate::credential_store`]), and in the file at
+// `path` otherwise. A file is also what an older build left, or what a
+// write the store did not give back the same fell back to, so a read tries
+// the store first and then the file.
+
+/// The credential name for the key at `path`: its file name.
+fn slot_name(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()
+}
+
+fn store_error(operation: &'static str, error: CredentialError) -> IdentityStoreError {
+    IdentityStoreError::Io {
+        operation,
+        source: io::Error::other(error.to_string()),
+    }
+}
+
+fn read_slot(path: &Path) -> Result<Option<String>, IdentityStoreError> {
+    if let (Some(store), Some(name)) = (credential_store::platform(), slot_name(path)) {
+        if let Some(bytes) = store
+            .read(CredentialKind::SshKey, name)
+            .map_err(|error| store_error("read the SSH key", error))?
+        {
+            let text = String::from_utf8(bytes)
+                .map_err(|_| store_error("read the SSH key", CredentialError::NotReadBack))?;
+            return Ok(Some(text));
+        }
+    }
+    read_key(path)
+}
+
+/// Keep `contents` as the key at `path`. In the store, the file goes once
+/// the store gives the key back the same; otherwise, or without a store,
+/// the file holds it.
+fn write_slot(path: &Path, contents: &[u8]) -> Result<(), IdentityStoreError> {
+    if let (Some(store), Some(name)) = (credential_store::platform(), slot_name(path)) {
+        if credential_store::keep(store, CredentialKind::SshKey, name, contents).is_ok() {
+            return remove_files(path);
+        }
+    }
+    write_private_file(path, contents)
+}
+
+fn remove_slot(path: &Path) -> Result<(), IdentityStoreError> {
+    if let (Some(store), Some(name)) = (credential_store::platform(), slot_name(path)) {
+        store
+            .remove(CredentialKind::SshKey, name)
+            .map_err(|error| store_error("delete the SSH key", error))?;
+    }
+    remove_files(path)
+}
+
+/// Whether a key is kept at `path`, without reading the key material.
+fn slot_exists(path: &Path) -> bool {
+    let kept = match (credential_store::platform(), slot_name(path)) {
+        (Some(store), Some(name)) => store
+            .names(CredentialKind::SshKey)
+            .is_ok_and(|names| names.iter().any(|kept| kept == name)),
+        _ => false,
+    };
+    kept || path.exists()
+}
+
+/// Remove the key file at `path` and its staging file: a crash between
+/// create and rename leaves a complete private key at that name, and a copy
+/// that outlives the slot naming it is a file nobody will think to delete.
+fn remove_files(path: &Path) -> Result<(), IdentityStoreError> {
+    for target in [staging_path(path), path.to_path_buf()] {
+        match fs::remove_file(target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(IdentityStoreError::Io {
+                    operation: "delete the SSH key",
+                    source,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Move the keys an older build wrote as files into the credential store,
+/// at the first start with one. A key's file goes only once the store gives
+/// it back the same; one that fails stays a file, and is tried again at the
+/// next start.
+pub fn move_keys(root: &Path) -> Result<(), IdentityStoreError> {
+    let Some(store) = credential_store::platform() else {
+        return Ok(());
+    };
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(IdentityStoreError::Io {
+                operation: "read the SSH key directory",
+                source,
+            });
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = slot_name(&path) else {
+            continue;
+        };
+        if !name.ends_with(".key") {
+            continue;
+        }
+        let Some(key) = read_key(&path)? else {
+            continue;
+        };
+        if credential_store::keep(store, CredentialKind::SshKey, name, key.as_bytes()).is_ok() {
+            remove_files(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// The one key this install pairs with, created on first use.
@@ -332,7 +452,7 @@ pub fn pairing_identity(
     generate: impl FnOnce() -> Result<String, IdentityStoreError>,
 ) -> Result<String, IdentityStoreError> {
     let path = root.join(PAIRING_IDENTITY_FILE);
-    if let Some(stored) = read_key(&path)? {
+    if let Some(stored) = read_slot(&path)? {
         // Validated on the way out as well as in: a truncated or hand-edited
         // file must fail here, where the message is about the stored key,
         // rather than inside a handshake that will name the network instead.
@@ -345,7 +465,7 @@ pub fn pairing_identity(
         operation: "create the SSH key directory",
         source,
     })?;
-    write_private_file(&path, minted.trim_end().as_bytes())?;
+    write_slot(&path, minted.trim_end().as_bytes())?;
     Ok(minted)
 }
 
@@ -356,14 +476,7 @@ pub fn pairing_identity(
 /// as a new phone. Missing is success — there is nothing to drop on a phone
 /// that has never paired.
 pub fn forget_pairing_identity(root: &Path) -> Result<(), IdentityStoreError> {
-    match fs::remove_file(root.join(PAIRING_IDENTITY_FILE)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(IdentityStoreError::Io {
-            operation: "remove this device's pairing key",
-            source,
-        }),
-    }
+    remove_slot(&root.join(PAIRING_IDENTITY_FILE))
 }
 
 /// Whether a key of this role is stored, without reading the key material.
@@ -373,29 +486,14 @@ pub fn forget_pairing_identity(root: &Path) -> Result<(), IdentityStoreError> {
 /// up somewhere it was never meant to be.
 #[must_use]
 pub fn has_key(root: &Path, server_id: &str, role: KeyRole) -> bool {
-    key_path(root, server_id, role).exists()
+    slot_exists(&key_path(root, server_id, role))
 }
 
 /// Deletes both keys for a server. Called when the server entry goes away, so
 /// that removing a server does not leave its key on disk.
 pub fn forget(root: &Path, server_id: &str) -> Result<(), IdentityStoreError> {
     for role in [KeyRole::Attach, KeyRole::List] {
-        let path = key_path(root, server_id, role);
-        // The staging file too. A crash between create and rename leaves a
-        // complete private key at that name, and a copy that outlives the entry
-        // naming it is a file nobody will ever think to delete.
-        for target in [staging_path(&path), path] {
-            match fs::remove_file(target) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(IdentityStoreError::Io {
-                        operation: "delete the SSH key",
-                        source,
-                    });
-                }
-            }
-        }
+        remove_slot(&key_path(root, server_id, role))?;
     }
     Ok(())
 }
@@ -715,5 +813,123 @@ mod tests {
         let refusal = pairing_identity(directory.path(), || Ok(KEY.to_string()));
 
         assert!(matches!(refusal, Err(IdentityStoreError::NotAPrivateKey)));
+    }
+
+    mod with_a_credential_store {
+        use super::*;
+        use crate::credential_store::memory::MemoryStore;
+        use crate::credential_store::{testing, CredentialStore};
+
+        fn store() -> &'static MemoryStore {
+            Box::leak(Box::new(MemoryStore::default()))
+        }
+
+        fn files(root: &Path) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(root)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            names
+        }
+
+        #[test]
+        fn keeps_keys_in_the_store_and_none_on_disk() {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let credentials = store();
+            let _platform = testing::use_store(credentials);
+
+            store_key(root, "server-1", KeyRole::Attach, KEY);
+            assert_eq!(files(root), Vec::<String>::new());
+            assert_eq!(load(root, "server-1", KeyRole::Attach).unwrap(), KEY);
+            assert!(has_key(root, "server-1", KeyRole::Attach));
+            assert!(!has_key(root, "server-1", KeyRole::List));
+            // The list role falls back to the attach key, in the store too.
+            assert_eq!(load(root, "server-1", KeyRole::List).unwrap(), KEY);
+
+            let minted = pairing_identity(root, || Ok(KEY.to_string())).unwrap();
+            assert_eq!(minted, KEY);
+            assert_eq!(files(root), Vec::<String>::new());
+            assert_eq!(
+                pairing_identity(root, || panic!("minted twice")).unwrap(),
+                KEY
+            );
+
+            forget(root, "server-1").unwrap();
+            forget_pairing_identity(root).unwrap();
+            assert!(credentials
+                .names(CredentialKind::SshKey)
+                .unwrap()
+                .is_empty());
+        }
+
+        #[test]
+        fn keeps_a_key_on_disk_when_the_store_does_not_give_it_back() {
+            for fault in ["refused", "corrupted"] {
+                let directory = tempfile::tempdir().unwrap();
+                let root = directory.path();
+                let credentials = store();
+                match fault {
+                    "refused" => *credentials.refuse_writes.lock().unwrap() = true,
+                    _ => *credentials.corrupt_writes.lock().unwrap() = true,
+                }
+                let _platform = testing::use_store(credentials);
+                store_key(root, "server-1", KeyRole::Attach, KEY);
+                assert_eq!(files(root).len(), 1, "{fault}");
+                if fault == "refused" {
+                    assert_eq!(load(root, "server-1", KeyRole::Attach).unwrap(), KEY);
+                }
+            }
+        }
+
+        #[test]
+        fn moves_an_older_builds_key_files_once_kept() {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            store_key(root, "server-1", KeyRole::Attach, KEY);
+            pairing_identity(root, || Ok(KEY.to_string())).unwrap();
+            assert_eq!(files(root).len(), 2);
+
+            let refusing = store();
+            *refusing.refuse_writes.lock().unwrap() = true;
+            {
+                let _platform = testing::use_store(refusing);
+                move_keys(root).unwrap();
+            }
+            assert_eq!(files(root).len(), 2);
+
+            let credentials = store();
+            let _platform = testing::use_store(credentials);
+            move_keys(root).unwrap();
+            assert_eq!(files(root), Vec::<String>::new());
+            assert_eq!(load(root, "server-1", KeyRole::Attach).unwrap(), KEY);
+            assert_eq!(
+                pairing_identity(root, || panic!("minted again")).unwrap(),
+                KEY
+            );
+        }
+
+        #[test]
+        fn replacing_the_attach_key_drops_a_list_copy_in_the_store() {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let _platform = testing::use_store(store());
+            store_key(root, "server-1", KeyRole::List, KEY);
+            store_key(root, "server-1", KeyRole::Attach, KEY);
+            let next =
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nnext\n-----END OPENSSH PRIVATE KEY-----";
+            store_key(root, "server-1", KeyRole::Attach, next);
+            assert!(!has_key(root, "server-1", KeyRole::List));
+            assert_eq!(load(root, "server-1", KeyRole::List).unwrap(), next);
+        }
+
+        fn store_key(root: &Path, server_id: &str, role: KeyRole, key: &str) {
+            super::store(root, server_id, role, key).unwrap();
+        }
     }
 }

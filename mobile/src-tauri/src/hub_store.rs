@@ -20,6 +20,7 @@
 //! 그대로 두고 붙을 때 실패시킨다. 화면은 "페어링한 그 컴퓨터가 아닙니다" 를
 //! 말하고, 사용자가 지우고 다시 스캔하는 것이 유일한 회복이다.
 
+use crate::credential_store::{self, CredentialKind, CredentialStore};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -51,7 +52,9 @@ pub struct HubEntry {
     /// 고정할 인증서 지문. `id` 와 같은 값이지만 이름을 따로 둔다 — 하나는
     /// 저장소의 키이고 하나는 프로토콜이 검사하는 값이다.
     pub fingerprint: String,
-    /// 이 폰 전용 토큰.
+    /// 이 폰 전용 토큰. Kept in the platform's credential store where there
+    /// is one ([`credential_store`]), and then not written in the file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token: String,
     /// 폰이 허브에 닿는 인터넷 경로. QR 이 나르지 않았으면 재페어링이 필요하다.
     #[serde(default)]
@@ -137,8 +140,35 @@ impl HubStoreError {
     }
 }
 
-/// 없으면 빈 문서. "아직 아무것도 없음" 은 오류가 아니다.
+/// 없으면 빈 문서. "아직 아무것도 없음" 은 오류가 아니다. Each computer's
+/// token comes from the credential store, unless the file still holds it.
 pub fn load(path: &Path) -> Result<HubDocument, HubStoreError> {
+    load_with(path, credential_store::platform())
+}
+
+fn load_with(
+    path: &Path,
+    store: Option<&dyn CredentialStore>,
+) -> Result<HubDocument, HubStoreError> {
+    let mut document = read_file(path)?;
+    if let Some(store) = store {
+        for entry in document
+            .hubs
+            .iter_mut()
+            .filter(|entry| entry.token.is_empty())
+        {
+            // A token the store cannot give back leaves the entry without
+            // one: dialing that computer is then refused, and says so.
+            if let Ok(Some(bytes)) = store.read(CredentialKind::ComputerToken, &entry.id) {
+                entry.token = String::from_utf8(bytes).unwrap_or_default();
+            }
+        }
+    }
+    Ok(document)
+}
+
+/// The document as the file holds it.
+fn read_file(path: &Path) -> Result<HubDocument, HubStoreError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HubDocument::default()),
@@ -154,7 +184,74 @@ pub fn load(path: &Path) -> Result<HubDocument, HubStoreError> {
     Ok(document)
 }
 
+/// Save `document`. With a credential store, each token is kept there and
+/// written in the file only when the store did not give it back the same;
+/// once the file is saved, the store keeps no token of a computer it no
+/// longer lists.
 pub fn save(path: &Path, document: &HubDocument) -> Result<(), HubStoreError> {
+    save_with(path, document, credential_store::platform())
+}
+
+fn save_with(
+    path: &Path,
+    document: &HubDocument,
+    store: Option<&dyn CredentialStore>,
+) -> Result<(), HubStoreError> {
+    let mut written = document.clone();
+    if let Some(store) = store {
+        for entry in written
+            .hubs
+            .iter_mut()
+            .filter(|entry| !entry.token.is_empty())
+        {
+            let kept = credential_store::keep(
+                store,
+                CredentialKind::ComputerToken,
+                &entry.id,
+                entry.token.as_bytes(),
+            );
+            if kept.is_ok() {
+                entry.token.clear();
+            }
+        }
+    }
+    write_file(path, &written)?;
+    if let Some(store) = store {
+        if let Ok(names) = store.names(CredentialKind::ComputerToken) {
+            for name in names
+                .iter()
+                .filter(|name| !document.hubs.iter().any(|row| &row.id == *name))
+            {
+                // One left behind goes at the next save.
+                let _ = store.remove(CredentialKind::ComputerToken, name);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Move the tokens an older build wrote in the file into the credential
+/// store, at the first start with one. A token stays in the file until the
+/// store gives it back the same.
+pub fn move_tokens(path: &Path) -> Result<(), HubStoreError> {
+    move_tokens_with(path, credential_store::platform())
+}
+
+fn move_tokens_with(path: &Path, store: Option<&dyn CredentialStore>) -> Result<(), HubStoreError> {
+    let Some(store) = store else {
+        return Ok(());
+    };
+    if read_file(path)?
+        .hubs
+        .iter()
+        .all(|entry| entry.token.is_empty())
+    {
+        return Ok(());
+    }
+    save_with(path, &load_with(path, Some(store))?, Some(store))
+}
+
+fn write_file(path: &Path, document: &HubDocument) -> Result<(), HubStoreError> {
     if document.hubs.len() > MAX_HUBS {
         return Err(HubStoreError::TooMany);
     }
@@ -372,5 +469,96 @@ mod tests {
     fn debug_withholds_the_token() {
         let rendered = format!("{:?}", entry("SHA256:a", "노트북"));
         assert!(!rendered.contains("token-1"), "{rendered}");
+    }
+
+    mod with_a_credential_store {
+        use super::*;
+        use crate::credential_store::memory::MemoryStore;
+
+        fn file_tokens(path: &Path) -> Vec<String> {
+            read_file(path)
+                .unwrap()
+                .hubs
+                .into_iter()
+                .map(|row| row.token)
+                .collect()
+        }
+
+        fn kept(store: &MemoryStore, id: &str) -> Option<Vec<u8>> {
+            store.read(CredentialKind::ComputerToken, id).unwrap()
+        }
+
+        #[test]
+        fn keeps_each_token_in_the_store_and_none_in_the_file() {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let store = MemoryStore::default();
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            save_with(&path, &document, Some(&store)).unwrap();
+            assert_eq!(file_tokens(&path), [""]);
+            assert!(!fs::read_to_string(&path).unwrap().contains("token"));
+            assert_eq!(kept(&store, "SHA256:a"), Some(b"token-1".to_vec()));
+            assert_eq!(load_with(&path, Some(&store)).unwrap(), document);
+        }
+
+        #[test]
+        fn keeps_a_token_in_the_file_when_the_store_does_not_give_it_back() {
+            for fault in ["refused", "corrupted"] {
+                let folder = tempfile::tempdir().unwrap();
+                let path = folder.path().join(HUB_STORE_FILE);
+                let store = MemoryStore::default();
+                match fault {
+                    "refused" => *store.refuse_writes.lock().unwrap() = true,
+                    _ => *store.corrupt_writes.lock().unwrap() = true,
+                }
+                let mut document = HubDocument::default();
+                upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+                save_with(&path, &document, Some(&store)).unwrap();
+                assert_eq!(file_tokens(&path), ["token-1"], "{fault}");
+                assert_eq!(load_with(&path, Some(&store)).unwrap(), document, "{fault}");
+            }
+        }
+
+        #[test]
+        fn moves_an_older_builds_tokens_out_of_the_file_once_kept() {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            save_with(&path, &document, None).unwrap();
+            assert_eq!(file_tokens(&path), ["token-1"]);
+
+            // A store that refuses: the token stays in the file.
+            let refusing = MemoryStore::default();
+            *refusing.refuse_writes.lock().unwrap() = true;
+            move_tokens_with(&path, Some(&refusing)).unwrap();
+            assert_eq!(file_tokens(&path), ["token-1"]);
+
+            let store = MemoryStore::default();
+            move_tokens_with(&path, Some(&store)).unwrap();
+            assert_eq!(file_tokens(&path), [""]);
+            assert_eq!(kept(&store, "SHA256:a"), Some(b"token-1".to_vec()));
+            assert_eq!(load_with(&path, Some(&store)).unwrap(), document);
+            // Nothing left to move: the file is not written again.
+            let written = fs::metadata(&path).unwrap().modified().unwrap();
+            move_tokens_with(&path, Some(&store)).unwrap();
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
+        }
+
+        #[test]
+        fn keeps_no_token_of_a_computer_no_longer_listed() {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let store = MemoryStore::default();
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            upsert(&mut document, entry("SHA256:b", "데스크톱")).unwrap();
+            save_with(&path, &document, Some(&store)).unwrap();
+            assert!(remove(&mut document, "SHA256:a"));
+            save_with(&path, &document, Some(&store)).unwrap();
+            assert_eq!(kept(&store, "SHA256:a"), None);
+            assert_eq!(kept(&store, "SHA256:b"), Some(b"token-1".to_vec()));
+        }
     }
 }
