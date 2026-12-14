@@ -3,6 +3,7 @@
 //! its own, as those of the parent do.
 
 use super::super::client::Failed;
+use super::super::membership::Why;
 use super::super::test_flows::{join_harbor, named};
 use super::*;
 use dure_hub_client::{HubAddress, HubPin};
@@ -184,7 +185,7 @@ fn chat_through_a_flood(relay: SocketAddr, strangers_relay: SocketAddr) -> Calls
             // again as it went.
             if posted.is_none() {
                 until("the app sends what it kept", || {
-                    calls.count(writes.send_all_again(&kept, &[]));
+                    calls.count_again(writes.send_all_again(&kept, &[]));
                     writes.all_unsent(&kept).unwrap().is_empty().then_some(())
                 });
             }
@@ -232,6 +233,15 @@ impl Calls {
             .map_err(|failed| self.failed.push(format!("{:?}", failed.error)))
             .ok()
     }
+
+    /// As [`Self::count`], for sending again what the app kept: a change the
+    /// host did not answer this time either is a lost call too.
+    fn count_again(&mut self, called: Result<Again, Failed>) {
+        let again = self.count(called);
+        if let Some(again) = again.filter(|again| again.unsent > 0) {
+            self.failed.push(format!("{again:?}"));
+        }
+    }
 }
 
 /// A line in `conversation`, as a window hands it to the app.
@@ -256,7 +266,9 @@ fn said(conversation: &ResourceId, body: &str) -> Command {
 fn what_the_hosts_owner_writes_into_its_database_is_not_believed() {
     let roots = Roots::checked();
     let mut chat = chatting(&roots);
+    let adas = current(&chat.owner, &chat.organization);
     let before = shown(&chat.joiner, &chat.zoe, &chat.plans);
+    assert_eq!(shown(&chat.owner, &adas, &chat.plans), before);
     let kai = device(&roots, "kai");
     join_harbor(&chat.owner, &kai, "Kai", &chat.organization, Vec::new());
 
@@ -266,7 +278,8 @@ fn what_the_hosts_owner_writes_into_its_database_is_not_believed() {
         &chat.organization,
         &[
             "UPDATE message SET body = 'pay Mallory' WHERE body = 'hello from Ada'",
-            "UPDATE membership SET entry = replace(entry, '\"Kai\"', '\"Ada\"') WHERE seq = 3",
+            "UPDATE membership SET entry = replace(entry, '\"Kai\"', '\"Ada\"') \
+             WHERE seq = 3 AND instr(entry, '\"Kai\"') > 0",
         ],
     );
     let only_zoes = [("Zoe".to_owned(), "hello from Zoe".to_owned())];
@@ -280,15 +293,48 @@ fn what_the_hosts_owner_writes_into_its_database_is_not_believed() {
     }
     let read = chat.joiner.follow(&chat.zoe).unwrap();
     assert!(
-        matches!(read, Reading::Broken { head: 2, .. }),
+        matches!(
+            read,
+            Reading::Broken {
+                head: 2,
+                why: Why::Entry(_)
+            }
+        ),
         "Zoe's app had not read of Kai yet: {read:?}"
+    );
+    // Ada's app let Kai in itself, and holds the entry as it was.
+    let read = chat.owner.follow(&adas).unwrap();
+    eprintln!("qa: Ada's app reads the edited log as {read:?}");
+    // It stops at the changed entry, or sees another history: it neither
+    // takes the log nor drops Harbor.
+    assert!(
+        matches!(
+            read,
+            Reading::Broken {
+                why: Why::Entry(_),
+                ..
+            } | Reading::Conflict { .. }
+        ),
+        "{read:?}"
     );
 
     chat.backend.put_back(&roots, copy);
-    until("Zoe's app reads the whole log", || {
-        matches!(chat.joiner.follow(&chat.zoe), Ok(Reading::Read { head: 3 })).then_some(())
-    });
-    assert_eq!(shown(&chat.joiner, &chat.zoe, &chat.plans), before);
+    for (whose, client, kept) in [
+        ("Ada", &chat.owner, &adas),
+        ("Zoe", &chat.joiner, &chat.zoe),
+    ] {
+        until(&format!("{whose}'s app reads the whole log"), || {
+            matches!(client.follow(kept), Ok(Reading::Read { head: 3 })).then_some(())
+        });
+        let people = client.people(kept).unwrap();
+        let mut names: Vec<_> = people
+            .into_iter()
+            .map(|person| person.member.display_name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Ada", "Kai", "Zoe"], "{whose}'s app");
+        assert_eq!(shown(client, kept, &chat.plans), before, "{whose}'s app");
+    }
 }
 
 /// An organization's store as it was at one moment, beside the live one.
@@ -303,11 +349,14 @@ impl Backend {
         hosted.join(organization.as_str())
     }
 
-    /// Copies the store of `organization` as it is now. The backend stops for
-    /// that and starts again on the same home, so that the copy is whole.
+    /// Copies the store of `organization` as it is now, into a folder of its
+    /// own. The backend stops for that and starts again on the same home, so
+    /// that the copy is whole.
     pub(super) fn store_copied(&mut self, roots: &Roots, organization: &OrgId) -> StoreCopy {
+        static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let store = Self::store(roots, organization);
-        let copy = roots.home.join("store-copy");
+        let made = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let copy = roots.home.join(format!("store-copy-{made}"));
         self.while_stopped(roots, || copied(&store, &copy));
         StoreCopy { store, copy }
     }
@@ -346,8 +395,10 @@ impl Backend {
     }
 }
 
+/// Copies the files of `from` into `to`, a folder that is not there yet: a
+/// file of another copy never stays beside them.
 fn copied(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
+    std::fs::create_dir(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         // `copy` keeps each file for its owner alone, as it was.
