@@ -8,43 +8,56 @@ function ownedDirectory(directory, privateMode = false) {
   }
 }
 
-function verifyExtension(directory, files, manifest) {
-  ownedDirectory(directory, true);
-  ownedDirectory(path.join(directory, "hooks"), true);
-  for (const [relative, contents] of Object.entries(files)) {
-    const file = path.join(directory, relative);
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
-      || fs.readFileSync(file, "utf8") !== contents) {
-      throw new Error("Existing Dure provider extension differs; refusing to overwrite it");
+/** The published tree holds exactly `files`, private to its owner. */
+function verifyExtension(directory, files) {
+  const listed = new Set(Object.keys(files));
+  const folders = new Set(Object.keys(files).flatMap((file) => {
+    const parents = [];
+    for (let parent = path.dirname(file); parent !== "."; parent = path.dirname(parent)) parents.push(parent);
+    return parents;
+  }));
+  const visit = (relative) => {
+    ownedDirectory(path.join(directory, relative), true);
+    for (const name of fs.readdirSync(path.join(directory, relative))) {
+      const entry = relative ? path.join(relative, name) : name;
+      const stat = fs.lstatSync(path.join(directory, entry));
+      if (stat.isDirectory() && folders.has(entry)) visit(entry);
+      else if (stat.isDirectory() || !listed.delete(entry)) {
+        throw new Error("Existing Dure provider extension contains unrecognized files");
+      }
+      else if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
+        || fs.readFileSync(path.join(directory, entry), "utf8") !== files[entry]) {
+        throw new Error("Existing Dure provider extension differs; refusing to overwrite it");
+      }
     }
-  }
-  if (fs.readdirSync(directory).sort().join(",") !== [manifest, "hooks"].sort().join(",")
-    || fs.readdirSync(path.join(directory, "hooks")).join(",") !== "hooks.json") {
-    throw new Error("Existing Dure provider extension contains unrecognized files");
-  }
+  };
+  visit("");
+  if (listed.size > 0) throw new Error("Existing Dure provider extension differs; refusing to overwrite it");
 }
 
-export function prepareHookExtension(directory, profile, files, manifest) {
+/** Publish `files` as the provider extension `dure-lifecycle-v1` inside
+ * `extensions`, the absolute directory the provider loads its extensions or
+ * plugins from, once; afterwards only verify that it is still Dure's. */
+export function prepareHookExtension(directory, extensions, files) {
   ownedDirectory(directory, true);
-  if (!path.isAbsolute(profile)) throw new Error("Provider profile must be absolute");
-  fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
-  ownedDirectory(profile);
-  const extensions = path.join(profile, "extensions");
+  if (!path.isAbsolute(extensions)) throw new Error("Provider extension directory must be absolute");
+  const parent = path.dirname(extensions);
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  ownedDirectory(parent);
   fs.mkdirSync(extensions, { recursive: true, mode: 0o700 });
   ownedDirectory(extensions);
   const destination = path.join(extensions, "dure-lifecycle-v1");
   if (!fs.lstatSync(destination, { throwIfNoEntry: false })) {
     // Build outside the scanned extensions directory and publish a complete tree.
-    const pending = fs.mkdtempSync(path.join(profile, ".dure-lifecycle-"));
+    const pending = fs.mkdtempSync(path.join(parent, ".dure-lifecycle-"));
     try {
-      fs.mkdirSync(path.join(pending, "hooks"), { mode: 0o700 });
       for (const [relative, contents] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(pending, relative)), { recursive: true, mode: 0o700 });
         fs.writeFileSync(path.join(pending, relative), contents, { mode: 0o600, flag: "wx" });
       }
       try { fs.renameSync(pending, destination); }
       catch (error) { if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error; }
     } finally { fs.rmSync(pending, { recursive: true, force: true }); }
   }
-  verifyExtension(destination, files, manifest);
+  verifyExtension(destination, files);
 }

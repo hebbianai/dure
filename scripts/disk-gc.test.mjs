@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import * as diskReclaim from "./lib/disk-reclaim.mjs";
+import { GIB } from "./lib/disk-space.mjs";
 import * as storageReservations from "./lib/build-storage-reservation.mjs";
 import {
   DISK_GC_HELP,
@@ -9,6 +10,10 @@ import {
   publicDiskGcReport,
   runDiskGcCli,
 } from "./disk-gc.mjs";
+
+/** Every call names its host, so the test machine's host policy never applies. */
+const SHARED_HOST = { environment: { DURE_SHARED_BUILD_HOST: "1" } };
+const PERSONAL_HOST = { environment: { DURE_SHARED_BUILD_HOST: "0" } };
 
 const report = (overrides = {}) => ({
   applied: true,
@@ -52,14 +57,16 @@ describe("disk GC CLI contract", () => {
       });
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      expect(main(["--status", "--apply"])).toBe(0);
+      expect(main(["--status", "--apply"], SHARED_HOST)).toBe(0);
       const text = output.mock.calls.map(([line]) => line).join("\n");
+      expect(text).toContain("Build host         shared build host");
       expect(text).toContain("pid=41 class=dev");
       expect(text).toContain("age=2m");
       expect(text).toContain('worktree="/fixture/.worktrees/worker"');
       output.mockClear();
-      expect(main(["--status", "--json"])).toBe(0);
+      expect(main(["--status", "--json"], SHARED_HOST)).toBe(0);
       const value = JSON.parse(output.mock.calls[0][0]);
+      expect(value.buildHost).toBe("shared");
       expect(value.reservations).toMatchObject({
         activeCount: 1, omittedCount: 0,
         active: [{ pid: 41, buildClass: "dev", cwd: "/fixture/.worktrees/worker" }],
@@ -144,7 +151,7 @@ process.stdout.write(JSON.stringify({
   it("fails closed with a JSON receipt for an invalid scope", () => {
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      expect(main(["--worktree", "relative/path", "--json"])).toBe(2);
+      expect(main(["--worktree", "relative/path", "--json"], PERSONAL_HOST)).toBe(2);
       expect(JSON.parse(output.mock.calls[0][0])).toEqual({
         applied: false,
         error: {
@@ -155,6 +162,58 @@ process.stdout.write(JSON.stringify({
       });
     } finally {
       output.mockRestore();
+    }
+  });
+
+  it("plans to this host's floor and goal unless a flag overrides them", () => {
+    const reclaim = vi.spyOn(diskReclaim, "reclaim").mockReturnValue(report({
+      applied: false,
+      mainRoot: "/fixture",
+      scope: { kind: "all" },
+      availableBefore: 4 * GIB,
+      floorBytes: 10 * GIB,
+      goalBytes: 20 * GIB,
+      totalCacheBytes: 0,
+      cacheBudgetBytes: 600 * GIB,
+      candidateCount: 0,
+      skipped: [],
+    }));
+    const inspect = vi.spyOn(storageReservations, "inspectBuildStorageReservations")
+      .mockReturnValue({ reservedBytes: 0, observationStatus: "complete", invalid: [], active: [] });
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(main([], PERSONAL_HOST)).toBe(0);
+      expect(main(["--goal=60"], PERSONAL_HOST)).toBe(0);
+      expect(main([], SHARED_HOST)).toBe(0);
+      expect(reclaim.mock.calls.map(([options]) => [options.floorBytes, options.goalBytes]))
+        .toEqual([[10 * GIB, 20 * GIB], [10 * GIB, 60 * GIB], [60 * GIB, 120 * GIB]]);
+      const text = output.mock.calls.map(([line]) => line).join("\n");
+      expect(text).toContain("Build host         personal — builds never remove other worktrees' outputs");
+      expect(text).toContain("Free space         4.0 GiB  floor 10.0 GiB / goal 20.0 GiB");
+      expect(text).toContain("Nothing to reclaim.");
+    } finally {
+      output.mockRestore();
+      inspect.mockRestore();
+      reclaim.mockRestore();
+    }
+  });
+
+  it("refuses an invalid host setting before planning anything", () => {
+    const reclaim = vi.spyOn(diskReclaim, "reclaim");
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(main(["--json"], { environment: { DURE_SHARED_BUILD_HOST: "yes" } })).toBe(2);
+      expect(JSON.parse(output.mock.calls[0][0])).toEqual({
+        applied: false,
+        error: {
+          code: "build-host-policy-invalid",
+          message: "DURE_SHARED_BUILD_HOST must be 1 or 0",
+        },
+      });
+      expect(reclaim).not.toHaveBeenCalled();
+    } finally {
+      output.mockRestore();
+      reclaim.mockRestore();
     }
   });
 

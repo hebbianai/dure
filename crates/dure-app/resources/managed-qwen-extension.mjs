@@ -21,7 +21,7 @@ const files = {
 export function prepareQwenExtension(directory, environment = process.env) {
   const home = environment.QWEN_HOME || path.join(environment.HOME || os.homedir(), ".qwen");
   if (!path.isAbsolute(home)) throw new Error("Qwen home must be absolute");
-  prepareHookExtension(directory, home, files, "qwen-extension.json");
+  prepareHookExtension(directory, path.join(home, "extensions"), files);
   return path.join(directory, "managed-qwen-hook.mjs");
 }
 

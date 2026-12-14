@@ -133,11 +133,11 @@ describe("ChatComposer slash commands", () => {
 		expect(composer().value).toBe("/compact ");
 		expect(value.send).not.toHaveBeenCalled();
 		await press("Enter");
-		expect(value.send).toHaveBeenCalledWith("/compact");
+		expect(value.send).toHaveBeenCalledWith("/compact", expect.any(Function));
 
 		type("/compact");
 		await press("Enter");
-		expect(value.send).toHaveBeenLastCalledWith("/compact");
+		expect(value.send).toHaveBeenLastCalledWith("/compact", expect.any(Function));
 	});
 
 	it("opens the model picker for /model instead of sending it", async () => {
@@ -186,7 +186,10 @@ describe("ChatComposer slash commands", () => {
 		// A path is ordinary text, not a command.
 		type("/Users/me/notes.md what is this?");
 		await press("Enter");
-		expect(value.send).toHaveBeenCalledWith("/Users/me/notes.md what is this?");
+		expect(value.send).toHaveBeenCalledWith(
+			"/Users/me/notes.md what is this?",
+			expect.any(Function),
+		);
 	});
 
 	it("does not steer a provider command into a running turn", async () => {
@@ -201,7 +204,6 @@ describe("ChatComposer slash commands", () => {
 		await press("Escape");
 		expect(screen.queryByRole("listbox", { name: t("agents.chat.commandsLabel") })).toBeNull();
 		await press("Enter");
-		expect(value.steerOrQueue).not.toHaveBeenCalled();
 		expect(value.send).not.toHaveBeenCalled();
 		expect(
 			screen.getByText(t("agents.chat.commandBusy", { name: "review" })),
