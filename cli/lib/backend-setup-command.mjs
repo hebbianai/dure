@@ -3,8 +3,10 @@ import {
   addSshBackendProfile,
   backendProfileAddErrorReport,
   formatBackendProfileAddReport,
+  formatBackendProfileRepinReport,
   lookupAppSshHost,
   parseBackendProfileAddArguments,
+  repinSshBackendProfile,
 } from "./backend-profile-add.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 
@@ -12,13 +14,15 @@ import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 // running on a registered app SSH host; `backend install` installs this CLI's
 // release there first. Both read the host from the connected app and report
 // the same way. `backend update` installs this CLI's release on the host a
-// profile reaches, through that profile alone. `backend prepare` runs on the
-// backend's own host.
+// profile reaches, through that profile alone; `backend repin` pins that
+// profile to the backend now running there, after it was replaced from
+// another computer. `backend prepare` runs on the backend's own host.
 
 export const PROFILES_ADD_USAGE = "dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
 export const BACKEND_INSTALL_USAGE =
   "dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]";
 const BACKEND_UPDATE_USAGE = "dure backend update <ID> [--json]";
+const BACKEND_REPIN_USAGE = "dure backend repin <ID> [--json]";
 const BACKEND_PREPARE_USAGE = "dure backend prepare [--json]";
 
 const PROGRESS = Object.freeze({
@@ -126,13 +130,19 @@ export async function runBackendInstallCommand(opts, context) {
   });
 }
 
+/** The one profile ID a command over an existing profile takes. */
+function profileIdArgument(opts, context, usage) {
+  const args = opts.rest.slice(1);
+  if (args.length !== 1 || args[0].startsWith("-") || opts.backendSpecified) {
+    context.fail(`Usage: ${usage}`);
+  }
+  return args[0];
+}
+
 /** `dure backend update <ID>`: install this release on the host profile `<ID>`
  * reaches, then pin it again. */
 export async function runBackendUpdateCommand(opts, context) {
-  const args = opts.rest.slice(1);
-  if (args.length !== 1 || args[0].startsWith("-") || opts.backendSpecified) {
-    context.fail(`Usage: ${BACKEND_UPDATE_USAGE}`);
-  }
+  const profileId = profileIdArgument(opts, context, BACKEND_UPDATE_USAGE);
   const { backendInstallErrorReport, formatBackendInstallReport, updateSshBackend } = await import(
     "./backend-install.mjs"
   );
@@ -140,11 +150,21 @@ export async function runBackendUpdateCommand(opts, context) {
     opts,
     () =>
       updateSshBackend(
-        { profileId: args[0] },
+        { profileId },
         { packageVersion: context.packageVersion, onProgress: progressFor(opts) },
       ),
     { format: formatBackendInstallReport, errorReport: backendInstallErrorReport },
   );
+}
+
+/** `dure backend repin <ID>`: pin profile `<ID>` to the backend now running
+ * on its host, installing nothing. */
+export async function runBackendRepinCommand(opts, context) {
+  const profileId = profileIdArgument(opts, context, BACKEND_REPIN_USAGE);
+  await reportOutcome(opts, () => repinSshBackendProfile({ profileId }, {}), {
+    format: formatBackendProfileRepinReport,
+    errorReport: backendProfileAddErrorReport,
+  });
 }
 
 /** `dure backend prepare`: download what this host's agents need ahead of their first turn. */
