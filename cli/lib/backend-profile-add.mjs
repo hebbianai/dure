@@ -6,6 +6,7 @@ import {
   appCapabilityFeature,
   requestAppControl,
 } from "./app-control-client.mjs";
+import { ensureAppRoot } from "./app-control-location.mjs";
 import { APP_SSH_HOST_ADVICE } from "./app-ssh-hosts.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import {
@@ -420,6 +421,7 @@ export async function withRegisteredSshHost(
 
   const catalogPath = resolveBackendProfilesPath({ environment });
   const root = dirname(catalogPath);
+  ensureAppRoot(root);
   const probeDirectory = mkdtempSync(join(root, ".backend-ssh-probe-"));
   try {
     const candidateKnownHosts = join(probeDirectory, "known_hosts");

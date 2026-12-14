@@ -244,9 +244,12 @@ chat runtime. Each time a child finishes a turn and is idle, needs input or
 approval, stops on an error, exits or is stopped, the backend opens one inbox
 Message on the parent's Session and wakes it, as `dure send --track` does
 (`agent_spawn.child_result_delivery.v1`). Its title says what happened (`fix-12
-finished a turn`, `fix-12 needs approval`, `fix-12 exited`). A finished turn or
-exit lists any GitHub pull request links in the child's answer and quotes the
-answer's first paragraph (about 500 bytes). When there is more,
+finished a turn`, `fix-12 needs approval`, `fix-12 exited`). A chat child whose
+session ended is `fix-12's session ended`, and `exited` in `dure wait
+--children`, until `dure runs resume AGENT_ID --confirm-restart` starts it
+again; it reports as before after that. A finished
+turn or exit lists any GitHub pull request links in the child's answer and
+quotes the answer's first paragraph (about 500 bytes). When there is more,
 `dure runs response AGENT_ID` prints the whole answer
 (`agent_runtime.final_response.read.v1`): from the provider's history for a
 terminal child, from the conversation for a chat child, also after the child

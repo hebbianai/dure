@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { ensureAppRoot } from "./app-control-location.mjs";
 
 const LEGACY_DIR = ".hebbian";
 const RENAMED_DIR = ".dure";
@@ -281,6 +282,7 @@ export function migrateHome(home, { apply = false } = {}) {
     }
     symlinkSync(RENAMED_DIR, paths.legacy);
     verifyMigrated(paths, journal.inventory ?? []);
+    keepRenamedPrivate(paths, log);
     writeJournal(paths, { step: "done", finishedAt: new Date().toISOString() });
     log.push(`Completed: ${paths.legacy} → ${paths.renamed} symlink.`);
     return { ...inspection, applied: true, blockers: [], log };
@@ -329,11 +331,27 @@ export function migrateHome(home, { apply = false } = {}) {
       writeJournal(paths, { step: "rolled_back", reason: String(error) });
       throw error;
     }
+    keepRenamedPrivate(paths, log);
     writeJournal(paths, { step: "done", inventory, finishedAt: new Date().toISOString() });
     log.push(`Completed: ${paths.renamed} + compatibility symlink ${paths.legacy}.`);
     log.push("Legacy absolute paths and unchanged scripts continue to work through the symlink.");
     return { ...inspection, applied: true, blockers: [], log };
   } finally {
     releaseMigrateLock(lock);
+  }
+}
+
+/**
+ * The renamed folder keeps the legacy one's mode: make it the Dure root's,
+ * private to this account. The move itself has succeeded by now, so a folder
+ * that cannot be made private is reported, not undone.
+ */
+function keepRenamedPrivate(paths, log) {
+  try {
+    ensureAppRoot(paths.renamed);
+  } catch (error) {
+    log.push(
+      `Could not make ${paths.renamed} private to this account (${error?.code ?? error}); dure doctor reports it.`,
+    );
   }
 }
