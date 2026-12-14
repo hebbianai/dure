@@ -463,7 +463,10 @@ jobs:
     # The terminal-state tests and lints link the exact-pin Ghostty core, whose
     # pinned build inputs carry a macOS ARM64 Zig. Linux cannot prepare it.
     runs-on: macos-15
-    timeout-minutes: 120
+    # A green run takes about 20 minutes, at most 31. The merge queue merges
+    # nothing while the entry at its front waits for this job, so a hang stops
+    # here (#1598).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -557,7 +560,9 @@ jobs:
     # bundles, and that build links the exact-pin Ghostty core, so it runs on
     # the same host as the Hmux checks.
     runs-on: macos-15
-    timeout-minutes: 120
+    # A green run takes about 14 minutes, at most 23; a hang stops here, as in
+    # the Hmux job.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
