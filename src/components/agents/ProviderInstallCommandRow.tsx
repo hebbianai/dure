@@ -32,7 +32,7 @@ export function ProviderInstallGuidance({
 		<div className="space-y-2">
 			<SshFailure error={errorMessage(failure.cause)} className="max-w-none">
 				<p className="text-meta break-all text-destructive">
-					{String(failure.cause)}
+					{errorMessage(failure.cause)}
 				</p>
 			</SshFailure>
 			{failure.guide && (
@@ -52,7 +52,9 @@ export function ProviderInstallGuidance({
 }
 
 /** Install rows for missing CLIs, with the Node.js and npm note when one of
- *  them installs through npm. Onboarding, Add Agent and Settings render this. */
+ *  them installs through npm. Onboarding, Add Agent and Settings render this.
+ *  The rows share one grid, so in a stacked list every command starts at the
+ *  same x; a single row reads as before (button, then the command). */
 export function ProviderInstallList({
 	entries,
 	onInstall,
@@ -65,13 +67,15 @@ export function ProviderInstallList({
 		.map((entry) => PROVIDERS[entry.provider].label);
 	return (
 		<div className="flex w-full flex-col gap-1" data-selectable>
-			{entries.map((entry) => (
-				<ProviderInstallCommandRow
-					key={entry.provider}
-					entry={entry}
-					onInstall={onInstall}
-				/>
-			))}
+			<div className="grid w-full grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-1.5 gap-y-1">
+				{entries.map((entry) => (
+					<ProviderInstallCommandRow
+						key={entry.provider}
+						entry={entry}
+						onInstall={onInstall}
+					/>
+				))}
+			</div>
 			{npmProviders.length > 0 && (
 				<div className="flex flex-wrap items-center gap-x-2 pt-2 text-xs text-muted-foreground">
 					<p>
@@ -93,8 +97,9 @@ export function ProviderInstallList({
 	);
 }
 
-/** The same command can be copied, or run in a visible pane with `onInstall`. */
-export function ProviderInstallCommandRow({
+/** One row of the list's grid: the command can be copied, or run in a visible
+ *  pane with `onInstall`. */
+function ProviderInstallCommandRow({
 	entry,
 	onInstall,
 }: {
@@ -108,28 +113,24 @@ export function ProviderInstallCommandRow({
 		</>
 	);
 	return (
-		<div className="flex w-full min-w-0 items-center gap-1.5">
+		<div className="contents">
 			{onInstall ? (
 				<Button
 					type="button"
 					variant="outline"
 					aria-label={`${PROVIDERS[entry.provider].label} ${t("common.install")}`}
-					className="h-8 shrink-0 gap-1.5 rounded-sm px-2.5 text-xs"
+					className="h-8 justify-start gap-1.5 rounded-sm px-2.5 text-xs"
 					onClick={() => onInstall(entry)}
 				>
 					{label}
 					<span className="text-muted-foreground">{t("common.install")}</span>
 				</Button>
 			) : (
-				<span className="flex shrink-0 items-center gap-1.5 text-xs">
+				<span className="flex items-center gap-1.5 text-xs">
 					{label}
 				</span>
 			)}
-			<CopyableCommand
-				command={entry.command}
-				write={writeToClipboard}
-				className="flex-1"
-			/>
+			<CopyableCommand command={entry.command} write={writeToClipboard} />
 		</div>
 	);
 }

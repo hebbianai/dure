@@ -662,7 +662,7 @@ describe("managed runtime creation", () => {
 			create.reject(new Error("remote create failed"));
 		});
 
-		await screen.findByText("Error: remote create failed");
+		await screen.findByText("remote create failed");
 		expect(onClose).not.toHaveBeenCalled();
 		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
 		if (onCreated) expect(onCreated).not.toHaveBeenCalled();
@@ -786,6 +786,8 @@ describe("canonical backend Run", () => {
 			await waitForSubmitEnabled();
 			await act(async () => { fireEvent.click(submitButton()); });
 			expect(document.body.textContent).toContain(t("ipc.dureRun.providerNotFound"));
+			// The error's message reaches people, not its class name.
+			expect(document.body.textContent).not.toContain("DureAgentRunError");
 			const guide = screen.getByText(t("agents.add.installationGuide"));
 			fireEvent.click(guide);
 			const command = providerInstallCommand("claude", "macos")!;
