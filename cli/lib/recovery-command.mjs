@@ -46,9 +46,11 @@ passed: the average rate since it began ("43%/day") and, when that rate fills
 it before it resets, when ("full in 1d 7h"). The app checks each Claude and
 Codex account about every 15 minutes while it runs, so a reading can trail
 recent work, and a Codex account past its window can keep working while it
-has credits. A Claude check reads the account's stored login and never renews
-it: past the login's expiry the check fails until Claude Code next uses that
-account on the backend's host, and the last reading stays. Its row then says
+has credits. A Claude check reads the account's stored login and never asks
+for a token itself: past the login's expiry the check fails until Claude Code
+renews the login, when the account is next used on the backend's host or when
+the app there asks it to (claude plugin list, at most every few hours, never
+while Claude Code uses the login), and the last reading stays. Its row then says
 how long the usage has not been checked, and the windows of the latest reading
 that have reset since say when ("weekly limits reset 2h ago"), never a share,
 since another device may have used the account: the weekly window alone once
@@ -66,7 +68,10 @@ resetsAtMs, pace}), otherWindows ({name, usedPercent, resetsAtMs, pace}) and
 resetWindows ({kind, name, resetAtMs}: a window of the last reading that has
 reset since, kind fiveHour, weekly, modelWeekly or other, name its model or
 window name), where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when
-the window resets first) or null. It also carries the backend's own logins list, each
+the window resets first) or null. lastRenewal is the app's latest renewal of
+an expired Claude login through Claude Code ({requestedAtMs, outcome: started,
+renewed, stillExpired or failed, exitCode, error}) or null. It also carries
+the backend's own logins list, each
 window with the capturedAtMs of the reading it came from.
 Other results are JSON. accounts is an ordered array of {profile, name}; copy
 exact profiles from get --json.

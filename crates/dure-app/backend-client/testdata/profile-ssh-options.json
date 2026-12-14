@@ -1,0 +1,23 @@
+{
+  "options": [
+    "BatchMode=yes",
+    "StrictHostKeyChecking=yes",
+    "GlobalKnownHostsFile=/dev/null",
+    "VerifyHostKeyDNS=no",
+    "CheckHostIP=no",
+    "UpdateHostKeys=no",
+    "PasswordAuthentication=no",
+    "KbdInteractiveAuthentication=no",
+    "GSSAPIAuthentication=no",
+    "HostbasedAuthentication=no",
+    "PreferredAuthentications=publickey",
+    "PubkeyAuthentication=yes",
+    "NumberOfPasswordPrompts=0",
+    "ConnectionAttempts=1",
+    "ClearAllForwardings=yes",
+    "PermitLocalCommand=no",
+    "LogLevel=ERROR",
+    "ServerAliveInterval=15",
+    "ServerAliveCountMax=3"
+  ]
+}

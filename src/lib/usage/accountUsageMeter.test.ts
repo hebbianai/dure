@@ -119,9 +119,10 @@ describe("account usage meters", () => {
 		weeklyPct: 100,
 		weeklyResetLabel: "1d 2h",
 	};
+	// A window Dure does not know carries no name to show.
 	const lantern = {
 		limitId: "seven_day_lantern",
-		limitName: "seven_day_lantern",
+		limitName: null,
 		pct: 7,
 		window: null,
 		resetLabel: "2d",
