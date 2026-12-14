@@ -19,7 +19,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const MAX_BYTES: u64 = 50 * 1024 * 1024;
+/// The most files one [`route_files`] call routes.
+pub const MAX_FILES: usize = 5;
+/// The most bytes the files of one [`route_files`] call carry over SSH.
+pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
 /// A bounded census can miss its deadline while the machine is saturated.
 /// Routing answers one paste or drop, so retry before refusing it.
 const CENSUS_RETRY_DELAYS: [Duration; 3] = [
@@ -386,7 +389,7 @@ pub fn route_files(
     paths: Vec<String>,
 ) -> Result<Vec<String>, String> {
     if paths.is_empty()
-        || paths.len() > 5
+        || paths.len() > MAX_FILES
         || paths
             .iter()
             .any(|path| !Path::new(path).is_absolute() || path.chars().any(char::is_control))

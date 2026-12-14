@@ -19,7 +19,7 @@ use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::{
     agent_chat, agent_setting, attach, catalog, conversation, conversation_watch, file_diff,
-    folder_browser, git_status, push, session_account, session_file, start_agent,
+    folder_browser, git_status, prompt_images, push, session_account, session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
@@ -279,10 +279,42 @@ pub(super) fn serve(
                     text,
                     expected_terminal_epoch,
                     expected_conversation_id,
+                    attachments: Vec::new(),
                 },
             )),
             "the prompt result",
         ),
+        // The pictures follow the greeting: read before the answer.
+        HubRequest::AgentPromptV2 {
+            box_id,
+            workspace_id,
+            session_id,
+            text,
+            expected_terminal_epoch,
+            expected_conversation_id,
+            images,
+        } => {
+            let result = prompt_images::answer(
+                hub.conversations,
+                hub.box_route(&box_id),
+                hub.attachments,
+                conversation::PromptRequest {
+                    workspace_id,
+                    session_id,
+                    text,
+                    expected_terminal_epoch,
+                    expected_conversation_id,
+                    attachments: Vec::new(),
+                },
+                &images,
+                &mut tls,
+            );
+            write_frame(
+                &mut tls,
+                dure_hub_protocol::conversation::encode_prompt(&result),
+                "the prompt result",
+            );
+        }
         HubRequest::AgentApprovalAnswerV1 {
             box_id,
             workspace_id,

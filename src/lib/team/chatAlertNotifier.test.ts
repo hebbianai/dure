@@ -131,7 +131,7 @@ describe("createChatAlertNotifier", () => {
 		}
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
 		expect(sent.map(({ title, body }) => ({ title, body }))).toEqual([
-			{ title: "Ray Kim", body: "4 new messages" },
+			{ title: "Ray Kim", body: "message 4\n3 more" },
 		]);
 	});
 
@@ -142,12 +142,13 @@ describe("createChatAlertNotifier", () => {
 			const batch = applied(held, posted(message(seq)));
 			notifier.observe(batch);
 			held = batch.after;
-			// Each one before the last has waited its whole quiet time.
-			await vi.advanceTimersByTimeAsync(GATHER_MS - 200);
+			// As what came while the app was away reached the real app: in
+			// pieces 1.3 s apart.
+			await vi.advanceTimersByTimeAsync(1_300);
 		}
 		expect(sent).toEqual([]);
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
-		expect(sent.map((notice) => notice.body)).toEqual(["4 new messages"]);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 4\n3 more"]);
 	});
 
 	it("still alerts a steady stream once the longest gathering is over", async () => {
@@ -218,6 +219,32 @@ describe("createChatAlertNotifier", () => {
 		notifier.recheck();
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
 		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
+	});
+
+	it("shows the newest message of a summary also when an older one's author is named last", async () => {
+		const { notifier, sent, names } = harness();
+		notifier.observe(
+			applied(
+				workspace(),
+				posted(
+					message(1, { author: "zoe" }),
+					message(2),
+					message(3),
+					message(4),
+				),
+			),
+		);
+		names.set("zoe", "Zoe");
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent).toEqual([
+			{
+				title: "Ray Kim",
+				body: "message 4\n3 more",
+				eventId: 'team-summary:["studio","dm-ray",4]',
+				opens: { organization: "studio", conversation: "dm-ray", seq: 4 },
+			},
+		]);
 	});
 
 	it("lets an alert go when its author is not named in time: an id is never shown", async () => {

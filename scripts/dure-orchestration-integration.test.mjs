@@ -1870,7 +1870,7 @@ with open(lock_path, "a+") as lock:
     const root = fixture();
     const remote = sshWorkerFixture(root);
     const installed = idleWorkerCliFixture(root);
-    fs.appendFileSync(path.join(path.dirname(installed.cli), "lib/client-presentation-command.mjs"), `\n/*${"x".repeat(512 * 1024)}*/\n`);
+    fs.appendFileSync(path.join(path.dirname(installed.cli), "lib/client-presentation-command.mjs"), `\n/*${"x".repeat(1024 * 1024)}*/\n`);
     const versionRoot = path.dirname(path.dirname(installed.cli));
     const metadataPath = path.join(versionRoot, "install.json");
     const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
@@ -3584,11 +3584,175 @@ with open(lock_path, "a+") as lock:
     expect(JSON.parse(result.content[0].text).interactions).toHaveLength(4);
   });
 
-  it("publishes the interaction option on the Event read tool", async () => {
+  it("reads the inbox compactly: what a reader acts on, at the same paths, without routing identifiers", async () => {
+    const root = fixture();
+    const { receiptPath, environment, context } = currentMcpContextFixture(root);
+    const { target } = context;
+    const grant = (participant) => ({
+      membershipRef: `membership-of-${participant}`,
+      participant,
+      roles: ["role.coordinator"],
+      capabilities: [`capability-inbox-of-${participant}`, `capability-reply-of-${participant}`],
+      deliveryCapability: `capability-inbox-of-${participant}`,
+    });
+    const common = (id, title, descriptionMarkdown, sender) => ({
+      id,
+      target,
+      author: "participant-author",
+      audience: { grants: [grant("participant-worker"), grant("participant-coordinator")] },
+      title,
+      descriptionMarkdown,
+      revision: 1,
+      createdAtMs: 1_700,
+      ...(sender ? { sender } : {}),
+    });
+    const message = {
+      kind: "message",
+      common: common("message-1", "Status", "Step one passed.", { agent: "agent-lead", label: "lead" }),
+      purpose: "update",
+    };
+    const decision = {
+      kind: "decision",
+      common: common("decision-1", "Choose", "Which fix?"),
+      response: {
+        kind: "select",
+        options: [{ id: "a", label: "Patch" }, { id: "b", label: "Revert" }],
+        minSelections: 1,
+        maxSelections: 1,
+      },
+      replyCapability: "capability-reply-of-participant-coordinator",
+      state: {
+        state: "answered",
+        receipt: {
+          answeredBy: "participant-coordinator",
+          answer: { kind: "select", optionIds: ["b"] },
+          answeredAtMs: 1_800,
+          idempotencyKey: "answer-decision-1",
+          sender: { label: "Person" },
+        },
+      },
+    };
+    const events = [
+      { cursor: 8, target, actor: "participant-author", kind: { kind: "interaction_opened", interactionId: "message-1" }, recordedAtMs: 1_700 },
+      { cursor: 9, target, actor: "participant-coordinator", kind: { kind: "decision_answered", decisionId: "decision-1" }, recordedAtMs: 1_800 },
+      { cursor: 10, target, actor: "participant-author", kind: { kind: "interaction_opened", interactionId: "message-gone" }, recordedAtMs: 1_900 },
+    ];
+    const delivery = (cursor, state, wake) => ({
+      receiptId: `delivery-${cursor}`,
+      eventCursor: cursor,
+      participant: "participant-worker",
+      endpoint: { endpointRef: "endpoint-worker", sessionIdentity: "session-identity", generation: 1 },
+      state,
+      ...(wake ? { wake } : {}),
+    });
+    const heldWake = { state: "queued_until_next_turn", reasonCode: "hmux_agent_prompt_runtime_changed", updatedAtMs: 1_850 };
+    const deliveries = [delivery(8, "observed"), delivery(9, "observed", heldWake)];
+    const records = { "message-1": message, "decision-1": decision };
+    const request = vi.fn(async (_endpoint, operation) => {
+      if (operation.method === "dispatch.context.get") return { receipt: context };
+      if (operation.method === "interaction.get") {
+        const record = records[operation.body.interactionId];
+        if (!record) {
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code: "orchestration_record_not_found", disposition: "terminal" },
+          });
+        }
+        return { apiVersion: "dure.orchestration/v1", method: "interaction.get", receipt: record };
+      }
+      return {
+        apiVersion: "dure.orchestration/v1",
+        method: "events.read",
+        receipt: {
+          events,
+          deliveries,
+          nextCursor: 10,
+          ...(operation.body.selection ? { selection: operation.body.selection } : {}),
+          ...(operation.body.acknowledgement
+            ? { acknowledgement: { through: 7, delivery: delivery(7, "acknowledged"), idempotent: false } }
+            : {}),
+        },
+      };
+    });
+    const read = (arguments_) =>
+      handleMcpRequest(
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "orchestration_events_read", arguments: arguments_ } },
+        environment,
+        { receiptPath, request },
+      );
+
+    const full = await read({ includeInteractions: true });
+    const compact = await read({ includeInteractions: true, compact: true });
+
+    const kept = {
+      receipt: {
+        events: [
+          { cursor: 8, kind: { kind: "interaction_opened", interactionId: "message-1" }, recordedAtMs: 1_700 },
+          { cursor: 9, kind: { kind: "decision_answered", decisionId: "decision-1" }, recordedAtMs: 1_800 },
+          { cursor: 10, kind: { kind: "interaction_opened", interactionId: "message-gone" }, recordedAtMs: 1_900 },
+        ],
+        nextCursor: 10,
+      },
+      interactions: [
+        {
+          interactionId: "message-1",
+          interaction: {
+            kind: "message",
+            purpose: "update",
+            common: {
+              id: "message-1",
+              title: "Status",
+              descriptionMarkdown: "Step one passed.",
+              sender: { agent: "agent-lead", label: "lead" },
+              createdAtMs: 1_700,
+              revision: 1,
+            },
+          },
+        },
+        {
+          interactionId: "decision-1",
+          interaction: {
+            kind: "decision",
+            response: decision.response,
+            common: { id: "decision-1", title: "Choose", descriptionMarkdown: "Which fix?", createdAtMs: 1_700, revision: 1 },
+            state: {
+              state: "answered",
+              receipt: { answer: { kind: "select", optionIds: ["b"] }, sender: { label: "Person" }, answeredAtMs: 1_800 },
+            },
+          },
+        },
+        {
+          interactionId: "message-gone",
+          error: expect.objectContaining({ remoteCode: "orchestration_record_not_found", disposition: "terminal" }),
+        },
+      ],
+    };
+    expect(compact.structuredContent).toEqual(kept);
+    expect(JSON.parse(compact.content[0].text)).toEqual(kept);
+    for (const identifier of ["participant-", "membership-", "capability-", "endpoint-worker", "session-identity", "dispatch-1", "delivery-"]) {
+      expect(compact.content[0].text).not.toContain(identifier);
+    }
+    expect(compact.content[0].text.length * 3).toBeLessThan(full.content[0].text.length);
+    // The note on held wakes still comes from the deliveries a compact read leaves out.
+    expect(compact.content.slice(1)).toEqual(full.content.slice(1));
+    expect(compact.content[1].text).toBe(inboxReadWakeNotice(deliveries));
+
+    const acknowledged = await read({ compact: true, acknowledgement: { through: 7, idempotencyKey: "ack-7" } });
+    expect(acknowledged.structuredContent).toEqual({
+      receipt: { ...kept.receipt, acknowledgement: { through: 7, idempotent: false } },
+    });
+    expect(loadCursor(path.join(root, "orchestration/cursors/endpoint-worker.json"))).toBe(7);
+
+    const newest = await read({ compact: true, order: "newest_first" });
+    expect(newest.structuredContent.receipt.selection).toEqual({ order: "newest_first" });
+  });
+
+  it("publishes the interaction and compact options on the Event read tool", async () => {
     const { tools } = await handleMcpRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const eventRead = tools.find((tool) => tool.name === "orchestration_events_read");
     expect(eventRead.inputSchema.properties.includeInteractions).toMatchObject({ type: "boolean" });
+    expect(eventRead.inputSchema.properties.compact).toMatchObject({ type: "boolean" });
     expect(eventRead.description).toContain("includeInteractions");
+    expect(eventRead.description).toContain("compact");
   });
 
   it("explains to the reader why messages it reads during a turn have no wake line yet", async () => {
@@ -3668,6 +3832,7 @@ with open(lock_path, "a+") as lock:
     { limit: 0 },
     { acknowledgement: { through: 1 } },
     { includeInteractions: "yes" },
+    { compact: 1 },
     { order: "sideways" },
     { sender: "nobody" },
     { sender: { agent: "agent-lead", label: "nightly" } },

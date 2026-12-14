@@ -1,7 +1,6 @@
 import { backendProfileId, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
-import { callerSession } from "./contracts/caller-session.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import {
   AGENT_SPAWN_PARENT_AGENT_CAPABILITY,
   AGENT_SPAWN_PARENT_CLAIM_CAPABILITY,
@@ -24,22 +23,10 @@ function fail(code, message) {
   throw new RunParentError(code, message);
 }
 
-/** What this process knows about the calling agent (a parent claim). A Chat
- * agent's structured runtime names its Agent in DURE_AGENT_ID; inside that
- * runtime HMUX_SESSION_ID, when set, is the runtime's own managed Session
- * rather than a terminal the agent owns, so the Agent comes first. Otherwise
- * the exact Hmux Session, or none. */
-function callerParentClaim(environment) {
-  const agent = { agentId: environment[CALLER_AGENT_ID_ENVIRONMENT] };
-  if (validSpawnParentAgent(agent)) return agent;
-  const session = callerSession(environment);
-  return session ? { session } : null;
-}
-
 /** The calling agent as a parent is named when reading its Runs: its Agent,
- * or its exact Session. */
+ * or its exact Session (callerClaim). */
 export function callerParent(environment = process.env) {
-  const claim = callerParentClaim(environment);
+  const claim = callerClaim(environment);
   return claim && reportedSpawnParent(claim);
 }
 
@@ -158,7 +145,7 @@ export function resolveRunParent({
     }
     return { parent, source: "explicit" };
   }
-  const caller = callerParentClaim(environment);
+  const caller = callerClaim(environment);
   // The Hmux Session or Agent in this environment belongs to this machine's
   // backend, so it is a parent only for Runs on the local backend.
   if (!caller || !localBackend(backend)) return { parent: undefined, source: "none" };

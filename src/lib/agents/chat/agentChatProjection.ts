@@ -6,6 +6,7 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
 	isTurnFailureCauseRow,
 	turnFailureCause,
@@ -443,9 +444,11 @@ export function projectAgentChatTranscript(
 		partialRows = [];
 	};
 
+	// The /compact a summary holds shows as that summary's row.
+	const summarized = summarizedPrompt(rows);
 	for (const row of rows) {
 		const body = row.item.body;
-		if (body.type === "provider_evidence") continue;
+		if (body.type === "provider_evidence" || summarized(row.item)) continue;
 
 		if (body.type === "lifecycle" && body.state === "turn_started") {
 			if (active && repeatsActiveTurnStart(row, active)) continue;

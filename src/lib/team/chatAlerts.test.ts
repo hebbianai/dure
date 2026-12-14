@@ -139,7 +139,6 @@ describe("chatAlertCandidates", () => {
 				seq: 3,
 				reason: "direct",
 				author: "ray",
-				kind: "dm",
 				preview: "Lunch?",
 			},
 			{
@@ -148,7 +147,6 @@ describe("chatAlertCandidates", () => {
 				seq: 5,
 				reason: "mention",
 				author: "ray",
-				kind: "channel",
 				channel: "design",
 				preview: "message 5",
 			},
@@ -159,7 +157,6 @@ describe("chatAlertCandidates", () => {
 				thread: 3,
 				reason: "mention",
 				author: "ray",
-				kind: "dm",
 				preview: "message 4",
 			},
 		]);
@@ -360,7 +357,6 @@ describe("chatAlertNotices", () => {
 		seq,
 		reason: "direct",
 		author: "ray",
-		kind: "dm",
 		sender: "Ray Kim",
 		preview: `message ${seq}`,
 		...extra,
@@ -419,12 +415,12 @@ describe("chatAlertNotices", () => {
 		]);
 	});
 
-	it("names the one conversation a summary is about, as Channels names it", () => {
+	it("shows a summary about one conversation as its newest message, and how many more", () => {
 		const inDm = [alert(3), alert(4), alert(5), alert(6)];
 		expect(chatAlertNotices(inDm)).toEqual([
 			{
 				title: "Ray Kim",
-				body: "4 new messages",
+				body: "message 6\n3 more",
 				eventId: 'team-summary:["studio","dm-ray",6]',
 				opens: { organization: "studio", conversation: "dm-ray", seq: 6 },
 			},
@@ -433,21 +429,28 @@ describe("chatAlertNotices", () => {
 			alert(seq, {
 				conversation: "design",
 				reason: "mention",
-				kind: "channel",
 				channel: "design",
 				sender: seq % 2 ? "Ray Kim" : "Mina",
 			}),
 		);
+		// Titled as the newest message alone would be: by who wrote it, where.
 		expect(chatAlertNotices(mentions)[0]).toMatchObject({
-			title: "#design",
-			body: "4 new messages",
+			title: "Mina in #design",
+			body: "message 6\n3 more",
 		});
-		// A channel whose name the host did not give is not named.
-		const unnamed = mentions.map(({ channel: _channel, ...each }) => each);
-		expect(chatAlertNotices(unnamed)[0]).toMatchObject({
-			title: "New messages",
-			body: "4 new messages",
-		});
+		// A newest message with no words reads as what it is.
+		expect(
+			chatAlertNotices([...inDm.slice(0, 3), alert(6, { preview: "" })])[0].body,
+		).toBe("Sent you a message\n3 more");
+		// One whose author was named last is still the oldest message.
+		expect(chatAlertNotices([alert(4), alert(5), alert(6), alert(3)])).toEqual([
+			{
+				title: "Ray Kim",
+				body: "message 6\n3 more",
+				eventId: 'team-summary:["studio","dm-ray",6]',
+				opens: { organization: "studio", conversation: "dm-ray", seq: 6 },
+			},
+		]);
 	});
 
 	it("opens a reply in its thread, and a summary at its conversation's top level", () => {

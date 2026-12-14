@@ -263,6 +263,8 @@ export interface TeamChannelsSnapshot {
 	/** The person's changes the host has not answered, by conversation:
 	 * each is sent again exactly as it went, never discarded. */
 	unsent?: ReadonlyMap<ConversationKey, readonly TeamUnsent[]>;
+	/** The person's changes the host refused after they were kept. */
+	refused?: ReadonlyMap<ConversationKey, readonly TeamRefusedChange[]>;
 }
 
 /** Messages that could not be checked, and so are not shown. */
@@ -282,6 +284,17 @@ export interface TeamUnsent {
 	thread?: number;
 	/** A post's or edit's body. */
 	body?: string;
+	/** Whom a post mentions. */
+	mentions?: readonly PrincipalId[];
+}
+
+/** A change this device kept until the host answered it, and the host then
+ * refused: it is kept no longer, so its words stay here until the person
+ * takes them back or closes it. */
+export interface TeamRefusedChange extends TeamUnsent {
+	/** This refusal: one message can have several. */
+	id: string;
+	notice: TeamNotice;
 }
 
 /** A file the composer holds until the message is posted. */
@@ -381,6 +394,9 @@ export interface TeamChannelsActions {
 	/** Sends every change the person made in `organization` that the host has
 	 * not answered again, in order. */
 	tryAllAgain(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Closes the refusal `id`: the person took its words back, or needs them
+	 * no more. */
+	closeRefused(conversation: ConversationKey, id: string): void;
 	/** Resets this app's record of what it checked in `organization`, which
 	 * no longer holds: what it remembered goes, and it checks everything
 	 * again. Changes not sent yet stay. */

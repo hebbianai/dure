@@ -391,6 +391,10 @@ jobs:
           cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings
       - name: Lint the Windows Hmux runtime
         run: cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings
+      - name: Lint the Windows file writer
+        # `pnpm desktop:windows`: the Windows desktop app saves dropped and
+        # pasted files with it.
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p dure-private-files --target x86_64-pc-windows-msvc -- -D warnings
       - name: Lint the desktop app
         # Code that only macOS uses says so where it stands, with
         # #[cfg_attr(not(target_os = "macos"), allow(dead_code))].
@@ -659,7 +663,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Install the pinned cargo-audit
-        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-audit@0.22.2
       - name: Audit the shipped Cargo lockfiles

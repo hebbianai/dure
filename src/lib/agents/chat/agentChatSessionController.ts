@@ -8,7 +8,6 @@ import {
 import {
 	createAgentChatActionRequests,
 	fingerprintAgentChatAnswer,
-	parseAgentChatInput,
 } from "@/lib/agents/chat/agentChatActionRequests";
 import {
 	agentChatErrorMessage,
@@ -46,6 +45,7 @@ import {
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type {
 	AgentChatDeliverySubmission,
+	AgentChatInputKeeper,
 	AgentChatSubmission,
 	AgentChatSubmissionStore,
 } from "./agentChatSubmission";
@@ -90,7 +90,6 @@ export class AgentChatSessionController {
 	private readonly listeners = new Set<() => void>();
 	private readonly runtimeInvalidation =
 		new AgentChatRuntimeInvalidationRelay();
-	private steerUnsupported = false;
 	private snapshot: AgentChatSessionSnapshot = {
 		phase: "detached",
 		reconnecting: false,
@@ -343,40 +342,19 @@ export class AgentChatSessionController {
 		}
 	}
 
-	async send(input: string): Promise<void> {
-		await this.submissions.send(input);
+	async send(input: string, keeper?: AgentChatInputKeeper): Promise<void> {
+		await this.submissions.send(input, keeper);
 	}
 
 	resumeProvider(): Promise<void> {
 		return resumeExitedProvider(this.port);
 	}
 
-	/** Queue only an explicit unsupported-channel refusal. Other errors may
-	 * follow delivery; surface them instead of creating a second request. */
-	async steerOrQueue(input: string): Promise<"steered" | "queued"> {
-		const parsedInput = parseAgentChatInput(input);
-		const activeTurn = this.snapshot.activeTurn;
-		if (!activeTurn || this.steerUnsupported) {
-			await this.queueMessage(parsedInput);
-			return "queued";
-		}
-		try {
-			const { binding, routeAuthority } = this.requireConversationAuthority();
-			await this.client.steerTurn(
-				this.actionRequests.steerTurn(binding.runtime, activeTurn, parsedInput),
-				routeAuthority,
-			);
-			void this.refresh();
-			return "steered";
-		} catch (error) {
-			if (dureBackendRefused(error, "agent_conversation_steer_unsupported")) {
-				this.steerUnsupported = true;
-				await this.queueMessage(parsedInput);
-				return "queued";
-			}
-			this.reconnectAfterActionFailure(error);
-			throw error;
-		}
+	steerOrQueue(
+		input: string,
+		keeper?: AgentChatInputKeeper,
+	): Promise<"steered" | "queued"> {
+		return this.submissions.steerOrQueue(input, keeper);
 	}
 
 	async queueMessage(input: string): Promise<void> {

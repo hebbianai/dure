@@ -246,6 +246,25 @@ describe("the team client store over a fake host", () => {
 		expect(batches).toHaveLength(told);
 	});
 
+	it("tells each place read here, and shows read what was read elsewhere without telling the host", async () => {
+		const { host, store, held } = await started({ readMarkMs: 0 });
+		await store.show("org-studio", "cnv-design");
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "one", mentions: [], clientId: "o" });
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "two", mentions: ["prn-mina"], clientId: "t" });
+		await vi.waitFor(() => expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 2, mentions: 1 }));
+		const told: unknown[] = [];
+		const stop = store.observeReadMarks((mark) => told.push(mark));
+		const command = vi.spyOn(host.client, "command");
+		store.heardReadMark({ organization: "org-studio", conversation: "cnv-design", seq: 3 });
+		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 1, mentions: 1 });
+		expect(told).toEqual([]);
+		expect(command).not.toHaveBeenCalled();
+		await store.markRead("org-studio", "cnv-design", 4);
+		expect(told).toEqual([{ organization: "org-studio", conversation: "cnv-design", seq: 4 }]);
+		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 0, mentions: 0 });
+		stop();
+	});
+
 	it("reads who is in a workspace again when asked", async () => {
 		const { host, store, held } = await started();
 		const query = vi.spyOn(host.client, "query");
