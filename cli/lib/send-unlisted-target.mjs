@@ -49,11 +49,11 @@ const unreadable = (target, error) =>
  * with its runtime observation and the name of its project, or null when the
  * backend has no such Agent or cannot look one up and the target may still
  * be a Session. A project/name names no Session, so there nothing is sent. */
-async function namedAgent(target, scope, environment) {
+async function namedAgent(target, scope, environment, retry) {
   let resolved;
   try {
     resolved = await resolveRunAgent({
-      selector: target, retry: (agentId) => ["send", agentId], ...scope,
+      selector: target, retry, ...scope,
       narrow: liveAgentsInCallerProject({ ...scope, environment }),
     });
   } catch (error) {
@@ -129,7 +129,7 @@ function inputTarget({ agentId, observation, ...named }, backend) {
  * usable backend there is no Agent to find, so the target is an exact Session
  * as before.
  */
-export async function findUnlistedTarget(target, { workspace }, {
+export async function findUnlistedTarget(target, { workspace, backendSpecified }, {
   backend, requestBackend = performBackendProfileRequest, environment = process.env,
 }) {
   if (!backend?.profile || backend.error || !(isDureDomainIdV1(target) || projectQualifiedName(target))) {
@@ -137,7 +137,9 @@ export async function findUnlistedTarget(target, { workspace }, {
   }
   const scope = { backend, requestBackend };
   try {
-    const named = await namedAgent(target, scope, environment);
+    // A send that named its backend names it again in what it suggests.
+    const retry = (agentId) => ["send", ...(backendSpecified ? ["--backend", backend.profile.id] : []), agentId];
+    const named = await namedAgent(target, scope, environment, retry);
     if (named) return { agent: inputTarget(named, backend) };
     const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
     return { agent: chatAgentId ? { id: chatAgentId, name: chatAgentId, chat: true } : target };

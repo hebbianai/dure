@@ -180,10 +180,48 @@ describe("dure send --backend from an agent of this computer to a remote backend
       expect(c.failures).toEqual([]);
       expect(c.identify).toHaveBeenCalledTimes(asked ? 1 : 0);
       const opts = c.sendTracked.mock.calls[0][2];
+      // This fixture's own backend names no Run either, so nothing names the sender.
       expect(opts.messageTitle).toBe("[dure send · unregistered]");
       expect(opts.messageSender.session).toBeUndefined();
       expect(c.introduce).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([["its Session", CALLER_ENV], ["its Agent ID", { ...CALLER_ENV, DURE_AGENT_ID: "agent-local" }]])(
+    "never asks that backend about the sender's %s when a name selects several Agents there, and names --backend in " +
+    "what it suggests", async (_case, environment) => {
+      const live = (name) => ({ interactionProfile: "native_cli", sessionId: `session-${name}`, workspaceId: `workspace-${name}` });
+      const f = headless({
+        agents: { "agent-term": live("term"), "agent-two": live("two") },
+        runs: [runOf({ agentId: "agent-term", name: "worker", workspaceId: "workspace-term" }),
+          runOf({ agentId: "agent-two", name: "worker", workspaceId: "workspace-two" })],
+      });
+      const c = await command(["--backend", "build-box", "worker", "hello"], { f, environment });
+      expect(c.failures).toEqual(["2 Runs match worker. Retry with one of them:\n" +
+        "  worker\tqa\tstable\n    dure send --backend build-box agent-term\n" +
+        "  worker\tqa\tstable\n    dure send --backend build-box agent-two\nNothing was sent."]);
+      const asked = JSON.stringify(f.requests.map((request) => request.body));
+      expect(asked).not.toContain("session-lead");
+      expect(asked).not.toContain("agent-local");
+      nothingSent(c);
+    });
+
+  it("refuses --backend without a profile ID", async () => {
+    for (const args of [["worker", "hello", "--backend"], ["--backend", "--json", "worker", "hello"]]) {
+      const c = await command(args);
+      expect(c.failures).toEqual(["--backend requires a backend profile ID. Nothing was sent."]);
+      expect(c.namedBackend).not.toHaveBeenCalled();
+      nothingSent(c);
+    }
+  });
+
+  it("introduces nobody when the outcome of the message is unknown", async () => {
+    const unknown = Object.assign(new Error("Message submission outcome is unknown (backend_transport_timeout)."),
+      { code: "message_submission_unknown", receiptPath: "/private/message.1.json" });
+    const c = await command(["--backend", "build-box", "worker", "hello"], { environment: CALLER_ENV,
+      sendTracked: vi.fn(async () => { throw unknown; }) });
+    expect(c.failures).toEqual([expect.stringContaining("outcome is unknown")]);
+    expect(c.introduce).not.toHaveBeenCalled();
   });
 
   it("refuses --replaces, which needs the backend to know the sending Agent", async () => {

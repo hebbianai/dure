@@ -492,6 +492,9 @@ export async function runSendCommand(
     return fail("Choose exactly one input source: argv text, --file, or --stdin");
   }
   if (remaining.includes("--workspace") && !opts.workspace) return fail("--workspace requires an ID");
+  if (opts.backendSpecified && (!opts.backend || opts.backend.startsWith("-"))) {
+    return fail("--backend requires a backend profile ID. Nothing was sent.");
+  }
   let named;
   try {
     named = opts.backendSpecified ? requireSendBackend(await namedBackend(opts.backend)) : undefined;
@@ -521,9 +524,13 @@ export async function runSendCommand(
     return fail(error.message);
   }
   if (!text) return fail("Input text must not be empty");
-  // A target the app's list does not name is looked up on its backend.
+  // A target the app's list does not name is looked up on its backend. The
+  // project of the Agent this CLI runs for narrows a name only on its own
+  // backend: another backend is never asked about this computer's Session.
   const found = typeof listed === "string"
-    ? await findUnlistedTarget(listed, opts, { backend: await backendOf(listed), requestBackend, environment })
+    ? await findUnlistedTarget(listed, opts, {
+      backend: await backendOf(listed), requestBackend, environment: elsewhere ? {} : environment,
+    })
     : null;
   const selected = found ?? listedSendTarget(listed);
   if (selected.refusal) return fail(selected.refusal);
