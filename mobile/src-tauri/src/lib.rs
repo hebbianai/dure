@@ -22,6 +22,7 @@ pub mod census;
 mod clipboard;
 #[cfg(target_os = "ios")]
 mod clipboard_ios;
+mod device_backup;
 pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
@@ -3194,7 +3195,12 @@ pub fn run() {
             if let Err(error) = push_ios::install_response_delegate(app.handle()) {
                 eprintln!("Alert taps will open the app without their agent: {error}");
             }
-            let _ = app;
+            // Before any store is read: nothing this phone keeps goes into a
+            // device backup.
+            if let Ok(own) = app.path().app_config_dir() {
+                let root = shared_config::config_root(own.clone());
+                device_backup::keep_out_of_backups(&own, &root);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
