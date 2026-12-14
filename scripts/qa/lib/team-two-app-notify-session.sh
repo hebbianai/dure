@@ -14,6 +14,7 @@ dbus-monitor --session "type='method_call',interface='org.freedesktop.Notificati
     dunst -config "$config" >> "$dir/dunst.log" 2>&1 &
     echo $! > "$dir/dunst.pid"
     wait $!
+    sleep 1
   done
 ) &
 exec "$@"

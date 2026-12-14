@@ -1,7 +1,7 @@
 // #1631: team chat alerts in the run with two real apps
 // (team-two-app-driver.mjs, with DURE_QA_ALERTS=1). Zoe's app runs on a
 // session bus whose Notify calls are logged (team-two-app-notify-session.sh),
-// and each step says how many notifications it must bring:
+// and each step says which notifications it must bring, by what each says:
 // - a mention and a direct message while Zoe is elsewhere in Dure: one each;
 // - four direct messages while her app is asleep: one summary;
 // - a direct message in the conversation she looks at: none, while a mention
@@ -13,7 +13,9 @@
 // - team chat off, a direct message and a mention meanwhile, on again: none;
 // - with Zoe's main window closed: still one, from her torn-out window;
 // - what came while her app was closed: one notification as it starts again,
-//   and none on a start with nothing new.
+//   and none on a start with nothing new, then one for the next message.
+// Before a restart it waits as long as an alert may still be held, so a copy
+// would be counted.
 // Zoe's app is left on the plans channel, as the run's next steps expect.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -39,25 +41,34 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
   };
   let counted = 0;
   const results = [];
-  /** Waits for `added` new notifications, then a while more, so a second copy
-   * would be counted too. */
-  async function expectAlerts(added, what, ms = 30_000) {
+  /** Waits for one new notification per entry of `bodies`, each saying what
+   * its entry says, then a while more, so a second copy would be counted
+   * too. */
+  async function expectAlerts(bodies, what, ms = 30_000) {
     const deadline = Date.now() + ms;
-    while (notifications().length < counted + added && Date.now() < deadline) await sleep(250);
+    while (notifications().length < counted + bodies.length && Date.now() < deadline) await sleep(250);
     await sleep(3_000);
     const all = notifications();
     const fresh = all.slice(counted);
     counted = all.length;
     log(`alerts: ${what}: ${fresh.length} new ${JSON.stringify(fresh)}`);
-    results.push({ what, expected: added, got: fresh });
-    if (fresh.length !== added) throw new Error(`${what}: expected ${added} alert(s), got ${fresh.length}`);
+    results.push({ what, expected: bodies, got: fresh });
+    if (fresh.length !== bodies.length) throw new Error(`${what}: expected ${bodies.length} alert(s), got ${fresh.length}`);
+    fresh.forEach((notice, index) => {
+      if (!String(notice.body).includes(bodies[index])) {
+        throw new Error(`${what}: expected one saying ${JSON.stringify(bodies[index])}, got ${JSON.stringify(notice)}`);
+      }
+    });
     return fresh;
   }
   /** No notification for `ms`. */
   async function expectQuiet(what, ms = 8_000) {
     await sleep(ms);
-    return expectAlerts(0, what, 0);
+    return expectAlerts([], what, 0);
   }
+  /** As long as an alert may still wait before it goes: its author's name
+   * (10 s), then a burst gathering (up to 6 s). A copy would come by then. */
+  const HELD_MS = 18_000;
 
   /** A person's app process, by its DURE_HOME. */
   function appPidOf(who) {
@@ -78,7 +89,7 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     const pid = appPidOf(who);
     if (!pid) return [];
     try {
-      return execFileSync("xdotool", ["search", "--onlyvisible", "--pid", String(pid)], { encoding: "utf8" })
+      return execFileSync("xdotool", ["search", "--onlyvisible", "--pid", String(pid)], { encoding: "utf8", timeout: 10_000 })
         .trim()
         .split("\n")
         .filter(Boolean);
@@ -92,7 +103,7 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     const id = ids[ids.length - 1];
     if (!id) return log(`${who.name}: no window to bring to the front`);
     try {
-      execFileSync("xdotool", ["windowactivate", "--sync", id]);
+      execFileSync("xdotool", ["windowactivate", "--sync", id], { timeout: 10_000 });
     } catch (error) {
       log(`${who.name}: windowactivate ${id} failed: ${error.message}`);
     }
@@ -244,11 +255,11 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
 
     // Slice 1: a mention and a direct message while Zoe is elsewhere.
     await adaPosts("plans", ["can you check the plan before noon?"]);
-    await expectAlerts(1, "a mention in plans while Zoe is in Work");
+    await expectAlerts(["can you check the plan before noon?"], "a mention in plans while Zoe is in Work");
     displayShot("mention");
     await clearDrawn();
     await firstDirectMessage("Lunch at noon? I booked the usual place.");
-    await expectAlerts(1, "a direct message while Zoe is in Work");
+    await expectAlerts(["Lunch at noon?"], "a direct message while Zoe is in Work");
     displayShot("direct");
     // Slice 3: the Channels tab counts what waits for her.
     await joiner.shot("alerts-rail-unread");
@@ -257,7 +268,7 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     // them together as it wakes.
     await clearDrawn();
     await asleepWhile(() => adaPosts("dm", ["The deck is in the shared folder", "Slide 4 has the new numbers", "Ping me if anything looks off", "Thanks!"]));
-    await expectAlerts(1, "four direct messages while Zoe's app was asleep, as one summary", 90_000);
+    await expectAlerts(["Thanks!\n3 more"], "four direct messages while Zoe's app was asleep, as one summary", 90_000);
     displayShot("summary");
 
     // Looking at the conversation: nothing; a mention elsewhere still alerts.
@@ -270,19 +281,20 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     await joiner.waitFor(containing("are you there?"), "the new message in Zoe's open conversation");
     await expectQuiet("a direct message while Zoe looks at that conversation");
     await adaPosts("plans", ["one more thing on the plan"]);
-    await expectAlerts(1, "a mention in plans while Zoe looks at the direct conversation");
+    await expectAlerts(["one more thing on the plan"], "a mention in plans while Zoe looks at the direct conversation");
 
     // Slice 5: what alerted is edited or deleted. No new alert; here the
     // withdrawal is unsupported, and the next message still alerts.
     await zoeInWork();
     const [edited] = await adaPosts("dm", ["The meeting is at 3"]);
-    await expectAlerts(1, "a direct message, before Ada edits it");
+    await expectAlerts(["The meeting is at 3"], "a direct message, before Ada edits it");
     await adaChanges(edited, "The meeting is at 4");
-    await expectQuiet("its edit");
-    const [deleted] = await adaPosts("plans", ["a mention Ada takes back"]);
-    await expectAlerts(1, "a mention, before Ada deletes it");
+    await expectQuiet("its edit", HELD_MS);
+    // In the direct conversation: the run's own deletion is in plans, later.
+    const [deleted] = await adaPosts("dm", ["a message Ada takes back"]);
+    await expectAlerts(["a message Ada takes back"], "a direct message, before Ada deletes it");
     await adaChanges(deleted, "delete");
-    await expectQuiet("its deletion");
+    await expectQuiet("its deletion", HELD_MS);
     const withdrawn = await joiner.call("POST", "/execute/async", {
       script: `const done = arguments[arguments.length - 1];
         window.__TAURI_INTERNALS__.invoke("notification_withdraw", { eventIds: ["team:qa"] })
@@ -290,9 +302,11 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
       args: [],
     });
     log(`zoe: notification_withdraw answers ${withdrawn}`);
+    // The command is #1920's: an app without it fails here.
+    if (String(withdrawn).startsWith("error")) throw new Error(`zoe: notification_withdraw failed: ${withdrawn}`);
     if (JSON.parse(withdrawn).supported !== false) throw new Error(`withdraw should be unsupported here: ${withdrawn}`);
     await adaPosts("dm", ["still alerting after an edit and a deletion?"]);
-    await expectAlerts(1, "the next direct message after an edit and a deletion");
+    await expectAlerts(["still alerting after an edit and a deletion?"], "the next direct message after an edit and a deletion");
 
     // A host restart: Zoe's watch comes back and tells nothing again.
     await clearDrawn();
@@ -307,7 +321,7 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     if (!hostAfter || hostAfter.pid === hostBefore?.pid) throw new Error("Ada's app did not start its backend again");
     await expectQuiet("after Ada's backend (the host) restarted", 45_000);
     await adaPosts("dm", ["after the host restart"]);
-    await expectAlerts(1, "a direct message after the host restart", 180_000);
+    await expectAlerts(["after the host restart"], "a direct message after the host restart", 180_000);
 
     // A relay drop: both apps lose the relay and come back to it.
     const port = Number(relay.endpoint.split(":").pop());
@@ -317,7 +331,7 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     log(`relay started again on ${relayAgain.endpoint}`);
     await expectQuiet("after the relay came back", 45_000);
     await adaPosts("dm", ["after the relay came back"]);
-    await expectAlerts(1, "a direct message after the relay came back", 240_000);
+    await expectAlerts(["after the relay came back"], "a direct message after the relay came back", 240_000);
 
     // Team chat off in Zoe's app, written to meanwhile, then on again:
     // nothing from meanwhile alerts (#1853). Off shows on the Channels tab.
@@ -330,12 +344,14 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     await adaPosts("dm", ["written while Zoe was off"]);
     await adaPosts("plans", ["a mention while Zoe was off"]);
     await joiner.click(button("Turn on"), "Turn on");
+    // Ada's window in front: Zoe looks at no conversation of hers, so only
+    // the rule keeps it quiet.
+    activate(ada);
     await joiner.gone(containing("Team chat is off"), "that team chat is off");
-    // Away from the conversations, so that only the rule keeps it quiet.
-    await zoeInWork();
     await expectQuiet("team chat on again after a direct message and a mention meanwhile", 30_000);
+    await zoeInWork();
     await adaPosts("dm", ["and now that you are back"]);
-    await expectAlerts(1, "a direct message once team chat is on again");
+    await expectAlerts(["and now that you are back"], "a direct message once team chat is on again");
 
     // The main window closed, a torn-out window open: the alert still comes.
     await zoeInWork();
@@ -348,7 +364,9 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
       args: [],
     });
     log(`zoe: second window: ${opened}`);
+    if (String(opened).startsWith("error")) throw new Error(`zoe: no second window: ${opened}`);
     await sleep(15_000);
+    const before = appWindowsOf(zoe);
     await joiner
       .call("POST", "/execute/async", {
         script: `const done = arguments[arguments.length - 1];
@@ -357,11 +375,14 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
       })
       .then((answer) => log(`zoe: close main: ${answer}`), (error) => log(`zoe: close main: ${error.message}`));
     await sleep(8_000);
-    log(`zoe: windows with main closed: ${appWindowsOf(zoe).join(",")}`);
+    const after = appWindowsOf(zoe);
+    log(`zoe: windows ${before.join(",")} before closing main, ${after.join(",")} after`);
+    if (after.length === 0 || after.length >= before.length) throw new Error("zoe: main did not close, or no window is left");
     await clearDrawn();
     await adaPosts("dm", ["still there with main closed?"]);
-    await expectAlerts(1, "a direct message with Zoe's main window closed");
+    await expectAlerts(["still there with main closed?"], "a direct message with Zoe's main window closed");
     displayShot("main-closed");
+    await expectQuiet("no copy of it", HELD_MS);
     // Its session was main's.
     joiner.session = undefined;
 
@@ -372,16 +393,17 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     await adaPosts("plans", ["the plan needs your sign-off"]);
     await sleep(3_000);
     await startZoe("after Ada wrote");
-    const caught = await expectAlerts(1, "two direct messages and a mention while Zoe's app was closed, as one notification", 180_000);
-    if (!/3 new messages in 2 conversations/.test(caught[0]?.body ?? "")) {
-      throw new Error(`catch-up: the notification says ${JSON.stringify(caught[0])}`);
-    }
+    await expectAlerts(["3 new messages in 2 conversations"], "two direct messages and a mention while Zoe's app was closed, as one notification", 180_000);
     displayShot("catch-up");
-    await sleep(5_000);
+    await expectQuiet("no copy of it", HELD_MS);
     await quitZoe("with nothing new");
     await startZoe("with nothing new");
     await joiner.waitFor(button("Channels"), "the Channels tab after the second start", 120_000);
     await expectQuiet("a second start with nothing new", 45_000);
+    // Watching again by now, and nothing late: the next one alone comes.
+    await zoeInWork();
+    await adaPosts("dm", ["one more after the second start"]);
+    await expectAlerts(["one more after the second start"], "a direct message after the second start", 180_000);
 
     // Back where the run goes on: both on the plans channel. A click on the
     // Channels tab while it is open would fold the sidebar.
