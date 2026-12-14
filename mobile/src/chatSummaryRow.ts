@@ -11,6 +11,7 @@ import { commandWithInstructions } from "../../cli/lib/contracts/conversation-su
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconFoldVertical from "./assets/icon-fold-vertical.svg";
 import type { CopyText } from "./chatCodeBlock";
+import type { ConversationSummary } from "./conversationEntryWire";
 import { markdownBlocks } from "./chatMessageRow";
 import { element, glyph, withMessageLang } from "./dom";
 import { currentLanguage, t } from "./i18n";
@@ -20,12 +21,8 @@ import { currentLanguage, t } from "./i18n";
  * `conversation_summary` item, or a terminal agent's entry `summary`. `text`
  * is the summary as Markdown, absent when the provider kept it to itself.
  */
-export interface ChatSummary {
-  readonly text?: string;
-  readonly truncated?: boolean;
-  readonly automatic?: boolean;
+export interface ChatSummary extends Readonly<ConversationSummary> {
   readonly command?: string | null;
-  readonly at_ms?: number | null;
 }
 
 /**

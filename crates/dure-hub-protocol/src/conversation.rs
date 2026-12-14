@@ -34,7 +34,7 @@
 //! ([`TranscriptPosition`]). While the Host reports the agent working, a
 //! request whose `after` carries it is answered with only what the provider
 //! appended since ([`TranscriptOutcome::Appended`]), or `unchanged` when that
-//! holds no message: the desktop reads from that position to the end, never
+//! holds no entry: the desktop reads from that position to the end, never
 //! the whole file again. Text the agent writes in the middle of a turn shows
 //! as it is written. An older phone never echoes the position, so it keeps
 //! the per-turn answers.
@@ -1294,8 +1294,6 @@ mod tests {
         assert!(value.get("record_id").is_none());
     }
 
-    /// The frame is filled by counting, not by writing every entry twice; the
-    /// count must be exactly what `serde_json` writes.
     /// No summary, and summaries with each field present or not.
     fn summaries(text: &str) -> Vec<Option<ConversationSummary>> {
         let mut all = vec![None, Some(ConversationSummary::default())];
@@ -1315,6 +1313,8 @@ mod tests {
         all
     }
 
+    /// The frame is filled by counting, not by writing every entry twice; the
+    /// count must be exactly what `serde_json` writes.
     #[test]
     fn entries_are_measured_exactly_as_serde_json_writes_them() {
         for text in [

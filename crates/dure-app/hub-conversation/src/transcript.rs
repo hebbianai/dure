@@ -81,7 +81,8 @@ pub fn transcript_answer(
 }
 
 /// What a read after the cursor's position answers: `unchanged` when nothing
-/// appended is a message, the appended messages when they all fit one answer,
+/// appended is an entry (a message, or a compaction's summary), the appended
+/// entries when they all fit one answer,
 /// and `None` when only a whole read answers — the read could not reach back
 /// to the position or names none to continue from, or holds more than one
 /// answer.
