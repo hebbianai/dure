@@ -1,35 +1,63 @@
 // Team chat alerts over one window's team client store: the notifier fed by
 // the store's watch, with the app's notification preferences, the views
 // every window says it shows, and the one window that sends app-wide alerts.
-// Every full window runs it; only that window sends.
+// Every full window runs it; only that window sends, and only it catches
+// up on what came while the app was closed and keeps this computer's marks.
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
-import { senderName } from "@/lib/team/chatAlerts";
+import { startChatAlertCatchUp } from "@/lib/team/chatAlertCatchUp";
+import {
+	pruneAlertMarks,
+	readAlertMarks,
+	writeAlertMarks,
+} from "@/lib/team/chatAlertMarks";
 import { createChatAlertNotifier } from "@/lib/team/chatAlertNotifier";
+import { senderName } from "@/lib/team/chatAlerts";
 import { listenChatViews, windowChatViews } from "@/lib/team/chatViews";
+import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 
-export function installChatAlerts(store: TeamClientStore): () => void {
+export function installChatAlerts(
+	store: TeamClientStore,
+	client: Pick<TeamClient, "query">,
+): () => void {
 	const stopViews = listenChatViews(windowChatViews);
+	const wanted = () => {
+		const prefs = notifyPrefs();
+		return prefs.enabled && prefs.teamMessages;
+	};
+	const sends = () => isAlertingWindow().catch(() => false);
 	const notifier = createChatAlertNotifier({
-		wanted: () => {
-			const prefs = notifyPrefs();
-			return prefs.enabled && prefs.teamMessages;
-		},
+		wanted,
 		inView: (place) =>
 			notifyPrefs().suppressWhenVisible && windowChatViews.shows(place),
-		sends: () => isAlertingWindow().catch(() => false),
+		sends,
 		notify: (notice) =>
 			systemNotify(notice.title, notice.body, { eventId: notice.eventId }),
 		sender: (organization, author) =>
 			senderName(store.getState().workspaces.get(organization), author),
 		readPeople: (organization) => void store.readPeople(organization),
 		workspace: (organization) => store.getState().workspaces.get(organization),
+		keep: (organization, marks) => {
+			const state = store.getState().workspaces.get(organization);
+			if (state) writeAlertMarks(organization, marks, state.listed.keys());
+		},
 	});
 	const stopWatched = store.observeWatched(notifier.observe);
 	const stopHeld = store.subscribe(notifier.recheck);
+	const stopCatchUp = startChatAlertCatchUp({
+		state: store.getState,
+		subscribe: store.subscribe,
+		query: (organization, query) => client.query(organization, query),
+		sends,
+		wanted,
+		stored: (organization) => readAlertMarks(organization),
+		prune: (joined) => pruneAlertMarks(joined),
+		notifier,
+	});
 	return () => {
 		stopViews();
+		stopCatchUp();
 		stopWatched();
 		stopHeld();
 		notifier.stop();

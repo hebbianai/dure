@@ -114,3 +114,62 @@ export function pruneAlertMarks(
 		// Best effort: what is left is pruned next time.
 	}
 }
+
+/** What one window judged since it began, by workspace and conversation:
+ * the marks it keeps once nothing below them still waits. */
+export function createJudgedMarks() {
+	const judged = new Map<OrganizationId, Map<ConversationId, number>>();
+	const of = (organization: OrganizationId) => {
+		let marks = judged.get(organization);
+		if (!marks) {
+			marks = new Map();
+			judged.set(organization, marks);
+		}
+		return marks;
+	};
+	return {
+		/** Its alerts were decided through `seq`. */
+		judged(
+			organization: OrganizationId,
+			conversation: ConversationId,
+			seq: number,
+		) {
+			const marks = of(organization);
+			marks.set(conversation, Math.max(marks.get(conversation) ?? 0, seq));
+		},
+		/** A message let go before it was decided: a catch-up reads it
+		 * again. */
+		undecided(
+			organization: OrganizationId,
+			conversation: ConversationId,
+			seq: number,
+		) {
+			const marks = judged.get(organization);
+			const held = marks?.get(conversation);
+			if (marks && held !== undefined && held >= seq)
+				marks.set(conversation, seq - 1);
+		},
+		/** The marks of a workspace, each below the oldest of `waiting` in
+		 * its conversation: what still waits is not decided yet. */
+		marks(
+			organization: OrganizationId,
+			waiting: Iterable<{ conversation: ConversationId; seq: number }>,
+		): Map<ConversationId, number> {
+			const oldest = new Map<ConversationId, number>();
+			for (const { conversation, seq } of waiting)
+				oldest.set(
+					conversation,
+					Math.min(oldest.get(conversation) ?? seq, seq),
+				);
+			return new Map(
+				[...(judged.get(organization) ?? [])].map(([conversation, seq]) => [
+					conversation,
+					Math.min(
+						seq,
+						(oldest.get(conversation) ?? Number.POSITIVE_INFINITY) - 1,
+					),
+				]),
+			);
+		},
+	};
+}

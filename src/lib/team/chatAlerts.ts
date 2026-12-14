@@ -292,15 +292,35 @@ function noticeOf(alert: ChatAlert): ChatAlertNotice {
 	};
 }
 
+/** What a catch-up counts from the list, where it did not read. */
+export interface UncountedAlerts {
+	messages: number;
+	conversations: number;
+}
+
+const NONE_UNCOUNTED: UncountedAlerts = { messages: 0, conversations: 0 };
+
 /** The notifications for alerts that came together: one each, or one
- * summary when there are more than a few. */
+ * summary when there are more than a few. A catch-up's go `together`: one
+ * notification at most, which also counts `rest`. */
 export function chatAlertNotices(
 	alerts: readonly ChatAlert[],
+	{
+		together = false,
+		rest = NONE_UNCOUNTED,
+	}: { together?: boolean; rest?: UncountedAlerts } = {},
 ): ChatAlertNotice[] {
-	if (alerts.length <= MAX_SEPARATE_ALERTS) return alerts.map(noticeOf);
-	const conversations = new Set(
-		alerts.map((alert) => `${alert.organization}\u0000${alert.conversation}`),
-	).size;
+	// A summary is named and opened by a message it tells of.
+	if (alerts.length === 0) return [];
+	const separate = together
+		? alerts.length <= 1 && rest.messages === 0
+		: alerts.length <= MAX_SEPARATE_ALERTS;
+	if (separate) return alerts.map(noticeOf);
+	const count = alerts.length + rest.messages;
+	const conversations =
+		new Set(
+			alerts.map((alert) => `${alert.organization}\u0000${alert.conversation}`),
+		).size + rest.conversations;
 	// Named by its newest message: the same burst told again is the same
 	// summary.
 	const summaryId = (newest: ChatAlert) =>
@@ -309,7 +329,7 @@ export function chatAlertNotices(
 		return [
 			{
 				title: t("team.alert.summaryTitle"),
-				body: t("team.alert.summary", { count: alerts.length, conversations }),
+				body: t("team.alert.summary", { count, conversations }),
 				eventId: summaryId(alerts[alerts.length - 1]),
 			},
 		];
@@ -322,6 +342,6 @@ export function chatAlertNotices(
 	);
 	const eventId = summaryId(newest);
 	const { title, body } = noticeOf(newest);
-	const more = t("team.alert.summaryMore", { count: alerts.length - 1 });
+	const more = t("team.alert.summaryMore", { count: count - 1 });
 	return [{ title, body: `${body}\n${more}`, eventId }];
 }

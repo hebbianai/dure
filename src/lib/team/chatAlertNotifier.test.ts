@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
-import type { ChatAlertNotice, ChatMessagePlace } from "@/lib/team/chatAlerts";
+import type {
+	ChatAlertCandidate,
+	ChatAlertNotice,
+	ChatMessagePlace,
+} from "@/lib/team/chatAlerts";
 import {
 	type ChatAlertPorts,
 	createChatAlertNotifier,
@@ -106,6 +110,18 @@ function listing(
 	);
 }
 
+/** An alert in Mina's direct conversation with Ray. */
+const candidate = (seq: number): ChatAlertCandidate => ({
+	organization: "studio",
+	conversation: "dm-ray",
+	seq,
+	reason: "direct",
+	author: "ray",
+	preview: `message ${seq}`,
+});
+
+const none = { messages: 0, conversations: 0 };
+
 const posted = (...messages: TeamMessage[]): TeamEvent[] =>
 	messages.map((each) => ({ event: "posted", message: each }));
 
@@ -142,6 +158,7 @@ function harness(overrides: Partial<ChatAlertPorts> = {}) {
 		sender: vi.fn((_organization: string, author: string) => names.get(author)),
 		readPeople: vi.fn(),
 		workspace: (organization: string) => states.get(organization),
+		keep: vi.fn(),
 		now: () => Date.now(),
 		...overrides,
 	};
@@ -629,5 +646,97 @@ describe("createChatAlertNotifier", () => {
 		notifier.observe(applied(workspace(), posted(message(2))));
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
 		expect(sent).toEqual([]);
+	});
+
+	it("sends a catch-up as one notification at most, counting what it did not read", async () => {
+		const { notifier, sent } = harness();
+		const one = candidate(4);
+		notifier.catchUp("studio", [one], none, new Map());
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 4"]);
+		notifier.catchUp("studio", [candidate(5), candidate(6)], none, new Map());
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.slice(1).map((notice) => notice.body)).toEqual([
+			"message 6\n1 more",
+		]);
+		notifier.catchUp(
+			"studio",
+			[candidate(7)],
+			{ messages: 4, conversations: 2 },
+			new Map(),
+		);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.slice(2)).toMatchObject([
+			{ title: "New messages", body: "5 new messages in 3 conversations" },
+		]);
+	});
+
+	it("never sends a message twice, live and in a catch-up", async () => {
+		const { notifier, sent } = harness();
+		notifier.observe(applied(workspace(), posted(message(1))));
+		notifier.catchUp("studio", [candidate(1), candidate(2)], none, new Map());
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent.map((notice) => notice.eventId)).toEqual([
+			'team:["studio","dm-ray",1]',
+			'team:["studio","dm-ray",2]',
+		]);
+	});
+
+	it("sends no catch-up while alerts are off, and still moves the marks", async () => {
+		const { notifier, sent, ports } = harness({ wanted: () => false });
+		notifier.catchUp("studio", [candidate(4)], none, new Map([["dm-ray", 4]]));
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent).toEqual([]);
+		expect(ports.keep).toHaveBeenLastCalledWith(
+			"studio",
+			new Map([["dm-ray", 4]]),
+		);
+	});
+
+	it("keeps the marks once it knows it sends, each below what still waits", async () => {
+		const { notifier, ports, names } = harness();
+		const first = applied(workspace(), posted(message(1), message(2)));
+		notifier.observe(first);
+		// Not known yet to be the window that sends.
+		expect(ports.keep).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(ports.keep).toHaveBeenLastCalledWith(
+			"studio",
+			new Map([["dm-ray", 2]]),
+		);
+		names.clear();
+		notifier.observe(applied(first.after, posted(message(3))));
+		expect(ports.keep).toHaveBeenLastCalledWith(
+			"studio",
+			new Map([["dm-ray", 2]]),
+		);
+		names.set("ray", "Ray Kim");
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(ports.keep).toHaveBeenLastCalledWith(
+			"studio",
+			new Map([["dm-ray", 3]]),
+		);
+	});
+
+	it("leaves to the catch-up what a gap let go, and what comes while the workspace is read again", async () => {
+		const { notifier, names } = harness();
+		const first = applied(workspace(), posted(message(1)));
+		notifier.observe(first);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		names.clear();
+		const second = applied(first.after, posted(message(2)));
+		notifier.observe(second);
+		const gap = { gap: true, events: [] };
+		const reading = applyWatched(second.after, gap);
+		notifier.observe({
+			organization: "studio",
+			before: second.after,
+			watched: gap,
+			after: reading,
+		});
+		expect(notifier.marks("studio")).toEqual(new Map([["dm-ray", 1]]));
+		notifier.observe(applied(reading, posted(message(3))));
+		expect(notifier.marks("studio")).toEqual(new Map([["dm-ray", 1]]));
 	});
 });
