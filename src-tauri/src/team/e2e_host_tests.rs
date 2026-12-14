@@ -461,7 +461,10 @@ fn an_owner_signs_again_what_a_restored_host_lost() {
         }
     });
     eprintln!("qa: Ada's app asks Ada to sign again: {told:?}");
-    assert!(told.iter().any(|change| change.person.name == "Kai"), "{told:?}");
+    assert!(
+        told.iter().any(|change| change.person.name == "Kai"),
+        "{told:?}"
+    );
 
     let mut fresh = || fresh_client_id().map_err(Failed::from);
     let signed = chat.owner.sign_again(&adas, &mut fresh).unwrap();
