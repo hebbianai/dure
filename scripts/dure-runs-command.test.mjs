@@ -1238,9 +1238,28 @@ describe("Run account switching", () => {
       opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
     expect(transitions).toHaveLength(1);
     expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused",
-      waited: { outcome: "answered", tries: 2 }, error: { code: "account_switch_source_changed" } } });
+      waited: { outcome: "answered", tries: 1 }, error: { code: "account_switch_source_changed" } } });
     expect(runsCommandExitCode(report)).toBe(2);
     expect(formatRunsCommand(report)).not.toContain("may have happened");
+  });
+
+  it("--when-idle sends nothing when Ctrl-C comes while it reads the runtime before a try", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, ["agent_background_work"]);
+    const clock = fakeClock();
+    const aborted = new AbortController();
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      // The read before the second try; the session is idle by now.
+      if (r.operation === "agent_runtime.projection.inspect" && transitions.length > 0) aborted.abort();
+      return request(backend, r);
+    });
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: () => {},
+      environment: {}, signal: aborted.signal, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(report.accountSwitch).toMatchObject({ state: "refused", waited: { outcome: "interrupted", tries: 1 },
+      error: { remoteCode: "agent_runtime_source_busy" } });
+    expect(runsCommandExitCode(report)).toBe(130);
   });
 
   it("names the wait again when the reason or the amount of named work changes", async () => {
@@ -1251,7 +1270,7 @@ describe("Run account switching", () => {
     const clock = fakeClock();
     const onBusy = vi.fn();
     const tries = [];
-    const { report, waited } = await retryWhileSourceBusy(async (n) => { tries.push(n); return answers[n - 1]; },
+    const { report, waited } = await retryWhileSourceBusy(async () => answers[tries.push(tries.length + 1) - 1],
       { timeoutMs: 60_000, now: clock.now, pause: clock.sleep, onBusy });
     expect(report).toEqual({ ok: true });
     expect(tries).toEqual([1, 2, 3, 4, 5]);

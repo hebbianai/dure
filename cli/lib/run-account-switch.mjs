@@ -93,31 +93,31 @@ export async function collectRunAccountSwitch({
   // The conversation the switch keeps. A running source goes on while the
   // command waits: its Host may follow a successor conversation (Claude's
   // /clear), which a refused try records on its binding, and something else
-  // may change its runtime. So each later try reads the runtime first, and
-  // sends only to the selection it observed.
+  // may change its runtime. So before each later try the runtime is read
+  // again, and the try goes only to the selection it shows.
   let conversation = source?.providerConversationRef;
   const send = () => collectAgentRuntimeCommand({
     args: ["switch", run.agentId, target], account, credentialGeneration,
     expectedRevision: sourceRevision, requestId,
     resolveBackend: async () => backend, requestBackend,
   });
-  // A try that sent nothing ends the wait as refused.
+  // A report for a try that sent nothing; it ends the wait as refused.
   const unsent = (error) => ({ ok: false, unsent: true, error });
-  const sendAgain = async () => {
+  const observeSource = async () => {
     const current = await collectAgentRuntimeCommand({ args: ["get", run.agentId],
       resolveBackend: async () => backend, requestBackend });
     if (!current.ok) return unsent(current.error);
-    const now = current.result.state === "stable" ? current.result.receipt : undefined;
-    if (now?.selectionRevision !== sourceRevision || typeof now.providerConversationRef !== "string" ||
-        !now.providerConversationRef.trim()) {
+    const latest = current.result.state === "stable" ? current.result.receipt : undefined;
+    if (latest?.selectionRevision !== sourceRevision || typeof latest.providerConversationRef !== "string" ||
+        !latest.providerConversationRef.trim()) {
       return unsent({ code: "account_switch_source_changed", message: "This Agent's runtime changed while the " +
         "command waited (another switch, a resume or automatic recovery), so it sent nothing more." });
     }
-    conversation = now.providerConversationRef;
-    return send();
+    conversation = latest.providerConversationRef;
+    return undefined;
   };
-  const tried = whenIdle ? await retryWhileSourceBusy((tries) => tries > 1 && !closed ? sendAgain() : send(), {
-    ...whenIdle, onBusy: (error) => whenIdle.onWaiting?.({ schemaVersion: 1, kind: "dure.runs.switch_account.waiting",
+  const tried = whenIdle ? await retryWhileSourceBusy(send, {
+    ...whenIdle, beforeRetry: closed ? undefined : observeSource, onBusy: (error) => whenIdle.onWaiting?.({ schemaVersion: 1, kind: "dure.runs.switch_account.waiting",
       agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}),
       error: withSourceBusyGuidance(error, run.providerId, mode, "wait") }),
   }) : { report: await send() };
