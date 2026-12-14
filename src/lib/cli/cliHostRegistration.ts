@@ -92,11 +92,14 @@ function text(value: unknown, field: string, maximum = 512): string {
 	return value.trim();
 }
 
-/** For a Host that follows its SSH config alias, `knownHostsName` is the
- *  known_hosts name its connections check its key under: the alias's
- *  `HostKeyAlias` when it sets one. A CLI that reads the reply's `trust` pins
- *  those keys; the name serves CLIs that look the key up themselves. */
+/** `followsSshConfig` says whether the Host's connections follow its SSH
+ *  config alias, which a backend profile for it then follows too. For such a
+ *  Host, `knownHostsName` is the known_hosts name its connections check its
+ *  key under: the alias's `HostKeyAlias` when it sets one. A CLI that reads
+ *  the reply's `trust` pins those keys; the name serves CLIs that look the
+ *  key up themselves. */
 function publicHost(host: SshHostConfig) {
+	const route = sshConfigRoute(host);
 	return {
 		id: host.id,
 		name: host.name,
@@ -105,7 +108,8 @@ function publicHost(host: SshHostConfig) {
 		user: host.user,
 		auth: host.auth,
 		sshConfigAlias: host.sshConfigAlias,
-		knownHostsName: sshConfigRoute(host).knownHostsName,
+		followsSshConfig: route.sshConfigAlias !== undefined,
+		knownHostsName: route.knownHostsName,
 		keyPath: host.keyPath,
 	};
 }

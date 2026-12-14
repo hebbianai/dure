@@ -130,8 +130,9 @@ export function applyClaudeSnapshot(
 }
 
 /** The Claude check's windows beyond the two over every model: each model's
- * own weekly window, then windows Dure does not know, by the response's
- * name. Only the check reports them; a failed check keeps the last ones. */
+ * own weekly window, then windows Dure does not know, with no name to show
+ * (the response's identifier is not one). Only the check reports them; a
+ * failed check keeps the last ones. */
 export function claudeSeparateMeters(
 	snapshot: ClaudeUsageSnapshot | undefined,
 	nowSec: number,
@@ -143,7 +144,7 @@ export function claudeSeparateMeters(
 				return [
 					{
 						limitId: window.id,
-						limitName: window.model ?? window.id,
+						limitName: window.model,
 						pct: window.usedPercent,
 						window: "weekly",
 						resetLabel,
@@ -156,7 +157,7 @@ export function claudeSeparateMeters(
 				return [
 					{
 						limitId: window.id,
-						limitName: window.id,
+						limitName: null,
 						pct: window.usedPercent,
 						window: null,
 						resetLabel,
@@ -173,9 +174,9 @@ export function claudeSeparateMeters(
 /** A window of the check's last reading whose reset has passed. The
  * account's use started over then and no reading since says how much, so it
  * carries when it reset and never a share used. `general` marks the 5-hour
- * and weekly windows over every model; `name` is a separate limit's (a
- * model's own budget, or a window Dure does not know, by the response's
- * name). */
+ * and weekly windows over every model; `name` is the model a model's own
+ * window limits, null otherwise: a window Dure does not know is shown by a
+ * label of its own, never by the response's identifier. */
 export interface ResetWindow {
 	id: string;
 	general: boolean;
@@ -205,7 +206,7 @@ export function claudeResetWindows(
 			{
 				id: window.id,
 				general,
-				name: general ? null : (window.model ?? window.id),
+				name: window.model,
 				window:
 					window.kind === "fiveHour"
 						? "5h"
@@ -238,13 +239,13 @@ export function shownResetWindows(
 	];
 }
 
-/** Check failures that last until the provider renews the account's login,
- * which it does the next time the account is used. */
-const UNTIL_NEXT_USE: ReadonlySet<string> = new Set([
+/** Check failures that last until the provider renews the account's login:
+ * the next time the account is used, or when the app asks it to. */
+const UNTIL_RENEWED: ReadonlySet<string> = new Set([
 	"claude_usage_login_expired",
 ]);
 
-/** The check cannot read the account until the account is next used.
+/** The check cannot read the account until its login is renewed.
  * `since` is when its usage was last read, by the check or another reader
  * (null when never). Null while the check runs, and when a reading after
  * the failed attempt shows the account was used since. */
@@ -256,7 +257,7 @@ export function uncheckedUsage(
 	snapshot: AccountUsageCheck | undefined,
 	lastReadAt: number | null,
 ): UncheckedUsage | null {
-	if (!snapshot?.error || !UNTIL_NEXT_USE.has(snapshot.error)) return null;
+	if (!snapshot?.error || !UNTIL_RENEWED.has(snapshot.error)) return null;
 	if (
 		lastReadAt != null &&
 		snapshot.attemptedAt != null &&

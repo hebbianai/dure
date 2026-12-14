@@ -15,6 +15,23 @@ pub fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
+/// `value` as one POSIX shell word, bare where the shell reads it as itself:
+/// a word of letters, digits and `@%+=:,./_-` that does not start with `=`
+/// (which zsh expands). Any other word is quoted. For command text that is
+/// also compared as it is written, such as a provider's launch command.
+pub fn word(value: &str) -> std::borrow::Cow<'_, str> {
+    let bare = !value.is_empty()
+        && !value.starts_with('=')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"@%+=:,./_-".contains(&byte));
+    if bare {
+        value.into()
+    } else {
+        quote(value).into()
+    }
+}
+
 /// Quote each word and join them with spaces, as one argument list for the
 /// shell.
 pub fn join<I>(words: I) -> String
@@ -31,7 +48,29 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{join, quote};
+    use super::{join, quote, word};
+
+    #[test]
+    fn leaves_a_word_the_shell_reads_as_itself_bare() {
+        for plain in [
+            "agy",
+            "--resume=",
+            "check_for_update_on_startup=false",
+            "a/b.c:d,e@f%g+h",
+        ] {
+            assert_eq!(word(plain), plain);
+        }
+    }
+
+    #[test]
+    fn quotes_a_word_the_shell_would_change() {
+        assert_eq!(word("{\"agentMode\":\"\"}"), "'{\"agentMode\":\"\"}'");
+        assert_eq!(word(""), "''");
+        assert_eq!(word("=ls"), "'=ls'");
+        assert_eq!(word("~/x"), "'~/x'");
+        assert_eq!(word("a b"), "'a b'");
+        assert_eq!(word("o'brien"), quote("o'brien"));
+    }
 
     #[test]
     fn quotes_a_plain_word() {

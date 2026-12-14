@@ -300,7 +300,9 @@ fn an_expired_logins_windows_that_reset_are_served_as_when_they_reset() {
         &application_home.join(CLAUDE_USAGE_CHECK),
         &json!({"schemaVersion": 1, "snapshots": [
             {"credentialId": "acc-idle", "capturedAt": captured, "attemptedAt": NOW_S - 60,
-                "error": "claude_usage_login_expired", "windows": [
+                "error": "claude_usage_login_expired",
+                "renewal": {"requestedAt": NOW_S - 60, "outcome": "stillExpired", "exitCode": 0},
+                "windows": [
                 window_of("five_hour", "fiveHour", Value::Null, 40.0, captured + 3600),
                 window_of("seven_day", "weekly", Value::Null, 88.0, NOW_S - 3600),
                 window_of("seven_day_fable", "modelWeekly", json!("Fable 5.1"), 100.0, NOW_S - 3600),
@@ -352,6 +354,21 @@ fn an_expired_logins_windows_that_reset_are_served_as_when_they_reset() {
     assert_eq!(idle.usage.weekly, None);
     assert!(idle.usage.model_weekly.is_empty());
     assert!(!idle.usage.is_unknown());
+    // How the app's renewal of the login went is served with it.
+    assert_eq!(
+        idle.usage.last_renewal,
+        Some(LoginRenewalV1 {
+            requested_at_ms: (NOW_S - 60) * 1000,
+            outcome: "stillExpired".into(),
+            exit_code: Some(0),
+            error: None,
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&idle.usage).unwrap()["lastRenewal"],
+        json!({"requestedAtMs": (NOW_S - 60) * 1000, "outcome": "stillExpired",
+            "exitCode": 0, "error": null})
+    );
     assert_eq!(idle.limit_reading(), Some((None, captured * 1000)));
     assert_eq!(idle.limit_resets_at_ms(), None);
     assert!(!idle.exhausted_for_model(Some("fable")));
@@ -800,6 +817,12 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
             last_check: Some(UsageCheckV1 {
                 checked_at_ms: NOW_MS,
                 error: Some("claude_usage_rate_limited".into()),
+            }),
+            last_renewal: Some(LoginRenewalV1 {
+                requested_at_ms: (NOW_S - 30) * 1000,
+                outcome: "stillExpired".into(),
+                exit_code: Some(0),
+                error: None,
             }),
             paid_usage: true,
         }),

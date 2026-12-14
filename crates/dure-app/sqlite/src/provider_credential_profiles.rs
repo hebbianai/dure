@@ -354,15 +354,7 @@ impl RegisteredAccounts {
 
     /// A generation `stored` names stays: its account may have another now.
     pub(crate) fn login(&self, stored: &AgentExecutionProfileV1) -> RegisteredLogin {
-        let mut login = stored.clone();
-        if let AgentExecutionProfileV1::CredentialReference {
-            reference_id,
-            credential_generation: generation @ None,
-        } = &mut login
-        {
-            *generation = self.0.get(reference_id).cloned();
-        }
-        RegisteredLogin(login)
+        RegisteredLogin(stored.claiming(|reference_id| self.0.get(reference_id).cloned()))
     }
 }
 

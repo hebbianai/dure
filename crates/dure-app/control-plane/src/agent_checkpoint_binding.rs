@@ -58,6 +58,7 @@ pub(super) async fn prepare_initial_native_selection(
     state: &ServiceState,
     body: &BindingEnsureBody,
     provider_id: &ProviderIdV1,
+    host_created_unix_ms: Option<u64>,
     timestamp: i64,
 ) -> Result<Option<PreparedInitialNativeSelection>, String> {
     let Some(receipt) = completed_create_receipt(
@@ -106,14 +107,20 @@ pub(super) async fn prepare_initial_native_selection(
                 )
                 .await
                 .map_err(credential_admission_error)?;
-            AgentExecutionProfileV1::CredentialReference {
-                reference_id: registered.profile().reference_id.clone(),
-                // Legacy Hmux authority proves the stable credential identity,
-                // but its recipe predates generation-fenced launch metadata.
-                // Leave the generation explicitly unclaimed so a later
-                // credential replacement cannot be mistaken for the source.
-                credential_generation: None,
-            }
+            // Hmux authority proves the stable credential identity, but its
+            // recipe carries no generation. One registered since the launch
+            // must not be mistaken for the source's and stays unclaimed.
+            state
+                .credential_profiles
+                .login_at_start(
+                    provider_id,
+                    &AgentExecutionProfileV1::CredentialReference {
+                        reference_id: registered.profile().reference_id.clone(),
+                        credential_generation: None,
+                    },
+                    host_created_unix_ms,
+                )
+                .await
         }
         None => {
             let expected = native_provider_state_environment(provider_id, None)
@@ -216,6 +223,7 @@ pub(super) async fn ensure(state: &ServiceState, body: BindingEnsureBody) -> Res
         &body.stop_fence,
     )
     .await?;
+    let host_created_unix_ms = hmux.created_unix_ms();
     let provider_id = ProviderIdV1::new(hmux.provider_id)
         .map_err(|_| "agent_checkpoint_binding_invalid".to_string())?;
     let provider_conversation_id = hmux
@@ -224,7 +232,16 @@ pub(super) async fn ensure(state: &ServiceState, body: BindingEnsureBody) -> Res
     let timestamp = now_ms().map_err(|_| "backend_clock_invalid".to_string())?;
     let initial_native_adoption = match selected_native.as_ref() {
         Some(_) => None,
-        None => prepare_initial_native_selection(state, &body, &provider_id, timestamp).await?,
+        None => {
+            prepare_initial_native_selection(
+                state,
+                &body,
+                &provider_id,
+                host_created_unix_ms,
+                timestamp,
+            )
+            .await?
+        }
     };
     let credential_reference_id = match selected_native.as_ref() {
         Some((selection, _)) if selection.provider_id == provider_id => {

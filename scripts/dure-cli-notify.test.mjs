@@ -111,10 +111,29 @@ describe("dure notify", () => {
     expect(requests).toEqual([]);
   });
 
-  /** The table the app's own check reads too (`src-tauri/src/agent_notice.rs`). */
+  /** The table the app's own rules pass too (`crates/dure-hub-protocol/src/notice.rs`). */
+  const noticeTable = () => JSON.parse(readFileSync(
+    new URL("../crates/dure-hub-protocol/testdata/notice-text-v1.json", import.meta.url), "utf8"));
+
+  it("judges each text of the shared table as the app does", async () => {
+    const { cases } = noticeTable();
+    expect(cases.length).toBeGreaterThan(0);
+    const { run, requests } = await fixture();
+    for (const [text, reason] of cases) {
+      const result = await run(["--json", "--", text]);
+      if (reason === null) {
+        expect(result.code, JSON.stringify(text)).toBe(0);
+      } else {
+        expect(result.code, JSON.stringify(text)).toBe(2);
+        expect(JSON.parse(result.stderr).error.reason, JSON.stringify(text)).toBe(reason);
+      }
+    }
+    expect(requests.map(({ body }) => body.message))
+      .toEqual(cases.filter(([, reason]) => reason === null).map(([text]) => text));
+  });
+
   it("refuses the characters nobody sees, as the app does, and no other", async () => {
-    const { refused, kept } = JSON.parse(readFileSync(
-      new URL("../src-tauri/tests/fixtures/notice-unseen-characters-v1.json", import.meta.url), "utf8"));
+    const { refused, kept } = noticeTable();
     const ranges = refused.map((range) => range.map((code) => Number.parseInt(code, 16)));
     const differing = [];
     for (let code = 0; code <= 0x10ffff; code += 1) {

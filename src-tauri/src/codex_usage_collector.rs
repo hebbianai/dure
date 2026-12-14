@@ -51,10 +51,14 @@ impl AccountUsageReader for CodexUsage {
     const CACHE_FILE_NAME: &'static str = "codex-usage-snapshots.json";
     const HOME_UNAVAILABLE: &'static str = "codex_usage_home_unavailable";
     const CREDENTIAL_UNAVAILABLE: &'static str = "codex_usage_credential_unavailable";
+    /// App Server answers a read it could not make with an error this probe
+    /// does not tell apart from a refusal, so no failure is known to be one.
+    const UNREACHABLE: &'static [&'static str] = &[];
     type Reading = CodexUsageReading;
     type Context = CodexUsageContext;
     /// The profile's `auth.json`, which App Server signs in with.
     type Login = StoredLoginStamp;
+    type Renewal = ();
 
     fn default_directory(home: &Path) -> PathBuf {
         home.join(".codex")
@@ -646,6 +650,7 @@ printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":21,"rese
             captured_at: Some(100),
             attempted_at: Some(100),
             error: None,
+            renewal: None,
             reading: CodexUsageReading {
                 rate_limit_resets_available: None,
                 rate_limits: vec![CodexPolledRateLimit {

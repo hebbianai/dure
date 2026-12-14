@@ -205,13 +205,21 @@ fn file_identity(identity: &FileIdentity) -> Value {
     })
 }
 
+/// A profile that follows an alias names it; one that doesn't keeps the
+/// identity it had before profiles could follow one.
 fn ssh_reference_identity(references: Option<&SshReferences>) -> Value {
     match references {
         None => Value::Null,
-        Some(references) => json!({
-            "knownHostsFile": file_identity(&references.known_hosts_file),
-            "identityFile": references.identity_file.as_ref().map(file_identity),
-        }),
+        Some(references) => {
+            let mut identity = json!({
+                "knownHostsFile": file_identity(&references.known_hosts_file),
+                "identityFile": references.identity_file.as_ref().map(file_identity),
+            });
+            if let Some(alias) = &references.ssh_config_alias {
+                identity["sshConfigAlias"] = Value::from(alias.as_str());
+            }
+            identity
+        }
     }
 }
 

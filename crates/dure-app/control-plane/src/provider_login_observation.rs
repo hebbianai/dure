@@ -107,6 +107,21 @@ pub(crate) struct UsageCheckV1 {
     pub(crate) error: Option<String>,
 }
 
+/// The app's latest renewal of the login through the provider's own program,
+/// after a check it could not make until then, and how it went.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LoginRenewalV1 {
+    pub(crate) requested_at_ms: i64,
+    /// As the app records it: `started` (not finished: running, or the app
+    /// stopped), `renewed`, `stillExpired` or `failed`.
+    pub(crate) outcome: String,
+    /// The program's exit code, when it exited.
+    pub(crate) exit_code: Option<i64>,
+    /// Why it failed, for a failed one.
+    pub(crate) error: Option<String>,
+}
+
 /// What this host last recorded about one login's use.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +141,7 @@ pub(crate) struct LoginUsageV1 {
     /// How many usage resets the provider offers the account.
     pub(crate) usage_resets_available: Option<u64>,
     pub(crate) last_check: Option<UsageCheckV1>,
+    pub(crate) last_renewal: Option<LoginRenewalV1>,
     /// Whether paid usage (Codex credits, Claude extra usage) keeps the
     /// account working past a full window.
     #[serde(skip)]
@@ -144,6 +160,7 @@ impl LoginUsageV1 {
             && self.credits.is_none()
             && self.usage_resets_available.is_none()
             && self.last_check.is_none()
+            && self.last_renewal.is_none()
     }
 
     /// The window that limits the login over every model: the fuller of the
@@ -727,6 +744,20 @@ fn usage_check(attempt: Option<CheckEntry<'_>>) -> Option<UsageCheckV1> {
     })
 }
 
+/// The renewal the newest attempt records, `{requestedAt, outcome,
+/// exitCode, error}`, with what is fit to show.
+fn login_renewal(attempt: Option<CheckEntry<'_>>) -> Option<LoginRenewalV1> {
+    let renewal = attempt?.1.get("renewal")?;
+    Some(LoginRenewalV1 {
+        requested_at_ms: seconds_ms(renewal.get("requestedAt"))?,
+        outcome: text(renewal.get("outcome")).filter(|outcome| {
+            outcome.len() <= 32 && outcome.bytes().all(|byte| byte.is_ascii_alphabetic())
+        })?,
+        exit_code: renewal.get("exitCode").and_then(Value::as_i64),
+        error: text(renewal.get("error")).filter(|error| shown_identifier(error)),
+    })
+}
+
 /// One window of the check reading captured at `captured_at_ms`, while it
 /// has not reset.
 fn check_window(
@@ -826,9 +857,11 @@ fn reset_window(
 fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) -> LoginUsageV1 {
     let (snapshot, attempt) = latest_check(cache, reference_ids, observed_at_ms);
     let last_check = usage_check(attempt);
+    let last_renewal = login_renewal(attempt);
     let Some((captured_at_ms, snapshot)) = snapshot else {
         return LoginUsageV1 {
             last_check,
+            last_renewal,
             ..LoginUsageV1::default()
         };
     };
@@ -879,6 +912,7 @@ fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) ->
             .filter_map(|(kind, window)| reset_window(kind, window, captured_at_ms, observed_at_ms))
             .collect(),
         last_check,
+        last_renewal,
         paid_usage: snapshot.get("extraUsage").is_some_and(extra_usage_covers),
         ..LoginUsageV1::default()
     }

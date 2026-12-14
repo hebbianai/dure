@@ -2202,6 +2202,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_ALL[4],
     crate::client_outbox::CREATE_ALL[5],
     crate::client_outbox::CREATE_ALL[6],
+    crate::client_link_consents::CREATE_CONSENTS,
+    crate::client_link_consents::CREATE_PROMPT_PAUSE,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3422,6 +3424,23 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     68,
                     &crate::client_outbox::CREATE_ALL,
                     "migrate_v67_to_v68",
+                )
+                .await?;
+            }
+            68 => {
+                // A person's consent that a remote backend may reach this
+                // computer's agents (#1799), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    68,
+                    69,
+                    &[
+                        crate::client_link_consents::CREATE_CONSENTS,
+                        crate::client_link_consents::CREATE_PROMPT_PAUSE,
+                    ],
+                    "migrate_v68_to_v69",
                 )
                 .await?;
             }

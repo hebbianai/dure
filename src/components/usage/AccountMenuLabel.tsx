@@ -28,7 +28,7 @@ const percent = (pct: number) => `${Math.round(pct)}%`;
 export function accountMenuLimit(
 	meter: AccountUsageMeter | null,
 	nowSec: number,
-	fallbackName = t("usage.limit.separateModel"),
+	fallbackName = t("usage.limit.another"),
 ): AccountMenuLimit | null {
 	if (!meter) return null;
 	const language = currentLang();

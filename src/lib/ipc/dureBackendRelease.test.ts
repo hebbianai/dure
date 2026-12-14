@@ -77,6 +77,7 @@ describe("observeDureBackendRelease", () => {
 		for (const code of [
 			"backend_transport_unavailable",
 			"backend_transport_ssh_failed",
+			"backend_transport_ssh_route_unresolved",
 			"backend_transport_timeout",
 			"backend_transport_reference_unavailable",
 		]) {

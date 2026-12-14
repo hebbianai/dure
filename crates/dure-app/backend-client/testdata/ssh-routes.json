@@ -1,0 +1,158 @@
+{
+  "accepted": {
+    "schemaVersion": 1,
+    "kind": "dure.backend_ssh_routes",
+    "routes": [
+      { "profileId": "remote-a", "sshConfigAlias": "build-box" },
+      { "profileId": "remote-b", "sshConfigAlias": "build.example.test" }
+    ]
+  },
+  "refused": [
+    {
+      "name": "unknown catalog field",
+      "catalog": { "schemaVersion": 1, "kind": "dure.backend_ssh_routes", "routes": [], "extra": true }
+    },
+    {
+      "name": "another schema version",
+      "catalog": { "schemaVersion": 2, "kind": "dure.backend_ssh_routes", "routes": [] }
+    },
+    {
+      "name": "another kind",
+      "catalog": { "schemaVersion": 1, "kind": "dure.backend_ssh_references", "routes": [] }
+    },
+    {
+      "name": "unknown route field",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_ssh_routes",
+        "routes": [{ "profileId": "remote-a", "sshConfigAlias": "build-box", "proxyJump": "bastion" }]
+      }
+    },
+    {
+      "name": "missing alias",
+      "catalog": { "schemaVersion": 1, "kind": "dure.backend_ssh_routes", "routes": [{ "profileId": "remote-a" }] }
+    },
+    {
+      "name": "invalid profile ID",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_ssh_routes",
+        "routes": [{ "profileId": "Remote A", "sshConfigAlias": "build-box" }]
+      }
+    },
+    {
+      "name": "duplicate profile",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_ssh_routes",
+        "routes": [
+          { "profileId": "remote-a", "sshConfigAlias": "build-box" },
+          { "profileId": "remote-a", "sshConfigAlias": "other-box" }
+        ]
+      }
+    },
+    {
+      "name": "alias that reads as an option",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_ssh_routes",
+        "routes": [{ "profileId": "remote-a", "sshConfigAlias": "-oProxyCommand=touch" }]
+      }
+    },
+    {
+      "name": "alias with a space",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_ssh_routes",
+        "routes": [{ "profileId": "remote-a", "sshConfigAlias": "build box" }]
+      }
+    },
+    {
+      "name": "alias with a shell character",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_ssh_routes",
+        "routes": [{ "profileId": "remote-a", "sshConfigAlias": "build;box" }]
+      }
+    },
+    {
+      "name": "alias with a no-break space",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_ssh_routes",
+        "routes": [{ "profileId": "remote-a", "sshConfigAlias": "build box" }]
+      }
+    },
+    {
+      "name": "alias with a next-line control",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_ssh_routes",
+        "routes": [{ "profileId": "remote-a", "sshConfigAlias": "build\u0085box" }]
+      }
+    }
+  ],
+  "answers": [
+    {
+      "name": "address and port",
+      "answer": "user dure\nhostname 100.64.0.5\nport 2222\nproxycommand none\n",
+      "address": { "host": "100.64.0.5", "port": 2222 }
+    },
+    {
+      "name": "standard port",
+      "answer": "hostname build.example.test\nport 22\n",
+      "address": { "host": "build.example.test", "port": 22 }
+    },
+    {
+      "name": "no port",
+      "answer": "hostname build.example.test\n",
+      "address": null
+    },
+    {
+      "name": "no host name",
+      "answer": "port 22\n",
+      "address": null
+    },
+    {
+      "name": "port zero",
+      "answer": "hostname build.example.test\nport 0\n",
+      "address": null
+    },
+    {
+      "name": "port out of range",
+      "answer": "hostname build.example.test\nport 65536\n",
+      "address": null
+    },
+    {
+      "name": "port with a sign",
+      "answer": "hostname build.example.test\nport +22\n",
+      "address": null
+    },
+    {
+      "name": "port with a leading zero",
+      "answer": "hostname build.example.test\nport 022\n",
+      "address": null
+    },
+    {
+      "name": "host name that reads as an option",
+      "answer": "hostname -oProxyCommand=x\nport 22\n",
+      "address": null
+    },
+    {
+      "name": "host name with a shell character",
+      "answer": "hostname build$(x)\nport 22\n",
+      "address": null
+    },
+    {
+      "name": "host name that was not UTF-8, as a lenient decode leaves it",
+      "answer": "hostname caf\ufffd.example.test\nport 22\n",
+      "address": null
+    }
+  ],
+  "knownHostsNames": [
+    { "host": "192.0.2.1", "port": 22, "name": "192.0.2.1" },
+    { "host": "Build.Example.TEST", "port": 22, "name": "build.example.test" },
+    { "host": "192.0.2.1", "port": 2222, "name": "[192.0.2.1]:2222" },
+    { "host": "2001:db8::1", "port": 2222, "name": "[2001:db8::1]:2222" }
+  ]
+}
