@@ -507,6 +507,9 @@ When the target's wake is held, the JSON adds `diagnostic` with the same note
 the text output prints; the message stays in the inbox, so do not resend.
 A refusal naming `session_dispatch_unassigned` means the target is live but has
 not opened its durable inbox yet; nothing was sent, so reach it without `--track`.
+A Chat agent found by Run name or Agent ID has no inbox either: `--track` and
+`--replaces` refuse it. A plain send's receipt says sent, steered or queued; read
+the reply with `dure transcript AGENT_ID`.
 A send whose backend stored the message but answered too late, or not at all, is
 read back once and reported accepted. A send the backend refused without storing
 the message fails with `message_submission_refused` and its refusal code, keeps no
