@@ -46,6 +46,10 @@ export function SshAcceptedKeyMark({
 					align="start"
 					sideOffset={MENU_SIDE_OFFSET}
 					collisionPadding={8}
+					// The popover renders inside the Host's row, which opens a
+					// terminal on click and its menu on a right click.
+					onClick={(event) => event.stopPropagation()}
+					onContextMenu={(event) => event.stopPropagation()}
 					className="z-50 flex w-80 max-w-[calc(100vw-16px)] origin-(--radix-popover-content-transform-origin) flex-col gap-3 rounded-lg bg-popover p-3 text-popover-foreground shadow-menu inset-ring-1 inset-ring-border outline-none duration-150 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none motion-reduce:transform-none motion-reduce:duration-0"
 				>
 					<p className="text-xs font-medium">{title}</p>

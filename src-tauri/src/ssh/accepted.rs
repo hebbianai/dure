@@ -389,14 +389,14 @@ impl Locked<'_> {
         bytes.extend_from_slice(line.text.as_bytes());
         bytes.push(b'\n');
         replace(&self.keys.dir, &path, &bytes)?;
-        listing::changed();
+        listing::changed(&self.keys.dir);
         Ok(before)
     }
 
     /// Puts back what Dure's known_hosts held before [`Self::add_line`].
     pub(super) fn restore(&self, before: &[u8]) -> Result<(), String> {
         replace(&self.keys.dir, &self.keys.known_hosts(), before)?;
-        listing::changed();
+        listing::changed(&self.keys.dir);
         Ok(())
     }
 
@@ -417,7 +417,7 @@ impl Locked<'_> {
         }
         let kept = kept.iter().map(|line| format!("{line}\n")).collect::<String>();
         replace(&self.keys.dir, &path, kept.as_bytes())?;
-        listing::changed();
+        listing::changed(&self.keys.dir);
         Ok(true)
     }
 }
@@ -673,9 +673,11 @@ pub(crate) fn is_sha256_fingerprint(text: &str) -> bool {
     })
 }
 
+/// A Host ID as the app makes them. One registered from an SSH config alias
+/// carries the alias in hex, and aliases run to 512 bytes.
 fn valid_host_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 128
+        && id.len() <= 2048
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -835,6 +837,11 @@ mod tests {
         assert!(refused("db", "ssh-ed25519", "not base64!", &fingerprint));
         // A key belongs to a registered Host: none, or an ID that isn't one,
         // is refused rather than written.
+        let from_a_long_alias = format!("host-ssh-config-{}", "61".repeat(512));
+        assert!(
+            AcceptedLine::new("db", "ssh-ed25519", &blob, &fingerprint, Via::Fingerprint, "t", &from_a_long_alias)
+                .is_ok()
+        );
         for host_id in ["", "a b", "host=2"] {
             assert!(
                 AcceptedLine::new("db", "ssh-ed25519", &blob, &fingerprint, Via::Fingerprint, "t", host_id)

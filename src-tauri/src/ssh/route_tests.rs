@@ -1489,6 +1489,24 @@ fn given(lab: &Lab, opts: &SshOptions, fingerprint: &str) -> serde_json::Value {
     serde_json::to_value(lab.local().check_given_key(&question_for_host(opts, "host-1"), fingerprint)).unwrap()
 }
 
+/// A Host removed while its key was checked: the accept, which takes the same
+/// lock, is refused and leaves no line that no row would show.
+#[test]
+fn a_host_removed_while_its_key_was_checked_gets_no_line() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    lab.start_app();
+    assert_eq!(lab.dure_keys().forget_removed_host("host-removed").unwrap(), 0);
+    let answer = serde_json::to_value(
+        lab.local().check_given_key(&question_for_host(&opts, "host-removed"), &lab.pin("host_key")),
+    )
+    .unwrap();
+    assert_eq!(answer["given"]["outcome"], "refused", "{answer}");
+    assert!(answer["given"]["advice"].as_str().unwrap().contains("removed"), "{answer}");
+    let written = std::fs::read_to_string(lab.dure_known_hosts()).unwrap_or_default();
+    assert!(!written.contains("host=host-removed"), "{written}");
+}
+
 /// The person's own files, which nothing here may change.
 fn persons_files(lab: &Lab) -> (Vec<u8>, bool) {
     (

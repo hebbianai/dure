@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 	sshCredentialClaimStage: vi.fn(),
 	sshSecretCopy: vi.fn(),
 	sshSecretSet: vi.fn(),
-	sshHostKeysForget: vi.fn(async () => 0),
+	takeBackSshHostKeys: vi.fn(async (_hostId: string, _how: { removed: boolean }) => 0),
 }));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
@@ -22,9 +22,12 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	sshCredentialClaimStage: mocks.sshCredentialClaimStage,
 	sshSecretCopy: mocks.sshSecretCopy,
 	sshSecretSet: mocks.sshSecretSet,
-	sshHostKeysForget: mocks.sshHostKeysForget,
 }));
 
+vi.mock("@/lib/ssh/sshHostTrust", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ssh/sshHostTrust")>()),
+	takeBackSshHostKeys: mocks.takeBackSshHostKeys,
+}));
 vi.mock("@/lib/persistence/currentDurableProjectionRecovery", () => ({
 	recoverCurrentDurableStoreProjection:
 		mocks.recoverCurrentDurableStoreProjection,
@@ -517,9 +520,9 @@ describe("SSH credential lifecycle", () => {
 			expected: auto,
 			next: { ...next, name: "Renamed" },
 		});
-		expect(mocks.sshHostKeysForget).not.toHaveBeenCalled();
+		expect(mocks.takeBackSshHostKeys).not.toHaveBeenCalled();
 
-		mocks.sshHostKeysForget.mockRejectedValueOnce(
+		mocks.takeBackSshHostKeys.mockRejectedValueOnce(
 			new Error("Dure's SSH trust folder can't be locked"),
 		);
 		await expect(
@@ -534,7 +537,7 @@ describe("SSH credential lifecycle", () => {
 			expected: renamed,
 			next: { ...next, name: "Renamed", port: 2222 },
 		});
-		expect(mocks.sshHostKeysForget).toHaveBeenLastCalledWith(auto.id);
+		expect(mocks.takeBackSshHostKeys).toHaveBeenLastCalledWith(auto.id, { removed: false });
 		expect(moved.port).toBe(2222);
 	});
 
@@ -548,21 +551,23 @@ describe("SSH credential lifecycle", () => {
 		expect(
 			sshHostKeyPlaceChanged({ expected, next: { ...next, host: "REMOTE.example.test" } }),
 		).toBe(false);
-		for (const moved of [
-			{ host: "other.example.test" },
-			{ port: 2222 },
-			{ knownHostsName: "remote-alias" },
-			{ sshConfigAlias: "remote" },
-		]) {
+		for (const moved of [{ host: "other.example.test" }, { port: 2222 }]) {
 			expect(sshHostKeyPlaceChanged({ expected, next: { ...next, ...moved } })).toBe(true);
 		}
-		const aliased = { ...expected, sshConfigAlias: "remote" };
+		// Alias fields count as connections read them: only while followed,
+		// and with the alias trimmed.
 		expect(
-			sshHostKeyPlaceChanged({
-				expected: aliased,
-				next: { ...aliased, followsSshConfig: true },
-			}),
-		).toBe(true);
+			sshHostKeyPlaceChanged({ expected, next: { ...next, sshConfigAlias: "remote", knownHostsName: "r" } }),
+		).toBe(false);
+		const aliased = { ...expected, sshConfigAlias: " remote", knownHostsName: "remote-trust" };
+		expect(sshHostKeyPlaceChanged({ expected: aliased, next: { ...aliased, followsSshConfig: true } })).toBe(true);
+		const following = { ...aliased, followsSshConfig: true as const };
+		expect(
+			sshHostKeyPlaceChanged({ expected: following, next: { ...following, sshConfigAlias: "remote", name: "Renamed" } }),
+		).toBe(false);
+		for (const moved of [{ sshConfigAlias: "other" }, { knownHostsName: "other-trust" }, { followsSshConfig: undefined }]) {
+			expect(sshHostKeyPlaceChanged({ expected: following, next: { ...following, ...moved } })).toBe(true);
+		}
 	});
 
 	it("copies a blank-password edit into a fresh owned credential", async () => {

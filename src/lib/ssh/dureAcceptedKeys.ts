@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
-import { type SshAcceptedKey, sshDureAcceptedKeys } from "@/lib/ipc";
+import {
+	BACKEND_FEATURES,
+	backendSupports,
+	type SshAcceptedKey,
+	sshDureAcceptedKeys,
+} from "@/lib/ipc";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { formatMoment } from "@/lib/ui/moment";
@@ -35,7 +40,10 @@ export function useDureAcceptedKeys(reading = true): DureAcceptedKeysByHost {
 		let latest = 0;
 		const read = () => {
 			const reading = ++latest;
-			void sshDureAcceptedKeys().then(
+			// An app that keeps no keys of its own lists none.
+			void backendSupports(BACKEND_FEATURES.sshHostAcceptedKeys)
+				.then((supported) => (supported ? sshDureAcceptedKeys() : []))
+				.then(
 				(listed) => {
 					if (mounted && reading === latest) setKeys(acceptedKeysByHost(listed));
 				},

@@ -10,9 +10,9 @@
 
 use super::{read_bounded, replace, DureKeys, Locked, Said};
 use serde::Serialize;
-use std::collections::BTreeSet;
-use std::path::Path;
-use std::sync::OnceLock;
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
 /// Every window hears this when Dure's known_hosts changes.
 const ACCEPTED_KEYS_EVENT: &str = "dure://ssh/accepted-keys-changed";
@@ -22,11 +22,21 @@ const PROFILE_PINS_DIRECTORY: &str = "backend-ssh";
 /// Pinned copies read for one listing.
 const MAX_PROFILE_PINS: usize = 256;
 
-static ON_CHANGE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+/// Told the folder whose known_hosts changed.
+type Tell = Box<dyn Fn(&Path) + Send + Sync>;
 
-/// Calls `tell` each time a line goes into or out of Dure's known_hosts, from
-/// any caller: an accept, a connection retiring a line, or a take-back.
-fn tell_changes_to(tell: impl Fn() + Send + Sync + 'static) {
+static ON_CHANGE: OnceLock<Tell> = OnceLock::new();
+
+/// Hosts removed while this app runs, by Dure's folder. An accept that was
+/// still checking a key for one is refused under the lock, so it never leaves
+/// a line no row shows.
+static REMOVED: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Calls `tell` with the folder each time a line goes into or out of its
+/// known_hosts, from any caller: an accept, a connection retiring a line, or a
+/// take-back.
+fn tell_changes_to(tell: impl Fn(&Path) + Send + Sync + 'static) {
     let _ = ON_CHANGE.set(Box::new(tell));
 }
 
@@ -35,16 +45,16 @@ fn tell_changes_to(tell: impl Fn() + Send + Sync + 'static) {
 pub(crate) fn tell_windows_of_changes(app: &tauri::AppHandle) {
     use tauri::Emitter as _;
     let app = app.clone();
-    tell_changes_to(move || {
+    tell_changes_to(move |_| {
         if let Err(error) = app.emit(ACCEPTED_KEYS_EVENT, ()) {
             eprintln!("[ssh] the windows were not told that Dure's known_hosts changed: {error}");
         }
     });
 }
 
-pub(super) fn changed() {
+pub(super) fn changed(dir: &Path) {
     if let Some(tell) = ON_CHANGE.get() {
-        tell();
+        tell(dir);
     }
 }
 
@@ -128,13 +138,37 @@ impl DureKeys {
         Ok(keys)
     }
 
-    /// Takes back what `goes` picks, under the lock.
+    /// Takes back what `goes` picks, under the lock. Where the lock can't be
+    /// taken and no known_hosts exists, nothing was accepted to take back.
     fn take_back(&self, goes: impl Fn(&AcceptedKey) -> bool) -> Result<Vec<AcceptedKey>, String> {
-        self.lock()?.take_out(goes)
+        match self.lock() {
+            Ok(locked) => locked.take_out(goes),
+            Err(_) if !self.known_hosts().exists() => Ok(Vec::new()),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// Takes back every key accepted for the Host `host_id`, which is being
+    /// removed. It is marked removed first, so an accept still checking a key
+    /// for it either wrote its line before this takes it out, or is refused.
+    pub(crate) fn forget_removed_host(&self, host_id: &str) -> Result<usize, String> {
+        REMOVED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((self.dir.clone(), host_id.to_string()));
+        Ok(self.take_back(|key| key.host_id == host_id)?.len())
     }
 }
 
 impl Locked<'_> {
+    /// Whether the Host `host_id` was removed while this app runs.
+    pub(in crate::ssh) fn host_removed(&self, host_id: &str) -> bool {
+        REMOVED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(self.keys.dir.clone(), host_id.to_string()))
+    }
+
     /// Takes out of Dure's known_hosts every line of its own that `goes`
     /// picks, and answers the keys that went. Each stays in the record as
     /// trusted for its name. Taking trust back never waits on the record: a
@@ -159,7 +193,7 @@ impl Locked<'_> {
             return Ok(gone);
         }
         replace(&self.keys.dir, &path, kept.as_bytes())?;
-        changed();
+        changed(&self.keys.dir);
         let kept_in_record = self.record().and_then(|mut record| {
             gone.iter().try_for_each(|key| {
                 self.keep(&mut record, &key.name, Said::Trusted(std::slice::from_ref(&key.fingerprint)))
@@ -237,10 +271,11 @@ pub(crate) async fn ssh_host_key_withdraw(host_id: String, fingerprint: String) 
 }
 
 /// Takes back every key accepted in Dure for the Host `host_id`, before it is
-/// removed or dialled at another address. Answers how many lines went.
+/// `removed` or dialled at another address. Answers how many lines went.
 #[tauri::command]
-pub(crate) async fn ssh_host_keys_forget(host_id: String) -> Result<usize, String> {
+pub(crate) async fn ssh_host_keys_forget(host_id: String, removed: bool) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || match DureKeys::of_user() {
+        Some(keys) if removed => keys.forget_removed_host(&host_id),
         Some(keys) => Ok(keys.take_back(|key| key.host_id == host_id)?.len()),
         None => Ok(0),
     })
@@ -354,18 +389,46 @@ mod tests {
 
     #[test]
     fn every_change_to_dures_known_hosts_is_told() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static TOLD: AtomicUsize = AtomicUsize::new(0);
-        tell_changes_to(|| {
-            TOLD.fetch_add(1, Ordering::SeqCst);
-        });
+        // Other tests write their own folders at the same time: only this
+        // one's are counted.
+        static TOLD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        tell_changes_to(|dir| TOLD.lock().unwrap().push(dir.to_path_buf()));
         let root = tempfile::tempdir().unwrap();
         let keys = DureKeys::at(root.path().join("ssh"));
-        let before = TOLD.load(Ordering::SeqCst);
+        let told = || TOLD.lock().unwrap().iter().filter(|dir| **dir == keys.dir).count();
         accept(&keys, "db.example", b"db", "host-1");
-        assert!(TOLD.load(Ordering::SeqCst) > before);
-        let before = TOLD.load(Ordering::SeqCst);
+        assert_eq!(told(), 1);
         keys.take_back(|key| key.host_id == "host-1").unwrap();
-        assert!(TOLD.load(Ordering::SeqCst) > before);
+        assert_eq!(told(), 2);
+        // Nothing to take: nothing told.
+        keys.take_back(|key| key.host_id == "host-1").unwrap();
+        assert_eq!(told(), 2);
+    }
+
+    #[test]
+    fn a_removed_host_takes_its_keys_and_stays_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        accept(&keys, "db.example", b"db", "host-gone");
+        accept(&keys, "web.example", b"web", "host-kept");
+        assert_eq!(keys.forget_removed_host("host-gone").unwrap(), 1);
+        let left: Vec<_> = keys.accepted().unwrap().into_iter().map(|key| key.host_id).collect();
+        assert_eq!(left, vec!["host-kept".to_string()]);
+        let locked = keys.lock().unwrap();
+        assert!(locked.host_removed("host-gone"));
+        assert!(!locked.host_removed("host-kept"));
+        // Another folder's Host of the same ID is not this one.
+        let other = DureKeys::at(root.path().join("other"));
+        assert!(!other.lock().unwrap().host_removed("host-gone"));
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_locked_and_holds_no_keys_has_nothing_to_take_back() {
+        let root = tempfile::tempdir().unwrap();
+        // A file where the folder would be: no lock can be taken there.
+        std::fs::write(root.path().join("ssh"), "").unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        assert!(keys.lock().is_err());
+        assert_eq!(keys.forget_removed_host("host-1").unwrap(), 0);
     }
 }

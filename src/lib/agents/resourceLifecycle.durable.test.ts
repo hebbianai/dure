@@ -14,7 +14,7 @@ import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
-	sshHostKeysForget: vi.fn(async () => 0),
+	takeBackSshHostKeys: vi.fn(async () => 0),
 	applyCanonicalStop: vi.fn(),
 	createCanonicalStopClient: vi.fn(),
 	createRuntimeClient: vi.fn(),
@@ -32,7 +32,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	sshCredentialClaimRetire: mocks.sshCredentialClaimRetire,
-	sshHostKeysForget: mocks.sshHostKeysForget,
+}));
+
+vi.mock("@/lib/ssh/sshHostTrust", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ssh/sshHostTrust")>()),
+	takeBackSshHostKeys: mocks.takeBackSshHostKeys,
 }));
 
 vi.mock("@/lib/ipc/dureAgentRuntime", () => ({

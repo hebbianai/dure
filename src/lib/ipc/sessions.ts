@@ -888,10 +888,11 @@ export const sshDureAcceptedKeys = () =>
 export const sshHostKeyWithdraw = (hostId: string, fingerprint: string) =>
 	invoke<number>("ssh_host_key_withdraw", { hostId, fingerprint });
 
-/** Takes back every key accepted in Dure for a Host that is being removed or
- *  dialled at another address. */
-export const sshHostKeysForget = (hostId: string) =>
-	invoke<number>("ssh_host_keys_forget", { hostId });
+/** Takes back every key accepted in Dure for a Host that is being `removed`
+ *  or dialled at another address. A removed Host stays refused to an accept
+ *  still checking its key. */
+export const sshHostKeysForget = (hostId: string, removed: boolean) =>
+	invoke<number>("ssh_host_keys_forget", { hostId, removed });
 
 /** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
 export const sshCopyAccount = async (

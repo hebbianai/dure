@@ -13,6 +13,7 @@ const WINDOWS_FEATURES: &[&str] = &[
     "ssh.host-refusal-v1",
     "ssh.host-trust-v1",
     "ssh.host-given-key-v1",
+    "ssh.host-accepted-keys-v1",
     "hmux.terminal-state-binary-v1",
     "hmux.standalone-terminal-surface-v1",
     "hmux.standalone-command-v1",

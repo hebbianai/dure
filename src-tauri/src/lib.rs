@@ -197,6 +197,8 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-trust-v1",
     // A fingerprint given on the command line trusts a first key (#1787).
     "ssh.host-given-key-v1",
+    // Keys accepted in Dure are listed, and taken back with their Host (#1787).
+    "ssh.host-accepted-keys-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1802,6 +1804,7 @@ mod tests {
         assert!(caps.features.contains(&"ssh.host-refusal-v1"));
         assert!(caps.features.contains(&"ssh.host-trust-v1"));
         assert!(caps.features.contains(&"ssh.host-given-key-v1"));
+        assert!(caps.features.contains(&"ssh.host-accepted-keys-v1"));
     }
 
     #[test]

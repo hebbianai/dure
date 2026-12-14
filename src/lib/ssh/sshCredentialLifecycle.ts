@@ -3,7 +3,7 @@ import { sameSshHostOperationalIdentity } from "@/lib/agents/resourceOperational
 import type { RemoteShellHostDraft } from "@/lib/hmux/remote/remoteHmuxShellRegistration";
 import { matchingRemoteHmuxHosts } from "@/lib/hmux/remote/remoteHmuxShellRequest";
 import { t } from "@/lib/i18n";
-import { sshHostKeysForget, sshSecretCopy, sshSecretSet } from "@/lib/ipc";
+import { sshSecretCopy, sshSecretSet } from "@/lib/ipc";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import {
 	normalizePersistedState,
@@ -23,6 +23,7 @@ import {
 	sshHostSecretId,
 } from "@/lib/ssh/sshCredentialClaim";
 import { withSshCredentialLifecycle } from "@/lib/ssh/sshCredentialLifecycleCoordinator";
+import { takeBackSshHostKeys } from "@/lib/ssh/sshHostTrust";
 import type { SshCredentialCleanupReport } from "@/lib/ssh/sshCredentialRegistry";
 import {
 	activateSshCredentialClaims,
@@ -87,17 +88,18 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 }
 
 /** Whether `next` may look its server's key up under another known_hosts
- *  name: another address, port, alias or saved name. The login user doesn't
- *  name the key. */
+ *  name: another address or port, or another alias route as connections read
+ *  it (`sshConfigRoute`). The login user doesn't name the key. */
 export function sshHostKeyPlaceChanged({
 	expected,
 	next,
 }: Pick<SshHostCredentialUpdate, "expected" | "next">): boolean {
+	const before = sshConfigRoute(expected);
+	const after = sshConfigRoute(next);
 	return (
 		!sameSshHostAddress(expected, { ...next, user: expected.user }) ||
-		expected.knownHostsName !== next.knownHostsName ||
-		expected.sshConfigAlias !== next.sshConfigAlias ||
-		expected.followsSshConfig !== next.followsSshConfig
+		before.sshConfigAlias !== after.sshConfigAlias ||
+		before.knownHostsName !== after.knownHostsName
 	);
 }
 
@@ -398,7 +400,7 @@ export function updateSshHostCredentialsDurably(
 		// A key accepted in Dure belongs to the place it was accepted at. It
 		// goes first; if it can't, the Host stays as it was.
 		if (sshHostKeyPlaceChanged(update)) {
-			await sshHostKeysForget(update.expected.id);
+			await takeBackSshHostKeys(update.expected.id, { removed: false });
 		}
 		const operationalChange = changedOperationalFields(update);
 		const predecessor = sshHostCredentialClaim(update.expected);

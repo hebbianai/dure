@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SshConfigScan, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
+  backendSupports: vi.fn(async (feature: string) => feature === "ssh.host-accepted-keys-v1"),
   sshDureAcceptedKeys: vi.fn(async (): Promise<import("@/lib/ipc").SshAcceptedKey[]> => []),
   sshHostKeysForget: vi.fn(async () => 0),
   sshHostKeyWithdraw: vi.fn(async () => 1),
@@ -30,6 +31,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   sshCredentialClaimRetire: mocks.sshCredentialClaimRetire,
   sshCredentialClaimStage: mocks.sshCredentialClaimStage,
   sshConfigHosts: mocks.sshConfigHosts,
+  backendSupports: mocks.backendSupports,
   sshDureAcceptedKeys: mocks.sshDureAcceptedKeys,
   sshHostKeysForget: mocks.sshHostKeysForget,
   sshHostKeyWithdraw: mocks.sshHostKeyWithdraw,
@@ -254,6 +256,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
 
     fireEvent.click(mark);
     const facts = await screen.findByRole("dialog", { name: "Dure에서 수락한 키" });
+    fireEvent.click(within(facts).getByText("SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE", { exact: false }));
     expect(facts.textContent).toContain("SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE");
     expect(facts.textContent).toContain("ssh-ed25519");
     expect(facts.textContent).toContain("CLI에서 수락");
@@ -278,6 +281,8 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
         "SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE",
       ),
     );
+    // Nothing pressed inside the popover reached the row behind it.
+    expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
   });
 
   it("asks to remove a Host and stop trusting its key in one question, without a cleanup line of zeros", async () => {
