@@ -4,7 +4,13 @@ import { verifyChanged, verifyChangedSteps } from "./verify-changed.mjs";
 const FORK_POINT = "a".repeat(40);
 const MAC = { platform: "darwin", arch: "arm64" };
 
-function harness({ paths, fork = { ref: "refs/remotes/upstream/main", sha: FORK_POINT }, fails = [], status = "" }) {
+function harness({
+  paths,
+  fork = { ref: "refs/remotes/upstream/main", sha: FORK_POINT },
+  fails = [],
+  status = "",
+  spawnError = null,
+}) {
   const calls = [];
   const lines = [];
   const code = verifyChanged({
@@ -15,6 +21,7 @@ function harness({ paths, fork = { ref: "refs/remotes/upstream/main", sha: FORK_
     run: (command, args, options) => {
       if (command === "git") return { status: 0, stdout: status };
       calls.push({ command, args, env: options.env, cwd: options.cwd });
+      if (spawnError && command === spawnError.command) return { status: null, error: spawnError.error };
       return { status: fails.some((label) => args.join(" ").includes(label)) ? 1 : 0 };
     },
     log: (line) => lines.push(line),
@@ -53,6 +60,22 @@ describe("verify:changed", () => {
     ]);
     // The frontend suite builds and type-checks too, so it is still listed.
     expect(output).toContain("which this command does not run:\n  frontend");
+  });
+
+  it("says that the script tests need Rust", () => {
+    expect(harness({ paths: ["scripts/example.mjs"] }).output).toContain(
+      "▶ script tests (needs Rust from rust-toolchain.toml)",
+    );
+  });
+
+  it("says why a step could not start and counts it as failed", () => {
+    const { code, output } = harness({
+      paths: ["src/lib/a.ts"],
+      spawnError: { command: "corepack", error: new Error("spawnSync corepack ENOENT") },
+    });
+    expect(code).toBe(1);
+    expect(output).toContain("corepack could not start: spawnSync corepack ENOENT");
+    expect(output).toContain("verify:changed failed: frontend tests related to 1 changed src file(s).");
   });
 
   it("runs every step after a failure and names the ones that failed", () => {

@@ -139,10 +139,10 @@ pnpm verify:changed
 `gate:scope` lists every check your change selects, with what each needs
 besides Node: a Rust toolchain, macOS or Linux, or a Mac with Apple silicon,
 and says which of them this computer can't run. `verify:changed` runs the
-part that needs no build: the [architecture check](#architecture-fitness), the
-frontend tests that import a changed `src` file and the script tests the change
-selects. It then lists the checks it left out. The script tests choose their
-files from commits, so commit before you run it.
+quick ones: the [architecture check](#architecture-fitness), the frontend tests
+that import a changed `src` file and the script tests the change selects, some
+of which run Rust. It then lists the checks it left out. The script tests
+choose their files from commits, so commit before you run it.
 
 ## Run one test
 

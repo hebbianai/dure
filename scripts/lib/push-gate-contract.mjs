@@ -69,7 +69,8 @@ export const PUSH_GATE_NEEDS = Object.freeze({
   frontend: NODE_ONLY,
   "design-coverage": NODE_ONLY,
   tooling: NODE_ONLY,
-  "qa-tooling": NODE_ONLY,
+  // It parses the QA shell and Python scripts with sh and python3.
+  "qa-tooling": Object.freeze({ host: "unix", rust: Object.freeze([]) }),
   // Some fixtures run cargo and rustc.
   "script-tests": PINNED_RUST,
   "app-core": PINNED_RUST,
@@ -93,18 +94,18 @@ const HOST_NAMES = Object.freeze({
   unix: "macOS or Linux",
   "apple-silicon": "a Mac with Apple silicon",
 });
+// From no limit to the narrowest.
+const HOSTS = Object.freeze([null, "unix", "apple-silicon"]);
 
-/** Whether a computer with this Node `platform` and `arch` can run the suite. */
-export function pushGateRunsOn(scope, { platform, arch }) {
-  const { host } = pushGateNeeds(scope);
+/** Whether a computer with this Node `platform` and `arch` meets these needs. */
+export function pushGateRunsOn({ host }, { platform, arch }) {
   if (host === "apple-silicon") return platform === "darwin" && arch === "arm64";
   if (host === "unix") return platform !== "win32";
   return true;
 }
 
-/** The suite's needs as a phrase, or "" when Node is enough. */
-export function describePushGateNeeds(scope) {
-  const { host, rust } = pushGateNeeds(scope);
+/** The needs as a phrase, or "" when Node is enough. */
+export function describePushGateNeeds({ host, rust }) {
   const toolchains = rust.map((toolchain) =>
     toolchain === "pinned" ? "from rust-toolchain.toml" : toolchain,
   );
@@ -120,6 +121,16 @@ export function pushGateNeeds(scope) {
   const needs = PUSH_GATE_NEEDS[scope];
   if (!needs) throw new Error(`missing needs for scope: ${scope}`);
   return needs;
+}
+
+/** What a script that runs the checks of all these scopes needs. */
+function combinedPushGateNeeds(scopes) {
+  const needs = scopes.map(pushGateNeeds);
+  if (needs.length === 1) return needs[0];
+  const host = HOSTS[Math.max(...needs.map(({ host }) => HOSTS.indexOf(host)))];
+  const rust = Object.freeze([...new Set(needs.flatMap(({ rust }) => rust))]);
+  const onLinux = needs.find((need) => need.onLinux)?.onLinux;
+  return Object.freeze(onLinux ? { host, rust, onLinux } : { host, rust });
 }
 
 export const ALL_JAVASCRIPT_GATE_SCRIPT = "verify:push:all-js:checks";
@@ -145,13 +156,27 @@ export function scriptForPushGateScope(scope, allScopes = false) {
   return directScript;
 }
 
+// The scopes whose checks the all-JavaScript gate runs instead of a script of
+// their own.
+const ALL_JAVASCRIPT_ABSORBED_SCOPES = Object.freeze(
+  Object.keys(ALL_JAVASCRIPT_COVERED_GATE_SCRIPTS).filter(
+    (scope) => ALL_JAVASCRIPT_COVERED_GATE_SCRIPTS[scope] === null,
+  ),
+);
+
+/** Each script to run for these scopes, with what it needs (PUSH_GATE_NEEDS). */
 export function pushGatePlan(scopes) {
   const allScopes =
     scopes.length === PUSH_GATE_ORDER.length &&
     scopes.every((scope, index) => scope === PUSH_GATE_ORDER[index]);
   return scopes.flatMap((scope) => {
     const script = scriptForPushGateScope(scope, allScopes);
-    return script ? [{ scope, script }] : [];
+    if (!script) return [];
+    const runs =
+      script === ALL_JAVASCRIPT_GATE_SCRIPT
+        ? [scope, ...ALL_JAVASCRIPT_ABSORBED_SCOPES]
+        : [scope];
+    return [{ scope, script, needs: combinedPushGateNeeds(runs) }];
   });
 }
 

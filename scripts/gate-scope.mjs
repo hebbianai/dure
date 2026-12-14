@@ -19,7 +19,6 @@ import { classifyChangedPaths } from "./lib/push-gate-scope.mjs";
 import {
   PUSH_GATE_ORDER,
   describePushGateNeeds,
-  pushGateNeeds,
   pushGatePlan,
   pushGateRunsOn,
 } from "./lib/push-gate-contract.mjs";
@@ -134,10 +133,10 @@ export function describeScope(changedPaths, evidence = {}) {
   return {
     changedPaths,
     scopes,
-    commands: pushGatePlan(scopes).map(({ scope, script }) => ({
+    commands: pushGatePlan(scopes).map(({ scope, script, needs }) => ({
       scope,
       command: `pnpm ${script}`,
-      needs: pushGateNeeds(scope),
+      needs,
     })),
   };
 }
@@ -150,18 +149,17 @@ const THIS_COMPUTER = Object.freeze({ platform: process.platform, arch: process.
  */
 export function suiteLines(commands, here = THIS_COMPUTER) {
   const indent = " ".repeat(29);
-  return commands.flatMap(({ scope, command }) => {
-    const needs = describePushGateNeeds(scope);
+  return commands.flatMap(({ scope, command, needs }) => {
+    const phrase = describePushGateNeeds(needs);
     const lines = [`  ${scope.padEnd(24)} → ${command}`];
-    if (!pushGateRunsOn(scope, here)) {
-      const { onLinux } = pushGateNeeds(scope);
+    if (!pushGateRunsOn(needs, here)) {
       const instead =
-        here.platform === "linux" && onLinux
-          ? `; \`pnpm ${onLinux}\` lints it here`
+        here.platform === "linux" && needs.onLinux
+          ? `; \`pnpm ${needs.onLinux}\` lints it here`
           : "";
-      lines.push(`${indent}needs ${needs}: not this computer${instead}`);
-    } else if (needs) {
-      lines.push(`${indent}needs ${needs}`);
+      lines.push(`${indent}needs ${phrase}: not this computer${instead}`);
+    } else if (phrase) {
+      lines.push(`${indent}needs ${phrase}`);
     }
     return lines;
   });

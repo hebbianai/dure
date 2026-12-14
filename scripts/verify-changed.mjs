@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Runs the checks of a change that need no build, compared, as CI compares,
-// with the commit where HEAD left the upstream main: the architecture check,
-// the frontend tests that import a changed src file, and the script tests the
-// change selects. It then lists the other suites `pnpm gate:scope` selects.
+// Runs the quick checks of a change, compared, as CI compares, with the commit
+// where HEAD left the upstream main: the architecture check, the frontend tests
+// that import a changed src file, and the script tests the change selects. It
+// then lists the other suites `pnpm gate:scope` selects.
 //
 // Usage: pnpm verify:changed
 import { spawnSync } from "node:child_process";
@@ -16,6 +16,7 @@ import {
   suiteLines,
 } from "./gate-scope.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { describePushGateNeeds, pushGateNeeds } from "./lib/push-gate-contract.mjs";
 import { upstreamForkPoint } from "./lib/upstream-main.mjs";
 
 // The suite this command runs whole: verify:push:script-tests is the same
@@ -49,6 +50,7 @@ export function verifyChangedSteps({ forkPoint, paths, scopes, pathExists = exis
   if (scopes.includes(SCRIPT_TESTS)) {
     steps.push({
       label: "script tests",
+      needs: describePushGateNeeds(pushGateNeeds(SCRIPT_TESTS)),
       command: process.execPath,
       args: ["scripts/run-changed-script-tests.mjs"],
       env: { DURE_VERIFICATION_BASE_SHA: forkPoint },
@@ -74,7 +76,7 @@ export function verifyChanged({
   const fork = forkPoint(root, { environment });
   if (!fork.sha) {
     log(`verify:changed: can't find where HEAD left the upstream main: ${fork.reason}.`);
-    log("Fetch the upstream main; CONTRIBUTING.md#architecture-fitness says how.");
+    log("Fetch the upstream main; CONTRIBUTING.md#repository-map says how.");
     return 2;
   }
   const change = collect(fork.sha, environment);
@@ -107,12 +109,13 @@ export function verifyChanged({
     pathExists: (path) => pathExists(join(root, path)),
   });
   for (const step of steps) {
-    log(`\n▶ ${step.label}`);
+    log(`\n▶ ${step.label}${step.needs ? ` (needs ${step.needs})` : ""}`);
     const result = run(step.command, step.args, {
       cwd: root,
       env: { ...environment, ...step.env },
       stdio: "inherit",
     });
+    if (result.error) log(`${step.command} could not start: ${result.error.message}`);
     if (result.error || result.status !== 0) failed.push(step.label);
   }
 
