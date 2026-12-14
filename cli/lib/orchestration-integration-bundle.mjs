@@ -75,6 +75,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-ssh-routes.mjs",
   "backend-transport-error.mjs",
   "backend-ssh-dial.mjs",
+  "app-ssh-host-key-wait.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.
