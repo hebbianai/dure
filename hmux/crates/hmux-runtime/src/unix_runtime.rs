@@ -6223,7 +6223,7 @@ mod tests {
     /// here without starting one: a session lists only what the oldest reader
     /// in use accepts (CONTRIBUTING.md, "Hmux capabilities").
     #[test]
-    fn every_host_lists_no_more_than_older_readers_accept() {
+    fn every_unix_host_lists_no_more_than_older_readers_accept() {
         for session_class in [SessionClass::Standalone, SessionClass::Managed] {
             let listed = host_capabilities(session_class).len();
             assert!(

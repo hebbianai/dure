@@ -612,16 +612,19 @@ refuses a list longer than its own limit.
   hello_ack; readers that predate it accept 64. A build lists at most
   `MAX_ADVERTISED_CAPABILITIES_V1`, which stays within what the oldest reader in
   use accepts. A Host checks it when it creates a session, and a client when it
-  builds its hello. `every_host_lists_no_more_than_older_readers_accept` in
-  `hmux-runtime` names the count first.
+  builds its hello. `every_unix_host_lists_no_more_than_older_readers_accept` in
+  `hmux-runtime` names the count for Unix Hosts, which list the most. The
+  desktop's remote catalog check (`src/lib/hmux/remote/remoteHmuxBroker.ts`)
+  accepts the same 256.
 - Raising the advertised limit is a staged change, as for backend capabilities.
   The pull request that raises it names the oldest release that breaks and adds
   the compatibility note to `scripts/lib/release-notes.mjs`.
 - Everything that reads a discovery root reads each Host's whole list: the
-  desktop app, the `hmux` CLI with its remote and phone gateways, and discovery
-  cleanup. A reader that refuses a manifest leaves that session out of its lists
-  and can't attach to it. Its cleanup treats the session as one without a
-  manifest and may remove it once it has exited. A phone counts only its
+  desktop app, the backend, the `hmux` CLI with its remote and phone gateways,
+  and the Hmux runtime's own broker and cleanup. A reader that refuses a
+  manifest acts as if that session were not there: it leaves it out of lists,
+  can't attach to it, lets a new standalone session take its name, and its
+  cleanup may remove the session once it has exited. A phone counts only its
   hello_acks, which list no more than its own hello asked for.
 - Retiring a capability that no supported peer needs any more buys room without
   a raise.
