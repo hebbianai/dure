@@ -256,14 +256,27 @@ async fn canceling_a_waiting_goal_write_does_not_poison_the_next_goal_write() {
 
 #[tokio::test]
 async fn a_completed_turn_does_not_hide_a_failed_or_canceled_tool_from_the_goal() {
-    for (state, expected) in [
+    let long_name = "mcp__server__".repeat(20);
+    let clipped = format!("tool_failed: {}…", &long_name[..128]);
+    for (state, name, expected, detail) in [
         (
             dure_app::AgentTimelineToolStateV1::Failed,
+            "mcpToolCall",
             AgentGoalStatusV1::Failed,
+            "tool_failed: mcpToolCall",
         ),
         (
             dure_app::AgentTimelineToolStateV1::Canceled,
+            "mcpToolCall",
             AgentGoalStatusV1::Paused,
+            "tool_canceled: mcpToolCall",
+        ),
+        // A name past any provider's own limit stays a short line.
+        (
+            dure_app::AgentTimelineToolStateV1::Failed,
+            long_name.as_str(),
+            AgentGoalStatusV1::Failed,
+            clipped.as_str(),
         ),
     ] {
         let root = TempDir::new().unwrap();
@@ -288,7 +301,7 @@ async fn a_completed_turn_does_not_hide_a_failed_or_canceled_tool_from_the_goal(
             item_id: AgentTimelineItemIdV1::new("failed-tool").unwrap(),
             body: AgentTimelineItemBodyV1::Tool {
                 tool_call_id: "goal-read".into(),
-                name: "mcpToolCall".into(),
+                name: name.into(),
                 state,
                 input: Some(serde_json::json!({"tool": "agent_goal_get"})),
                 output: Some(
@@ -313,6 +326,11 @@ async fn a_completed_turn_does_not_hide_a_failed_or_canceled_tool_from_the_goal(
         );
         let stopped = store.agent_goal(&original.agent_id).await.unwrap().unwrap();
         assert_eq!(stopped.status, expected);
+        assert_eq!(
+            stopped.detail.as_deref(),
+            Some(detail),
+            "the goal names the tool that stopped it"
+        );
         let resumed = store
             .put_agent_goal(
                 &AgentGoalPutRequestV1 {
@@ -336,14 +354,16 @@ async fn a_completed_turn_does_not_hide_a_failed_or_canceled_tool_from_the_goal(
 
 #[tokio::test]
 async fn failed_or_canceled_segments_require_an_explicit_resume_even_after_reopen() {
-    for (state, expected) in [
+    for (state, expected, detail) in [
         (
             AgentTimelineLifecycleStateV1::TurnFailed,
             AgentGoalStatusV1::Failed,
+            "turn_failed",
         ),
         (
             AgentTimelineLifecycleStateV1::TurnCanceled,
             AgentGoalStatusV1::Paused,
+            "turn_canceled",
         ),
     ] {
         let root = TempDir::new().unwrap();
@@ -371,6 +391,7 @@ async fn failed_or_canceled_segments_require_an_explicit_resume_even_after_reope
         );
         let failed = store.agent_goal(&original.agent_id).await.unwrap().unwrap();
         assert_eq!(failed.status, expected);
+        assert_eq!(failed.detail.as_deref(), Some(detail));
         assert_eq!(failed.revision, 2);
         assert!(store.active_agent_goals().await.unwrap().is_empty());
         let resumed = store
