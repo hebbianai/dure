@@ -1,6 +1,7 @@
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { type AgentDiffStat, agentDiffStat, gitStatus } from "@/lib/ipc";
+import { errorMessage } from "@/lib/payloadGuards";
 import { shellQuote } from "@/lib/platform/shell";
 import { sshHostRead } from "@/lib/scm/history/git";
 import { badgeFromStat, type DiffBadge } from "@/lib/scm/status/diffBadges";
@@ -178,7 +179,7 @@ function updateStatus(target: PollTarget, status: GitStatus) {
 function updateStatusError(target: PollTarget, error: unknown) {
 	const state = useStore.getState();
 	for (const agent of currentAgents(target))
-		state.setGitStatusError(agent.id, String(error));
+		state.setGitStatusError(agent.id, errorMessage(error));
 }
 
 function pruneTransientAgentState() {

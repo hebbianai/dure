@@ -735,14 +735,6 @@ pub(crate) fn exec_once_with_timeout(
     exec_once_within(opts, cmd, None, ExecBudget::lasting(timeout))
 }
 
-pub fn exec_once_with_stdin(
-    opts: &SshOptions,
-    cmd: &str,
-    stdin: Option<&str>,
-) -> Result<ExecResult, String> {
-    exec_once_within(opts, cmd, stdin, ExecBudget::DEFAULT)
-}
-
 /// One command on a pooled connection, within `budget`.
 pub(crate) fn exec_once_within(
     opts: &SshOptions,
