@@ -52,10 +52,12 @@ export function SshRefusalNotice({
 					command && reachable ? typedCommandTerminal(command) : undefined;
 				const retry = index === refusal.steps.length - 1 ? onRetry : undefined;
 				const card = index === 0 ? cardHost : undefined;
+				// The sentence leads with the button that comes first.
+				const said = card ? t("ssh.refusal.acceptInDure") : text;
 				return (
 					<div key={text} className="space-y-1.5">
 						<p className="break-words text-muted-foreground" data-selectable>
-							{text}
+							{said}
 						</p>
 						{command && (
 							<CopyableCommand command={command} wrap className="w-full" />

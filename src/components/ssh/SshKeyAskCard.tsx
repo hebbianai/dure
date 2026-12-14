@@ -96,11 +96,6 @@ export function SshKeyAskCard({
 							{known}
 						</p>
 					)}
-					{asker && (
-						<p className="truncate text-meta text-muted-foreground">
-							{t("ssh.keyAsk.askedBy", { name: asker })}
-						</p>
-					)}
 				</div>
 			</div>
 			{warns && (
@@ -153,6 +148,13 @@ export function SshKeyAskCard({
 					</p>
 				)}
 			</div>
+			{/* Context only, after the Host and its key: it changes no answer,
+			    default or hold. */}
+			{asker && (
+				<p className="mt-2 truncate text-meta text-muted-foreground">
+					{t("ssh.keyAsk.askedBy", { name: asker })}
+				</p>
+			)}
 			<p id={effectId} className="mt-3 text-sm text-muted-foreground">
 				{t("ssh.keyAsk.effect")}
 			</p>

@@ -145,6 +145,9 @@ describe("a refused unknown key of a Host the app lists", () => {
 		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
 		const button = checkInDure();
 		expect(button).toBeTruthy();
+		// The sentence leads with the button that comes first.
+		expect(screen.getByText(t("ssh.refusal.acceptInDure"))).toBeTruthy();
+		expect(screen.queryByText("Run this.")).toBeNull();
 		await act(async () => fireEvent.click(button as HTMLElement));
 		expect(mocks.card).toHaveBeenCalledWith(db);
 		expect(mocks.toast).not.toHaveBeenCalled();
@@ -168,6 +171,7 @@ describe("a refused unknown key of a Host the app lists", () => {
 		const { unmount } = render(<SshFailure error={TEXT}>{TEXT}</SshFailure>);
 		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
 		expect(checkInDure()).toBeNull();
+		expect(screen.getByText("Run this.")).toBeTruthy();
 		unmount();
 		useStore.setState({ sshHosts: [db] });
 		mocks.main.mockReturnValue(false);

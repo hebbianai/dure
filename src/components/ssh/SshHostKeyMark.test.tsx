@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import type { SshKeyAsk } from "@/lib/ipc";
@@ -38,6 +38,7 @@ afterEach(() => {
 
 describe("a Host's waiting key mark", () => {
 	it("brings its card to the front on a click, Enter or Space, and never opens the row", () => {
+		// It can be reached by keyboard, with a ring where it has focus.
 		const row = vi.fn();
 		render(
 			<>
@@ -48,12 +49,19 @@ describe("a Host's waiting key mark", () => {
 			</>,
 		);
 		const mark = screen.getByRole("button", { name: t("ssh.keyAsk.waitingMark") });
-		fireEvent.keyDown(mark, { key: "Enter" });
-		fireEvent.keyDown(mark, { key: " " });
-		expect(row).not.toHaveBeenCalled();
+		expect(mark.className).toContain("focus-visible:ring");
+		const front = () => screen.getByRole("status").textContent;
+		fireEvent.keyDown(mark, { key: "Tab" });
+		expect(front()).toBe("none");
+		for (const key of ["Enter", " "]) {
+			act(() => forgetSshKeyCardState());
+			fireEvent.keyDown(mark, { key });
+			expect(front(), key).toBe(`host-web ${waiting.fingerprint}`);
+		}
+		act(() => forgetSshKeyCardState());
 		fireEvent.click(mark);
+		expect(front()).toBe(`host-web ${waiting.fingerprint}`);
 		expect(row).not.toHaveBeenCalled();
-		expect(screen.getByRole("status").textContent).toBe(`host-web ${waiting.fingerprint}`);
 	});
 
 	it("only marks the key in a window without the corner's card", () => {

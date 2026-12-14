@@ -47,7 +47,7 @@ export function SshHostKeyMark({ state }: { state: SshHostKeyState }) {
 	if (state.kind === "waiting") {
 		const { hostId, fingerprint } = state.ask;
 		return (
-			<Titled title={t("ssh.keyAsk.showCard")}>
+			<Titled title={t("ssh.keyAsk.checkKey")}>
 				<button
 					type="button"
 					data-slot="ssh-key-mark"
@@ -59,7 +59,13 @@ export function SshHostKeyMark({ state }: { state: SshHostKeyState }) {
 						event.stopPropagation();
 						bringSshKeyCardForward({ hostId, fingerprint });
 					}}
-					onKeyDown={(event) => event.stopPropagation()}
+					onKeyDown={(event) => {
+						event.stopPropagation();
+						if (event.key !== "Enter" && event.key !== " ") return;
+						// In place of the click the key would make: one card forward.
+						event.preventDefault();
+						bringSshKeyCardForward({ hostId, fingerprint });
+					}}
 				>
 					<KeyRound className="size-3" aria-hidden />
 				</button>
