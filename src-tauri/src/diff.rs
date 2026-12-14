@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
 
 use dure_source_control::{
     is_argv_safe_sha, log_arguments, parse_log, parse_raw_numstat, Budget, Commit, FileChange,
@@ -15,23 +14,20 @@ use dure_source_control::{
 };
 use serde::Serialize;
 
+use crate::review_budget::{REVIEW_READ_OUTPUT_LIMIT, REVIEW_READ_TIMEOUT};
+
 #[path = "diff_index.rs"]
 mod index;
 use index::DiffIndex;
-
-/// 진단 한 번(공개 함수 하나)이 쓸 수 있는 전체 시간. 멈춘 git 이 스레드를
-/// 영원히 붙잡지 않게 하는 상한이지, 큰 저장소를 자르려는 값이 아니다.
-const READ_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// git 명령 하나가 내놓을 수 있는 바이트. 리뷰 패널은 패치 전체를 한 번에
-/// 그리므로, 이보다 큰 diff 는 어차피 사람이 읽을 수 없다.
-const READ_OUTPUT_LIMIT: usize = 128 * 1024 * 1024;
 
 /// 이 모듈의 모든 git 은 게이트웨이와 같은 강화된 reader 로 돈다. 저장소의
 /// 설정(fsmonitor·hooks·외부 diff·서명 표시)이 읽기 한 번에 프로그램을 띄우지
 /// 못한다 — 폰이 이 읽기를 부탁하기 때문이다.
 fn reader(directory: &str) -> GitReader {
-    GitReader::new(directory, Budget::new(READ_TIMEOUT, READ_OUTPUT_LIMIT))
+    GitReader::new(
+        directory,
+        Budget::new(REVIEW_READ_TIMEOUT, REVIEW_READ_OUTPUT_LIMIT),
+    )
 }
 
 /// git 의 답, 아니면 실패. reader 자신의 한계(시간·크기·git 없음)는

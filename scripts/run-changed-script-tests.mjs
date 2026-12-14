@@ -22,6 +22,7 @@ import {
   isScriptTestOpaqueResourcePath,
   scriptTestOpaqueResourceSuffix,
 } from "./lib/script-test-graph-paths.mjs";
+import { rustToolchainTestEnvironment } from "./lib/rust-toolchain-test-environment.mjs";
 
 const SCRIPT_TEST_SUFFIX = ".test.mjs";
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
@@ -373,6 +374,7 @@ export function runSelectedScriptTests({
   base =
     process.env.DURE_VERIFICATION_BASE_SHA ??
     process.env.HEBBIAN_VERIFICATION_BASE_SHA,
+  environment = process.env,
   run = spawnSync,
   selectionOptions = {},
 } = {}) {
@@ -401,8 +403,11 @@ export function runSelectedScriptTests({
   } else {
     console.log(`script tests: running ${selection.paths.length} changed file(s)`);
   }
+  // Fixtures in disposable homes keep the person's pinned Rust, as CI's test
+  // user does.
+  const env = { ...environment, ...rustToolchainTestEnvironment({ environment }) };
   for (const { command, args } of scriptTestInvocations(selection)) {
-    const result = run(command, args, { stdio: "inherit" });
+    const result = run(command, args, { stdio: "inherit", env });
     if (result.error) throw result.error;
     if (result.status !== 0) return result.status ?? 1;
   }

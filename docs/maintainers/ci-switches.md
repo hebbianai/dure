@@ -72,7 +72,8 @@ gh workflow enable urgent-pull-request.yml --repo hebbianai/dure
 ## Leaving macOS checks to the merge queue
 
 Pull requests leave their macOS checks to the merge queue, and the Windows
-installer to the nightly build, unless they touch what needs them
+installer to the nightly build, unless they have the label `ci: macos`; the
+installer also builds when they touch what needs it
 ([rule](../../CONTRIBUTING.md#checks-and-review)). While the repository has the
 label `ci: macos on every pull request`, every pull request runs both itself
 again.

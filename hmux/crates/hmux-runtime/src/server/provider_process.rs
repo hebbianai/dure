@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,10 +30,90 @@ pub(crate) enum ProviderTermination {
     StandaloneClientRequest,
 }
 
+/// What the provider wait sleeps on between its checks. A stop request and
+/// the provider's exit raise it, so a Host whose provider runs undisturbed
+/// makes no wakeups of its own. A raise that comes before the wait is kept.
+#[derive(Default)]
+pub(crate) struct ProviderWake {
+    raised: Mutex<bool>,
+    changed: Condvar,
+    /// Set once a wait has finished its round's checks and gone to sleep, so
+    /// a test knows that only a raise can make it look again.
+    #[cfg(test)]
+    asleep: AtomicBool,
+}
+
+impl ProviderWake {
+    pub(crate) fn raise(&self) {
+        // The flag is a plain bool, so a poisoned lock still holds a usable one.
+        *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+
+    /// Returns once raised, or at `deadline`, and lowers the wake again.
+    fn wait(&self, deadline: Option<Instant>) {
+        let mut raised = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*raised {
+            #[cfg(test)]
+            self.asleep.store(true, Ordering::Release);
+            raised = match deadline {
+                None => self
+                    .changed
+                    .wait(raised)
+                    .unwrap_or_else(PoisonError::into_inner),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    self.changed
+                        .wait_timeout(raised, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
+        }
+        *raised = false;
+        #[cfg(test)]
+        self.asleep.store(false, Ordering::Release);
+    }
+}
+
+/// Sends stop requests to the provider wait and raises its wake with each, so
+/// no request waits for a check that would otherwise never come.
+pub(crate) struct ProviderStopSender {
+    requests: mpsc::SyncSender<ProviderTermination>,
+    wake: Arc<ProviderWake>,
+}
+
+impl ProviderStopSender {
+    pub(crate) fn try_send(
+        &self,
+        request: ProviderTermination,
+    ) -> std::result::Result<(), mpsc::TrySendError<ProviderTermination>> {
+        let sent = self.requests.try_send(request);
+        self.wake.raise();
+        sent
+    }
+}
+
+/// The provider wait's stop requests, each of which raises `wake`.
+pub(crate) fn provider_stop_channel(
+    wake: &Arc<ProviderWake>,
+) -> (ProviderStopSender, mpsc::Receiver<ProviderTermination>) {
+    let (requests, receiver) = mpsc::sync_channel(1);
+    let sender = ProviderStopSender {
+        requests,
+        wake: Arc::clone(wake),
+    };
+    (sender, receiver)
+}
+
 pub(crate) struct ProviderProcessControl<'a> {
     termination_transition: &'a Mutex<()>,
     provider_exit_observed: &'a AtomicBool,
     pty_master: &'a Mutex<Box<dyn MasterPty + Send>>,
+    wake: &'a Arc<ProviderWake>,
 }
 
 impl<'a> ProviderProcessControl<'a> {
@@ -41,11 +121,13 @@ impl<'a> ProviderProcessControl<'a> {
         termination_transition: &'a Mutex<()>,
         provider_exit_observed: &'a AtomicBool,
         pty_master: &'a Mutex<Box<dyn MasterPty + Send>>,
+        wake: &'a Arc<ProviderWake>,
     ) -> Self {
         Self {
             termination_transition,
             provider_exit_observed,
             pty_master,
+            wake,
         }
     }
 }
@@ -57,12 +139,13 @@ pub(crate) fn wait_for_provider(
     control: ProviderProcessControl<'_>,
 ) -> Result<ProviderCompletion> {
     let process_id = owned_process_session.process_id();
+    raise_on_direct_child_exit(process_id, Arc::clone(control.wake))?;
     let mut termination_request = None;
     let mut direct_child_exit_observed = false;
     let mut cleanup_complete = false;
     let mut next_cleanup_attempt = None;
     loop {
-        {
+        let retry_deadline = {
             let _transition = control
                 .termination_transition
                 .lock()
@@ -119,8 +202,11 @@ pub(crate) fn wait_for_provider(
                     terminated: termination_request.is_some(),
                 });
             }
-        }
-        thread::sleep(Duration::from_millis(20));
+            // An unfinished cleanup is retried on time; anything else waits
+            // for a stop request or the provider's exit to raise the wake.
+            next_cleanup_attempt.filter(|_| cleanup_required && !cleanup_complete)
+        };
+        control.wake.wait(retry_deadline);
     }
 }
 
@@ -128,6 +214,25 @@ pub(crate) fn wait_for_provider(
 /// is the authority that lets descendant cleanup stay bound to the original
 /// provider session instead of a reusable numeric PID.
 fn observe_direct_child_exit(process_id: u32) -> io::Result<bool> {
+    wait_for_direct_child_exit(process_id, libc::WNOHANG)
+}
+
+/// Raise `wake` once the direct child has exited. The watch never reaps
+/// either, so the provider wait stays the only reaper; it also ends on an
+/// error, which the wait's own observation then reports.
+fn raise_on_direct_child_exit(process_id: u32, wake: Arc<ProviderWake>) -> io::Result<()> {
+    thread::Builder::new()
+        .name("hmux-exit-watch".to_owned())
+        .spawn(move || {
+            while let Ok(false) = wait_for_direct_child_exit(process_id, 0) {}
+            wake.raise();
+        })
+        .map(drop)
+}
+
+/// `waitid` for the direct child's exit with `options` beside WEXITED and
+/// WNOWAIT: WNOHANG to look, 0 to block until it exits.
+fn wait_for_direct_child_exit(process_id: u32, options: libc::c_int) -> io::Result<bool> {
     let process_id = libc::id_t::try_from(process_id)
         .map_err(|_| io::Error::other("provider process id is out of range"))?;
     loop {
@@ -140,7 +245,7 @@ fn observe_direct_child_exit(process_id: u32) -> io::Result<bool> {
                 libc::P_PID,
                 process_id,
                 &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                libc::WEXITED | libc::WNOWAIT | options,
             )
         };
         if result == 0 {
@@ -521,6 +626,7 @@ mod tests {
                 &Mutex::new(()),
                 &provider_exit_observed,
                 &Mutex::new(pair.master),
+                &Arc::new(ProviderWake::default()),
             ),
         )
         .expect("explicit stop must publish one completion after exact cleanup");
@@ -530,6 +636,124 @@ mod tests {
         assert_eq!(try_wait_calls.load(Ordering::Relaxed), 0);
         assert_eq!(wait_calls.load(Ordering::Relaxed), 1);
         assert!(provider_exit_observed.load(Ordering::Acquire));
+    }
+
+    /// A provider wait on a `/bin/sleep 30` in its own session, started on a
+    /// worker thread. Returns once the wait has made its first round and gone
+    /// to sleep.
+    struct SleepingProviderWait {
+        wake: Arc<ProviderWake>,
+        stop: ProviderStopSender,
+        completion: mpsc::Receiver<Result<ProviderCompletion>>,
+        worker: thread::JoinHandle<()>,
+    }
+
+    impl SleepingProviderWait {
+        fn start() -> Self {
+            let mut command = std::process::Command::new("/bin/sleep");
+            command.arg("30");
+            // SAFETY: setsid is async-signal-safe and runs before the
+            // disposable test child executes `/bin/sleep`.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() < 0 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
+            let child = command.spawn().unwrap();
+            let session = OwnedProcessSession::new(child.id()).unwrap();
+            let mut child: Box<dyn portable_pty::Child + Send + Sync> =
+                Box::new(ReapingKillChild {
+                    child,
+                    kill_calls: Arc::new(AtomicUsize::new(0)),
+                    try_wait_calls: Arc::new(AtomicUsize::new(0)),
+                    wait_calls: Arc::new(AtomicUsize::new(0)),
+                });
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            drop(pair.slave);
+            let wake = Arc::new(ProviderWake::default());
+            let (stop, termination_rx) = provider_stop_channel(&wake);
+            let worker_wake = Arc::clone(&wake);
+            let (completion_tx, completion) = mpsc::sync_channel(1);
+            let worker = thread::spawn(move || {
+                let pty_master = Mutex::new(pair.master);
+                let result = wait_for_provider(
+                    &mut child,
+                    &termination_rx,
+                    session,
+                    ProviderProcessControl::new(
+                        &Mutex::new(()),
+                        &AtomicBool::new(false),
+                        &pty_master,
+                        &worker_wake,
+                    ),
+                );
+                completion_tx.send(result).unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !wake.asleep.load(Ordering::Acquire) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the provider wait never went to sleep"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            Self {
+                wake,
+                stop,
+                completion,
+                worker,
+            }
+        }
+
+        fn finish(self) -> ProviderCompletion {
+            let completion = self
+                .completion
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a woken provider wait must complete")
+                .expect("provider wait must complete after its cleanup");
+            self.worker.join().unwrap();
+            completion
+        }
+    }
+
+    #[test]
+    fn an_undisturbed_provider_wait_sleeps_until_its_wake_is_raised() {
+        let wait = SleepingProviderWait::start();
+        // Queued without raising the wake: a wait that still checked on a
+        // timer would find it within a few milliseconds and stop the provider.
+        wait.stop
+            .requests
+            .try_send(ProviderTermination::ManagedClientRequest)
+            .unwrap();
+        let unheard = wait.completion.recv_timeout(Duration::from_secs(1));
+        wait.wake.raise();
+
+        assert!(
+            matches!(unheard, Err(mpsc::RecvTimeoutError::Timeout)),
+            "the provider wait found a stop request nobody woke it for"
+        );
+        assert!(wait.finish().terminated);
+    }
+
+    #[test]
+    fn a_stop_request_wakes_a_sleeping_provider_wait() {
+        let wait = SleepingProviderWait::start();
+        wait.stop
+            .try_send(ProviderTermination::StandaloneClientRequest)
+            .unwrap();
+
+        assert!(wait.finish().terminated);
     }
 
     #[test]
@@ -601,6 +825,7 @@ mod tests {
                     &termination_transition,
                     &worker_exit_observed,
                     &pty_master,
+                    &Arc::new(ProviderWake::default()),
                 ),
             );
             completion_tx.send(result).unwrap();
@@ -748,6 +973,7 @@ mod tests {
                     &termination_transition,
                     &worker_exit_observed,
                     &pty_master,
+                    &Arc::new(ProviderWake::default()),
                 ),
             );
             completion_tx.send(result).unwrap();
@@ -930,7 +1156,12 @@ mod tests {
                 &mut child,
                 &termination_rx,
                 provider_runtime_session,
-                ProviderProcessControl::new(&Mutex::new(()), &provider_exit_observed, &pty_master),
+                ProviderProcessControl::new(
+                    &Mutex::new(()),
+                    &provider_exit_observed,
+                    &pty_master,
+                    &Arc::new(ProviderWake::default()),
+                ),
             );
             let _ = completion_tx.send(completion.map(|completion| {
                 (completion, provider_exit_observed.load(Ordering::Acquire))

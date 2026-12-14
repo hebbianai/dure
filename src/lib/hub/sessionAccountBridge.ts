@@ -63,9 +63,9 @@ export interface SessionAccountPorts {
 	readonly accounts: () => readonly AccountProfile[];
 	/** The projects whose hosts name the backend a session runs on. */
 	readonly projects: () => readonly Project[];
-	/** The shared usage snapshot the selector reads. Usage is advisory: a
-	 * rejection only leaves the readings out. */
-	readonly usage: () => Promise<UsageRecentReport>;
+	/** The shared usage snapshot the selector reads for a provider's
+	 * accounts. Usage is advisory: a rejection only leaves the readings out. */
+	readonly usage: (provider: Provider) => Promise<UsageRecentReport>;
 	/** The logins one backend ran an Agent on for a provider
 	 * (`provider_recovery.get`'s `agentRan`); null from a backend that
 	 * predates the list. Advisory like usage. */
@@ -168,7 +168,7 @@ export function createHubSessionAccountAnswerer(
 		if (!agent) return [];
 		const [usage, ran] = await Promise.all([
 			sessionAccountUsageObservable(agent)
-				? ports.usage().catch(() => null)
+				? ports.usage(agent.provider).catch(() => null)
 				: null,
 			readAgentRan(agent, until),
 		]);
