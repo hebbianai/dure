@@ -8,7 +8,7 @@
 // if that release went out without it, the next one does. A change that makes
 // a release unreadable for an older reader adds its note here.
 import { spawnSync } from "node:child_process";
-import { RELEASE_REPOSITORY } from "./public-release-contract.mjs";
+import { RELEASE_REPOSITORY, listReleases } from "./public-release-contract.mjs";
 
 const BUILD_IDENTITY_PATH = "cli/lib/control-plane-build-identity.json";
 
@@ -35,9 +35,6 @@ const COMPATIBILITY_NOTES = Object.freeze([
   },
 ]);
 
-const RELEASES_PER_PAGE = 100;
-const RELEASE_PAGES = 100;
-
 /** The compatibility notes a release of `source` says: those that apply to it
  * and that none of `publishedNotes`, the notes of the releases already
  * published, says. */
@@ -59,12 +56,10 @@ export function releaseSource(sha, { cwd, env = process.env } = {}) {
      * commit of main, so a commit it lacks is in no main source; a shallow one
      * can't tell. */
     contains(commit) {
-      if (git("cat-file", "-e", `${commit}^{commit}`).status !== 0) {
-        const shallow = git("rev-parse", "--is-shallow-repository");
-        if (shallow.status !== 0 || shallow.stdout.trim() !== "false")
-          return fail(shallow, `a shallow checkout can't tell whether it has ${commit}`);
-        return false;
-      }
+      const shallow = git("rev-parse", "--is-shallow-repository");
+      if (shallow.status !== 0 || shallow.stdout.trim() !== "false")
+        return fail(shallow, `a shallow checkout can't tell whether it has ${commit}`);
+      if (git("cat-file", "-e", `${commit}^{commit}`).status !== 0) return false;
       const result = git("merge-base", "--is-ancestor", commit, sha);
       if (result.status === 0 || result.status === 1) return result.status === 0;
       return fail(result, "git merge-base failed");
@@ -80,17 +75,12 @@ export function releaseSource(sha, { cwd, env = process.env } = {}) {
   };
 }
 
-/** The notes of every published release. `read(route)` answers a GitHub API
- * route; the authenticated listing also returns drafts, which no one has read. */
+/** The notes of every published release; a draft's notes no one has read.
+ * `read(route)` answers a GitHub API route. */
 export function publishedReleaseNotes(read) {
-  const notes = [];
-  for (let page = 1; page <= RELEASE_PAGES; page++) {
-    const entries = read(`repos/${RELEASE_REPOSITORY}/releases?per_page=${RELEASES_PER_PAGE}&page=${page}`);
-    if (!Array.isArray(entries)) throw new Error("release_listing_invalid");
-    for (const entry of entries) if (entry?.draft === false) notes.push(String(entry.body ?? ""));
-    if (entries.length < RELEASES_PER_PAGE) return notes;
-  }
-  throw new Error("release_listing_incomplete");
+  return listReleases(read)
+    .filter((entry) => entry?.draft === false)
+    .map((entry) => String(entry.body ?? ""));
 }
 
 /** The notes `tag`'s draft is created with, from the release's checkout in the

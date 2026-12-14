@@ -106,11 +106,15 @@ describe("a release source read from git", () => {
     expect(read(newer).contains("0".repeat(40))).toBe(false);
   });
 
-  it("refuses to answer for a commit a shallow checkout lacks", () => {
+  it("refuses to answer in a shallow checkout", () => {
+    // Another branch's tip puts `older` in the clone, outside the cut-off
+    // history of `newer`.
+    git(repository, "branch", "--quiet", "earlier", older);
     const shallow = path.join(root, "shallow");
-    git(root, "clone", "--quiet", "--depth=1", `file://${repository}`, shallow);
-    expect(read(newer, shallow).contains(newer)).toBe(true);
+    git(root, "clone", "--quiet", "--depth=1", "--no-single-branch", `file://${repository}`, shallow);
+    git(shallow, "cat-file", "-e", `${older}^{commit}`);
     expect(() => read(newer, shallow).contains(older)).toThrow("a shallow checkout can't tell");
+    expect(() => read(newer, shallow).contains("0".repeat(40))).toThrow("a shallow checkout can't tell");
   });
 
   it("refuses a source whose manifest it can't read", () => {

@@ -34,6 +34,7 @@ import {
   expectedVersionFiles,
   inspectReleaseFiles,
   isReleaseRunJob,
+  listReleases,
   missingReleaseAssets,
   releaseProvenance,
   releaseSelectionRecord,
@@ -134,25 +135,17 @@ function release(tag) {
   if (published) return published;
   // The tag endpoint returns published releases. Authenticated listing also
   // returns drafts; an absent public tag must never create a duplicate draft.
-  const matches = [];
-  for (let page = 1; page <= 100; page++) {
-    const entries = api(`repos/${RELEASE_REPOSITORY}/releases?per_page=100&page=${page}`);
-    assert(Array.isArray(entries), "release_listing_invalid");
-    matches.push(...entries.filter((entry) => entry.tag_name === tag));
-    assert(matches.length <= 1, "release_draft_ambiguous");
-    if (entries.length < 100) {
-      const match = matches[0];
-      if (!match) return null;
-      assert(Number.isSafeInteger(match.id) && match.id > 0, "release_draft_id_invalid");
-      // Draft listings can omit uploaded assets. Validate the current inventory
-      // from the detail endpoint after uniquely identifying the release.
-      const detail = api(`repos/${RELEASE_REPOSITORY}/releases/${match.id}`);
-      assert(detail?.id === match.id && detail.tag_name === tag,
-        "release_draft_identity_mismatch");
-      return detail;
-    }
-  }
-  throw new Error("release_listing_incomplete");
+  const matches = listReleases(api).filter((entry) => entry.tag_name === tag);
+  assert(matches.length <= 1, "release_draft_ambiguous");
+  const match = matches[0];
+  if (!match) return null;
+  assert(Number.isSafeInteger(match.id) && match.id > 0, "release_draft_id_invalid");
+  // Draft listings can omit uploaded assets. Validate the current inventory
+  // from the detail endpoint after uniquely identifying the release.
+  const detail = api(`repos/${RELEASE_REPOSITORY}/releases/${match.id}`);
+  assert(detail?.id === match.id && detail.tag_name === tag,
+    "release_draft_identity_mismatch");
+  return detail;
 }
 const output = (values) => {
   console.log(JSON.stringify(values));

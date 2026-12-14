@@ -22,8 +22,8 @@ import { PRE_0_2_94_READER_CAPABILITIES } from "./lib/release-notes.mjs";
 // advertise up to 256 and write up to 1 MiB. Readers of v0.2.93 and older
 // accept 128 and 64 KiB, so they refuse a backend that lists more than 128, a
 // catalog that stores such a profile, and any catalog over 64 KiB (about 12
-// profiles at 126 capabilities each). The first release that breaks them says
-// so in its notes (scripts/lib/release-notes.mjs).
+// profiles at 126 capabilities each). Release notes tell people who still run
+// one to restart or update it (scripts/lib/release-notes.mjs).
 // Raising a limit again is the same staged change: readers learn the larger
 // limit first, the raise waits at least 7 days after the first release that
 // has it, needs the lead's go-ahead, and its pull request names the oldest
