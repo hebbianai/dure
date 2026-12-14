@@ -84,6 +84,20 @@ pub struct RelayTarget {
     pub host_key_fingerprint: String,
 }
 
+impl RelayTarget {
+    /// Where a dial to this target goes, as `user@host:port`: a server whose
+    /// address changes is a different dial.
+    #[must_use]
+    pub fn address(&self) -> String {
+        format!(
+            "{}@{}:{}",
+            self.username.trim(),
+            self.host.trim(),
+            self.port
+        )
+    }
+}
+
 /// Why a relay operation did not produce what was asked for.
 #[derive(Debug)]
 pub enum RelayError {

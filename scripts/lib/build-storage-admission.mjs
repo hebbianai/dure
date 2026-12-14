@@ -1,6 +1,10 @@
 import { resolve } from "node:path";
 import { formatBuildStorageReservationDiagnostics } from "./build-storage-diagnostics.mjs";
 import {
+  buildStorageHostPolicyPath,
+  buildStoragePolicy,
+} from "./build-storage-host.mjs";
+import {
   adoptBuildStorageReservation,
   BUILD_STORAGE_RESERVATION_ENV,
   buildStorageReservationRoot,
@@ -14,9 +18,8 @@ import {
 import {
   buildStorageClass,
   buildStorageRequestBytes,
-  DEFAULT_FLOOR_BYTES,
-  DEFAULT_GOAL_BYTES,
   formatBytes,
+  GIB,
   reclaimNeed,
 } from "./disk-space.mjs";
 import {
@@ -67,11 +70,27 @@ function capacityUnavailableMessage(label, available, request, admission) {
 }
 
 /** Why safe reclaim may not free space for a short build: the refusal states
- * the reason in place of an attempt, with the inspection that applies. */
+ * the reason in place of an attempt, with the next step that applies to the
+ * free space the build needs. */
 const CACHES_PRESERVED = Object.freeze({
   reason:
     "Cache preservation is enabled (DURE_BUILD_PRESERVE_CACHES=1); no automatic reclamation was attempted.",
-  inspection: "Inspect without deleting caches: pnpm disk:status",
+  inspection: () => "Inspect without deleting caches: pnpm disk:status",
+});
+
+/** A host that did not opt in as a shared build host: nothing of another
+ * worktree's is removed without the person asking, so the refusal names the
+ * dry run and the command that would free what this build needs. */
+const RECLAIM_NOT_AUTOMATIC = Object.freeze({
+  reason:
+    "Build outputs of other worktrees are not removed automatically on this machine.",
+  inspection: (requiredBytes) => {
+    const goal = `--goal=${Math.ceil(requiredBytes / GIB)}`;
+    return [
+      `To see which landed, clean, idle build outputs would free it: pnpm disk:gc ${goal}`,
+      `To remove them: pnpm disk:gc --apply ${goal}`,
+    ].join("\n");
+  },
 });
 
 /** The volume a build is admitted against, and the checkout it builds in. A
@@ -93,7 +112,7 @@ function admissionVolume(cwd) {
       checkout: root,
       reclaimBlocker: {
         reason: `No git checkout could be read at ${root}, so no build outputs were reclaimed automatically.`,
-        inspection: null,
+        inspection: () => null,
       },
     };
   }
@@ -112,22 +131,10 @@ function unreclaimedRefusal(
       requirement,
       blocker.reason,
       formatBuildStorageReservationDiagnostics(diagnostics),
-      blocker.inspection,
+      blocker.inspection(required),
       "Retry after capacity or the listed reservations change.",
     ].filter(Boolean).join("\n"),
   };
-}
-
-/** A disposable GitHub-hosted runner shares its volume with no other build
- * and is discarded after its job, so a build there keeps no floor and
- * reserves nothing. Budgets sized for a shared host (a 60 GiB floor, 50 GiB
- * for a full build) would otherwise refuse a `macos-15` VM with about 46 GiB
- * free, on which the release build uses under 10 GiB. Spread the result after
- * the caller's own request. */
-export function disposableRunnerAdmission(environment = process.env) {
-  return environment.RUNNER_ENVIRONMENT === "github-hosted"
-    ? { floorBytes: 0, goalBytes: 0, requestedBytes: 0 }
-    : {};
 }
 
 function requirementLine(floorBytes, request, reservedBytes) {
@@ -135,34 +142,59 @@ function requirementLine(floorBytes, request, reservedBytes) {
     `${formatBytes(reservedBytes)} reserved by other builds.`;
 }
 
-/** One admission boundary for build growth: size a class build's request by
- * its warm output, adopt an inherited capability or publish a host-wide
- * reservation, run only safe reclaim when capacity is insufficient, then
- * retry once against a fresh physical observation. */
+function notStarted(label, error, availableBytes = null, report = null) {
+  return {
+    ok: false,
+    message: `${label} was not started — ${error.message}`,
+    report,
+    availableBytes,
+    reservation: null,
+  };
+}
+
+/** One admission boundary for build growth: take the floor and reclaim
+ * policy of the host it runs on (`build-storage-host.mjs`), size a class
+ * build's request by its warm output, adopt an inherited capability or
+ * publish a host-wide reservation, run only safe reclaim when capacity is
+ * insufficient and the host allows it, then retry once against a fresh
+ * physical observation. An explicit `floorBytes` or `goalBytes` replaces the
+ * host's. */
 export function ensureHeadroom({
   cwd = process.cwd(),
   buildClass,
-  floorBytes = DEFAULT_FLOOR_BYTES,
-  goalBytes = DEFAULT_GOAL_BYTES,
+  floorBytes: explicitFloorBytes,
+  goalBytes: explicitGoalBytes,
   label = "build",
   log = console.error,
   requestedBytes: explicitRequestedBytes,
   reservationRoot = buildStorageReservationRoot(),
   environment = process.env,
+  hostPolicyPath = buildStorageHostPolicyPath(),
   observeAvailableBytes = availableBytes,
   observeWarmOutput = observeWarmBuildOutput,
   reclaimOutputs = reclaim,
   reservationOptions = {},
   reserve = reserveBuildStorage,
 } = {}) {
+  let policy;
+  try {
+    policy = buildStoragePolicy({
+      buildClass, environment, policyPath: hostPolicyPath,
+    });
+  } catch (error) {
+    return notStarted(label, error);
+  }
+  const floorBytes = explicitFloorBytes ?? policy.floorBytes;
+  const goalBytes = explicitGoalBytes ?? policy.goalBytes;
   const volume = admissionVolume(cwd);
   const root = volume.root;
   const reclaimBlocker =
     volume.reclaimBlocker ??
-    (environment.DURE_BUILD_PRESERVE_CACHES === "1" ? CACHES_PRESERVED : null);
+    (policy.preservesCaches ? CACHES_PRESERVED : null) ??
+    (policy.reclaims ? null : RECLAIM_NOT_AUTOMATIC);
   const request = storageRequest({
     buildClass,
-    requestedBytes: explicitRequestedBytes,
+    requestedBytes: policy.reserves ? explicitRequestedBytes : 0,
     checkout: volume.checkout,
     environment,
     observeWarmOutput,
@@ -219,13 +251,7 @@ export function ensureHeadroom({
         reservationRoot,
       });
     } catch (error) {
-      return {
-        ok: false,
-        message: `${label} was not started — ${error.message}`,
-        report: null,
-        availableBytes: before,
-        reservation: null,
-      };
+      return notStarted(label, error, before);
     }
     if (admission.ok) return admitted(before, admission.reservation);
     if (admission.reason !== "insufficient_unreserved_space") {
@@ -279,13 +305,7 @@ export function ensureHeadroom({
         reservationRoot,
       });
     } catch (error) {
-      return {
-        ok: false,
-        message: `${label} was not started — ${error.message}`,
-        report,
-        availableBytes: after,
-        reservation: null,
-      };
+      return notStarted(label, error, after, report);
     }
     if (retried.ok) {
       log(
@@ -338,15 +358,15 @@ export function ensureHeadroom({
   }
 
   log(
-    `${label}: 디스크 여유가 ${formatBytes(before)} 뿐입니다 (하한 ${formatBytes(
-      floorBytes,
-    )}). 랜딩 완료·clean·유휴 워크트리의 빌드 산출물을 회수합니다 — pnpm disk:gc`,
+    `${label}: ${formatBytes(before)} free is below the ${formatBytes(floorBytes)} floor. ` +
+      "Reclaiming landed, clean, idle build outputs — pnpm disk:gc",
   );
   const report = reclaimOutputs({ cwd, apply: true, floorBytes, goalBytes });
   const after = report.availableAfter ?? observeAvailableBytes(root);
   if (typeof after === "number" && after >= floorBytes) {
     log(
-      `${label}: ${formatBytes(after)} 확보 (${report.removed.length}개 target 회수)`,
+      `${label}: admitted after reclaiming ${report.removed.length} build outputs ` +
+        `(${formatBytes(after)} free)`,
     );
     return {
       ok: true,
@@ -362,11 +382,12 @@ export function ensureHeadroom({
     report,
     reservation: null,
     message: [
-      `${label}을 시작하지 않았습니다 — 디스크 여유 ${formatBytes(after)} < 하한 ${formatBytes(floorBytes)}.`,
-      `자동 회수로는 부족합니다(회수 ${report.removed.length}개, ${formatBytes(report.removedBytes)}).`,
-      "지금 빌드하면 링크 단계에서 `No space left on device`로 죽고, 같은 머신의 다른 게이트도 함께 죽습니다.",
-      "다음을 확인하세요: pnpm disk:status  /  유휴 target만 더 걷으려면 pnpm disk:gc --aggressive --apply",
-      "그래도 부족하면 worktree를 제거하지 말고, 다른 데이터 범주의 영향과 승인을 먼저 확인하세요.",
+      `${label} was not started — it needs ${formatBytes(floorBytes)} free; this volume has ${formatBytes(after)}.`,
+      `Safe reclaim removed ${report.removed.length} outputs (${formatBytes(report.removedBytes)}), which is not enough.`,
+      "Building now would fail with `No space left on device` and stop other builds on this volume.",
+      "Inspect without deleting caches: pnpm disk:status",
+      "To include idle worktrees that are not landed or have changes: pnpm disk:gc --aggressive --apply",
+      "Do not remove worktrees to make room; check what else uses the volume first.",
     ].join("\n"),
   };
 }

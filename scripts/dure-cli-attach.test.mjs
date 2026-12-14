@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const localAttachCapability = "managed_interactive_attach_v1";
 const remoteAttachCapability = "ssh_managed_interactive_attach_v1";
+const hostKeyAliasCapability = "ssh_managed_interactive_attach_host_key_alias_v1";
 const roots = [];
 
 afterEach(() => {
@@ -130,7 +131,10 @@ function run(root, hmux, args, environment = {}) {
   });
 }
 
-function installRemoteBackend(root, { authKind = "identity_file" } = {}) {
+/** A remote backend profile reached through an `ssh` stub on PATH. With
+ * `alias`, the profile follows that SSH config alias, to which `ssh -G`
+ * answers 100.64.0.5:2201; every `-G` call is logged. */
+function installRemoteBackend(root, { authKind = "identity_file", alias } = {}) {
   const identityFile = join(root, "remote-identity");
   const knownHostsFile = join(root, "remote-known-hosts");
   writeFileSync(identityFile, "fixture private key", { mode: 0o600 });
@@ -204,13 +208,31 @@ function installRemoteBackend(root, { authKind = "identity_file" } = {}) {
     }),
     { mode: 0o600 },
   );
+  if (alias) {
+    writeFileSync(
+      join(root, "backend-ssh-routes.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        kind: "dure.backend_ssh_routes",
+        routes: [{ profileId: "remote", sshConfigAlias: alias }],
+      }),
+      { mode: 0o600 },
+    );
+  }
+  const lookups = join(root, "ssh-lookups.log");
   const bin = join(root, "bin");
   mkdirSync(bin);
   const ssh = join(bin, "ssh");
   writeFileSync(
     ssh,
     `#!/usr/bin/env node
-const { readFileSync } = require("node:fs");
+const { appendFileSync, readFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "-G") {
+  appendFileSync(${JSON.stringify(lookups)}, args.at(-1) + "\\n");
+  process.stdout.write("hostname 100.64.0.5\\nport 2201\\n");
+  process.exit(0);
+}
 const request = JSON.parse(readFileSync(0, "utf8"));
 process.stdout.write(JSON.stringify({
   schemaVersion: 1,
@@ -230,7 +252,9 @@ process.stdout.write(JSON.stringify({
     { mode: 0o700 },
   );
   chmodSync(ssh, 0o700);
-  return { bin, identityFile, knownHostsFile };
+  const lookedUp = () =>
+    existsSync(lookups) ? readFileSync(lookups, "utf8").trim().split("\n") : [];
+  return { bin, identityFile, knownHostsFile, lookedUp };
 }
 
 describe("dure attach", () => {
@@ -340,6 +364,52 @@ describe("dure attach", () => {
       expect(existsSync(original)).toBe(true);
     }
     expect(JSON.stringify(calls)).not.toContain("fixture private key");
+  });
+
+  it("follows the alias a profile follows where Hmux pins its keys by the saved name", () => {
+    const root = fixtureRoot();
+    const hmux = installHmux(root, {
+      capabilities: [localAttachCapability, remoteAttachCapability, hostKeyAliasCapability],
+    });
+    const remote = installRemoteBackend(root, { alias: "box" });
+    const attach = () =>
+      run(root, hmux.executable, ["attach", "session-1", "--workspace", "workspace-1", "--backend", "remote"], {
+        PATH: `${remote.bin}:${process.env.PATH}`,
+      });
+
+    const result = attach();
+
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const calls = readFileSync(hmux.log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const argv = calls.at(-1);
+    const flag = (name) => argv[argv.indexOf(name) + 1];
+    expect([flag("--host"), flag("--port"), flag("--user")]).toEqual(["100.64.0.5", "2201", "dure"]);
+    expect(flag("--host-key-alias")).toBe("[remote.example.test]:2222");
+    // The session read and the attachment each looked the alias up.
+    expect(remote.lookedUp()).toEqual(["box", "box"]);
+  });
+
+  it("dials the saved address where Hmux can't pin keys by another name", () => {
+    const root = fixtureRoot();
+    const hmux = installHmux(root);
+    const remote = installRemoteBackend(root, { alias: "box" });
+
+    const result = run(
+      root,
+      hmux.executable,
+      ["attach", "session-1", "--workspace", "workspace-1", "--backend", "remote"],
+      { PATH: `${remote.bin}:${process.env.PATH}` },
+    );
+
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const argv = readFileSync(hmux.log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).at(-1);
+    expect(argv[argv.indexOf("--host") + 1]).toBe("remote.example.test");
+    expect(argv[argv.indexOf("--port") + 1]).toBe("2222");
+    expect(argv).not.toContain("--host-key-alias");
+    expect(remote.lookedUp()).toEqual(["box"]);
   });
 
   it("uses the same fenced SSH relay with an agent-backed profile", () => {

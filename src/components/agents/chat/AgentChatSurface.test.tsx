@@ -95,8 +95,6 @@ function session(): AgentChatSessionView {
 		resumeProvider: vi.fn(async () => {}),
 		dismissActionError: vi.fn(),
 		loadMoreQueued: vi.fn(async () => {}),
-		queueMessage: vi.fn(),
-		steerOrQueue: vi.fn(async () => "queued" as const),
 		dequeueMessage: vi.fn(async () => ""),
 	};
 }
@@ -1317,7 +1315,7 @@ describe("AgentChatSurface", () => {
 		fireEvent.keyDown(composer, { key: "Enter", shiftKey: true });
 		expect(value.send).not.toHaveBeenCalled();
 		fireEvent.keyDown(composer, { key: "Enter" });
-		expect(value.send).toHaveBeenCalledWith("hello");
+		expect(value.send).toHaveBeenCalledWith("hello", expect.any(Function));
 	});
 
 	it("does not infer an expired sign-in from a provider failure", () => {

@@ -540,14 +540,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_seventy_gains_introductions_and_deliveries() {
+    async fn schema_seventy_one_gains_introductions_and_deliveries() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
         for statement in [
             "DROP TABLE client_link_introductions",
             "DROP TABLE client_link_deliveries",
-            "UPDATE store_metadata SET schema_version = 70",
+            "UPDATE store_metadata SET schema_version = 71",
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
         }

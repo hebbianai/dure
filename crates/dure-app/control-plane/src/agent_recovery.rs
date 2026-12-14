@@ -318,7 +318,7 @@ async fn check_target(
         .credential_profiles
         .observe_recovery_pool(
             record.provider_id(),
-            record.source_execution_profile(),
+            &record.source_login(),
             model.as_ref().map(|model| model.as_str()),
             &policy,
             observed_at_ms,
@@ -788,6 +788,14 @@ async fn observe_native_failure(
     } else {
         (None, None)
     };
+    let source_credential_generation = state
+        .credential_profiles
+        .generation_at_start(
+            &selection.provider_id,
+            &selection.execution_profile,
+            inspection.created_unix_ms(),
+        )
+        .await;
     Ok(Some(AgentNativeTurnFailureV1 {
         terminal_epoch: inspection.terminal_epoch.clone(),
         attention_id: attention_id.to_owned(),
@@ -795,6 +803,7 @@ async fn observe_native_failure(
         observed_at_ms,
         turn_completed_count,
         limit_resets_at_ms,
+        source_credential_generation,
     }))
 }
 

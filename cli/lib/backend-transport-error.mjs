@@ -26,7 +26,7 @@ const MESSAGES = Object.freeze({
   backend_transport_endpoint_unsupported:
     "the backend endpoint is not supported by this transport",
   backend_transport_generation_mismatch:
-    "the backend generation does not match the selected profile",
+    "the backend this profile pins was replaced on its host",
   backend_transport_invalid_request: "the backend request is invalid",
   backend_transport_malformed_response: "the backend response is malformed",
   backend_transport_output_limit:
@@ -58,9 +58,14 @@ export class BackendTransportError extends Error {
 
 /** A refusal over one capability names it, so text output says what JSON
  * output does. Besides a capability token, only what the CLI itself dialled
- * and how ssh ended are named, never ssh's own output. */
+ * and how ssh ended are named, never ssh's own output. A next step the CLI
+ * knows comes last, so the reason is read first. */
 function transportErrorMessage(code, details) {
   const message = MESSAGES[code] ?? "backend transport operation failed";
-  if (validTransportToken(details?.capability)) return `${message} (${details.capability})`;
-  return typeof details?.context === "string" ? `${message}: ${details.context}` : message;
+  const stated = validTransportToken(details?.capability)
+    ? `${message} (${details.capability})`
+    : typeof details?.context === "string"
+      ? `${message}: ${details.context}`
+      : message;
+  return typeof details?.nextStep === "string" ? `${stated}. ${details.nextStep}` : stated;
 }

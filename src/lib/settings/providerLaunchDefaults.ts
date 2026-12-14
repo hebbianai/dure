@@ -3,6 +3,7 @@ import {
 	DureBackendAuthorityFence,
 	type DureBackendIdentity,
 	type DureBackendInvoke,
+	dureBackendCapabilityMissing,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
 import { asRecord as record } from "@/lib/payloadGuards";
@@ -11,7 +12,9 @@ import type {
 	ProviderLaunchDefaultsProjectionV1,
 	ProviderLaunchDefaultsPutDispositionV1,
 	ProviderLaunchDefaultsPutReceiptV1,
+	ProviderLaunchDefaultsSchemaVersion,
 	ProviderLaunchDefaultsTransport,
+	ProviderLaunchDefaultV1,
 	ProviderLaunchPermissionModeV1,
 } from "@/lib/settings/providerLaunchDefaultsContract";
 import { useStore } from "@/store";
@@ -26,6 +29,12 @@ export type {
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const PROVIDER_ID = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
+const FEATURE_ID = /^[a-z][a-z0-9_]{0,63}$/;
+const MAX_FEATURES = 16;
+/** What a backend declares once its launch defaults carry launch features
+ * (version 2). The app refuses a version 2 request to a backend without it. */
+const PROVIDER_LAUNCH_FEATURES_CAPABILITY =
+	"provider_launch_defaults.features.v1";
 
 class ProviderLaunchDefaultsError extends Error {
 	constructor(
@@ -54,6 +63,15 @@ function safeRevision(value: unknown): value is number {
 	return Number.isSafeInteger(value) && Number(value) >= 0;
 }
 
+function sameFeatures(left: ProviderLaunchDefaultV1 | undefined, right: ProviderLaunchDefaultV1 | undefined): boolean {
+	const leftFeatures = [...(left?.features ?? [])].sort();
+	const rightFeatures = [...(right?.features ?? [])].sort();
+	return (
+		leftFeatures.length === rightFeatures.length &&
+		leftFeatures.every((feature, index) => feature === rightFeatures[index])
+	);
+}
+
 function sameDefaults(
 	left: ProviderLaunchDefaultsDocumentV1["defaults"],
 	right: ProviderLaunchDefaultsDocumentV1["defaults"],
@@ -65,9 +83,33 @@ function sameDefaults(
 		leftProviders.every(
 			(providerId, index) =>
 				providerId === rightProviders[index] &&
-				left[providerId]?.permissionMode === right[providerId]?.permissionMode,
+				left[providerId]?.permissionMode === right[providerId]?.permissionMode &&
+				sameFeatures(left[providerId], right[providerId]),
 		)
 	);
+}
+
+function schemaVersion(value: unknown): value is ProviderLaunchDefaultsSchemaVersion {
+	return value === 1 || value === 2;
+}
+
+/** A version 2 entry's features: unique bounded names. Version 1 has none. */
+function parseFeatures(
+	value: unknown,
+	documentVersion: ProviderLaunchDefaultsSchemaVersion,
+): string[] | null {
+	if (value === undefined) return [];
+	if (
+		documentVersion < 2 ||
+		!Array.isArray(value) ||
+		value.length === 0 ||
+		value.length > MAX_FEATURES ||
+		new Set(value).size !== value.length ||
+		!value.every((feature) => typeof feature === "string" && FEATURE_ID.test(feature))
+	) {
+		return null;
+	}
+	return value as string[];
 }
 
 function parseDocument(value: unknown): ProviderLaunchDefaultsDocumentV1 {
@@ -82,7 +124,7 @@ function parseDocument(value: unknown): ProviderLaunchDefaultsDocumentV1 {
 			"defaults",
 			"fingerprint",
 		]) ||
-		document.schemaVersion !== 1 ||
+		!schemaVersion(document.schemaVersion) ||
 		!safeRevision(document.revision) ||
 		!SHA256.test(String(document.fingerprint ?? ""))
 	) {
@@ -98,16 +140,24 @@ function parseDocument(value: unknown): ProviderLaunchDefaultsDocumentV1 {
 			"Dure backend returned too many provider launch defaults.",
 		);
 	}
+	const documentVersion = document.schemaVersion;
 	for (const [providerId, rawEntry] of Object.entries(defaults)) {
 		const entry = record(rawEntry);
+		const features = parseFeatures(entry?.features, documentVersion);
 		if (
 			providerId.length > 128 ||
 			!PROVIDER_ID.test(providerId) ||
 			!entry ||
-			!onlyKeys(entry, ["permissionMode"]) ||
+			!onlyKeys(
+				entry,
+				entry.features === undefined
+					? ["permissionMode"]
+					: ["permissionMode", "features"],
+			) ||
 			!["require_approvals", "bypass_approvals"].includes(
 				String(entry.permissionMode),
-			)
+			) ||
+			!features
 		) {
 			throw new ProviderLaunchDefaultsError(
 				"provider_launch_defaults_malformed",
@@ -116,10 +166,11 @@ function parseDocument(value: unknown): ProviderLaunchDefaultsDocumentV1 {
 		}
 		parsedDefaults[providerId] = {
 			permissionMode: entry.permissionMode as ProviderLaunchPermissionModeV1,
+			...(features.length > 0 ? { features } : {}),
 		};
 	}
 	return {
-		schemaVersion: 1,
+		schemaVersion: documentVersion,
 		revision: document.revision,
 		defaults: parsedDefaults,
 		fingerprint: document.fingerprint as string,
@@ -136,6 +187,7 @@ function invalidResponse(): ProviderLaunchDefaultsError {
 function parseReceipt(
 	value: unknown,
 	expected: {
+		schemaVersion: ProviderLaunchDefaultsSchemaVersion;
 		idempotencyKey: string;
 		expectedRevision: number;
 		defaults: ProviderLaunchDefaultsDocumentV1["defaults"];
@@ -152,7 +204,7 @@ function parseReceipt(
 			"document",
 			"updatedAtMs",
 		]) ||
-		receipt.schemaVersion !== 1 ||
+		receipt.schemaVersion !== expected.schemaVersion ||
 		receipt.idempotencyKey !== expected.idempotencyKey ||
 		receipt.expectedRevision !== expected.expectedRevision ||
 		!["created", "updated", "preserved_existing"].includes(
@@ -164,6 +216,7 @@ function parseReceipt(
 		throw invalidResponse();
 	}
 	const document = parseDocument(receipt.document);
+	if (document.schemaVersion > expected.schemaVersion) throw invalidResponse();
 	const revisionMatches =
 		(receipt.disposition === "created" &&
 			receipt.expectedRevision === 0 &&
@@ -182,7 +235,7 @@ function parseReceipt(
 		throw invalidResponse();
 	}
 	return {
-		schemaVersion: 1,
+		schemaVersion: expected.schemaVersion,
 		idempotencyKey: receipt.idempotencyKey,
 		expectedRevision: receipt.expectedRevision,
 		disposition: receipt.disposition as ProviderLaunchDefaultsPutDispositionV1,
@@ -236,31 +289,42 @@ export function createProviderLaunchDefaultsTransport(options?: {
 			);
 		}
 	};
+	const read = async (readerVersion: ProviderLaunchDefaultsSchemaVersion) => {
+		const response = await backendRequest(
+			"provider_launch_defaults.get",
+			{ schemaVersion: readerVersion },
+			{ kind: "complete_selected_snapshot" },
+		);
+		if (
+			!onlyKeys(response.result, ["schemaVersion", "document"]) ||
+			response.result.schemaVersion !== 1
+		) {
+			throw invalidResponse();
+		}
+		assertExpectedBackend(response.backend);
+		const document = parseDocument(response.result.document);
+		if (document.schemaVersion > readerVersion) throw invalidResponse();
+		return { backend: response.backend, document, readerVersion };
+	};
 	return {
 		async get() {
 			try {
-				const response = await backendRequest(
-					"provider_launch_defaults.get",
-					{ schemaVersion: 1 },
-					{ kind: "complete_selected_snapshot" },
-				);
-				if (
-					!onlyKeys(response.result, ["schemaVersion", "document"]) ||
-					response.result.schemaVersion !== 1
-				) {
-					throw invalidResponse();
+				try {
+					return await read(2);
+				} catch (error) {
+					// A backend that predates launch features answers version 1.
+					if (!dureBackendCapabilityMissing(error, PROVIDER_LAUNCH_FEATURES_CAPABILITY)) {
+						throw error;
+					}
+					return await read(1);
 				}
-				assertExpectedBackend(response.backend);
-				return {
-					backend: response.backend,
-					document: parseDocument(response.result.document),
-				};
 			} catch (error) {
 				throw asTypedFailure(error);
 			}
 		},
 		async put(request) {
 			if (
+				!schemaVersion(request.schemaVersion) ||
 				!TOKEN.test(request.idempotencyKey) ||
 				!safeRevision(request.expectedRevision)
 			) {
@@ -280,7 +344,7 @@ export function createProviderLaunchDefaultsTransport(options?: {
 				const response = await backendRequest(
 					"provider_launch_defaults.put",
 					{
-						schemaVersion: 1,
+						schemaVersion: request.schemaVersion,
 						idempotencyKey: request.idempotencyKey,
 						expectedRevision: request.expectedRevision,
 						defaults: request.defaults,
@@ -353,13 +417,7 @@ export async function synchronizeProviderLaunchDefaults(
 			legacy,
 			transport,
 		);
-		useStore
-			.getState()
-			.applyProviderLaunchDefaultsProjection(
-				projection.document,
-				projection.backend,
-				profileId,
-			);
+		useStore.getState().applyProviderLaunchDefaultsProjection(projection, profileId);
 	})();
 	synchronizationByProfile.set(profileId, synchronization);
 	try {
@@ -385,7 +443,9 @@ export async function loadProviderLaunchDefaultsProjection(
 ): Promise<ProviderLaunchDefaultsProjectionV1> {
 	if (!legacy) return transport.get();
 	const defaults = legacyDefaults(legacy);
+	// Legacy settings knew only permissions; a version 1 write keeps features.
 	const migrated = await transport.put({
+		schemaVersion: 1,
 		idempotencyKey: await legacyMigrationIdempotencyKey(defaults),
 		expectedRevision: 0,
 		defaults,
@@ -410,10 +470,33 @@ function updateIdempotencyKey(): string {
 	return `provider-defaults-ui:${nonce}`;
 }
 
-export async function updateProviderLaunchPermissionDefault(
+const writesByProfile = new Map<string, Promise<void>>();
+
+/** Write one provider's entry as `change` leaves it, over the document as the
+ * backend has it now. Every launch default a person changes goes through
+ * here, one write at a time per backend, so a write keeps what it does not
+ * change and two switches flipped together both land. */
+function updateProviderLaunchDefault(
 	provider: Provider,
-	bypass: boolean,
-	profileId = "local",
+	change: (entry: ProviderLaunchDefaultV1) => ProviderLaunchDefaultV1,
+	profileId: string,
+): Promise<void> {
+	const previous = writesByProfile.get(profileId) ?? Promise.resolve();
+	const write = previous
+		.catch(() => {})
+		.then(() => writeProviderLaunchDefault(provider, change, profileId));
+	const settled = write.catch(() => {});
+	writesByProfile.set(profileId, settled);
+	void settled.then(() => {
+		if (writesByProfile.get(profileId) === settled) writesByProfile.delete(profileId);
+	});
+	return write;
+}
+
+async function writeProviderLaunchDefault(
+	provider: Provider,
+	change: (entry: ProviderLaunchDefaultV1) => ProviderLaunchDefaultV1,
+	profileId: string,
 ): Promise<void> {
 	try {
 		await synchronizeProviderLaunchDefaults(profileId);
@@ -436,35 +519,36 @@ export async function updateProviderLaunchPermissionDefault(
 			expectedBackend,
 		});
 		const projection = await transport.get();
-		useStore
-			.getState()
-			.applyProviderLaunchDefaultsProjection(
-				projection.document,
-				projection.backend,
-				profileId,
-			);
+		useStore.getState().applyProviderLaunchDefaultsProjection(projection, profileId);
 		const current = projection.document;
-		const defaults = {
-			...current.defaults,
-			[provider]: {
-				permissionMode: bypass ? "bypass_approvals" : "require_approvals",
-			} satisfies { permissionMode: ProviderLaunchPermissionModeV1 },
-		};
+		const entry = change(
+			current.defaults[provider] ?? { permissionMode: "require_approvals" },
+		);
+		if (projection.readerVersion < 2 && (entry.features?.length ?? 0) > 0) {
+			throw new ProviderLaunchDefaultsError(
+				"provider_launch_features_unsupported",
+				"This Dure backend predates launch features.",
+			);
+		}
+		const defaults = { ...current.defaults, [provider]: entry };
 		const { backend, receipt } = await transport.put({
+			schemaVersion: projection.readerVersion,
 			idempotencyKey: updateIdempotencyKey(),
 			expectedRevision: current.revision,
 			defaults,
 		});
-		useStore
-			.getState()
-			.applyProviderLaunchDefaultsProjection(
-				receipt.document,
+		useStore.getState().applyProviderLaunchDefaultsProjection(
+			{
 				backend,
-				profileId,
-			);
+				document: receipt.document,
+				readerVersion: projection.readerVersion,
+			},
+			profileId,
+		);
+		const written = receipt.document.defaults[provider];
 		if (
-			receipt.document.defaults[provider]?.permissionMode !==
-			defaults[provider].permissionMode
+			written?.permissionMode !== entry.permissionMode ||
+			!sameFeatures(written, entry)
 		) {
 			throw new ProviderLaunchDefaultsError(
 				"provider_launch_defaults_revision_conflict",
@@ -476,6 +560,44 @@ export async function updateProviderLaunchPermissionDefault(
 		useStore.setState({ providerLaunchDefaultsError: failure.code });
 		throw failure;
 	}
+}
+
+export function updateProviderLaunchPermissionDefault(
+	provider: Provider,
+	bypass: boolean,
+	profileId = "local",
+): Promise<void> {
+	const permissionMode: ProviderLaunchPermissionModeV1 = bypass
+		? "bypass_approvals"
+		: "require_approvals";
+	return updateProviderLaunchDefault(
+		provider,
+		(entry) => ({ ...entry, permissionMode }),
+		profileId,
+	);
+}
+
+/** Turn one of a provider's launch features on or off. Only a backend that
+ * answered in version 2 stores them. */
+export function updateProviderLaunchFeature(
+	provider: Provider,
+	feature: string,
+	enabled: boolean,
+	profileId = "local",
+): Promise<void> {
+	return updateProviderLaunchDefault(
+		provider,
+		(entry) => {
+			const features = (entry.features ?? []).filter((name) => name !== feature);
+			if (enabled) features.push(feature);
+			features.sort();
+			return {
+				permissionMode: entry.permissionMode,
+				...(features.length > 0 ? { features } : {}),
+			};
+		},
+		profileId,
+	);
 }
 
 export function installProviderLaunchDefaultsProjection(): () => void {

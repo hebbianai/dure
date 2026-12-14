@@ -59,7 +59,8 @@ export interface ChatModelPicker {
 
 interface ChatTurnFailureSurface {
 	readonly recovery: ChatTurnFailureRecovery | undefined;
-	readonly modelPicker: ChatModelPicker;
+	/** None where the composer below has no model pill to open. */
+	readonly modelPicker: ChatModelPicker | undefined;
 }
 
 const ChatTurnFailureSurfaceContext =
@@ -75,15 +76,19 @@ function useModelPickerRequests(): ChatModelPicker {
 
 /** What a transcript and the composer below it share about a failed turn:
  * the pane's recoveries, and one model picker the failure's "Choose another
- * model…" and the composer's own `/model` both open. */
+ * model…" and the composer's own `/model` both open. A surface that does not
+ * own the Agent's launch selection offers no picker. */
 export function ChatTurnFailureSurfaceProvider({
 	recovery,
+	offersModelPicker = false,
 	children,
 }: {
 	recovery?: ChatTurnFailureRecovery;
+	offersModelPicker?: boolean;
 	children: ReactNode;
 }) {
-	const modelPicker = useModelPickerRequests();
+	const requests = useModelPickerRequests();
+	const modelPicker = offersModelPicker ? requests : undefined;
 	const value = useMemo(
 		() => ({ recovery, modelPicker }),
 		[recovery, modelPicker],
@@ -200,7 +205,7 @@ export function ChatTurnFailureActions({
 	const handedOff = recovery?.handedOff;
 	const available: Partial<Record<TurnFailureRecovery, RecoveryAction>> = {
 		...accountActions(recovery),
-		...(surface
+		...(surface?.modelPicker
 			? {
 					choose_model: {
 						label: t("agents.chat.recovery.chooseModel"),

@@ -13,6 +13,7 @@ const WINDOWS_FEATURES: &[&str] = &[
     "ssh.host-refusal-v1",
     "ssh.host-trust-v1",
     "ssh.host-given-key-v1",
+    "ssh.host-accepted-keys-v1",
     "hmux.terminal-state-binary-v1",
     "hmux.standalone-terminal-surface-v1",
     "hmux.standalone-command-v1",
@@ -395,6 +396,9 @@ pub fn run() {
             crate::ssh::trust::ssh_host_trusted_keys,
             crate::ssh::trust::ssh_host_key_check,
             crate::ssh::trust::ssh_host_key_given,
+            crate::ssh::accepted::listing::ssh_dure_accepted_keys,
+            crate::ssh::accepted::listing::ssh_host_key_withdraw,
+            crate::ssh::accepted::listing::ssh_host_keys_forget,
             gh_exec,
             write_agent_registry,
             hebbian_read,
@@ -416,6 +420,7 @@ pub fn run() {
         ])
         .build(context)
         .expect("failed to build the Dure Windows desktop app");
+    crate::ssh::accepted::tell_windows_of_changes(app.handle());
     let mut durable_exit = crate::durable_window_exit::DurableWindowExitCoordinator::default();
     app.run(move |app, event| durable_exit.handle(app, event));
 }

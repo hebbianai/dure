@@ -7,6 +7,7 @@ import {
 	type SshTrustedKeys,
 	sshHostKeyCheck,
 	sshHostKeyGiven,
+	sshHostKeysForget,
 	sshHostTrustedKeys,
 } from "@/lib/ipc";
 import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
@@ -22,6 +23,17 @@ function keyQuestion(host: SshHostConfig): SshHostKeyQuestion {
 		auth: host.auth,
 		...sshConfigRoute(host),
 	};
+}
+
+/** Takes back the keys accepted in Dure for the Host `hostId`, before it is
+ *  `removed` or dialled at another place. An app that keeps no such keys has
+ *  none to take back. */
+export async function takeBackSshHostKeys(
+	hostId: string,
+	{ removed }: { removed: boolean },
+): Promise<number> {
+	if (!(await backendSupports(BACKEND_FEATURES.sshHostAcceptedKeys))) return 0;
+	return await sshHostKeysForget(hostId, removed);
 }
 
 /** `ask` about `host`, or undefined from an app backend that can't answer. */
