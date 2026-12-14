@@ -1655,6 +1655,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(sessions[0].chatRuntime).toBeNull();
     expect(sessions[1].chatRuntime).toEqual({
       agentId: "agent-chat-2",
+      name: null,
       interactionSessionId: "interaction-chat-2",
       timelineEpoch: "timeline-chat-2",
       lifecycle: "running",
@@ -1669,6 +1670,27 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(requestedOperations(remote)).toEqual([
       "backend.release", "backend.release", "sessions.list", "sessions.list",
     ]);
+  });
+
+  it("names a Chat runtime's Agent by the name its backend records, as it names a terminal Run (#2003)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const remote = installRemoteBackendFixture(root, [
+      chatSession(chatRuntime({ name: "lead-remote" })),
+      // A backend that predates the name, and one whose name is not text.
+      hmuxSession(3, { provider_id: "claude", chatRuntime: chatRuntime({ agentId: "agent-chat-3" }) }),
+      hmuxSession(4, { provider_id: "claude", chatRuntime: chatRuntime({ agentId: "agent-chat-4", name: 4 }) }),
+    ]);
+
+    const env = remoteEnvironment(root, remote);
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    expect(["session-2", "session-3", "session-4"].map((id) => rowOf(table.stdout, id)[AGENTS]))
+      .toEqual(["lead-remote", "agent-chat-3", "agent-chat-4"]);
+    expect(JSON.parse(json.stdout).sessions.map((session) => session.chatRuntime.name))
+      .toEqual(["lead-remote", null, null]);
   });
 
   it("shows the attention a Chat turn waits on and the provider's own sign-in", () => {
@@ -1720,7 +1742,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     ]);
     const backend = localBackendServer(profile, (request) => request.operation === "sessions.list"
       ? { schemaVersion: 1, complete: true, sessions: unnamed.map((index) => hmuxSession(index, {
-        provider_id: "claude", chatRuntime: chatRuntime({ agentId: `agent-chat-${index}` }),
+        provider_id: "claude", chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, name: `chat-${index}` }),
       })) }
       : { schemaVersion: 1 });
     await listen(backend.server, socketPath);
@@ -1737,7 +1759,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     const { table, requests } = await listChatRuntimesLocally(2);
 
     const row = rowOf(table, "session-2");
-    expect([row[ACTIVITY], row[AGENTS], row[ACCOUNT]]).toEqual(["working", "agent-chat-2", "acc-chat"]);
+    expect([row[ACTIVITY], row[AGENTS], row[ACCOUNT]]).toEqual(["working", "chat-2", "acc-chat"]);
     const listed = requests.filter((request) => request.operation === "sessions.list");
     expect(listed.map((request) => request.body.prioritized)).toEqual([
       [{ sessionId: "session-2", workspaceId: "workspace-2" }],

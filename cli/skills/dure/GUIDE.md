@@ -24,7 +24,9 @@ Browser guide owns discovery, recovery, and returning control to the pane.
 ## Check who's around
 
 `dure whoami --json` returns the current registry identity and its `source`.
-An explicit managed Session must have exactly one registry owner; missing or
+In a Chat agent's tool shell it is the Agent the backend names there
+(`DURE_AGENT_ID`, source `caller_agent`). Otherwise an explicit managed
+Session must have exactly one registry owner; missing or
 ambiguous owners fail instead of selecting another agent from the same folder.
 Outside a managed Session, `--agent NAME` can select a target explicitly. The
 working-directory fallback requires one agent in the nearest matching worktree.

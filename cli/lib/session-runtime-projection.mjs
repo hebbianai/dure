@@ -137,9 +137,10 @@ const CHAT_LIFECYCLE = new Set(["starting", "running", "exited"]);
 const ATTENTION = new Set(["none", "input_required", "approval_required", "error"]);
 
 // The Chat runtime that runs in a live Session, as the backend that runs it
-// reads the runtime's committed conversation: its Agent, the account it was
-// started on and what it is doing. Anything malformed is absent rather than a
-// failed row.
+// reads the runtime's committed conversation: its Agent and the name the
+// backend records for it, the account it was started on and what it is doing.
+// Anything malformed is absent rather than a failed row; a name that is not
+// text, or one from a backend that predates it, is null.
 function chatRuntime(value) {
   if (
     !record(value) ||
@@ -159,6 +160,7 @@ function chatRuntime(value) {
   if (account === null) return null;
   return {
     agentId: value.agentId,
+    name: boundedString(value.name) ? value.name : null,
     interactionSessionId: value.interactionSessionId,
     timelineEpoch: value.timelineEpoch,
     lifecycle: value.lifecycle,

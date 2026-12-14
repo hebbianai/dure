@@ -351,7 +351,9 @@ async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
 /// A Chat runtime's provider runs in an Hmux Session whose Host is never told
 /// a turn started, so `sessions.list` and `sessions.show` add to that exact
 /// live generation the runtime's Agent, its account and what its
-/// conversation says it is doing (#1791), as the app reads it.
+/// conversation says it is doing (#1791), as the app reads it. The Agent
+/// comes with the name this backend records for it, so a listing names a
+/// Chat Run no app lists as `dure ls` names a terminal Run (#2003).
 #[tokio::test]
 async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
     let ChatAgent {
@@ -397,6 +399,7 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
     let listed = |activity: &str| {
         json!({
             "agentId": binding.agent_id,
+            "name": "Tier chat",
             "interactionSessionId": binding.interaction_session_id,
             "lifecycle": "running",
             "activity": activity,
