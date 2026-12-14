@@ -11,7 +11,7 @@ use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::host::LOCAL_PROFILE;
 use dure_phone_hub::pairing::OfferGrant;
 use dure_phone_hub::pairing_codes::Withdrawal;
-use dure_phone_hub::push::PushEvent;
+use dure_phone_hub::push::{PushEvent, ServiceInUse};
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -138,6 +138,9 @@ pub struct BackendHubStatus {
     #[serde(flatten)]
     pub hub: BackendStatus,
     pub relay: RelayStatus,
+    /// The push service its alerts go to.
+    #[serde(default, deserialize_with = "ServiceInUse::read_known")]
+    pub push_service: Option<ServiceInUse>,
 }
 
 /// What the backend gives one phone, and what its QR says of this computer.

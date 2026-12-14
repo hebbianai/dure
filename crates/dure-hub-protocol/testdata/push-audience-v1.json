@@ -1,0 +1,13 @@
+{
+  "about": "The service a signed v2 push request names (#660 S3): an endpoint as a person or the build writes it, and the audience both the computer (dure-phone-hub push/address.rs) and the push service (readAudience, DURE_PUSH_AUDIENCE) make of it.",
+  "vectors": [
+    { "endpoint": "https://push.dureai.dev/", "audience": "https://push.dureai.dev/" },
+    { "endpoint": "https://push.dureai.dev", "audience": "https://push.dureai.dev/" },
+    { "endpoint": "https://dure-push.fly.dev/", "audience": "https://dure-push.fly.dev/" },
+    { "endpoint": "https://PUSH.Example.org/Dure", "audience": "https://push.example.org/Dure/" },
+    { "endpoint": "https://push.example.org:443/a/b", "audience": "https://push.example.org/a/b/" },
+    { "endpoint": "https://push.example.org:8443/push/", "audience": "https://push.example.org:8443/push/" },
+    { "endpoint": "https://bücher.example/push", "audience": "https://xn--bcher-kva.example/push/" },
+    { "endpoint": "https://push.example.org/a%20b", "audience": "https://push.example.org/a%20b/" }
+  ]
+}

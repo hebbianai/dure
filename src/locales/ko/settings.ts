@@ -137,6 +137,8 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.backendUnsupported": "실행 중인 Dure 백엔드가 지원하지 않아 폰 연결이 꺼져 있습니다.",
 	"settings.mobile.connection.handoverFailed": "폰은 계속 이 앱을 통해 연결됩니다. 연결을 Dure 백엔드로 옮기는 작업이 끝나지 않았습니다.",
 	"settings.mobile.connection.actionFailed": "실행하지 못했습니다.",
+	"settings.mobile.pushService.custom": "폰 알림이 {origin}의 사용자 지정 서비스를 거칩니다. 이 서비스는 이 컴퓨터와 페어링한 모든 폰의 알림 토큰을 받습니다.",
+	"settings.mobile.pushService.unusable": "폰 알림이 꺼져 있습니다: {file} 파일을 쓸 수 없습니다. 고치거나 지우면 Dure의 서비스를 씁니다.",
 	"settings.mobile.connection.turnOnHere": "여기서 켜기",
 	"settings.mobile.connection.turnOnHereTitle": "이 컴퓨터에서 폰 연결을 켤까요?",
 	"settings.mobile.connection.turnOnHereDescription": "폰은 한 번에 한 컴퓨터에만 연결됩니다. 다른 사본에서 Dure가 아직 실행 중이면 폰이 둘 사이를 오갈 수 있습니다.",

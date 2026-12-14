@@ -23,7 +23,7 @@ use dure_phone_hub::app_host::Route;
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::pairing::{self, OfferGrant};
 use dure_phone_hub::pairing_codes::{CODE_LIFETIME, Withdrawal};
-use dure_phone_hub::push::PushEvent;
+use dure_phone_hub::push::{PushEvent, ServiceInUse};
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::Serialize;
 use std::future::Future;
@@ -72,6 +72,11 @@ pub(super) trait PhoneHost: Send + Sync {
         event: PushEvent,
         provider: Option<&str>,
     ) -> impl Future<Output = Result<(), String>> + Send;
+    /// The push service its alerts go to now. None when it does not say,
+    /// as a backend from before #660.
+    fn push_service_in_use(
+        &self,
+    ) -> impl Future<Output = Result<Option<ServiceInUse>, String>> + Send;
 }
 
 /// What a hub lets one phone in with.
@@ -299,6 +304,14 @@ pub(super) async fn revoke_device(
     on_route!(hubs, route, |host| {
         revoke(host, &hubs.invites(), device_id, forget_unreachable).await
     })
+}
+
+/// The push service the serving hub's alerts go to, for Settings.
+pub(super) async fn push_service_in_use(
+    hubs: &impl Hubs,
+    route: Route,
+) -> Result<Option<ServiceInUse>, String> {
+    on_route!(hubs, route, |host| PhoneHost::push_service_in_use(host).await)
 }
 
 /// Send one agent's alert to the phones. A failed alert, and one raised
@@ -564,6 +577,13 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
     async fn alert(&self, event: PushEvent, provider: Option<&str>) -> Result<(), String> {
         BackendHub::alert(self, &event, provider)
             .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn push_service_in_use(&self) -> Result<Option<ServiceInUse>, String> {
+        self.status()
+            .await
+            .map(|status| status.push_service)
             .map_err(|error| error.to_string())
     }
 }

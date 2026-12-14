@@ -71,7 +71,7 @@ impl PushHttp for Service {
             .lock()
             .unwrap()
             .get(&token)
-            .copied()
+            .cloned()
             .unwrap_or(Ok(Answer::from(202)))
     }
 }
@@ -88,7 +88,7 @@ struct Hub {
 
 impl Hub {
     fn new() -> Self {
-        Self::with_endpoint(Some("https://push.invalid/v1/".into()))
+        Self::with_endpoint(Some("https://push.invalid/".into()))
     }
 
     fn with_endpoint(endpoint: Option<String>) -> Self {
@@ -271,8 +271,8 @@ async fn a_refusal_is_final_and_a_busy_service_is_tried_when_it_says() {
     hub.service.answer(
         "cc",
         Ok(Answer {
-            status: 429,
             retry_after: Some(Duration::from_secs(120)),
+            ..Answer::from(429)
         }),
     );
     let owner = hub.owner();
@@ -1278,8 +1278,8 @@ async fn a_notice_is_tried_again_when_the_service_asks_and_a_refusal_is_final() 
     hub.service.answer(
         "aa",
         Ok(Answer {
-            status: 429,
             retry_after: Some(Duration::from_secs(120)),
+            ..Answer::from(429)
         }),
     );
     hub.service.answer("bb", Ok(Answer::from(422)));
@@ -1299,8 +1299,8 @@ async fn a_notice_is_tried_again_when_the_service_asks_and_a_refusal_is_final() 
     hub.service.answer(
         "aa",
         Ok(Answer {
-            status: 429,
             retry_after: Some(Duration::from_secs(1)),
+            ..Answer::from(429)
         }),
     );
     let owner_for_later = Arc::clone(&owner);
@@ -1497,8 +1497,8 @@ async fn a_notice_waits_at_least_the_backoff_and_the_longest_wait_asked() {
     hub.service.answer(
         "aa",
         Ok(Answer {
-            status: 429,
             retry_after: Some(Duration::ZERO),
+            ..Answer::from(429)
         }),
     );
     let owner = hub.owner();
@@ -1513,8 +1513,8 @@ async fn a_notice_waits_at_least_the_backoff_and_the_longest_wait_asked() {
     hub.service.answer(
         "aa",
         Ok(Answer {
-            status: 429,
             retry_after: Some(Duration::from_secs(1)),
+            ..Answer::from(429)
         }),
     );
     let started = tokio::time::Instant::now();
@@ -1530,8 +1530,8 @@ async fn a_notice_waits_at_least_the_backoff_and_the_longest_wait_asked() {
     hub.service.answer(
         "bb",
         Ok(Answer {
-            status: 429,
             retry_after: Some(Duration::from_secs(120)),
+            ..Answer::from(429)
         }),
     );
     let started = tokio::time::Instant::now();

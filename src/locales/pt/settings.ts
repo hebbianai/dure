@@ -137,6 +137,8 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.backendUnsupported": "A conexão com o telefone está desligada porque o backend do Dure em execução não oferece suporte a ela.",
 	"settings.mobile.connection.handoverFailed": "Os telefones continuam se conectando por este app. A transferência da conexão para o backend do Dure não terminou.",
 	"settings.mobile.connection.actionFailed": "Não funcionou.",
+	"settings.mobile.pushService.custom": "Os alertas do telefone passam por um serviço personalizado em {origin}. Ele recebe os tokens de alerta de todos os telefones pareados com este computador.",
+	"settings.mobile.pushService.unusable": "Os alertas do telefone estão desativados: não é possível usar {file}. Corrija ou remova o arquivo para usar o serviço do Dure.",
 	"settings.mobile.connection.turnOnHere": "Ligar aqui",
 	"settings.mobile.connection.turnOnHereTitle": "Ligar a conexão com o telefone aqui?",
 	"settings.mobile.connection.turnOnHereDescription": "Os telefones se conectam a um computador por vez. Se a outra cópia ainda estiver executando o Dure, os telefones podem alternar entre os dois.",

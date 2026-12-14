@@ -12,7 +12,6 @@ use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{ChatAgents, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
-use dure_phone_hub::push::PushService;
 use dure_phone_hub::server::LocalSessions;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::{
@@ -145,11 +144,6 @@ pub fn local_sessions(
 /// own conversation view reads them.
 pub fn local_conversations() -> LocalConversations {
     LocalConversations::new(Arc::new(ThisDesktop), crate::conv::transcript_locations())
-}
-
-/// The push service this desktop was configured with.
-pub fn push_service() -> PushService {
-    PushService::new(std::env::var(dure_phone_hub::push::ENDPOINT_ENV).ok())
 }
 
 /// The desktop's backend transport, for the hub's threads.

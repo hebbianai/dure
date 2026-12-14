@@ -1,26 +1,40 @@
 //! Paired-device delivery. The notification service alone owns APNs credentials
 //! and deduplication; the existing registry owns consent and token replacement.
 //!
-//! Which service is the host's to say: a hub is given a [`PushService`], and
-//! decides here what to sign, whom to send to and what an answer means.
+//! A hub is given a [`PushService`], which knows where the service is
+//! (`address.rs`), and decides here what to sign, whom to send to and what an
+//! answer means.
 
+mod address;
 mod https;
+mod record;
+mod registration;
+mod sign;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_grant;
+#[cfg(test)]
+mod test_service;
+
+pub use address::{OVERRIDE_FILE, ServiceInUse};
+pub use record::{AlertRoute, PushApi};
+use registration::ask_v1;
+pub use registration::{Registration, register_again};
+pub(crate) use registration::{answer_registration, answer_subscription};
+pub use sign::SignedRequest;
+use sign::{V2, sign_request};
 
 use super::devices::DeviceRegistry;
 use super::identity;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use address::{Address, Api, Resolved, Route};
 use dure_hub_protocol::push::{
-    PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
+    PushApproval, PushGrant, PushId, PushKind, PushReply, PushSubscription,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
-
-/// Names the push service's send URL in a host's environment, as
-/// `https://<service>/v1/send`. Registration goes to `register` beside it.
-pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
 
 /// Names, in a debug build only, a file that takes each signed request in
 /// place of the push service, answered as taken. Native QA reads it where a
@@ -28,10 +42,9 @@ pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
 /// computer's own trust store (#1246 S3 design 11).
 pub const RECORD_ENV: &str = "DURE_QA_PUSH_RECORD";
 
-/// The endpoint a recording service is reached at: never dialed.
-const RECORDED_ENDPOINT: &str = "https://push.qa.invalid/v1/send";
+/// The base URL a recording service is reached at: never dialed.
+const RECORDED_SERVICE: &str = "https://push.qa.invalid/";
 
-const SIGNING_CONTEXT: &[u8] = b"dure-push-request-v1\0";
 static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 /// The signed event is identifiers only: what the agent asked or said stays
@@ -108,6 +121,14 @@ impl PushEvent {
         &self.event_id
     }
 
+    /// The same event under another id.
+    fn with_event_id(&self, event_id: String) -> Self {
+        Self {
+            event_id,
+            ..self.clone()
+        }
+    }
+
     #[must_use]
     pub fn session_id(&self) -> Option<&PushId> {
         self.session_id.as_ref()
@@ -170,35 +191,22 @@ fn opaque<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
         .and_then(|value| serde_json::from_value(value).ok()))
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PushMessage<'a> {
-    version: u8,
-    operation: &'static str,
-    issued_at: u64,
-    event: Option<&'a PushEvent>,
-    subscription: &'a PushSubscription,
-}
-
-/// One request signed by this hub's certificate, as the service reads it.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SignedRequest {
-    certificate: String,
-    message: String,
-    signature: String,
-}
-
 /// The service did not answer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Unreachable;
 
-/// What the service answered: the status, and when it asked to be tried
-/// again, if it did (`Retry-After`, in seconds).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// What the service answered: the status, when it asked to be tried again,
+/// if it did (`Retry-After`, in seconds), and what its JSON body says.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Answer {
     pub status: u16,
     pub retry_after: Option<Duration>,
+    /// The body's `status`. On v2 it tells a refusal of the bound phone's
+    /// own grant (`grant_expired`, `grant_superseded`) from the bare
+    /// `refused` the service gives anyone else.
+    pub said: Option<String>,
+    /// The body's `key`: the phone key a challenge went to.
+    pub key: Option<String>,
 }
 
 impl From<u16> for Answer {
@@ -206,6 +214,19 @@ impl From<u16> for Answer {
         Self {
             status,
             retry_after: None,
+            said: None,
+            key: None,
+        }
+    }
+}
+
+impl Answer {
+    /// `status` with a body that says `said`.
+    #[must_use]
+    pub fn saying(status: u16, said: &str) -> Self {
+        Self {
+            said: Some(said.to_owned()),
+            ..Self::from(status)
         }
     }
 }
@@ -261,6 +282,7 @@ impl Delivery {
             Ok(Answer {
                 status: status @ (408 | 429 | 500..),
                 retry_after,
+                ..
             }) => Self::Later {
                 retry_after,
                 why: format!("Phone notification service refused delivery ({status})"),
@@ -276,11 +298,9 @@ impl Delivery {
     }
 }
 
-/// The push service a hub's host configured, and the client that reaches it.
+/// The push service a hub sends to, and the client that reaches it.
 pub struct PushService {
-    /// The service's send URL as configured ([`ENDPOINT_ENV`]). None when this
-    /// computer has no push service.
-    endpoint: Option<String>,
+    address: Address,
     http: Arc<dyn PushHttp>,
     /// The phones whose registration is being asked about again, by device
     /// id ([`Self::ask_once`]).
@@ -291,33 +311,43 @@ pub struct PushService {
 type Asking = Arc<OnceLock<Result<(), String>>>;
 
 impl PushService {
-    /// The service at `endpoint`, over HTTPS.
-    pub fn new(endpoint: Option<String>) -> Self {
-        Self::reached_through(endpoint, Arc::new(https::HttpsPush::default()))
-    }
-
-    /// The service at `endpoint`, through a given client.
-    pub fn reached_through(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
-        Self {
-            endpoint,
-            http,
-            asking: Mutex::default(),
-        }
-    }
-
-    /// The service this host's environment names ([`ENDPOINT_ENV`]), or in a
-    /// debug build the file [`RECORD_ENV`] names.
+    /// The service of a hub in the Dure home `home`: the official one,
+    /// unless the home names another ([`OVERRIDE_FILE`]). In a debug build,
+    /// the file [`RECORD_ENV`] names takes each request instead.
     #[must_use]
-    pub fn from_environment() -> Self {
+    pub fn of_dure_home(home: impl Into<PathBuf>) -> Self {
         if cfg!(debug_assertions)
             && let Some(path) = std::env::var_os(RECORD_ENV)
         {
             return Self::reached_through(
-                Some(RECORDED_ENDPOINT.to_owned()),
+                Some(RECORDED_SERVICE.to_owned()),
                 Arc::new(Recorded { path: path.into() }),
             );
         }
-        Self::new(std::env::var(ENDPOINT_ENV).ok())
+        Self::at(
+            Address::Home(home.into()),
+            Arc::new(https::HttpsPush::default()),
+        )
+    }
+
+    /// The service at the base URL `base`, over HTTPS, or none at all: a
+    /// test's.
+    #[must_use]
+    pub fn new(base: Option<String>) -> Self {
+        Self::reached_through(base, Arc::new(https::HttpsPush::default()))
+    }
+
+    /// The service at the base URL `base`, or none, through a given client.
+    pub fn reached_through(base: Option<String>, http: Arc<dyn PushHttp>) -> Self {
+        Self::at(Address::Given(base), http)
+    }
+
+    fn at(address: Address, http: Arc<dyn PushHttp>) -> Self {
+        Self {
+            address,
+            http,
+            asking: Mutex::default(),
+        }
     }
 
     /// Run `ask` for the phone `device_id` unless that is under way. Then
@@ -341,180 +371,68 @@ impl PushService {
         came
     }
 
-    /// Whether this host was given a service it can send to. A backend reads
-    /// it from its own environment only, so one the CLI started may have none.
+    /// Whether there is a service to send to now: the official one, or one
+    /// the Dure home names and that can be used. Read again at each call.
     #[must_use]
     pub fn configured(&self) -> bool {
-        self.endpoint().is_ok()
+        self.address.resolve().is_ok()
     }
 
-    fn endpoint(&self) -> Result<Url, String> {
-        let endpoint = self
-            .endpoint
-            .as_deref()
-            .ok_or("This computer has no configured push service")?;
-        let url = Url::parse(endpoint).map_err(|_| "Invalid push service endpoint")?;
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(
-                "The push service requires HTTPS without URL credentials or query parameters"
-                    .into(),
-            );
-        }
-        Ok(url)
+    /// The service alerts go to now, as Settings names it. None for a
+    /// service given outright, which no Dure home speaks for.
+    #[must_use]
+    pub fn in_use(&self) -> Option<ServiceInUse> {
+        self.address.in_use()
     }
-}
 
-fn sign_request(
-    certificate: &identity::HubCertificate,
-    subscription: &PushSubscription,
-    event: Option<&PushEvent>,
-    issued_at: u64,
-) -> Result<SignedRequest, String> {
-    let message = serde_json::to_vec(&PushMessage {
-        version: 1,
-        operation: if event.is_some() { "send" } else { "register" },
-        issued_at,
-        event,
-        subscription,
-    })
-    .map_err(|_| "Could not encode push request")?;
-    let rng = ring::rand::SystemRandom::new();
-    let key = ring::signature::EcdsaKeyPair::from_pkcs8(
-        &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING,
-        &certificate.private_key_der,
-        &rng,
-    )
-    .map_err(|_| "Could not load the Hub signing identity")?;
-    let signed = [SIGNING_CONTEXT, message.as_slice()].concat();
-    let signature = key
-        .sign(&rng, &signed)
-        .map_err(|_| "Could not sign push request")?;
-    Ok(SignedRequest {
-        certificate: STANDARD.encode(&certificate.der),
-        message: STANDARD.encode(message),
-        signature: STANDARD.encode(signature.as_ref()),
-    })
-}
+    /// Sign one request and post it to the service in use now: v2 with the
+    /// phone's `grant`, v1 without. The URL and the audience come from the
+    /// one service this reads.
+    fn post(
+        &self,
+        certificate: &identity::HubCertificate,
+        route: Route,
+        subscription: &PushSubscription,
+        event: Option<&PushEvent>,
+        grant: Option<&PushGrant>,
+    ) -> Result<Posted, String> {
+        let service = self.address.resolve()?;
+        self.post_to(service, certificate, route, subscription, event, grant)
+    }
 
-/// What the push service said to one phone's subscription.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Registration {
-    /// It took it: this computer may send to the phone.
-    Taken,
-    /// It refuses this computer or the subscription, as with a 403 or 422.
-    Refused(String),
-    /// It did not answer, or not for now, as with a 5xx: worth asking again.
-    Unanswered(String),
-}
-
-impl Registration {
-    fn of(answer: Result<Answer, Unreachable>) -> Self {
-        match answer {
-            Ok(Answer { status: 200, .. }) => Self::Taken,
-            Ok(Answer { status, .. }) => {
-                let why = format!("Push service refused registration ({status})");
-                if matches!(status, 408 | 429 | 500..) {
-                    Self::Unanswered(why)
-                } else {
-                    Self::Refused(why)
-                }
-            }
-            Err(Unreachable) => {
-                Self::Unanswered("Could not reach the push service. Push is not ready.".to_owned())
-            }
-        }
+    /// As [`Self::post`], to `service`: a request that follows another one
+    /// goes to the same service, whatever the Dure home names meanwhile.
+    fn post_to(
+        &self,
+        service: Resolved,
+        certificate: &identity::HubCertificate,
+        route: Route,
+        subscription: &PushSubscription,
+        event: Option<&PushEvent>,
+        grant: Option<&PushGrant>,
+    ) -> Result<Posted, String> {
+        let api = if grant.is_some() { Api::V2 } else { Api::V1 };
+        let v2 = grant.map(|grant| V2 {
+            audience: service.audience(),
+            grant,
+        });
+        let request = sign_request(certificate, subscription, event, now_secs()?, v2)?;
+        let answer = self.http.post(&service.url(api, route), &request);
+        Ok(Posted { answer, service })
     }
 }
 
-/// Answer `phone`, which replaced its own subscription: saved, or why not. A
-/// hub given no push service saves it and says this computer has none.
-pub(super) fn answer_subscription(
-    registry: &DeviceRegistry,
-    push: Option<&PushService>,
-    phone: &identity::DeviceToken,
-    subscription: Option<PushSubscription>,
-) -> PushSubscriptionResult {
-    match update_subscription(registry, phone, subscription, |subscription| {
-        ask_to_register(registry, push, subscription)
-    }) {
-        Ok(()) => PushSubscriptionResult::Saved,
-        Err(detail) => PushSubscriptionResult::Refused { detail },
-    }
+/// What one request to the service came to, and the service it went to.
+struct Posted {
+    answer: Result<Answer, Unreachable>,
+    service: Resolved,
 }
 
-/// Report delivery readiness separately from the device's latest consent.
-/// A provider outage must never retain an older, more permissive preference.
-fn update_subscription(
-    registry: &DeviceRegistry,
-    phone: &identity::DeviceToken,
-    subscription: Option<PushSubscription>,
-    ask: impl FnOnce(&PushSubscription) -> Result<Registration, String>,
-) -> Result<(), String> {
-    registry
-        .set_push(&phone.token, subscription.clone())
-        .map_err(|e| e.to_string())?;
-    let Some(subscription) = subscription else {
-        return Ok(());
-    };
-    let note = |taken| {
-        registry
-            .note_registration(&phone.device_id, &subscription, taken)
-            .map_err(|error| error.to_string())
-    };
-    match ask(&subscription)? {
-        Registration::Taken => note(true),
-        Registration::Refused(why) => note(false).and(Err(why)),
-        // What it said before stands.
-        Registration::Unanswered(why) => Err(why),
-    }
-}
-
-/// Ask the push service again to take the subscription `phone` has, and keep
-/// that it did. Without it nothing is sent to the phone.
-pub async fn register_again(
-    registry: Arc<DeviceRegistry>,
-    push: Arc<PushService>,
-    phone: identity::DeviceToken,
-) -> Registration {
-    tokio::task::spawn_blocking(move || {
-        let Some(subscription) = &phone.push else {
-            return Registration::Unanswered("The phone takes no alerts".to_owned());
-        };
-        let said = ask_to_register(&registry, Some(&push), subscription)
-            .unwrap_or_else(Registration::Unanswered);
-        if said == Registration::Taken
-            && let Err(error) = registry.note_registration(&phone.device_id, subscription, true)
-        {
-            return Registration::Unanswered(error.to_string());
-        }
-        said
-    })
-    .await
-    .unwrap_or_else(|_| Registration::Unanswered("Phone registration stopped".to_owned()))
-}
-
-fn ask_to_register(
-    registry: &DeviceRegistry,
-    push: Option<&PushService>,
-    subscription: &PushSubscription,
-) -> Result<Registration, String> {
-    let push = push.ok_or("This computer has no configured push service")?;
-    let url = push
-        .endpoint()?
-        .join("register")
-        .map_err(|_| "Invalid push registration endpoint")?;
-    let certificate = identity::load_certificate(registry.root()).map_err(|e| e.to_string())?;
-    let issued_at = SystemTime::now()
+fn now_secs() -> Result<u64, String> {
+    Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "Could not read the notification clock")?
-        .as_secs();
-    let request = sign_request(&certificate, subscription, None, issued_at)?;
-    Ok(Registration::of(push.http.post(&url, &request)))
+        .as_secs())
 }
 
 /// Send one agent's alert to every paired phone whose alerts accept its
@@ -589,75 +507,172 @@ fn deliver(
     event: &PushEvent,
     recipients: Vec<identity::DeviceToken>,
 ) -> Result<Vec<(String, Delivery)>, String> {
-    let url = match push.endpoint() {
-        Ok(url) => url,
-        // Nothing reaches a phone until this host is given a service.
-        Err(why) => {
-            return Ok(recipients
-                .into_iter()
-                .map(|device| (device.device_id, Delivery::Refused(why.clone())))
-                .collect());
-        }
-    };
+    // No service to use, as when the file that names one is broken: nothing
+    // reaches a phone, and nothing falls back to another.
+    if let Err(why) = push.address.resolve() {
+        return Ok(recipients
+            .into_iter()
+            .map(|device| (device.device_id, Delivery::Refused(why.to_owned())))
+            .collect());
+    }
     // A phone to send to was paired with this identity: one that is missing
     // now is reported, never replaced by a new one no phone pins.
     let certificate =
         identity::load_certificate(registry.root()).map_err(|error| error.to_string())?;
     let mut outcome = Vec::new();
     for device in recipients {
-        let registered = device.registered;
-        let Some(subscription) = device.push.filter(|s| s.accepts(event.kind)) else {
+        let Some(subscription) = device.push.clone().filter(|s| s.accepts(event.kind)) else {
             continue;
         };
-        // A queued send cannot outlive revocation or a newer preference/token.
-        let current = || -> Result<Option<identity::DeviceToken>, String> {
-            let devices = registry.load().map_err(|error| error.to_string())?;
-            Ok(devices.into_iter().find(|now| {
-                now.device_id == device.device_id && now.push.as_ref() == Some(&subscription)
-            }))
+        // Over the API the phone registered with: a phone that spoke V2 is
+        // never sent to over v1, which it could not take back.
+        let delivery = match &device.push_api {
+            None | Some(PushApi::V1Fallback) => {
+                deliver_v1(registry, push, &certificate, event, &device, &subscription)?
+            }
+            Some(PushApi::V2 {
+                grant: Some(grant),
+                registered: true,
+            }) => deliver_v2(
+                registry,
+                push,
+                &certificate,
+                event,
+                &device.device_id,
+                &subscription,
+                grant,
+            )?,
+            // Until the phone's own sync registers it again.
+            Some(_) => Some(Delivery::not_taken()),
         };
-        let Some(now) = current()? else {
-            continue;
-        };
-        // Another alert learned, while this one waited, that the service
-        // takes the phone no more.
-        if registered && !now.registered {
-            outcome.push((device.device_id.clone(), Delivery::not_taken()));
-            continue;
+        if let Some(delivery) = delivery {
+            outcome.push((device.device_id, delivery));
         }
-        let issued_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| "Could not read the notification clock")?
-            .as_secs();
-        let request = sign_request(&certificate, &subscription, Some(event), issued_at)?;
-        let answer = push.http.post(&url, &request);
-        // It may no longer take this computer, or not this one alert: a bare
-        // 403 does not say. Refused as a whole, the phone is sent nothing
-        // more until the service takes it again.
-        if registered && matches!(answer, Ok(Answer { status: 403, .. })) {
-            push.ask_once(&device.device_id, || {
-                // The one before may have learned it.
-                let taken = current()?.is_some_and(|now| now.registered);
-                if taken
-                    && let Registration::Refused(_) =
-                        ask_to_register(registry, Some(push), &subscription)?
-                {
-                    registry
-                        .note_registration(&device.device_id, &subscription, false)
-                        .map_err(|error| error.to_string())?;
-                }
-                Ok(())
-            })?;
-        }
-        let delivery = Delivery::of(answer);
-        if delivery == Delivery::Retired {
-            registry
-                .retire_push(&device.device_id, &subscription)
-                .map_err(|error| error.to_string())?;
-        }
-        outcome.push((device.device_id, delivery));
     }
     Ok(outcome)
+}
+
+/// One alert to a phone registered over v1. None when the phone replaced
+/// its subscription, or was revoked, while the alert waited.
+fn deliver_v1(
+    registry: &DeviceRegistry,
+    push: &PushService,
+    certificate: &identity::HubCertificate,
+    event: &PushEvent,
+    device: &identity::DeviceToken,
+    subscription: &PushSubscription,
+) -> Result<Option<Delivery>, String> {
+    let registered = device.registered;
+    // A queued send cannot outlive revocation or a newer preference/token.
+    let current = || -> Result<Option<identity::DeviceToken>, String> {
+        let devices = registry.load().map_err(|error| error.to_string())?;
+        Ok(devices.into_iter().find(|now| {
+            now.device_id == device.device_id && now.push.as_ref() == Some(subscription)
+        }))
+    };
+    let Some(now) = current()? else {
+        return Ok(None);
+    };
+    // Another alert learned, while this one waited, that the service takes
+    // the phone no more; or the phone spoke V2 meanwhile, and is never sent
+    // to over v1.
+    if (registered && !now.registered) || !now.asked_by_computer() {
+        return Ok(Some(Delivery::not_taken()));
+    }
+    let answer = push
+        .post(certificate, Route::Send, subscription, Some(event), None)?
+        .answer;
+    // It may no longer take this computer, or not this one alert: a bare 403
+    // does not say. Refused as a whole, the phone is sent nothing more until
+    // the service takes it again.
+    if registered && matches!(answer, Ok(Answer { status: 403, .. })) {
+        push.ask_once(&device.device_id, || {
+            // The one before may have learned it.
+            let taken = current()?.is_some_and(|now| now.registered);
+            if taken && let Registration::Refused(_) = ask_v1(registry, Some(push), subscription)? {
+                registry
+                    .note_registration(&device.device_id, subscription, false)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })?;
+    }
+    let delivery = Delivery::of(answer);
+    if delivery == Delivery::Retired {
+        registry
+            .retire_push(&device.device_id, subscription)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(Some(delivery))
+}
+
+/// One alert to a phone registered over v2 with `grant`. None when the
+/// phone replaced its subscription, or was revoked, while the alert waited.
+///
+/// A refusal is not asked about again: that would register the phone
+/// anew, and only its own sync does that (`registration.rs`).
+fn deliver_v2(
+    registry: &DeviceRegistry,
+    push: &PushService,
+    certificate: &identity::HubCertificate,
+    event: &PushEvent,
+    device_id: &str,
+    subscription: &PushSubscription,
+    grant: &PushGrant,
+) -> Result<Option<Delivery>, String> {
+    // A queued send cannot outlive revocation, or a newer subscription or
+    // grant, or the service taking the phone no more.
+    let devices = registry.load().map_err(|error| error.to_string())?;
+    let Some(current) = devices
+        .iter()
+        .find(|now| now.device_id == device_id && now.push.as_ref() == Some(subscription))
+    else {
+        return Ok(None);
+    };
+    if current.alert_route() != Some((subscription, AlertRoute::V2(grant))) {
+        return Ok(Some(Delivery::not_taken()));
+    }
+    let now = now_secs()?;
+    if record::expires_at(grant).is_some_and(|end| end <= now) {
+        return Ok(Some(Delivery::Refused(
+            "This phone's alert grant has ended. It renews when Dure opens on the phone".into(),
+        )));
+    }
+    let answer = push
+        .post(
+            certificate,
+            Route::Send,
+            subscription,
+            Some(event),
+            Some(grant),
+        )?
+        .answer;
+    // The service no longer takes this grant from this computer, or serves
+    // no v2: the phone is sent nothing more until it registers again.
+    let lost = matches!(
+        answer,
+        Ok(Answer {
+            status: 403 | 404,
+            ..
+        })
+    );
+    let delivery = match answer {
+        Ok(Answer { status: 404, .. }) => {
+            Delivery::Refused("The push service does not serve v2".into())
+        }
+        answer => Delivery::of(answer),
+    };
+    if lost {
+        registry
+            .note_v2_registration(device_id, subscription, grant, false)
+            .map_err(|error| error.to_string())?;
+    }
+    if delivery == Delivery::Retired {
+        registry
+            .retire_push(device_id, subscription)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(Some(delivery))
 }
 
 /// Signed requests appended to a file, one JSON line each, with the path
@@ -701,6 +716,8 @@ impl PushHttp for Recorded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use dure_hub_protocol::push::PushSubscriptionResult;
     use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference};
     use std::{
         io::Write as _,
@@ -738,8 +755,8 @@ mod tests {
             .unwrap()
             .as_secs();
         let requests = [
-            sign_request(&certificate, &subscription, None, now).unwrap(),
-            sign_request(&certificate, &subscription, Some(&event), now).unwrap(),
+            sign_request(&certificate, &subscription, None, now, None).unwrap(),
+            sign_request(&certificate, &subscription, Some(&event), now, None).unwrap(),
         ];
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../mobile/push-service/verify-native.mjs");
@@ -765,19 +782,99 @@ mod tests {
         assert!(String::from_utf8_lossy(&output.stdout).contains("APNs alert: passed"));
     }
 
+    /// The real service takes a v2 request this hub signs with a phone's
+    /// grant: it registers the bound key and sends the alert to APNs, with
+    /// no allowlist. A grant naming another computer, and a request signed
+    /// for another service, are refused.
+    #[test]
+    fn native_v2_grant_reaches_apns() {
+        use dure_hub_protocol::push::PUSH_GRANT_LIFETIME_SECS;
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let wish = subscription(&"ab".repeat(32));
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let key = test_grant::TestPhoneKey::default();
+        let grant = key.grant(
+            &certificate.fingerprint(),
+            &wish,
+            1,
+            now,
+            now + PUSH_GRANT_LIFETIME_SECS,
+        );
+        let elsewhere = key.grant(
+            "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+            &wish,
+            1,
+            now,
+            now + PUSH_GRANT_LIFETIME_SECS,
+        );
+        let event = PushEvent::new(
+            PushKind::Approval,
+            "host:session:approval:1".into(),
+            Some("managed_0123456789abcdef".to_string().try_into().unwrap()),
+            Some(PushApproval {
+                attention_id: "attention-3".to_string().try_into().unwrap(),
+                terminal_epoch: "7".to_string().try_into().unwrap(),
+            }),
+            None,
+            None,
+        );
+        let v2 = |audience, grant| Some(V2 { audience, grant });
+        let audience = "https://push.invalid/";
+        let sign = |event: Option<&PushEvent>, v2| {
+            serde_json::to_value(sign_request(&certificate, &wish, event, now, v2).unwrap())
+                .unwrap()
+        };
+        let input = serde_json::json!({ "v2": {
+            "register": sign(None, v2(audience, &grant)),
+            "send": sign(Some(&event), v2(audience, &grant)),
+            "elsewhere": sign(None, v2(audience, &elsewhere)),
+            "wrongAudience": sign(None, v2("https://push.elsewhere.invalid/", &grant)),
+        }});
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../mobile/push-service/verify-native.mjs");
+        let mut child = Command::new("node")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&input).unwrap())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("v2 grant -> gateway"));
+    }
+
     /// In place of the service, each signed request is one line of the file,
     /// with the path it was posted to, answered as taken (`RECORD_ENV`).
     #[test]
     fn a_recording_service_appends_each_signed_request_as_taken() {
         let root = tempfile::tempdir().unwrap();
         let certificate = identity::load_or_create_certificate(root.path()).unwrap();
-        let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
+        let request =
+            sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1, None).unwrap();
         let path = root.path().join("pushes.jsonl");
-        let recorded = Recorded { path: path.clone() };
-        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
-        let register = send.join("register").unwrap();
-        assert_eq!(recorded.post(&register, &request), Ok(Answer::from(200)));
-        assert_eq!(recorded.post(&send, &request), Ok(Answer::from(200)));
+        let recorded = Arc::new(Recorded { path: path.clone() });
+        let service = PushService::reached_through(Some(RECORDED_SERVICE.to_owned()), recorded);
+        assert!(service.configured());
+        let resolved = service.address.resolve().unwrap();
+        for route in [Route::Register, Route::Send] {
+            let url = resolved.url(Api::V1, route);
+            assert_eq!(service.http.post(&url, &request), Ok(Answer::from(200)));
+        }
         let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
             .unwrap()
             .lines()
@@ -790,11 +887,6 @@ mod tests {
             })
         };
         assert_eq!(lines, [line("/v1/register"), line("/v1/send")]);
-        let service = PushService::reached_through(
-            Some(RECORDED_ENDPOINT.to_owned()),
-            Arc::new(Recorded { path }),
-        );
-        assert!(service.configured());
     }
 
     /// What it records could be sent by whoever reads it: the file is this
@@ -804,8 +896,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().unwrap();
         let certificate = identity::load_or_create_certificate(root.path()).unwrap();
-        let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
-        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
+        let request =
+            sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1, None).unwrap();
+        let send = Url::parse(RECORDED_SERVICE)
+            .unwrap()
+            .join("v1/send")
+            .unwrap();
         let record = |name: &str| {
             let path = root.path().join(name);
             Recorded { path }.post(&send, &request)
@@ -862,6 +958,7 @@ mod tests {
             &subscription(&"ab".repeat(32)),
             Some(&event("managed_0123456789abcdef")),
             1,
+            None,
         )
         .unwrap();
         let message: serde_json::Value =
@@ -1000,25 +1097,40 @@ mod tests {
     #[test]
     fn delivery_failure_cannot_retain_an_older_more_permissive_preference() {
         let root = tempfile::tempdir().unwrap();
-        let registry = super::super::devices::DeviceRegistry::new(root.path());
+        identity::load_or_create_certificate(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
         let phone = registry.register("Phone".into()).unwrap();
         registry
             .set_push(&phone.token, Some(subscription("aaaa")))
             .unwrap();
         let mut current = subscription("bbbb");
         current.preference = PushPreference::Approvals;
-        assert!(
-            update_subscription(&registry, &phone, Some(current.clone()), |_| Err(
-                "Provider offline".into()
-            ))
-            .is_err()
-        );
+        let offline = service(None, None);
+        assert!(matches!(
+            answer_subscription(&registry, Some(&offline), &phone, Some(current.clone())),
+            PushSubscriptionResult::Refused { .. }
+        ));
         assert_eq!(registry.load().unwrap()[0].push, Some(current.clone()));
-        update_subscription(&registry, &phone, Some(current), |_| {
-            registry.revoke(&phone.device_id).unwrap();
-            Ok(Registration::Taken)
-        })
-        .unwrap();
+
+        /// Revokes the phone while it is asked about, then takes it.
+        struct Revoking {
+            registry: Arc<DeviceRegistry>,
+            device_id: String,
+        }
+        impl PushHttp for Revoking {
+            fn post(&self, _: &Url, _: &SignedRequest) -> Result<Answer, Unreachable> {
+                self.registry.revoke(&self.device_id).unwrap();
+                Ok(Answer::from(200))
+            }
+        }
+        let revoking = PushService::reached_through(
+            Some("https://push.invalid/".into()),
+            Arc::new(Revoking {
+                registry: Arc::clone(&registry),
+                device_id: phone.device_id.clone(),
+            }),
+        );
+        answer_subscription(&registry, Some(&revoking), &phone, Some(current));
         assert!(registry.load().unwrap().is_empty());
     }
 
@@ -1049,7 +1161,7 @@ mod tests {
             send,
             registrations: std::sync::atomic::AtomicUsize::new(0),
         });
-        let endpoint = Some("https://push.invalid/v1/send".into());
+        let endpoint = Some("https://push.invalid/".into());
         let service = PushService::reached_through(endpoint, answers.clone());
         (answers, service)
     }
@@ -1209,7 +1321,7 @@ mod tests {
             sent: AtomicUsize::new(0),
             registrations: AtomicUsize::new(0),
         });
-        let endpoint = Some("https://push.invalid/v1/send".into());
+        let endpoint = Some("https://push.invalid/".into());
         let push = Arc::new(PushService::reached_through(endpoint, answers.clone()));
         let event = |turn: usize| -> PushEvent {
             serde_json::from_value(serde_json::json!({
@@ -1275,7 +1387,7 @@ mod tests {
             registry: Arc::clone(&registry),
             registrations: std::sync::atomic::AtomicUsize::new(0),
         });
-        let endpoint = Some("https://push.invalid/v1/send".into());
+        let endpoint = Some("https://push.invalid/".into());
         let push = PushService::reached_through(endpoint, answers.clone());
         let event = serde_json::from_value(serde_json::json!({
             "kind": "done",
@@ -1288,6 +1400,201 @@ mod tests {
         assert!(!registry.load().unwrap()[0].registered);
         let asked = &answers.registrations;
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Takes every request, and keeps the URLs it was posted to.
+    #[derive(Default)]
+    struct Posted(Mutex<Vec<String>>);
+
+    impl Posted {
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut self.0.lock().unwrap())
+        }
+    }
+
+    impl PushHttp for Posted {
+        fn post(&self, url: &Url, _: &SignedRequest) -> Result<Answer, Unreachable> {
+            self.0.lock().unwrap().push(url.to_string());
+            Ok(Answer::from(200))
+        }
+    }
+
+    /// A hub registers and sends where its Dure home says, read again each
+    /// time: the official service, the one it names, or nowhere at all when
+    /// the file that names it cannot be used.
+    #[tokio::test]
+    async fn a_hub_sends_where_its_dure_home_says_and_nowhere_when_that_cannot_be_read() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("phone-hub");
+        std::fs::create_dir(&root).unwrap();
+        identity::load_or_create_certificate(&root).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(&root));
+        let phone = registry.register("Phone".into()).unwrap();
+        let posted = Arc::new(Posted::default());
+        let push = Arc::new(PushService::at(
+            Address::Home(home.path().to_path_buf()),
+            posted.clone(),
+        ));
+        let alert_and_sync = || async {
+            let synced =
+                answer_subscription(&registry, Some(&push), &phone, Some(subscription("aaaa")));
+            let event = serde_json::from_value(serde_json::json!({
+                "kind": "done",
+                "eventId": "hmux:pane-1:7:turn:1",
+            }))
+            .unwrap();
+            let sent = deliver_alert(Arc::clone(&registry), Arc::clone(&push), event, None, None)
+                .await
+                .unwrap();
+            (synced, sent)
+        };
+
+        let (synced, sent) = alert_and_sync().await;
+        assert_eq!(synced, PushSubscriptionResult::Saved);
+        assert!(matches!(sent[..], [(_, Delivery::Delivered)]));
+        assert_eq!(
+            posted.take(),
+            [
+                "https://push.dureai.dev/v1/register",
+                "https://push.dureai.dev/v1/send"
+            ]
+        );
+        assert_eq!(push.in_use(), Some(ServiceInUse::Official));
+
+        let named = home.path().join(OVERRIDE_FILE);
+        let name = |body: &str| {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::write(&named, body).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&named, mode).unwrap();
+        };
+        name(r#"{"hub_push_service_version": 1, "endpoint": "https://push.example.org/dure"}"#);
+        alert_and_sync().await;
+        assert_eq!(
+            posted.take(),
+            [
+                "https://push.example.org/dure/v1/register",
+                "https://push.example.org/dure/v1/send"
+            ]
+        );
+
+        name(r#"{"endpoint": "https://push.example.org/"}"#);
+        let (synced, sent) = alert_and_sync().await;
+        assert!(matches!(synced, PushSubscriptionResult::Refused { .. }));
+        assert!(matches!(sent[..], [(_, Delivery::Refused(_))]));
+        assert_eq!(posted.take(), Vec::<String>::new());
+        assert!(!push.configured());
+        assert_eq!(push.in_use(), Some(ServiceInUse::Unusable { file: named }));
+        // What it took before stays: alerts come back with a usable file.
+        assert!(registry.load().unwrap()[0].registered);
+    }
+
+    /// A phone that spoke V2 is sent alerts over `/v2` with its grant while
+    /// the service holds it registered, and never over v1: not before, not
+    /// once its grant ended, and not after a refusal, which only the phone's
+    /// next sync mends.
+    #[tokio::test]
+    async fn a_v2_phone_is_sent_alerts_over_v2_only_while_its_grant_is_registered() {
+        use dure_hub_protocol::push::PushRegistration;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("phone-hub");
+        std::fs::create_dir(&root).unwrap();
+        let hub = identity::load_or_create_certificate(&root)
+            .unwrap()
+            .fingerprint();
+        let registry = Arc::new(DeviceRegistry::new(&root));
+        let phone = registry.register("Phone".into()).unwrap();
+        let service = Arc::new(test_service::Scripted::default());
+        let push = Arc::new(PushService::at(
+            Address::Home(home.path().to_path_buf()),
+            service.clone(),
+        ));
+        let key = test_grant::TestPhoneKey::default();
+        let wish = subscription("aaaa");
+        let register = |grant| {
+            answer_registration(
+                &registry,
+                Some(&push),
+                &phone,
+                Some(PushRegistration {
+                    subscription: wish.clone(),
+                    grant,
+                }),
+            )
+        };
+        let alert = |turn: u32| {
+            let event = serde_json::from_value(serde_json::json!({
+                "kind": "done",
+                "eventId": format!("hmux:pane-1:7:turn:{turn}"),
+            }))
+            .unwrap();
+            deliver_alert(Arc::clone(&registry), Arc::clone(&push), event, None, None)
+        };
+
+        // Not registered yet: the service challenges the phone's key.
+        let grant = key.grant(&hub, &wish, 1, 1, u64::MAX / 2);
+        service.answer(
+            "/v2/register",
+            Ok(Answer {
+                key: Some(grant.key_id().as_str().to_owned()),
+                ..Answer::saying(202, "challenge_sent")
+            }),
+        );
+        register(grant.clone());
+        assert!(matches!(
+            alert(1).await.unwrap()[..],
+            [(_, Delivery::Later { .. })]
+        ));
+        assert_eq!(service.paths(), ["/v2/register"]);
+
+        // Registered: over /v2, with the grant, for the official service.
+        service.answer("/v2/register", Ok(Answer::saying(200, "registered")));
+        register(grant.clone());
+        service.take();
+        assert!(matches!(
+            alert(2).await.unwrap()[..],
+            [(_, Delivery::Delivered)]
+        ));
+        let sent = service.take();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "/v2/send");
+        assert_eq!(sent[0].1["grant"], serde_json::to_value(&grant).unwrap());
+        assert_eq!(sent[0].1["audience"], "https://push.dureai.dev/");
+
+        // A refusal ends it, and nothing asks the service again.
+        service.answer("/v2/send", Ok(Answer::saying(403, "refused")));
+        assert!(matches!(
+            alert(3).await.unwrap()[..],
+            [(_, Delivery::Refused(_))]
+        ));
+        assert_eq!(service.paths(), ["/v2/send"]);
+        assert!(matches!(
+            alert(4).await.unwrap()[..],
+            [(_, Delivery::Later { .. })]
+        ));
+        assert!(service.take().is_empty());
+
+        // A grant that has ended is never sent.
+        let ended = key.grant(&hub, &wish, 1, 1, 2);
+        service.answer("/v2/register", Ok(Answer::saying(200, "registered")));
+        register(ended);
+        service.take();
+        assert!(matches!(
+            alert(5).await.unwrap()[..],
+            [(_, Delivery::Refused(_))]
+        ));
+        assert!(service.take().is_empty());
+
+        // A 404 to an alert is no reason to send it over v1.
+        register(grant);
+        service.take();
+        service.answer("/v2/send", Ok(Answer::from(404)));
+        assert!(matches!(
+            alert(6).await.unwrap()[..],
+            [(_, Delivery::Refused(_))]
+        ));
+        assert_eq!(service.paths(), ["/v2/send"]);
+        assert_eq!(registry.load().unwrap()[0].alerted(), None);
     }
 
     /// The app hosting the hub sends to a phone the service never took, as it
@@ -1340,6 +1647,8 @@ mod tests {
         server: crate::server::HubServer,
         registry: std::sync::Arc<super::super::devices::DeviceRegistry>,
         phone: String,
+        /// The certificate's fingerprint, as the phone pins it.
+        fingerprint: String,
         port: u16,
         config: std::sync::Arc<rustls::ClientConfig>,
         _root: tempfile::TempDir,
@@ -1369,6 +1678,7 @@ mod tests {
             let _ = rustls::crypto::ring::default_provider().install_default();
             let root = tempfile::tempdir().unwrap();
             let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+            let fingerprint = certificate.fingerprint();
             let registry = Arc::new(super::super::devices::DeviceRegistry::new(root.path()));
             let phone = registry.register("Phone".into()).unwrap().token;
             registry
@@ -1399,6 +1709,7 @@ mod tests {
                 server,
                 registry,
                 phone,
+                fingerprint,
                 port,
                 config,
                 _root: root,
@@ -1469,33 +1780,66 @@ mod tests {
         assert!(hub.stored().is_none());
     }
 
-    /// This desktop does not advertise `push_registration` yet (#660), so a
-    /// V2 registration gets what a desktop that predates it gives: the ack,
-    /// then nothing. Consent stays as it was, and the request is never read
-    /// as a catalog request.
+    /// A paired phone's V2 request is answered with a registration result
+    /// over its pinned connection (#660 S3). With no push service on this
+    /// hub the grant is kept and the answer says why nothing reaches the
+    /// phone; Off removes the subscription. An unpaired peer changes nothing.
     #[test]
-    fn a_v2_registration_is_acknowledged_then_closed_without_touching_consent() {
+    fn a_v2_registration_is_answered_and_kept_over_the_paired_connection() {
         use dure_hub_protocol::{
             hello,
-            push::{PushGrant, PushRegistration},
+            push::{
+                PushRefusal, PushRegistration, PushRegistrationResult, read_registration_result,
+            },
         };
-        use std::io::Read as _;
 
         let hub = PairedHub::start();
-        let registration = PushRegistration {
-            subscription: subscription("bbbb"),
-            grant: PushGrant::new(vec![0x04; 65], b"{}".to_vec(), vec![1; 72]).unwrap(),
-        };
-        for registration in [Some(registration), None] {
-            let mut paired = hub.ask(
-                &hub.phone,
-                hello::HubRequest::UpdatePushSubscriptionV2 { registration },
-            );
-            hello::read_ack(&mut paired).unwrap();
-            let mut rest = Vec::new();
-            let _ = paired.read_to_end(&mut rest);
-            assert!(rest.is_empty(), "{} bytes followed the ack", rest.len());
-            assert_eq!(hub.stored(), Some(subscription("aaaa")));
-        }
+        let wish = subscription("bbbb");
+        let grant = test_grant::TestPhoneKey::default().grant(&hub.fingerprint, &wish, 1, 1, 2);
+        let registration = Some(PushRegistration {
+            subscription: wish.clone(),
+            grant: grant.clone(),
+        });
+        let mut unpaired = hub.ask(
+            "unregistered-token",
+            hello::HubRequest::UpdatePushSubscriptionV2 {
+                registration: registration.clone(),
+            },
+        );
+        assert!(hello::read_ack(&mut unpaired).is_err());
+        assert_eq!(hub.stored(), Some(subscription("aaaa")));
+
+        let mut paired = hub.ask(
+            &hub.phone,
+            hello::HubRequest::UpdatePushSubscriptionV2 { registration },
+        );
+        hello::read_ack(&mut paired).unwrap();
+        assert!(matches!(
+            read_registration_result(&mut paired).unwrap(),
+            PushRegistrationResult::Refused {
+                reason: PushRefusal::NotConfigured,
+                ..
+            }
+        ));
+        let stored = hub.registry.load().unwrap().remove(0);
+        assert_eq!(stored.push, Some(wish));
+        assert_eq!(
+            stored.push_api,
+            Some(PushApi::V2 {
+                grant: Some(grant),
+                registered: false
+            })
+        );
+
+        let mut off = hub.ask(
+            &hub.phone,
+            hello::HubRequest::UpdatePushSubscriptionV2 { registration: None },
+        );
+        hello::read_ack(&mut off).unwrap();
+        assert_eq!(
+            read_registration_result(&mut off).unwrap(),
+            PushRegistrationResult::Saved { expires_at: None }
+        );
+        assert_eq!(hub.stored(), None);
     }
 }
