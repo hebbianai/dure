@@ -249,6 +249,13 @@ fn sender_for(app: &tauri::AppHandle) -> NotificationSender {
     }
 }
 
+/// Whether this app sends as bundled Dure, through its own notification
+/// center, rather than through the installed app's bridge.
+#[cfg(target_os = "macos")]
+pub(crate) fn sends_as_dure_app(app: &tauri::AppHandle) -> bool {
+    sender_for(app) == NotificationSender::DureApp
+}
+
 fn status(
     settings: NativeNotificationSettings,
     sender: NotificationSender,

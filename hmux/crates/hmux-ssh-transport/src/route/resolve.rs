@@ -361,7 +361,8 @@ pub(super) fn alias(
 ) -> Result<(Destination, KnownHost), String> {
     let questions = Questions::within(openssh, limit)?;
     let mut resolution = questions.ask(&[], alias)?;
-    let known_host = KnownHost::new(&resolution, ConnectCommand::to_alias(alias));
+    let known_host = KnownHost::new(&resolution, ConnectCommand::to_alias(alias))
+        .with_accepted_in_dure(openssh.accepted_keys());
     let configured = SshEndpoint {
         host: questions.configured_host(&resolution, &[], alias)?,
         port: resolution.port,
@@ -420,11 +421,12 @@ pub(super) fn address(
         resolution = questions.ask(&options, &endpoint.host)?;
         connect = connect.with_option(held.clone());
     }
-    Ok(KnownHost::new(&resolution, connect))
+    Ok(KnownHost::new(&resolution, connect).with_accepted_in_dure(openssh.accepted_keys()))
 }
 
 /// Where the key of a jump host is trusted, within `limit`. It is asked for as
-/// the `ssh` that follows the route asks, with the hop's own account and port.
+/// the `ssh` that follows the route asks, with the hop's own account and port,
+/// and, as there, no key a person accepted in Dure counts for it.
 pub(super) fn jump_host(
     openssh: &OpenSsh,
     hop: &JumpHost,

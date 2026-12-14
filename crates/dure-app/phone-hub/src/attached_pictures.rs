@@ -5,9 +5,10 @@
 //! path ([`dure_provider_profile::transcript::hub::attached_picture`]). The
 //! file that line names is opened only inside this computer's chat
 //! attachments, by descriptor and without following a link anywhere on the
-//! way, and only when it is a plain file this account owns
-//! ([`dure_private_files::open_owned_file_under`]). Its type and its pixel
-//! count are read from its header, before anything decodes it.
+//! way, and only when it is a plain file this account owns. Its type and its
+//! pixel count are read from its header, before anything decodes it: the
+//! reader the Hmux mobile gateway shares
+//! ([`dure_hub_conversation::read_attached_picture`]).
 //!
 //! All of a message's pictures cost one read of its record ([`RecordWords`]),
 //! and a picture found unavailable is not read again this run.
@@ -64,7 +65,7 @@ impl AttachedPictures {
             Err(refused) => return refused,
         };
         let picture = hub::attached_picture(&words, index, root)
-            .and_then(|relative| read_attached_picture(root, &relative));
+            .and_then(|relative| dure_hub_conversation::read_attached_picture(root, &relative));
         match picture {
             Some((media_type, data)) => HubConversationImageResult::image(media_type, data),
             None => {
@@ -79,47 +80,6 @@ impl AttachedPictures {
     }
 }
 
-/// A picture to show: its media type and its bytes in base64.
-type Picture = (&'static str, String);
-
-/// The picture at `relative` below `root`, the chat attachments, or `None`:
-/// a link on the way, no plain file of this account's, more than an image
-/// answer carries, no picture type by its bytes, or more pixels than a
-/// prompt's picture may have.
-#[cfg(unix)]
-fn read_attached_picture(root: &Path, relative: &Path) -> Option<Picture> {
-    use base64::Engine as _;
-    use dure_hub_protocol::conversation::MAX_CONVERSATION_IMAGE_BYTES;
-    use dure_hub_protocol::prompt_image::{MAX_PROMPT_IMAGE_PIXELS, PromptImageType};
-    use std::io::Read;
-
-    let file = dure_private_files::open_owned_file_under(root, relative).ok()?;
-    let mut bytes = Vec::new();
-    file.take(MAX_CONVERSATION_IMAGE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if u64::try_from(bytes.len()).ok()? > MAX_CONVERSATION_IMAGE_BYTES {
-        return None;
-    }
-    let kind = PromptImageType::sniff(&bytes)?;
-    let (width, height) = kind.dimensions(&bytes)?;
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels == 0 || pixels > MAX_PROMPT_IMAGE_PIXELS {
-        return None;
-    }
-    Some((
-        kind.media_type(),
-        base64::engine::general_purpose::STANDARD.encode(&bytes),
-    ))
-}
-
-/// Only Unix opens a file by descriptor this way; elsewhere no attached
-/// picture is read, and none is named (`LocalConversations`).
-#[cfg(not(unix))]
-fn read_attached_picture(_root: &Path, _relative: &Path) -> Option<Picture> {
-    None
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -128,7 +88,6 @@ mod tests {
     use dure_provider_profile::transcript::prompt_attachments::prompt_with_attachments;
     use std::cell::Cell;
     use std::fs;
-    use std::os::unix::fs::symlink;
 
     fn key(record: u64) -> RecordKey {
         RecordKey {
@@ -222,78 +181,5 @@ mod tests {
         let root = base.path().join("chat-attachments");
         fs::create_dir_all(root.join("phone-1")).unwrap();
         (base, root)
-    }
-
-    #[test]
-    fn reads_a_picture_by_the_type_its_bytes_show() {
-        let (_base, root) = folder();
-        // A name that says JPEG over PNG bytes: the bytes decide.
-        fs::write(
-            root.join("phone-1/0-image.jpg"),
-            test_pictures::png(640, 480),
-        )
-        .unwrap();
-        let (media_type, data) =
-            read_attached_picture(&root, Path::new("phone-1/0-image.jpg")).expect("a picture");
-        assert_eq!(media_type, "image/png");
-        assert!(!data.is_empty());
-    }
-
-    #[test]
-    fn reads_nothing_that_is_no_picture_or_past_its_limits() {
-        let (_base, root) = folder();
-        fs::write(root.join("phone-1/notes.png"), b"just words").unwrap();
-        // The header claims more than 40 million pixels: refused unread.
-        fs::write(
-            root.join("phone-1/bomb.png"),
-            test_pictures::png(10_000, 4_001),
-        )
-        .unwrap();
-        let mut over = test_pictures::png(16, 16);
-        over.resize(
-            usize::try_from(dure_hub_protocol::conversation::MAX_CONVERSATION_IMAGE_BYTES).unwrap()
-                + 1,
-            0,
-        );
-        fs::write(root.join("phone-1/large.png"), over).unwrap();
-        fs::write(root.join("phone-1/empty.png"), test_pictures::png(0, 10)).unwrap();
-        for name in [
-            "notes.png",
-            "bomb.png",
-            "large.png",
-            "empty.png",
-            "missing.png",
-        ] {
-            assert_eq!(
-                read_attached_picture(&root, &Path::new("phone-1").join(name)),
-                None,
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn reads_nothing_through_a_link_swapped_in_mid_path() {
-        let (base, root) = folder();
-        let elsewhere = base.path().join("elsewhere");
-        fs::create_dir_all(elsewhere.join("inner")).unwrap();
-        fs::write(
-            elsewhere.join("inner/0-image.png"),
-            test_pictures::png(8, 8),
-        )
-        .unwrap();
-        symlink(&elsewhere, root.join("phone-2")).unwrap();
-        assert_eq!(
-            read_attached_picture(&root, Path::new("phone-2/inner/0-image.png")),
-            None
-        );
-        // Nor through one that stays inside the folder.
-        fs::write(root.join("phone-1/0-image.png"), test_pictures::png(8, 8)).unwrap();
-        symlink("phone-1", root.join("phone-3")).unwrap();
-        assert!(read_attached_picture(&root, Path::new("phone-1/0-image.png")).is_some());
-        assert_eq!(
-            read_attached_picture(&root, Path::new("phone-3/0-image.png")),
-            None
-        );
     }
 }

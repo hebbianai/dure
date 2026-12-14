@@ -159,6 +159,7 @@ function harness(overrides: Partial<ChatAlertPorts> = {}) {
 		readPeople: vi.fn(),
 		workspace: (organization: string) => states.get(organization),
 		keep: vi.fn(),
+		withdraw: vi.fn(),
 		now: () => Date.now(),
 		...overrides,
 	};
@@ -817,5 +818,113 @@ describe("createChatAlertNotifier", () => {
 		notifier.catchUp("studio", [candidate(9)], none, new Map());
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
 		expect(sent.map((notice) => notice.body)).toEqual(["message 9"]);
+	});
+
+	it("withdraws a delivered alert once its message is deleted, taken down, edited or purged", async () => {
+		const { notifier, ports } = harness();
+		const first = applied(
+			workspace(),
+			posted(message(1), message(2), message(3)),
+		);
+		notifier.observe(first);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		const second = applied(first.after, [
+			{ event: "deleted", message: message(1, { deletedAtMs: 9, body: "" }) },
+			{
+				event: "edited",
+				message: message(2, { body: "fixed", editedAtMs: 9 }),
+			},
+		]);
+		notifier.observe(second);
+		expect(ports.withdraw).toHaveBeenLastCalledWith([
+			'team:["studio","dm-ray",1]',
+			'team:["studio","dm-ray",2]',
+		]);
+		const third = applied(second.after, [
+			{
+				event: "edited",
+				message: message(3, { shownAs: "removed", body: "" }),
+			},
+		]);
+		notifier.observe(third);
+		expect(ports.withdraw).toHaveBeenLastCalledWith([
+			'team:["studio","dm-ray",3]',
+		]);
+		// Each goes once.
+		notifier.observe(
+			applied(third.after, [
+				{ event: "purged", conversation: "dm-ray", through: 3 },
+			]),
+		);
+		expect(ports.withdraw).toHaveBeenCalledTimes(2);
+	});
+
+	it("withdraws a summary of one conversation when its newest message changes, and never a count of several", async () => {
+		const { notifier, ports } = harness();
+		const first = applied(
+			workspace(),
+			posted(message(1), message(2), message(3), message(4)),
+		);
+		notifier.observe(first);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		// An older one of the summary: what it shows is still so.
+		const second = applied(first.after, [
+			{ event: "deleted", message: message(2, { deletedAtMs: 9, body: "" }) },
+		]);
+		notifier.observe(second);
+		expect(ports.withdraw).not.toHaveBeenCalled();
+		notifier.observe(
+			applied(second.after, [
+				{ event: "purged", conversation: "dm-ray", through: 4 },
+			]),
+		);
+		expect(ports.withdraw).toHaveBeenLastCalledWith([
+			'team-summary:["studio","dm-ray",4]',
+		]);
+		// Several conversations: a count, which shows no message.
+		const several = applied(
+			listing(4),
+			posted(
+				message(5),
+				message(6),
+				message(7, { conversation: "design", mentions: ["mina"] }),
+				message(8, { conversation: "design", mentions: ["mina"] }),
+			),
+		);
+		notifier.observe(several);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		// Not even the message it is named by and opens.
+		notifier.observe(
+			applied(several.after, [
+				{
+					event: "deleted",
+					message: message(8, {
+						conversation: "design",
+						deletedAtMs: 9,
+						body: "",
+					}),
+				},
+			]),
+		);
+		expect(ports.withdraw).toHaveBeenCalledTimes(1);
+	});
+
+	it("withdraws only for the workspace whose message changed", async () => {
+		const { notifier, ports } = harness();
+		const first = applied(workspace(), posted(message(1)));
+		notifier.observe(first);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		const lab = withAnswer(
+			emptyWorkspace({ id: "lab", principal: "mina" }),
+			{ answer: "conversations", items: [] },
+			{ read: "conversations", replace: true },
+		);
+		notifier.observe({
+			...applied(lab, [
+				{ event: "deleted", message: message(1, { deletedAtMs: 9, body: "" }) },
+			]),
+			organization: "lab",
+		});
+		expect(ports.withdraw).not.toHaveBeenCalled();
 	});
 });

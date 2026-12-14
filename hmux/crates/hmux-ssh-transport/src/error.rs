@@ -94,8 +94,12 @@ impl fmt::Display for SshTransportError {
             } => {
                 write!(
                     formatter,
-                    "{target} offered an SSH host key that is not trusted for it ({fingerprint})"
+                    "{target} offered an SSH host key that is not trusted for it"
                 )?;
+                // Left out where the client could not keep a record of it.
+                if !fingerprint.is_empty() {
+                    write!(formatter, " ({fingerprint})")?;
+                }
                 match advice {
                     Some(advice) => write!(formatter, ". {advice}"),
                     None => Ok(()),

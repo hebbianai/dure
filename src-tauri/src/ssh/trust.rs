@@ -3,20 +3,29 @@
 //! `dure client host add` reports it with a new Host, and `dure profiles add`
 //! pins the keys it lists. Both ask the app, so they get the answer every
 //! connection to the Host gets: where OpenSSH sends it, and the keys OpenSSH
-//! trusts for it there ([`Local::locate`]). Nothing here trusts or stores a
-//! key, and nothing logs in to the Host. A Host behind a jump host is reached
-//! through it, which logs in to the jump host as every connection does.
+//! trusts for it there ([`Local::locate`]). Nothing logs in to the Host. A
+//! Host behind a jump host is reached through it, which logs in to the jump
+//! host as every connection does.
 //!
 //! What an answer says is written here: text a route's proxy printed travels
 //! apart from it, as `detail`, and a changed key comes with no command, since
 //! only whoever runs the server can say what to do about it.
+//!
+//! Only one thing here stores a key: a fingerprint given on the command line
+//! that the server's key matches, for a first key only, in Dure's own
+//! known_hosts ([`super::accepted`]). What every answer printed or trusted is
+//! kept for that rule.
 
+use super::accepted::{is_sha256_fingerprint, AcceptedLine, Said, Via};
 use super::known_hosts;
 use super::refusal::{rejected, HostRefusal};
-use super::route::{open_stream, saved_host, Local, Located};
+use super::route::{
+    asked_key_types, open_stream, open_stream_for_type, saved_host, Local, Located,
+};
 use super::SESSION_TIMEOUT_MS;
 use hmux_ssh_transport::{
-    trusted_keys, HostKey, RejectedKey, SavedHost, ShownKey, SshEndpoint, Untrusted,
+    superseded_in_dure, trusted_keys, HostKey, KnownHost, RejectedKey, RouteProcess, SavedHost,
+    ShownKey, SshEndpoint, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -34,6 +43,9 @@ pub(crate) struct KeyQuestion {
     auth: String,
     ssh_config_alias: Option<String>,
     known_hosts_name: Option<String>,
+    /// The Host's ID, written beside a key accepted for it.
+    #[serde(default)]
+    host_id: Option<String>,
 }
 
 impl KeyQuestion {
@@ -145,6 +157,75 @@ impl KeyCheck {
     fn unchecked(advice: String, detail: Option<String>) -> Self {
         Self::Unchecked { advice, detail }
     }
+
+    /// What this answer says about the Host's name, to keep.
+    fn said(&self) -> Option<Said<'_>> {
+        match self {
+            Self::Known { fingerprint, .. } => Some(Said::Trusted(std::slice::from_ref(fingerprint))),
+            Self::Unknown {
+                fingerprint: Some(fingerprint),
+                ..
+            } => Some(Said::Shown(fingerprint)),
+            Self::Changed { fingerprint, .. } => Some(Said::Changed(fingerprint)),
+            Self::Unknown { .. } | Self::Unchecked { .. } => None,
+        }
+    }
+}
+
+/// A key check for a fingerprint given on the command line, and what became
+/// of that fingerprint.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct GivenKeyCheck {
+    #[serde(flatten)]
+    check: KeyCheck,
+    given: Given,
+}
+
+/// What became of a fingerprint given on the command line.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Given {
+    fingerprint: String,
+    outcome: GivenOutcome,
+    /// The sentence to pass on, in Dure's words.
+    advice: String,
+    /// When the key was accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+}
+
+/// Only `accepted` stores a key.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum GivenOutcome {
+    /// The server's key matched, and Dure trusts it now.
+    Accepted,
+    /// The server's key matched one trusted already. Nothing was added.
+    AlreadyTrusted,
+    /// The server showed another key.
+    Mismatch,
+    /// Dure had seen the name, or printed that fingerprint, before it was
+    /// given.
+    ShownBefore,
+    /// A key was trusted or reported changed for the name before.
+    Replaced,
+    /// The Host's key is not one nothing is on file for.
+    NotUnknown,
+    /// Dure could not keep it.
+    Refused,
+}
+
+/// What a check saw: where the Host goes, and the key its server showed.
+struct Seen {
+    located: Located,
+    key: HostKey,
+    asked: Vec<&'static str>,
+}
+
+/// A check, and what it saw where it got that far.
+struct Inspected {
+    check: KeyCheck,
+    seen: Option<Seen>,
 }
 
 impl Local {
@@ -162,10 +243,25 @@ impl Local {
                 }
             }
         };
+        self.retire_superseded(&located.known_host);
         match trusted_on_file(&located) {
-            Ok(keys) => TrustedKeys::Trusted {
-                keys: keys.into_iter().map(TrustedKey::from).collect(),
-            },
+            Ok(keys) => {
+                let fingerprints = keys.iter().map(|key| key.fingerprint.clone()).collect::<Vec<_>>();
+                // Never printed without a record of them.
+                if !self.remember(&located.known_host.entry, Said::Trusted(&fingerprints)) {
+                    return TrustedKeys::Untrusted {
+                        advice: format!(
+                            "Dure could not keep a record of the keys trusted for {}, so none are \
+                             given.",
+                            located.known_host.entry
+                        ),
+                        refusal: None,
+                    };
+                }
+                TrustedKeys::Trusted {
+                    keys: keys.into_iter().map(TrustedKey::from).collect(),
+                }
+            }
             Err(why) => TrustedKeys::Untrusted {
                 advice: format!("{}.", known_hosts::reason(&located.known_host, false, &why)),
                 refusal: Some(known_hosts::untrusted(&located.known_host, false, &why)),
@@ -176,50 +272,314 @@ impl Local {
     /// The key the Host's server shows now, read by a handshake that ends
     /// before anything logs in, and whether it is trusted.
     pub(crate) fn check_key(&self, question: &KeyQuestion) -> KeyCheck {
+        let Inspected { check, seen } = self.inspect(question);
+        match (&seen, check.said()) {
+            // Never printed without a record of it.
+            (Some(seen), Some(said)) if !self.remember(seen.name(), said) => KeyCheck::unchecked(
+                format!(
+                    "Dure could not keep a record of the key {} showed, so it is not shown.",
+                    question.name()
+                ),
+                None,
+            ),
+            _ => check,
+        }
+    }
+
+    /// [`Self::check_key`], then the key the server showed is trusted from now
+    /// on where it matches `given` and is a first key for its name: nothing is
+    /// on file for it, nothing was trusted or reported changed for it before,
+    /// and Dure has not printed `given` for it before it was given.
+    pub(crate) fn check_given_key(&self, question: &KeyQuestion, given: &str) -> GivenKeyCheck {
+        // Within the app's budget for the request, with room to answer.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        let Inspected { check, seen } = self.inspect(question);
+        let Some(seen) = seen else {
+            return given_answer(check, given, GivenOutcome::NotUnknown, None, None);
+        };
+        let Some(keys) = &self.dure_keys else {
+            return given_answer(check, given, GivenOutcome::Refused, None, Some(seen.name()));
+        };
+        // The server shows one key of its own choosing; the one given may be
+        // another of its types.
+        // Not where the answer is a refusal whatever the server shows.
+        let refused_anyway = keys.lock().and_then(|locked| locked.record()).map_or(true, |record| {
+            !record.started()
+                || record.seen(seen.name())
+                || record.printed(given)
+                || record.of(seen.name()).replaces()
+        });
+        let (check, seen, also_read) = match &check {
+            KeyCheck::Unknown { .. } if seen.key.fingerprint != given && !refused_anyway => {
+                self.key_of_another_type(question, given, check, seen, deadline)
+            }
+            _ => (check, seen, Vec::new()),
+        };
+        let taken = keys
+            .lock()
+            .and_then(|locked| self.take_given(&locked, check, &seen, &also_read, question, given));
+        match taken {
+            Ok(answer) => answer,
+            Err(failure) => {
+                // Where Dure keeps its files is not for an agent to act on.
+                eprintln!("[ssh] a key given for {} was not kept: {failure}", seen.name());
+                let unchecked = KeyCheck::unchecked(
+                    format!("Dure could not keep the key of {}.", question.name()),
+                    None,
+                );
+                given_answer(unchecked, given, GivenOutcome::Refused, None, Some(seen.name()))
+            }
+        }
+    }
+
+    /// The rest of [`Self::check_given_key`], under the lock: the record and
+    /// both files are read again here, so nothing another writer did since the
+    /// check is missed.
+    fn take_given(
+        &self,
+        locked: &super::accepted::Locked<'_>,
+        check: KeyCheck,
+        seen: &Seen,
+        also_read: &[String],
+        question: &KeyQuestion,
+        given: &str,
+    ) -> Result<GivenKeyCheck, String> {
+        let name = seen.name();
+        let mut record = locked.record()?;
+        if !record.started() {
+            let mut answer = given_answer(check, given, GivenOutcome::Refused, None, Some(name));
+            answer.given.advice = "Dure has not yet read the SSH hosts it knew before this \
+                version, so nothing was trusted. Try again in a moment, or after restarting the \
+                app if this stays."
+                .to_string();
+            return Ok(answer);
+        }
+        let before = record.of(name);
+        // Never checked, connected to, refused or printed on this install, and
+        // the fingerprint never printed for any name.
+        let new_to_dure = !record.seen(name) && !record.printed(given);
+        let shown = &seen.key.fingerprint;
+        if let Some(said) = check.said() {
+            locked.keep(&mut record, name, said)?;
+        }
+        for read in also_read {
+            locked.keep(&mut record, name, Said::Shown(read))?;
+        }
+        // The record's reasons come first: they hold whatever key is shown.
+        let outcome = match &check {
+            KeyCheck::Known { fingerprint, .. } if fingerprint == given => GivenOutcome::AlreadyTrusted,
+            KeyCheck::Known { .. } => GivenOutcome::Mismatch,
+            KeyCheck::Unknown { .. } if before.replaces() => GivenOutcome::Replaced,
+            KeyCheck::Unknown { .. } if !new_to_dure => GivenOutcome::ShownBefore,
+            KeyCheck::Unknown { .. } if shown != given => GivenOutcome::Mismatch,
+            KeyCheck::Unknown { .. } => GivenOutcome::Accepted,
+            _ => GivenOutcome::NotUnknown,
+        };
+        if outcome != GivenOutcome::Accepted {
+            return Ok(given_answer(check, given, outcome, None, Some(name)));
+        }
+        // As the check would read it now, with the files as they are.
+        let now = recheck(seen);
+        if !matches!(now, KeyCheck::Unknown { .. }) {
+            if let Some(said) = now.said() {
+                locked.keep(&mut record, name, said)?;
+            }
+            let outcome = match &now {
+                KeyCheck::Known { .. } => GivenOutcome::AlreadyTrusted,
+                _ => GivenOutcome::NotUnknown,
+            };
+            return Ok(given_answer(now, given, outcome, None, Some(name)));
+        }
+        let at = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let line = match AcceptedLine::new(
+            name,
+            &seen.key.key_type,
+            &seen.key.blob,
+            given,
+            Via::Fingerprint,
+            &at,
+            question.host_id.as_deref(),
+        ) {
+            Ok(line) => line,
+            Err(failure) => {
+                let mut answer = given_answer(now, given, GivenOutcome::Refused, None, Some(name));
+                answer.given.advice = format!("{failure}, so nothing was trusted.");
+                return Ok(answer);
+            }
+        };
+        // Kept as trusted first, so a failure from here on errs closed.
+        locked.keep(&mut record, name, Said::Trusted(&[given.to_string()]))?;
+        let before = locked.add_line(&line)?;
+        // Read back as every connection reads it, or taken out again.
+        let read_back = trusted_on_file(&seen.located)
+            .is_ok_and(|keys| keys.iter().any(|key| key.fingerprint == given));
+        if !read_back {
+            if let Err(failure) = locked.restore(&before) {
+                // Never answered while the line stays: take out every line under
+                // the name, which counted for nothing before.
+                locked.retire(name).map_err(|again| format!("{failure}; then {again}"))?;
+            }
+            return Err(format!(
+                "the key for {name} was written to Dure's known_hosts but does not read back as trusted"
+            ));
+        }
+        let known = KeyCheck::Known {
+            fingerprint: seen.key.fingerprint.clone(),
+            key_type: seen.key.key_type.clone(),
+        };
+        Ok(given_answer(known, given, GivenOutcome::Accepted, Some(at), Some(name)))
+    }
+
+    /// Keeps what an answer said about `name`, and answers whether it did. An
+    /// answer whose fingerprints were not kept doesn't print them. A process
+    /// that keeps no record (no Dure home) takes no fingerprint either.
+    pub(super) fn remember(&self, name: &str, said: Said<'_>) -> bool {
+        let Some(keys) = &self.dure_keys else {
+            return true;
+        };
+        match keys.remember(name, said) {
+            Ok(()) => true,
+            Err(failure) => {
+                eprintln!("[ssh] Dure's SSH key record was not updated: {failure}");
+                false
+            }
+        }
+    }
+
+    /// Takes a key a person accepted in Dure out of its file once the person's
+    /// own files hold a key for the name: it never fills a gap again when
+    /// theirs goes. It stays in the record as trusted.
+    pub(super) fn retire_superseded(&self, known_host: &KnownHost) {
+        let Some(keys) = &self.dure_keys else {
+            return;
+        };
+        if !superseded_in_dure(known_host).unwrap_or(false) {
+            return;
+        }
+        let retired = keys.lock().and_then(|locked| {
+            // Again under the lock, with the files as they are now.
+            match superseded_in_dure(known_host) {
+                Ok(true) => locked.retire(&known_host.entry),
+                _ => Ok(false),
+            }
+        });
+        if let Err(failure) = retired {
+            eprintln!("[ssh] a key Dure kept for {} was not retired: {failure}", known_host.entry);
+        }
+    }
+
+    /// The check of a key of another type than the one `seen` read, where that
+    /// one isn't `given`: each type this client can ask for is asked for alone,
+    /// through the route again, within a bound. Answers the key that is
+    /// `given`, or `check` as it was with the fingerprints of the others read.
+    fn key_of_another_type(
+        &self,
+        question: &KeyQuestion,
+        given: &str,
+        check: KeyCheck,
+        seen: Seen,
+        deadline: std::time::Instant,
+    ) -> (KeyCheck, Seen, Vec<String>) {
+        let endpoint = question.endpoint();
+        let saved = question.saved(&endpoint);
+        let mut also_read = Vec::new();
+        for key_type in asked_key_types() {
+            // Each step takes what is left, and none starts with too little.
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left < std::time::Duration::from_secs(2) {
+                break;
+            }
+            if key_type == seen.key.key_type {
+                continue;
+            }
+            let alias = question.ssh_config_alias.as_deref();
+            let Ok(mut located) = self.locate_within(saved, alias, left) else {
+                break;
+            };
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let opened = |session: &mut Session, located: &mut Located| {
+                open_stream_for_type(session, &mut located.destination, key_type, left)
+            };
+            let Ok((key, asked)) = read_key(&mut located, opened, deadline) else {
+                continue;
+            };
+            if key.fingerprint != given {
+                also_read.push(key.fingerprint);
+                continue;
+            }
+            let trusted = trusted_on_file(&located).unwrap_or_default();
+            let check = if trusted.contains(&key) {
+                KeyCheck::Known {
+                    fingerprint: key.fingerprint.clone(),
+                    key_type: key.key_type.clone(),
+                }
+            } else {
+                let case =
+                    RejectedKey::of(&located.known_host, &ShownKey::from(key.clone()), &asked);
+                classify(case, key.clone(), &located.known_host.entry)
+            };
+            return (check, Seen { located, key, asked }, Vec::new());
+        }
+        (check, seen, also_read)
+    }
+
+    /// [`Self::check_key`], keeping what it saw.
+    fn inspect(&self, question: &KeyQuestion) -> Inspected {
+        let unseen = |check| Inspected { check, seen: None };
         let endpoint = question.endpoint();
         let saved = question.saved(&endpoint);
         let alias = question.ssh_config_alias.as_deref();
         let mut located = match self.locate(saved, alias) {
             Ok(located) => located,
             Err(failure) => {
-                return KeyCheck::unchecked(
+                return unseen(KeyCheck::unchecked(
                     format!(
                         "Dure could not follow the SSH configuration of {} to its server.",
                         question.name()
                     ),
                     Some(uncoded(failure)),
-                )
+                ))
             }
         };
         if let Some(check) = self.stopped_at_jump_host(question, &located) {
-            return check;
+            return unseen(check);
         }
+        self.retire_superseded(&located.known_host);
         let trusted = trusted_on_file(&located).unwrap_or_default();
         let known_types = trusted.iter().map(|key| key.key_type.clone()).collect::<Vec<_>>();
         let (key, asked) = match shown_key(&mut located, &known_types) {
             Ok(shown) => shown,
             Err(detail) => {
-                return KeyCheck::unchecked(
+                return unseen(KeyCheck::unchecked(
                     format!(
                         "{} could not be reached, so its host key was not read.",
                         question.name()
                     ),
                     detail,
-                )
+                ))
             }
         };
-        if trusted.contains(&key) {
-            return KeyCheck::Known {
-                fingerprint: key.fingerprint,
-                key_type: key.key_type,
-            };
-        }
-        if let (Some(_), Some(alias)) = (&located.same_machine, alias) {
+        let check = if trusted.contains(&key) {
+            KeyCheck::Known {
+                fingerprint: key.fingerprint.clone(),
+                key_type: key.key_type.clone(),
+            }
+        } else if let (Some(_), Some(alias)) = (&located.same_machine, alias) {
             let advice = located.destination.moved(alias, saved).to_string();
-            return changed(key, ChangeReason::Moved, advice);
+            changed(key.clone(), ChangeReason::Moved, advice)
+        } else {
+            let case = RejectedKey::of(&located.known_host, &ShownKey::from(key.clone()), &asked);
+            classify(case, key.clone(), &located.known_host.entry)
+        };
+        Inspected {
+            check,
+            seen: Some(Seen {
+                located,
+                key,
+                asked,
+            }),
         }
-        let case = RejectedKey::of(&located.known_host, &ShownKey::from(key.clone()), &asked);
-        classify(case, key, &located.known_host.entry)
     }
 
     /// The check of the Host when a jump host `ssh` would not pass stops it
@@ -238,7 +598,11 @@ impl Local {
                 ))
             }
         };
-        let advice = format!("{}.", known_hosts::reason(&jump_host, true, &why));
+        let advice = format!(
+            "{}.{}",
+            known_hosts::reason(&jump_host, true, &why),
+            self.jump_host_note(&jump_host)
+        );
         Some(match why {
             Untrusted::Unreadable(_) | Untrusted::Revoked => KeyCheck::unchecked(advice, None),
             _ => {
@@ -265,6 +629,86 @@ fn trusted_on_file(located: &Located) -> Result<Vec<HostKey>, Untrusted> {
     Ok(keys)
 }
 
+impl Seen {
+    /// The known_hosts name the Host's key is looked up under.
+    fn name(&self) -> &str {
+        &self.located.known_host.entry
+    }
+}
+
+/// What the check would answer for the key `seen` saw, with the files as
+/// they are now.
+fn recheck(seen: &Seen) -> KeyCheck {
+    let key = seen.key.clone();
+    match trusted_on_file(&seen.located) {
+        Ok(trusted) if trusted.contains(&key) => KeyCheck::Known {
+            fingerprint: key.fingerprint,
+            key_type: key.key_type,
+        },
+        _ => {
+            let case = RejectedKey::of(&seen.located.known_host, &ShownKey::from(key.clone()), &seen.asked);
+            classify(case, key, seen.name())
+        }
+    }
+}
+
+/// `check` with what became of `given`, in Dure's words.
+fn given_answer(
+    check: KeyCheck,
+    given: &str,
+    outcome: GivenOutcome,
+    at: Option<String>,
+    name: Option<&str>,
+) -> GivenKeyCheck {
+    let name = name.unwrap_or("the Host");
+    let advice = match outcome {
+        GivenOutcome::Accepted => format!(
+            "Dure's connections and backend profiles trust this key for {name} now. It is kept \
+             in Dure's own known_hosts, not in ~/.ssh; pairing a phone doesn't read it yet."
+        ),
+        GivenOutcome::AlreadyTrusted => {
+            format!("That key is trusted for {name} already, so nothing was added.")
+        }
+        GivenOutcome::Mismatch => format!(
+            "{name} showed a key whose fingerprint is not the one given, so nothing was trusted. \
+             Check the fingerprint with whoever runs the server. One that Dure printed is never \
+             taken."
+        ),
+        GivenOutcome::ShownBefore => format!(
+            "Dure had seen {name} or that fingerprint before it was given, so it can't stand for \
+             one a person checked, and nothing was trusted. A fingerprint is taken only for a \
+             host Dure has never checked, connected to or shown. A person checks and accepts the \
+             key."
+        ),
+        GivenOutcome::Replaced => format!(
+            "Another key was trusted or reported for {name} before, so a new key there is never \
+             taken from a fingerprint, and nothing was trusted. Ask whoever runs the server \
+             whether its key changed; a person accepts the new key."
+        ),
+        GivenOutcome::NotUnknown => match &check {
+            KeyCheck::Unchecked { .. } => {
+                "The server's key could not be checked, so nothing was trusted.".to_string()
+            }
+            KeyCheck::Unknown { .. } => "A fingerprint stands only for the Host's own server, \
+                 not for a jump host on the way, so nothing was trusted."
+                .to_string(),
+            _ => "A fingerprint is taken only for a server key that nothing on file says \
+                 anything about, so nothing was trusted."
+                .to_string(),
+        },
+        GivenOutcome::Refused => format!("Dure could not keep the key of {name}, so nothing was trusted."),
+    };
+    GivenKeyCheck {
+        check,
+        given: Given {
+            fingerprint: given.to_string(),
+            outcome,
+            advice,
+            at,
+        },
+    }
+}
+
 /// The key the server shows, asked for the types on file first as a
 /// connection asks, and the algorithms asked for. The session ends after the
 /// key exchange, before any authentication. A failure says nothing of a direct
@@ -274,12 +718,32 @@ fn shown_key(
     located: &mut Located,
     known_types: &[String],
 ) -> Result<(HostKey, Vec<&'static str>), Option<String>> {
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(u64::from(SESSION_TIMEOUT_MS));
+    read_key(
+        located,
+        |session, located| open_stream(session, &mut located.destination, known_types),
+        deadline,
+    )
+}
+
+/// The key the server shows on a stream `open` gives the session, read by a
+/// handshake that ends before any authentication, by `deadline`.
+fn read_key(
+    located: &mut Located,
+    open: impl FnOnce(
+        &mut Session,
+        &mut Located,
+    ) -> Result<(Option<RouteProcess>, Vec<&'static str>), String>,
+    deadline: std::time::Instant,
+) -> Result<(HostKey, Vec<&'static str>), Option<String>> {
     let routed = located.destination.proxy().is_some();
     let detail = |failure: String| routed.then_some(failure);
     let mut session = Session::new().map_err(|error| detail(error.to_string()))?;
-    let (proxy, asked) =
-        open_stream(&mut session, &mut located.destination, known_types).map_err(detail)?;
-    session.set_timeout(SESSION_TIMEOUT_MS);
+    let (proxy, asked) = open(&mut session, located).map_err(detail)?;
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let left = u32::try_from(left.as_millis()).unwrap_or(SESSION_TIMEOUT_MS);
+    session.set_timeout(left.clamp(1, SESSION_TIMEOUT_MS));
     let handshake = session.handshake().map_err(|error| {
         let failure = format!("handshake: {error}");
         proxy.as_ref().map_or(failure.clone(), |proxy| proxy.explain(failure))
@@ -375,4 +839,27 @@ pub(crate) async fn ssh_host_key_check(question: KeyQuestion) -> Result<KeyCheck
     tauri::async_runtime::spawn_blocking(move || Local::of_user().check_key(&question))
         .await
         .map_err(|error| format!("ssh_host_key_check_task_failed: {error}"))
+}
+
+/// What a Host's server shows, and the key trusted from now on where it
+/// matches `fingerprint` as a first key, for `dure client host add
+/// --fingerprint` and `dure client host key --fingerprint`. Nothing else
+/// accepts a key.
+#[tauri::command]
+pub(crate) async fn ssh_host_key_given(
+    question: KeyQuestion,
+    fingerprint: String,
+) -> Result<GivenKeyCheck, String> {
+    if !is_sha256_fingerprint(&fingerprint) {
+        return Err(
+            "ssh_host_fingerprint_invalid: give the key's SHA256 fingerprint as `ssh-keygen -l` \
+             prints it, SHA256: and 43 characters"
+                .to_string(),
+        );
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        Local::of_user().check_given_key(&question, &fingerprint)
+    })
+    .await
+    .map_err(|error| format!("ssh_host_key_given_task_failed: {error}"))
 }

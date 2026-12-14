@@ -60,8 +60,15 @@ export function TeamHostNotice({ organization }: { organization: TeamChannelsSna
 			{!organization.restored && organization.membershipConflict && (
 				<TeamStrip slot="team-host-members">{t(owner ? "team.host.membersOwner" : "team.host.members")}</TeamStrip>
 			)}
-			{organization.leftOut && (
-				<TeamStrip slot="team-host-left-out">{t(owner ? "team.host.leftOutOwner" : "team.host.leftOut")}</TeamStrip>
+			{(organization.leftOut || organization.unchecked) && (
+				<TeamStrip slot="team-host-left-out">
+					{organization.leftOut && (
+						<span className="block">{t(owner ? "team.host.leftOutOwner" : "team.host.leftOut")}</span>
+					)}
+					{organization.unchecked && (
+						<span className={cn("block", organization.leftOut && "mt-1")}>{t("team.host.unchecked")}</span>
+					)}
+				</TeamStrip>
 			)}
 		</>
 	);

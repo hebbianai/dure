@@ -64,6 +64,10 @@ interface TeamOrganization {
 	/** Some conversations are not listed, because the host tells of them as
 	 * another place than this app remembers. */
 	leftOut?: true;
+	/** Some direct conversations are not listed, because nothing in them could
+	 * be checked: no message there verified, and the person did not open
+	 * them (D0 8.3). */
+	unchecked?: true;
 	/** The host was put back from an older copy, and this app has something
 	 * to tell of it. */
 	restored?: TeamRestored;

@@ -166,6 +166,12 @@ export type TeamAnswer =
 			items: readonly Omit<TeamListedConversation, "granted" | "key">[];
 			next?: ConversationId;
 			checked?: TeamChecked;
+			/** Direct conversations the app has no ground for that hold
+			 * messages of which none verified: not among the items (D0 8.3). */
+			unchecked?: readonly ConversationId[];
+			/** Direct conversations without a ground the app did not read
+			 * this time: a later list read does. */
+			unasked?: number;
 	  }
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
@@ -457,11 +463,14 @@ export function readShown(value: unknown): TeamAnswer | TeamRefused {
 		case "conversations": {
 			if (!body) return UNREADABLE;
 			const checked = readChecked(body, each(body.conflicting, readConflicting));
+			const unchecked = each(body.unchecked, (id) => (text(id) ? id : undefined));
 			return {
 				answer: "conversations",
 				items: each(body.items, readListed),
 				...(text(body.next) ? { next: body.next } : {}),
 				...(checked ? { checked } : {}),
+				...(unchecked.length ? { unchecked } : {}),
+				...(count(body.unasked) && body.unasked > 0 ? { unasked: body.unasked } : {}),
 			};
 		}
 		case "messages": {

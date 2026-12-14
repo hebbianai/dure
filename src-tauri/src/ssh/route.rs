@@ -7,11 +7,12 @@
 //! to the fingerprints the request carries, or, when it carries none, to the
 //! keys OpenSSH trusts for it (`super::known_hosts`).
 
+use super::accepted::{DureKeys, Said};
 use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, Destination, HostKey, KnownHost, OpenSsh, Place, RejectedKey,
-    RouteProcess, SavedHost, ShownKey, SshEndpoint, SshTransportError, Untrusted,
+    ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, OpenSsh, Place,
+    RejectedKey, RouteProcess, SavedHost, ShownKey, SshEndpoint, SshTransportError, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -50,6 +51,9 @@ pub(crate) fn saved_host<'a>(
 /// The OpenSSH client a connection is resolved and pinned with.
 pub(crate) struct Local {
     pub(crate) openssh: OpenSsh,
+    /// Where keys a person accepted in Dure are kept, and what Dure said about
+    /// each name. The client above reads the keys.
+    pub(crate) dure_keys: Option<DureKeys>,
 }
 
 /// Where a Host goes now.
@@ -63,9 +67,16 @@ pub(super) struct Located {
 
 impl Local {
     pub(crate) fn of_user() -> Self {
-        Self {
-            openssh: OpenSsh::of_user(),
-        }
+        Self::with(OpenSsh::of_user(), DureKeys::of_user())
+    }
+
+    /// `openssh`, also trusting the keys `dure_keys` keeps.
+    pub(crate) fn with(openssh: OpenSsh, dure_keys: Option<DureKeys>) -> Self {
+        let openssh = match &dure_keys {
+            Some(keys) => openssh.with_accepted_keys(keys.known_hosts()),
+            None => openssh,
+        };
+        Self { openssh, dure_keys }
     }
 
     /// Where a Host goes, and where OpenSSH trusts its key. An alias that
@@ -77,9 +88,19 @@ impl Local {
         saved: SavedHost<'_>,
         ssh_config_alias: Option<&str>,
     ) -> Result<Located, String> {
+        self.locate_within(saved, ssh_config_alias, CONNECT_TIMEOUT)
+    }
+
+    /// [`Self::locate`] with `ssh -G` answering within `limit`.
+    pub(super) fn locate_within(
+        &self,
+        saved: SavedHost<'_>,
+        ssh_config_alias: Option<&str>,
+        limit: Duration,
+    ) -> Result<Located, String> {
         let (destination, known_host) = self
             .openssh
-            .locate(saved, ssh_config_alias, CONNECT_TIMEOUT)
+            .locate(saved, ssh_config_alias, limit.min(CONNECT_TIMEOUT))
             .map_err(|error| error.to_string())?;
         let mut same_machine = None;
         if let Some(alias) = ssh_config_alias.filter(|_| !destination.is_where_saved(saved)) {
@@ -138,11 +159,32 @@ impl Local {
     /// host `ssh` would refuse is named first, with the command that enrols it.
     fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
         if let Some((jump_host, why)) = self.untrusted_jump_host(&located.destination)? {
-            return Err(known_hosts::refusal(&jump_host, true, &why));
+            let refusal = known_hosts::refusal(&jump_host, true, &why);
+            return Err(format!("{refusal}{}", self.jump_host_note(&jump_host)));
         }
-        match &located.same_machine {
-            Some(keys) => Ok(keys.clone()),
-            None => known_hosts::fingerprints(&located.known_host),
+        self.retire_superseded(&located.known_host);
+        let pins = match &located.same_machine {
+            Some(keys) => keys.clone(),
+            None => known_hosts::fingerprints(&located.known_host)?,
+        };
+        // Once trusted for the name, a key that goes from there is never
+        // replaced by a fingerprint from the command line.
+        self.remember(&located.known_host.entry, Said::Trusted(&pins));
+        Ok(pins)
+    }
+
+    /// What a refusal at `jump_host` adds where Dure's file holds a key under
+    /// its name: that key never covers a hop.
+    pub(super) fn jump_host_note(&self, jump_host: &KnownHost) -> &'static str {
+        let kept = self
+            .dure_keys
+            .as_ref()
+            .is_some_and(|keys| filed_in(&jump_host.entry, &keys.known_hosts()));
+        if kept {
+            " A key accepted in Dure doesn't cover a jump host; ssh checks it against your own \
+             known_hosts."
+        } else {
+            ""
         }
     }
 
@@ -206,12 +248,19 @@ impl Attached {
         // The pins may come from a lookup that known_hosts has changed since.
         let shown = HostKey::from_wire(key).map_or_else(ShownKey::default, ShownKey::from);
         let case = RejectedKey::of(&self.known_host, &shown, &self.asked);
+        // Kept before it is printed; left out where it could not be kept.
+        let printed = match &self.known_host.accepted_in_dure {
+            Some(file) if !matches!(case, RejectedKey::OnFile { .. }) => {
+                super::accepted::keep_rejected_key(file, &self.known_host.entry, &fingerprint)
+            }
+            _ => true,
+        };
         if let RejectedKey::Untrusted { known_host, why } = &case {
             return Err(known_hosts::refusal(known_host, false, why));
         }
         let rejected = SshTransportError::HostKeyRejected {
             target: self.target.clone(),
-            fingerprint,
+            fingerprint: if printed { fingerprint } else { String::new() },
             advice: Some(case.advice()),
         };
         Err(format!("ssh host key rejected: {rejected}"))
@@ -248,6 +297,10 @@ pub(super) fn attach(
         None if opts.host_key_fingerprints.is_empty() => local.pins(&located)?,
         None => opts.host_key_fingerprints.clone(),
     };
+    // Pins carried in the request were trusted when they were read, and a
+    // Dure line the person's own files stand in for goes now too.
+    local.remember(&located.known_host.entry, Said::Trusted(&pins));
+    local.retire_superseded(&located.known_host);
     let moved = located.same_machine.as_ref().and(alias);
     let moved = moved.map(|alias| located.destination.moved(alias, saved).to_string());
     let place = alias.map(|alias| located.destination.place(alias));
@@ -286,13 +339,60 @@ pub(super) fn open_stream(
 ) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
     let mut preference = HOST_KEY_PREFERENCE;
     ask_for_known_types_first(&mut preference, known_types);
+    open_asking(session, destination, &preference, CONNECT_TIMEOUT)
+}
+
+/// [`open_stream`] asking only for host keys of `key_type`, such as
+/// `ssh-rsa`. None where this client can't ask for that type.
+pub(super) fn open_stream_for_type(
+    session: &mut Session,
+    destination: &mut Destination,
+    key_type: &str,
+    limit: Duration,
+) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
+    let preference = HOST_KEY_PREFERENCE
+        .into_iter()
+        .filter(|algorithm| algorithm_key_type(algorithm) == key_type)
+        .collect::<Vec<_>>();
+    if preference.is_empty() {
+        return Err(format!("Dure can't ask for a {key_type} host key"));
+    }
+    open_asking(session, destination, &preference, limit.min(CONNECT_TIMEOUT))
+}
+
+/// The key types this client can ask for, in its order.
+pub(super) fn asked_key_types() -> Vec<&'static str> {
+    let mut types = Vec::new();
+    for algorithm in HOST_KEY_PREFERENCE {
+        let key_type = algorithm_key_type(algorithm);
+        if !types.contains(&key_type) {
+            types.push(key_type);
+        }
+    }
+    types
+}
+
+fn algorithm_key_type(algorithm: &'static str) -> &'static str {
+    match algorithm {
+        "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
+        other => other,
+    }
+}
+
+fn open_asking(
+    session: &mut Session,
+    destination: &mut Destination,
+    preference: &[&'static str],
+    dial_limit: Duration,
+) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
     session
         .method_pref(ssh2::MethodType::HostKey, &preference.join(","))
         .map_err(|error| format!("host key preference: {error}"))?;
     // Not every build of the library asks for each of them.
     let supported = session.supported_algs(ssh2::MethodType::HostKey);
     let asked = preference
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|name| supported.as_ref().map_or(true, |names| names.contains(name)))
         .collect();
     let proxy = match destination.open().map_err(|error| error.to_string())? {
@@ -302,7 +402,7 @@ pub(super) fn open_stream(
             Some(process)
         }
         None => {
-            session.set_tcp_stream(dial(&destination.endpoint)?);
+            session.set_tcp_stream(dial(&destination.endpoint, dial_limit)?);
             None
         }
     };
@@ -310,14 +410,14 @@ pub(super) fn open_stream(
 }
 
 /// The first address of the endpoint's name that answers, tried in turn as
-/// `ssh` tries them, all within one limit.
-fn dial(endpoint: &SshEndpoint) -> Result<TcpStream, String> {
+/// `ssh` tries them, all within `limit`.
+fn dial(endpoint: &SshEndpoint, limit: Duration) -> Result<TcpStream, String> {
     use std::net::ToSocketAddrs;
     let SshEndpoint { host, port } = endpoint;
     let addresses = (host.as_str(), *port)
         .to_socket_addrs()
         .map_err(|e| format!("resolve {host}:{port}: {e}"))?;
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let deadline = Instant::now() + limit;
     let mut failure = "no address".to_string();
     for address in addresses {
         let left = deadline.saturating_duration_since(Instant::now());

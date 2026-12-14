@@ -10,8 +10,9 @@ import {
 	type ChatMessagePlace,
 	type UncountedAlerts,
 	chatAlertCandidates,
-	chatAlertNotices,
 	listedAlert,
+	messageChangedIn,
+	shownNotices,
 	unlistedMessages,
 	waitingAlertAfter,
 	waitingMessageAfter,
@@ -38,6 +39,8 @@ export interface ChatAlertPorts {
 	/** Whether this window is the one that sends the app's alerts. */
 	sends(): Promise<boolean>;
 	notify(notice: ChatAlertNotice): Promise<unknown>;
+	/** Takes delivered notifications back, by their event ids. */
+	withdraw?(eventIds: readonly string[]): void;
 	/** The name the membership log this app followed gives the author, or
 	 * nothing while it does not name them. */
 	sender(organization: OrganizationId, author: PrincipalId): string | undefined;
@@ -65,6 +68,8 @@ export const MAX_GATHER_MS = 6_000;
 /** How long an alert waits for its author's name before it is let go: an
  * id is never shown in its place. */
 export const NAME_WAIT_MS = 10_000;
+/** How many delivered notifications it remembers, to withdraw one. */
+const DELIVERED_KEPT = 200;
 /** How many messages it remembers having taken in. */
 const TAKEN_KEPT = 1_000;
 
@@ -100,6 +105,14 @@ export function createChatAlertNotifier(
 	/** Whether this window was last found to send the app's alerts: only
 	 * then does it keep the marks. */
 	let alerting = false;
+	/** The notifications it delivered lately, and the message whose text
+	 * each shows: one is withdrawn once its message changes. */
+	let delivered: {
+		eventId: string;
+		organization: OrganizationId;
+		conversation: string;
+		seq: number;
+	}[] = [];
 	/** A catch-up's alerts, by place: they go out as one. */
 	const together = new Set<string>();
 	/** What the catch-up counted where it did not read. */
@@ -216,10 +229,14 @@ export function createChatAlertNotifier(
 	const notify = (alerts: readonly ChatAlert[]) => {
 		const caught = alerts.filter(inTogether);
 		const notices = [
-			...chatAlertNotices(alerts.filter((alert) => !inTogether(alert))),
-			...chatAlertNotices(caught, { together: true, rest: restOf(caught) }),
+			...shownNotices(alerts.filter((alert) => !inTogether(alert))),
+			...shownNotices(caught, { together: true, rest: restOf(caught) }),
 		];
-		for (const notice of notices) void ports.notify(notice).catch(() => {});
+		for (const { notice, shows } of notices) {
+			void ports.notify(notice).catch(() => {});
+			if (shows) delivered.push({ eventId: notice.eventId, ...shows });
+		}
+		delivered = delivered.slice(-DELIVERED_KEPT);
 	};
 
 	const send = async () => {
@@ -328,6 +345,17 @@ export function createChatAlertNotifier(
 				caughtUp.delete(organization);
 				return;
 			}
+			// A notification whose message was deleted, taken down, purged or
+			// edited since goes: what it shows is no longer what was written.
+			const changed = delivered.filter(
+				(each) =>
+					each.organization === organization &&
+					messageChangedIn(each, batch.watched),
+			);
+			if (changed.length > 0) {
+				delivered = delivered.filter((each) => !changed.includes(each));
+				ports.withdraw?.(changed.map((each) => each.eventId));
+			}
 			// What it brings is decided here, whether it alerts or not. While
 			// the workspace is read again after a gap, the catch-up decides.
 			if (caughtUp.has(organization) && !batch.after.stale)
@@ -428,6 +456,7 @@ export function createChatAlertNotifier(
 			clearTimeout(gathering);
 			clearTimeout(expiring);
 			forget();
+			delivered = [];
 		},
 	};
 }
