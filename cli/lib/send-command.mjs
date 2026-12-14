@@ -571,7 +571,10 @@ export async function runSendCommand(
   // Once that backend took the message, this computer records that the
   // sender wrote there, so that its agents' answers may reach the sender.
   const introduced = async () => {
-    if (client) await introduce({ profileId: named.profile.id, caller: { agentId: client.agentId } });
+    if (!client || await introduce({ profileId: named.profile.id, caller: { agentId: client.agentId } })) return;
+    process.stderr.write(`Sent, but this computer's backend didn't record that ${client.agentId} wrote to ` +
+      `${named.profile.id}: answers from there reach it only while consent there has scope any ` +
+      "(dure profiles messages).\n");
   };
   // Terminal input with an inbox form: no terminal-only option, no provider command.
   opts.trackable = !terminalOnly.length && !command;

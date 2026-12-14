@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
-import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
+import { readMessageTracking, sendTrackedMessage } from "../cli/lib/tracked-message.mjs";
 import { refusal, runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 // `dure send --backend PROFILE`: a tracked message to an Agent that backend's
@@ -55,19 +55,20 @@ const ACCEPTED = { sessionId: "session-term", workspaceId: "workspace-term",
 /** runSendCommand where `--backend` selects `named` (build-box over `f` by
  * default), and this computer's backend names the calling agent `client`. */
 async function command(args, { f = headless(), named = remote(f), environment = {}, client = CLIENT,
-  sendTracked = vi.fn(async () => ACCEPTED) } = {}) {
+  sendTracked = vi.fn(async () => ACCEPTED), introduced = client, requestBackend = f.requestBackend,
+  here = { error: new Error("this computer's backend names no sender here") } } = {}) {
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   const failures = [];
   const c = {
     parseOptions: parseOpts, loadRegistry: vi.fn(() => ({ agents: [] })), resolveAgent: (_registry, query) => query,
     send: vi.fn(), sendExactSession: vi.fn(), sendTracked, sendDelivery: vi.fn(async () => null),
-    targetBackend: vi.fn(async () => ({ error: new Error("this computer's backend names no sender here") })),
-    namedBackend: vi.fn(async () => named), identify: vi.fn(async () => client), introduce: vi.fn(async () => client),
-    requestBackend: f.requestBackend, fail: (message) => failures.push(message), environment,
+    targetBackend: vi.fn(async () => here),
+    namedBackend: vi.fn(async () => named), identify: vi.fn(async () => client), introduce: vi.fn(async () => introduced),
+    requestBackend, fail: (message) => failures.push(message), environment,
   };
   await runSendCommand(args, c);
-  return { ...c, named, failures, f, printed: stdout.mock.calls.join("") };
+  return { ...c, named, failures, f, printed: stdout.mock.calls.join(""), warned: stderr.mock.calls.join("") };
 }
 
 const WORKER = { id: "agent-term", name: "worker",
@@ -222,6 +223,65 @@ describe("dure send --backend from an agent of this computer to a remote backend
       sendTracked: vi.fn(async () => { throw unknown; }) });
     expect(c.failures).toEqual([expect.stringContaining("outcome is unknown")]);
     expect(c.introduce).not.toHaveBeenCalled();
+  });
+
+  it("names the sender by its Run name on this computer when it can't be named as a client", async () => {
+    const f = headless();
+    const here = sendBackend({ runs: [runOf({ agentId: "agent-local", name: "release-lead" })] });
+    const c = await command(["--backend", "build-box", "worker", "hello"], {
+      f, client: null, here: here.backend, environment: { ...CALLER_ENV, DURE_AGENT_ID: "agent-local" },
+      requestBackend: (profile, request) => (profile.id === "build-box" ? f : here).requestBackend(profile, request),
+    });
+    expect(c.failures).toEqual([]);
+    const opts = c.sendTracked.mock.calls[0][2];
+    expect(opts.messageTitle).toBe("[dure send · from release-lead]");
+    expect(opts.messageSender).toEqual({ label: undefined, replaceKey: undefined });
+    expect(here.operations()).toContain("agent_spawn.list");
+    expect(JSON.stringify(f.requests)).not.toContain("agent-local");
+    expect(c.introduce).not.toHaveBeenCalled();
+  });
+
+  it("says so on stderr, and still reports the message, when this computer's backend didn't record the " +
+    "introduction", async () => {
+    const c = await command(["--backend", "build-box", "worker", "hello"], { environment: CALLER_ENV, introduced: null });
+    expect(c.failures).toEqual([]);
+    expect(c.introduce).toHaveBeenCalledTimes(1);
+    expect(c.warned).toContain("Sent, but this computer's backend didn't record that agent-coordinator wrote to " +
+      "build-box: answers from there reach it only while consent there has scope any (dure profiles messages).");
+    expect(c.printed).toContain("Message accepted: message.1");
+  });
+
+  it("carries no Session of this computer in the request the remote backend gets", async () => {
+    const environment = { ...CALLER_ENV, ...scratchHome() };
+    const opened = [];
+    const context = { target: { authority: { workspaceId: "workspace-term" } },
+      coordinatorGrant: { participant: "participant-coordinator" }, interactionCapability: "capability-read",
+      endpointFence: { endpointRef: "endpoint-term" } };
+    const request = async (_backend, method, body) => {
+      if (method === "dispatch.context.get.exact-session") return context;
+      if (method === "interaction.message.open.exact-session") {
+        opened.push(body);
+        return { deliveries: [] };
+      }
+      throw new Error(`unexpected ${method}`);
+    };
+    const querySession = async ({ sessionId, workspaceId }) => ({ session: { sessionId, workspaceId,
+      liveness: { state: "live", exactGeneration: true }, provider: { id: "codex" },
+      runtime: { sessionClass: "managed", generation: { runnerPrincipal: "runner", terminalEpoch: "terminal-1" } } } });
+    const sendTracked = vi.fn((agent, text, opts, backend) => sendTrackedMessage(
+      { sessionId: agent.runtimeBinding.sessionId, workspaceId: agent.runtimeBinding.workspaceId }, text,
+      { backend, title: opts.messageTitle, sender: opts.messageSender, environment, querySession, request }));
+    const f = headless();
+    const c = await command(["--backend", "build-box", "worker", "--from", "release", "hello"], {
+      f, environment, sendTracked,
+      named: remote(f, [CLIENT_OUTBOX_CAPABILITY, "orchestration.interaction.sender_v1"]),
+    });
+    expect(c.failures).toEqual([]);
+    expect(opened).toHaveLength(1);
+    expect(opened[0].sender).toEqual({ label: "release" });
+    expect(opened[0].title).toBe("[dure send · from agent-coordinator on client computer-0123456789 · label release]");
+    expect(opened[0].session.sessionId).toBe("session-term");
+    for (const caller of [CALLER.sessionId, CALLER.workspaceId]) expect(JSON.stringify(opened[0])).not.toContain(caller);
   });
 
   it("refuses --replaces, which needs the backend to know the sending Agent", async () => {
