@@ -14,6 +14,7 @@ import {
 	checkDureBackendSetup,
 	repinDureBackend,
 	setupDureBackend,
+	updateDureBackend,
 } from "@/lib/ipc/dureBackendActions";
 import {
 	askBackendSetup,
@@ -222,6 +223,23 @@ describe("BackendsPage", () => {
 		expect(openExternalUrl).toHaveBeenCalledWith(
 			"https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
 		);
+	});
+
+	it("says how to let a backend's agents keep running when the host refused an update for it", async () => {
+		vi.mocked(updateDureBackend).mockResolvedValue({
+			kind: "refused",
+			code: "backend_install_lingering_refused",
+			message: "that host ends this user's processes at logout",
+		});
+		show([{ profileId: "gpu-box", remote, kind: "behind", version: "0.2.110" }]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Update" }));
+		await act(async () => {});
+		expect(row("gpu-box")?.textContent).toContain(
+			'This host ends dure\'s processes at logout, and only an administrator can let them keep running. Run "sudo loginctl enable-linger $USER" there once as dure, then try again.',
+		);
+		expect(row("gpu-box")?.querySelector(".text-destructive")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Update" })).toBeTruthy();
 	});
 
 	it("pins a replaced backend again from its row", async () => {
@@ -559,7 +577,7 @@ describe("BackendsPage with SSH Hosts", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		await act(async () => {});
 		expect(screen.getByRole("dialog").textContent).toContain(
-			'GPU ends dure\'s processes at logout. Set up first asks it to keep the backend and its agents running; where only an administrator can allow that, run "sudo loginctl enable-linger $USER" there.',
+			'GPU ends dure\'s processes at logout. Set up first asks it to keep the backend and its agents running; where only an administrator can allow that, run "sudo loginctl enable-linger $USER" there as dure.',
 		);
 		// The install asks the host first, so Set up goes ahead.
 		expect(
@@ -568,7 +586,7 @@ describe("BackendsPage with SSH Hosts", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		expect(hostRow("ssh-gpu")?.textContent).toContain(
-			'Agents on this Host stop at logout. To keep them running, run "sudo loginctl enable-linger $USER" there once.',
+			'Agents on this Host stop at logout. Set up asks it to keep them running; where only an administrator can allow that, run "sudo loginctl enable-linger $USER" there as dure.',
 		);
 		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).toBeNull();
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
@@ -595,7 +613,7 @@ describe("BackendsPage with SSH Hosts", () => {
 		await act(async () => {});
 		const refused = hostRow("ssh-gpu");
 		expect(refused?.textContent).toContain(
-			'This host ends the account\'s processes at logout, and only an administrator can let them keep running. Run "sudo loginctl enable-linger $USER" there once, then try again.',
+			'This host ends dure\'s processes at logout, and only an administrator can let them keep running. Run "sudo loginctl enable-linger $USER" there once as dure, then try again.',
 		);
 		// The refusal says it all: the row's own line about logout gives way.
 		expect(refused?.textContent).not.toContain("Agents on this Host stop at logout");

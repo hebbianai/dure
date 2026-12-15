@@ -194,8 +194,12 @@ const ACTION_UI = {
 	},
 } as const satisfies Record<BackendAction, unknown>;
 
-/** Where this window's action for the backend stands, once one started. */
-function actionLine(run: BackendActionRun | undefined): RowLine | null {
+/** Where this window's action for the backend stands, once one started.
+ * `user` is the account the backend runs as on its host. */
+function actionLine(
+	run: BackendActionRun | undefined,
+	user: string,
+): RowLine | null {
 	if (!run) return null;
 	const ui = ACTION_UI[run.action];
 	switch (run.phase) {
@@ -217,6 +221,7 @@ function actionLine(run: BackendActionRun | undefined): RowLine | null {
 			return {
 				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
 					command: LINGERING_FIX_COMMAND,
+					user,
 				}),
 				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
 				// What the host is, said plainly: nothing failed that a retry fixes.
@@ -384,7 +389,7 @@ function BackendRow({
 	const version =
 		kind !== "checking" && "version" in backend ? backend.version : null;
 	const step =
-		actionLine(run) ??
+		actionLine(run, remote?.user ?? "") ??
 		(sharedWith === undefined
 			? nextStep(backend, appVersion)
 			: { text: t("settings.backends.host.shared", { twin: sharedWith }) });
@@ -488,7 +493,7 @@ function HostRow({
 				? setup.note
 				: undefined;
 	const step =
-		(setup.kind === "offer" ? actionLine(run) : null) ??
+		(setup.kind === "offer" ? actionLine(run, host.user) : null) ??
 		(note
 			? {
 					text: t(`settings.backends.host.${note}`, {
@@ -500,6 +505,7 @@ function HostRow({
 			? {
 					text: t("settings.backends.host.stopsAtLogout", {
 						command: LINGERING_FIX_COMMAND,
+						user: host.user,
 					}),
 				}
 			: null);

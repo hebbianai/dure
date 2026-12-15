@@ -245,8 +245,9 @@ interface BackendActionState {
 	 * Host's latest Set up, by `hostRunKey`. */
 	readonly runs: Readonly<Record<string, BackendActionRun>>;
 	/** The SSH Hosts, by ID, whose latest check found that agents there stop
-	 * at logout (`BackendSetupCheck.stopsAtLogout`). A Set up that finished
-	 * there was let keep them running. */
+	 * at logout (`BackendSetupCheck.stopsAtLogout`), until a Set up there
+	 * starts: the install asks the host first, so its run's line speaks from
+	 * then on, and the next check reads the Host anew. */
 	readonly stopsAtLogout: Readonly<Record<string, true>>;
 }
 
@@ -421,15 +422,13 @@ async function runAction<Subject extends BackendActionSubject>(
 	// A stage can arrive after the answer; the run has ended by then.
 	let ended = false;
 	setRun(key, { action, basis, phase: "running", progress: null });
+	if (subject.hostId !== undefined) noteStopsAtLogout(subject.hostId, false);
 	const outcome = await run(subject, (progress) => {
 		if (!ended) setRun(key, { action, basis, phase: "running", progress });
 	});
 	ended = true;
 	const finished = settled(action, basis, outcome);
 	setRun(key, finished);
-	// The install let the user linger before it started the backend.
-	if (subject.hostId !== undefined && finished.phase === "done")
-		noteStopsAtLogout(subject.hostId, false);
 	if (
 		finished.phase === "done" ||
 		(finished.phase === "failed" && backendActionWaits(finished.failure))

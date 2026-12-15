@@ -1,5 +1,5 @@
 /** What lets this user linger on a host that leaves it to an administrator. */
-export const LINGERING_FIX_COMMAND: "sudo loginctl enable-linger $USER";
+export const LINGERING_FIX_COMMAND: string;
 
 /** Asks logind to let this user linger. It says why when it refuses. */
 export const ENABLE_LINGERING: string;

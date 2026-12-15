@@ -310,7 +310,7 @@ describe("whether agents on a Host stop at logout", () => {
 	const stops = (hostId: string) =>
 		useBackendActionStore.getState().stopsAtLogout[hostId] === true;
 
-	it("is the latest check's word, until a Set up there finishes", async () => {
+	it("is the latest check's word, until a Set up there starts", async () => {
 		noteBackendSetupChecked("ssh-gpu", { refusal: null, stopsAtLogout: true });
 		expect(stops("ssh-gpu")).toBe(true);
 		expect(stops("ssh-build")).toBe(false);
@@ -318,24 +318,20 @@ describe("whether agents on a Host stop at logout", () => {
 		expect(stops("ssh-gpu")).toBe(false);
 
 		noteBackendSetupChecked("ssh-gpu", { refusal: null, stopsAtLogout: true });
-		await startBackendSetup(
-			"ssh-gpu",
-			"gpu",
-			async () => ({
-				kind: "refused",
-				code: "backend_install_lingering_refused",
-				message: "",
-			}),
-			vi.fn(),
-		);
-		expect(run(hostRunKey("ssh-gpu"))).toMatchObject({ failure: "lingering" });
-		expect(stops("ssh-gpu")).toBe(true);
-		// The install let the user linger before it started the backend.
-		await startBackendSetup(
-			"ssh-gpu",
-			"gpu",
-			async () => ({ kind: "done", version: "0.2.117" }),
-			vi.fn(),
+		noteBackendSetupChecked("ssh-build", { refusal: null, stopsAtLogout: true });
+		// The install asks the host first: the host may let the user linger
+		// and still refuse the install, as busy, so the run speaks for it.
+		const setup = pendingUpdate([]);
+		void startBackendSetup("ssh-gpu", "gpu", setup.update, vi.fn());
+		expect(stops("ssh-gpu")).toBe(false);
+		expect(stops("ssh-build")).toBe(true);
+		setup.finish({
+			kind: "refused",
+			code: "backend_install_lingering_refused",
+			message: "",
+		});
+		await vi.waitFor(() =>
+			expect(run(hostRunKey("ssh-gpu"))).toMatchObject({ failure: "lingering" }),
 		);
 		expect(stops("ssh-gpu")).toBe(false);
 	});

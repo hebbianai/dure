@@ -128,7 +128,7 @@ export function BackendSetupDialog({
 									})}
 						</p>
 					)}
-					{check?.kind === "checked" && check.stopsAtLogout && (
+					{ready && check.stopsAtLogout && (
 						<p className="text-foreground">
 							{t("settings.backends.setup.dialog.lingering", values)}
 						</p>
