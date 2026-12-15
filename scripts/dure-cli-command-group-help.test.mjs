@@ -29,17 +29,19 @@ function runCli(args) {
 const topLevelHelp = runCli(["--help"]);
 
 // Each group as it is run, and a call of each subcommand with arguments it
-// refuses, so it answers with its own refusal and reaches nothing.
+// refuses, so it answers with its own refusal and reaches nothing: a backend
+// subcommand prints its own usage, a host one says what its request lacks.
+const usageOf = (group, name) => group.rows.find((row) => row.name === name).usage[0];
 const GROUPS = [
   {
     group: BACKEND_COMMANDS,
     words: ["backend"],
-    refused: (name) => ({ args: [name, "one", "two", "three"], code: 1, stream: "stderr", says: `Usage: dure backend ${name}` }),
+    refused: (name) => ({ args: [name, "one", "two", "three"], code: 1, says: usageOf(BACKEND_COMMANDS, name) }),
   },
   {
     group: CLIENT_HOST_COMMANDS,
     words: ["client", "host"],
-    refused: (name) => ({ args: [name, "--json"], code: 2, stream: "stderr", says: "invalid_request" }),
+    refused: (name) => ({ args: [name, "--json"], code: 2, says: "invalid_request" }),
   },
 ];
 
@@ -73,12 +75,13 @@ describe.each(GROUPS)("$group.command", ({ group, words, refused }) => {
     }
   });
 
+  // A subcommand the table lists but the group doesn't run is refused as unknown.
   it.each(names)("%s runs as its own command", (name) => {
-    const { args, code, stream, says } = refused(name);
+    const { args, code, says } = refused(name);
     const result = runCli([...words, ...args]);
     expect(result.status).toBe(code);
-    expect(result[stream]).toContain(says);
-    expect(result[stream]).not.toContain("Unknown command");
+    expect(result.stderr).toContain(says);
+    expect(result.stderr).not.toContain("Unknown command");
   });
 
   it("refuses a subcommand it doesn't run, listing those it runs", () => {

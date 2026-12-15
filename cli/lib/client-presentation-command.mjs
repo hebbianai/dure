@@ -30,7 +30,7 @@ const PRESENTATION_API_VERSION = "dure.client-presentation/v1";
 const MAX_SPACE_NAME_CHARACTERS = 256;
 const HELP_ARGUMENTS = new Set(["help", "-h", "--help"]);
 
-export const CLIENT_PRESENTATION_HELP = `dure client — act through the running Dure app: Spaces, panes, files, projects and SSH hosts
+const CLIENT_PRESENTATION_HELP = `dure client — act through the running Dure app: Spaces, panes, files, projects and SSH hosts
 
 Usage:
   dure client observe [--json]

@@ -201,6 +201,7 @@ function parseHostAction(action, tail) {
     const body = { hostId, ...fingerprint(options.fingerprint) };
     return { domain: "host", action, path: "/ssh/hosts/key", body, advice: APP_SSH_HOST_ADVICE };
   }
+  if (action !== "add") throw invalidRequest(unknownCommand(CLIENT_HOST_COMMANDS, action));
   for (const [flag, key] of [["--hostname", "host"], ["--user", "user"], ["--port", "port"],
     ["--identity-file", "keyPath"], ["--name", "name"]]) values.set(flag, key);
   const { options, target } = readCommandTail(tail, { values, flags, optionLabel: "client host add" });

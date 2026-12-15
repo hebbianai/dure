@@ -10,7 +10,7 @@ import {
 } from "./backend-profile-add.mjs";
 import { removeSshProfile } from "./backend-profile-files.mjs";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
-import { commandUsage } from "./command-help.mjs";
+import { commandUsage, formatSubcommandHelp } from "./command-help.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 
 // Commands that set up a backend. `profiles add` pins the backend already
@@ -76,10 +76,10 @@ export function backendSetupProgress({ stage, name }) {
 }
 
 /** `context`: the CLI's `fail`, script path, app descriptor and release version.
- * `flags` are the boolean options this command takes besides `--json`. */
-async function runHostCommand(opts, context, usage, { perform, format, errorReport, flags = [] }) {
+ * `help` is the command's own, which a refusal prints too. `flags` are the
+ * boolean options this command takes besides `--json`. */
+async function runHostCommand(opts, context, help, { perform, format, errorReport, flags = [] }) {
   const args = opts.rest.slice(1);
-  const help = `Usage: ${usage}\n${APP_SSH_HOST_ID_SOURCE}\n${providerSignInNext()}`;
   if (args.some((arg) => HELP_ARGUMENTS.has(arg))) {
     process.stdout.write(`${help}\n`);
     return;
@@ -112,7 +112,8 @@ function optionName(flag) {
 
 /** `dure profiles add <ID> --host <HOST>`: pin a backend already running there. */
 export function runProfilesAddCommand(opts, context) {
-  return runHostCommand(opts, context, PROFILES_ADD_USAGE, {
+  const help = `Usage: ${PROFILES_ADD_USAGE}\n${APP_SSH_HOST_ID_SOURCE}\n${providerSignInNext()}`;
+  return runHostCommand(opts, context, help, {
     perform: addSshBackendProfile,
     format: formatBackendProfileAddReport,
     errorReport: backendProfileAddErrorReport,
@@ -123,7 +124,7 @@ export function runProfilesAddCommand(opts, context) {
 export async function runBackendInstallCommand(opts, context) {
   const { backendInstallErrorReport, formatBackendInstallReport, installSshBackend } =
     await import("./backend-install.mjs");
-  return runHostCommand(opts, context, backendUsage("install"), {
+  return runHostCommand(opts, context, formatSubcommandHelp(BACKEND_COMMANDS, "install"), {
     perform: installSshBackend,
     format: formatBackendInstallReport,
     errorReport: backendInstallErrorReport,

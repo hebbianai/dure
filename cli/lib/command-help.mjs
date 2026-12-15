@@ -80,7 +80,8 @@ export function formatGroupHelp(group) {
   return withNotes(usage, formatGroupNotes(group));
 }
 
-function formatSubcommandHelp(group, name) {
+/** `dure <group> <name> --help`: the subcommand's rows and the notes about it. */
+export function formatSubcommandHelp(group, name) {
   const usage = `Usage:\n${formatCommandRows(group.rows.filter((row) => row.name === name))}`;
   return withNotes(usage, notesAbout(group, (about) => about === name));
 }

@@ -517,12 +517,8 @@ async function cmdBackend(subcommand, opts) {
     ) {
       fail(usage);
     }
-    const { runBackendReconcileFromCli } = await import(
-      "./lib/backend-reconcile.mjs"
-    );
-    const { selectBackendProfileForRequest } = await import(
-      "./lib/local-backend.mjs"
-    );
+    const { runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
+    const { selectBackendProfileForRequest } = await import("./lib/local-backend.mjs");
     process.exitCode = await runBackendReconcileFromCli({
       explicitId: opts.backendSpecified ? opts.backend : undefined,
       json: Boolean(opts.json),
@@ -536,6 +532,8 @@ async function cmdBackend(subcommand, opts) {
     });
     return;
   }
+  // A subcommand the table lists but nothing here runs is refused, never run as status.
+  if (subcommand !== "status" && subcommand !== "health") fail(unknownCommand(BACKEND_COMMANDS, subcommand));
   if (opts.rest.length !== 1) fail(usage);
   const deadlineMs = parseBackendMilliseconds(opts.timeoutMs, {
     name: "--timeout-ms",
