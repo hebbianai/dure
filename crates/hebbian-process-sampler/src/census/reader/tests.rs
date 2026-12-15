@@ -18,13 +18,22 @@ fn reader(
     delay: impl Fn(u32) -> Duration + Send + Sync + 'static,
     reads: Arc<AtomicUsize>,
 ) -> CommandReader {
+    reader_bound_by(delay, reads, STUCK_AFTER_HERE)
+}
+
+/// The same, with reads stuck after `stuck_after`.
+fn reader_bound_by(
+    delay: impl Fn(u32) -> Duration + Send + Sync + 'static,
+    reads: Arc<AtomicUsize>,
+    stuck_after: Duration,
+) -> CommandReader {
     CommandReader::with(
         Arc::new(move |pid, _: &Unread| {
             reads.fetch_add(1, Ordering::SeqCst);
             thread::sleep(delay(pid));
             Some(format!("/usr/bin/tool-{pid}"))
         }),
-        STUCK_AFTER_HERE,
+        stuck_after,
     )
 }
 
@@ -65,8 +74,13 @@ fn a_batch_is_read_in_order() {
 #[test]
 fn reads_that_are_slow_but_each_within_the_bound_are_never_stuck() {
     let reads = Arc::new(AtomicUsize::new(0));
-    // Together far past the bound, each well within it.
-    let reader = reader(|_| Duration::from_millis(20), Arc::clone(&reads));
+    // Together far past the bound, each well within it, with room for a
+    // sleep that a loaded machine stretches.
+    let reader = reader_bound_by(
+        |_| Duration::from_millis(100),
+        Arc::clone(&reads),
+        Duration::from_millis(500),
+    );
     let batch = (1..=10)
         .map(|pid| (pid, unread(u64::from(pid), "tool")))
         .collect();
@@ -109,17 +123,13 @@ fn a_stuck_read_costs_one_bound_and_holds_its_process_until_it_returns() {
     assert_eq!(commands(&read), [(1, "/usr/bin/tool-1")]);
 
     // The stuck process shows its name without another read, and a new
-    // reader reads the rest at once.
+    // reader reads the rest, without waiting on the stuck read.
     let started = Instant::now();
     let read = reader.read(
         vec![(2, unread(20, "nfs-tool")), (3, unread(30, "three"))],
         soon(),
     );
-    assert!(
-        started.elapsed() < STUCK_AFTER_HERE,
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(started.elapsed() < STUCK, "{:?}", started.elapsed());
     let name = shown("nfs-tool");
     assert_eq!(
         commands(&read),
@@ -177,11 +187,9 @@ fn a_stuck_first_read_is_called_stuck_soon_after_the_bound() {
     let started = Instant::now();
     let read = reader.read(vec![(2, unread(20, "nfs-tool"))], soon());
     assert!(read.is_empty());
-    assert!(
-        started.elapsed() < STUCK_AFTER_HERE * 2,
-        "{:?}",
-        started.elapsed()
-    );
+    // Soon after the bound: neither when the read returns nor at the
+    // request's deadline, five seconds away.
+    assert!(started.elapsed() < STUCK, "{:?}", started.elapsed());
     assert!(reader.lock().stuck.values().any(|stuck| stuck.0 == 2));
     let read = reader.read(vec![(2, unread(20, "nfs-tool"))], soon());
     assert!(read[0].stuck);
@@ -216,18 +224,24 @@ fn with_every_reader_stuck_no_command_line_is_read() {
 
 #[test]
 fn a_read_past_the_requests_deadline_is_left_for_later() {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let reader = reader(|_| Duration::from_millis(30), Arc::clone(&reads));
-    let started = Instant::now();
+    // The second read waits until the test lets it go: past the deadline,
+    // with a bound far past it, so it is left unread and not stuck.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let reader = CommandReader::with(
+        Arc::new(move |pid, _: &Unread| {
+            if pid == 2 {
+                let _ = gate.lock().unwrap().recv();
+            }
+            Some(format!("/usr/bin/tool-{pid}"))
+        }),
+        STUCK,
+    );
     let read = reader.read(
         vec![(1, unread(10, "one")), (2, unread(20, "two"))],
-        Instant::now() + Duration::from_millis(40),
-    );
-    assert!(
-        started.elapsed() < Duration::from_millis(60 + 40),
-        "{:?}",
-        started.elapsed()
+        Instant::now() + Duration::from_millis(200),
     );
     assert_eq!(commands(&read), [(1, "/usr/bin/tool-1")]);
     assert!(reader.lock().stuck.is_empty());
+    drop(release);
 }
