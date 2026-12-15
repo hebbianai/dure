@@ -31,7 +31,7 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Mobile web | `pnpm verify:push:mobile-web` | Yes | Untested | CI | Untested |
 | App core and relay | `pnpm app:verify`, `pnpm relay:verify` | Yes | Untested | CI | Untested |
 | Shared protocol | `pnpm hub-protocol:verify`, `pnpm hub-client:verify`, `pnpm team-qa:verify` | CI | Untested | CI | CI |
-| Hmux and desktop lints | The CI job `Rust lints on Linux` | In the two rows below | No | CI | No |
+| Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | No | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
 | Desktop app | `pnpm app:dev`, `pnpm build:app` | Yes | No | [With a supply](#windows-and-linux-desktop) | [With prepared inputs](#windows-and-linux-desktop) |
@@ -162,16 +162,25 @@ branch has no before, so capture it without `--before`.
 | [docs/maintainers/](docs/maintainers/) | Release, CI and service runbooks for maintainers | None |
 
 The checks are the commands `pnpm gate:scope` prints, and a change usually
-selects more than its directory's main one. To list every check your change
-selects, compare your branch with the upstream `main`:
+selects more than its directory's main one. Like CI, it compares your branch
+with the commit where it left the upstream `main`: the `main` of the remote
+whose URL is `hebbianai/dure`, or else `origin/main`. In a fork's clone, add
+that remote once and fetch it now and then:
 
 ```sh
 git remote add upstream https://github.com/hebbianai/dure.git  # once, in a fork's clone
 git fetch upstream
-pnpm gate:scope --base upstream/main
+pnpm gate:scope
+pnpm verify:changed
 ```
 
-In a clone of `hebbianai/dure` itself, use `--base origin/main`.
+`gate:scope` lists every check your change selects, with what each needs
+besides Node: a Rust toolchain, macOS or Linux, or a Mac with Apple silicon,
+and says which of them this computer can't run. `verify:changed` runs the
+quick ones: the [architecture check](#architecture-fitness), the frontend tests
+that import a changed `src` file and, on macOS or Linux, the script tests the
+change selects, some of which run Rust. It then lists the checks it left out.
+The script tests choose their files from commits, so commit before you run it.
 
 ## Run one test
 
@@ -625,7 +634,8 @@ private channel in [SECURITY.md](SECURITY.md).
 2. Create a topic branch from the current `main`, for example
    `git switch -c docs/clarify-installation`.
 3. Make one focused change. Preserve existing copyright and third-party notices.
-4. Run the checks your change selects (`pnpm gate:scope` lists them, see the
+4. Run the checks your change selects (`pnpm gate:scope` lists them and
+   `pnpm verify:changed` runs the quick ones, see the
    [repository map](#repository-map)), preview changed documentation and run
    `git diff --check`. Describe the checks you actually performed and their limits.
 5. Push your branch to your fork and open a pull request against
@@ -635,6 +645,13 @@ private channel in [SECURITY.md](SECURITY.md).
    maintainers** checked.
 6. Address any review feedback and wait for the required checks. Maintainers
    decide when a pull request is ready to merge.
+
+   When your account is new to GitHub and nothing of yours is merged here yet,
+   GitHub holds your pull request's workflow runs until a maintainer approves
+   them. Until then, `Public repository checks` shows as *Expected*, and you
+   don't need to do anything. [Pending or red checks](#pending-or-red-checks)
+   lists the other reasons a check can wait or fail without a fault in your
+   change.
 
 English is the canonical documentation language. The English [README](README.md)
 lives at the root; the six translations live in [docs/readme/](docs/readme/), and
@@ -653,6 +670,31 @@ App text is different: English is enough, as
 [mobile/src/locales/](mobile/src/locales/). Follow the
 [writing rules](design/WRITING.md), and name in the pull request any language
 whose entries need a check by a native speaker.
+
+### Pending or red checks
+
+Setting a label, starting a workflow and rerunning a job all need write access
+to this repository. From a fork, ask for them in a comment on the pull request.
+
+- **`Public repository checks` is *Expected*.** Its runs wait for a
+  maintainer's approval (step 6). A pull request with conflicts starts no run
+  at all: merge `main` into your branch and push.
+- **`Hosted macOS turn` waits.** Hosted macOS runners go to `main`, its merge
+  queue and releases first, and the wait can take hours. It never fails a check.
+- **`macOS checks run in the merge queue`.** That is no failure: the merge queue
+  runs those checks. Its summary says how to run them on the pull request.
+- **A job failed for a reason outside your change**, such as a flaky test or a
+  download error. Name the job in a comment, and a maintainer reruns it, or push
+  again: `git commit --allow-empty -m "ci: rerun"`.
+- **`Dependency advisories` failed, and its summary says it is not from this pull
+  request.** A new advisory hit a dependency of `main`. Maintainers fix it there;
+  push again once `main` passes.
+- **The merge queue gave the pull request back.** The queue checks your change
+  on top of the latest `main`. A maintainer comments with what failed; fix it, or
+  merge `main` into your branch for a conflict, and they queue it again.
+
+Maintainers follow [the steps for pull requests from
+forks](docs/maintainers/fork-pull-requests.md).
 
 ## Changing UI text
 
@@ -843,7 +885,8 @@ these commands proves a native app or live
 provider workflow works. For Rust, terminal or process-lifecycle changes, also
 include the relevant crate checks and native smoke evidence. Runtime QA must use
 disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
-QA runners. A separate app channel alone does not isolate runtime data.
+[QA runners](scripts/qa/README.md), which also say which smoke fits a change and
+what it needs. A separate app channel alone does not isolate runtime data.
 
 Behavior changes need tests that exercise the actual behavior. For a visible UI
 change, include before/after images or a short video and describe the interaction
@@ -892,13 +935,22 @@ with `#[cfg(target_os = "macos")]`. Every pull request leaves its macOS checks
 to the queue, also one that changes code only macOS builds: its queue entry
 runs them before it reaches `main`, so they run once instead of on the pull
 request and again in the queue. When a change is particular to macOS and you
-need that signal before queueing, set the label `ci: macos` before the next
-push, or run `gh workflow run public-repository.yml --ref <branch>`, which runs
-every check on the branch. Either waits for a free Mac behind the merge queue.
-In these checks the label decides only where the selected macOS checks run; a
+need that signal before queueing:
+
+- From a fork, ask in a comment on the pull request.
+- With write access, set the label `ci: macos`. Runs read it when they start,
+  so it counts for the next push; to apply it to the current run, choose
+  **Re-run all jobs**, because a rerun of the failed jobs keeps the run's plan.
+  On a branch of this repository,
+  `gh workflow run public-repository.yml --ref <branch>` runs every check on
+  the branch instead.
+
+The label and the dispatch both wait for a free Mac behind the merge queue. In
+these checks the label decides only where the selected macOS checks run; a
 change that selects none still runs none there. It also builds the Windows
 installer on the pull request (below). Every other event runs all the checks it
-selects, and only those runs count as evidence for a commit of `main`. Maintainers can [switch this
+selects, and only those runs count as evidence for a commit of `main`.
+Maintainers can [switch this
 off](docs/maintainers/ci-switches.md) without a merge.
 
 **Run the local gate on a Mac before a change in `src-tauri` or `hmux` is
@@ -912,8 +964,9 @@ nice -n 10 pnpm verify:push:hmux-core  # hmux
 
 Say in the pull request's text which of them passed, and on which commit.
 Without a Mac, run `pnpm verify:push:rust-linux` on Linux instead and say so:
-its queue entry runs the Mac checks, and a maintainer sets the label `ci: macos`
-when the change is particular to macOS.
+its queue entry runs the Mac checks. When the change is particular to macOS, a
+maintainer sets the label `ci: macos` and reruns all jobs of the pull request's
+runs.
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
@@ -959,8 +1012,17 @@ builds `main` every night, opening an issue when that fails, and a pull request
 only when that changes [what is particular to
 Windows](scripts/lib/windows-installer-paths.mjs) or has the label `ci: macos`,
 because its inputs take a hosted macOS runner for 17 minutes. For a risky
-change, start it on the branch:
+change from a fork, ask for it in a comment: a maintainer sets the label
+`ci: macos`, then reruns all jobs of the pull request's
+`Windows desktop installer` run. On a branch of this repository, start it with
 `gh workflow run windows-desktop.yml --ref <branch>`.
+
+The `Dependency advisories` check audits the shipped Cargo and npm lockfiles. A
+new advisory against one of their dependencies fails it on every code pull
+request, so on a pull request that changes nothing the failed audits read, its
+summary says that the failure comes from `main`.
+[The same audit](.github/workflows/dependency-advisories-of-main.yml) runs on
+`main` every night and opens an issue while it fails.
 
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
@@ -986,8 +1048,8 @@ off](docs/maintainers/ci-switches.md) without a merge. Rerunning only failed
 jobs does not ask for a new turn, so rerun hosted macOS jobs only while no
 release, `main` or merge queue job waits for such a runner.
 
-The label `ci: urgent` is for a fix that a release waits for. **Only the lead or
-a maintainer sets it.** Write access is enough to set a label, so this is a
+The label `ci: urgent` is for a fix that a release waits for. **Only a
+maintainer sets it.** Write access is enough to set a label, so this is a
 rule, not a permission: contributors and agents who work on a pull request ask
 for it and don't set it themselves. The public checks of a labelled pull request
 don't wait in the line and only let a release get the runners for its builds
@@ -1076,13 +1138,9 @@ change adds into a module of its own instead:
 CI compares the line counts with the commit the pull request is based on.
 Locally, the check compares them with the commit where your branch left the
 `main` of the remote whose URL is `hebbianai/dure`, and otherwise with
-`origin/main`. In a clone of a fork, add that remote once, and fetch it now and
-then, so the local check matches CI:
-
-```sh
-git remote add upstream https://github.com/hebbianai/dure.git
-git fetch upstream
-```
+`origin/main`. In a clone of a fork, add that remote once, as the
+[repository map](#repository-map) shows, and fetch it now and then, so the
+local check matches CI.
 
 The check prints the commit it compared with. To compare with another commit,
 set `DURE_ARCHITECTURE_BASE_SHA` to its SHA or to a ref such as `upstream/main`;
