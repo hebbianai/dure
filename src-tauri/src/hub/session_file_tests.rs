@@ -151,7 +151,7 @@ fn paired_tls_paste_preserves_bytes_in_the_existing_private_file_writer() {
         .unwrap()
         .to_str()
         .unwrap()
-        .starts_with("agent-ide-drop-"));
+        .starts_with(dure_private_files::PASTE_FOLDER_PREFIX));
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_dir(parent).unwrap();
 }

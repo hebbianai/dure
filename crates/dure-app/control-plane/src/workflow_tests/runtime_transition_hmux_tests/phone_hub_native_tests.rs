@@ -7,13 +7,16 @@ use dure_hub_protocol::conversation::{
     AgentPromptState, HubAgentPromptResult, HubConversationTranscriptResult, TranscriptOutcome,
     read_prompt,
 };
+use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, write_image};
+use dure_hub_protocol::session_file::{MAX_RESULT_BYTES, SessionFileResult};
 use std::time::{Duration, Instant};
 
 /// With no app running, a phone paired with the backend's hub lists this
 /// box's agent, reads its conversation, sends it a prompt, one with a
-/// picture, and answers its approval, through a real relay to a real Hmux Host. The provider is a
+/// picture, answers its approval and pastes a picture into its terminal,
+/// through a real relay to a real Hmux Host. The provider is a
 /// fixture that records the bytes typed into its terminal, so the test sees
 /// what reached it, and that draws the approval's dialog. The phone names the approval by the Host's attention id,
 /// as a push about it does.
@@ -255,6 +258,53 @@ exec cat > "$typed"
     wait_typed(&typed, |bytes| {
         bytes.len() > after_prompt.len() && bytes[after_prompt.len()..] == *b"1"
     });
+
+    // Paste a picture into the terminal (#1779): the backend saves it itself,
+    // privately, in a new folder of the system's temporary folder, and answers
+    // the path the session's process reads it by, for the phone to type. One
+    // fenced on another process is not kept.
+    assert!(entry.paste_images);
+    let paste = |terminal_epoch: &str| {
+        let pasting = phone.clone();
+        let request = HubRequest::StageSessionFileV2 {
+            box_id: entry.box_id.clone(),
+            workspace_id: entry.workspace_id.clone(),
+            session_id: entry.session_id.clone(),
+            expected_terminal_epoch: terminal_epoch.to_string(),
+            image: PromptImageHeader {
+                media_type: "image/png".into(),
+                bytes: PICTURE.len() as u64,
+            },
+        };
+        tokio::task::spawn_blocking(move || {
+            let mut stream = pasting.connect(request);
+            write_image(&mut stream, PICTURE).unwrap();
+            let answer: SessionFileResult = frame::read(&mut stream, MAX_RESULT_BYTES).unwrap();
+            answer
+        })
+    };
+    let pasted = paste(&entry.terminal_epoch).await.unwrap();
+    let SessionFileResult::Saved { path } = pasted else {
+        panic!("the paste was not saved: {pasted:?}");
+    };
+    let pasted = Path::new(&path);
+    let folder = pasted.parent().unwrap();
+    assert_eq!(folder.parent().unwrap(), std::env::temp_dir(), "{path}");
+    assert_eq!(pasted.file_name().unwrap(), "0-pasted-image.png");
+    assert_eq!(fs::read(pasted).unwrap(), PICTURE);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(folder), 0o700);
+        assert_eq!(mode(pasted), 0o600);
+    }
+    fs::remove_file(pasted).unwrap();
+    fs::remove_dir(folder).unwrap();
+    let stale = paste("another-terminal").await.unwrap();
+    assert!(
+        matches!(&stale, SessionFileResult::Refused { detail } if detail.contains("changed")),
+        "{stale:?}"
+    );
 
     operation(&hub, "phone_hub.disable", json!({ "schemaVersion": 1 })).await;
     hub.shutdown().await;

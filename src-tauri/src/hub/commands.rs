@@ -121,6 +121,9 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     )
     .reporting_diffs(screen::round_trip(app, &state.pending_diff))
     .receiving_files(screen::round_trip(app, &state.pending_file))
+    .saving_pastes_with(Arc::new(dure_phone_hub::session_file::LocalPastes::new(
+        Arc::new(super::desktop_host::ThisDesktop),
+    )))
     .switching_accounts(screen::round_trip(app, &state.pending_account))
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_agent_chats(agent_chats(app, state))

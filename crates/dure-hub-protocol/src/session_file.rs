@@ -1,5 +1,13 @@
-//! One explicit file paste, after the paired-device handshake. The receiving
-//! desktop chooses the session computer and its existing private-file writer.
+//! One explicit file paste into a session's terminal, after the paired-device
+//! handshake, and its answer.
+//!
+//! `StageSessionFileV1` carries the file as one frame of its name and base64
+//! bytes ([`read_file`]); the receiving desktop's screen chooses the session's
+//! computer and its private-file writer. `StageSessionFileV2` carries one
+//! picture as a raw frame (`prompt_image`), which the computer that lists the
+//! session saves and hands to the session itself (#1779). Both are answered
+//! with a [`SessionFileResult`]: the path the session's program reads the file
+//! by, which the phone types into the terminal, or why not.
 use crate::frame::{self, FrameError};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};

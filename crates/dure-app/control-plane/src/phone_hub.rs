@@ -93,6 +93,7 @@ use dure_phone_hub::screen_link::chats::ChatsByProfile;
 use dure_phone_hub::screen_link::hub::HubLink;
 use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
+use dure_phone_hub::session_file::LocalPastes;
 use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
@@ -1030,6 +1031,7 @@ impl PhoneHubService {
                 },
             )),
         )
+        .saving_pastes_with(Arc::new(LocalPastes::new(local.clone())))
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
                 .reading_attachments_in(self.attachments.clone()),

@@ -95,6 +95,7 @@ import {
 } from "./servers";
 import { type RemoteSession, currentSession, sessionTitle } from "./sessions";
 import { type StructuredTerminalSurface, mountStructuredTerminal } from "./structuredTerminal";
+import { stagePastedImage } from "./terminalPaste";
 import type { ApprovalGate } from "./approvalGate";
 import { ownerGate } from "./ownerGate";
 import { createHomeKeyAnswering } from "./homeKeyAskAnswer";
@@ -4664,12 +4665,10 @@ export function startApp(root: HTMLElement): () => void {
         writable: attached.role === "controller",
         grantedCapabilities: attached.granted_capabilities,
         pasteActive: () => state.screen.kind === "terminal" && liveAttachment(state.screen) === terminal.attachment_id,
-        stageClipboardImage: async file => {
-          const hubId = hubKnowing(Object.values(state.hubSessions), session.session_id) ??
-            (state.screen.kind === "terminal" && state.screen.source.kind === "hub" ? state.screen.source.id : undefined);
-          if (!hubId) throw new Error(t("terminal.paste.desktopRequired"));
-          return ipc.hubStageSessionFile(hubId, session.session_id, file);
-        },
+        stageClipboardImage: file => stagePastedImage(file, {
+          hubs: Object.values(state.hubSessions), sessionId: session.session_id, terminalEpoch: terminal.terminal_epoch,
+          screenHubId: state.screen.kind === "terminal" && state.screen.source.kind === "hub" ? state.screen.source.id : undefined,
+        }),
         onPasteText: text => { commandDraft += text; },
         onUnavailable: (detail, connectionLost) => {
           if (transcriptAttachment !== terminal.attachment_id ||
