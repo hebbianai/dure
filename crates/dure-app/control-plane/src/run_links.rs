@@ -28,7 +28,7 @@ pub(crate) struct RunLink {
     pub(crate) agent_id: AgentIdV1,
     pub(crate) name: String,
     pub(crate) project_id: String,
-    pub(crate) parent: RunParent,
+    pub(crate) parent: LinkedParent,
     /// The runtime the child was last found to have ended on. A resume or
     /// rehost gives it a new runtime, so the answer no longer applies.
     pub(crate) ended_on: Option<String>,
@@ -38,12 +38,12 @@ pub(crate) struct RunLink {
 /// its inbox, or an agent of a computer that uses this backend (#1799), which
 /// hears through the client outbox, by that computer's leave.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum RunParent {
+pub(crate) enum LinkedParent {
     Here(ChildParent),
     Client(AgentSpawnParentClientV1),
 }
 
-impl RunParent {
+impl LinkedParent {
     /// A parent here first: a Run that records one reports to it.
     pub(crate) fn of(request: &AgentSpawnPreviewRequestV1) -> Option<Self> {
         ChildParent::of(request)
@@ -101,7 +101,7 @@ impl RunLinks {
                 };
                 let request = &receipt.plan.request;
                 let mut known = self.known();
-                match RunParent::of(request) {
+                match LinkedParent::of(request) {
                     Some(parent) if !known.index.contains_key(operation_id) => {
                         let at = known.links.len();
                         known.index.insert(operation_id.clone(), at);

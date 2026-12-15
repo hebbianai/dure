@@ -15,7 +15,7 @@ import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
-import { introduceCaller } from "./client-introduction.mjs";
+import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
 
 export function defaultAgentRunName(providerId, idempotencyKey) {
   const suffix = createHash("sha256")
@@ -222,6 +222,8 @@ export async function collectAgentRun({
   noRecovery = false,
   verbose = false,
   introduce = introduceCaller,
+  recordRun = recordRunParent,
+  warn = (text) => process.stderr.write(text),
 } = {}) {
   const startedAt = Date.now();
   const failed = (action, code, details = {}) => {
@@ -325,6 +327,22 @@ export async function collectAgentRun({
     }
   }
 
+  // This computer records the Run before its child can act, so that the
+  // child's first result finds it (#1799). Without the record, no result of
+  // the Run reaches the agent that starts it.
+  if (validSpawnParentClient(parent)) {
+    const { operationId, plan: { agentId } } = previewReport.receipt;
+    const recorded = await recordRun({
+      profileId: backend.profile.id,
+      caller: { agentId: parent.agentId },
+      run: { operationId, agentId },
+    });
+    if (!recorded) {
+      warn(`This computer's backend did not record the Run, so its results won't reach agent ${parent.agentId}. ` +
+        `Follow it with \`dure wait ${agentId} --backend ${backend.profile.id}\`.\n`);
+    }
+  }
+
   const report = await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
@@ -337,14 +355,9 @@ export async function collectAgentRun({
     verbose,
   });
   // The agent of this computer that started the Run is introduced to that
-  // backend only now that it started there, with the Run, whose child's
-  // results it then hears (#1799).
+  // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
-    await introduce({
-      profileId: backend.profile.id,
-      caller: { agentId: parent.agentId },
-      run: { operationId: report.receipt.operationId, agentId: report.receipt.plan.agentId },
-    });
+    await introduce({ profileId: backend.profile.id, caller: { agentId: parent.agentId } });
   }
   return { report, presentationProject: presentationProject ?? null, interactionFallback };
 }

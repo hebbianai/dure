@@ -388,12 +388,12 @@ Missing, ambiguous, incomplete, or changed lifecycle evidence fails closed.
 ### Runs on another backend
 
 A Run started with `dure run --backend ID` runs on that backend, which
-records the agent that started it as a parent on this computer. Once the
+records the agent on this computer that started it as its parent. While the
 person lets that backend's agents message this computer's agents
 (`dure profiles messages ID on`), that agent gets child result Messages for
 the Run: untrusted results from that backend (only the latest when several
-wait), with limits apart from messages. `dure wait --children` doesn't follow it yet.
-From the computer that started it, follow it by its Agent ID:
+wait), with limits apart from messages. `dure wait --children` doesn't
+follow it yet. From the computer that started it, follow it by its Agent ID:
 
 ```sh
 dure wait AGENT_ID --backend ID --timeout 900   # its next finished turn

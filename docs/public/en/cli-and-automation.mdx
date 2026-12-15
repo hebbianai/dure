@@ -160,7 +160,7 @@ Use `--backend` with a configured backend ID for SSH execution. The selected bac
 
 ## Follow an agent on a remote backend
 
-Once you let that backend's agents message yours (see the next section), an agent of yours that starts a Run there with `dure run --backend <ID>` hears what becomes of it: each finished turn, question, approval or exit, as an untrusted result from that backend. `dure wait --children` doesn't follow such a Run yet. Follow it from your computer by its Agent ID:
+While you let that backend's agents message yours (see the next section), an agent of yours that starts a Run there with `dure run --backend <ID>` hears what becomes of it: each finished turn, question, approval or exit, as an untrusted result from that backend. `dure wait --children` doesn't follow such a Run yet. Follow it from your computer by its Agent ID:
 
 ```sh
 dure wait <agent-id> --backend <ID>             # its next finished turn

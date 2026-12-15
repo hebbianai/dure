@@ -903,6 +903,10 @@ enum Remote {
     /// exit of Run `operation-child-1`, and a finished turn of a Run this
     /// computer never started; after them the remote waits.
     Reporting,
+    /// 20 child results wait at sequences 1 to 20, one from each of
+    /// `agent-child-1` to `agent-child-20` for Run `operation-child-N`, for
+    /// the Agent ID `chat-coordinator`; after them the remote waits.
+    Finishing,
 }
 
 /// The entry ID of the `n`th entry the carrying remote hands out.
@@ -1090,7 +1094,35 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                         more: false,
                     }
                 }
-                Remote::Carrying | Remote::Flooding | Remote::Reporting => {
+                Remote::Finishing if request.after_sequence < 20 => {
+                    let result = |n: u64| {
+                        json!({
+                            "schemaVersion": 1,
+                            "entryId": carried(n),
+                            "sequence": n,
+                            "clientId": request.client.client_id,
+                            "recipient": { "agentId": "chat-coordinator" },
+                            "sender": { "agentId": format!("agent-child-{n}") },
+                            "content": {
+                                "kind": "child_result",
+                                "operationId": format!("operation-child-{n}"),
+                                "outcome": "exited"
+                            },
+                            "createdAtMs": 1,
+                            "expiresAtMs": i64::MAX,
+                        })
+                    };
+                    let first = request.after_sequence + 1;
+                    let last = (first + 15).min(20);
+                    dure_app::ClientOutboxPageV1 {
+                        schema_version: 1,
+                        epoch: "e".repeat(32),
+                        entries: (first..=last).map(result).collect(),
+                        next_sequence: last,
+                        more: last < 20,
+                    }
+                }
+                Remote::Carrying | Remote::Flooding | Remote::Reporting | Remote::Finishing => {
                     tokio::time::sleep(Duration::from_millis(request.wait_ms)).await;
                     page(0, request.after_sequence)
                 }
@@ -1520,7 +1552,7 @@ async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
     let (chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
     link_request(
         &state,
-        "client_link.introduce",
+        "client_link.record_run",
         json!({
             "schemaVersion": 1,
             "profileId": "remote-a",
@@ -1554,6 +1586,54 @@ async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
         .unwrap()
         .inputs;
     assert_eq!(queued.len(), 1);
+    keeper.abort();
+}
+
+/// A parent busy in a turn while 20 of its Runs there end holds every
+/// result: two wait as its queued input, the other 18 are held, none is
+/// refused. Only messages are refused past an agent's share.
+#[tokio::test]
+async fn a_busy_parent_holds_the_result_of_every_run() {
+    let (_root, state, log) = linked(Remote::Finishing).await;
+    let (mut chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    for n in 1..=20 {
+        link_request(
+            &state,
+            "client_link.record_run",
+            json!({
+                "schemaVersion": 1,
+                "profileId": "remote-a",
+                "agent": { "agentId": chat.binding.agent_id },
+                "run": {
+                    "operationId": format!("operation-child-{n}"),
+                    "agentId": format!("agent-child-{n}")
+                },
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    let started = chat.lifecycle(
+        "finishing-started",
+        dure_app::AgentTimelineLifecycleStateV1::TurnStarted,
+    );
+    chat.commit(&state, vec![started]).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| {
+        state
+            .client_links
+            .state("remote-a")
+            .is_some_and(|link| link.held == 18)
+    })
+    .await;
+    let settled = log.lock().unwrap().settled.clone();
+    assert_eq!(
+        settled,
+        vec![
+            (carried(1), dure_app::ClientOutboxOutcomeV1::Delivered),
+            (carried(2), dure_app::ClientOutboxOutcomeV1::Delivered),
+        ]
+    );
     keeper.abort();
 }
 

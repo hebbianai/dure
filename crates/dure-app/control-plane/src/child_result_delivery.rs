@@ -53,7 +53,7 @@ use crate::agent_final_response::{
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
-use crate::run_links::{ChildRuntime, RunParent, child_runtime, terminal_exited};
+use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 const TICK: Duration = Duration::from_secs(5);
@@ -144,7 +144,7 @@ impl ChildResultDeliveries {
 struct LinkedChild {
     agent_id: AgentIdV1,
     name: String,
-    parent: RunParent,
+    parent: LinkedParent,
     /// The marker of the last outcome the parent received.
     delivered: Option<String>,
     /// The marker of the last finished turn the parent received, which a
@@ -396,7 +396,7 @@ async fn tell(
         }
     };
     match &child.parent {
-        RunParent::Here(parent) => {
+        LinkedParent::Here(parent) => {
             let Some(inbox) = AgentInbox::of(state, parent).await? else {
                 return Ok(false);
             };
@@ -428,7 +428,7 @@ async fn tell(
         }
         // The computer writes every word its agent reads; the child sends
         // only what it did and the start of its answer.
-        RunParent::Client(parent) => {
+        LinkedParent::Client(parent) => {
             let response = answer.await.and_then(|answer| {
                 let (paragraph, _) = first_paragraph(
                     &answer,
@@ -1698,7 +1698,7 @@ mod tests {
         let child = |id: &str| LinkedChild {
             agent_id: AgentIdV1::new(format!("agent-{id}")).unwrap(),
             name: id.into(),
-            parent: RunParent::Here(ChildParent::Session(AgentSpawnParentV1 {
+            parent: LinkedParent::Here(ChildParent::Session(AgentSpawnParentV1 {
                 session_id: "parent-session".into(),
                 workspace_id: "parent-workspace".into(),
             })),

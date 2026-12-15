@@ -3,7 +3,7 @@ import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { spawnParentRequestFields } from "../cli/lib/contracts/spawn-parent.mjs";
 import { CLIENT_LINK_CAPABILITY } from "../cli/lib/profile-messages-command.mjs";
 import { collectAgentRun } from "../cli/lib/agent-run.mjs";
-import { identifyCaller, introduceCaller } from "../cli/lib/client-introduction.mjs";
+import { identifyCaller, introduceCaller, recordRunParent } from "../cli/lib/client-introduction.mjs";
 import { resolveRunParentAcrossBackends } from "../cli/lib/run-parent.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
@@ -84,24 +84,73 @@ describe("dure run introduces the agent only once the backend started the Run", 
   it("after a Run the backend started", async () => {
     const introduce = vi.fn(async () => CLIENT);
     const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
-      requestBackend: spawnBackend(), parent: CLIENT, introduce });
+      requestBackend: spawnBackend(), parent: CLIENT, introduce, recordRun: async () => CLIENT });
     expect(report.receipt.state).toBe("succeeded");
-    expect(introduce).toHaveBeenCalledWith({
-      profileId: "remote-a",
-      caller: { agentId: CLIENT.agentId },
-      run: { operationId: report.receipt.operationId, agentId: report.receipt.plan.agentId },
-    });
-    expect(report.receipt.operationId).toBeTruthy();
-    expect(report.receipt.plan.agentId).toBeTruthy();
+    expect(introduce).toHaveBeenCalledWith({ profileId: "remote-a", caller: { agentId: CLIENT.agentId } });
   });
 
   it("never for a Run the backend didn't start, or one with another parent", async () => {
     const introduce = vi.fn(async () => CLIENT);
     const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
-      requestBackend: spawnBackend({ applyFails: true }), parent: CLIENT, introduce });
+      requestBackend: spawnBackend({ applyFails: true }), parent: CLIENT, introduce, recordRun: async () => CLIENT });
     expect(report.receipt?.state).not.toBe("succeeded");
     await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote, requestBackend: spawnBackend(), introduce });
     expect(introduce).not.toHaveBeenCalled();
+  });
+});
+
+describe("dure run records the Run on this computer before it starts", () => {
+  const PROMPT = "never serialize this prompt";
+  const remote = { profile: { id: "remote-a", transport: { kind: "local" }, expected: { capabilities: [] } } };
+
+  function orderedBackend(order) {
+    let preview;
+    return vi.fn(async (_profile, envelope) => {
+      order.push(envelope.operation);
+      if (envelope.operation === "agent_spawn.preview") preview = canonicalNativeReceipt(envelope.body);
+      const completed = succeededNativeReceipt();
+      completed.plan = preview.plan;
+      return {
+        backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 },
+          capabilities: ["agent_spawn.preview.v2", "agent_spawn.apply"], observedAtMs: Date.now() },
+        result: { schemaVersion: 1, receipt: envelope.operation === "agent_spawn.preview" ? preview : completed },
+      };
+    });
+  }
+
+  it("with the plan's operation and child, so the child's first result finds it", async () => {
+    const order = [];
+    const recordRun = vi.fn(async () => { order.push("record"); return CLIENT; });
+    const warn = vi.fn();
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
+      requestBackend: orderedBackend(order), parent: CLIENT, introduce: async () => CLIENT, recordRun, warn });
+    expect(report.receipt.state).toBe("succeeded");
+    expect(order).toEqual(["agent_spawn.preview", "record", "agent_spawn.apply"]);
+    expect(recordRun).toHaveBeenCalledWith({
+      profileId: "remote-a",
+      caller: { agentId: CLIENT.agentId },
+      run: { operationId: report.receipt.operationId, agentId: report.receipt.plan.agentId },
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("starts it anyway when this computer's backend can't, and says its results won't come", async () => {
+    const warn = vi.fn();
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
+      requestBackend: orderedBackend([]), parent: CLIENT, introduce: async () => CLIENT,
+      recordRun: async () => undefined, warn });
+    expect(report.receipt.state).toBe("succeeded");
+    expect(warn).toHaveBeenCalledWith(
+      `This computer's backend did not record the Run, so its results won't reach agent ${CLIENT.agentId}. ` +
+      `Follow it with \`dure wait ${report.receipt.plan.agentId} --backend remote-a\`.\n`,
+    );
+  });
+
+  it("records nothing for a Run without a parent on this computer", async () => {
+    const recordRun = vi.fn(async () => CLIENT);
+    await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote, requestBackend: orderedBackend([]),
+      introduce: async () => CLIENT, recordRun });
+    expect(recordRun).not.toHaveBeenCalled();
   });
 });
 
@@ -115,10 +164,11 @@ describe("naming and introducing the calling agent through this computer's backe
     const request = vi.fn(async () => ({ result: { schemaVersion: 1, ...CLIENT } }));
     await expect(introduceCaller({ profileId: "remote-a", caller: { agentId: CLIENT.agentId } }, { backend: local(), request }))
       .resolves.toEqual(CLIENT);
-    const run = { operationId: "operation-child-1", agentId: "agent-child-1" };
-    await introduceCaller({ profileId: "remote-a", caller: { agentId: CLIENT.agentId }, run }, { backend: local(), request });
     await expect(identifyCaller({ caller: { agentId: CLIENT.agentId } }, { backend: local(), request }))
       .resolves.toEqual(CLIENT);
+    const run = { operationId: "operation-child-1", agentId: "agent-child-1" };
+    await expect(recordRunParent({ profileId: "remote-a", caller: { agentId: CLIENT.agentId }, run },
+      { backend: local(), request })).resolves.toEqual(CLIENT);
     expect(request.mock.calls.map((call) => call[1])).toEqual([
       {
         operation: "client_link.introduce",
@@ -126,14 +176,14 @@ describe("naming and introducing the calling agent through this computer's backe
         body: { schemaVersion: 1, profileId: "remote-a", agent: { agentId: CLIENT.agentId } },
       },
       {
-        operation: "client_link.introduce",
-        requiredCapabilities: [CLIENT_LINK_CAPABILITY],
-        body: { schemaVersion: 1, profileId: "remote-a", agent: { agentId: CLIENT.agentId }, run },
-      },
-      {
         operation: "client_link.client",
         requiredCapabilities: [CLIENT_LINK_CAPABILITY],
         body: { schemaVersion: 1, agent: { agentId: CLIENT.agentId } },
+      },
+      {
+        operation: "client_link.record_run",
+        requiredCapabilities: [CLIENT_LINK_CAPABILITY],
+        body: { schemaVersion: 1, profileId: "remote-a", agent: { agentId: CLIENT.agentId }, run },
       },
     ]);
   });

@@ -19,6 +19,10 @@
 //! a row written without reading it.
 //! - `client_link.consents`: how this backend asks, every consent, and
 //!   whether it honours each now.
+//! - `client_link.introduce`, `client_link.record_run` and
+//!   `client_link.client`: this computer's CLI names an agent of this
+//!   computer, records a Run it starts on a remote backend, and introduces
+//!   it there ([`introduce`]).
 //!
 //! This backend asks the person itself, so who sent the request doesn't
 //! matter, and how it asks is fixed by the platform it runs on
@@ -79,7 +83,7 @@ pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
 #[cfg(test)]
 pub(crate) use deliver::{Decision, Held, decide};
-pub(crate) use introduce::{CLIENT, INTRODUCE};
+pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN};
 #[cfg(test)]
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
@@ -535,6 +539,7 @@ pub(crate) async fn invoke(
         },
         CONSENT_PUT => put(state, WIRE.parse(body)?).await,
         INTRODUCE => introduce::introduce(state, WIRE.parse(body)?).await,
+        RECORD_RUN => introduce::record_run(state, WIRE.parse(body)?).await,
         CLIENT => introduce::client(state, WIRE.parse(body)?).await,
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;

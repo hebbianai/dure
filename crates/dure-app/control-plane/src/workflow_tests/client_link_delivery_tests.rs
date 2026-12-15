@@ -134,12 +134,12 @@ fn result(
     )
 }
 
-/// Records that `parent` started Run `RUN`, child `CHILD`, on `profile`,
-/// as this computer's CLI does once the remote started it.
+/// Records that `parent` starts Run `RUN`, child `CHILD`, on `profile`, as
+/// this computer's CLI does before the remote starts it.
 async fn record_run(state: &ServiceState, profile: &str, parent: &str) {
     link_request(
         state,
-        "client_link.introduce",
+        "client_link.record_run",
         json!({
             "schemaVersion": 1,
             "profileId": profile,
@@ -801,6 +801,33 @@ async fn a_child_result_reaches_only_the_parent_its_run_recorded() {
         NOT_DELIVERED
     );
     record_run(&state, "remote-a", "coordinator-1").await;
+    // Recording a Run introduces nobody: a message to the parent still
+    // isn't in the `introduced` scope.
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(7, to(&coordinator()), "hi"),
+            &budgets
+        )
+        .await,
+        NOT_DELIVERED
+    );
+    let unknown = link_request(
+        &state,
+        "client_link.record_run",
+        json!({
+            "schemaVersion": 1,
+            "profileId": "remote-a",
+            "agent": { "agentId": "agent-not-here" },
+            "run": { "operationId": RUN, "agentId": CHILD },
+        }),
+    )
+    .await;
+    assert_eq!(
+        backend_error_body(unknown.unwrap_err())["code"],
+        "client_link_agent_unknown"
+    );
     for held in &refused[1..] {
         assert_eq!(
             decided(&state, &consent, held, &budgets).await,

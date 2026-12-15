@@ -27,7 +27,7 @@ use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::project_catalog::ProjectProjection;
-use crate::run_links::{ChildRuntime, RunLink, RunParent, child_ended, child_runtime};
+use crate::run_links::{ChildRuntime, LinkedParent, RunLink, child_ended, child_runtime};
 use crate::storage_pressure::{
     PressureChange, PressureEpisode, Reading, SAMPLE_INTERVAL, VolumePressure, warning_message,
 };
@@ -225,7 +225,7 @@ async fn live_leads(
     let mut leads = BTreeMap::new();
     for run in state.run_links.in_projects(&project_ids) {
         // A lead on a computer that uses this backend isn't warned here.
-        let RunParent::Here(parent) = &run.parent else {
+        let LinkedParent::Here(parent) = &run.parent else {
             continue;
         };
         let key = lead_key(parent);
