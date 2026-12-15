@@ -20,6 +20,9 @@ on:
       - scripts/lib/packaged-node.mjs
       - scripts/linux-desktop-supply.mjs
       - scripts/linux-release-packages.mjs
+      # The smoke installs the fake Claude and starts a managed agent from it,
+      # so a change there runs the smoke on its pull request too (#2269).
+      - scripts/qa/fake-provider/**
       - scripts/qa/linux-package-smoke.sh
       - scripts/stage-dure-cli.mjs
       - scripts/stage-hmux-runtime.sh
