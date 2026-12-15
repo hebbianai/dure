@@ -30,6 +30,7 @@
 
 import type { CensusRow } from "./census";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
+import type { HubKeyAsk } from "./keyAskWire";
 import type { AgentKind, RunState } from "./sessionRows";
 import { agentKind, lifecycleState } from "./sessionRows";
 import type { RemoteSession } from "./sessions";
@@ -180,6 +181,8 @@ export interface HubSessions {
   readonly sessions: readonly HubProbeSession[];
   /** The newest phone feature the computer serves, while this phone shows less (`phoneUpdate.ts`). */
   readonly newerPhoneFeature?: number;
+  /** Server keys that wait on the person, which the computer takes an answer to. */
+  readonly keyAsks?: readonly HubKeyAsk[];
 }
 
 /** 열 수 있는 경로가 먼저고, 같은 상태면 직접 SSH가 먼저다. */

@@ -60,7 +60,8 @@ export async function confirmOwner(
   } catch (error) {
     const text = describe(error);
     if (/cancel/i.test(text)) return "cancelled";
-    if (/not found|unavailable|not available/i.test(text)) return "unavailable";
+    // A phone with no passcode can't show the sheet at all (`passcodeNotSet`).
+    if (/not found|unavailable|not available|passcodenotset/i.test(text)) return "unavailable";
     return "failed";
   }
 }

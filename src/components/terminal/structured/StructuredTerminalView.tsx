@@ -11,10 +11,7 @@ import {
 	useWorkspaceRuntimeActive,
 	useWorkspaceTerminalRecoveryAdmission,
 } from "@/components/workspace/WorkspaceRuntimeContext";
-import {
-	MouseTrackingMode,
-	PointerKind,
-} from "@/contracts/terminalStateProtocol";
+import { MouseTrackingMode, PointerKind } from "@/contracts/terminalStateProtocol";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { saveTerminalSessionFiles } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
@@ -456,6 +453,7 @@ export function StructuredTerminalView({
 		runtimeWorkingDirectory,
 		terminalSurfaceRef,
 		paintedPresentationRef,
+		paneId: paneApi?.id,
 	});
 	const afterPresentationPainted = useCallback(
 		(...args: Parameters<typeof reportAfterPresentationPainted>) => {

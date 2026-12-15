@@ -129,9 +129,9 @@ export const accountLoginIdentity = (provider: Provider, dir?: string) =>
 	invoke<AccountLoginIdentity>("account_login_identity", { provider, dir });
 
 /** One account the app's periodic account usage check reads. A null
- * credential is the provider's default login. */
+ * credential is the provider's default login (never Antigravity's). */
 export interface AccountUsageProfileInput {
-	providerId: "claude" | "codex";
+	providerId: "claude" | "codex" | "antigravity";
 	credentialId: string | null;
 	directory: string | null;
 }
@@ -183,6 +183,23 @@ export interface ClaudeUsageSnapshot extends AccountUsageCheck {
 	windows: ClaudeUsageWindow[];
 }
 
+/** One quota an Antigravity account reported: a window over one group of
+ * agy's models, by agy's names for the group and the window (`5h`,
+ * `weekly`). */
+export interface AntigravityUsageBucket {
+	id: string;
+	name: string;
+	group: string;
+	window: string;
+	usedPercent: number;
+	/** Epoch seconds; null when agy reports no reset. */
+	resetsAt: number | null;
+}
+
+export interface AntigravityUsageSnapshot extends AccountUsageCheck {
+	buckets: AntigravityUsageBucket[];
+}
+
 /** 등록된 Claude·Codex credential catalog를 backend 수집기에 동기화한다. 토큰이나
  * auth 내용은 넘기지 않으며, backend가 profile 경로를 다시 검증한다. */
 export const accountUsageProfilesSync = (
@@ -205,6 +222,8 @@ export interface UsageRecentReport {
 	codexAccountSnapshots?: CodexUsageSnapshot[];
 	/** Each Claude account's latest account usage check, used or not. */
 	claudeAccountSnapshots?: ClaudeUsageSnapshot[];
+	/** Each Dure Antigravity account's latest account usage check. */
+	antigravityAccountSnapshots?: AntigravityUsageSnapshot[];
 }
 
 interface UsageScanTelemetry {
@@ -232,7 +251,7 @@ const recentUsageClient = createRecentUsageClient<
  * 2분 poll을 넘겨도 다음 호출은 같은 in-flight 작업에 합류한다. */
 export const usageRecent = (hours: number) => recentUsageClient.get(hours);
 
-export const usageRefresh = (provider: "codex" | "claude") =>
+export const usageRefresh = (provider: UsageRefreshProvider) =>
 	recentUsageClient.refresh(provider);
 
 /** 최근 N일 세션·턴·일별 통계 (설정 > 통계 및 사용량) — src-tauri usage_stats.
@@ -461,7 +480,21 @@ export interface PairedDevice {
 	/** Set on a phone that redeemed a one-time code: when, and whether it has
 	 *  connected since. */
 	redeemed?: { at_ms: number; connected: boolean };
+	/** Whether alerts reach the phone, and until when (#660). Absent while it
+	 *  takes none, and from a computer that predates it. */
+	alerts?: DeviceAlerts;
 }
+
+/** `AlertState` in dure-phone-hub: alerts `on`, of every kind or approvals
+ *  only, until `renews_by` (Unix seconds) for a phone on V2; `paused` until
+ *  Dure opens on the phone; `update_phone` for a phone from before V2 the
+ *  push service does not take; `off`; `unknown` from a later computer. */
+export type DeviceAlerts =
+	| { state: "on"; preference: "all" | "approvals"; renews_by?: number }
+	| { state: "paused" }
+	| { state: "update_phone" }
+	| { state: "off" }
+	| { state: "unknown" };
 
 export interface HubDeviceRevokeFailure {
 	name: string;

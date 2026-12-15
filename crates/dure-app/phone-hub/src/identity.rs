@@ -21,7 +21,7 @@
 //! 하나를 공유하면 기기 하나를 취소할 때 나머지가 함께 죽는다. `hmux pair
 //! revoke` 가 서버별로 키를 지우는 것과 같은 이유다.
 
-use crate::push::{AlertRoute, PushApi};
+use crate::push::{AlertRoute, AlertState, PushApi};
 use base64::Engine as _;
 use dure_hub_protocol::push::PushSubscription;
 use serde::{Deserialize, Serialize};
@@ -327,10 +327,17 @@ pub struct DeviceToken {
     /// Whether the push service took `push` from this computer over v1. A
     /// subscription is the phone's wish and is kept without it. A build from
     /// before it drops it when it rewrites the list: the service is asked
-    /// again. Always false for a phone that spoke V2 (`push_api`): whether
-    /// alerts reach a phone is [`DeviceToken::alert_route`]'s to say.
+    /// again. False for a phone that spoke V2 (`push_api`), unless the
+    /// computer registered it over v1 instead (`V1Fallback`): whether alerts
+    /// reach a phone is [`DeviceToken::alert_route`]'s to say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub registered: bool,
+    /// Whether the push service refused `push` over v1, as it refuses a
+    /// computer it does not list: only then does Settings ask for a newer
+    /// Dure on the phone. A service that did not answer is no refusal.
+    /// Cleared when the service takes it or the phone sends another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
     /// How the phone registers its alerts here, once it spoke V2 (#660 S3).
     /// A build from before it drops it when it rewrites the list; until the
     /// phone's next sync the device is then a v1 one again.
@@ -346,7 +353,9 @@ impl DeviceToken {
     pub fn alert_route(&self) -> Option<(&PushSubscription, AlertRoute<'_>)> {
         let push = self.push.as_ref()?;
         match &self.push_api {
-            None | Some(PushApi::V1Fallback) => self.registered.then_some((push, AlertRoute::V1)),
+            None | Some(PushApi::V1Fallback { .. }) => {
+                self.registered.then_some((push, AlertRoute::V1))
+            }
             Some(PushApi::V2 {
                 grant: Some(grant),
                 registered: true,
@@ -361,12 +370,69 @@ impl DeviceToken {
         self.alert_route().map(|(subscription, _)| subscription)
     }
 
+    /// Whether a v1 request for this phone may go to the service at
+    /// `origin`: always for a phone that never spoke V2; for one registered
+    /// over v1 instead of v2, only to the custom service that took it.
+    #[must_use]
+    pub fn v1_reaches(&self, origin: &str) -> bool {
+        match &self.push_api {
+            None => true,
+            Some(PushApi::V1Fallback { origin: took }) => took == origin,
+            Some(PushApi::V2 { .. } | PushApi::Unknown(_)) => false,
+        }
+    }
+
+    /// What Settings says of this phone's alerts at `now` (Unix seconds),
+    /// with the push service at `origin` in use (None: no service to use).
+    /// None for a record this build cannot read.
+    #[must_use]
+    pub fn alert_state(&self, now: u64, origin: Option<&str>) -> Option<AlertState> {
+        if matches!(self.push_api, Some(PushApi::Unknown(_))) {
+            return None;
+        }
+        let Some(push) = &self.push else {
+            return Some(AlertState::Off);
+        };
+        let preference = push.preference;
+        Some(match &self.push_api {
+            None if self.registered => AlertState::On {
+                preference,
+                renews_by: None,
+            },
+            None if self.refused => AlertState::UpdatePhone,
+            // Not answered yet, or a field an older build dropped: the
+            // phone's next sync asks again.
+            None => AlertState::Paused,
+            // Only while the service that took it over v1 is the one in use.
+            Some(PushApi::V1Fallback { origin: took })
+                if self.registered && origin == Some(took.as_str()) =>
+            {
+                AlertState::On {
+                    preference,
+                    renews_by: None,
+                }
+            }
+            Some(PushApi::V2 {
+                grant: Some(grant),
+                registered: true,
+            }) => match crate::push::grant_expires_at(grant) {
+                Some(end) if end <= now => AlertState::Paused,
+                renews_by => AlertState::On {
+                    preference,
+                    renews_by,
+                },
+            },
+            Some(PushApi::V1Fallback { .. } | PushApi::V2 { .. }) => AlertState::Paused,
+            Some(PushApi::Unknown(_)) => return None,
+        })
+    }
+
     /// Whether this computer may ask the service about this phone on its
     /// own. Never once the phone spoke V2: only the phone's sync registers
     /// it then (`push/record.rs`).
     #[must_use]
     pub fn asked_by_computer(&self) -> bool {
-        matches!(self.push_api, None | Some(PushApi::V1Fallback))
+        matches!(self.push_api, None | Some(PushApi::V1Fallback { .. }))
     }
 }
 
@@ -385,6 +451,7 @@ impl std::fmt::Debug for DeviceToken {
                 &self.redemption.as_ref().map(|_| "<redacted>"),
             )
             .field("registered", &self.registered)
+            .field("refused", &self.refused)
             .field("push_api", &self.push_api)
             .finish()
     }
@@ -414,6 +481,7 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         redeemed: None,
         redemption: None,
         registered: false,
+        refused: false,
         push_api: None,
     })
 }

@@ -6,7 +6,7 @@
  */
 
 import type { HubHostNotice, HubHostState } from "@/lib/hub/hostState";
-import type { NetworkChoice, PairedDevice, PushServiceInUse } from "@/lib/ipc";
+import type { DeviceAlerts, NetworkChoice, PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { pathFromHome } from "@/lib/ui/homePath";
 
 export type MobilePlatform = "ios" | "android";
@@ -257,6 +257,65 @@ export function pushServiceLine(
 				values: { file: pathFromHome(inUse.file, home) },
 				fault: true,
 			};
+		default:
+			return undefined;
+	}
+}
+
+/** One phone's alert line in Settings → Mobile: translation IDs and their
+ *  values, read in order, and whether it asks for something on the phone. */
+export interface DeviceAlertLine {
+	parts: { id: string; values?: Record<string, string> }[];
+	attention: boolean;
+}
+
+/** How long before a phone's grant ends its row asks for Dure to be opened
+ *  on it: alerts stop then unless it is. */
+const RENEW_SOON_SECONDS = 3 * 24 * 60 * 60;
+
+/** What the line says of a phone's alerts at `nowSeconds` (#660): on, of
+ *  every kind or approvals only, and in a grant's last days by when to open
+ *  Dure on the phone; paused until it does; a phone to update; or off.
+ *  Nothing when the computer does not say, or names a state this app does
+ *  not know. `date` formats Unix seconds. */
+export function deviceAlertLine(
+	alerts: DeviceAlerts | undefined,
+	nowSeconds: number,
+	date: (unixSeconds: number) => string,
+): DeviceAlertLine | undefined {
+	switch (alerts?.state) {
+		case "on": {
+			const renewSoon =
+				alerts.renews_by !== undefined && alerts.renews_by - nowSeconds <= RENEW_SOON_SECONDS;
+			return {
+				parts: [
+					{
+						id:
+							alerts.preference === "approvals"
+								? "settings.mobile.devices.alerts.approvals"
+								: "settings.mobile.devices.alerts.all",
+					},
+					...(renewSoon && alerts.renews_by !== undefined
+						? [
+								{
+									id: "settings.mobile.devices.alerts.renewSoon",
+									values: { date: date(alerts.renews_by) },
+								},
+							]
+						: []),
+				],
+				attention: false,
+			};
+		}
+		case "paused":
+			return { parts: [{ id: "settings.mobile.devices.alerts.paused" }], attention: true };
+		case "update_phone":
+			return {
+				parts: [{ id: "settings.mobile.devices.alerts.updatePhone" }],
+				attention: true,
+			};
+		case "off":
+			return { parts: [{ id: "settings.mobile.devices.alerts.off" }], attention: false };
 		default:
 			return undefined;
 	}

@@ -1,4 +1,5 @@
 import type {
+	AntigravityUsageSnapshot,
 	ClaudeUsageSnapshot,
 	CodexUsageSnapshot,
 	UsageRecentReport,
@@ -25,6 +26,7 @@ import {
 	codexMeter,
 	codexModelMeters,
 	type CodexMeter,
+	fmtReset,
 	type NamedLimitMeter,
 	type ProviderUsage,
 } from "@/lib/usage/usageMeter";
@@ -145,6 +147,68 @@ export function codexAccountMeter(
 	return accountMeter(codexMeter(usage, nowSec), codexModelMeters(usage, nowSec));
 }
 
+/** One Dure Antigravity account's quotas (#1925). agy limits each group of
+ * its models over five hours and over a week, and nothing over every model,
+ * so the general meter stays empty and each quota is a separate limit of its
+ * own, the group's five hours before its week: a group's full five hours
+ * stops it however much of its week is left. A quota at 0% is kept, since it
+ * is one of the account's own limits. One whose reset has passed, or a window
+ * Dure does not know, is left out until the next check reads it. */
+function antigravityAccountMeter(
+	snapshots: readonly AntigravityUsageSnapshot[] | undefined,
+	credentialId: string | undefined | null,
+	nowSec: number,
+): AccountUsageMeter | null {
+	const snapshot = accountSnapshotForCredential(snapshots, credentialId);
+	if (!snapshot) return null;
+	const groups = [...new Set((snapshot.buckets ?? []).map(({ group }) => group))];
+	const separate = (snapshot.buckets ?? [])
+		.filter(
+			(bucket) =>
+				(bucket.window === "5h" || bucket.window === "weekly") &&
+				(bucket.resetsAt == null || bucket.resetsAt > nowSec),
+		)
+		.sort(
+			(a, b) =>
+				groups.indexOf(a.group) - groups.indexOf(b.group) ||
+				Number(a.window === "weekly") - Number(b.window === "weekly"),
+		)
+		.map((bucket): NamedLimitMeter => {
+			const weekly = bucket.window === "weekly";
+			const resetLabel = fmtReset(bucket.resetsAt, nowSec);
+			return {
+				// agy's IDs need not be unique across groups.
+				limitId: `${bucket.group}/${bucket.id}`,
+				limitName: bucket.group,
+				pct: bucket.usedPercent,
+				window: weekly ? "weekly" : "5h",
+				resetLabel,
+				weeklyPct: weekly ? bucket.usedPercent : null,
+				weeklyResetLabel: weekly ? resetLabel : null,
+			};
+		});
+	return {
+		pct: null,
+		window: null,
+		resetLabel: null,
+		separate,
+		resetWindows: [],
+		unchecked: null,
+	};
+}
+
+/** What sums up an account with no limit over every model, such as
+ * Antigravity's, whose quotas each cover a group of models: its fullest
+ * quota. Null for an account with such a limit, or with no quota read. */
+export function tightestSeparateLimit(
+	meter: AccountUsageMeter,
+): NamedLimitMeter | null {
+	if (meter.pct != null || meter.separate.length === 0) return null;
+	return meter.separate.reduce((tightest, limit) =>
+		(limit.pct ?? -1) > (tightest.pct ?? -1) ? limit : tightest,
+	);
+}
+
 type ProviderAccountMeterResolver = (
 	report: UsageRecentReport,
 	credentialId: string | undefined,
@@ -167,6 +231,12 @@ const ACCOUNT_METER_RESOLVERS: Partial<
 		codexAccountMeter(
 			report.codexAccounts,
 			report.codexAccountSnapshots,
+			credentialId,
+			nowSec,
+		),
+	antigravity: (report, credentialId, _dir, nowSec) =>
+		antigravityAccountMeter(
+			report.antigravityAccountSnapshots,
 			credentialId,
 			nowSec,
 		),

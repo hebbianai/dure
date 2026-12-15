@@ -11,6 +11,7 @@ function recorder() {
 	};
 	const services = {
 		installAttentionNotifier: service("attention"),
+		installNoticeFeed: service("notices"),
 		installAppIconBadge: service("app-icon-badge"),
 		installHostObservation: service("host-observation"),
 	};
@@ -21,9 +22,17 @@ describe("startAlertingWindowServices", () => {
 	it("starts the app's alerts in main, which observes the Hosts itself", () => {
 		const { calls, services } = recorder();
 		const stop = startAlertingWindowServices("main", services);
-		expect(calls).toEqual(["start:attention", "start:app-icon-badge"]);
+		expect(calls).toEqual([
+			"start:attention",
+			"start:notices",
+			"start:app-icon-badge",
+		]);
 		stop();
-		expect(calls.slice(2)).toEqual(["stop:app-icon-badge", "stop:attention"]);
+		expect(calls.slice(3)).toEqual([
+			"stop:app-icon-badge",
+			"stop:notices",
+			"stop:attention",
+		]);
 	});
 
 	it("observes the Hosts in main's place once the alerts listen", () => {
@@ -31,13 +40,15 @@ describe("startAlertingWindowServices", () => {
 		const stop = startAlertingWindowServices("stand-in", services);
 		expect(calls).toEqual([
 			"start:attention",
+			"start:notices",
 			"start:app-icon-badge",
 			"start:host-observation",
 		]);
 		stop();
-		expect(calls.slice(3)).toEqual([
+		expect(calls.slice(4)).toEqual([
 			"stop:host-observation",
 			"stop:app-icon-badge",
+			"stop:notices",
 			"stop:attention",
 		]);
 	});
@@ -55,8 +66,10 @@ describe("startAlertingWindowServices", () => {
 		).toThrow(failure);
 		expect(calls).toEqual([
 			"start:attention",
+			"start:notices",
 			"start:app-icon-badge",
 			"stop:app-icon-badge",
+			"stop:notices",
 			"stop:attention",
 		]);
 	});

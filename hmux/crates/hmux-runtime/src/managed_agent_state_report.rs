@@ -6,7 +6,7 @@ use hmux_client::{
     prepare_managed_attach_receipt, probe_local_process_generation,
 };
 use hmux_host::local_protocol::{
-    AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AgentStateReport, AgentStateReportOutcome,
+    AgentStateReport, AgentStateReportOutcome,
 };
 use hmux_runtime_contract::{
     ClaudeHookObservation, ManagedAgentStateObservation, ManagedAgentStateReportBrokerResponse,
@@ -81,18 +81,6 @@ fn deliver(
         &mut report,
     );
 
-    // Preserve the pre-capability behavior for an already-running older Host:
-    // completion still converges, while a current Host keeps source-id
-    // idempotency across adapter retries and app restarts.
-    if report.turn_completion_id.is_some()
-        && !session
-            .descriptor()
-            .capabilities
-            .iter()
-            .any(|capability| capability == AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY)
-    {
-        report.turn_completion_id = None;
-    }
     let report = into_client_report(report, &expected_fence);
     session
         .report_agent_state(report, Some(authorization_proof_reference))

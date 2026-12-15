@@ -80,17 +80,17 @@ describe("account wording", () => {
     ).toBe("Work → Default account after this turn");
   });
 
-  it("puts the computer's compact duration into words, and keeps what it cannot read", () => {
-    expect(durationText("3h 40m")).toBe("3h 40m");
+  it("puts the computer's compact duration into words, kept on one line, and keeps what it cannot read", () => {
+    expect(durationText("3h 40m")).toBe("3h\u00a040m");
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
-    expect(durationText("2d 4h")).toBe("2일 4시간");
+    expect(durationText("2d 4h")).toBe("2일\u00a04시간");
     expect(durationText("soon")).toBe("soon");
   });
 
   it("says which window the usage is for, and when it resets", () => {
     expect(usageText(undefined)).toBeUndefined();
     expect(usageText({ used_percent: 100, window: "five_hour", resets_in: "1h 20m" })).toBe(
-      "100% of the 5-hour limit used · resets in 1h 20m",
+      "100% of the 5-hour limit used · resets in 1h\u00a020m",
     );
     expect(usageText({ used_percent: 40, window: "weekly" })).toBe("40% of the weekly limit used");
     expect(limitReached({ used_percent: 100, window: "weekly" })).toBe(true);
@@ -103,7 +103,7 @@ describe("account wording", () => {
   it("says which model a separate limit is for, its window, and when it resets", () => {
     expect(
       separateLimitText({ name: "Fable 5.1", used_percent: 100, window: "weekly", resets_in: "1d 2h" }),
-    ).toBe("100% of the Fable 5.1 weekly limit used · resets in 1d 2h");
+    ).toBe("100% of the Fable 5.1 weekly limit used · resets in 1d\u00a02h");
     expect(separateLimitText({ name: "Spark", used_percent: 30, window: "five_hour" })).toBe(
       "30% of the Spark 5-hour limit used",
     );
@@ -115,7 +115,7 @@ describe("account wording", () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
     expect(
       separateLimitText({ name: "Fable 5.1", used_percent: 100, window: "weekly", resets_in: "1d 2h" }),
-    ).toBe("Fable 5.1 주간 한도 100% 사용 · 1일 2시간 후 초기화");
+    ).toBe("Fable 5.1 주간 한도 100% 사용 · 1일\u00a02시간 후 초기화");
   });
 });
 

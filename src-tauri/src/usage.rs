@@ -151,6 +151,32 @@ pub struct ClaudeUsageReading {
 
 pub type ClaudeUsageSnapshot = AccountUsageSnapshot<ClaudeUsageReading>;
 
+/// One quota an Antigravity account reported (#1925): a window over a group
+/// of models, such as the Gemini models' five hours.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityUsageBucket {
+    /// agy's ID for the quota, such as `gemini-5h`.
+    pub id: String,
+    /// The quota's name, as agy shows it.
+    pub name: String,
+    /// The group of models it limits, as agy names it.
+    pub group: String,
+    /// agy's name for its window, such as `5h` or `weekly`.
+    pub window: String,
+    pub used_percent: f64,
+    /// Epoch seconds; `None` when agy reports no reset.
+    pub resets_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityUsageReading {
+    pub buckets: Vec<AntigravityUsageBucket>,
+}
+
+pub type AntigravityUsageSnapshot = AccountUsageSnapshot<AntigravityUsageReading>;
+
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderUsage {
@@ -223,6 +249,9 @@ pub struct UsageReport {
     /// every window it reported (per-model weekly ones included). The
     /// statusLine readings in `claude_accounts` stay the fallback.
     pub claude_account_snapshots: Vec<ClaudeUsageSnapshot>,
+    /// Each Dure Antigravity account's latest account usage check. The
+    /// person's own agy login is never read, so it has none.
+    pub antigravity_account_snapshots: Vec<AntigravityUsageSnapshot>,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -1127,6 +1156,7 @@ fn usage_report(
         codex_accounts,
         codex_account_snapshots: Vec::new(),
         claude_account_snapshots: Vec::new(),
+        antigravity_account_snapshots: Vec::new(),
     }
 }
 
@@ -1277,6 +1307,7 @@ pub fn usage_recent(hours: u64) -> UsageReport {
         codex_accounts,
         codex_account_snapshots: Vec::new(),
         claude_account_snapshots: Vec::new(),
+        antigravity_account_snapshots: Vec::new(),
     }
 }
 
