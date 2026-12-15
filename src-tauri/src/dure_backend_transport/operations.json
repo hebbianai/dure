@@ -44,7 +44,6 @@
 		"backend.release": "backend.release.v1",
 		"backend.scope": "backend.scope.v1",
 		"browser.resource": "browser.resource.v1",
-		"client_link.runs": "client_link.v1",
 		"client_view.authority.read": "client_view.authority.read",
 		"client_view.generation.advance": "client_view.generation.advance",
 		"client_view.read": "client_view.read",
@@ -70,6 +69,9 @@
 		"slack.connector": "slack.connector.v1",
 		"workflow.delegate_once": "workflow.delegate_once",
 		"workspace_environment.invoke": "workspace_environment.v1"
+	},
+	"local": {
+		"client_link.runs": "client_link.v1"
 	},
 	"qa": {
 		"agent_runtime.native.read": "agent_runtime.native.read"
