@@ -3,6 +3,7 @@ import {
 	parseDureBackendRouteAuthority,
 	sameDureBackendRouteTarget,
 } from "@/lib/ipc/dureBackendRoute";
+import type { DureBackendInputOriginV1 } from "@/lib/ipc/dureBackend";
 import { asRecord, hasOnlyKeys } from "@/lib/payloadGuards";
 import {
 	type AgentStartTurnIntentV1,
@@ -15,6 +16,9 @@ export interface AgentChatSubmission {
 	kind: "start" | "enqueue" | "edit";
 	routeAuthority: DureBackendRouteAuthorityV1;
 	request: AgentStartTurnIntentV1;
+	/** "person" when it is the person's own message, typed at the composer:
+	 * each write of it, a Retry too, tells the backend so. */
+	inputOrigin?: DureBackendInputOriginV1;
 }
 
 export type AgentChatDeliverySubmission = AgentChatSubmission & {
@@ -45,7 +49,14 @@ export function parseAgentChatSubmission(
 	const request = parseAgentStartTurnIntentV1(input?.request);
 	if (
 		!input ||
-		!hasOnlyKeys(input, ["agentId", "kind", "routeAuthority", "request"]) ||
+		!hasOnlyKeys(input, [
+			"agentId",
+			"kind",
+			"routeAuthority",
+			"request",
+			"inputOrigin",
+		]) ||
+		(input.inputOrigin !== undefined && input.inputOrigin !== "person") ||
 		typeof input.agentId !== "string" ||
 		!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(input.agentId) ||
 		(input.kind !== "start" &&
@@ -55,7 +66,13 @@ export function parseAgentChatSubmission(
 		!request
 	)
 		return undefined;
-	return { agentId: input.agentId, kind: input.kind, routeAuthority, request };
+	return {
+		agentId: input.agentId,
+		kind: input.kind,
+		routeAuthority,
+		request,
+		...(input.inputOrigin === "person" ? { inputOrigin: "person" } : {}),
+	};
 }
 
 export function normalizeAgentChatSubmissions(

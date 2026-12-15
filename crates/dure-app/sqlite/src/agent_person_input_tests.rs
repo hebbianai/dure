@@ -124,6 +124,24 @@ async fn inputs_that_are_not_the_persons(
     revision = held(store, revision, "Dure's warning").await;
     sequence += 1;
 
+    // The person's steer the provider hasn't taken yet.
+    store
+        .record_agent_turn_intent(&input("busy"), None)
+        .await
+        .unwrap();
+    started(store, "busy", AgentTurnEffectStateV1::Accepted).await;
+    let unconfirmed = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("busy").unwrap(),
+        ..input("unconfirmed")
+    };
+    store
+        .record_agent_steer_intent(&unconfirmed, PERSON)
+        .await
+        .unwrap();
+    finished(store, "busy", sequence).await;
+    revision = held(store, revision, "the person's unconfirmed steer").await;
+    sequence += 1;
+
     store
         .record_agent_turn_intent(&input("refused"), PERSON)
         .await
@@ -232,6 +250,59 @@ async fn the_persons_own_message_after_their_pause_lifts_it_and_no_other_input_d
         pauser(&store).await,
         Some((own.revision as i64, "agent".into()))
     );
+}
+
+#[tokio::test]
+async fn a_pause_in_the_turn_the_persons_own_message_started_still_holds() {
+    // The rows that end that turn carry its message ID too; they are no
+    // message after the pause.
+    for cause in ["decline", "pause"] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("store.sqlite")).await;
+        store
+            .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 110)
+            .await
+            .unwrap();
+        store
+            .record_agent_turn_intent(&input("person"), PERSON)
+            .await
+            .unwrap();
+        started(&store, "person", AgentTurnEffectStateV1::Accepted).await;
+        let revision = match cause {
+            "decline" => {
+                answer_in_turn(
+                    &store,
+                    "person",
+                    1,
+                    AgentPendingRequestKindV1::Permission,
+                    "deny",
+                )
+                .await;
+                1
+            }
+            _ => {
+                set_goal(
+                    &store,
+                    AgentGoalWriter::Person,
+                    1,
+                    AgentGoalStatusV1::Paused,
+                )
+                .await
+                .revision
+            }
+        };
+        let sequence = if cause == "decline" { 2 } else { 1 };
+        finished(&store, "person", sequence).await;
+        let revision = held(&store, revision, cause).await;
+        assert!(
+            store
+                .prepare_agent_goal_turn(&continuation(&store, revision, "next").await)
+                .await
+                .unwrap()
+                .is_none(),
+            "{cause}"
+        );
+    }
 }
 
 #[tokio::test]

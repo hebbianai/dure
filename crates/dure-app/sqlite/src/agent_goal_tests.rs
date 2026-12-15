@@ -315,10 +315,21 @@ async fn answer_in_segment(
     kind: AgentPendingRequestKindV1,
     decision: &str,
 ) {
-    let client_message_id = AgentClientMessageIdV1::new("input-segment").unwrap();
+    answer_in_turn(store, "segment", sequence, kind, decision).await;
+}
+
+/// [`answer_in_segment`] in the turn `turn`, whose input is `input-{turn}`.
+async fn answer_in_turn(
+    store: &SqliteDomainStore,
+    turn: &str,
+    sequence: i64,
+    kind: AgentPendingRequestKindV1,
+    decision: &str,
+) {
+    let client_message_id = AgentClientMessageIdV1::new(format!("input-{turn}")).unwrap();
     let request = AgentPendingRequestDraftV1 {
         kind,
-        turn_id: Some(AgentTurnIdV1::new("segment").unwrap()),
+        turn_id: Some(AgentTurnIdV1::new(turn).unwrap()),
         client_message_id: client_message_id.clone(),
         payload: json!({ "toolName": "Bash", "input": {"command": "touch qa-file"} }),
         ..pending_request()

@@ -3,7 +3,7 @@
 //!
 //! The mark is written in the transaction that admits its input: a new turn,
 //! a steer, or queued input. It counts once a turn took the input and its
-//! provider didn't refuse it, at the place the conversation admitted it, so
+//! provider accepted it, at the place the conversation admitted it, so
 //! queued input counts where it was queued. An input without a mark is not
 //! the person's: every other route, an older client's, and every input from
 //! before the table.
@@ -50,26 +50,29 @@ pub(crate) async fn record_on(
 /// SQL that is true when the person wrote to the agent after the timeline
 /// place `boundary` names: an alias with a conversation's
 /// `interaction_session_id`, `timeline_epoch` and `sequence`. That is a
-/// marked input of the same timeline epoch, admitted after it, that a turn
-/// took and its provider didn't refuse. Every join is on a primary key, and
-/// only the rows after `boundary` are read.
+/// marked input whose own row, where the conversation admitted it, follows
+/// `boundary` in its timeline epoch, and that a turn took with its
+/// provider's acceptance. The input's row is the one its journal names:
+/// where it was queued, or where its turn effect put it. Later rows of the
+/// turn it started (its end, a failure, usage) carry its message ID too, and
+/// don't count. Every join is on a primary key.
 pub(crate) fn wrote_after(boundary: &'static str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM agent_timeline_rows AS input \
-        JOIN agent_person_inputs AS person \
-          ON person.interaction_session_id = input.interaction_session_id \
-         AND person.client_message_id = input.client_message_id \
+        "EXISTS (SELECT 1 FROM agent_person_inputs AS person \
         JOIN agent_turn_effects AS taken \
-          ON taken.interaction_session_id = input.interaction_session_id \
-         AND taken.client_message_id = input.client_message_id \
+          ON taken.interaction_session_id = person.interaction_session_id \
+         AND taken.client_message_id = person.client_message_id \
         LEFT JOIN agent_queued_turns AS queued \
-          ON queued.interaction_session_id = input.interaction_session_id \
-         AND queued.client_message_id = input.client_message_id \
-        WHERE input.interaction_session_id = {boundary}.interaction_session_id \
-          AND input.timeline_epoch = {boundary}.timeline_epoch \
-          AND input.sequence > {boundary}.sequence \
-          AND taken.state <> 'failed' \
-          AND (queued.queued_sequence IS NULL OR queued.queued_sequence > {boundary}.sequence))"
+          ON queued.interaction_session_id = person.interaction_session_id \
+         AND queued.client_message_id = person.client_message_id \
+        JOIN agent_timeline_rows AS admitted \
+          ON admitted.interaction_session_id = person.interaction_session_id \
+         AND admitted.timeline_epoch = {boundary}.timeline_epoch \
+         AND admitted.sequence = COALESCE(queued.queued_sequence, taken.timeline_sequence) \
+         AND admitted.client_message_id = person.client_message_id \
+        WHERE person.interaction_session_id = {boundary}.interaction_session_id \
+          AND taken.state = 'accepted' \
+          AND admitted.sequence > {boundary}.sequence)"
     )
 }
 

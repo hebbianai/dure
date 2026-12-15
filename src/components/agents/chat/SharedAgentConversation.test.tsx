@@ -135,6 +135,7 @@ beforeEach(() => {
 		loadOlder: vi.fn(),
 		readProviderHistory: vi.fn(async () => null),
 		send: vi.fn().mockResolvedValue(undefined),
+		resend: vi.fn().mockResolvedValue(undefined),
 		dequeueMessage: vi.fn(),
 		loadMoreQueued: vi.fn(),
 		retryTurn: vi.fn(),
@@ -166,9 +167,11 @@ it("offers account switching without an IDE pane and sends retained input only o
 		undefined,
 		target.authority,
 	);
-	expect(mocks.session.send).not.toHaveBeenCalled();
+	expect(mocks.session.resend).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: "Resend last message" }));
-	expect(mocks.session.send).toHaveBeenCalledWith("Retained request");
+	// Sent again, not as the person's new message.
+	expect(mocks.session.resend).toHaveBeenCalledWith("Retained request");
+	expect(mocks.session.send).not.toHaveBeenCalled();
 });
 it("marks and keeps the conversation's login when it runs on another ID of it", async () => {
 	// The CLI and the app registered one folder: one login, two IDs.
@@ -199,6 +202,7 @@ it("keeps the failure and conversation after a refused switch", async () => {
 	await screen.findByText("The source has active work");
 	expect(screen.queryByRole("menu")).toBeNull();
 	expect(mocks.session.retryConnection).not.toHaveBeenCalled();
+	expect(mocks.session.resend).not.toHaveBeenCalled();
 	expect(mocks.session.send).not.toHaveBeenCalled();
 });
 it("locks account choices while work is active", async () => {

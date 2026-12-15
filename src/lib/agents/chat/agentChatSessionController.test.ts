@@ -3344,6 +3344,30 @@ describe("whose message the backend is told an input is", () => {
 		expect(origins(boundary.transport.enqueueTurn)).toEqual(["person"]);
 	});
 
+	it("sends text again unmarked, and Retry keeps each retained input's origin", async () => {
+		// The last message after an account handoff, which an agent's pane
+		// action can send too.
+		const resent = client();
+		await (await started(resent)).resend("finish the report");
+		expect(origins(resent.transport.startTurn)).toEqual([undefined]);
+		for (const [action, origin] of [
+			["send", "person"],
+			["resend", undefined],
+		] as const) {
+			const fixture = client();
+			vi.mocked(fixture.transport.startTurn).mockRejectedValueOnce(
+				new Error("response lost"),
+			);
+			const controller = await started(fixture);
+			await expect(controller[action]("first")).rejects.toThrow(
+				"response lost",
+			);
+			await controller.retryTurn();
+			expect(origins(fixture.transport.startTurn)).toEqual([origin, origin]);
+			controller.stop();
+		}
+	});
+
 	it("never marks input from a sender outside the pane, such as dure send", async () => {
 		const idle = client();
 		await (await started(idle)).deliverFromSender("hello");
