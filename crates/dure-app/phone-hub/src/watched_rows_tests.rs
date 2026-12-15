@@ -328,9 +328,10 @@ fn a_sign_outs_first_sight_stands_while_its_episode_does() {
     assert_eq!(rows.rows.sign_out_age("a", &idle(0), T0 + 75_000), 0);
 }
 
-/// A row let go for newer ones keeps its sign-out's first sight, so the
-/// grace still ends; a complete pass that no longer lists the agent lets go
-/// of it too.
+/// A row let go keeps its sign-out's first sight, so the grace still ends:
+/// one let go for newer rows, for a reading the rule cannot read, or while
+/// nobody writes. A complete pass that no longer lists the agent lets go of
+/// it too.
 #[test]
 fn a_sign_outs_first_sight_outlasts_its_row() {
     let rows = Rows::new();
@@ -347,8 +348,23 @@ fn a_sign_outs_first_sight_outlasts_its_row() {
         signed_out_waits()
     );
 
+    rows.rows.forget("a");
+    assert_eq!(
+        rows.served("a", T0 + 45_000),
+        None,
+        "let go of what it read"
+    );
+    rows.read("a", 2, sign_out.clone(), T0 + 50_000);
+    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 50_000), 50_000);
+
+    rows.rows.joins(Writer::Rows);
+    rows.rows.leaves(Writer::Rows);
+    assert_eq!(rows.served("a", T0 + 50_000), None, "nobody writes");
+    rows.read("a", 3, sign_out.clone(), T0 + 55_000);
+    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 55_000), 55_000);
+
     rows.rows.keep_only(&BTreeSet::new());
-    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 45_000), 0);
+    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 55_000), 0);
 }
 
 /// When recovery continues the agent after its usage limit resets is served
@@ -374,9 +390,17 @@ fn when_recovery_continues_is_served_beside_the_state() {
         rows.served_with("a", T0, &another).unwrap().continues_at_ms,
         None
     );
+    // A row a build without live states serves, for its approval.
+    rows.asking("b", 1, blocked(), Some(asks("attention-1")), T0);
+    let waits_b = Recovery {
+        continues_at_ms: [(agent("b"), T0 + 3_600_000)].into(),
+        ..moves("b", Some("attention-1"), None)
+    };
+    let served = rows.serving("b", T0, false, &waits_b).unwrap();
+    assert!(served.approval.is_some());
     assert_eq!(
-        rows.serving("a", T0, false, &waits),
-        None,
+        (served.display_state, served.continues_at_ms),
+        (None, None),
         "a build without live states serves no recovery"
     );
 

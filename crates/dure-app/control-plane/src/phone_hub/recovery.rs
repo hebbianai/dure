@@ -2,9 +2,11 @@
 //! hub's rows say it beside their state (`dure_phone_hub::watched_rows`,
 //! #1246 S4): where it moves an expired sign-in, and when the same account
 //! continues an agent after its usage limit resets. Both are the backend's
-//! records, read as the recovery API reads them (`provider_recovery_api.rs`),
-//! not a Host's reading. The alert watch reads a sign-out's move by the same
-//! rule, so a row says recovery is moving it while its alert is held.
+//! records, not a Host's reading, read from the store as the recovery API
+//! lists them (`provider_recovery_api.rs`). The alert watch reads a
+//! sign-out's move from the same record, by the same rule and from the same
+//! first sight, so a row and its alert agree; like the watch, this does not
+//! ask whether this process owns recovery now.
 
 use super::chats::BackendChats;
 use dure_app::{AgentRecoveryStore as _, AgentSignedOutSwitchV1};

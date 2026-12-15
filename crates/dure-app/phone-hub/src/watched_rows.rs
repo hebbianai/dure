@@ -20,9 +20,11 @@
 //!
 //! What the backend's account recovery does for an agent is its records, not
 //! a Host's: the catalog reads them as it serves ([`Recovery`]). The time a
-//! sign-out was first read is kept here, once for both readers, so a row
-//! reads that recovery is moving it for exactly as long as its alert is held.
-//! Every time here is on the store's one clock ([`WatchedRows::now_ms`]).
+//! sign-out was first read is kept here, once for both readers, so a row and
+//! the alert watch count one grace from one moment: the row reads that
+//! recovery is moving the agent until it ends, and the watch holds the
+//! sign-in alert until its first look after that. Every time here is on the
+//! store's one clock ([`WatchedRows::now_ms`]).
 
 use crate::attention::Reading;
 use crate::layout::{LayoutState, ScreenRows};
@@ -174,9 +176,11 @@ impl SignOut {
 #[derive(Default)]
 struct Held {
     by_key: HashMap<String, Row>,
-    /// The sign-out each agent's last reading shows, by phone key. Apart
-    /// from the rows, so a row let go for a newer one keeps its first sight:
-    /// only agents at a sign-in are here.
+    /// The sign-out each agent's last readable reading showed, by phone key.
+    /// Apart from the rows, so a row let go, for a newer one, for a reading
+    /// the rule cannot read or while nobody writes, keeps its first sight:
+    /// only agents at a sign-in are here, and a complete pass that no longer
+    /// lists one lets go of it.
     sign_outs: HashMap<String, SignOut>,
     reads: u64,
     /// The writers that write it now ([`Writer::bit`]).
@@ -288,6 +292,7 @@ impl WatchedRows {
                 if screen_held {
                     row.activity_at_ms = None;
                 }
+                held.saw(read.key, &read.reading, read.now_ms);
             }
             return;
         }
@@ -339,11 +344,10 @@ impl WatchedRows {
     }
 
     /// The Host of the agent bound to `key` answered with nothing this rule
-    /// reads: what was held of it no longer stands.
+    /// reads: what was held of it no longer stands. When its sign-out was
+    /// first read stays: a reading of that sign-out again is no new one.
     pub fn forget(&self, key: &str) {
-        let mut held = self.held();
-        held.by_key.remove(key);
-        held.sign_outs.remove(key);
+        self.held().by_key.remove(key);
     }
 
     /// A complete pass listed only the agents bound to `keys`.
@@ -358,15 +362,15 @@ impl WatchedRows {
         self.held().writers |= writer.bit();
     }
 
-    /// `writer` stopped writing the rows. Once no writer is left, nothing is
-    /// held: what was read before would only go stale. While another writes,
-    /// its rows and their times stand.
+    /// `writer` stopped writing the rows. Once no writer is left, no row is
+    /// held: what was read before would only go stale. When each sign-out
+    /// was first read stays, for a writer that reads it again. While another
+    /// writes, its rows and their times stand.
     pub fn leaves(&self, writer: Writer) {
         let mut held = self.held();
         held.writers &= !writer.bit();
         if held.writers == 0 {
             held.by_key.clear();
-            held.sign_outs.clear();
         }
     }
 

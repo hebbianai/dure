@@ -635,10 +635,10 @@ impl Watch {
     /// it is moving it, or lists it and has not taken it, for
     /// [`row_state::SIGN_OUT_RECOVERY_GRACE_MS`] from the readers' first
     /// sight of it, kept with the hub's rows. A row reads it by the same
-    /// rule (`row_state::recovery_moves`), so it says recovery is moving the
-    /// agent for exactly as long as this holds its alert. The one recovery
-    /// stopped on waits for a person. When recovery cannot be read, it is a
-    /// wait.
+    /// rule (`row_state::recovery_moves`) and the same first sight: it says
+    /// recovery is moving the agent until that grace ends, and the alert goes
+    /// at the watch's first look after. The one recovery stopped on waits
+    /// for a person. When recovery cannot be read, it is a wait.
     async fn recovery_takes(&self, shown: &Shown) -> bool {
         let Some(alerting) = &self.alerting else {
             return false;
