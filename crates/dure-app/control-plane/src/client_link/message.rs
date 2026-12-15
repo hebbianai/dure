@@ -10,9 +10,10 @@
 //! or hide text taken out. Nothing the remote names about itself, such as
 //! its agents' names, is shown.
 
+use agent_orchestration::domain::{InteractionSender, RemoteSender};
 use dure_app::{
     AgentIdV1, CLIENT_OUTBOX_MAX_TEXT_BYTES_V1, ClientOutboxChildOutcomeV1, ClientOutboxContentV1,
-    ClientOutboxEntryV1, ClientOutboxRecipientV1, OperationIdV1,
+    ClientOutboxEntryV1, ClientOutboxRecipientV1, ClientOutboxSenderV1, OperationIdV1,
 };
 use dure_provider_hooks::native_approval::draws_as_nothing;
 use sha2::{Digest, Sha256};
@@ -57,11 +58,28 @@ pub(crate) fn frame_relay(
     (title, body)
 }
 
-/// Who a relayed message is from, as a Session's inbox lists it and its
-/// wakes name it: the computer that relayed it and its name for the
-/// backend it came from, both plain tokens this backend checked.
-pub(crate) fn relay_sender_label(client_id: &str, from_profile_id: &str) -> String {
-    format!("computer {client_id} relaying {from_profile_id}")
+/// Who a relayed message is from, on the backend it is delivered on: a
+/// claim, by label alone. This backend can't tell the relaying computer from
+/// any process of its own user, so nothing about the sender is recorded as
+/// read over a link (#1799). The label holds the computer's name for the
+/// backend it came from, a profile ID this backend checked, and never which
+/// computer relayed it.
+pub(crate) fn relayed_sender(from_profile_id: &str) -> InteractionSender {
+    InteractionSender {
+        agent: None,
+        label: Some(format!(
+            "an agent on {from_profile_id}, via a linked computer"
+        )),
+        replace_key: None,
+        remote: None,
+    }
+}
+
+/// Whether a Message is one a link delivered here, framed by this backend
+/// around another machine's text, which the quote that ends it holds.
+pub(crate) fn framed_by_a_link(interaction_id: &str) -> bool {
+    interaction_id.starts_with(INTERACTIONS_PREFIX)
+        || interaction_id.starts_with(RELAY_INTERACTIONS_PREFIX)
 }
 
 /// What a relay's IDs and waiting counts are keyed by on the backend it is
@@ -185,11 +203,17 @@ impl Kind {
     }
 }
 
-/// Who a delivered message is from, as a Session's inbox lists it and its
-/// wakes name it: the profile it came over, this computer's own name for
-/// that backend. Nothing the remote chose: a wake is written to a terminal.
-pub(crate) fn sender_label(profile_id: &str) -> String {
-    format!("remote backend {profile_id}")
+/// Who a delivered message is from: the agent on the backend `profile_id`
+/// reaches, by the Agent ID and Run name that backend gave, both plain
+/// tokens checked when read (`ClientOutboxSenderV1`). Its label goes to a
+/// terminal in a wake, so it holds nothing but those tokens and this
+/// computer's own profile ID (#1799).
+pub(crate) fn remote_sender(profile_id: &str, sender: &ClientOutboxSenderV1) -> RemoteSender {
+    RemoteSender {
+        profile_id: profile_id.to_owned(),
+        agent_id: sender.agent_id.as_str().to_owned(),
+        name: sender.name.clone(),
+    }
 }
 
 /// `text` without what could steer a terminal or hide text: control
