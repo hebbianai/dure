@@ -95,6 +95,42 @@ fn long_messages_come_on_as_many_pages_as_they_need() {
     assert!(page.more && page.messages.len() < count as usize);
     let written = serde_json::to_vec(&page.messages).expect("written").len();
     assert!(written <= MAX_PAGE_BYTES);
+    // A conversation's messages with their replies, from the newest back and
+    // on from the start: every one once, each page within its bytes.
+    let every = |range| Query::Messages {
+        conversation: general(),
+        range,
+        limit: MAX_PAGE,
+    };
+    let mut back = Vec::new();
+    let mut range = Range::Latest;
+    loop {
+        let Ok(Answer::Messages(page)) = world.ask("prn-theo", every(range)) else {
+            panic!("a page of messages and replies");
+        };
+        let written = serde_json::to_vec(&page.messages).expect("written").len();
+        assert!(written <= MAX_PAGE_BYTES, "{written}");
+        let seqs: Vec<u64> = page.messages.iter().map(|message| message.seq).collect();
+        range = Range::Before(*seqs.first().expect("one at least"));
+        back.splice(0..0, seqs);
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(back, (1..=2 * count).collect::<Vec<_>>());
+    let mut after = 0;
+    let mut on = Vec::new();
+    loop {
+        let Ok(Answer::Messages(page)) = world.ask("prn-theo", every(Range::After(after))) else {
+            panic!("a page of messages and replies");
+        };
+        on.extend(page.messages.iter().map(|message| message.seq));
+        after = *on.last().expect("one at least");
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(on, back);
 }
 
 #[test]
@@ -160,6 +196,15 @@ fn no_page_holds_more_than_fifty() {
     };
     let Ok(Answer::Messages(page)) = world.ask("prn-mina", thread) else {
         panic!("a page of replies");
+    };
+    assert_eq!((page.messages.len(), page.more), (MAX_PAGE_ITEMS, true));
+    let every = Query::Messages {
+        conversation: conversation("general"),
+        range: Range::Latest,
+        limit: most,
+    };
+    let Ok(Answer::Messages(page)) = world.ask("prn-mina", every) else {
+        panic!("a page of messages and replies");
     };
     assert_eq!((page.messages.len(), page.more), (MAX_PAGE_ITEMS, true));
     let listed = Query::Conversations {

@@ -578,6 +578,65 @@ fn messages_keep_their_order_and_a_reply_belongs_to_its_top_level_message() {
     assert_eq!(world.run("prn-mina", missing), Err(Refusal::UnknownMessage));
 }
 
+/// A conversation's messages with their replies are read where its timeline
+/// is, by the same leave: a member reads both, replies and all, and someone
+/// who left the private channel or was never in it is refused both alike.
+#[test]
+fn whoever_may_not_read_a_timeline_reads_none_of_its_replies_either() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "plans", Visibility::Private);
+    let add = Command::AddMember {
+        conversation: conversation("plans"),
+        person: principal("prn-theo"),
+    };
+    world.run("prn-mina", add).expect("added");
+    let root = world.post("prn-mina", "plans", None, "the plan", &[]);
+    let theo = principal("prn-theo");
+    world.post("prn-mina", "plans", Some(root), "@theo a reply", &[&theo]);
+    world.post("prn-theo", "plans", Some(root), "another reply", &[]);
+    let thread = Query::Thread {
+        conversation: conversation("plans"),
+        root,
+        range: Range::Latest,
+        limit: 10,
+    };
+    let reads = [
+        timeline("plans", Range::Latest, 10),
+        thread,
+        every("plans", Range::Latest, 10),
+        every("plans", Range::After(root), 10),
+    ];
+    let answered = |world: &World, person: &str| -> Vec<Result<Vec<u64>, Refusal>> {
+        reads
+            .iter()
+            .map(|query| match world.ask(person, query.clone()) {
+                Ok(Answer::Messages(page)) => {
+                    Ok(page.messages.iter().map(|message| message.seq).collect())
+                }
+                Ok(other) => panic!("a page of messages: {other:?}"),
+                Err(refusal) => Err(refusal),
+            })
+            .collect()
+    };
+    assert_eq!(
+        answered(&world, "prn-theo"),
+        [
+            Ok(vec![1]),
+            Ok(vec![2, 3]),
+            Ok(vec![1, 2, 3]),
+            Ok(vec![2, 3])
+        ]
+    );
+    let leave = Command::Leave {
+        conversation: conversation("plans"),
+    };
+    assert_eq!(world.run("prn-theo", leave), Ok(Reply::Done));
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    for gone in ["prn-theo", "prn-vera"] {
+        assert_eq!(answered(&world, gone), vec![denied.clone(); 4], "{gone}");
+    }
+}
+
 /// What came after a number is read in one page wherever it came, in a
 /// thread too: the newest, or those before or after a number, as a
 /// timeline is read.
