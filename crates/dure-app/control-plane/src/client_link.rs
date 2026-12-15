@@ -1235,7 +1235,16 @@ async fn relay_ends_now(
         })
     };
     let ends = (end(from)?, end(to)?);
-    if ends.0.reaches_the_backend_of(&ends.1) {
+    // The generation each profile expects names its backend: one backend
+    // reached under two host names expects one generation.
+    let generation = |profile_id: &str| {
+        selected_profile(&state.home, &RuntimeConfig::default(), Some(profile_id))
+            .ok()
+            .map(|selected| selected.profile.expected.generation)
+    };
+    if ends.0.reaches_the_backend_of(&ends.1)
+        || generation(from).is_some_and(|generation_from| Some(generation_from) == generation(to))
+    {
         return Err(
             BackendDispatchError::terminal("client_link_relay_same_backend").with_message(
                 "the two profiles reach one backend: a relay goes from one backend to another",

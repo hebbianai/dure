@@ -2074,15 +2074,16 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
     );
 }
 
-/// Two profiles that reach one backend are no pair to relay between: by
-/// the backend each expects, through another host, or by the same place.
+/// Two profiles that reach one backend are no pair to relay between: one
+/// backend under another host name, which expects the same generation, or
+/// the same place.
 #[tokio::test]
 async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     write_ssh_reference_fixture(&state.home);
     let mut alias = remote_profile("remote-b", false);
     alias["transport"]["host"] = json!(GPU);
-    alias["expected"]["backendId"] = json!("backend-remote-a");
+    alias["expected"]["generation"] = json!("generation-remote-a");
     write_catalog_profiles(
         &state.home,
         vec![

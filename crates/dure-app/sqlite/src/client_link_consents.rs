@@ -587,10 +587,10 @@ mod tests {
             store.client_link_relay_consents().await.unwrap(),
             [relay("ci-box", "gpu-box")]
         );
-        // A relay to another profile of the same backend is no pair.
+        // A relay to another profile of the same backend, at the same
+        // place, is no pair.
         let mut one_backend = relay("ci-box", "gpu-box");
-        one_backend.to.destination.backend_id = one_backend.from.destination.backend_id.clone();
-        one_backend.to.destination.host = "gpu.example.test".into();
+        one_backend.to.destination = one_backend.from.destination.clone();
         assert!(
             store
                 .replace_client_link_consents(&profiles, &[one_backend], &[])
@@ -625,7 +625,7 @@ mod tests {
         // A pair of one backend, kept before that was refused, is left out
         // too, so writing the set again still works.
         let mut one_backend = relay("build-box", "ci-box");
-        one_backend.to.destination.backend_id = one_backend.from.destination.backend_id.clone();
+        one_backend.to.destination = one_backend.from.destination.clone();
         sqlx::query(
             "INSERT INTO client_link_relay_consents (from_profile_id, to_profile_id, \
              record_json) VALUES ('build-box', 'ci-box', ?1)",
