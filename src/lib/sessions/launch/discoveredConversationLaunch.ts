@@ -1,4 +1,5 @@
 import { nanoid } from "nanoid";
+import { agentSshHostId } from "@/lib/agents/agentHostReferences";
 import {
 	buildInitialAgentRegistration,
 	resolveAgentLaunchCredential,
@@ -69,7 +70,7 @@ function assertConversationOwnerLocation(
 		normalizeSlashPath(agent.worktreePath) !== input.cwd ||
 		normalizeSlashPath(project.path) !== input.workspaceRoot ||
 		(project.kind === "ssh" ? project.sshHostId : undefined) !== input.hostId ||
-		agentExecutionHost(agent, [project]) !== input.hostId
+		agentSshHostId(agent, [project]) !== input.hostId
 	) {
 		throw projectMoveUnsupported();
 	}
@@ -91,18 +92,6 @@ function nextConversationName(
 	return name;
 }
 
-function agentExecutionHost(
-	agent: Agent,
-	projects: readonly Project[],
-): string | undefined {
-	const binding = agent.runtimeBinding;
-	if (binding) return binding.source === "ssh" ? binding.hostId : undefined;
-	const project = projects.find(
-		(candidate) => candidate.id === agent.projectId,
-	);
-	return project?.kind === "ssh" ? project.sshHostId : undefined;
-}
-
 function exactRemoteConversationOwner(
 	state: RemoteConversationState,
 	input: { provider: Provider; conversationId: string; hostId: string },
@@ -113,7 +102,7 @@ function exactRemoteConversationOwner(
 			candidate.id !== excludeAgentId &&
 			candidate.provider === input.provider &&
 			candidate.conversationId?.trim() === input.conversationId &&
-			agentExecutionHost(candidate, state.projects) === input.hostId,
+			agentSshHostId(candidate, state.projects) === input.hostId,
 	);
 	if (candidates.length > 1) {
 		throw new Error("remote_conversation_owner_ambiguous");

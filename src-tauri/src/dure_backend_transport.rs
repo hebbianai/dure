@@ -726,10 +726,8 @@ mod tests {
         assert_eq!(summary["default"], true);
         assert_eq!(summary["kind"], "ssh");
         // As a route to the profile names it.
-        assert_eq!(
-            summary["target"],
-            serde_json::to_value(route_authority::authority_for(&selected).target).unwrap()
-        );
+        let route = serde_json::to_value(route_authority::authority_for(&selected)).unwrap();
+        assert_eq!(summary["target"], route["target"]);
         assert_eq!(summary["target"]["hostId"], "remote-build");
         assert_eq!(summary["protocolSupported"], true);
         let missing = summary["missingCapabilities"].as_array().unwrap();

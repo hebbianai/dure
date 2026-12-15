@@ -25,6 +25,7 @@ SSH access and provider authentication are separate. Check the remote working fo
 If you [added a backend](/en/cli-and-automation#add-a-remote-backend) for the SSH host, new agents in its projects run on that backend, as agents on your computer run on yours. They can open as Chat, they keep working while your computer is off, and `dure ls --all-backends` lists them. Your **Default agent pane** and permission settings apply there too.
 
 - If that backend can't be reached, was replaced or is too old, Dure names the server and starts nothing. **Settings → Backends** shows the state and the fix.
+- Chat there doesn't take attached files yet. To send files, open the agent as a terminal.
 - These agents use the `gh` sign-in on the server, not the desktop connection described below.
 - A host that more than one backend profile reaches starts agents as a host without a backend does.
 
