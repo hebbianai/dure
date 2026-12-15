@@ -452,21 +452,95 @@ function keptPresentation({
 	) as Presentation;
 }
 
+/** The state words a hub writes itself: only those every phone knows
+ * (`row_state.rs`). */
+const HUB_STATES: ReadonlySet<string> = new Set([
+	"working",
+	"waiting",
+	"connecting",
+	"exited",
+	"error",
+	"input",
+	"blocked",
+]);
+
+/** What a hub that reads its agents' Hosts serves on a row no screen holds,
+ * as `serve` in `crates/dure-app/phone-hub/src/watched_rows.rs` does (#1246
+ * S4): what it keeps, plus the Host's state with the flags beside it, the
+ * activity time, the approval the agent waits on and when recovery
+ * continues it. Still no prompt line or change counts: only the screen
+ * knows those. A row it has no such state for is as it keeps it. */
+function hubPresentation(presentation: Presentation): Presentation {
+	const kept = keptPresentation(presentation);
+	if (!presentation.displayState || !HUB_STATES.has(presentation.displayState)) return kept;
+	const {
+		displayState,
+		signedOut,
+		switchingAccount,
+		terminalDialog,
+		heldPrompts,
+		activityAt,
+		approval,
+		continuesAtMs,
+	} = presentation;
+	const read = {
+		displayState,
+		signedOut,
+		switchingAccount,
+		terminalDialog,
+		heldPrompts,
+		activityAt,
+		approval,
+		continuesAtMs,
+	};
+	return {
+		...kept,
+		...Object.fromEntries(Object.entries(read).filter(([, value]) => value !== undefined)),
+	};
+}
+
+/** What the hub serves of rows no screen holds. */
+export interface HubServes {
+	/** With the screen attached, how many of the last rows it does not seat,
+	 * so the hub serves them. Without a screen, the hub serves every row. */
+	readonly rows?: number;
+	/** The hub reads its agents' Hosts (`live_states.v1`), so it serves their
+	 * states. */
+	readonly live?: boolean;
+	/** Which of the rows the hub serves, by its place among them, has a Host
+	 * the hub could not read: it is as the hub keeps it. */
+	readonly silent?: number;
+}
+
 /**
  * `model` as its phone reads it, at most `agents` rows of it, from a hub
  * whose desktop is attached as its screen or, with `screen` false, not: then
- * each row has only what the hub keeps without one.
+ * each row has only what the hub keeps without one, and with `hub.live`
+ * what the hub reads of its Host too. With a screen, `hub.rows` of the last
+ * rows are ones it does not seat, served likewise.
  */
-export function asServed(model: CensusModel, screen: boolean, agents?: number): CensusModel {
+export function asServed(
+	model: CensusModel,
+	screen: boolean,
+	agents?: number,
+	hub: HubServes = {},
+): CensusModel {
 	return {
 		...model,
-		hubs: model.hubs.map((hub) => ({
-			...hub,
-			sessions: hub.sessions.slice(0, agents).map((row) =>
-				screen || !row.presentation
-					? row
-					: { ...row, presentation: keptPresentation(row.presentation) },
-			),
-		})),
+		hubs: model.hubs.map((served) => {
+			const sessions = served.sessions.slice(0, agents);
+			const first = screen ? sessions.length - (hub.rows ?? 0) : 0;
+			return {
+				...served,
+				sessions: sessions.map((row, index) => {
+					if (index < first || !row.presentation) return row;
+					const presentation =
+						hub.live && index - first !== hub.silent
+							? hubPresentation(row.presentation)
+							: keptPresentation(row.presentation);
+					return { ...row, presentation };
+				}),
+			};
+		}),
 	};
 }

@@ -42,7 +42,11 @@ import { watchTextSize } from "../src/textSize";
 // stand) or `&at=<session id>` scrolls there for a capture, and
 // `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
 // sets the phone's language first. `&screen=none` serves it from a hub with no
-// screen attached, which keeps no row's state, and `&agents=<n>` keeps the
+// screen attached, which keeps no row's state; `&live` has that hub read its
+// agents' Hosts, so it serves their states (#1246 S4), and `&silent=<n>` has
+// the n-th of the rows it serves (from 0) be one whose Host it could not
+// read. With the screen attached, `&hub=<n>` makes the last n rows ones the
+// screen does not seat, served by the hub alike. `&agents=<n>` keeps the
 // first n rows. `&update=one|two|many` has one, two or three paired computers
 // serve newer phone features than this version shows (a close puts the line
 // away in this browser until `&feature=<n>` names a newer one). The line
@@ -75,6 +79,11 @@ const served = asServed(
 			),
 	query.get("screen") !== "none",
 	agents === null ? undefined : Number(agents),
+	{
+		rows: Number(query.get("hub") ?? 0),
+		live: query.has("live"),
+		silent: query.has("silent") ? Number(query.get("silent")) : undefined,
+	},
 );
 const ahead = ({ one: 1, two: 2, many: 3 } as Record<string, number>)[query.get("update") ?? ""] ?? 0;
 const feature = Number(query.get("feature") ?? 2);
