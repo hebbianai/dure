@@ -631,14 +631,18 @@ impl AgentTimelineItemBodyV1 {
         )
     }
 
-    /// The row as `agent_conversation.read.v7` shows it: a notice is the user
-    /// message it was before notices were typed.
-    pub fn into_v7(self) -> Self {
+    /// The row as version `version` of `agent_conversation.read` shows it:
+    /// a notice of a kind it doesn't type is the user message it was before
+    /// notices of that kind were typed.
+    #[must_use]
+    pub fn for_read(self, version: u16) -> Self {
         match self {
-            Self::Notice { markdown, .. } => Self::Message {
-                role: AgentTimelineMessageRoleV1::User,
-                markdown,
-            },
+            Self::Notice { notice, markdown } if notice.kind.first_read_version() > version => {
+                Self::Message {
+                    role: AgentTimelineMessageRoleV1::User,
+                    markdown,
+                }
+            }
             body => body,
         }
     }
@@ -1537,20 +1541,22 @@ pub enum AgentTimelineReadV1 {
 }
 
 impl AgentTimelineReadV1 {
-    /// The read as `agent_conversation.read.v7` and `subscribe.v7` answer it:
-    /// a notice is a user message, and a waiting notice is queued input
-    /// without its mark, exactly as before notices were typed.
-    pub fn into_v7(self) -> Self {
+    /// The read as version `version` of `agent_conversation.read` and
+    /// `subscribe` answers it: a notice of a kind that version doesn't type
+    /// is a user message, and a waiting one is queued input without its mark,
+    /// exactly as before notices of that kind were typed.
+    #[must_use]
+    pub fn for_read(self, version: u16) -> Self {
         match self {
             Self::Page { mut page } => {
                 page.rows = std::mem::take(&mut page.rows)
                     .into_iter()
                     .map(|mut row| {
-                        row.item.body = row.item.body.into_v7();
+                        row.item.body = row.item.body.for_read(version);
                         row
                     })
                     .collect();
-                page.queued_inputs = page.queued_inputs.into_v7();
+                page.queued_inputs = page.queued_inputs.for_read(version);
                 Self::Page { page }
             }
             reset => reset,

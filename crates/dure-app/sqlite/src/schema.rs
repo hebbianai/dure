@@ -2219,6 +2219,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
+    crate::remote_message_notices::CREATE_ALL[0],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3628,6 +3629,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     79,
                     &[],
                     "migrate_v78_to_v79",
+                )
+                .await?;
+            }
+            79 => {
+                // Who a message from an agent on another backend is from,
+                // while it waits in a Chat's queue (#1799). An older host
+                // cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    79,
+                    80,
+                    &crate::remote_message_notices::CREATE_ALL,
+                    "migrate_v79_to_v80",
                 )
                 .await?;
             }

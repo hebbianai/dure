@@ -333,6 +333,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.notice.stopped.other": "{names} foram interrompidos",
 	"agents.chat.notice.many": "{count} execuções precisam de atenção",
 	"agents.chat.notice.dismiss": "Descartar aviso",
+	"agents.chat.notice.remoteMessage": "Mensagem de {sender}",
 	"agents.chat.dureSend.fromAgent": "Enviado por {name} com dure send",
 	"agents.chat.dureSend.unregistered": "Enviado com dure send de fora de um agente registrado",
 	"agents.chat.dureSend.label": "{sender} · rótulo: {label}",
