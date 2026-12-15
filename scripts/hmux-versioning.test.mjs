@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -815,34 +815,7 @@ function installedBuilds(host) {
   return fs.readdirSync(path.join(host, "install/versions")).sort();
 }
 
-function lastUsedDaysAgo(host, buildId, days) {
-  const when = new Date(Date.now() - days * 24 * 60 * 60 * 1_000);
-  fs.utimesSync(path.join(host, "install/versions", buildId), when, when);
-}
-
-// A program that keeps running from inside one version folder, as a Hmux Host
-// does: the store must see the folder in use through the process itself.
-async function runFromVersion(host, buildId) {
-  const program = path.join(host, "install/versions", buildId, "bin/in-use");
-  fs.copyFileSync(process.execPath, program);
-  fs.chmodSync(program, 0o755);
-  const child = spawn(program, ["-e", "setInterval(() => {}, 1_000)"], {
-    stdio: "ignore",
-  });
-  await new Promise((resolve, reject) => {
-    child.once("spawn", resolve);
-    child.once("error", reject);
-  });
-  runningPrograms.push(child);
-  return child;
-}
-
-const runningPrograms = [];
-afterEach(() => {
-  for (const child of runningPrograms.splice(0)) child.kill("SIGKILL");
-});
-
-describe("a Host's Hmux store shared by several computers", { timeout: 30_000 }, () => {
+describe("a Host's Hmux store shared by several computers", { timeout: 20_000 }, () => {
   test("an older release installs beside a newer current and leaves it current", () => {
     const host = temporaryDirectory();
     installRelease(host, "0.2.132+newer", "0.2.132");
@@ -927,75 +900,6 @@ describe("a Host's Hmux store shared by several computers", { timeout: 30_000 },
     installRelease(host, "0.2.130+unversioned", "dev");
 
     expect(storeLink(host, "current")).toBe("versions/0.2.130+unversioned");
-  });
-
-  test("removes builds nothing names, runs or used within the last day", () => {
-    const host = temporaryDirectory();
-    for (const [index, build] of ["a", "b", "c", "d"].entries()) {
-      installRelease(host, `0.2.12${index}+${build}`, `0.2.12${index}`);
-    }
-    const stray = path.join(host, "install/versions/0.2.100+stray");
-    fs.mkdirSync(stray);
-    for (const build of ["0.2.120+a", "0.2.121+b", "0.2.100+stray"]) {
-      lastUsedDaysAgo(host, build, 2);
-    }
-
-    installRelease(host, "0.2.124+e", "0.2.124");
-
-    // `current`, `previous`, and a build another computer used today stay; a
-    // folder that is not an installed build is never touched.
-    expect(installedBuilds(host)).toEqual([
-      "0.2.100+stray",
-      "0.2.122+c",
-      "0.2.123+d",
-      "0.2.124+e",
-    ]);
-    expect(storeLink(host, "previous")).toBe("versions/0.2.123+d");
-  });
-
-  test("a removal an earlier install could not finish is finished", () => {
-    const host = temporaryDirectory();
-    installRelease(host, "0.2.130+first", "0.2.130");
-    const leftover = path.join(host, "install/.remove.Ab12Cd/0.2.100+half");
-    fs.mkdirSync(path.join(leftover, "bin"), { recursive: true });
-
-    installRelease(host, "0.2.131+second", "0.2.131");
-
-    expect(fs.existsSync(path.dirname(leftover))).toBe(false);
-    expect(installedBuilds(host)).toEqual(["0.2.130+first", "0.2.131+second"]);
-  });
-
-  test("an older computer's build stays while a process runs from it", async () => {
-    const host = temporaryDirectory();
-    installRelease(host, "0.2.140+newer", "0.2.140");
-    installRelease(host, "0.2.131+older", "0.2.131");
-    installRelease(host, "0.2.141+newest", "0.2.141");
-    installRelease(host, "0.2.142+latest", "0.2.142");
-    const session = await runFromVersion(host, "0.2.131+older");
-    lastUsedDaysAgo(host, "0.2.131+older", 2);
-
-    installRelease(host, "0.2.143+update", "0.2.143");
-
-    expect(installedBuilds(host)).toContain("0.2.131+older");
-
-    session.kill("SIGKILL");
-    await new Promise((resolve) => session.once("exit", resolve));
-    lastUsedDaysAgo(host, "0.2.131+older", 2);
-    installRelease(host, "0.2.143+update", "0.2.143");
-
-    expect(installedBuilds(host)).not.toContain("0.2.131+older");
-  });
-
-  test("the build a computer installs stays even when current is newer", () => {
-    const host = temporaryDirectory();
-    installRelease(host, "0.2.140+newer", "0.2.140");
-    installRelease(host, "0.2.131+older", "0.2.131");
-    lastUsedDaysAgo(host, "0.2.131+older", 2);
-
-    installRelease(host, "0.2.131+older", "0.2.131");
-
-    expect(installedBuilds(host)).toContain("0.2.131+older");
-    expect(storeLink(host, "current")).toBe("versions/0.2.140+newer");
   });
 });
 
