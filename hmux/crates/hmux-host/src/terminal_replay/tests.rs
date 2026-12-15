@@ -1445,11 +1445,13 @@ fn state_report(
 
 /// Whether `key` is admitted now as the answer to the attention `id`.
 fn admits(replay: &TerminalReplay, id: &str, key: &str) -> bool {
+    let now = Instant::now();
     let response = AttentionResponse {
         expected_attention_id: id.into(),
         key: Some(key.into()),
+        arrived_at: now,
     };
-    replay.attention_response_admitted(&response, ProgramStatusRead::Settled, Instant::now())
+    replay.attention_response_admitted(&response, ProgramStatusRead::Settled, now)
 }
 
 fn applied(fold: AgentStateReportFold) -> AgentRuntimeStateProjection {

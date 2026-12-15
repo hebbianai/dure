@@ -24,6 +24,32 @@ struct Request {
     attention_id: Option<String>,
     #[serde(default)]
     choice: Option<String>,
+    /// With `approve_always`, the rule the card showed it saves: the Host's
+    /// `AgentApprovalRequest::always`, which the answer must still have.
+    #[serde(default)]
+    always_rule: Option<String>,
+}
+
+/// Whether an answer names an attention and a choice, and "Always allow"
+/// the rule it saves, as no other choice does.
+fn names_an_answer(body: &Request) -> bool {
+    let rule = body.always_rule.as_ref().map(|rule| {
+        !rule.is_empty()
+            && rule.len() <= hmux_session_protocol::AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES
+    });
+    body.attention_id.as_deref().is_some_and(|id| {
+        !id.is_empty()
+            && id.len() <= MAX_ATTENTION_ID_BYTES
+            && id.bytes().all(|byte| byte.is_ascii_graphic())
+    }) && match body
+        .choice
+        .as_deref()
+        .and_then(hmux_client::AgentApprovalChoice::parse)
+    {
+        Some(hmux_client::AgentApprovalChoice::ApproveAlways) => rule == Some(true),
+        Some(_) => rule.is_none(),
+        None => false,
+    }
 }
 
 /// The longest Host attention identity an answer may name.
@@ -48,19 +74,9 @@ pub(super) async fn dispatch(
                     text.is_empty() || text.len() > 64 * 1024 || text.contains('\0')
                 })))
         || (!input && body.text.is_some())
-        || (answer
-            && (body.after.is_some()
-                || body.attention_id.as_deref().is_none_or(|id| {
-                    id.is_empty()
-                        || id.len() > MAX_ATTENTION_ID_BYTES
-                        || !id.bytes().all(|byte| byte.is_ascii_graphic())
-                })
-                || body
-                    .choice
-                    .as_deref()
-                    .and_then(hmux_client::AgentApprovalChoice::parse)
-                    .is_none()))
-        || (!answer && (body.attention_id.is_some() || body.choice.is_some()))
+        || (answer && (body.after.is_some() || !names_an_answer(&body)))
+        || (!answer
+            && (body.attention_id.is_some() || body.choice.is_some() || body.always_rule.is_some()))
     {
         return Err("agent_runtime_native_request_invalid".into());
     }
@@ -94,6 +110,7 @@ pub(super) async fn dispatch(
                 .as_deref()
                 .and_then(hmux_client::AgentApprovalChoice::parse)
                 .unwrap(),
+            body.always_rule,
         )
         .await;
     }
@@ -121,12 +138,15 @@ fn authority_fence(
 /// Host writes the provider's keys only while that exact approval is pending
 /// and no one has typed into the terminal since it was raised, so a card that
 /// is already stale can never type into the provider. There is no retry.
+/// "Always allow" goes only with the rule the card showed (`always_rule`),
+/// which the Host keeps for the approval and checks on its screen.
 async fn answer_approval(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
     attention_id: String,
     choice: hmux_client::AgentApprovalChoice,
+    always_rule: Option<String>,
 ) -> Result<Value, BackendDispatchError> {
     let keys = dure_provider_hooks::native_approval::native_approval_answer_keys(
         selection.provider_id.as_str(),
@@ -141,9 +161,10 @@ async fn answer_approval(
             &fence,
             &attention_id,
             choice,
+            always_rule.as_deref(),
             keys,
             ANSWER_TIMEOUT,
-            // The desktop's own card, of this build.
+            // The desktop's own card, of this build, which shows the rule.
             |_| true,
         )
         .map_err(|error| {
@@ -306,4 +327,41 @@ pub(super) async fn native_final_response(
     .await
     .map_err(|_| "agent_runtime_native_history_unavailable")?
     .map_err(|_| "agent_runtime_native_history_unavailable".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(choice: &str, always_rule: Option<&str>) -> Request {
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "agentId": "agent-1",
+            "expectedSelectionRevision": 1,
+            "expectedTerminalEpoch": "epoch-1",
+            "attentionId": "attention-1",
+            "choice": choice,
+            "alwaysRule": always_rule,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn always_allow_names_the_rule_it_saves_and_no_other_answer_does() {
+        assert!(names_an_answer(&answer("approve", None)));
+        assert!(names_an_answer(&answer("deny", None)));
+        assert!(names_an_answer(&answer(
+            "approve_always",
+            Some("Bash(npm run *)")
+        )));
+        assert!(!names_an_answer(&answer("approve_always", None)));
+        assert!(!names_an_answer(&answer("approve_always", Some(""))));
+        assert!(!names_an_answer(&answer(
+            "approve",
+            Some("Bash(npm run *)")
+        )));
+        assert!(!names_an_answer(&answer("maybe", None)));
+        let long = "x".repeat(hmux_session_protocol::AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES + 1);
+        assert!(!names_an_answer(&answer("approve_always", Some(&long))));
+    }
 }
