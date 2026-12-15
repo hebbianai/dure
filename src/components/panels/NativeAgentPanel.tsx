@@ -207,6 +207,9 @@ export function NativeAgentPanel({
     launch: backendManaged ? launchSelection : undefined,
     catalogSource: agentProviderCatalogSource(agent, project, accounts),
     busy: runtimeTransitioning || !!agent.pendingCredentialSwitch,
+    account: accounts.find(
+      (entry) => entry.provider === agent.provider && entry.id === agentCredentialReferenceId(agent),
+    ),
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
   const recoveryRequest = useManagedRecoveryRequest(paneId, binding);

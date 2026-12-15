@@ -160,6 +160,7 @@ export const agents: Record<string, string> = {
 		"远程 Chat 会话暂不支持附件。",
 	"agents.chat.effortLabel": "推理强度",
 	"agents.chat.modelLabel": "模型",
+	"agents.launch.quotaLimit": "{account} 已达到 {group} 的用量上限",
 	"agents.chat.permissionDefault": "默认权限",
 	"agents.chat.permissionLabel": "权限",
 	"agents.chat.permissionAutoEdit": "自动批准编辑",
