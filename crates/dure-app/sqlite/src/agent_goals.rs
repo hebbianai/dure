@@ -1,9 +1,9 @@
 use dure_app::{
     AgentGoalPutRequestV1, AgentGoalRecordV1, AgentGoalStatusV1, AgentGoalStore,
-    AgentGoalTurnRequestV1, AgentIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1, AgentInteractionBindingV1,
+    AgentTurnEffectReceiptV1, DomainStoreErrorV1, DomainStoreFuture,
 };
-use sqlx::{Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use crate::SqliteDomainStore;
 use crate::agent_timeline::{
@@ -78,6 +78,7 @@ async fn save_on(
 async fn put_on(
     connection: &mut SqliteConnection,
     request: &AgentGoalPutRequestV1,
+    writer: AgentGoalWriter,
     observed_at_ms: i64,
 ) -> Result<AgentGoalRecordV1, DomainStoreErrorV1> {
     let source = encode(request)?;
@@ -114,7 +115,7 @@ async fn put_on(
             entity: "agent_interaction",
             id: request.agent_id.to_string(),
         })?;
-    let record = AgentGoalRecordV1 {
+    let mut record = AgentGoalRecordV1 {
         schema_version: request.schema_version,
         agent_id: request.agent_id.clone(),
         revision: next_revision(request.expected_revision)?,
@@ -129,6 +130,17 @@ async fn put_on(
             observed_at_ms.max(goal.updated_at_ms)
         }),
     };
+    // While a person's "no" governs the goal, no change of the agent's lifts
+    // it: whatever the agent asks, the goal stays paused by the decline, which
+    // stays in view until a person resumes the goal.
+    if writer == AgentGoalWriter::Agent
+        && let Some(current) = current
+        && let Some(decline) = governing_decline_on(connection, &binding, &current).await?
+    {
+        record.status = AgentGoalStatusV1::Paused;
+        record.detail = Some(decline);
+        record.activation_cursor = current.activation_cursor;
+    }
     save_on(connection, &record).await?;
     sqlx::query("INSERT INTO agent_goal_mutations (agent_id, idempotency_key, request_json, record_json) VALUES (?1, ?2, ?3, ?4)")
         .bind(request.agent_id.as_str()).bind(&request.idempotency_key).bind(source).bind(encode(&record)?)
@@ -159,6 +171,43 @@ async fn settle_on(
     goal.updated_at_ms = observed_at_ms.max(goal.updated_at_ms);
     save_on(connection, &goal).await?;
     Ok(goal)
+}
+
+/// Whether the timeline row `failure` is a request a person declined: the
+/// answer Dure delivered, one row for every provider.
+const DECLINE: &str = "(json_extract(failure.body_json, '$.type') = 'pending_answer' \
+    AND json_extract(failure.body_json, '$.answer.decision') = 'deny')";
+
+/// The stop a declined request's row `failure` names: `<kind>_declined`.
+const DECLINE_STOP: &str =
+    "json_extract(failure.body_json, '$.request.request.kind') || '_declined'";
+
+/// The stop of the request a person declined that governs `goal`: the newest
+/// since the goal was set, unless the goal is complete. A complete goal is
+/// done, so a decline after it is not about it; an active, paused or failed
+/// one is unfinished. Only a person's change of the goal moves past it.
+async fn governing_decline_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    goal: &AgentGoalRecordV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    if goal.status == AgentGoalStatusV1::Complete
+        || goal.activation_cursor.epoch != binding.timeline_epoch
+    {
+        return Ok(None);
+    }
+    // Only this file's constant SQL is interpolated.
+    sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+        "SELECT {DECLINE_STOP} FROM agent_timeline_rows AS failure \
+        WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
+        AND {DECLINE} ORDER BY sequence DESC LIMIT 1"
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(goal.activation_cursor.sequence)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_goal_governing_decline", error))
 }
 
 /// The most of a tool's name a goal's detail keeps: past any provider's own
@@ -231,9 +280,10 @@ async fn prepare_on(
     // its turn and assesses it. A person's "no" is the answer Dure delivered,
     // one row for every provider; providers report a denied call as an
     // ordinary failed tool, or tie the prompt to no tool at all.
-    let stopping = sqlx::query_as::<_, (String, Option<String>)>("SELECT CASE json_extract(body_json, '$.type') \
+    // Only this file's constant SQL is interpolated.
+    let stopping = sqlx::query_as::<_, (String, Option<String>)>(AssertSqlSafe(format!("SELECT CASE json_extract(body_json, '$.type') \
         WHEN 'tool' THEN 'tool_' || json_extract(body_json, '$.state') \
-        WHEN 'pending_answer' THEN json_extract(body_json, '$.request.request.kind') || '_declined' \
+        WHEN 'pending_answer' THEN {DECLINE_STOP} \
         ELSE json_extract(body_json, '$.state') END, \
         CASE json_extract(body_json, '$.type') WHEN 'tool' THEN json_extract(body_json, '$.name') END \
         FROM agent_timeline_rows AS failure \
@@ -241,8 +291,7 @@ async fn prepare_on(
         AND ((json_extract(body_json, '$.type') = 'lifecycle' \
         AND json_extract(body_json, '$.state') IN ('turn_failed', 'turn_canceled', 'session_failed', 'session_exited')) \
         OR (json_extract(body_json, '$.type') = 'tool' AND json_extract(body_json, '$.state') = 'canceled') \
-        OR (json_extract(body_json, '$.type') = 'pending_answer' \
-        AND json_extract(body_json, '$.answer.decision') = 'deny')) \
+        OR {DECLINE}) \
         AND NOT EXISTS (SELECT 1 FROM agent_recoveries AS recovery \
             JOIN agent_turn_effects AS effect \
               ON effect.interaction_session_id = failure.interaction_session_id \
@@ -250,7 +299,7 @@ async fn prepare_on(
             WHERE json_extract(recovery.record_json, '$.source.interactionSessionId') = failure.interaction_session_id \
               AND json_extract(recovery.record_json, '$.failure.itemId') = failure.item_id \
               AND effect.state = 'accepted') \
-        ORDER BY sequence DESC LIMIT 1")
+        ORDER BY sequence DESC LIMIT 1")))
         .bind(binding.interaction_session_id.as_str()).bind(binding.timeline_epoch.as_str())
         .bind(goal.activation_cursor.sequence).fetch_optional(&mut *connection).await
         .map_err(|error| map_sqlx("read_goal_terminal_boundary", error))?;
@@ -292,6 +341,7 @@ impl AgentGoalStore for SqliteDomainStore {
     fn put_agent_goal<'a>(
         &'a self,
         request: &'a AgentGoalPutRequestV1,
+        writer: AgentGoalWriter,
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, AgentGoalRecordV1> {
         Box::pin(async move {
@@ -307,7 +357,7 @@ impl AgentGoalStore for SqliteDomainStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| map_sqlx("put_agent_goal", error))?;
-            let result = put_on(&mut connection, request, observed_at_ms).await?;
+            let result = put_on(&mut connection, request, writer, observed_at_ms).await?;
             connection
                 .commit()
                 .await

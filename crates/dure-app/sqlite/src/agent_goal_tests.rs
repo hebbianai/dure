@@ -1,12 +1,18 @@
 use super::*;
-use dure_app::{AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalTurnRequestV1};
+use dure_app::{
+    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalTurnRequestV1,
+    AgentGoalWriter,
+};
 
 #[tokio::test]
 async fn accepted_human_queue_precedes_an_automatic_goal_turn() {
     use dure_app::AgentQueuedTurnStore;
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("store.sqlite")).await;
-    store.put_agent_goal(&goal_request(), 101).await.unwrap();
+    store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 101)
+        .await
+        .unwrap();
     store.enqueue_agent_turn(&start_turn()).await.unwrap();
     let next = continuation(&store, 1, "automatic").await;
     assert!(
@@ -87,7 +93,10 @@ async fn successful_segments_continue_once_and_keep_generated_input_distinct_fro
             .is_none(),
         "ordinary work has no implicit goal"
     );
-    let goal = store.put_agent_goal(&goal_request(), 110).await.unwrap();
+    let goal = store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 110)
+        .await
+        .unwrap();
     let (left, right) = tokio::join!(
         store.prepare_agent_goal_turn(&first),
         store.prepare_agent_goal_turn(&first)
@@ -150,7 +159,10 @@ async fn changed_directions_and_human_input_win_before_a_continuation_claim() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("store.sqlite")).await;
     let original = goal_request();
-    store.put_agent_goal(&original, 110).await.unwrap();
+    store
+        .put_agent_goal(&original, AgentGoalWriter::Person, 110)
+        .await
+        .unwrap();
     let pending = continuation(&store, 1, "old-direction").await;
     let changed = AgentGoalPutRequestV1 {
         expected_revision: 1,
@@ -158,7 +170,10 @@ async fn changed_directions_and_human_input_win_before_a_continuation_claim() {
         objective: "Use the team's revised direction".into(),
         ..original.clone()
     };
-    let goal = store.put_agent_goal(&changed, 111).await.unwrap();
+    let goal = store
+        .put_agent_goal(&changed, AgentGoalWriter::Person, 111)
+        .await
+        .unwrap();
     assert!(
         store
             .prepare_agent_goal_turn(&pending)
@@ -174,13 +189,18 @@ async fn changed_directions_and_human_input_win_before_a_continuation_claim() {
                     status: AgentGoalStatusV1::Complete,
                     ..changed.clone()
                 },
+                AgentGoalWriter::Person,
                 112
             )
             .await
             .is_err()
     );
     assert_eq!(
-        store.put_agent_goal(&original, 113).await.unwrap().revision,
+        store
+            .put_agent_goal(&original, AgentGoalWriter::Person, 113)
+            .await
+            .unwrap()
+            .revision,
         1,
         "replay returns its historical receipt"
     );
@@ -232,7 +252,7 @@ async fn canceling_a_waiting_goal_write_does_not_poison_the_next_goal_write() {
             .unwrap();
     let lock = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let request = goal_request();
-    let mut mutation = store.put_agent_goal(&request, 110);
+    let mut mutation = store.put_agent_goal(&request, AgentGoalWriter::Person, 110);
     tokio::select! {
         biased;
         result = &mut mutation => panic!("the other writer holds the transaction: {result:?}"),
@@ -246,7 +266,9 @@ async fn canceling_a_waiting_goal_write_does_not_poison_the_next_goal_write() {
         idempotency_key: "after-cancellation".into(),
         ..request
     };
-    let result = store.put_agent_goal(&next, 120).await;
+    let result = store
+        .put_agent_goal(&next, AgentGoalWriter::Person, 120)
+        .await;
     assert!(
         result.is_ok(),
         "the canceled write left the pooled connection inside a transaction: {result:?}"
@@ -257,7 +279,7 @@ async fn canceling_a_waiting_goal_write_does_not_poison_the_next_goal_write() {
 /// What a goal segment's provider reports before its turn completes: a
 /// request a person answered with a decision, and a tool call with its state,
 /// name and output.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Segment<'a> {
     answered: Option<(AgentPendingRequestKindV1, &'a str)>,
     tool: Option<(dure_app::AgentTimelineToolStateV1, &'a str, &'a str)>,
@@ -267,7 +289,10 @@ struct Segment<'a> {
 /// `segment`, is running.
 async fn goal_segment_running(file: &std::path::Path) -> SqliteDomainStore {
     let store = provision(file).await;
-    store.put_agent_goal(&goal_request(), 110).await.unwrap();
+    store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 110)
+        .await
+        .unwrap();
     store
         .prepare_agent_goal_turn(&continuation(&store, 1, "segment").await)
         .await
@@ -547,6 +572,7 @@ async fn a_canceled_tool_or_a_declined_request_pauses_the_goal_until_resumed() {
                     idempotency_key: "explicit-resume".into(),
                     ..original
                 },
+                AgentGoalWriter::Person,
                 140,
             )
             .await
@@ -559,6 +585,187 @@ async fn a_canceled_tool_or_a_declined_request_pauses_the_goal_until_resumed() {
                 .is_some()
         );
     }
+}
+
+/// `writer` sets the goal `status` at `revision`, saying in its detail what
+/// it would retry, command and all.
+async fn put_goal_as(
+    store: &SqliteDomainStore,
+    writer: AgentGoalWriter,
+    revision: u64,
+    status: AgentGoalStatusV1,
+) -> dure_app::AgentGoalRecordV1 {
+    store
+        .put_agent_goal(
+            &AgentGoalPutRequestV1 {
+                expected_revision: revision,
+                idempotency_key: format!("{writer:?}-{revision}"),
+                status,
+                detail: Some("Retrying touch qa-file".into()),
+                ..goal_request()
+            },
+            writer,
+            140,
+        )
+        .await
+        .unwrap()
+}
+
+/// A person's new message, delivered as the turn `person`, and its end.
+async fn person_message(store: &SqliteDomainStore, sequence: i64) {
+    store
+        .record_agent_turn_intent(&AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new("person").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("input-person").unwrap(),
+            input: "Write it to the other folder instead.".into(),
+            ..start_turn()
+        })
+        .await
+        .unwrap();
+    store
+        .apply_agent_provider_event(&finish(
+            "person",
+            sequence,
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn no_change_of_the_agents_lifts_a_persons_decline() {
+    let declined = Segment {
+        answered: Some((AgentPendingRequestKindV1::Permission, "deny")),
+        tool: Some((
+            dure_app::AgentTimelineToolStateV1::Failed,
+            "Bash",
+            "Error: Denied by user",
+        )),
+    };
+    // After the decline paused the goal, whatever the agent asks: noting
+    // that it waits, finishing, or setting it active, also after one of those.
+    for statuses in [
+        vec![AgentGoalStatusV1::Active],
+        vec![AgentGoalStatusV1::Paused, AgentGoalStatusV1::Active],
+        vec![AgentGoalStatusV1::Complete, AgentGoalStatusV1::Active],
+        vec![AgentGoalStatusV1::Failed, AgentGoalStatusV1::Active],
+    ] {
+        let root = TempDir::new().unwrap();
+        let (store, started) = after_completed_segment(&root, declined.clone()).await;
+        assert!(!started);
+        let paused = store
+            .agent_goal(&goal_request().agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut revision = paused.revision;
+        for status in &statuses {
+            let kept = put_goal_as(&store, AgentGoalWriter::Agent, revision, *status).await;
+            revision = kept.revision;
+            assert_eq!(kept.status, AgentGoalStatusV1::Paused, "{statuses:?}");
+            assert_eq!(
+                kept.detail.as_deref(),
+                Some("permission_declined"),
+                "the decline names its kind, not the command the agent would retry"
+            );
+            assert_eq!(kept.activation_cursor, paused.activation_cursor);
+        }
+        assert!(
+            store
+                .prepare_agent_goal_turn(&continuation(&store, revision, "after-agent").await)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    // In the turn that holds the decline, before any goal step reads it.
+    let root = TempDir::new().unwrap();
+    let store = goal_segment_running(&root.path().join("store.sqlite")).await;
+    answer_in_segment(&store, 1, AgentPendingRequestKindV1::Permission, "deny").await;
+    let kept = put_goal_as(&store, AgentGoalWriter::Agent, 1, AgentGoalStatusV1::Active).await;
+    assert_eq!(kept.status, AgentGoalStatusV1::Paused);
+    assert_eq!(kept.detail.as_deref(), Some("permission_declined"));
+    store
+        .apply_agent_provider_event(&finish(
+            "segment",
+            2,
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .prepare_agent_goal_turn(&continuation(&store, 2, "next").await)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_agents_change_without_a_governing_decline_behaves_as_before() {
+    // A goal no person paused: the agent pauses and resumes it itself.
+    let root = TempDir::new().unwrap();
+    let (store, _) = after_completed_segment(&root, Segment::default()).await;
+    let paused = put_goal_as(&store, AgentGoalWriter::Agent, 1, AgentGoalStatusV1::Paused).await;
+    let resumed = put_goal_as(&store, AgentGoalWriter::Agent, 2, AgentGoalStatusV1::Active).await;
+    assert_eq!(paused.status, AgentGoalStatusV1::Paused);
+    assert_eq!(resumed.status, AgentGoalStatusV1::Active);
+    assert_eq!(resumed.detail.as_deref(), Some("Retrying touch qa-file"));
+
+    // A goal that was complete when the person declined: the agent's next
+    // goal is a new one.
+    let root = TempDir::new().unwrap();
+    let store = goal_segment_running(&root.path().join("store.sqlite")).await;
+    let complete = put_goal_as(
+        &store,
+        AgentGoalWriter::Agent,
+        1,
+        AgentGoalStatusV1::Complete,
+    )
+    .await;
+    answer_in_segment(&store, 1, AgentPendingRequestKindV1::Permission, "deny").await;
+    let next = put_goal_as(
+        &store,
+        AgentGoalWriter::Agent,
+        complete.revision,
+        AgentGoalStatusV1::Active,
+    )
+    .await;
+    assert_eq!(next.status, AgentGoalStatusV1::Active);
+}
+
+#[tokio::test]
+async fn only_a_persons_resume_lifts_their_decline() {
+    let declined = Segment {
+        answered: Some((AgentPendingRequestKindV1::Permission, "deny")),
+        ..Segment::default()
+    };
+    let root = TempDir::new().unwrap();
+    let (store, _) = after_completed_segment(&root, declined).await;
+    // A new message in the conversation doesn't by itself: Dure can't tell
+    // the person's from a teammate's, a resend's or its own warning's.
+    person_message(&store, 3).await;
+    let kept = put_goal_as(&store, AgentGoalWriter::Agent, 2, AgentGoalStatusV1::Active).await;
+    assert_eq!(kept.status, AgentGoalStatusV1::Paused);
+    // Resume in the app.
+    let resumed = put_goal_as(
+        &store,
+        AgentGoalWriter::Person,
+        kept.revision,
+        AgentGoalStatusV1::Active,
+    )
+    .await;
+    assert_eq!(resumed.status, AgentGoalStatusV1::Active);
+    assert_eq!(resumed.detail.as_deref(), Some("Retrying touch qa-file"));
+    assert!(
+        store
+            .prepare_agent_goal_turn(&continuation(&store, resumed.revision, "resumed").await)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -579,7 +786,10 @@ async fn failed_or_canceled_segments_require_an_explicit_resume_even_after_reope
         let file = root.path().join("store.sqlite");
         let store = provision(&file).await;
         let original = goal_request();
-        store.put_agent_goal(&original, 110).await.unwrap();
+        store
+            .put_agent_goal(&original, AgentGoalWriter::Person, 110)
+            .await
+            .unwrap();
         store
             .prepare_agent_goal_turn(&continuation(&store, 1, "failed").await)
             .await
@@ -610,6 +820,7 @@ async fn failed_or_canceled_segments_require_an_explicit_resume_even_after_reope
                     idempotency_key: "explicit-resume".into(),
                     ..original
                 },
+                AgentGoalWriter::Person,
                 130,
             )
             .await
@@ -629,7 +840,10 @@ async fn waiting_questions_and_explicit_goal_states_do_not_start_another_turn() 
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("store.sqlite")).await;
     let original = goal_request();
-    store.put_agent_goal(&original, 110).await.unwrap();
+    store
+        .put_agent_goal(&original, AgentGoalWriter::Person, 110)
+        .await
+        .unwrap();
     store
         .reconcile_agent_pending_snapshot(&AgentPendingSnapshotV1 {
             schema_version: 1,
@@ -671,6 +885,7 @@ async fn waiting_questions_and_explicit_goal_states_do_not_start_another_turn() 
                     status,
                     ..original.clone()
                 },
+                AgentGoalWriter::Person,
                 122,
             )
             .await
@@ -709,7 +924,10 @@ async fn schema_47_migration_retains_the_existing_conversation_and_accepts_an_ex
     connection.close().await.unwrap();
     let store = SqliteDomainStore::open(&file).await.unwrap();
     assert_eq!(tail(&store).await, before);
-    let goal = store.put_agent_goal(&goal_request(), 120).await.unwrap();
+    let goal = store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 120)
+        .await
+        .unwrap();
     store.close().await;
     let store = SqliteDomainStore::open(&file).await.unwrap();
     assert_eq!(
@@ -754,7 +972,9 @@ async fn canceling_a_goal_projection_read_does_not_poison_the_next_write() {
         "the read owns the only connection"
     );
     drop(read);
-    let result = store.put_agent_goal(&goal_request(), 110).await;
+    let result = store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 110)
+        .await;
     assert!(
         result.is_ok(),
         "canceled snapshot poisoned the next goal write: {result:?}"

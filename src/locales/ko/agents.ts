@@ -92,6 +92,8 @@ export const agents: Record<string, string> = {
 	"agents.goal.status.paused": "일시정지됨",
 	"agents.goal.status.complete": "완료",
 	"agents.goal.status.failed": "실패",
+	"agents.goal.detail.permissionDeclined": "권한 요청을 거절했습니다",
+	"agents.goal.detail.questionDeclined": "질문을 거절했습니다",
 
 	"agents.finalResponse.continueInTerminal": "터미널에서 계속하기",
 	"agents.nativeChat.conversation": "대화",

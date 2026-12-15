@@ -3,6 +3,11 @@ import {
   backendTransportErrorReport,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import {
+  createOrchestrationRequest,
+  isOrchestrationResponse,
+} from "./contracts/orchestration-envelope.mjs";
 
 const GOAL_HELP = `dure goal — continue an explicit goal in the same conversation (Beta)
 
@@ -12,7 +17,10 @@ const GOAL_HELP = `dure goal — continue an explicit goal in the same conversat
 
 Use revision 0 for the first goal. Read the current revision before changing it.
 Active goals continue after successful segments, also when a tool failed inside
-one: the agent assesses its result. A request the person declines pauses the goal.
+one: the agent assesses its result. A request the person declines pauses the goal
+until a person resumes it; a change made from an agent's own shell keeps it paused.
+Dure tells the two apart by route, not identity: any process of the same user can
+still act as the person.
 Pausing stops future continuation; already admitted work keeps running. Failed
 segments are not automatically retried.
 Goals need a structured conversation such as the app's chat; an agent running a
@@ -77,12 +85,45 @@ export function parseGoalCommand(args) {
   };
 }
 
+/** The backend request `command` makes. A goal change from a process that
+ * says it runs for an agent (its tool shell, or a Session an agent runs in)
+ * goes the route the agents' goal tool takes, so the backend reads it as the
+ * agent's: an agent's change doesn't lift a pause a person caused by
+ * declining. A person's shell outside Dure takes a person's route; a person
+ * in a Dure terminal resumes such a goal from the app. */
+function goalBackendRequest(command, environment = process.env) {
+  const operation =
+    command.action === "show" ? "agent_goal.get" : "agent_goal.put";
+  if (command.action === "put" && callerClaim(environment)) {
+    return {
+      operation: "orchestration.invoke",
+      body: createOrchestrationRequest({ method: operation, body: command.body }),
+      requiredCapabilities: ["orchestration.invoke", "agent_goal.v1"],
+    };
+  }
+  return {
+    operation,
+    body: command.body,
+    requiredCapabilities: ["agent_goal.v1"],
+  };
+}
+
+/** The goal result a response to `request` carries. */
+function goalResult(request, result) {
+  if (request.operation !== "orchestration.invoke") return result;
+  if (!isOrchestrationResponse(result, request.body.method)) {
+    throw new Error("Invalid goal receipt");
+  }
+  return result.receipt;
+}
+
 export async function runGoalCommand(
   args,
   {
     resolveBackend,
     requestBackend = performBackendProfileRequest,
     output = (text) => process.stdout.write(`${text}\n`),
+    environment = process.env,
   },
 ) {
   const command = parseGoalCommand(args);
@@ -96,17 +137,13 @@ export async function runGoalCommand(
       backendSpecified: command.backend !== undefined,
     });
     if (backend.error) throw backend.error;
+    const request = goalBackendRequest(command, environment);
     const response = await requestBackend(
       backend.profile,
-      {
-        operation:
-          command.action === "show" ? "agent_goal.get" : "agent_goal.put",
-        body: command.body,
-        requiredCapabilities: ["agent_goal.v1"],
-      },
+      request,
       backend.transportOptions,
     );
-    output(JSON.stringify(response.result));
+    output(JSON.stringify(goalResult(request, response.result)));
     return true;
   } catch (error) {
     output(
