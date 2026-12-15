@@ -54,7 +54,7 @@ describe("renderAccountSheet", () => {
     const current = host.querySelector<HTMLElement>('[data-account="acct-work"]');
     expect(current?.tagName).toBe("DIV");
     const currentLine = current?.querySelector(".account-sheet__detail");
-    expect(currentLine?.textContent).toBe("100% of the 5-hour limit used · resets in 1h 20m");
+    expect(currentLine?.textContent).toBe("100% of the 5-hour limit used · resets in 1h\u00a020m");
     expect(currentLine?.classList.contains("account-sheet__detail--limited")).toBe(true);
     expect(host.querySelector('[data-account="default"] .account-sheet__name')?.textContent).toBe(
       t("account.default"),
@@ -76,7 +76,7 @@ describe("renderAccountSheet", () => {
     const lines = [...host.querySelectorAll<HTMLElement>('[data-account="acct-spare"] .account-sheet__detail')];
     expect(lines.map((line) => line.textContent)).toEqual([
       "12% of the weekly limit used",
-      "100% of the Fable 5.1 weekly limit used · resets in 1d 2h",
+      "100% of the Fable 5.1 weekly limit used · resets in 1d\u00a02h",
       "30% of the Opus weekly limit used",
     ]);
     expect(lines.map((line) => line.classList.contains("account-sheet__detail--limited"))).toEqual([
@@ -84,6 +84,27 @@ describe("renderAccountSheet", () => {
       true,
       false,
     ]);
+  });
+
+  /** An account with no limit over every model, such as an Antigravity one,
+   * reads by its tightest quota alone, under the phone's own words for it. */
+  it("describes an account without a general limit by its separate limit alone", () => {
+    const quota: SessionAccountChoice = {
+      account_id: "acct-agy",
+      label: "Agy",
+      current: false,
+      pending: false,
+      separate_limits: [{ name: "Gemini Models", used_percent: 41, window: "weekly", resets_in: "3d 1h" }],
+    };
+    const host = renderAccountSheet(
+      { session: "agy-2", computer: "Laptop", stage: { kind: "ready", accounts: [quota] } },
+      actions(),
+    );
+    document.body.append(host);
+
+    expect(
+      [...host.querySelectorAll('[data-account="acct-agy"] .account-sheet__detail')].map((line) => line.textContent),
+    ).toEqual(["41% of the Gemini Models weekly limit used · resets in 3d\u00a01h"]);
   });
 
   /** A new session on an account no agent has run on may open on the

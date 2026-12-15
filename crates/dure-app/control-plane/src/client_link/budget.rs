@@ -4,7 +4,9 @@
 //! a page of 16 entries read with one token left waits until all 16 are paid
 //! for. A remote that floods this computer, even with entries it can't read
 //! or for agents that don't exist, is read no faster than the budget allows.
-//! Each recipient has its own, so one remote agent can't bury one of ours.
+//! Each recipient has its own, so one remote agent can't bury one of ours,
+//! and its own for each kind of entry: the results of its child Runs there
+//! (slice 4) don't spend what its messages may, nor the other way round.
 //! The budgets live in memory: the remote can't restart this backend.
 
 use std::collections::HashMap;
@@ -12,6 +14,8 @@ use std::time::Duration;
 
 use dure_app::AgentIdV1;
 use tokio::time::Instant;
+
+use super::message::Kind;
 
 /// A rate: `burst` at once, then one more each `every`.
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +35,11 @@ pub(crate) struct Rates {
     pub(crate) recipient: Rate,
     /// Per recipient: 30 an hour.
     pub(crate) recipient_hour: Rate,
+    /// Per parent, of its child Runs' results: a burst of 20, then one
+    /// every 5 s.
+    pub(crate) child_result: Rate,
+    /// Per parent, of its child Runs' results, over a day: 500.
+    pub(crate) child_result_day: Rate,
 }
 
 impl Rates {
@@ -50,6 +59,14 @@ impl Rates {
         recipient_hour: Rate {
             burst: 30,
             every: Duration::from_secs(120),
+        },
+        child_result: Rate {
+            burst: 20,
+            every: Duration::from_secs(5),
+        },
+        child_result_day: Rate {
+            burst: 500,
+            every: Duration::from_millis(24 * 60 * 60 * 1000 / 500),
         },
     };
 }
@@ -133,12 +150,13 @@ impl Pair {
     }
 }
 
-/// One profile's budgets: its own, and its recipients'.
+/// One profile's budgets: its own, and its recipients' for each kind of
+/// entry.
 #[derive(Debug)]
 pub(crate) struct Budgets {
     rates: Rates,
     profile: Pair,
-    recipients: HashMap<AgentIdV1, Pair>,
+    recipients: HashMap<(Kind, AgentIdV1), Pair>,
 }
 
 impl Budgets {
@@ -160,17 +178,22 @@ impl Budgets {
         self.profile.take(now);
     }
 
-    /// When `recipient` may be given another message.
-    pub(crate) fn recipient_ready_at(&mut self, recipient: &AgentIdV1, now: Instant) -> Instant {
-        self.recipient(recipient, now).ready_at(now)
+    /// When `recipient` may be given another entry of `kind`.
+    pub(crate) fn recipient_ready_at(
+        &mut self,
+        kind: Kind,
+        recipient: &AgentIdV1,
+        now: Instant,
+    ) -> Instant {
+        self.recipient(kind, recipient, now).ready_at(now)
     }
 
-    /// Spends one of `recipient`'s: a message given to it.
-    pub(crate) fn spend_recipient(&mut self, recipient: &AgentIdV1, now: Instant) {
-        self.recipient(recipient, now).take(now);
+    /// Spends one of `recipient`'s for `kind`: an entry given to it.
+    pub(crate) fn spend_recipient(&mut self, kind: Kind, recipient: &AgentIdV1, now: Instant) {
+        self.recipient(kind, recipient, now).take(now);
     }
 
-    fn recipient(&mut self, recipient: &AgentIdV1, now: Instant) -> &mut Pair {
+    fn recipient(&mut self, kind: Kind, recipient: &AgentIdV1, now: Instant) -> &mut Pair {
         let rates = self.rates;
         // Recipients whose buckets are full again are forgotten, so the map
         // holds only those still paying back.
@@ -180,8 +203,11 @@ impl Budgets {
             !pair.0.full() || !pair.1.full()
         });
         self.recipients
-            .entry(recipient.clone())
-            .or_insert_with(|| Pair::new(rates.recipient, rates.recipient_hour, now))
+            .entry((kind, recipient.clone()))
+            .or_insert_with(|| match kind {
+                Kind::Message => Pair::new(rates.recipient, rates.recipient_hour, now),
+                Kind::ChildResult => Pair::new(rates.child_result, rates.child_result_day, now),
+            })
     }
 }
 
@@ -238,27 +264,61 @@ mod tests {
         let mut budgets = Budgets::new(Rates::STANDARD, start);
         let one = agent("agent-one");
         for _ in 0..6 {
-            assert_eq!(budgets.recipient_ready_at(&one, start), start);
-            budgets.spend_recipient(&one, start);
+            assert_eq!(
+                budgets.recipient_ready_at(Kind::Message, &one, start),
+                start
+            );
+            budgets.spend_recipient(Kind::Message, &one, start);
         }
         assert_eq!(
-            budgets.recipient_ready_at(&one, start),
+            budgets.recipient_ready_at(Kind::Message, &one, start),
             start + Duration::from_secs(10)
         );
         // Another recipient has its own.
         let two = agent("agent-two");
-        assert_eq!(budgets.recipient_ready_at(&two, start), start);
+        assert_eq!(
+            budgets.recipient_ready_at(Kind::Message, &two, start),
+            start
+        );
         let hour = start + Duration::from_secs(60 * 60);
         let mut given = 6;
-        let mut now = budgets.recipient_ready_at(&one, start);
+        let mut now = budgets.recipient_ready_at(Kind::Message, &one, start);
         while now < hour {
-            budgets.spend_recipient(&one, now);
+            budgets.spend_recipient(Kind::Message, &one, now);
             given += 1;
-            now = budgets.recipient_ready_at(&one, now);
+            now = budgets.recipient_ready_at(Kind::Message, &one, now);
         }
         // The hour's 30, and the one every 120 s the hour gives back; the
         // minute's alone would allow 6 + 360.
         assert!((30..=60).contains(&given), "given {given}");
+    }
+
+    #[test]
+    fn a_parents_child_results_have_their_own_budget() {
+        let start = Instant::now();
+        let mut budgets = Budgets::new(Rates::STANDARD, start);
+        let parent = agent("agent-parent");
+        // Its messages spent: its children's results still go, 20 at once.
+        for _ in 0..6 {
+            budgets.spend_recipient(Kind::Message, &parent, start);
+        }
+        assert!(budgets.recipient_ready_at(Kind::Message, &parent, start) > start);
+        for _ in 0..20 {
+            assert_eq!(
+                budgets.recipient_ready_at(Kind::ChildResult, &parent, start),
+                start
+            );
+            budgets.spend_recipient(Kind::ChildResult, &parent, start);
+        }
+        assert_eq!(
+            budgets.recipient_ready_at(Kind::ChildResult, &parent, start),
+            start + Duration::from_secs(5)
+        );
+        // And its results spent leave its messages as they were.
+        assert_eq!(
+            budgets.recipient_ready_at(Kind::Message, &parent, start),
+            start + Duration::from_secs(10)
+        );
     }
 
     #[test]

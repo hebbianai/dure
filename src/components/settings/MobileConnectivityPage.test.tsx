@@ -20,7 +20,7 @@ const {
 				failures: { name: string; failure: string }[];
 			}> => ({ revoked: true, failures: [] }),
 		),
-		hubDevices: vi.fn(async () => [] as { device_id: string; label: string }[]),
+		hubDevices: vi.fn(async () => [] as PairedDevice[]),
 		hubHostAct: vi.fn(async (_action: string) => {}),
 		hubHostState: vi.fn(async (): Promise<HubHostState> => ({ route: "in_app", notice: null })),
 		onHubHostState: vi.fn(async (_callback: (state: HubHostState) => void) => () => {}),
@@ -64,7 +64,7 @@ vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 }));
 
 import type { HubHostState } from "@/lib/hub/hostState";
-import type { PushServiceInUse } from "@/lib/ipc";
+import type { PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
 
@@ -558,5 +558,41 @@ describe("Settings → Mobile: where phone alerts go", () => {
 		render(<MobileConnectivityPage />);
 		expect(await screen.findByRole("button", { name: "이 앱의 백엔드 사용" })).toBeTruthy();
 		expect(screen.queryByText(unusable)).toBeNull();
+	});
+});
+
+describe("Settings → Mobile: each phone's alerts", () => {
+	it("says whether alerts reach each phone, and what to do on one they do not", async () => {
+		hubDevices.mockResolvedValue([
+			{
+				device_id: "phone-1",
+				label: "Registered",
+				alerts: {
+					state: "on",
+					preference: "approvals",
+					renews_by: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+				},
+			},
+			{ device_id: "phone-2", label: "Paused", alerts: { state: "paused" } },
+			{ device_id: "phone-3", label: "Older", alerts: { state: "update_phone" } },
+			{ device_id: "phone-4", label: "Off", alerts: { state: "off" } },
+			{ device_id: "phone-5", label: "Older computer" },
+		]);
+		render(<MobileConnectivityPage />);
+		expect(await screen.findByText("Registered")).toBeTruthy();
+		const row = (label: string) => screen.getByText(label).closest("li") as HTMLElement;
+		const on = within(row("Registered")).getByText((text) =>
+			text.startsWith(`${t("settings.mobile.devices.alerts.approvals")} · `),
+		);
+		expect(on.className).toContain("text-muted-foreground");
+		const paused = within(row("Paused")).getByText(t("settings.mobile.devices.alerts.paused"));
+		expect(paused.className).toContain("text-status-warn");
+		expect(
+			within(row("Older")).getByText(t("settings.mobile.devices.alerts.updatePhone")),
+		).toBeTruthy();
+		const off = within(row("Off")).getByText(t("settings.mobile.devices.alerts.off"));
+		expect(off.className).toContain("text-muted-foreground");
+		// A computer that does not say: no line at all.
+		expect(row("Older computer").querySelectorAll("span.text-xs")).toHaveLength(0);
 	});
 });

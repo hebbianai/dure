@@ -42,6 +42,8 @@ pub struct ProviderAccountInvocationV1 {
     sign_out: &'static [&'static str],
     /// Exits 0 when the folder holds a login, 1 when it does not.
     status: &'static [&'static str],
+    /// Prints the account's quota usage as one JSON document.
+    usage: &'static [&'static str],
 }
 
 /// agy (1.5.30): `--gemini_dir` moves all of its state, and with
@@ -61,6 +63,7 @@ pub const ANTIGRAVITY_ACCOUNT_INVOCATION_V1: ProviderAccountInvocationV1 =
         sign_in: &["login", "--no-browser"],
         sign_out: &["logout"],
         status: &["login", "--status"],
+        usage: &["usage", "--json"],
     };
 
 const INVOCATIONS: &[ProviderAccountInvocationV1] = &[ANTIGRAVITY_ACCOUNT_INVOCATION_V1];
@@ -158,6 +161,11 @@ impl ProviderAccountInvocationV1 {
         self.status
     }
 
+    #[must_use]
+    pub const fn usage_arguments(&self) -> &'static [&'static str] {
+        self.usage
+    }
+
     /// The account folder a launch environment selects, if any.
     #[must_use]
     pub fn selected_account<'a>(
@@ -201,8 +209,9 @@ impl ProviderAccountInvocationV1 {
         [folder, login]
     }
 
-    /// The login files the provider has written in `account`.
-    fn login_files(&self, account: &Path) -> std::io::Result<Vec<PathBuf>> {
+    /// The login files the provider has written in `account`, sorted. Only
+    /// their names and metadata may be used: their contents are the login.
+    pub fn login_files(&self, account: &Path) -> std::io::Result<Vec<PathBuf>> {
         let directory = self.provider_folder(account).join(self.login_directory);
         let entries = match std::fs::read_dir(&directory) {
             Ok(entries) => entries,

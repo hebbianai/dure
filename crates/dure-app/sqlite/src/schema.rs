@@ -2212,6 +2212,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_link_delivery::CREATE_ALL[2],
     crate::client_link_delivery::CREATE_ALL[3],
     crate::client_link_delivery::CREATE_ALL[4],
+    crate::client_link_delivery::CREATE_RUNS,
+    crate::client_outbox::CREATE_CHILD_RUNS,
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
 ];
@@ -3516,6 +3518,25 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             72 => {
+                // The Runs this computer's agents started on remote
+                // backends, whose results it accepts, and the result a
+                // remote last left for each Run a computer's agent started
+                // there (#1799), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    72,
+                    73,
+                    &[
+                        crate::client_link_delivery::CREATE_RUNS,
+                        crate::client_outbox::CREATE_CHILD_RUNS,
+                    ],
+                    "migrate_v72_to_v73",
+                )
+                .await?;
+            }
+            73 => {
                 // What each Chat parent's conversation holds of its
                 // children's outcomes (#1795), which an older host cannot
                 // read.
@@ -3523,10 +3544,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    72,
                     73,
+                    74,
                     &crate::child_result_notices::CREATE_ALL,
-                    "migrate_v72_to_v73",
+                    "migrate_v73_to_v74",
                 )
                 .await?;
             }

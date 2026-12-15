@@ -11,6 +11,7 @@ use crate::usage::UsageRecentSnapshot;
 pub enum UsageRefreshProvider {
     Claude,
     Codex,
+    Antigravity,
 }
 
 #[derive(Clone, Default)]

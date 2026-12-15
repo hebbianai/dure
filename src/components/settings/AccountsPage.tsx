@@ -64,7 +64,10 @@ import {
 	providerAccountMeter,
 	supportsProviderAccountMeter,
 } from "@/lib/usage/accountUsageMeter";
-import { CHECKED_PROVIDERS } from "@/lib/usage/accountUsageProfiles";
+import {
+	CHECKED_PROVIDERS,
+	readsDefaultLogin,
+} from "@/lib/usage/accountUsageProfiles";
 import {
 	accountLimitLines,
 	uncheckedUsageNote,
@@ -484,7 +487,10 @@ export function AccountsPage({
 		id: string | undefined,
 		dir: string | undefined,
 	): Pick<AccountLogin, "usage" | "usageNote"> => {
-		if (!supportsProviderAccountMeter(provider)) return { usage: null };
+		// The person's own Antigravity login is never read, so its row has no
+		// usage line rather than one that says nothing was observed.
+		if (!supportsProviderAccountMeter(provider) || (!id && !readsDefaultLogin(provider)))
+			return { usage: null };
 		const meter = u5
 			? providerAccountMeter(provider, u5, id, dir, nowSec)
 			: undefined;

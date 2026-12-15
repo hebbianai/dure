@@ -215,7 +215,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
     #[cfg(not(feature = "terminal-state-stream"))]
     let _ = process_observed_agent_prompt;
     let capabilities = [
-        managed_starting_generation::PROVIDER_RELEASE_BARRIER_CAPABILITY,
+        hmux_host::local_protocol::PROVIDER_RELEASE_BARRIER_CAPABILITY,
         hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY,
@@ -2634,7 +2634,7 @@ fn serve_client(
         .requested_capabilities
         .iter()
         .filter(|requested| {
-            state.common.capabilities.contains(requested)
+            state.common.lists_capability(requested)
                 && terminal_capability_permitted_for_agent_prompt(
                     managed_agent_prompt_selection,
                     requested,

@@ -99,10 +99,9 @@ pub(crate) struct HmuxSessionInspection {
 }
 
 impl HmuxSessionInspection {
-    pub(crate) fn semantic_idle_age(&self) -> Result<Option<Duration>, &'static str> {
-        if !self.supports(hmux_session_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY) {
-            return Ok(None);
-        }
+    /// Every public managed Host publishes its semantic idle age: the managed
+    /// class implies `semantic_idle_observation_v1` (`IMPLIED_CAPABILITIES_V1`).
+    pub(crate) fn semantic_idle_age(&self) -> Result<Duration, &'static str> {
         // Idle is quiescence only: a settled turn failure may admit a stop,
         // but it is never idle time that hibernation can spend.
         if !self.is_agent_quiescent() {
@@ -111,14 +110,10 @@ impl HmuxSessionInspection {
         self.managed_stop_quiescence_fence()?;
         match self.semantic_idle_age {
             SemanticIdleAge::Observed(age) if self.controller_input_pending == Some(false) => {
-                Ok(Some(age))
+                Ok(age)
             }
             _ => Err("hmux_semantic_idle_observation_unavailable"),
         }
-    }
-
-    pub(crate) fn supports_semantic_quiescent_stop(&self) -> bool {
-        self.supports(hmux_session_protocol::MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY)
     }
 
     pub(crate) fn created_unix_ms(&self) -> Option<u64> {
@@ -203,7 +198,12 @@ impl HmuxSessionInspection {
     }
 
     fn supports(&self, capability: &str) -> bool {
-        self.capabilities.iter().any(|value| value == capability)
+        let session_class = if self.session_class == "managed" {
+            hmux_session_protocol::discovery::SessionClass::Managed
+        } else {
+            hmux_session_protocol::discovery::SessionClass::Standalone
+        };
+        hmux_session_protocol::lists_capability(session_class, &self.capabilities, capability)
     }
 
     /// The provider's turn settled on an error nobody has answered, whether
@@ -715,8 +715,11 @@ mod tests {
         }
     }
 
+    /// The managed class implies semantic idle observation, so a managed
+    /// inspection that lists no capability still reads its idle age, and a
+    /// malformed age refuses without breaking ordinary inspection.
     #[test]
-    fn semantic_idle_age_is_capability_fenced_without_breaking_ordinary_inspection() {
+    fn semantic_idle_age_is_read_from_every_managed_host_without_breaking_ordinary_inspection() {
         for value in [
             json!(null),
             json!(1),
@@ -727,32 +730,20 @@ mod tests {
             json!("18446744073709551616"),
             json!("1000 "),
         ] {
-            for capable in [false, true] {
-                let mut observed = inspection();
-                observed["semanticIdleMs"] = value.clone();
-                observed["controllerInputPending"] = json!(false);
-                if capable {
-                    observed["capabilities"] =
-                        json!([hmux_session_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY]);
-                }
-                let parsed =
-                    parse_exact_hmux_session(&serde_json::to_vec(&observed).unwrap(), &expected())
-                        .unwrap();
-                assert!(parsed.is_agent_quiescent());
-                assert!(parsed.managed_stop_quiescence_fence().is_ok());
-                assert_eq!(
-                    parsed.semantic_idle_age(),
-                    if capable {
-                        Err("hmux_semantic_idle_observation_unavailable")
-                    } else {
-                        Ok(None)
-                    }
-                );
-            }
+            let mut observed = inspection();
+            observed["semanticIdleMs"] = value.clone();
+            observed["controllerInputPending"] = json!(false);
+            let parsed =
+                parse_exact_hmux_session(&serde_json::to_vec(&observed).unwrap(), &expected())
+                    .unwrap();
+            assert!(parsed.is_agent_quiescent());
+            assert!(parsed.managed_stop_quiescence_fence().is_ok());
+            assert_eq!(
+                parsed.semantic_idle_age(),
+                Err("hmux_semantic_idle_observation_unavailable")
+            );
         }
         let mut observed = inspection();
-        observed["capabilities"] =
-            json!([hmux_session_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY]);
         observed["controllerInputPending"] = json!(false);
         let parse = |value: &serde_json::Value| {
             parse_exact_hmux_session(&serde_json::to_vec(value).unwrap(), &expected()).unwrap()
@@ -765,7 +756,7 @@ mod tests {
             observed["semanticIdleMs"] = json!(age.to_string());
             assert_eq!(
                 parse(&observed).semantic_idle_age(),
-                Ok(Some(Duration::from_millis(age)))
+                Ok(Duration::from_millis(age))
             );
         }
         observed["controllerInputPending"] = json!(null);
@@ -1102,32 +1093,6 @@ mod tests {
             } else {
                 assert_eq!(result.unwrap().observed_through_output_seq(), 9);
             }
-        }
-    }
-
-    #[test]
-    fn semantic_idle_guarantee_requires_the_exact_hosts_additive_capability() {
-        for (capabilities, supported) in [
-            (vec![], false),
-            (
-                vec![hmux_session_protocol::MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY],
-                false,
-            ),
-            (
-                vec![hmux_session_protocol::MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY],
-                true,
-            ),
-        ] {
-            let mut observed = inspection();
-            observed["capabilities"] = json!(capabilities);
-            let parsed =
-                parse_exact_hmux_session(&serde_json::to_vec(&observed).unwrap(), &expected())
-                    .unwrap();
-            assert!(
-                parsed.is_agent_quiescent(),
-                "ordinary observation remains available"
-            );
-            assert_eq!(parsed.supports_semantic_quiescent_stop(), supported);
         }
     }
 

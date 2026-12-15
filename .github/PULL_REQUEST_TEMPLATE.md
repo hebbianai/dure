@@ -5,10 +5,10 @@ Link a related issue when one exists (`Closes #123` or `Refs #123`).
 
 ## Verification
 
-List the checks you ran and their results; `pnpm gate:scope --base upstream/main`
-lists the checks your change selects (`--base origin/main` in a clone of
-hebbianai/dure). For documentation, mention Markdown preview, links and affected
-translations. Describe anything you could not verify.
+List the checks you ran and their results; `pnpm gate:scope` lists the checks
+your change selects and `pnpm verify:changed` runs the quick ones. For
+documentation, mention Markdown preview, links and affected translations.
+Describe anything you could not verify.
 
 - Platforms checked:
 - Platforms not checked:

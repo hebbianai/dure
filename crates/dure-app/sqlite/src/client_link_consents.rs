@@ -7,6 +7,7 @@ use dure_app::{
 };
 
 use crate::SqliteDomainStore;
+use crate::client_link_delivery::forget_client_link_runs;
 use crate::error::{map_sqlx, serialization};
 
 pub(crate) const CREATE_CONSENTS: &str = r#"
@@ -34,10 +35,13 @@ CREATE TABLE IF NOT EXISTS client_link_prompt_pause (
 
 impl SqliteDomainStore {
     /// Makes `consents` the whole set, in one transaction: the backend seals
-    /// them all again under a new key whenever one changes.
+    /// them all again under a new key whenever one changes. The Runs
+    /// recorded for each profile in `withdrawn` are forgotten in the same
+    /// transaction, so a consent given again doesn't bring them back.
     pub async fn replace_client_link_consents(
         &self,
         consents: &[ClientLinkConsentV1],
+        withdrawn: &[String],
     ) -> Result<(), DomainStoreErrorV1> {
         let mut records = Vec::with_capacity(consents.len());
         for consent in consents {
@@ -67,24 +71,37 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("replace_client_link_consents", error))?;
         }
+        for profile_id in withdrawn {
+            forget_client_link_runs(&mut transaction, profile_id).await?;
+        }
         transaction
             .commit()
             .await
             .map_err(|error| map_sqlx("replace_client_link_consents", error))
     }
 
-    /// Takes out `profile_id`'s row alone, whatever the others hold: a
-    /// withdrawal once the key is retired.
+    /// Takes out `profile_id`'s row alone, whatever the others hold, and
+    /// forgets its recorded Runs in the same transaction: a withdrawal once
+    /// the key is retired.
     pub async fn remove_client_link_consent(
         &self,
         profile_id: &str,
     ) -> Result<(), DomainStoreErrorV1> {
-        sqlx::query("DELETE FROM client_link_consents WHERE profile_id = ?1")
-            .bind(profile_id)
-            .execute(&self.pool)
+        let mut transaction = self
+            .pool
+            .begin()
             .await
             .map_err(|error| map_sqlx("remove_client_link_consent", error))?;
-        Ok(())
+        sqlx::query("DELETE FROM client_link_consents WHERE profile_id = ?1")
+            .bind(profile_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx("remove_client_link_consent", error))?;
+        forget_client_link_runs(&mut transaction, profile_id).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| map_sqlx("remove_client_link_consent", error))
     }
 
     /// This computer as the remote backends it links to know it: kept the
@@ -226,23 +243,63 @@ mod tests {
             .await
             .unwrap();
         store
-            .replace_client_link_consents(&[
-                consent("build-box", ClientLinkScopeV1::Any),
-                consent("gpu-box", ClientLinkScopeV1::Introduced),
-            ])
+            .replace_client_link_consents(
+                &[
+                    consent("build-box", ClientLinkScopeV1::Any),
+                    consent("gpu-box", ClientLinkScopeV1::Introduced),
+                ],
+                &[],
+            )
             .await
             .unwrap();
         let consents = store.client_link_consents().await.unwrap();
         assert_eq!(consents.len(), 2);
         assert_eq!(consents[0].scope, ClientLinkScopeV1::Any);
+        let run = |profile: &str| dure_app::ClientLinkRunV1 {
+            profile_id: profile.into(),
+            backend_id: "backend-1".into(),
+            operation_id: dure_app::OperationIdV1::new("operation-1").unwrap(),
+            parent_agent_id: dure_app::AgentIdV1::new("claude-1").unwrap(),
+            child_agent_id: dure_app::AgentIdV1::new("child-1").unwrap(),
+            recorded_at_ms: 1,
+        };
+        for profile in ["build-box", "gpu-box"] {
+            store.record_client_link_run(&run(profile)).await.unwrap();
+        }
+        let recorded = |profile: &'static str| {
+            let store = &store;
+            async move {
+                store
+                    .client_link_run(
+                        profile,
+                        "backend-1",
+                        &dure_app::OperationIdV1::new("operation-1").unwrap(),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        // Withdrawing build-box forgets its Runs with the consent; gpu-box
+        // keeps its own.
         store
-            .replace_client_link_consents(&[consent("gpu-box", ClientLinkScopeV1::Any)])
+            .replace_client_link_consents(
+                &[consent("gpu-box", ClientLinkScopeV1::Any)],
+                &["build-box".to_owned()],
+            )
             .await
             .unwrap();
         assert_eq!(
             store.client_link_consents().await.unwrap(),
             vec![consent("gpu-box", ClientLinkScopeV1::Any)]
         );
+        assert_eq!(recorded("build-box").await, None);
+        assert_eq!(recorded("gpu-box").await, Some(run("gpu-box")));
+        store.remove_client_link_consent("gpu-box").await.unwrap();
+        assert_eq!(recorded("gpu-box").await, None);
+        store
+            .replace_client_link_consents(&[consent("gpu-box", ClientLinkScopeV1::Any)], &[])
+            .await
+            .unwrap();
         // A row copied under another profile's key is left out.
         let copied = serde_json::to_string(&consent("gpu-box", ClientLinkScopeV1::Any)).unwrap();
         sqlx::query("INSERT INTO client_link_consents (profile_id, record_json) VALUES ('zz', ?1)")
@@ -261,7 +318,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
-        store.replace_client_link_consents(&[]).await.unwrap();
+        store.replace_client_link_consents(&[], &[]).await.unwrap();
         assert!(store.client_link_consents().await.unwrap().is_empty());
     }
 
@@ -354,7 +411,7 @@ mod tests {
             CURRENT_STORE_SCHEMA_VERSION
         );
         migrated
-            .replace_client_link_consents(&[consent("build-box", ClientLinkScopeV1::Any)])
+            .replace_client_link_consents(&[consent("build-box", ClientLinkScopeV1::Any)], &[])
             .await
             .unwrap();
         assert!(

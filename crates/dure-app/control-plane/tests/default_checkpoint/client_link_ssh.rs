@@ -14,6 +14,12 @@
 //! account's own HOME, so the shell's startup files run there; it never
 //! runs `~/.ssh/rc`. Linux only: the person consents there by typing the
 //! host.
+//!
+//! A child Run's result (slice 4) takes the same path: the computer records
+//! the Run as `dure run --backend` does, the remote's entry is left in its
+//! store as its child-result loop leaves one (that loop, observing a real
+//! child, is tested in-process), and the computer reads it over SSH and
+//! delivers it to the agent that started the Run.
 
 use super::sshd::{Machine, current_username, keygen};
 use super::*;
@@ -505,25 +511,61 @@ impl Lab {
         })
     }
 
-    /// Asks both backends to stop (`backend.shutdown`), and waits for each
-    /// up to 15 s. A computer whose link is reading has taken more than the 3 s
-    /// `stop_owned_service` allows (#1799), which this lab doesn't test.
+    /// Leaves the `n`th result of Run `operation`, from the remote's agent for
+    /// the agent here, in the remote's outbox, as its child-result loop
+    /// leaves one: its entry ID.
+    fn leave_result(&self, n: u8, operation: &str) -> String {
+        let clients = ask(
+            &self.remote,
+            "client_outbox.clients",
+            &["client_outbox.v1"],
+            json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        let client_id = clients["clients"][0]["clientId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let entry_id = format!("{n:032x}");
+        let database = self.remote.join("backend/application-state.sqlite3");
+        let now_ms = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        self.runtime.block_on(async {
+            let store = SqliteDomainStore::open(&database).await.unwrap();
+            store
+                .client_outbox_put_child_result(
+                    &entry_id,
+                    &"e".repeat(32),
+                    &dure_app::AgentSpawnParentClientV1 {
+                        client_id,
+                        agent_id: AgentIdV1::new(RECIPIENT).unwrap(),
+                    },
+                    &dure_app::ClientOutboxSenderV1::of(AgentIdV1::new(SENDER).unwrap(), "child"),
+                    &dure_app::ClientOutboxContentV1::ChildResult {
+                        operation_id: dure_app::OperationIdV1::new(operation).unwrap(),
+                        outcome: dure_app::ClientOutboxChildOutcomeV1::TurnCompleted,
+                        response: Some("PR opened".into()),
+                    },
+                    now_ms,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            store.close().await;
+        });
+        entry_id
+    }
+
+    /// Stops both backends (`stop_owned_service`), the computer first.
     fn stop(self) {
         for root in [&self.computer, &self.remote] {
-            let descriptor = read_descriptor(root);
-            let response = backend_request(
-                root,
-                &descriptor,
-                "backend.shutdown",
-                &[],
-                shutdown_body(&descriptor),
-            );
-            assert_eq!(response["result"]["status"], "stopping", "{response}");
             let started = Instant::now();
-            until(Duration::from_secs(15), "the backend to exit", || {
-                // SAFETY: signal 0 only asks whether the process still runs.
-                (unsafe { libc::kill(descriptor.process_id, 0) } != 0).then_some(())
-            });
+            stop_owned_service(root, &read_descriptor(root));
             eprintln!("{} stopped in {:?}", root.display(), started.elapsed());
         }
     }
@@ -559,6 +601,47 @@ fn a_message_from_an_agent_on_a_remote_backend_reaches_an_agent_here_over_ssh() 
     );
     assert_eq!(lab.link()["delivered"], 5, "{}", lab.link());
     assert_eq!(lab.link()["notDelivered"], 1, "{}", lab.link());
+    lab.stop();
+}
+
+/// A Run an agent here started on the remote reports to that agent over
+/// SSH (slice 4): recorded on the computer before it starts, its child's
+/// result is delivered to that agent alone. A result of a Run the computer
+/// never recorded is not delivered.
+#[test]
+fn a_child_result_from_the_remote_reaches_the_agent_here_that_started_the_run() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    lab.consent();
+    lab.linked();
+    ask(
+        &lab.computer,
+        "client_link.record_run",
+        &["client_link.v1"],
+        json!({
+            "schemaVersion": 1,
+            "profileId": PROFILE,
+            "agent": { "agentId": RECIPIENT },
+            "run": { "operationId": "operation-lab-child", "agentId": SENDER },
+        }),
+    )
+    .unwrap();
+    // Left in the store, the entry wakes no waiting read: the link finds it
+    // at its next read, within its 25 s wait.
+    let recorded = lab.leave_result(1, "operation-lab-child");
+    assert_eq!(
+        settled(&lab.remote, &recorded, Duration::from_secs(40)).0,
+        "delivered"
+    );
+    let delivered = lab.delivered_messages();
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert!(delivered[0].ends_with(".result"), "{delivered:?}");
+    let forged = lab.leave_result(2, "operation-never-recorded");
+    assert_eq!(
+        settled(&lab.remote, &forged, Duration::from_secs(40)).0,
+        "not_delivered"
+    );
+    assert_eq!(lab.delivered_messages().len(), 1);
     lab.stop();
 }
 

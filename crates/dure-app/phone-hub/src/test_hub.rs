@@ -119,7 +119,7 @@ impl TestHub {
     /// The labels of the devices registered now.
     pub fn devices(&self) -> Vec<String> {
         self.registry()
-            .list()
+            .list(None)
             .unwrap()
             .into_iter()
             .map(|device| device.label)

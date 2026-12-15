@@ -4,12 +4,25 @@ import type { SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	open: new Map<string, number[]>(),
+	listening: new Map<string, { port: number; forwardAddress: string }[]>(),
 	beforeOpen: { run: (_port: number) => {} },
 	whileReading: { run: () => {} },
+	whileListing: { run: () => {} },
 	failClose: { now: false },
 }));
 vi.mock("@/lib/ipc/remotePorts", () => ({
 	remotePortsSupported: async () => true,
+	listRemotePorts: vi.fn(async (target: { hostId: string }) => {
+		mocks.whileListing.run();
+		return {
+			schemaVersion: 1,
+			hostId: target.hostId,
+			ports: (mocks.listening.get(target.hostId) ?? []).map((port) => ({
+				...port,
+				addresses: [port.forwardAddress],
+			})),
+		};
+	}),
 	remotePortForwards: async (hostId: string) => {
 		mocks.whileReading.run();
 		return (mocks.open.get(hostId) ?? []).map((remotePort) =>
@@ -55,9 +68,14 @@ vi.mock("@/lib/ipc/sessions", async (original) => ({
 	},
 }));
 
-import { closeRemotePortForwardsOf, openRemotePortForward } from "@/lib/ipc/remotePorts";
+import {
+	closeRemotePortForwardsOf,
+	listRemotePorts,
+	openRemotePortForward,
+} from "@/lib/ipc/remotePorts";
 import { useStore } from "@/store";
 import {
+	forwardHostPage,
 	forwardRemotePort,
 	hostsLosingForwards,
 	reopenSavedPortForwards,
@@ -103,8 +121,10 @@ afterEach(() => {
 	vi.clearAllMocks();
 	vi.restoreAllMocks();
 	mocks.open.clear();
+	mocks.listening.clear();
 	mocks.beforeOpen.run = () => {};
 	mocks.whileReading.run = () => {};
+	mocks.whileListing.run = () => {};
 	mocks.failClose.now = false;
 	useStore.setState({ sshHosts: [], savedPortForwards: {} });
 });
@@ -187,6 +207,53 @@ describe("forwarding a Host's port", () => {
 		await expect(forwardRemotePort("gone", web)).rejects.toThrow(
 			"trusted_ssh_host_not_registered",
 		);
+		expect(openRemotePortForward).not.toHaveBeenCalled();
+		expect(useStore.getState().savedPortForwards).toEqual({});
+	});
+});
+
+describe("opening a page the Host's terminal names", () => {
+	beforeEach(() => useStore.setState({ sshHosts: [dev] }));
+
+	it("forwards the port the Host user's own process listens on, keeps it, and opens the page there", async () => {
+		mocks.listening.set("dev", [{ port: 5173, forwardAddress: "::1" }]);
+		await expect(
+			forwardHostPage("dev", "http://0.0.0.0:5173/app?q=1"),
+		).resolves.toEqual({ page: "http://localhost:5173/app?q=1" });
+		expect(openRemotePortForward).toHaveBeenCalledWith(
+			{ schemaVersion: 1, hostId: "dev" },
+			{ port: 5173, forwardAddress: "::1" },
+		);
+		expect(useStore.getState().savedPortForwards).toEqual(
+			kept(dev, { remotePort: 5173, remoteAddress: "::1" }),
+		);
+	});
+
+	it("opens through the forward already open, without asking the Host", async () => {
+		mocks.open.set("dev", [3000]);
+		await expect(forwardHostPage("dev", "http://localhost:3000/")).resolves.toEqual({
+			page: "http://localhost:3000/",
+		});
+		expect(listRemotePorts).not.toHaveBeenCalled();
+		expect(openRemotePortForward).not.toHaveBeenCalled();
+	});
+
+	it("forwards nothing when the Host moved while its ports were read", async () => {
+		mocks.listening.set("dev", [{ port: 5173, forwardAddress: "::1" }]);
+		mocks.whileListing.run = () =>
+			useStore.setState({ sshHosts: [{ ...dev, host: "192.0.2.99" }] });
+		await expect(forwardHostPage("dev", "http://localhost:5173/")).rejects.toThrow(
+			"remote_port_forward_host_changed",
+		);
+		expect(openRemotePortForward).not.toHaveBeenCalled();
+		expect(useStore.getState().savedPortForwards).toEqual({});
+	});
+
+	it("forwards no port that nothing of the Host user's listens on", async () => {
+		mocks.listening.set("dev", [{ port: 8000, forwardAddress: "127.0.0.1" }]);
+		await expect(forwardHostPage("dev", "http://127.0.0.1:5432/")).resolves.toEqual({
+			notListening: 5432,
+		});
 		expect(openRemotePortForward).not.toHaveBeenCalled();
 		expect(useStore.getState().savedPortForwards).toEqual({});
 	});

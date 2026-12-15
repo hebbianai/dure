@@ -159,6 +159,7 @@ export const agents: Record<string, string> = {
 		"Los adjuntos aún no están disponibles en sesiones de Chat remotas.",
 	"agents.chat.effortLabel": "Esfuerzo de razonamiento",
 	"agents.chat.modelLabel": "Modelo",
+	"agents.launch.quotaLimit": "{account} alcanzó su límite de {group}",
 	"agents.chat.permissionDefault": "Permisos predeterminados",
 	"agents.chat.permissionLabel": "Permisos",
 	"agents.chat.permissionAutoEdit": "Ediciones automáticas",

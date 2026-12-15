@@ -17,7 +17,7 @@
 //! 기울어야 하므로, 남길 것만 적고 통째로 바꿔 쓴다.
 
 use super::identity::{self, DeviceToken, IdentityError, Redeemed};
-use super::push::PushApi;
+use super::push::{AlertState, PushApi};
 use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,15 @@ pub struct PairedDevice {
     /// registered when its code was drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redeemed: Option<Redeemed>,
+    /// Whether alerts reach the phone, and until when (#660). Absent from a
+    /// computer that predates it. One this app cannot read is unknown, never
+    /// a failed list.
+    #[serde(
+        default,
+        deserialize_with = "AlertState::read_lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub alerts: Option<AlertState>,
 }
 
 impl PairedDevice {
@@ -189,11 +198,17 @@ impl DeviceRegistry {
     }
 
     /// 화면에 보여줄 목록.
-    pub fn list(&self) -> Result<Vec<PairedDevice>, IdentityError> {
+    /// Every paired phone, with what Settings says of its alerts while the
+    /// push service at `push_origin` is in use (None: no service to use).
+    pub fn list(&self, push_origin: Option<&str>) -> Result<Vec<PairedDevice>, IdentityError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
         Ok(self
             .load()?
             .into_iter()
             .map(|device| PairedDevice {
+                alerts: device.alert_state(now, push_origin),
                 device_id: device.device_id,
                 label: device.label,
                 redeemed: device.redeemed,
@@ -318,6 +333,7 @@ impl DeviceRegistry {
             // v1's: false for every V2 phone, so a host from before V2 sends
             // it nothing.
             device.registered = false;
+            device.refused = false;
             subscription
         })
     }
@@ -346,6 +362,7 @@ impl DeviceRegistry {
         let subscription = change(device);
         if device.push != subscription {
             device.registered = false;
+            device.refused = false;
             if let Some(PushApi::V2 { registered, .. }) = &mut device.push_api {
                 *registered = false;
             }
@@ -358,8 +375,10 @@ impl DeviceRegistry {
 
     /// Keep whether the push service took `subscription` over v1, if it is
     /// still the one this phone has: an answer about an older one says
-    /// nothing. Nor does one about a phone that has since spoken V2: its v1
+    /// nothing. Nor does one about a phone that has since spoken V2 (other
+    /// than one registered over v1 instead, `V1Fallback`): its v1
     /// `registered` stays false, so a host from before V2 sends it nothing.
+    /// Taken, it is refused no more.
     pub fn note_registration(
         &self,
         device_id: &str,
@@ -370,8 +389,28 @@ impl DeviceRegistry {
             if !device.asked_by_computer() {
                 return false;
             }
-            let changed = device.registered != registered;
+            let changed = device.registered != registered || (registered && device.refused);
             device.registered = registered;
+            device.refused &= !registered;
+            changed
+        })
+    }
+
+    /// The push service refused `subscription` over v1, as it refuses a
+    /// computer it does not list: Settings asks for a newer Dure on the
+    /// phone (`DeviceToken::alert_state`).
+    pub fn note_refusal(
+        &self,
+        device_id: &str,
+        subscription: &PushSubscription,
+    ) -> Result<(), IdentityError> {
+        self.update_push(device_id, subscription, None, |device| {
+            if !device.asked_by_computer() {
+                return false;
+            }
+            let changed = device.registered || !device.refused;
+            device.registered = false;
+            device.refused = true;
             changed
         })
     }
@@ -399,17 +438,18 @@ impl DeviceRegistry {
         })
     }
 
-    /// A V2 phone that the computer registered over v1 instead, with a
-    /// custom service that serves no `/v2`: from now on its alerts go over
-    /// v1, while the service takes them.
+    /// A V2 phone that the computer registered over v1 instead, with the
+    /// custom service at `origin`, which serves no `/v2`: from now on its
+    /// alerts go over v1 to that service, while it takes them.
     pub fn note_v1_fallback(
         &self,
         device_id: &str,
         subscription: &PushSubscription,
         grant: &PushGrant,
+        origin: String,
     ) -> Result<(), IdentityError> {
         self.update_push(device_id, subscription, Some(grant), |device| {
-            device.push_api = Some(PushApi::V1Fallback);
+            device.push_api = Some(PushApi::V1Fallback { origin });
             device.registered = true;
             true
         })
@@ -600,7 +640,7 @@ mod tests {
         let registry = DeviceRegistry::new(root.path());
 
         assert_eq!(registry.load().unwrap(), Vec::new());
-        assert_eq!(registry.list().unwrap(), Vec::new());
+        assert_eq!(registry.list(None).unwrap(), Vec::new());
     }
 
     #[test]
@@ -781,7 +821,7 @@ mod tests {
         let registry = DeviceRegistry::new(root.path());
         let phone = registry.register("내 폰".into()).unwrap();
 
-        let listed = registry.list().unwrap();
+        let listed = registry.list(None).unwrap();
 
         assert_eq!(
             listed,
@@ -789,6 +829,7 @@ mod tests {
                 device_id: phone.device_id,
                 label: "내 폰".into(),
                 redeemed: None,
+                alerts: Some(AlertState::Off),
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
@@ -804,6 +845,7 @@ mod tests {
             device_id: "device_1".into(),
             label: "Phone".into(),
             redeemed,
+            alerts: None,
         };
         let redeemed = |ago_ms: u64, connected| {
             device(Some(Redeemed {
@@ -838,7 +880,7 @@ mod tests {
         registry.record_connection("device_1").unwrap();
         registry.record_connection("device_gone").unwrap();
 
-        assert_eq!(registry.list().unwrap()[0].redeemed, None);
+        assert_eq!(registry.list(None).unwrap()[0].redeemed, None);
         let kept: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.path().join(DEVICES_FILE)).unwrap())
                 .unwrap();

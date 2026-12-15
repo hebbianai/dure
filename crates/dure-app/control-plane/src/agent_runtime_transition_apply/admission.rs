@@ -223,9 +223,6 @@ pub(super) async fn load_or_admit_with_activation(
                 body.source_stop_policy,
                 AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. }
             ) {
-                if !inspection.supports_semantic_quiescent_stop() {
-                    return Err("agent_runtime_semantic_idle_unavailable".into());
-                }
                 let Ok(observed) = inspection.managed_stop_quiescence_fence() else {
                     return Err(source_busy_refusal(
                         state,

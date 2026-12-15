@@ -159,6 +159,7 @@ export const agents: Record<string, string> = {
 		"원격 Chat 세션에서는 아직 첨부를 사용할 수 없습니다.",
 	"agents.chat.effortLabel": "추론 강도",
 	"agents.chat.modelLabel": "모델",
+	"agents.launch.quotaLimit": "{account} 계정이 {group} 한도에 도달했습니다",
 	"agents.chat.permissionDefault": "기본 권한",
 	"agents.chat.permissionLabel": "권한",
 	"agents.chat.permissionAutoEdit": "편집 자동 승인",

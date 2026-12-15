@@ -156,7 +156,7 @@ const listedAccountProviders = () =>
 describe("AccountsPage", () => {
 	it("checks every provider's account readings again when the page opens behind schedule", () => {
 		render(<AccountsPage onClose={vi.fn()} />);
-		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude"]]]);
+		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude", "antigravity"]]]);
 	});
 
 	it("opens a new account login with success-only auto-close", async () => {
@@ -278,6 +278,67 @@ describe("AccountsPage", () => {
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
 		expect(scope.getByText(/3일 후 재설정|resets in 3d/i)).toBeTruthy();
+	});
+
+	it("shows each Antigravity account's groups of models, and no usage line for the person's own login", () => {
+		const nowSec = Math.floor(Date.now() / 1000);
+		const bucket = (group: string, window: string, usedPercent: number) => ({
+			id: `${group}-${window}`,
+			name: "Quota",
+			group,
+			window,
+			usedPercent,
+			resetsAt: nowSec + 2 * 60 * 60,
+		});
+		useStore.setState({
+			accounts: [
+				{
+					id: "acc-agy",
+					provider: "antigravity",
+					name: "agy-work",
+					dir: "/Users/test/.dure/accounts/antigravity-work",
+				},
+			],
+		});
+		useRecentUsageMock.mockReturnValue({
+			u5: {
+				claude: emptyUsage(),
+				codex: emptyUsage(),
+				claudeAccounts: [],
+				codexAccounts: [],
+				antigravityAccountSnapshots: [
+					{
+						credentialId: "acc-agy",
+						capturedAt: nowSec,
+						attemptedAt: nowSec,
+						error: null,
+						buckets: [
+							bucket("Gemini Models", "5h", 23),
+							bucket("Claude and GPT models", "5h", 0),
+						],
+					},
+				],
+			},
+			u24: null,
+			collector: null,
+			setCollector: vi.fn(),
+		});
+
+		// Antigravity accounts are POSIX-only; jsdom's own platform varies.
+		const agent = vi
+			.spyOn(navigator, "userAgent", "get")
+			.mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+		try {
+			render(<AccountsPage onClose={() => {}} />);
+			const section = screen.getByText(PROVIDERS.antigravity.label).closest("section");
+			const scope = within(section as HTMLElement);
+			expect(scope.getByText(/Gemini Models/)).toBeTruthy();
+			expect(scope.getByText("23%")).toBeTruthy();
+			expect(scope.getByText(/Claude and GPT models/)).toBeTruthy();
+			expect(scope.queryByText(/No observed usage yet|아직 확인된 사용량 없음/)).toBeNull();
+		} finally {
+			agent.mockRestore();
+		}
 	});
 
 	it("says which account no agent has run on through Dure yet", () => {

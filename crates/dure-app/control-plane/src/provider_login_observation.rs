@@ -24,6 +24,8 @@ const CLAUDE_USAGE_CACHE: &str = "usage/claude-rate-limits";
 const CLAUDE_USAGE_CHECK: &str = "claude-usage-snapshots.json";
 const CODEX_USAGE_CACHE: &str = "codex-usage-snapshots.json";
 const CODEX_NOT_SIGNED_IN: &str = "codex_usage_not_signed_in";
+const ANTIGRAVITY_USAGE_CHECK: &str = "antigravity-usage-snapshots.json";
+const ANTIGRAVITY_NOT_SIGNED_IN: &str = "antigravity_usage_not_signed_in";
 /// The file in CODEX_HOME that Codex keeps a login in.
 pub(crate) const CODEX_CREDENTIAL_FILE: &str = "auth.json";
 /// Where a Codex login's ID token names its ChatGPT plan.
@@ -63,6 +65,17 @@ pub(crate) struct OtherUsageWindowV1 {
     pub(crate) name: String,
     #[serde(flatten)]
     pub(crate) window: UsageWindowV1,
+}
+
+/// A window over one group of the provider's models, such as agy's "Gemini
+/// Models" five hours, by the provider's names for the group and the window.
+/// It never stands for the whole login; only names fit to show are served.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct GroupUsageWindowV1 {
+    pub(crate) group: String,
+    pub(crate) window: String,
+    #[serde(flatten)]
+    pub(crate) usage: UsageWindowV1,
 }
 
 /// What a window that reset was: one over every model, a model's own weekly
@@ -135,6 +148,8 @@ pub(crate) struct LoginUsageV1 {
     pub(crate) model_weekly: Vec<ModelUsageWindowV1>,
     #[serde(serialize_with = "shown_other_windows")]
     pub(crate) other_windows: Vec<OtherUsageWindowV1>,
+    #[serde(serialize_with = "shown_group_windows")]
+    pub(crate) group_windows: Vec<GroupUsageWindowV1>,
     #[serde(serialize_with = "shown_reset_windows")]
     pub(crate) reset_windows: Vec<ResetUsageWindowV1>,
     pub(crate) credits: Option<UsageCreditsV1>,
@@ -156,6 +171,7 @@ impl LoginUsageV1 {
             && self.weekly.is_none()
             && !self.model_weekly.iter().any(ModelUsageWindowV1::is_shown)
             && !self.other_windows.iter().any(OtherUsageWindowV1::is_shown)
+            && !self.group_windows.iter().any(GroupUsageWindowV1::is_shown)
             && !self.reset_windows.iter().any(ResetUsageWindowV1::is_shown)
             && self.credits.is_none()
             && self.usage_resets_available.is_none()
@@ -385,6 +401,28 @@ pub(crate) fn observe(
                 ..check
             }
         }
+        // Only Dure accounts are checked: the person's own agy login is in
+        // their keychain, which the app never has agy use.
+        "antigravity" => location
+            .profile_directory
+            .map(|directory| {
+                let mut observation = read_json(
+                    &location.application_home.join(ANTIGRAVITY_USAGE_CHECK),
+                    MAX_USAGE_CACHE_BYTES,
+                )
+                .map(|cache| antigravity_check(&cache, location.reference_ids, observed_at_ms))
+                .unwrap_or_default();
+                // The check finds the account signed out when it holds no login,
+                // so a login here now is a sign-in since.
+                if dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1
+                    .holds_login(directory)
+                    .unwrap_or(false)
+                {
+                    observation.signed_in = observation.signed_in.filter(|signed_in| *signed_in);
+                }
+                observation
+            })
+            .unwrap_or_default(),
         _ => ProviderLoginObservationV1::default(),
     }
 }
@@ -573,6 +611,17 @@ impl OtherUsageWindowV1 {
     }
 }
 
+impl GroupUsageWindowV1 {
+    fn is_shown(&self) -> bool {
+        shown_model_name(&self.group)
+            && (1..=16).contains(&self.window.len())
+            && self
+                .window
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    }
+}
+
 impl ResetUsageWindowV1 {
     fn is_shown(&self) -> bool {
         match (self.kind, self.name.as_deref()) {
@@ -593,6 +642,13 @@ fn shown_model_windows<S: Serializer>(
 
 fn shown_other_windows<S: Serializer>(
     windows: &[OtherUsageWindowV1],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(windows.iter().filter(|window| window.is_shown()))
+}
+
+fn shown_group_windows<S: Serializer>(
+    windows: &[GroupUsageWindowV1],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(windows.iter().filter(|window| window.is_shown()))
@@ -986,6 +1042,57 @@ fn codex_check(
         account: None,
         organization: None,
         signed_in: signed_out.then_some(false),
+    }
+}
+
+/// The account's quotas from its newest successful check, each `{group,
+/// window, usedPercent, resetsAt}`: a window over one group of agy's models,
+/// never over every model, so none is the login's 5-hour or weekly window. A
+/// quota whose reset has passed is left out until the next check reads it.
+/// A newer check that found the account signed out says so.
+fn antigravity_check(
+    cache: &Value,
+    reference_ids: &[String],
+    observed_at_ms: i64,
+) -> ProviderLoginObservationV1 {
+    let (snapshot, attempt) = latest_check(cache, reference_ids, observed_at_ms);
+    let signed_out = attempt.is_some_and(|(attempted_at_ms, attempt)| {
+        attempt.get("error").and_then(Value::as_str) == Some(ANTIGRAVITY_NOT_SIGNED_IN)
+            && snapshot.is_none_or(|(captured_at_ms, _)| attempted_at_ms >= captured_at_ms)
+    });
+    let group_windows = snapshot
+        .map(|(captured_at_ms, snapshot)| {
+            snapshot
+                .get("buckets")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|bucket| {
+                    Some(GroupUsageWindowV1 {
+                        group: text(bucket.get("group"))?,
+                        window: text(bucket.get("window"))?,
+                        usage: check_window(
+                            bucket,
+                            "usedPercent",
+                            "resetsAt",
+                            captured_at_ms,
+                            observed_at_ms,
+                        )?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ProviderLoginObservationV1 {
+        usage: LoginUsageV1 {
+            captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
+            group_windows,
+            last_check: usage_check(attempt),
+            ..LoginUsageV1::default()
+        },
+        signed_in: signed_out.then_some(false),
+        ..ProviderLoginObservationV1::default()
     }
 }
 

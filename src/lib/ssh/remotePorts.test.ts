@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+	addressPort,
 	failureWords,
 	forwardedAddress,
+	forwardedPageUrl,
 	forwardedUrl,
 	forwardMoved,
+	ownForwardAddress,
 	parseRemotePortForward,
 	parseRemotePortsReceipt,
 	type RemotePortForwardV1,
@@ -130,6 +133,48 @@ describe("a Host's Ports rows", () => {
 		);
 		expect(remotePortFailureKey("hmux_ssh_unreachable")).toBe(
 			"ssh.ports.failure.other",
+		);
+	});
+});
+
+describe("a page the Host's terminal names", () => {
+	it("forwards only a port the Host user's own process listens on, or one forwarded already", () => {
+		const debugger_ = forward(9229, 9229, { remoteAddress: "::1" });
+		expect(ownForwardAddress(8000, [python, vite], [])).toBe("127.0.0.1");
+		expect(ownForwardAddress(9229, [python], [debugger_])).toBe("::1");
+		expect(ownForwardAddress(5432, [python, vite], [debugger_])).toBeUndefined();
+	});
+
+	it("reads the port an address names, or its scheme's own", () => {
+		expect(addressPort("http://localhost:5173/")).toBe(5173);
+		expect(addressPort("http://[::]:8000/docs")).toBe(8000);
+		expect(addressPort("http://0.0.0.0/")).toBe(80);
+		expect(addressPort("https://127.0.0.1/")).toBe(443);
+		expect(addressPort("http://localhost:0/")).toBeUndefined();
+		expect(addressPort("ftp://localhost:21/")).toBeUndefined();
+		expect(addressPort("not an address")).toBeUndefined();
+	});
+
+	it("opens the same page at the forward's port here", () => {
+		const moved = forward(5173, 5174);
+		expect(forwardedPageUrl("http://0.0.0.0:5173/app/?q=1#top", moved)).toBe(
+			"http://localhost:5174/app/?q=1#top",
+		);
+		expect(forwardedPageUrl("http://[::]:5173/", moved)).toBe(
+			"http://localhost:5174/",
+		);
+		// A loopback name stays: a dev server or its certificate may name it.
+		expect(forwardedPageUrl("https://[::1]:5173/", moved)).toBe(
+			"https://[::1]:5174/",
+		);
+		expect(forwardedPageUrl("https://127.0.0.1:5173/", moved)).toBe(
+			"https://127.0.0.1:5174/",
+		);
+		expect(forwardedPageUrl("http://app.localhost:5173/a", moved)).toBe(
+			"http://app.localhost:5174/a",
+		);
+		expect(forwardedPageUrl("http://localhost/", forward(80, 8080))).toBe(
+			"http://localhost:8080/",
 		);
 	});
 });

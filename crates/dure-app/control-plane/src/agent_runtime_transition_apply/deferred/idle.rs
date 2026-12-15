@@ -507,13 +507,10 @@ async fn capture(
         return Err("agent_runtime_provider_conversation_unavailable".into());
     }
     *native = converged;
-    if !inspection.supports_semantic_quiescent_stop() {
-        return Err("agent_runtime_semantic_idle_unavailable".into());
-    }
     let fence = inspection
         .managed_stop_quiescence_fence()
         .map_err(str::to_owned)?;
-    let native_age = inspection.semantic_idle_age().map_err(str::to_owned)?;
+    let native_age = Some(inspection.semantic_idle_age().map_err(str::to_owned)?);
     Ok((
         (
             selection.revision,

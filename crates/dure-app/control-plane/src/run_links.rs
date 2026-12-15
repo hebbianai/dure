@@ -1,5 +1,6 @@
-//! Each Run another Agent or Session started: its child Agent, its project and
-//! who started it, read once from its receipt. Child-result delivery and the
+//! Each Run another Agent or Session started, here or on a computer that uses
+//! this backend: its child Agent, its project and who started it, read once
+//! from its receipt. Child-result delivery and the
 //! low disk warning read this one map, and one definition of what its child
 //! runs on now and whether it has ended ([`child_runtime`], [`child_ended`]).
 
@@ -9,7 +10,7 @@ use std::sync::Mutex;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1,
-    AgentSpawnJournalStore, OperationIdV1,
+    AgentSpawnJournalStore, AgentSpawnParentClientV1, AgentSpawnPreviewRequestV1, OperationIdV1,
 };
 
 use crate::agent_final_response::AgentInterface;
@@ -27,10 +28,28 @@ pub(crate) struct RunLink {
     pub(crate) agent_id: AgentIdV1,
     pub(crate) name: String,
     pub(crate) project_id: String,
-    pub(crate) parent: ChildParent,
+    pub(crate) parent: LinkedParent,
     /// The runtime the child was last found to have ended on. A resume or
     /// rehost gives it a new runtime, so the answer no longer applies.
     pub(crate) ended_on: Option<String>,
+}
+
+/// Who started a Run: an Agent or Session here, which hears of its child in
+/// its inbox, or an agent of a computer that uses this backend (#1799), which
+/// hears through the client outbox, by that computer's leave.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LinkedParent {
+    Here(ChildParent),
+    Client(AgentSpawnParentClientV1),
+}
+
+impl LinkedParent {
+    /// A parent here first: a Run that records one reports to it.
+    pub(crate) fn of(request: &AgentSpawnPreviewRequestV1) -> Option<Self> {
+        ChildParent::of(request)
+            .map(Self::Here)
+            .or_else(|| request.parent_client.clone().map(Self::Client))
+    }
 }
 
 #[derive(Default)]
@@ -82,7 +101,7 @@ impl RunLinks {
                 };
                 let request = &receipt.plan.request;
                 let mut known = self.known();
-                match ChildParent::of(request) {
+                match LinkedParent::of(request) {
                     Some(parent) if !known.index.contains_key(operation_id) => {
                         let at = known.links.len();
                         known.index.insert(operation_id.clone(), at);

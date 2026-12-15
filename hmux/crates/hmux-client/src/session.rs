@@ -132,6 +132,13 @@ impl SessionDescriptor {
             && self.terminal_epoch == fence.terminal_epoch
     }
 
+    /// Whether this session's Host offers `capability`, counting what a
+    /// listed parent implies (`hmux_session_protocol::lists_capability`).
+    #[must_use]
+    pub fn lists_capability(&self, capability: &str) -> bool {
+        hmux_session_protocol::lists_capability(self.session_class, &self.capabilities, capability)
+    }
+
     /// The fence that reaches this exact Host generation and no other.
     pub fn fence(&self) -> Result<SessionFence, ClientError> {
         let channel_epoch = self

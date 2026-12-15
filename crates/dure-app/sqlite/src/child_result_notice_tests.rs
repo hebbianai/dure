@@ -88,7 +88,7 @@ async fn the_parts_of_one_notice_are_replaced_together() {
 }
 
 #[tokio::test]
-async fn schema_seventy_two_gains_the_notice_table() {
+async fn schema_seventy_three_gains_the_notice_table() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("notices.sqlite");
     let store = provision(&path).await;
@@ -96,7 +96,7 @@ async fn schema_seventy_two_gains_the_notice_table() {
         .execute(&store.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE store_metadata SET schema_version = 72")
+    sqlx::query("UPDATE store_metadata SET schema_version = 73")
         .execute(&store.pool)
         .await
         .unwrap();

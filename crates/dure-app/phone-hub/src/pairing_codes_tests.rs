@@ -58,7 +58,14 @@ fn a_code_registers_the_phone_that_redeems_it_and_nobody_before() {
     assert_eq!(device_id, code.device_id);
     assert_eq!(hub.devices(), ["test phone", "Pixel 11"]);
     assert_ne!(token, code.secret);
-    let listed = || hub.registry().list().unwrap().remove(1).redeemed.unwrap();
+    let listed = || {
+        hub.registry()
+            .list(None)
+            .unwrap()
+            .remove(1)
+            .redeemed
+            .unwrap()
+    };
     let Redeemed { at_ms, connected } = listed();
     assert!(at_ms > 0);
     assert!(!connected, "redeeming is not connecting with the token");

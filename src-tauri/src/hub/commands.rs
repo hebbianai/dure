@@ -632,7 +632,10 @@ impl PhoneHost for InAppHub<'_> {
     }
 
     async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
-        self.registry()?.list().map_err(|error| error.to_string())
+        let origin = push_service()?.origin();
+        self.registry()?
+            .list(origin.as_deref())
+            .map_err(|error| error.to_string())
     }
 
     async fn alert(
@@ -695,6 +698,101 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    /// A relayed notice reaches this computer's backend only with a server
+    /// name the hub takes, push ids and a text within the size it reads.
+    #[test]
+    fn a_relayed_notice_is_sent_only_in_the_shape_the_hub_takes() {
+        let relayed =
+            |server: &str, notice: &str, key: Option<&str>, text: &str| HubRelayedNotice {
+                server: server.into(),
+                notice: notice.into(),
+                key: key.map(str::to_string),
+                text: text.into(),
+            };
+        assert_eq!(
+            relayed("build box", "n.1", Some("agent-1"), "done").body(),
+            Some(serde_json::json!({
+                "schemaVersion": 1,
+                "text": "done",
+                "origin": { "server": "build box", "notice": "n.1", "key": "agent-1" },
+            }))
+        );
+        assert_eq!(
+            relayed("build box", "n.1", None, "done").body().unwrap()["origin"],
+            serde_json::json!({ "server": "build box", "notice": "n.1" })
+        );
+        for refused in [
+            relayed("", "n.1", None, "done"),
+            relayed("\u{200B}\u{FEFF} \n build box", "n.1", None, "done"),
+            relayed("build box", "n 1", None, "done"),
+            relayed("build box", &"n".repeat(65), None, "done"),
+            relayed("build box", "n.1", Some("agent/1"), "done"),
+            relayed("build box", "n.1", Some(&"k".repeat(65)), "done"),
+            relayed("build box", "n.1", None, ""),
+            relayed("build box", "n.1", None, &"x".repeat(1_121)),
+        ] {
+            assert_eq!(refused.body(), None);
+        }
+        assert!(
+            serde_json::from_value::<HubRelayedNotice>(serde_json::json!({
+                "server": "build box", "notice": "n.1", "text": "x", "sender": {}
+            }))
+            .is_err()
+        );
+    }
+
+    /// The person's name for a server is shown by what the hub takes of it,
+    /// rather than refused for a character nobody sees.
+    #[test]
+    fn a_server_is_shown_by_what_the_hub_takes_of_its_name() {
+        for (name, shown) in [
+            ("build box", Some("build box")),
+            ("  build box  ", Some("build box")),
+            ("build box\nsecond line", Some("build box")),
+            ("build\r\nbox", Some("build")),
+            (
+                "\u{1F469}\u{200D}\u{1F4BB} dev",
+                Some("\u{1F469}\u{1F4BB} dev"),
+            ),
+            ("\u{FEFF}build\tbox\u{00AD}", Some("buildbox")),
+            ("build\u{202E}box", Some("buildbox")),
+            ("\u{200B} \u{2060}", None),
+            ("", None),
+        ] {
+            assert_eq!(shown_server_name(name).as_deref(), shown, "{name:?}");
+        }
+        let long = format!("{}{}", "서".repeat(60), "\u{1F600}".repeat(10));
+        let cut = shown_server_name(&long).unwrap();
+        assert_eq!(cut.chars().count(), 64);
+        assert_eq!(cut, format!("{}{}", "서".repeat(60), "\u{1F600}".repeat(4)));
+        assert_eq!(
+            shown_server_name(&format!("{} x", "a".repeat(63))).as_deref(),
+            Some("a".repeat(63).as_str()),
+            "a name cut before a space ends without it"
+        );
+    }
+
+    /// Only a rate-limited answer asks the window to try again.
+    #[test]
+    fn only_a_rate_limited_relay_is_tried_again() {
+        assert_eq!(
+            retry_after_ms(
+                &serde_json::json!({ "status": "rate_limited", "retryAfterMs": 20_000 })
+            ),
+            Some(20_000)
+        );
+        assert_eq!(
+            retry_after_ms(&serde_json::json!({ "status": "rate_limited" })),
+            Some(1_000)
+        );
+        for answer in ["delivered", "not_delivered"] {
+            assert_eq!(
+                retry_after_ms(&serde_json::json!({ "status": answer })),
+                None
+            );
+        }
     }
 
     #[tokio::test]
@@ -1258,16 +1356,20 @@ pub fn hub_publish_launch_offer(
 
 /// The person's alert rules, from the notification settings: at start-up and
 /// on each change. They reach the backend's hub only when it takes them
-/// (`host.rs`); its own alerts follow them while the app is closed. Messages
-/// from agents stay off for phones until the app sends that switch (#1246 S3
-/// PR 8).
+/// (`host.rs`); its own alerts follow them while the app is closed.
+/// `agent_messages` is the desktop's "Messages from agents" under its master
+/// switch (#1246 S3 PR 8c).
 #[tauri::command]
-pub fn hub_publish_alert_rules(state: tauri::State<'_, HubState>, managed_agent_done: bool) {
+pub fn hub_publish_alert_rules(
+    state: tauri::State<'_, HubState>,
+    managed_agent_done: bool,
+    agent_messages: bool,
+) {
     state
         .screen
         .publish_alert_rules(dure_phone_hub::alerts::AlertRules {
             managed_agent_done,
-            ..Default::default()
+            agent_messages,
         });
 }
 
@@ -1514,9 +1616,9 @@ pub async fn hub_push_service(app: tauri::AppHandle) -> Result<Option<ServiceInU
         .await
 }
 
-/// What the window that shows the app's alerts did with a notice its own
-/// backend told it (`dure notify`, #1246 S3 PR 8b), under the subscriber the
-/// feed named. The backend counts it only for a notice it told that
+/// What the window that shows the app's alerts did with a notice a backend
+/// told it (`dure notify`, #1246 S3 PR 8b), under the subscriber the feed
+/// named. The backend counts it only for a notice it told that
 /// subscriber, within its wait, and reads the status and reason in a closed
 /// set of its own.
 #[derive(Deserialize)]
@@ -1559,23 +1661,123 @@ impl HubNoticeReceipt {
     }
 }
 
-/// Tell this app's own backend what became of one notice on the desktop.
+/// Tell the backend of `profile_id`, the one whose feed told the window of
+/// the notice, what became of it on the desktop.
 #[tauri::command]
 pub async fn hub_notice_receipt(
     app: tauri::AppHandle,
+    profile_id: String,
     receipt: HubNoticeReceipt,
 ) -> Result<(), String> {
     let Some(body) = receipt.body() else {
         return Err("The notice receipt is invalid".into());
     };
     app.state::<crate::dure_backend_transport::DureBackendTransportState>()
+        .request_result(&profile_id, "phone_hub.notice_receipt", body)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.code().to_owned())
+}
+
+/// A server's notice that the window showed, for this computer's phones
+/// (#1246 S3 PR 8c). `server` is the app's own name for that server, never
+/// one the server gave. This computer's backend checks it all again, charges
+/// the server's one budget, mints its own id and tells no app, so the notice
+/// is never relayed twice.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HubRelayedNotice {
+    server: String,
+    /// The server's id of the notice.
+    notice: String,
+    /// The key the phone lists the sender under, when it is an agent there.
+    #[serde(default)]
+    key: Option<String>,
+    text: String,
+}
+
+/// The longest notice text the backend reads, before its code points are
+/// counted.
+const MAX_NOTICE_TEXT_BYTES: usize = 1_120;
+/// The longest server name the hub shows, in code points.
+const MAX_SERVER_NAME: usize = 64;
+
+/// The person's name for a server as the hub takes it: its first line,
+/// without the characters the notice rules refuse (controls, and those nobody
+/// sees or that reorder text), cut to 64 code points. None when nothing is
+/// left.
+fn shown_server_name(name: &str) -> Option<String> {
+    let line = name.split(['\n', '\r']).next().unwrap_or_default();
+    let kept: String = line
+        .chars()
+        .filter(|character| {
+            !character.is_control() && !dure_hub_protocol::notice::is_unseen_character(*character)
+        })
+        .collect();
+    let cut: String = kept.trim().chars().take(MAX_SERVER_NAME).collect();
+    let cut = cut.trim_end();
+    dure_hub_protocol::notice::check_server_name(cut)
+        .is_ok()
+        .then(|| cut.to_string())
+}
+
+/// The person's name for a server as the desktop and the phones show it: the
+/// one cleaning, so a desktop title and the phone's "via …" read the same.
+#[tauri::command]
+pub fn hub_shown_server_name(name: String) -> Option<String> {
+    shown_server_name(&name)
+}
+
+impl HubRelayedNotice {
+    /// The request's body, when something is left of the server's name, the
+    /// ids are short push ids and the text is within the size the backend
+    /// reads. The backend checks the text's characters.
+    fn body(&self) -> Option<serde_json::Value> {
+        let id = |value: &str| {
+            value.len() <= 64
+                && dure_hub_protocol::push::PushId::try_from(value.to_string()).is_ok()
+        };
+        let server = shown_server_name(&self.server)?;
+        let valid = id(&self.notice)
+            && self.key.as_deref().is_none_or(id)
+            && !self.text.is_empty()
+            && self.text.len() <= MAX_NOTICE_TEXT_BYTES;
+        valid.then(|| {
+            let mut origin = serde_json::json!({ "server": server, "notice": self.notice });
+            if let Some(key) = &self.key {
+                origin["key"] = serde_json::json!(key);
+            }
+            serde_json::json!({ "schemaVersion": 1, "text": self.text, "origin": origin })
+        })
+    }
+}
+
+/// How long the backend asks a rate-limited notice to wait, in milliseconds;
+/// None for any other answer.
+fn retry_after_ms(answer: &serde_json::Value) -> Option<u64> {
+    (answer["status"] == "rate_limited").then(|| answer["retryAfterMs"].as_u64().unwrap_or(1_000))
+}
+
+/// Hand a server's notice to this computer's backend, whose hub serves the
+/// phones. Answers how long to wait before trying again when the backend
+/// rate-limited it, else nothing: the desktop showed the notice already, and
+/// the server's sender was answered by the window's receipt.
+#[tauri::command]
+pub async fn hub_relay_notice(
+    app: tauri::AppHandle,
+    notice: HubRelayedNotice,
+) -> Result<Option<u64>, String> {
+    let Some(body) = notice.body() else {
+        return Err("The relayed notice is invalid".into());
+    };
+    app.state::<crate::dure_backend_transport::DureBackendTransportState>()
         .request_result(
             dure_phone_hub::host::LOCAL_PROFILE,
-            "phone_hub.notice_receipt",
+            "phone_hub.notify",
             body,
         )
         .await
-        .map(|_| ())
+        .map(|answer| retry_after_ms(&answer))
         .map_err(|error| error.code().to_owned())
 }
 

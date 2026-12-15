@@ -82,11 +82,28 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
   assert.equal(done.report.activity, "waiting");
   assert.equal(done.report.turn_completed, true);
   assert.equal(done.report.working_ttl_ms, undefined);
+  assert.equal(done.report.attention, "none");
+  const notes = [];
+  const note = (line) => notes.push(line);
   for (const terminationReason of ["USER_CANCELED", "ERROR", "MAX_INVOCATIONS"]) {
-    const { report } = normalizeAntigravityReport(event("Stop", { terminationReason, fullyIdle: true }), fence);
+    const { report } = normalizeAntigravityReport(event("Stop", { terminationReason, fullyIdle: true }), fence, note);
     assert.equal(report.activity, "waiting", terminationReason);
     assert.equal(report.turn_completed, false, terminationReason);
+    // Only an error is one the Host keeps, for Dure to read with the account's usage.
+    assert.equal(report.attention, terminationReason === "ERROR" ? "error" : "none", terminationReason);
   }
+  assert.deepEqual(notes, []);
+  // A reason Dure does not know is noted by its name alone, never other text.
+  for (const terminationReason of ["QUOTA_EXHAUSTED", "out of quota: user@example.com", 7, undefined]) {
+    const { report } = normalizeAntigravityReport(event("Stop", { terminationReason, fullyIdle: true }), fence, note);
+    assert.equal(report.attention, "none");
+  }
+  assert.deepEqual(notes, [
+    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: QUOTA_EXHAUSTED",
+    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: not a name (string)",
+    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: not a name (number)",
+    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: none",
+  ]);
   // Background work it started still runs: the turn has not ended.
   assert.equal(normalizeAntigravityReport(event("Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: false }), fence), undefined);
 });

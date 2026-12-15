@@ -149,4 +149,7 @@ export const ssh: Record<string, string> = {
 	"ssh.ports.failure.unanswered": "En el último intento, nada respondió en el puerto {port} allí.",
 	"ssh.ports.failure.prohibited": "El servidor SSH de este host no permite reenviar puertos.",
 	"ssh.ports.failure.other": "La última conexión no llegó al host: {message}",
+	"ssh.ports.link.notListening": "Ningún proceso tuyo escucha en el puerto {port} de {host} ahora. Dure solo abre aquí tus propios puertos.",
+	"ssh.ports.link.failed": "Dure no pudo abrir aquí el puerto {port} de {host}: {message}",
+	"ssh.ports.link.failedNoReason": "Dure no pudo abrir aquí el puerto {port} de {host}.",
 };

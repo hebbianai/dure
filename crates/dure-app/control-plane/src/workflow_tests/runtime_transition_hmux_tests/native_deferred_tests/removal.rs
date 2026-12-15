@@ -25,7 +25,7 @@ async fn hibernated_native_removal_never_wakes_a_replacement() {
         &state,
         "hibernate",
         "hibernate-before-removal",
-        observe_idle_body(&state, &hmux, &agent_id, &source, true).await,
+        observe_idle_body(&state, &hmux, &agent_id, &source).await,
     )
     .await
     .unwrap();
