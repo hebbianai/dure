@@ -42,6 +42,7 @@ use dure_phone_hub::alerts::{
 };
 use dure_phone_hub::attention::{self, Episode, EpisodeKind, Heard, Reading};
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
+use dure_phone_hub::row_state::SIGN_OUT_RECOVERY_GRACE_MS;
 use dure_phone_hub::seats;
 use dure_phone_hub::watched_approvals::{self, WatchedApproval};
 use hmux_session_protocol::{AgentApprovalRequest, AgentRuntimeAttention, AgentRuntimeLifecycle};
@@ -59,10 +60,6 @@ use crate::hmux_session_inspection::AgentRuntimeActivity;
 use crate::host_pass::{Between, HostReader, HostReading, Nudges};
 use crate::{HmuxToolchainIdentity, ServiceState, query_hmux_sessions};
 
-/// How long a sign-in that account recovery lists but has not taken waits
-/// for it, from the watch's first sight: the desktop's
-/// `SIGN_OUT_RECOVERY_GRACE_MS`.
-const SIGN_OUT_GRACE_MS: u64 = 45_000;
 /// The probe of the shell an agent was started from.
 const SHELL_PROBE_BUDGET_MS: &str = "2000";
 
@@ -649,7 +646,8 @@ impl Watch {
 
     /// Whether account recovery takes this sign-in, so it is no wait yet: it
     /// is moving it, or lists it and has not taken it, for
-    /// [`SIGN_OUT_GRACE_MS`] from the watch's first sight. The one it stopped
+    /// [`SIGN_OUT_RECOVERY_GRACE_MS`] from the watch's first sight, as a row
+    /// reads it (`dure_phone_hub::row_state`). The one it stopped
     /// on waits for a person. When recovery cannot be read, it is a wait.
     async fn recovery_takes(&mut self, shown: &Shown) -> bool {
         let Some(attention_id) = shown.reading.attention_id.as_deref() else {
@@ -685,7 +683,7 @@ impl Watch {
             *seen = episode;
             *since = now;
         }
-        now.saturating_sub(*since) < SIGN_OUT_GRACE_MS
+        now.saturating_sub(*since) < SIGN_OUT_RECOVERY_GRACE_MS
     }
 }
 
