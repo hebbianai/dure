@@ -88,6 +88,7 @@
 		"phone_hub.draw_code": "phone_hub.v1",
 		"phone_hub.enable": "phone_hub.v1",
 		"phone_hub.notice_receipt": "phone_hub.v1",
+		"phone_hub.notify": "phone_hub.v1",
 		"phone_hub.pair": "phone_hub.v1",
 		"phone_hub.revoke": "phone_hub.v1",
 		"phone_hub.start_over": "phone_hub.v1",

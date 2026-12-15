@@ -576,13 +576,20 @@ export const hubSetSidebarLayout = (layout: SidebarLayout) =>
 export const hubPublishLaunchOffer = (targets: LaunchTarget[], kinds: AgentKind[]) =>
 	invoke<void>("hub_publish_launch_offer", { targets, kinds });
 
+/** The person's alert rules the backend's hub follows for its own alerts. */
+export interface HubAlertRules {
+	/** The finished turns of agents another agent manages alert too. */
+	readonly managedAgentDone: boolean;
+	/** Agents' messages (`dure notify`) reach the phones. */
+	readonly agentMessages: boolean;
+}
+
 /**
- * Tells the backend's hub the person's alert rule: whether the finished turns
- * of agents another agent manages alert too. It follows the rule while the
- * app is closed. The app passes it on only to a hub that takes it.
+ * Tells the backend's hub the person's alert rules. It follows them while the
+ * app is closed. The app passes them on only to a hub that takes them.
  */
-export const hubPublishAlertRules = (managedAgentDone: boolean) =>
-	invoke<void>("hub_publish_alert_rules", { managedAgentDone });
+export const hubPublishAlertRules = (rules: HubAlertRules) =>
+	invoke<void>("hub_publish_alert_rules", { ...rules });
 
 /**
  * 폰이 눌러 달라고 한 것의 결과를, 기다리고 있는 왕복에 돌려준다.

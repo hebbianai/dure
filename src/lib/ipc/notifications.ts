@@ -27,8 +27,8 @@ export const pushAgentNotification = (
 		provider: provider ?? null,
 	});
 
-/** What became of one of this app's backend's notices on the desktop, under
- * the subscriber the notice feed named (`hub_notice_receipt`). */
+/** What became of one backend's notice on the desktop, under the subscriber
+ * the notice feed named (`hub_notice_receipt`). */
 export interface AgentNoticeReceipt {
 	readonly notice: string;
 	readonly subscriber: string;
@@ -36,10 +36,33 @@ export interface AgentNoticeReceipt {
 	readonly reason?: string;
 }
 
-/** Tells this app's own backend what the desktop did with one notice. */
-export const agentNoticeReceipt = (receipt: AgentNoticeReceipt) =>
+/** Tells the backend of `profileId`, whose feed told this window of the
+ * notice, what the desktop did with it. */
+export const agentNoticeReceipt = (
+	profileId: string,
+	receipt: AgentNoticeReceipt,
+) =>
 	invoke<void>("hub_notice_receipt", {
+		profileId,
 		receipt: { ...receipt, reason: receipt.reason ?? null },
+	});
+
+/** A server's notice, for this computer's phones (`hub_relay_notice`).
+ * `server` is the person's name for that server. */
+export interface RelayedAgentNotice {
+	readonly server: string;
+	/** The server's id of the notice. */
+	readonly notice: string;
+	/** The key the phone lists the sender under, when it is an agent. */
+	readonly key?: string;
+	readonly text: string;
+}
+
+/** Hands a server's notice to this computer's backend, whose hub serves the
+ * phones. It checks the notice again and tells no app of it. */
+export const relayAgentNotice = (notice: RelayedAgentNotice) =>
+	invoke<void>("hub_relay_notice", {
+		notice: { ...notice, key: notice.key ?? null },
 	});
 
 /** Why the app refused a notice's text. The Rust admission owns the rules. */
