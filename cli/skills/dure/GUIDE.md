@@ -410,6 +410,11 @@ agent started it, and the message arrives as untrusted text. If you run
 there, `dure send --to-client --parent TEXT` reaches the agent that started
 you. Put what it needs in your answer too: a child result quotes its first
 paragraph, and `dure runs response` prints the rest.
+`dure send --to-client --via PROFILE AGENT_ID TEXT` asks that computer to
+relay the message to the agent with that Agent ID on another of its backends,
+PROFILE being the computer's name for it. The computer passes it on only while
+its person allows relays from this backend to that one; otherwise it reports
+the message not delivered, or unsupported.
 
 ## Choose a Run account
 
@@ -1405,10 +1410,11 @@ warning; restarting that session enables the guard. `dure enter` waits for the
 same guard before its Enter, and text sent with `--no-enter` counts as a draft
 there that no wait clears: once `dure read` shows only that text at the prompt,
 submit it with `dure enter --ignore-draft`. `dure send-keys` waits for the same guard before each Enter
-and writes it with the keys before it as one guarded write; keys after the last Enter, such as `C-c`,
-`Escape` or arrows, go as typed. Send `Escape` on its own (`dure send-keys worker Escape`, then
-`dure send-keys worker Up Enter`), and `--ignore-draft` writes everything as typed, where Enter answers
-what is open.
+and writes it with the keys before it as one guarded write. A digit picks a dialog's option without
+Enter, so after the last Enter the keys through the last digit are one more guarded write; keys after
+those, such as `C-c`, `Escape` or arrows, go as typed. Send `Escape` on its own
+(`dure send-keys worker Escape`, then `dure send-keys worker Up Enter`), and `--ignore-draft` writes
+everything as typed, where Enter or a digit answers what is open.
 
 ## Tell the person something
 

@@ -143,6 +143,12 @@ gtk = "0.18"
 # version wry links.
 webkit2gtk = "=2.0.2"
 
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Notifications sent to the freedesktop notification server, and withdrawn
+# there by the id it answers (`src/freedesktop_notifications.rs`); the
+# version the notification plugin links.
+zbus = "5"
+
 [target.'cfg(windows)'.dependencies]
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

@@ -2,7 +2,7 @@
 //! attestation, codecs, and stream IO bounded by a deadline.
 
 use crate::census::{
-    MAX_COMMAND_BYTES, MAX_PROCESS_RECORDS, MAX_PS_OUTPUT_BYTES, OBSERVATION_SAMPLE_TIMEOUT,
+    MAX_COMMAND_BYTES, MAX_COMMAND_TEXT_BYTES, MAX_PROCESS_RECORDS, OBSERVATION_SAMPLE_TIMEOUT,
     complete_snapshot_max_age_ms,
 };
 use crate::{
@@ -55,7 +55,7 @@ const AGENT_PAYLOAD_BYTES: usize = 16;
 const FOREGROUND_PAYLOAD_BYTES: usize = 16;
 const TREE_USAGE_PAYLOAD_BYTES: usize = 12;
 const MAX_RESPONSE_PAYLOAD_BYTES: usize =
-    MAX_PS_OUTPUT_BYTES * 3 + MAX_PROCESS_RECORDS * 16 + std::mem::size_of::<u64>() + 4;
+    MAX_COMMAND_TEXT_BYTES * 3 + MAX_PROCESS_RECORDS * 16 + std::mem::size_of::<u64>() + 4;
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The provider's code in an agent frame. Codes are permanent: reusing one

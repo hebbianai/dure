@@ -18,14 +18,12 @@
 //! reached, and once none is left the next write makes a new key.
 
 use super::{CredentialError, CredentialKind, CredentialStore};
+use crate::key_slot::{remove_private_file, write_private_file};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 const SEALED_SUFFIX: &str = ".sealed";
-/// What a write is staged under before it takes the file's name
-/// ([`crate::identity_store::write_private_file`]).
-const STAGING_SUFFIX: &str = ".new";
 /// The first byte of every file: this layout.
 const LAYOUT: u8 = 1;
 pub const NONCE_BYTES: usize = 12;
@@ -184,14 +182,6 @@ fn create_folder(folder: &Path) -> io::Result<()> {
     builder.create(folder)
 }
 
-fn remove_if_there(path: &Path) -> Result<(), CredentialError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(refused(&error)),
-    }
-}
-
 impl<S: Sealer> CredentialStore for SealedFiles<S> {
     fn read(&self, kind: CredentialKind, name: &str) -> Result<Option<Vec<u8>>, CredentialError> {
         match fs::read(self.path(kind, name)) {
@@ -207,19 +197,12 @@ impl<S: Sealer> CredentialStore for SealedFiles<S> {
         create_folder(&self.kind_folder(kind)).map_err(|error| refused(&error))?;
         // Written whole or not at all, at 0600, on disk before it is
         // committed, and never through a link.
-        crate::identity_store::write_private_file(&self.path(kind, name), &file).map_err(|error| {
-            match error {
-                crate::identity_store::IdentityStoreError::Io { source, .. } => refused(&source),
-                _ => CredentialError::Refused(UNNUMBERED),
-            }
-        })
+        write_private_file(&self.path(kind, name), &file).map_err(|error| refused(&error.source))
     }
 
+    /// The file and the copy a write staged it under.
     fn remove(&self, kind: CredentialKind, name: &str) -> Result<(), CredentialError> {
-        let path = self.path(kind, name);
-        let mut staging = path.clone().into_os_string();
-        staging.push(STAGING_SUFFIX);
-        remove_if_there(&path).and(remove_if_there(Path::new(&staging)))
+        remove_private_file(&self.path(kind, name)).map_err(|error| refused(&error))
     }
 
     /// Needs no key, and makes none.

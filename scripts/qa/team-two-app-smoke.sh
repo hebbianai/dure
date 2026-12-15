@@ -12,9 +12,10 @@
 # run's roots and no system prompt is asked.
 #
 # With DURE_QA_ALERTS=1 it also checks Zoe's team chat alerts after the chat
-# (#1631, scripts/qa/lib/team-two-app-alerts.mjs): her app's Notify calls are
-# logged on its session bus and drawn by dunst, which also needs
-# dbus-monitor, dunst, xdotool and ImageMagick's import.
+# (#1631, scripts/qa/lib/team-two-app-alerts.mjs): her app's notifications,
+# and their withdrawal (#1937), are logged on its session bus and drawn by
+# dunst, which also needs dbus-monitor, dunst, xdotool and ImageMagick's
+# import.
 #
 # Runs on Linux with Xvfb, openbox, dbus-run-session, WebKitWebDriver and
 # tauri-driver on PATH (scripts/qa/lib/team-two-app-driver.mjs drives both

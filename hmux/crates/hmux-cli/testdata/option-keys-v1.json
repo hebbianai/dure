@@ -1,0 +1,24 @@
+{
+  "description": "Which named keys `hmux command-input --key` guards (#2201): `submits` ends a guarded write in its submit, `choosesOption` (a submitting key or a digit) needs the draft guard. hmux-cli's NamedKey and dure send-keys read the same rows.",
+  "keys": [
+    { "key": "Enter", "submits": true, "choosesOption": true },
+    { "key": "Shift+Enter", "submits": true, "choosesOption": true },
+    { "key": "M-Enter", "submits": true, "choosesOption": true },
+    { "key": "C-m", "submits": true, "choosesOption": true },
+    { "key": "Ctrl+Shift+j", "submits": true, "choosesOption": true },
+    { "key": "0", "submits": false, "choosesOption": true },
+    { "key": "1", "submits": false, "choosesOption": true },
+    { "key": "9", "submits": false, "choosesOption": true },
+    { "key": "Shift+2", "submits": false, "choosesOption": true },
+    { "key": "Alt+1", "submits": false, "choosesOption": true },
+    { "key": "C-3", "submits": false, "choosesOption": true },
+    { "key": "m", "submits": false, "choosesOption": false },
+    { "key": "y", "submits": false, "choosesOption": false },
+    { "key": "C-c", "submits": false, "choosesOption": false },
+    { "key": "Escape", "submits": false, "choosesOption": false },
+    { "key": "Down", "submits": false, "choosesOption": false },
+    { "key": "Tab", "submits": false, "choosesOption": false },
+    { "key": "Space", "submits": false, "choosesOption": false },
+    { "key": "F1", "submits": false, "choosesOption": false }
+  ]
+}

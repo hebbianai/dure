@@ -147,7 +147,7 @@ The execution service and machine must be available. Closing the app's view is d
 
 ## Add a remote backend
 
-To run agents on another computer over SSH, start a Dure backend there and pin it from your computer.
+To run agents on another computer over SSH, start a Dure backend there and pin it from your computer. [Ways to run Dure](/en/ways-to-run) compares a backend with an SSH host the app drives.
 
 1. In the app, [add the computer as an SSH host](/en/remote-and-ssh) that authenticates with a key file or an SSH agent; a host that uses password authentication cannot be a backend. The app installs Hmux on it. From the command line, `dure client host add <ssh-config-alias>` (or `--hostname <host> --user <user>`) adds it the same way while the app is running and prints its host ID.
 2. Start a backend on that host. On a Linux host, run `dure backend install <ID> --host <HOST>` from your computer, as described below; it also does step 3. On a Mac, install and open the Dure app there. On another host, or a Linux host that `dure backend install` refuses, build the Dure CLI there from the same source as yours: run `dure version --json` on your computer and note `sourceRevision` (if it has none, use the release tag `v<packageVersion>`). On the host, set up the [development installation](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation) at that commit, then run `pnpm dure:install` and `dure backend activate`.
@@ -195,9 +195,25 @@ The message names how your agent answers: `dure send --backend <ID> <agent-id> <
 
 An agent there that one of yours started with `dure run --backend <ID>` leaves its messages for your computer without naming it, and `dure send --to-client --parent <text>` reaches the agent of yours that started it, by its Agent ID.
 
+## Let agents on one backend message agents on another
+
+Your computer can pass messages from agents on one backend (A) to agents on another (B), one way, once you allow it on your computer:
+
+```sh
+dure profiles messages <A> relay <B> on    # agents on A may message agents on B through this computer
+dure profiles messages <A> relay <B>       # whether it holds
+dure profiles messages <A> relay <B> off   # withdraw it
+```
+
+You give it as you give consent for a backend, at the Mac's prompt or by typing B's host in a terminal, and only while messages from both A and B are on. It goes one way: B to A is a relay of its own. A and B must be two backends, not two profiles of one.
+
+An agent on A sends with `dure send --to-client --via <B> <agent-id> <text>`, naming B by your computer's profile ID for it and the agent there by its Agent ID; names on B aren't looked up. Your computer passes it to that agent through B's own delivery, and B writes the words itself: untrusted text that names the agent on A and your computer, answers and approves nothing, and says how to answer the same way. A terminal agent finds it in its inbox; a Chat agent gets it in a turn of its own and is never interrupted. A relayed message is never relayed again. A backend from before relays reports them unsupported.
+
+A relay from A to B may pass 20 messages at once, then one every 5 seconds and 500 a day; each agent on B gets at most 6 a minute and 30 an hour through relays. While B can't take one, your computer holds it for at most an hour from each time it reads it, and holds at most 16 relays from A at once; past either, it is reported to A as not delivered. Withdrawing B or the relay reports what is held as not delivered, and nothing more is relayed. Withdrawing A stops your computer reading A: what A still holds stays there until it expires, or until you turn A on again, when it is reported not delivered. A relayed message reaches an agent at most once while B's record of it lasts: your computer keeps what became of each one as soon as B answers, and B finds one it was given before.
+
 ## Update a backend
 
-`dure ls` and `dure doctor` tell you when a backend runs an older Dure release than the CLI you run them from, and name both versions. A backend is updated on its own host. Until then it behaves like its older release, whatever version the computers that use it run.
+`dure ls` and `dure doctor` tell you when a backend runs an older Dure release than the CLI you run them from, and name both versions. A backend runs the Dure release last activated on its host, whatever version the computers that use it run. Step 1 below updates it: from your computer with `dure backend update` for a Linux host that `dure backend install` can set up, and on the host itself for a Mac or any other host.
 
 In the app, **Settings → Backends** lists each SSH backend with its release and says whether it is up to date, has an update available, is outdated, was replaced or can't be reached. The title bar shows **Backend replaced** when a backend must be pinned again, or else **Backend outdated** when a backend lacks something this app uses or misses a fix the app needs, and it opens that page. A backend on an older release has **Update** there: it runs `dure backend update <ID>` (step 1 below) and shows each stage, then the release the backend runs or why the host refused. A backend that another computer replaced, for example by updating it, shows **Replaced** and has **Pin again**: it runs `dure backend repin <ID>` (step 2 below).
 

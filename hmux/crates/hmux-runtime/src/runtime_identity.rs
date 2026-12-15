@@ -6,21 +6,20 @@ use hmux_host::terminal_replay::{AgentIdentityObservation, ExecutionLocationObse
 use std::time::{Duration, Instant};
 
 const MAX_CWD_BYTES: usize = 4096;
-/// How often the Host inspects its provider's processes.
-pub const INSPECTION_INTERVAL: Duration = Duration::from_millis(750);
-/// How long a finding of no agent stays current: two inspections plus the
-/// age of the cached process table it read. A finding read from an older
-/// table only makes a starting agent keep less of its program status.
-const FINDING_LIFETIME: Duration = INSPECTION_INTERVAL
-    .saturating_mul(2)
-    .saturating_add(DEFAULT_FRESHNESS);
 
-/// The Host's identity observation for what inspection found at `now`.
+/// The Host's identity observation for what inspection found at `now`. A
+/// finding of no agent stays current for `waits`, the inspection's current
+/// wait and the longest that can follow it, plus the age of the cached process
+/// table it read: through the next inspection with one wait to spare. A
+/// finding read from an older table only makes a starting agent keep less of
+/// its program status.
 pub fn identity_observation(
     agent: Option<AgentProvider>,
     now: Instant,
+    waits: Duration,
 ) -> AgentIdentityObservation {
-    AgentIdentityObservation::process_inspection(agent).current_until(now + FINDING_LIFETIME)
+    let lifetime = waits.saturating_add(DEFAULT_FRESHNESS);
+    AgentIdentityObservation::process_inspection(agent).current_until(now + lifetime)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

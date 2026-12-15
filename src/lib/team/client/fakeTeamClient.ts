@@ -116,6 +116,19 @@ function wireMessage(message: TeamMessage) {
 	};
 }
 
+/** Whether a page `read` asks for holds `message`, as the core's `Among`:
+ * the top level, one thread's replies, or all of them. */
+function among(read: Extract<TeamQuery, { read: "timeline" | "thread" | "messages" }>, message: TeamMessage) {
+	switch (read.read) {
+		case "timeline":
+			return message.threadRoot === undefined;
+		case "thread":
+			return message.threadRoot === read.root;
+		case "messages":
+			return true;
+	}
+}
+
 function page(messages: readonly TeamMessage[], range: TeamRange, limit: number) {
 	const sorted = [...messages].sort((a, b) => a.seq - b.seq);
 	let picked: TeamMessage[];
@@ -349,12 +362,11 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 				return { answer: "conversations", with: { items, ...(next ? { next } : {}) } };
 			}
 			case "timeline":
-			case "thread": {
+			case "thread":
+			case "messages": {
 				const where = find(org, query.conversation);
 				if (!where?.members.includes(viewer)) return refused("unknown_conversation");
-				const messages = where.messages.filter((each) =>
-					query.read === "timeline" ? each.threadRoot === undefined : each.threadRoot === query.root,
-				);
+				const messages = where.messages.filter((each) => among(query, each));
 				return page(messages, query.range, query.limit);
 			}
 			case "granted":

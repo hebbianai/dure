@@ -166,6 +166,7 @@ export const ko: Record<string, string> = {
   "terminal.input": "터미널 입력",
   "terminal.chrome.scrollToBottom": "맨 아래로 스크롤",
   "pairing.error.codeSpent": "페어링 코드가 만료되었거나 이미 사용되었습니다. 컴퓨터에서 새 코드를 띄우고 다시 시도하세요",
+  "pairing.error.keyNotSaved": "이 휴대폰에 페어링 키를 저장하지 못했습니다. 설정에서 기기를 초기화한 뒤 다시 페어링하세요.",
   "pairing.error.listFull": "이 폰의 컴퓨터 목록이 가득 찼습니다. 설정에서 하나를 지우고 다시 시도하세요",
   "pairing.error.notCode": "hmux 페어링 코드가 아닙니다",
   "pairing.notice.listUnread": "{computer} 페어링을 마쳤습니다. 세션을 계속 불러오는 중입니다",

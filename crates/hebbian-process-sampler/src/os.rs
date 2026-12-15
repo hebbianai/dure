@@ -1,5 +1,8 @@
 //! Probes of one live process, read by pid when asked: cwd, argv, start time,
-//! CPU time, session id, descriptors and threads.
+//! CPU time, session id, descriptors and threads. [`listing`] lists them all.
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod listing;
 
 use crate::ForegroundProcess;
 #[cfg(target_os = "linux")]
@@ -197,9 +200,26 @@ fn macos_process_arguments(bytes: &[u8]) -> Option<Vec<String>> {
 /// Returns the exact OS argument vector for one live process. Callers use this
 /// only as corroborating runtime evidence; unavailable or non-UTF-8 arguments
 /// fail closed.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[must_use]
 pub fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let bytes = process_argument_bytes(pid)?;
+    #[cfg(target_os = "macos")]
+    return macos_process_arguments(&bytes);
+    #[cfg(target_os = "linux")]
+    {
+        if bytes.is_empty() {
+            return None;
+        }
+        nul_separated_arguments(&bytes)
+    }
+}
+
+/// One live process's `KERN_PROCARGS2` bytes, at most
+/// `MAX_PROCESS_ARGUMENT_BYTES`: its argument count, executable path,
+/// arguments and environment. Only the person's own processes can be read.
+#[cfg(target_os = "macos")]
+pub(crate) fn process_argument_bytes(pid: u32) -> Option<Vec<u8>> {
     let pid = libc::c_int::try_from(pid).ok()?;
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size = 0;
@@ -231,22 +251,20 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
         return None;
     }
     bytes.truncate(size);
-    macos_process_arguments(&bytes)
+    Some(bytes)
 }
 
+/// One process's `/proc/<pid>/cmdline`, at most `MAX_PROCESS_ARGUMENT_BYTES`:
+/// its arguments, each ended by a NUL. Empty for a kernel thread or a zombie.
 #[cfg(target_os = "linux")]
-#[must_use]
-pub fn process_argv(pid: u32) -> Option<Vec<String>> {
+pub(crate) fn process_argument_bytes(pid: u32) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(format!("/proc/{pid}/cmdline"))
         .ok()?
         .take(MAX_PROCESS_ARGUMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_PROCESS_ARGUMENT_BYTES {
-        return None;
-    }
-    nul_separated_arguments(&bytes)
+    (bytes.len() <= MAX_PROCESS_ARGUMENT_BYTES).then_some(bytes)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]

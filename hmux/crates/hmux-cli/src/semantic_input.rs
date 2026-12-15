@@ -39,10 +39,11 @@ pub(super) struct CommandInputArgs {
     /// program-reported dialog), waiting up to MS (0-60000) for that to
     /// clear, and refusing with nothing written when it does not. With
     /// `--key`, each submitting key (Enter, Ctrl+M, Ctrl+J) and the keys
-    /// before it are one such transaction, keys after the last are typed,
-    /// and a refusal stops the batch after the writes before it. A Host
-    /// without the guard gets ordinary input, and the receipt reports
-    /// `draftGuarded: false`.
+    /// before it are one such transaction, and so are the keys after the
+    /// last one through the last digit, which picks an option on its own;
+    /// keys after those are typed, and a refusal stops the batch after the
+    /// writes before it. A Host without the guard gets ordinary input, and
+    /// the receipt reports `draftGuarded: false`.
     #[arg(
         long,
         value_name = "MS",

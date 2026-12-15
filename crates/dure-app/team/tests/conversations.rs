@@ -32,6 +32,15 @@ fn timeline(id: &str, range: Range, limit: usize) -> Query {
     }
 }
 
+/// A conversation's messages, replies among them.
+fn every(id: &str, range: Range, limit: usize) -> Query {
+    Query::Messages {
+        conversation: conversation(id),
+        range,
+        limit,
+    }
+}
+
 fn readable(world: &World, person: &str) -> Vec<String> {
     match world.ask(
         person,
@@ -72,6 +81,11 @@ fn an_open_channel_is_read_by_the_organization_and_a_private_one_by_its_members(
     };
     assert_eq!(
         world.ask("prn-theo", thread),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    // So are its messages with their replies.
+    assert_eq!(
+        world.ask("prn-theo", every("plans", Range::Latest, 10)),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
 
@@ -562,6 +576,91 @@ fn messages_keep_their_order_and_a_reply_belongs_to_its_top_level_message() {
     }
     let missing = world.message("general", Some(99), "to nothing", &[]);
     assert_eq!(world.run("prn-mina", missing), Err(Refusal::UnknownMessage));
+}
+
+/// A conversation's messages with their replies are read where its timeline
+/// is, by the same leave: a member reads both, replies and all, and someone
+/// who left the private channel or was never in it is refused both alike.
+#[test]
+fn whoever_may_not_read_a_timeline_reads_none_of_its_replies_either() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "plans", Visibility::Private);
+    let add = Command::AddMember {
+        conversation: conversation("plans"),
+        person: principal("prn-theo"),
+    };
+    world.run("prn-mina", add).expect("added");
+    let root = world.post("prn-mina", "plans", None, "the plan", &[]);
+    let theo = principal("prn-theo");
+    world.post("prn-mina", "plans", Some(root), "@theo a reply", &[&theo]);
+    world.post("prn-theo", "plans", Some(root), "another reply", &[]);
+    let thread = Query::Thread {
+        conversation: conversation("plans"),
+        root,
+        range: Range::Latest,
+        limit: 10,
+    };
+    let reads = [
+        timeline("plans", Range::Latest, 10),
+        thread,
+        every("plans", Range::Latest, 10),
+        every("plans", Range::After(root), 10),
+    ];
+    let answered = |world: &World, person: &str| -> Vec<Result<Vec<u64>, Refusal>> {
+        reads
+            .iter()
+            .map(|query| match world.ask(person, query.clone()) {
+                Ok(Answer::Messages(page)) => {
+                    Ok(page.messages.iter().map(|message| message.seq).collect())
+                }
+                Ok(other) => panic!("a page of messages: {other:?}"),
+                Err(refusal) => Err(refusal),
+            })
+            .collect()
+    };
+    assert_eq!(
+        answered(&world, "prn-theo"),
+        [
+            Ok(vec![1]),
+            Ok(vec![2, 3]),
+            Ok(vec![1, 2, 3]),
+            Ok(vec![2, 3])
+        ]
+    );
+    let leave = Command::Leave {
+        conversation: conversation("plans"),
+    };
+    assert_eq!(world.run("prn-theo", leave), Ok(Reply::Done));
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    for gone in ["prn-theo", "prn-vera"] {
+        assert_eq!(answered(&world, gone), vec![denied.clone(); 4], "{gone}");
+    }
+}
+
+/// What came after a number is read in one page wherever it came, in a
+/// thread too: the newest, or those before or after a number, as a
+/// timeline is read.
+#[test]
+fn a_conversations_messages_are_read_with_their_replies_in_order() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-theo", "general");
+    let first = world.post("prn-mina", "general", None, "one", &[]);
+    world.post("prn-theo", "general", None, "two", &[]);
+    world.post("prn-mina", "general", Some(first), "reply to one", &[]);
+    world.post("prn-mina", "general", None, "three", &[]);
+    world.post("prn-theo", "general", Some(first), "another reply", &[]);
+
+    let read = |range, limit| messages(&world, "prn-vera", every("general", range, limit));
+    assert_eq!(read(Range::Latest, 10), (vec![1, 2, 3, 4, 5], false));
+    assert_eq!(read(Range::Latest, 2), (vec![4, 5], true));
+    assert_eq!(read(Range::After(2), 10), (vec![3, 4, 5], false));
+    assert_eq!(read(Range::After(2), 1), (vec![3], true));
+    assert_eq!(read(Range::Before(4), 10), (vec![1, 2, 3], false));
+    assert_eq!(
+        world.ask("prn-vera", every("general", Range::Unknown, 10)),
+        Err(Refusal::Unsupported)
+    );
 }
 
 #[test]

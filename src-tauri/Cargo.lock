@@ -1487,6 +1487,7 @@ dependencies = [
  "unicode-security",
  "webkit2gtk",
  "windows 0.62.2",
+ "zbus",
  "zeroize",
 ]
 
@@ -2620,7 +2621,6 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "hebbian-agent-provider",
- "hebbian-bounded-process",
  "libc",
 ]
 

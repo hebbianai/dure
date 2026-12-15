@@ -551,43 +551,131 @@ describe("dure profiles add", () => {
     expect(result.stderr).toContain("host.id that dure client host add");
   });
 
-  it("pins nothing when the app stops trusting the host's key while the backend is checked", async () => {
+  it("dials and pins nothing more once the app stops trusting the host's key while the backend is checked", async () => {
     const root = seededHome();
     const before = snapshot(root);
-    const answers = [
-      REGISTERED,
-      { ...HOST, trust: { state: "untrusted", advice: "Dure stopped trusting its key." } },
-    ];
+    const remote = remoteHost();
+    // The person stops trusting the key once the host's descriptor was read.
+    const lookupHost = async () =>
+      remote.calls.length === 0
+        ? REGISTERED
+        : { ...HOST, trust: { state: "untrusted", advice: "Dure stopped trusting its key." } };
 
     const error = await refusal(
       addSshBackendProfile(
         { profileId: "vm-1", hostId: HOST.id },
-        dependencies(root, remoteHost(), { lookupHost: async () => answers.shift() }),
+        dependencies(root, remote, { lookupHost }),
       ),
     );
 
     expect(error.code).toBe("backend_profiles_add_host_key_unknown");
     expect(error.message).toContain("Dure stopped trusting its key.");
+    // The backend's ping, the next dial, never left this computer.
+    expect(remote.calls.map((argv) => argv.at(-1))).toEqual(["/bin/sh -s"]);
     expect(snapshot(root)).toEqual(before);
   });
 
-  it("pins nothing when the keys the app trusts change while the backend is checked", async () => {
+  it("dials and pins nothing more once the keys the app trusts change while the backend is checked", async () => {
     const root = seededHome();
     const before = snapshot(root);
+    const remote = remoteHost();
     const other = { ...TRUSTED_KEY, blob: "AAAAC3NzaC1lZDI1NTE5AAAAIanother" };
-    const answers = [REGISTERED, { ...HOST, trust: { state: "trusted", keys: [other] } }];
+    const lookupHost = async () =>
+      remote.calls.length === 0 ? REGISTERED : { ...HOST, trust: { state: "trusted", keys: [other] } };
 
     const error = await refusal(
       addSshBackendProfile(
         { profileId: "vm-1", hostId: HOST.id },
-        dependencies(root, remoteHost(), { lookupHost: async () => answers.shift() }),
+        dependencies(root, remote, { lookupHost }),
       ),
     );
 
     expect(error.code).toBe("backend_profiles_add_host_key_changed");
-    expect(error.message).toContain("nothing was written");
-    expect(error.message).toContain("dure profiles add");
+    expect(error.message).toContain("the profile was not added or refreshed");
+    expect(error.message).toContain("run the same command again with the same ID and --host");
+    expect(remote.calls).toHaveLength(1);
     expect(snapshot(root)).toEqual(before);
+  });
+
+  describe("when the app stops trusting the key just as the copy lands", () => {
+    const copyOf = (root) => join(root, "backend-ssh", "vm-1.known_hosts");
+    const untrusted = { ...HOST, trust: { state: "untrusted", advice: "Dure stopped trusting its key." } };
+    /** The app's answers: `REGISTERED` until the profile's copy holds
+     * `written`, then `after(copy)`. */
+    const withdrawnOnceWritten = (root, written, after) => async () =>
+      existsSync(copyOf(root)) && readFileSync(copyOf(root), "utf8") === written
+        ? after(copyOf(root))
+        : REGISTERED;
+
+    it("takes a new profile's copy away again and writes nothing else", async () => {
+      const root = seededHome();
+      const before = snapshot(root);
+
+      const error = await refusal(
+        addSshBackendProfile(
+          { profileId: "vm-1", hostId: HOST.id },
+          dependencies(root, remoteHost(), {
+            lookupHost: withdrawnOnceWritten(root, `${KNOWN_HOST}\n`, () => untrusted),
+          }),
+        ),
+      );
+
+      expect(error.code).toBe("backend_profiles_add_host_key_unknown");
+      expect(existsSync(copyOf(root))).toBe(false);
+      expect(readdirSync(join(root, "backend-ssh"))).toEqual([]);
+      expect(snapshot(root)).toEqual({ ...before, entries: [...before.entries, "backend-ssh"].sort() });
+    });
+
+    it("takes away the copy of a profile it was refreshing, which pins no key until it is added again", async () => {
+      const root = seededHome();
+      await addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, dependencies(root, remoteHost()));
+      const before = snapshot(root);
+      // The refresh writes the same key over the copy: the app stops trusting
+      // it once the new copy (a new file) is in place. The copy from before
+      // holds that key too, so it is not put back.
+      const pinned = statSync(copyOf(root)).ino;
+
+      const error = await refusal(
+        addSshBackendProfile(
+          { profileId: "vm-1", hostId: HOST.id },
+          dependencies(root, remoteHost(), {
+            lookupHost: async () =>
+              existsSync(copyOf(root)) && statSync(copyOf(root)).ino !== pinned ? untrusted : REGISTERED,
+          }),
+        ),
+      );
+
+      expect(error.code).toBe("backend_profiles_add_host_key_unknown");
+      expect(existsSync(copyOf(root))).toBe(false);
+      expect(snapshot(root)).toEqual(before);
+      // Added again once the app trusts a key, the profile pins it.
+      await addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, dependencies(root, remoteHost()));
+      expect(readFileSync(copyOf(root), "utf8")).toBe(`${KNOWN_HOST}\n`);
+    });
+
+    it("takes the copy away where the app already took the key out of it", async () => {
+      const root = seededHome();
+      const before = snapshot(root);
+
+      const error = await refusal(
+        addSshBackendProfile(
+          { profileId: "vm-1", hostId: HOST.id },
+          dependencies(root, remoteHost(), {
+            // The app's pass after it dropped its own line rewrote the copy
+            // before this answer (src-tauri/src/ssh/accepted/profile_pins.rs).
+            lookupHost: withdrawnOnceWritten(root, `${KNOWN_HOST}\n`, (copy) => {
+              writeFileSync(copy, `# Dure stopped trusting ssh-ed25519 ${TRUSTED_KEY.fingerprint}\n`);
+              return untrusted;
+            }),
+          }),
+        ),
+      );
+
+      expect(error.code).toBe("backend_profiles_add_host_key_unknown");
+      // No copy is left for a profile the catalog doesn't have.
+      expect(readdirSync(join(root, "backend-ssh"))).toEqual([]);
+      expect(snapshot(root)).toEqual({ ...before, entries: [...before.entries, "backend-ssh"].sort() });
+    });
   });
 
   it("pins a key again over a copy whose key the app took back", async () => {
@@ -940,12 +1028,12 @@ process.stdout.write(JSON.stringify({
         kind: "dure.backend_profiles.add",
         profile: { id: "vm-1", expected: { generation: GENERATION } },
       });
-      // Once to connect, and once more just before writing, so a key the
-      // person stopped trusting meanwhile is never pinned.
-      expect(requests).toEqual([
-        { url: "/ssh/hosts/get", body: { hostId: HOST.id } },
-        { url: "/ssh/hosts/get", body: { hostId: HOST.id } },
-      ]);
+      // Once to connect, again before each of its two dials (the
+      // descriptor and the ping), and on each side of the copy's write, so a
+      // key the person stopped trusting meanwhile is never used or pinned.
+      expect(requests).toEqual(
+        Array.from({ length: 5 }, () => ({ url: "/ssh/hosts/get", body: { hostId: HOST.id } })),
+      );
       const tested = await run(["profiles", "test", "vm-1", "--json"], environment);
       expect(JSON.parse(tested.stdout)).toMatchObject({
         kind: "dure.backend_profiles.test",

@@ -1471,6 +1471,7 @@ async fn fixture_with_source_launch_authority(
             crate::client_link::Rates::STANDARD,
         )),
         remote_outboxes: Arc::new(crate::client_link::SshOutboxes),
+        remote_inboxes: Arc::new(crate::client_link::SshInboxes),
         agent_providers: Arc::new(provider_extension::test_agent_provider_registry(
             provider.to_str().unwrap(),
         )),
@@ -1771,6 +1772,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         consent_keys: state.consent_keys.clone(),
         client_links: Arc::clone(&state.client_links),
         remote_outboxes: Arc::clone(&state.remote_outboxes),
+        remote_inboxes: Arc::clone(&state.remote_inboxes),
         agent_providers: Arc::clone(&state.agent_providers),
         provider_runtime_integrations: Arc::clone(&state.provider_runtime_integrations),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(

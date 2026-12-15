@@ -92,6 +92,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.goal.status.paused": "Paused",
 	"agents.goal.status.complete": "Complete",
 	"agents.goal.status.failed": "Failed",
+	"agents.goal.detail.permissionDeclined": "You declined a permission request",
+	"agents.goal.detail.questionDeclined": "You declined a question",
 
 	"agents.finalResponse.continueInTerminal": "Continue in terminal",
 	"agents.nativeChat.conversation": "Conversation",

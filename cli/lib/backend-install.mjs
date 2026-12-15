@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { providerSignInNext } from "./app-ssh-hosts.mjs";
 import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
@@ -126,9 +127,15 @@ function readPackage(file) {
 }
 
 /** Put back the global commands install `token` replaced; says what
- * happened. */
+ * happened. A connection refused before it dialled, as when the app stopped
+ * trusting the host's key meanwhile, restores nothing and says why. */
 async function rollBack(run, token) {
-  const exchange = await runScript(run, hostRollbackScript(token), ROLLBACK_DEADLINE_MS);
+  let exchange;
+  try {
+    exchange = await runScript(run, hostRollbackScript(token), ROLLBACK_DEADLINE_MS);
+  } catch (error) {
+    return `Restoring the host's previous Dure commands was not tried (${error?.code ?? "unavailable"}); run dure backend activate there.`;
+  }
   const said = exchange?.kind === "success" ? exchange.stdout.toString("utf8") : "";
   if (said.includes("restored")) return "The host's previous Dure commands were restored.";
   if (said.includes("superseded")) {
@@ -138,9 +145,15 @@ async function rollBack(run, token) {
 }
 
 /** Stream the package's data to the host and install it as run `token`, or
- * put back what was there and fail. */
+ * put back what was there and fail. The package is opened only once the
+ * connection reads it, so one refused before it dials opens nothing. */
 async function installOnHost(run, file, data, token) {
-  const archive = createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
+  const archive = Readable.from(
+    (async function* () {
+      yield* createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
+    })(),
+    { objectMode: false },
+  );
   let exchange;
   try {
     exchange = await run(hostInstallCommand(token), archive, {
@@ -176,10 +189,16 @@ async function installOnHost(run, file, data, token) {
   return build;
 }
 
-/** What the host still misses. A connection that ends here leaves the
- * install in place, so it is reported as an unfinished check. */
+/** What the host still misses. A connection that ends here, or is refused
+ * before it dials, leaves the install in place, so it is reported as an
+ * unfinished check. */
 async function readHostReadiness(run, token) {
-  const exchange = await runScript(run, hostReadinessScript(token), READINESS_DEADLINE_MS);
+  let exchange;
+  try {
+    exchange = await runScript(run, hostReadinessScript(token), READINESS_DEADLINE_MS);
+  } catch (error) {
+    return { checked: false, missing: [], incomplete: error?.code ?? "unavailable" };
+  }
   const missing =
     exchange?.kind === "success" ? hostReadiness(hostSteps(exchange.stdout).steps) : null;
   return missing === null

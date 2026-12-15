@@ -3,7 +3,7 @@
 //! build.
 
 use crate::census::{
-    ProcessSource, PsProcessSource, SharedSamplerState, complete_snapshot_max_age_ms,
+    LiveProcessSource, ProcessSource, SharedSamplerState, complete_snapshot_max_age_ms,
 };
 use crate::os::process_start_time;
 use crate::server::serve;
@@ -34,7 +34,7 @@ pub(crate) const PEER_RECOVERY_INTERVAL: Duration = Duration::from_secs(30);
 ///
 /// Peers stop serving together when a machine is busy, so every Host falls back
 /// at once. Sampling privately at the shared freshness turned that into one
-/// full `ps` per Host per poll, which kept the machine busy. A sampler's first
+/// full census per Host per poll, which kept the machine busy. A sampler's first
 /// private census is immediate, so one-shot callers are still answered.
 const LOCAL_FALLBACK_FRESHNESS: Duration = PEER_RECOVERY_INTERVAL;
 
@@ -52,7 +52,7 @@ pub struct SharedProcessSampler {
 /// The private sampler this process falls back to when the socket peer will
 /// not serve it.
 ///
-/// The shared daemon is a *performance* optimisation — one `ps` census shared
+/// The shared daemon is a *performance* optimisation — one census shared
 /// between processes — and `SharedSamplerState` already does the whole job
 /// in-process. Correctness must therefore never depend on winning the socket:
 /// the peer holding it may be another checkout's live session, which we are
@@ -81,7 +81,7 @@ impl SharedProcessSampler {
     }
 
     pub fn with_runtime_dir(runtime_dir: PathBuf) -> io::Result<Self> {
-        Self::with_source(runtime_dir, DEFAULT_FRESHNESS, Arc::new(PsProcessSource))
+        Self::with_source(runtime_dir, DEFAULT_FRESHNESS, Arc::new(LiveProcessSource))
     }
 
     fn with_source(
@@ -683,6 +683,7 @@ mod tests {
                 }],
                 records_truncated: false,
                 session_ids_incomplete: false,
+                ..ProcessTable::default()
             },
         });
         let first = SharedProcessSampler::with_source(
@@ -856,6 +857,7 @@ mod tests {
                 records,
                 records_truncated: false,
                 session_ids_incomplete: false,
+                ..ProcessTable::default()
             },
         });
         let first = SharedProcessSampler::with_source(
@@ -939,6 +941,7 @@ mod tests {
                     }],
                     records_truncated: false,
                     session_ids_incomplete: false,
+                    ..ProcessTable::default()
                 },
             }),
         )
@@ -1191,7 +1194,7 @@ mod tests {
     fn unavailable_peer_uses_a_complete_native_census() {
         let runtime = tempfile::tempdir().unwrap();
         let mut sampler = sampler_behind_peer(&runtime, reply_unavailable);
-        sampler.source = Arc::new(PsProcessSource);
+        sampler.source = Arc::new(LiveProcessSource);
         let pid = std::process::id();
         let snapshot = sampler
             .complete_process_snapshot_containing(pid, MAX_COMPLETE_SNAPSHOT_AGE)

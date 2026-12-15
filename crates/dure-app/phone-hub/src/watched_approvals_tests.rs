@@ -121,6 +121,7 @@ fn listed(
         remotes,
         unplaced,
         watched,
+        rows: None,
     }
     .catalog()
 }

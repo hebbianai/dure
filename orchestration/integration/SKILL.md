@@ -397,6 +397,13 @@ user or another segment just decided.
 which stops future continuation without interrupting work already admitted —
 and `complete` only after verifying the whole outcome, not the last step of it.
 
+A pause the person caused by declining a request stays until the person resumes
+the goal: your `agent_goal_put` (or `dure goal put` from your shell) is
+recorded, but the goal stays paused with `permission_declined` or
+`question_declined`. Ask the person instead. Dure tells your route from a
+person's by the route, not an authenticated identity, so any process of the
+same user can still act as the person.
+
 ## If a tool named here is missing
 
 This file installs with the integration, so it can be older or newer than the

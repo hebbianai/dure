@@ -15,8 +15,8 @@ use dure_team::conversation::{
 };
 use dure_team::frame::Cursor;
 use dure_team::host::{
-    Answer, CURSOR_LASTS_MS, Caller, Change, Command, CursorAt, CursorFor, Cursors, HostFacts,
-    MAX_PAGE_ITEMS, Query, Refusal, Reply, Settlement, log_keeps,
+    Among, Answer, CURSOR_LASTS_MS, Caller, Change, Command, CursorAt, CursorFor, Cursors,
+    HostFacts, MAX_PAGE_ITEMS, Query, Refusal, Reply, Settlement, log_keeps,
 };
 use dure_team::id::{
     Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
@@ -487,7 +487,12 @@ impl Script {
                 after: self.draw.one_in(3).then_some(conversation),
                 limit,
             },
-            2..4 => Query::Timeline {
+            2 => Query::Timeline {
+                conversation,
+                range: self.range(),
+                limit,
+            },
+            3 => Query::Messages {
                 conversation,
                 range: self.range(),
                 limit,
@@ -870,7 +875,7 @@ fn policy_lookups(memory: &dyn HostFacts, store: &dyn HostFacts, conversations: 
     ];
     let messages = conversations
         .iter()
-        .flat_map(|id| memory.timeline(id, Range::Latest, 8));
+        .flat_map(|id| memory.messages(id, Among::TopLevel, Range::Latest, 8));
     objects.extend(messages.map(|message| resource("message", message.id.as_str())));
     objects.push(resource("message", "msg-none"));
     objects.extend(
@@ -1002,11 +1007,13 @@ fn conversation_lookups(
             .iter()
             .flat_map(|range| SIZES.map(|size| (*range, size)))
         {
-            assert_eq!(
-                store.timeline(conversation, range, limit),
-                memory.timeline(conversation, range, limit),
-                "{conversation} {range:?} {limit}"
-            );
+            for among in [Among::TopLevel, Among::All] {
+                assert_eq!(
+                    store.messages(conversation, among, range, limit),
+                    memory.messages(conversation, among, range, limit),
+                    "{conversation} {among:?} {range:?} {limit}"
+                );
+            }
         }
         let newest = found.map_or(0, |found| found.last_seq);
         for seq in (0..=newest + 1).chain([u64::MAX]) {
@@ -1015,9 +1022,10 @@ fn conversation_lookups(
                 memory.message(conversation, seq)
             );
             for range in &ranges {
+                let among = Among::Replies(seq);
                 assert_eq!(
-                    store.replies(conversation, seq, *range, 3),
-                    memory.replies(conversation, seq, *range, 3)
+                    store.messages(conversation, among, *range, 3),
+                    memory.messages(conversation, among, *range, 3)
                 );
             }
             for after in [

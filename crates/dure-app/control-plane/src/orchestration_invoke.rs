@@ -10,7 +10,13 @@ pub(crate) async fn invoke_orchestration(
     let method = envelope.method;
     let receipt = match method.as_str() {
         "agent_goal.get" | "agent_goal.put" => {
-            crate::agent_goal::invoke(state, &method, &envelope.body).await?
+            crate::agent_goal::invoke(
+                state,
+                &method,
+                &envelope.body,
+                dure_app::AgentGoalWriter::Agent,
+            )
+            .await?
         }
         method if method.starts_with("workflow.graph.") => {
             workflow_graph::invoke(state, method, envelope.body).await?
