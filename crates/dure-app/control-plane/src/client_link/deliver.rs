@@ -43,19 +43,19 @@ use crate::child_result_delivery::ChildParent;
 pub(crate) const RECHECK: Duration = Duration::from_secs(30);
 
 /// How long a store or clock failure holds an entry.
-const RETRY: Duration = Duration::from_secs(5);
+pub(super) const RETRY: Duration = Duration::from_secs(5);
 
 /// Unread inbox Messages of one kind from one profile at which an agent's
 /// next of that kind waits.
-const MAX_UNREAD_PER_RECIPIENT: u32 = 32;
+pub(super) const MAX_UNREAD_PER_RECIPIENT: u32 = 32;
 
 /// How far back an unread Message counts: one left in a Session that ended
 /// stops holding the next back after this.
-const UNREAD_COUNTS_FOR_MS: i64 = 24 * 60 * 60 * 1000;
+pub(super) const UNREAD_COUNTS_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Queued inputs of one kind from one profile at which a Chat agent's next
 /// of that kind waits.
-const MAX_QUEUED_PER_RECIPIENT: u32 = 2;
+pub(super) const MAX_QUEUED_PER_RECIPIENT: u32 = 2;
 
 /// An entry as a link holds it until it is decided.
 #[derive(Clone, Debug)]
@@ -98,7 +98,15 @@ impl Held {
     pub(crate) fn kind(&self) -> Kind {
         self.entry
             .as_ref()
-            .map_or(Kind::Message, |entry| Kind::of(&entry.content))
+            .map_or(Kind::Message, |entry| Kind::of(entry))
+    }
+
+    /// The profile of the backend a relay is for.
+    pub(crate) fn relayed_to(&self) -> Option<&str> {
+        match &self.entry.as_deref()?.recipient {
+            ClientOutboxRecipientV1::Relay(relay) => Some(&relay.profile_id),
+            _ => None,
+        }
     }
 
     /// The lane it waits in, once its recipient is found.
@@ -106,6 +114,7 @@ impl Held {
         self.recipient.as_ref().map(|agent| Lane {
             kind: self.kind(),
             agent: agent.clone(),
+            on: self.relayed_to().map(str::to_owned),
         })
     }
 
@@ -129,6 +138,9 @@ impl Held {
 pub(crate) struct Lane {
     pub(crate) kind: Kind,
     pub(crate) agent: AgentIdV1,
+    /// The profile of the backend the agent is on, for a relay; `None`
+    /// here.
+    pub(crate) on: Option<String>,
 }
 
 /// What became of one held entry.
@@ -210,7 +222,23 @@ pub(crate) async fn decide(
         )
         .await;
     };
-    let kind = Kind::of(&entry.content);
+    if let ClientOutboxRecipientV1::Relay(relay) = &entry.recipient {
+        let (entry, relay) = ((**entry).clone(), relay.clone());
+        return super::relay::decide(
+            state,
+            consent,
+            (gate, generation),
+            held,
+            &key,
+            &entry,
+            &relay,
+            budgets,
+            waiting,
+            now,
+        )
+        .await;
+    }
+    let kind = Kind::of(entry);
     let recipient = match &held.recipient {
         Some(recipient) => recipient.clone(),
         None => match find(state, consent, entry).await {
@@ -231,6 +259,7 @@ pub(crate) async fn decide(
     let lane = Lane {
         kind,
         agent: recipient.clone(),
+        on: None,
     };
     if let Some(until) = waiting.get(&lane) {
         return Decision::Wait {
@@ -344,14 +373,14 @@ pub(crate) async fn refuse(
     .await
 }
 
-fn lock(budgets: &Mutex<Budgets>) -> std::sync::MutexGuard<'_, Budgets> {
+pub(super) fn lock(budgets: &Mutex<Budgets>) -> std::sync::MutexGuard<'_, Budgets> {
     budgets.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Keeps what became of the entry and settles it as kept: the first outcome
 /// kept stands. If it can't be kept, the entry is held, and is decided
 /// again from what the store holds.
-async fn keep(
+pub(super) async fn keep(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
     key: &EntryKey,

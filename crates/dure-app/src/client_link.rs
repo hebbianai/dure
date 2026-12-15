@@ -24,12 +24,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::DomainStoreErrorV1;
+use crate::{AgentIdV1, CLIENT_OUTBOX_MAX_TEXT_BYTES_V1, ClientOutboxClientV1, DomainStoreErrorV1};
 use dure_app_protocol::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
 
 pub const CLIENT_LINK_SCHEMA_VERSION_V1: u16 = 1;
 /// The capability that admits every `client_link.*` operation.
 pub const CLIENT_LINK_CAPABILITY_V1: &str = "client_link.v1";
+/// A backend that takes relays a computer delivers to its agents
+/// (`client_link.relay.deliver`, #1799).
+pub const CLIENT_LINK_RELAY_CAPABILITY_V1: &str = "client_link.relay.v1";
 
 const MAX_HOST_BYTES: usize = 253;
 const MAX_ENDPOINT_BYTES: usize = 1024;
@@ -427,6 +430,57 @@ impl ClientLinkRelayRemoveV1 {
         }
         relay_pair(&self.from_profile_id, &self.to_profile_id)
     }
+}
+
+/// `client_link.relay.deliver`: a computer that links to this backend gives
+/// one of its agents a message relayed from an agent on another backend
+/// (#1799). This backend takes it as untrusted: it filters the text, writes
+/// the frame and who it is from itself, and puts it only in that agent's
+/// inbox or queue, as it does a message from any remote. The computer keeps
+/// the consents, gates, budgets and bounds; nothing here is consent.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkRelayDeliverV1 {
+    pub schema_version: u16,
+    /// The computer, as it reads this backend's client outbox: only a
+    /// computer this backend links to relays here.
+    pub client: ClientOutboxClientV1,
+    /// The relayed entry's digest on the computer, 32 lowercase hex digits:
+    /// what this backend keys the delivery by, so it is given once.
+    pub digest: String,
+    /// The backend it came from, by the computer's profile ID for it.
+    pub from_profile_id: String,
+    /// The agent there that left it.
+    pub from_agent_id: AgentIdV1,
+    /// The agent here it is for.
+    pub agent_id: AgentIdV1,
+    pub text: String,
+}
+
+impl ClientLinkRelayDeliverV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        self.client.validate()?;
+        hex("digest", &self.digest, 32)?;
+        profile_id(&self.from_profile_id)?;
+        if self.text.trim().is_empty() || self.text.len() > CLIENT_OUTBOX_MAX_TEXT_BYTES_V1 {
+            return Err(invalid("text", "must hold 1 to 16384 bytes"));
+        }
+        Ok(())
+    }
+}
+
+/// What became of a relay: given to the agent, or not here for it (no such
+/// agent, or one that can't take it again). `later`: it couldn't take it
+/// now; the computer tries again within its bounds.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientLinkRelayOutcomeV1 {
+    Delivered,
+    NotHere,
+    Later,
 }
 
 /// `client_link.consent.wait`: the answer to one ask.

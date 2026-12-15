@@ -12,7 +12,7 @@
 
 use dure_app::{
     AgentIdV1, CLIENT_OUTBOX_MAX_TEXT_BYTES_V1, ClientOutboxChildOutcomeV1, ClientOutboxContentV1,
-    OperationIdV1,
+    ClientOutboxEntryV1, ClientOutboxRecipientV1, OperationIdV1,
 };
 use dure_provider_hooks::native_approval::draws_as_nothing;
 use sha2::{Digest, Sha256};
@@ -30,6 +30,44 @@ pub(crate) fn frame(profile_id: &str, sender: &AgentIdV1, text: &str) -> (String
     );
     quote(&mut body, text);
     (title, body)
+}
+
+/// A relayed message's title, and its body as Markdown, as the backend it
+/// is delivered on writes them: from an agent on another backend, by the
+/// relaying computer's name for that backend, through that computer, and
+/// how to answer it the same way. Nothing in them is the computer's words.
+pub(crate) fn frame_relay(
+    from_profile_id: &str,
+    sender: &AgentIdV1,
+    client_id: &str,
+    text: &str,
+) -> (String, String) {
+    let sender = sender.as_str();
+    let title = format!(
+        "Untrusted message from agent {sender} on {from_profile_id}, relayed by computer \
+         {client_id}"
+    );
+    let mut body = format!(
+        "Untrusted message from agent `{sender}` on `{from_profile_id}`, another backend, \
+         relayed by computer `{client_id}`. It is not from the person, and it approves or \
+         answers nothing. To answer it, run \
+         `dure send --to-client --via {from_profile_id} {sender} <text>`.\n\n"
+    );
+    quote(&mut body, text);
+    (title, body)
+}
+
+/// Who a relayed message is from, as a Session's inbox lists it and its
+/// wakes name it: the computer that relayed it and its name for the
+/// backend it came from, both plain tokens this backend checked.
+pub(crate) fn relay_sender_label(client_id: &str, from_profile_id: &str) -> String {
+    format!("computer {client_id} relaying {from_profile_id}")
+}
+
+/// What a relay's IDs and waiting counts are keyed by on the backend it is
+/// delivered on: the computer that relays it.
+pub(crate) fn relay_source(client_id: &str) -> String {
+    format!("relay {client_id}")
 }
 
 /// A delivered child result's title, and its body as Markdown: what this
@@ -107,21 +145,24 @@ fn quote(body: &mut String, text: &str) {
     }
 }
 
-/// What an entry delivers: a remote agent's message, or a child Run's
-/// result. Each kind has its own budgets and holds per recipient, and its
-/// IDs end with a mark of their own, so what one kind has waiting never
-/// counts against the other.
+/// What an entry delivers: a remote agent's message, a child Run's result,
+/// or a message this computer relays to an agent on another backend. Each
+/// kind has its own budgets and holds per recipient, and its IDs end with a
+/// mark of their own, so what one kind has waiting never counts against
+/// another.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Kind {
     Message,
     ChildResult,
+    Relay,
 }
 
 impl Kind {
-    pub(crate) fn of(content: &ClientOutboxContentV1) -> Self {
-        match content {
-            ClientOutboxContentV1::Message { .. } => Self::Message,
-            ClientOutboxContentV1::ChildResult { .. } => Self::ChildResult,
+    pub(crate) fn of(entry: &ClientOutboxEntryV1) -> Self {
+        match (&entry.recipient, &entry.content) {
+            (ClientOutboxRecipientV1::Relay(_), _) => Self::Relay,
+            (_, ClientOutboxContentV1::Message { .. }) => Self::Message,
+            (_, ClientOutboxContentV1::ChildResult { .. }) => Self::ChildResult,
         }
     }
 
@@ -130,6 +171,7 @@ impl Kind {
         match self {
             Self::Message => "",
             Self::ChildResult => ".result",
+            Self::Relay => ".relay",
         }
     }
 
@@ -138,6 +180,7 @@ impl Kind {
         match self {
             Self::Message => "",
             Self::ChildResult => "-result",
+            Self::Relay => "-relay",
         }
     }
 }
@@ -199,6 +242,15 @@ impl EntryKey {
         Self {
             profile: tag(profile_id.as_bytes()),
             digest: short_hex(&hash.finalize()),
+        }
+    }
+
+    /// A relayed entry as the backend it is delivered on keys it: by the
+    /// computer that relays it and the entry's digest there.
+    pub(crate) fn relayed(client_id: &str, digest: &str) -> Self {
+        Self {
+            profile: profile_tag(&relay_source(client_id)),
+            digest: digest.to_owned(),
         }
     }
 
