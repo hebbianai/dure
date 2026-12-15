@@ -2367,3 +2367,53 @@ async fn a_gate_stays_closed_while_its_change_runs() {
     closing.await.unwrap();
     assert_eq!(*gate.try_read().unwrap(), 1);
 }
+
+/// Profiles as real backends fill them: every backend names itself
+/// `dure-local`, so that name never tells two apart. Two at different places,
+/// each expecting its own generation, are two backends, and a relay between
+/// them is given; one backend under two host names expects one generation,
+/// and a relay between its two profiles is refused.
+#[tokio::test]
+async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    write_ssh_reference_fixture(&state.home);
+    let real = |profile: &str, host: &str, generation: &str| {
+        let mut real = remote_profile(profile, false);
+        real["transport"]["host"] = json!(host);
+        real["expected"]["backendId"] = json!("dure-local");
+        real["expected"]["generation"] = json!(generation);
+        real
+    };
+    write_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            real("remote-a", HOST, "generation-1"),
+            real("remote-b", GPU, "generation-2"),
+        ],
+    );
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+
+    // remote-b turns out to be remote-a's backend under another host name.
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            real("remote-a", HOST, "generation-1"),
+            real("remote-b", GPU, "generation-1"),
+        ],
+    );
+    withdraw_relay(&state, "remote-a", "remote-b").await;
+    assert_eq!(
+        refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
+        "client_link_relay_same_backend"
+    );
+}
