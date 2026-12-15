@@ -373,7 +373,7 @@ fn advertised_base_capabilities() -> Vec<String> {
 
 fn managed_host_capabilities() -> Vec<String> {
     let capabilities = [
-        managed_starting_generation::PROVIDER_RELEASE_BARRIER_CAPABILITY,
+        hmux_host::local_protocol::PROVIDER_RELEASE_BARRIER_CAPABILITY,
         PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
         PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
         MANAGED_PROVIDER_STOP_CAPABILITY,
@@ -6176,7 +6176,7 @@ mod tests {
     use hmux_host::local_protocol::{
         AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
         AgentRuntimeStateProjection, AgentRuntimeStateSource, Detach, InputReceiptState,
-        OutputDelta, WireFrame,
+        ImpliedBy, OutputDelta, WireFrame,
     };
     use subscriber_delivery::{FrameQueue, OutboundRecord};
 
@@ -6188,9 +6188,17 @@ mod tests {
             let listed = host_capabilities(session_class);
             let names = |name: &str| listed.iter().any(|capability| capability == name);
             for (parent, implied) in hmux_host::local_protocol::IMPLIED_CAPABILITIES_V1 {
-                assert!(names(parent), "a {session_class:?} Host lists {parent}");
-                for name in *implied {
-                    assert!(names(name), "a {session_class:?} Host lists {name}");
+                let applies = match parent {
+                    ImpliedBy::Capability(parent) => {
+                        assert!(names(parent), "a {session_class:?} Host lists {parent}");
+                        true
+                    }
+                    ImpliedBy::SessionClass(class) => *class == session_class,
+                };
+                if applies {
+                    for name in *implied {
+                        assert!(names(name), "a {session_class:?} Host lists {name}");
+                    }
                 }
             }
         }

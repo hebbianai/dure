@@ -13,9 +13,6 @@ use hmux_host::provider_epoch::{ExitTombstone, ProviderExitKind};
 use hmux_runtime_contract::ManagedCreateReconcileRequest;
 use std::path::Path;
 
-pub(crate) const PROVIDER_RELEASE_BARRIER_CAPABILITY: &str =
-    "managed_starting_provider_release_barrier_v1";
-
 #[derive(Clone, Copy)]
 pub(crate) enum AbandonedStartingRetirement {
     ManagedCreate,
@@ -52,10 +49,12 @@ impl AbandonedStartingRetirement {
 }
 
 /// Retire a `Starting` manifest whose provider effect was still fenced by the
-/// runtime-owned release barrier. The manifest capability is the durable proof
-/// for a pre-checkpoint crash; the exact Host generation and lifetime lock
-/// fence the only process that could have published the provider checkpoint or
-/// released that barrier.
+/// runtime-owned release barrier. A managed manifest is the durable proof for
+/// a pre-checkpoint crash: every public managed Host holds its provider behind
+/// that barrier, so the managed class implies
+/// `managed_starting_provider_release_barrier_v1` (`IMPLIED_CAPABILITIES_V1`).
+/// The exact Host generation and lifetime lock fence the only process that
+/// could have published the provider checkpoint or released that barrier.
 pub(crate) fn retire_provider_unreleased_if_abandoned(
     discovery_root: &Path,
     identity: &ManagedCreateReconcileRequest,
@@ -91,13 +90,6 @@ pub(crate) fn retire_provider_unreleased_if_abandoned(
     {
         return Err("managed Starting manifest changed generation identity".to_string());
     }
-    if !common
-        .capabilities
-        .iter()
-        .any(|capability| capability == PROVIDER_RELEASE_BARRIER_CAPABILITY)
-    {
-        return Ok(false);
-    }
     let discovery = root
         .open_session(found.key)
         .map_err(|error| format!("managed Starting discovery is unavailable: {error}"))?;
@@ -130,7 +122,7 @@ pub(crate) fn retire_provider_unreleased_if_abandoned(
     // A Host may have checkpointed and released its provider after the caller
     // first inspected the ledger but before it acquired the lifetime lock.
     // Re-read after exact Host absence; only the no-checkpoint state authorizes
-    // cleanup through the release-barrier capability.
+    // cleanup through the release barrier.
     if managed_create_ledger::starting_generation(
         discovery_root,
         identity.workspace_id(),
