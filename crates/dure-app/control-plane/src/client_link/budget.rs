@@ -40,6 +40,11 @@ pub(crate) struct Rates {
     pub(crate) child_result: Rate,
     /// Per parent, of its child Runs' results, over a day: 500.
     pub(crate) child_result_day: Rate,
+    /// Per relay from one profile to another: a burst of 20, then one every
+    /// 5 s.
+    pub(crate) relay: Rate,
+    /// Per relay from one profile to another, over a day: 500.
+    pub(crate) relay_day: Rate,
 }
 
 impl Rates {
@@ -65,6 +70,14 @@ impl Rates {
             every: Duration::from_secs(5),
         },
         child_result_day: Rate {
+            burst: 500,
+            every: Duration::from_millis(24 * 60 * 60 * 1000 / 500),
+        },
+        relay: Rate {
+            burst: 20,
+            every: Duration::from_secs(5),
+        },
+        relay_day: Rate {
             burst: 500,
             every: Duration::from_millis(24 * 60 * 60 * 1000 / 500),
         },
@@ -157,6 +170,8 @@ pub(crate) struct Budgets {
     rates: Rates,
     profile: Pair,
     recipients: HashMap<(Kind, AgentIdV1), Pair>,
+    /// Its relays, by the profile each goes to.
+    relays: HashMap<String, Pair>,
 }
 
 impl Budgets {
@@ -165,7 +180,26 @@ impl Budgets {
             rates,
             profile: Pair::new(rates.profile, rates.profile_day, now),
             recipients: HashMap::new(),
+            relays: HashMap::new(),
         }
+    }
+
+    /// When this profile may relay another entry to `to`.
+    pub(crate) fn relay_ready_at(&mut self, to: &str, now: Instant) -> Instant {
+        self.relay(to, now).ready_at(now)
+    }
+
+    /// Spends one of the relay's to `to`: an entry relayed there.
+    pub(crate) fn spend_relay(&mut self, to: &str, now: Instant) {
+        self.relay(to, now).take(now);
+    }
+
+    fn relay(&mut self, to: &str, now: Instant) -> &mut Pair {
+        let rates = self.rates;
+        forget_paid_back(&mut self.relays, now);
+        self.relays
+            .entry(to.to_owned())
+            .or_insert_with(|| Pair::new(rates.relay, rates.relay_day, now))
     }
 
     /// When the profile may spend on another entry.
@@ -195,19 +229,62 @@ impl Budgets {
 
     fn recipient(&mut self, kind: Kind, recipient: &AgentIdV1, now: Instant) -> &mut Pair {
         let rates = self.rates;
-        // Recipients whose buckets are full again are forgotten, so the map
-        // holds only those still paying back.
-        self.recipients.retain(|_, pair| {
-            pair.0.refill(now);
-            pair.1.refill(now);
-            !pair.0.full() || !pair.1.full()
-        });
+        forget_paid_back(&mut self.recipients, now);
         self.recipients
             .entry((kind, recipient.clone()))
             .or_insert_with(|| match kind {
-                Kind::Message => Pair::new(rates.recipient, rates.recipient_hour, now),
+                Kind::Message | Kind::Relay => {
+                    Pair::new(rates.recipient, rates.recipient_hour, now)
+                }
                 Kind::ChildResult => Pair::new(rates.child_result, rates.child_result_day, now),
             })
+    }
+}
+
+/// Forgets the buckets that are full again, so a map holds only those still
+/// paying back.
+fn forget_paid_back<K>(pairs: &mut HashMap<K, Pair>, now: Instant) {
+    pairs.retain(|_, pair| {
+        pair.0.refill(now);
+        pair.1.refill(now);
+        !pair.0.full() || !pair.1.full()
+    });
+}
+
+/// The budgets of the agents on other backends that relays go to, shared by
+/// every profile that relays to them: 6 a minute and 30 an hour each,
+/// whoever relays.
+#[derive(Debug)]
+pub(crate) struct RelayRecipients {
+    rates: Rates,
+    agents: HashMap<(String, AgentIdV1), Pair>,
+}
+
+impl RelayRecipients {
+    pub(crate) fn new(rates: Rates) -> Self {
+        Self {
+            rates,
+            agents: HashMap::new(),
+        }
+    }
+
+    /// When the agent `agent` on the backend `to` reaches may be given
+    /// another relay.
+    pub(crate) fn ready_at(&mut self, to: &str, agent: &AgentIdV1, now: Instant) -> Instant {
+        self.agent(to, agent, now).ready_at(now)
+    }
+
+    /// Spends one of that agent's: a relay given to it.
+    pub(crate) fn spend(&mut self, to: &str, agent: &AgentIdV1, now: Instant) {
+        self.agent(to, agent, now).take(now);
+    }
+
+    fn agent(&mut self, to: &str, agent: &AgentIdV1, now: Instant) -> &mut Pair {
+        let rates = self.rates;
+        forget_paid_back(&mut self.agents, now);
+        self.agents
+            .entry((to.to_owned(), agent.clone()))
+            .or_insert_with(|| Pair::new(rates.recipient, rates.recipient_hour, now))
     }
 }
 

@@ -35,10 +35,11 @@ use dure_app::{
     CLIENT_LINK_DELIVERY_KEPT_MS_V1, CLIENT_OUTBOX_CAPABILITY_V1,
     CLIENT_OUTBOX_CHILD_RESULT_KIND_V1, CLIENT_OUTBOX_MAX_PAGE_BYTES_V1,
     CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1, CLIENT_OUTBOX_MAX_SETTLEMENTS_V1,
-    CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
-    ClientLinkConsentV1, ClientOutboxClientV1, ClientOutboxContentV1, ClientOutboxEntryV1,
-    ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1,
-    ClientOutboxSettleRequestV1, ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
+    CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1, CLIENT_OUTBOX_RELAY_FEATURE_V1,
+    CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientLinkConsentV1, ClientLinkDestinationV1,
+    ClientOutboxClientV1, ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1,
+    ClientOutboxPageV1, ClientOutboxReadRequestV1, ClientOutboxSettleRequestV1,
+    ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
 };
 use dure_backend_client::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, PersistentConnection, RuntimeConfig, SelectedProfile,
@@ -51,7 +52,7 @@ use tokio::sync::{Notify, RwLock};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::budget::{Budgets, Rates};
+use super::budget::{Budgets, Rates, RelayRecipients};
 use super::deliver::{Decision, Held, Lane, RECHECK, decide, refuse};
 use super::message::Kind;
 use crate::ServiceState;
@@ -75,6 +76,9 @@ pub(crate) struct LinkTiming {
     /// How long a connection must hold for its failures and backoff to
     /// start over, unless a read waited out half its wait first.
     pub(crate) held_long_enough: Duration,
+    /// How long a relay is held from when it was read before it settles not
+    /// delivered, rather than waiting out the remote's week.
+    pub(crate) relay_held_at_most: Duration,
 }
 
 impl LinkTiming {
@@ -85,6 +89,7 @@ impl LinkTiming {
         sweep: Duration::from_secs(300),
         least_between_reads: Duration::from_secs(1),
         held_long_enough: Duration::from_secs(30),
+        relay_held_at_most: Duration::from_secs(60 * 60),
     };
 }
 
@@ -205,10 +210,18 @@ pub(crate) struct Links {
     /// takes it to write, so it waits for a delivery in flight and none
     /// begins after it under the consent before.
     gates: Mutex<HashMap<String, Arc<RwLock<u64>>>>,
+    /// The budgets of the agents relays go to, shared by every profile.
+    relay_recipients: Mutex<RelayRecipients>,
 }
 
 /// A profile's consent generation, held while one message is delivered.
 pub(crate) type Gate = Arc<RwLock<u64>>;
+
+/// The relay from `from` to `to` as the gates name it: never a profile ID,
+/// which has no `>`.
+pub(crate) fn relay_gate_key(from: &str, to: &str) -> String {
+    format!("{from}>{to}")
+}
 
 impl Links {
     pub(crate) fn new(timing: LinkTiming, rates: Rates) -> Self {
@@ -220,7 +233,20 @@ impl Links {
             slots: Mutex::new(HashMap::new()),
             budgets: Mutex::new(HashMap::new()),
             gates: Mutex::new(HashMap::new()),
+            relay_recipients: Mutex::new(RelayRecipients::new(rates)),
         }
+    }
+
+    /// The gate of the relay from `from` to `to`: its consent's generation.
+    pub(crate) fn relay_gate(&self, from: &str, to: &str) -> Gate {
+        self.gate(&relay_gate_key(from, to))
+    }
+
+    /// The budgets of the agents relays go to.
+    pub(crate) fn relay_recipients(&self) -> std::sync::MutexGuard<'_, RelayRecipients> {
+        self.relay_recipients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `profile_id`'s gate.
@@ -251,6 +277,29 @@ impl Links {
         for gate in gates {
             *gate.write().await += 1;
         }
+    }
+
+    /// Closes the gates named `keys`, in their sorted order, and keeps them
+    /// closed while `change` runs: nothing is delivered or relayed under
+    /// them meanwhile, and once it returns, nothing is under what it
+    /// changed. Every holder of more than one gate takes them in this order.
+    pub(crate) async fn close_gates_while<T>(
+        &self,
+        keys: &[&str],
+        change: impl std::future::Future<Output = T>,
+    ) -> T {
+        let mut keys = keys.to_vec();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut closed = Vec::with_capacity(keys.len());
+        for key in keys {
+            let mut guard = self.gate(key).write_owned().await;
+            *guard += 1;
+            closed.push(guard);
+        }
+        let changed = change.await;
+        drop(closed);
+        changed
     }
 
     /// `profile_id`'s budgets.
@@ -633,7 +682,15 @@ async fn serve(
         if !still_holds(state, consent).await {
             return Ok(());
         }
-        let (next, changed) = drain(state, consent, generation, slot, &budgets).await;
+        let (next, changed) = drain(
+            state,
+            consent,
+            generation,
+            slot,
+            &budgets,
+            timing.relay_held_at_most,
+        )
+        .await;
         // What was decided is reported before anything else; what a report
         // that failed carried is reported on the next connection.
         while !slot.to_settle.is_empty() {
@@ -680,6 +737,7 @@ async fn serve(
             accepts: vec![
                 CLIENT_OUTBOX_MESSAGE_KIND_V1.into(),
                 CLIENT_OUTBOX_CHILD_RESULT_KIND_V1.into(),
+                CLIENT_OUTBOX_RELAY_FEATURE_V1.into(),
             ],
         };
         let started = Instant::now();
@@ -789,18 +847,27 @@ fn reportable(entry_id: &str) -> bool {
 /// parent only the latest held is tried: an older one is reported as not
 /// delivered. An entry the remote no longer hands out, or
 /// held as long as a remote keeps one, is let go.
+/// The most relays one link holds at once, for whichever backends: past
+/// it, one more settles not delivered at once. Relays never take more than
+/// this of what a link holds, so messages for this computer's agents keep
+/// the rest.
+pub(crate) const MAX_HELD_RELAYS: usize = 16;
+
 async fn drain(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
     generation: (&Gate, u64),
     slot: &mut Slot,
     budgets: &Mutex<Budgets>,
+    relay_held_at_most: Duration,
 ) -> (Option<Instant>, bool) {
+    let relay_held_at_most_ms = i64::try_from(relay_held_at_most.as_millis()).unwrap_or(i64::MAX);
     let now = Instant::now();
     let now_ms = clock().ok();
     let mut next: Option<Instant> = None;
     let mut waiting: HashMap<Lane, Instant> = HashMap::new();
     let mut held_for: HashMap<Lane, usize> = HashMap::new();
+    let mut relays_held = 0_usize;
     let (mut delivered, mut not_delivered) = (0_u64, 0_u64);
     let mut kept = VecDeque::with_capacity(slot.held.len());
     let mut changed = false;
@@ -815,7 +882,12 @@ async fn drain(
         }
         let superseded =
             result_of(&held).is_some_and(|result| latest.get(&result) != Some(&held.entry_id));
-        let mut decision = if superseded {
+        let relayed_to = held.relayed_to().map(str::to_owned);
+        let held_too_long = relayed_to.is_some()
+            && now_ms.is_some_and(|now_ms| {
+                now_ms.saturating_sub(held.read_at_ms) >= relay_held_at_most_ms
+            });
+        let mut decision = if superseded || held_too_long {
             refuse(state, consent, &held).await
         } else {
             decide(
@@ -832,6 +904,11 @@ async fn drain(
         {
             decision = refuse(state, consent, &held).await;
         }
+        if let (Decision::Wait { .. }, Some(_)) = (&decision, &relayed_to)
+            && relays_held >= MAX_HELD_RELAYS
+        {
+            decision = refuse(state, consent, &held).await;
+        }
         match decision {
             Decision::Settle(outcome) => {
                 match outcome {
@@ -845,6 +922,9 @@ async fn drain(
             }
             Decision::Wait { recipient, until } => {
                 next = Some(next.map_or(until, |next| next.min(until)));
+                if relayed_to.is_some() {
+                    relays_held += 1;
+                }
                 if let Some(recipient) = recipient {
                     *held_for.entry(recipient.clone()).or_default() += 1;
                     waiting.entry(recipient).or_insert(until);
@@ -943,34 +1023,24 @@ impl RemoteOutboxes for SshOutboxes {
         consent: &'a ClientLinkConsentV1,
     ) -> Boxed<'a, Result<Box<dyn RemoteOutbox>, LinkFailure>> {
         Box::pin(async move {
-            let config = RuntimeConfig::default();
-            let selected = selected_profile(home, &config, Some(&consent.profile_id))
-                .map_err(|_| LinkFailure::Unreachable)?;
-            // Only where the consent was given for: the host, port and user,
-            // the endpoint dialed there, the backend expected, the key pinned.
-            if !super::pointed(&selected)
-                .is_some_and(|(destination, pin)| consent.holds_for(&destination, &pin))
-            {
-                return Err(LinkFailure::Moved);
-            }
-            let required = required_capabilities(&selected, CLIENT_OUTBOX_CAPABILITY_V1)
-                .map_err(|_| LinkFailure::Unsupported)?;
-            let deadline = Instant::now()
-                + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
-            let connection = PersistentConnection::connect(&selected, &config, deadline)
-                .await
-                .map_err(|_| LinkFailure::Unreachable)?;
-            Ok(Box::new(SshOutbox {
-                selected,
-                required,
-                connection,
-                released: false,
-            }) as Box<dyn RemoteOutbox>)
+            let link = ProfileLink::open(
+                home,
+                &consent.profile_id,
+                |destination, pin| consent.holds_for(destination, pin),
+                CLIENT_OUTBOX_CAPABILITY_V1,
+            )
+            .await?;
+            Ok(Box::new(SshOutbox(link)) as Box<dyn RemoteOutbox>)
         })
     }
 }
 
-struct SshOutbox {
+struct SshOutbox(ProfileLink);
+
+/// One connection to a remote backend over its profile's SSH, through
+/// `dure-backend-client`: what a link reads an outbox over, and what a
+/// relay is delivered over.
+pub(crate) struct ProfileLink {
     selected: SelectedProfile,
     required: Vec<&'static str>,
     connection: PersistentConnection,
@@ -981,9 +1051,41 @@ struct SshOutbox {
 /// How much longer than its wait a read may take to come back.
 const READ_SLACK: Duration = Duration::from_secs(15);
 
-impl SshOutbox {
+impl ProfileLink {
+    /// Connects to the backend `profile_id` reaches, reading the profile
+    /// again: only while it points where `holds` says, and lists
+    /// `capability`.
+    pub(crate) async fn open(
+        home: &Path,
+        profile_id: &str,
+        holds: impl FnOnce(&ClientLinkDestinationV1, &str) -> bool,
+        capability: &'static str,
+    ) -> Result<Self, LinkFailure> {
+        let config = RuntimeConfig::default();
+        let selected = selected_profile(home, &config, Some(profile_id))
+            .map_err(|_| LinkFailure::Unreachable)?;
+        // Only where the consent was given for: the host, port and user, the
+        // endpoint dialed there, the backend expected, the key pinned.
+        if !super::pointed(&selected).is_some_and(|(destination, pin)| holds(&destination, &pin)) {
+            return Err(LinkFailure::Moved);
+        }
+        let required =
+            required_capabilities(&selected, capability).map_err(|_| LinkFailure::Unsupported)?;
+        let deadline =
+            Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
+        let connection = PersistentConnection::connect(&selected, &config, deadline)
+            .await
+            .map_err(|_| LinkFailure::Unreachable)?;
+        Ok(Self {
+            selected,
+            required,
+            connection,
+            released: false,
+        })
+    }
+
     /// One request on the connection and the result its answer carries.
-    async fn exchange(
+    pub(crate) async fn exchange(
         &mut self,
         operation: &str,
         body: &impl Serialize,
@@ -1023,6 +1125,7 @@ impl RemoteOutbox for SshOutbox {
     ) -> Boxed<'a, Result<ClientOutboxPageV1, LinkFailure>> {
         Box::pin(async move {
             let result = self
+                .0
                 .exchange(
                     "client_outbox.read",
                     request,
@@ -1039,6 +1142,7 @@ impl RemoteOutbox for SshOutbox {
     ) -> Boxed<'a, Result<(), LinkFailure>> {
         Box::pin(async move {
             let result = self
+                .0
                 .exchange("client_outbox.settle", request, Duration::ZERO)
                 .await?;
             serde_json::from_value::<SettledV1>(result)

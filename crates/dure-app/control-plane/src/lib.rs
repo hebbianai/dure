@@ -764,6 +764,7 @@ struct ServiceState {
     /// The links to the remote backends this computer consented to.
     client_links: Arc<client_link::Links>,
     remote_outboxes: Arc<dyn client_link::RemoteOutboxes>,
+    remote_inboxes: Arc<dyn client_link::RemoteInboxes>,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -4062,6 +4063,19 @@ async fn dispatch_authorized(
         | client_link::RECORD_RUN
         | client_link::RUNS
         | client_link::CLIENT => {
+            boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
+        }
+        // Only for a client that asked for relays by name: one that checked
+        // this backend's profile lists them (#1799).
+        client_link::RELAY_DELIVER => {
+            if !request
+                .expected
+                .required_capabilities
+                .iter()
+                .any(|capability| capability == dure_app::CLIENT_LINK_RELAY_CAPABILITY_V1)
+            {
+                return Err("backend_expectation_mismatch".into());
+            }
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
         client_outbox::SEND

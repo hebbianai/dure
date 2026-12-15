@@ -78,9 +78,10 @@ mod deliver;
 mod introduce;
 mod link;
 mod message;
-#[cfg(test)]
-pub(crate) use budget::Budgets;
+mod relay;
 pub(crate) use budget::Rates;
+#[cfg(test)]
+pub(crate) use budget::{Budgets, Rate};
 pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
 #[cfg(test)]
@@ -91,6 +92,9 @@ pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
 #[cfg(test)]
 pub(crate) use message::{EntryKey, Kind, frame, sender_label};
+#[cfg(test)]
+pub(crate) use relay::Relayed;
+pub(crate) use relay::{RELAY_DELIVER, RemoteInboxes, SshInboxes};
 
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
@@ -664,6 +668,7 @@ pub(crate) async fn invoke(
             ConsentAsking::Terminal => Err(WIRE.request_invalid()),
         },
         RELAY_PUT => put_relay(state, WIRE.parse(body)?).await,
+        RELAY_DELIVER => relay::take(state, WIRE.parse(body)?).await,
         RELAY_REMOVE => {
             let request: ClientLinkRelayRemoveV1 = WIRE.parse(body)?;
             request
@@ -1346,12 +1351,24 @@ async fn withdraw(
     state: &ServiceState,
     what: Withdrawal<'_>,
 ) -> Result<Withdrawn, BackendDispatchError> {
-    if let Withdrawal::Profile(profile_id) = what {
-        // Once this returns, nothing is being delivered under the consent,
-        // and nothing will be. Nothing is delivered under a relay consent
-        // yet.
-        state.client_links.close_gates(Some(&[profile_id])).await;
-    }
+    // Its gate stays closed until the store has changed: once this returns,
+    // nothing is being delivered or relayed under the consent, and nothing
+    // will be. A relay holds both profiles' gates and its own.
+    let gate = match what {
+        Withdrawal::Profile(profile_id) => profile_id.to_owned(),
+        Withdrawal::Relay { from, to } => link::relay_gate_key(from, to),
+    };
+    state
+        .client_links
+        .close_gates_while(&[&gate], withdraw_closed(state, what))
+        .await
+}
+
+/// [`withdraw`], once its gate is closed.
+async fn withdraw_closed(
+    state: &ServiceState,
+    what: Withdrawal<'_>,
+) -> Result<Withdrawn, BackendDispatchError> {
     let had = what.had(&state.store).await?;
     let keys = &state.consent_keys;
     let stopped = Withdrawn {
@@ -1534,6 +1551,28 @@ pub(crate) async fn try_holding_consents(
         .into_iter()
         .filter(|consent| honours(state, Some(&key), consent))
         .collect())
+}
+
+/// The relay consent from `from` to `to` that this backend honours now,
+/// beside both profiles' own consents, or `None`. `Err` when the key or the
+/// store can't be read now: then it isn't known to have stopped holding.
+pub(crate) async fn holding_relay(
+    state: &ServiceState,
+    from: &str,
+    to: &str,
+) -> Result<Option<ClientLinkRelayConsentV1>, ()> {
+    let Some(key) = read_key(&state.consent_keys).await.map_err(|_| ())? else {
+        return Ok(None);
+    };
+    let consents = state.store.client_link_consents().await.map_err(|_| ())?;
+    let relays = state
+        .store
+        .client_link_relay_consents()
+        .await
+        .map_err(|_| ())?;
+    Ok(relays.into_iter().find(|relay| {
+        relay.is_pair(from, to) && honours_relay(state, Some(&key), relay, &consents)
+    }))
 }
 
 /// Where an SSH profile points now and the digest of the host-key material

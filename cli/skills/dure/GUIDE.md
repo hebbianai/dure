@@ -410,6 +410,11 @@ agent started it, and the message arrives as untrusted text. If you run
 there, `dure send --to-client --parent TEXT` reaches the agent that started
 you. Put what it needs in your answer too: a child result quotes its first
 paragraph, and `dure runs response` prints the rest.
+`dure send --to-client --via PROFILE AGENT_ID TEXT` asks that computer to
+relay the message to the agent with that Agent ID on another of its backends,
+PROFILE being the computer's name for it. The computer passes it on only while
+its person allows relays from this backend to that one; otherwise it reports
+the message not delivered, or unsupported.
 
 ## Choose a Run account
 
