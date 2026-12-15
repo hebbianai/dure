@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	focusWorkListRow,
 	workListIn,
+	workListLevel,
 	workListRowKey,
 } from "@/lib/work/workListFocus";
 
@@ -83,5 +84,20 @@ describe("workListRowKey", () => {
 		expect(workListRowKey(label)).toBe("shell:ws:s");
 		expect(workListRowKey(document.body)).toBeUndefined();
 		expect(workListRowKey(null)).toBeUndefined();
+	});
+});
+
+describe("workListLevel", () => {
+	it("reads the level of the line that holds an element, 0 outside any", () => {
+		document.body.innerHTML = `
+			<ul data-slot="work-list">
+				<li data-work-list-level="0"><button data-agent-row-key="lead">Lead</button></li>
+				<li data-work-list-level="2"><button data-agent-row-key="deep"><span>Deep</span></button></li>
+			</ul>`;
+		expect(workListLevel(document.querySelector("span") as Element)).toBe(2);
+		expect(
+			workListLevel(document.querySelector('[data-agent-row-key="lead"]') as Element),
+		).toBe(0);
+		expect(workListLevel(document.body)).toBe(0);
 	});
 });

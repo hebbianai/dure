@@ -5,6 +5,7 @@ import { homeDir, readFile } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import { workListLevel } from "@/lib/work/workListFocus";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
@@ -322,8 +323,11 @@ function foldSummary(fold: OpenFold): HTMLElement | undefined {
 
 function facts() {
 	const list = document.querySelector('[data-slot="work-list"]');
-	const folds = Array.from(list?.querySelectorAll("details") ?? []).map(
-		(fold) => ({
+	// A group's own folds, at its top level; a lead folds its idle and ended
+	// agents under its row too.
+	const folds = Array.from(list?.querySelectorAll("details") ?? [])
+		.filter((fold) => workListLevel(fold) === 0)
+		.map((fold) => ({
 			label: fold.querySelector("summary")?.textContent?.trim() ?? "",
 			open: fold.open,
 			section: fold
@@ -333,13 +337,13 @@ function facts() {
 			rows: Array.from(
 				fold.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
 			).map((row) => row.dataset.agentRowKey),
-		}),
-	);
+		}));
 	const rows = Array.from(
 		list?.querySelectorAll<HTMLElement>("[data-agent-row-key]") ?? [],
 	).map((row) => ({
 		key: row.dataset.agentRowKey,
 		folded: Boolean(row.closest("details")),
+		level: workListLevel(row),
 		visible: row.getClientRects().length > 0,
 	}));
 	return {

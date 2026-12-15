@@ -10,6 +10,7 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { createHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneShellTerminal";
+import { workListLevel } from "@/lib/work/workListFocus";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
@@ -361,6 +362,8 @@ function facts() {
 	).map((row) => ({
 		key: row.dataset.agentRowKey,
 		folded: Boolean(row.closest("details:not([open])")),
+		// 0 at its group's top level; a row under an open lead is deeper.
+		level: workListLevel(row),
 		picked: row.hasAttribute("data-picked"),
 		run: row.dataset.picked,
 		selected: row.getAttribute("aria-current") === "true",

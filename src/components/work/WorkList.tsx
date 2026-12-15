@@ -11,6 +11,7 @@ import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
 import {
 	type AgentListRowVariant,
 	AgentRow,
+	type AgentRowManagedFold,
 } from "@/components/agents/AgentRow";
 import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import {
@@ -44,19 +45,37 @@ import {
 } from "@/lib/ui/rowPicks";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
-import { focusWorkListRow, workListRowKey } from "@/lib/work/workListFocus";
+import {
+	focusWorkListRow,
+	WORK_LIST_LEVEL_ATTRIBUTE,
+	workListRowKey,
+} from "@/lib/work/workListFocus";
 import {
 	type WorkDepth,
+	type WorkListBranch,
 	type WorkListFold,
 	type WorkListFoldKind,
 	type WorkListRow,
+	workBranchLines,
 	workListDrawnRows,
 	workListFoldKeys,
+	workListManagers,
+	workRowOpen,
 } from "@/lib/work/workViewList";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 
-/** How far one level of nesting indents a row under its manager. */
+/** How far one level of nesting indents a row under its manager, and a
+ * fold under the manager that holds it. */
 const LEVEL_INDENT_PX = 12;
+
+/** What a line of the list (a row, or a fold) carries for its level: its
+ * indent, and the level itself for whoever reads the list (workListLevel). */
+function levelProps(level: number) {
+	return {
+		[WORK_LIST_LEVEL_ATTRIBUTE]: level,
+		style: level > 0 ? { paddingLeft: level * LEVEL_INDENT_PX } : undefined,
+	};
+}
 
 /** What each fold is called. Idle and finished work stay quiet, at the group
  * heading's tone; today's results read like the rows. */
@@ -69,11 +88,14 @@ const FOLD_LOOK: Readonly<
 };
 
 /** The Work view's list: every agent in every project and on every backend,
- * what needs a person at any depth with its path, each group's idle and ended
- * agents and today's results, folded. Selecting a row only changes the
+ * what needs a person at any depth with its path, each group's trees with
+ * their idle and ended agents folded, and today's results, folded. A row
+ * that manages agents opens to them by its chevron, or by Right and Left
+ * while it is selected or focused. Selecting a row only changes the
  * selection: it mounts no terminal, opens no pane and acknowledges nothing.
  * Cmd/Ctrl- and Shift-click pick rows to move together, and Esc lets them go.
- * While the pointer or focus is in the list its arrangement holds still. */
+ * While the pointer or focus is in the list its arrangement holds still; what
+ * the person opens or closes shows at once. */
 export function WorkList({ className }: { className?: string }) {
 	const view = useWorkView();
 	const { value: list, region, presence } = useHeldWhilePresent(view.list);
@@ -84,15 +106,20 @@ export function WorkList({ className }: { className?: string }) {
 	const keepPicksWithin = useWorkViewStore((state) => state.keepPicksWithin);
 	const clearPicks = useWorkViewStore((state) => state.clearPicks);
 	const openFolds = useWorkViewStore((state) => state.openFolds);
+	const managerRowsOpen = useWorkViewStore((state) => state.managerRowsOpen);
+	const setManagerRowOpen = useWorkViewStore((state) => state.setManagerRowOpen);
 	const grouping = useWorkViewStore((state) => state.grouping);
 	const scroller = useRef<HTMLDivElement>(null);
 	const empty = list.groups.length === 0;
-	const listFolds = workListFoldKeys(list);
+	const listed = useMemo<WorkListListed>(
+		() => ({ folds: workListFoldKeys(list), managers: workListManagers(list) }),
+		[list],
+	);
 	// The rows on screen as drawn, a row shown twice at each place, and each
 	// row once for keyboard movement.
 	const drawnRows = useMemo(
-		() => workListDrawnRows(list, openFolds),
-		[list, openFolds],
+		() => workListDrawnRows(list, { folds: openFolds, managers: managerRowsOpen }),
+		[list, openFolds, managerRowsOpen],
 	);
 	const drawn = useMemo(() => drawnRows.map((row) => row.key), [drawnRows]);
 	const order = useMemo(() => [...new Set(drawn)], [drawn]);
@@ -110,11 +137,12 @@ export function WorkList({ className }: { className?: string }) {
 		onClick,
 		onMoved: clearPicks,
 	};
-	const rows = (listed: readonly WorkListRow[], headingProject?: string) => (
-		<WorkRows
-			rows={listed}
+	const lines = (branch: WorkListBranch, headingProject?: string) => (
+		<WorkLines
+			branch={branch}
 			view={view}
 			selection={selection}
+			listed={listed}
 			headingProject={headingProject}
 		/>
 	);
@@ -137,6 +165,16 @@ export function WorkList({ className }: { className?: string }) {
 		// From the focused row, which a closed column hands focus back to with
 		// nothing selected; otherwise from the selection.
 		const from = workListRowKey(event.target) ?? selected;
+		// Right opens a managing row and Left closes it, as a tree's do.
+		const manager = from === null ? undefined : listed.managers.get(from);
+		if (manager && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+			const open = event.key === "ArrowRight";
+			event.preventDefault();
+			if (workRowOpen(manager, managerRowsOpen) !== open) {
+				setManagerRowOpen(manager.key, open, listed.managers);
+			}
+			return;
+		}
 		const index = from === null ? -1 : order.indexOf(from);
 		const next =
 			event.key === "ArrowDown"
@@ -189,7 +227,7 @@ export function WorkList({ className }: { className?: string }) {
 					>
 						{list.needsYou.length > 0 && (
 							<WorkSection heading={t("agents.nextUp.needsYou")}>
-								{rows(list.needsYou)}
+								{lines({ rows: list.needsYou, folds: [] })}
 							</WorkSection>
 						)}
 						{list.groups.map((group) => {
@@ -206,18 +244,11 @@ export function WorkList({ className }: { className?: string }) {
 											: (group.projectName ?? t("work.list.noProject"))
 									}
 								>
-									{rows(group.rows, project)}
-									{group.folds.map((fold) => (
-										<WorkFold key={fold.key} fold={fold} listFolds={listFolds}>
-											{rows(fold.rows, project)}
-										</WorkFold>
-									))}
+									{lines(group, project)}
 								</WorkSection>
 							);
 						})}
-						<WorkFold fold={list.resultsToday} listFolds={listFolds}>
-							{rows(list.resultsToday.rows)}
-						</WorkFold>
+						{lines({ rows: [], folds: [list.resultsToday] })}
 					</div>
 				</SidebarScrollArea>
 			)}
@@ -290,10 +321,9 @@ function WorkSection({
 }
 
 /** A folded part of the list, labelled with how many rows it holds, open
- * while the person keeps it open; absent when it holds none. Its summary
- * stands as tall as a section heading, its chevron on the rows' dot column
- * and its label on their title column; the rows it reveals line up with the
- * rows above. */
+ * while the person keeps it open. Its summary stands as tall as a section
+ * heading, its chevron on the rows' dot column and its label on their title
+ * column; the rows it reveals line up with the rows above. */
 function WorkFold({
 	fold,
 	listFolds,
@@ -306,7 +336,6 @@ function WorkFold({
 }) {
 	const open = useWorkViewStore((state) => state.openFolds.includes(fold.key));
 	const setFoldOpen = useWorkViewStore((state) => state.setFoldOpen);
-	if (fold.rows.length === 0) return null;
 	const look = FOLD_LOOK[fold.kind];
 	return (
 		<Disclosure
@@ -335,34 +364,76 @@ interface WorkRowSelection {
 	readonly onMoved: () => void;
 }
 
-/** Rows in reading order; absent when there are none. */
-function WorkRows({
-	rows,
+/** Every fold and managing row the list has now: what is open is kept for
+ * these, and a choice saved for anything else is dropped. */
+interface WorkListListed {
+	readonly folds: readonly string[];
+	readonly managers: ReadonlyMap<string, WorkListRow>;
+}
+
+/** A branch's lines in reading order (workBranchLines): its rows, each open
+ * one followed by what it manages, then its folds, each holding its own
+ * lines. Absent when there are none. */
+function WorkLines({
+	branch,
 	view,
 	selection,
+	listed,
 	headingProject,
 }: {
-	rows: readonly WorkListRow[];
+	branch: WorkListBranch;
 	view: WorkView;
 	selection: WorkRowSelection;
+	listed: WorkListListed;
 	/** The project the rows' section heading names, if it names one. */
 	headingProject?: string;
 }) {
-	if (rows.length === 0) return null;
-	// The rows of one list follow each other: adjacent picks are one surface.
-	const runs = pickedRuns(rows, selection.picked);
+	const managerRowsOpen = useWorkViewStore((state) => state.managerRowsOpen);
+	const setManagerRowOpen = useWorkViewStore((state) => state.setManagerRowOpen);
+	const lines = useMemo(
+		() => workBranchLines(branch, managerRowsOpen),
+		[branch, managerRowsOpen],
+	);
+	if (lines.length === 0) return null;
+	// The rows of one list follow each other: adjacent picks at one level are
+	// one surface; a fold between them ends the run.
+	const runs = pickedRuns(
+		lines.map((line) => (line.kind === "row" ? line.row : null)),
+		selection.picked,
+	);
 	return (
 		<ul>
-			{rows.map((row) => (
-				<WorkRow
-					key={row.key}
-					row={row}
-					view={view}
-					selection={selection}
-					pickedRun={runs.get(row.key)}
-					headingProject={headingProject}
-				/>
-			))}
+			{lines.map((line) =>
+				line.kind === "row" ? (
+					<WorkRow
+						key={`row:${line.row.key}`}
+						row={line.row}
+						view={view}
+						selection={selection}
+						pickedRun={runs.get(line.row.key)}
+						headingProject={headingProject}
+						managedFold={
+							line.row.managed && {
+								open: line.open,
+								onOpenChange: (open) =>
+									setManagerRowOpen(line.row.key, open, listed.managers),
+							}
+						}
+					/>
+				) : (
+					<li key={`fold:${line.fold.key}`} {...levelProps(line.fold.level)}>
+						<WorkFold fold={line.fold} listFolds={listed.folds}>
+							<WorkLines
+								branch={{ rows: line.fold.rows, folds: [] }}
+								view={view}
+								selection={selection}
+								listed={listed}
+								headingProject={headingProject}
+							/>
+						</WorkFold>
+					</li>
+				),
+			)}
 		</ul>
 	);
 }
@@ -373,12 +444,14 @@ function WorkRow({
 	selection,
 	pickedRun,
 	headingProject,
+	managedFold,
 }: {
 	row: WorkListRow;
 	view: WorkView;
 	selection: WorkRowSelection;
 	pickedRun: PickedRun | undefined;
 	headingProject: string | undefined;
+	managedFold: AgentRowManagedFold | undefined;
 }) {
 	const shell = view.shells.get(row.key);
 	const selected = selection.selected === row.key;
@@ -386,12 +459,13 @@ function WorkRow({
 	const onSelect = (_key: string, event: MouseEvent) =>
 		selection.onClick(row, event);
 	return (
-		<li style={row.level > 0 ? { paddingLeft: row.level * LEVEL_INDENT_PX } : undefined}>
+		<li {...levelProps(row.level)}>
 			{shell ? (
 				<WorkShellRow
 					shell={shell}
 					selected={selected}
 					picked={pickedRun}
+					managedFold={managedFold}
 					onSelect={onSelect}
 				/>
 			) : (
@@ -404,6 +478,7 @@ function WorkRow({
 					selected={selected}
 					picks={selection.picked}
 					pickedRun={pickedRun}
+					managedFold={managedFold}
 					onSelect={onSelect}
 					onMoved={selection.onMoved}
 				/>
@@ -416,8 +491,9 @@ const NO_PICKS: ReadonlySet<string> = new Set();
 
 /** One Agent's row, reporting it the way every row does, with the Work
  * view's result window: a result since the start of the day. Under its
- * manager (Expand all, or a detail's managed list) the indentation or the
- * list shows the path, so the row names only the managers below that one,
+ * manager (an open row in the list, or a detail's managed list) the
+ * indentation or the list shows the path, so the row names only the managers
+ * below that one,
  * and the manager's project, or its section heading's, is not repeated.
  * Its context menu moves it under another agent or to the top level, and
  * when it is picked, every picked agent with it. */
@@ -431,6 +507,7 @@ export function WorkAgentRow({
 	picks = NO_PICKS,
 	pickedRun,
 	variant = "list",
+	managedFold,
 	onSelect,
 	onMoved,
 }: {
@@ -448,6 +525,8 @@ export function WorkAgentRow({
 	/** Where it sits among the picked rows next to it; absent unpicked. */
 	pickedRun?: PickedRun;
 	variant?: AgentListRowVariant;
+	/** Its chevron, in a list that opens a row to what it manages. */
+	managedFold?: AgentRowManagedFold;
 	onSelect?: (key: string, event: MouseEvent) => void;
 	/** After its menu moved agents. */
 	onMoved?: () => void;
@@ -475,6 +554,7 @@ export function WorkAgentRow({
 						variant={variant}
 						selected={selected}
 						picked={pickedRun}
+						managedFold={managedFold}
 						onSelect={onSelect}
 					/>
 				</div>
@@ -491,11 +571,13 @@ function WorkShellRow({
 	shell,
 	selected,
 	picked,
+	managedFold,
 	onSelect,
 }: {
 	shell: WorkShellEntry;
 	selected: boolean;
 	picked: PickedRun | undefined;
+	managedFold: AgentRowManagedFold | undefined;
 	onSelect: (key: string, event: MouseEvent) => void;
 }) {
 	const managed = useAgentManagedSummary(shell.key);
@@ -504,6 +586,7 @@ function WorkShellRow({
 			row={agentRowModel(workShellRowFacts(shell, managed))}
 			selected={selected}
 			picked={picked}
+			managedFold={managedFold}
 			onSelect={onSelect}
 		/>
 	);

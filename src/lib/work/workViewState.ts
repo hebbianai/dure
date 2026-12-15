@@ -1,7 +1,7 @@
 // The Work view's own presentation state: which row is selected, how deep
-// the list goes, whether it groups by project, which folds are open, whether
-// the details' managed agents are unfolded, and which agents are pinned as
-// columns beside the selection. It belongs to one window; the main window
+// the list goes, whether it groups by project, which folds and which
+// managers' rows are open, whether the details' managed agents are unfolded,
+// and which agents are pinned as columns beside the selection. It belongs to one window; the main window
 // keeps it across restarts. Nothing here records an answer or an
 // acknowledgement. The module imports no store, i18n or React.
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
@@ -20,8 +20,13 @@ export interface WorkViewState {
 	readonly depth: WorkDepth;
 	readonly grouping: WorkGrouping;
 	/** Keys of the folds the person opened (WorkListFold.key): today's
-	 * results, each group's ended agents. Every fold starts closed. */
+	 * results, each group's or manager's idle and ended agents. Every fold
+	 * starts closed. */
 	readonly openFolds: readonly string[];
+	/** The managers' rows the person opened (true) or closed (false) in the
+	 * list, by key; one they left alone opens by its depth's default
+	 * (WorkListManaged.openByDefault). Choosing a depth clears them. */
+	readonly managerRowsOpen: Readonly<Record<string, boolean>>;
 	/** Whether a detail's agents it manages are unfolded: one setting for the
 	 * selection's column and every pinned one. */
 	readonly managedOpen: boolean;
@@ -35,6 +40,7 @@ export const WORK_VIEW_DEFAULT: WorkViewState = {
 	depth: "top",
 	grouping: "project",
 	openFolds: [],
+	managerRowsOpen: {},
 	managedOpen: true,
 	pinned: [],
 };
@@ -49,6 +55,19 @@ function normalizeKeys(value: unknown): readonly string[] {
 		if (typeof key === "string" && key.length > 0) keys.add(key);
 	}
 	return [...keys];
+}
+
+/** Each key's saved open state, a key once. */
+function normalizeOpenStates(
+	value: unknown,
+): Readonly<Record<string, boolean>> {
+	const states = asRecord(value);
+	if (!states) return {};
+	const kept: Record<string, boolean> = {};
+	for (const [key, open] of Object.entries(states)) {
+		if (key.length > 0 && typeof open === "boolean") kept[key] = open;
+	}
+	return kept;
 }
 
 /** Builds before folds were keyed saved one flag for today's results. */
@@ -68,8 +87,9 @@ function normalizeWorkViewState(value: unknown): WorkViewState {
 		depth: state.depth === "all" ? "all" : "top",
 		grouping: state.grouping === "none" ? "none" : "project",
 		openFolds: normalizeOpenFolds(state),
-		// Absent in what builds before pins and the managed fold saved; older
-		// builds ignore both.
+		// Absent in what builds before pins, the managed fold and managers'
+		// rows saved; older builds ignore all three.
+		managerRowsOpen: normalizeOpenStates(state.managerRowsOpen),
 		managedOpen: state.managedOpen !== false,
 		pinned: normalizeKeys(state.pinned),
 	};
@@ -104,6 +124,23 @@ export function withFoldOpen(
 	const next = (open ? withKey : withoutKey)(openFolds, foldKey);
 	const kept = next.filter((key) => listFolds.includes(key));
 	return kept.length === next.length ? next : kept;
+}
+
+/** `managerRowsOpen` with the row of `key` opened or closed, keeping only the
+ * managers the list has now (`listManagers`): a choice for a row that no
+ * longer manages agents, or is gone, is forgotten. */
+export function withManagerRowOpen(
+	managerRowsOpen: Readonly<Record<string, boolean>>,
+	key: string,
+	open: boolean,
+	listManagers: Pick<ReadonlySet<string>, "has">,
+): Readonly<Record<string, boolean>> {
+	const next: Record<string, boolean> = {};
+	for (const [kept, state] of Object.entries(managerRowsOpen)) {
+		if (listManagers.has(kept)) next[kept] = state;
+	}
+	next[key] = open;
+	return next;
 }
 
 /** `pinned` with `agentId` moved one column left (-1) or right (1);

@@ -232,7 +232,10 @@ for (const theme of ["light", "dark"]) {
   const work = await receipt(`work-${theme}`);
   assert.equal(work.dark, theme === "dark", `work-${theme}: theme`);
   assert.equal(work.selected, lead.agentId);
-  const listed = work.rows.filter((row) => row.section !== work.needsYouHeading && !row.folded).map((row) => row.key);
+  // The project group's top level; a worker under its open lead stands a level in.
+  const listed = work.rows
+    .filter((row) => row.section !== work.needsYouHeading && !row.folded && row.level === 0)
+    .map((row) => row.key);
   assert.ok(listed.includes(lead.agentId), "Work lists the lead");
   if (stage === "before") {
     for (const id of agentIds) assert.ok(listed.includes(id), `before: ${id} is its own top-level row`);

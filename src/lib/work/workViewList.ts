@@ -9,7 +9,10 @@
 // never exclude an entry: without a manager this list shows it is a top-level
 // row in its project, without a project it is in the no-project group, and a
 // tree that ended or that has rested for over an hour is folded at the bottom
-// of its group, never left out. The module imports no store, i18n or React.
+// of its group, or under its manager, never left out. Each group is a tree:
+// a row that manages agents holds them, and opens to them where the person
+// opened it or by its depth's default. The module imports no store, i18n or
+// React.
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import {
 	TREE_FOLDS,
@@ -18,8 +21,9 @@ import {
 	treeFoldOf,
 } from "@/lib/agents/relations/endedFold";
 
-/** Top level lists only the agents with no manager, each summing up what it
- * manages on its own row; Expand all lists every agent under its manager. */
+/** How a manager's row opens when the person has not opened or closed it:
+ * Top level opens it while anything it manages is not folded away (see
+ * WorkListManaged), Expand all opens every one and folds nothing under it. */
 export type WorkDepth = "top" | "all";
 
 /** By project groups the list per project; otherwise it is one list. */
@@ -61,8 +65,9 @@ export interface WorkViewListFacts {
 	readonly grouping: WorkGrouping;
 }
 
-/** What a fold holds: a group's trees resting since over an hour ago, a
- * group's ended trees, or today's results below every group. */
+/** What a fold holds: the trees of a group, or of a manager, resting since
+ * over an hour ago, the ones in which every agent ended, or today's results
+ * below every group. */
 export type WorkListFoldKind = TreeFold | "resultsToday";
 
 /** A folded part of the list: its rows show only while the person has it
@@ -71,6 +76,8 @@ export interface WorkListFold {
 	/** The identity its open state is kept under. */
 	readonly key: string;
 	readonly kind: WorkListFoldKind;
+	/** The level its summary and its rows stand at. */
+	readonly level: number;
 	readonly rows: readonly WorkListRow[];
 }
 
@@ -87,20 +94,58 @@ export function workGroupKey(
 	return projectId === undefined ? "no-project" : `project:${projectId}`;
 }
 
-/** The key of one of a group's folds, such as `ended:project:<id>`. */
-export function workFoldKey(kind: TreeFold, groupKey: string): string {
-	return `${kind}:${groupKey}`;
+/** The identity of what the row with `key` manages, which its folds are
+ * keyed under, as a group's are under its key. */
+export function workManagedKey(key: string): string {
+	return `managed:${key}`;
 }
+
+/** The key of one of a branch's folds: a group's, such as
+ * `ended:project:<id>`, or a manager's, such as `idle:managed:<key>`. */
+export function workFoldKey(kind: TreeFold, branchKey: string): string {
+	return `${kind}:${branchKey}`;
+}
+
+/** How many steps a row is indented at most. Deeper rows stand at this
+ * level, so a deep tree never takes a narrow list's room for names, and
+ * their path names the managers that stand at it with them. */
+const WORK_LIST_MAX_LEVEL = 2;
 
 export interface WorkListRow {
 	readonly key: string;
-	/** Its display manager when the row sits under it (Expand all). */
+	/** The manager whose row it stands under: its own, or for a row deeper
+	 * than WORK_LIST_MAX_LEVEL the nearest one a level to its left, so its
+	 * path names the managers between. Absent at the top of its list. */
 	readonly under?: string;
-	/** How far below the group's top level the row sits; 0 for a root. */
+	/** How many steps it is indented: how far below its group's top level it
+	 * sits, up to WORK_LIST_MAX_LEVEL; 0 for a root. */
 	readonly level: number;
+	/** What it manages, on a row that manages agents. */
+	readonly managed?: WorkListManaged;
 }
 
-interface WorkListGroup {
+/** One level of a tree: the trees open at it, then its folds (Idle, then
+ * Ended), each holding whole trees in which everything is done with. */
+export interface WorkListBranch {
+	readonly rows: readonly WorkListRow[];
+	readonly folds: readonly WorkListFold[];
+}
+
+/** What a manager's row holds: the agents it manages directly, each with
+ * what it manages in turn. Under Top level, those whose whole tree is done
+ * with (the shared fold rule: ended, or rested for over an hour, and no
+ * news) fold into the row's own Idle and Ended; under Expand all every one
+ * is a row. */
+interface WorkListManaged extends WorkListBranch {
+	/** Whether the row opens while the person has not opened or closed it.
+	 * Top level opens it while anything it manages is not done with: it
+	 * works, waits, needs a person or has a result today; once all of it
+	 * rested for over an hour or ended, it stays closed. Expand all opens
+	 * every one. */
+	readonly openByDefault: boolean;
+}
+
+interface WorkListGroup extends WorkListBranch {
 	/** The group's identity in the list. */
 	readonly key: string;
 	/** The project the group's top-level agents belong to; absent for the
@@ -108,60 +153,163 @@ interface WorkListGroup {
 	 * without grouping. */
 	readonly projectId?: string;
 	readonly projectName?: string;
-	readonly rows: readonly WorkListRow[];
-	/** Below its rows: the trees resting since over an hour ago, most recently
-	 * come to rest first, then the trees in which every agent ended. A
-	 * tree with anything needing a person or with a result today stays in
-	 * `rows`. */
-	readonly folds: readonly WorkListFold[];
 }
 
 export interface WorkViewList {
 	/** Everything a person is needed for, at any depth; each row's path names
 	 * its managers. */
 	readonly needsYou: readonly WorkListRow[];
+	/** Each group's trees, its folds below its rows: the trees resting since
+	 * over an hour ago, most recently come to rest first, then the trees in
+	 * which every agent ended. A tree with anything needing a person or with
+	 * a result today stays open. */
 	readonly groups: readonly WorkListGroup[];
 	/** Results since the start of the day, folded. An entry that needs a
 	 * person is listed there instead. */
 	readonly resultsToday: WorkListFold;
 }
 
-/** The latest of a tree's times; absent when it has none. */
-function latestOf(
-	tree: readonly string[],
-	times: ReadonlyMap<string, number>,
-): number | undefined {
-	let latest: number | undefined;
-	for (const key of tree) {
-		const at = times.get(key);
-		if (at !== undefined && (latest === undefined || at > latest)) latest = at;
-	}
-	return latest;
+/** Where an entry's row stands in its tree. */
+interface WorkListPlace {
+	readonly key: string;
+	/** How far below its group's top level it sits. */
+	readonly depth: number;
+	readonly under?: string;
+	/** What it manages, in start order. */
+	readonly children: readonly string[];
 }
 
-/** One entry's subtree below its own row, depth first in start order. */
-function subtreeRows(
-	relations: AgentRelations,
-	root: string,
-): WorkListRow[] {
-	const rows: WorkListRow[] = [];
-	const stack: WorkListRow[] = [...relations.managedBy(root)]
-		.reverse()
-		.map((key) => ({ key, under: root, level: 1 }));
-	// The relation owner already broke every cycle, so this is a forest; the
-	// guard only keeps a malformed one from looping.
-	const seen = new Set<string>([root]);
-	while (stack.length > 0) {
-		const row = stack.pop() as WorkListRow;
-		if (seen.has(row.key)) continue;
-		seen.add(row.key);
-		rows.push(row);
-		const children = relations.managedBy(row.key);
-		for (let index = children.length - 1; index >= 0; index -= 1) {
-			stack.push({ key: children[index], under: row.key, level: row.level + 1 });
-		}
+/** Each entry's place, top down from `roots`, each once and every manager
+ * before what it manages. The relation owner already broke every cycle, so
+ * this is a forest; the guard only keeps a malformed one from looping. No
+ * recursion, so depth is unbounded. */
+function workListPlaces(
+	roots: readonly string[],
+	relations: Pick<AgentRelations, "managedBy">,
+): readonly WorkListPlace[] {
+	const places: WorkListPlace[] = [];
+	const seen = new Set<string>();
+	const visit = (key: string, depth: number, under?: string) => {
+		if (seen.has(key)) return false;
+		seen.add(key);
+		places.push({ key, depth, under, children: [] });
+		return true;
+	};
+	for (const key of roots) visit(key, 0);
+	for (let index = 0; index < places.length; index += 1) {
+		const place = places[index];
+		const depth = place.depth + 1;
+		// Deeper than the last indented level, a row stands under the manager
+		// its own manager stands under.
+		const under = depth <= WORK_LIST_MAX_LEVEL ? place.key : place.under;
+		const children = relations
+			.managedBy(place.key)
+			.filter((child) => visit(child, depth, under));
+		places[index] = { ...place, children };
 	}
-	return rows;
+	return places;
+}
+
+/** The fold a whole tree goes in; absent while it stays open. */
+type WorkTreeFoldOf = (key: string) => TreeFold | undefined;
+
+/** Under Expand all, what a row manages never folds. */
+const NEVER_FOLDS: WorkTreeFoldOf = () => undefined;
+
+interface WorkListTreeFacts {
+	readonly relations: Pick<AgentRelations, "managedBy">;
+	readonly depth: WorkDepth;
+	/** The shared fold rule (endedFold.ts): absent while any of the tree is
+	 * not done with. */
+	readonly foldOf: WorkTreeFoldOf;
+	/** When each idle entry came to rest. */
+	readonly restingSince: ReadonlyMap<string, number>;
+}
+
+/** Sibling trees as a branch at `level`, keyed under `branchKey`: the trees
+ * `foldOf` leaves open, then its Idle and Ended folds. */
+type WorkBranchOf = (
+	keys: readonly string[],
+	branchKey: string,
+	level: number,
+	foldOf: WorkTreeFoldOf,
+) => WorkListBranch;
+
+/** The rows of the trees from `roots`, built bottom up, each holding what it
+ * manages: under Top level folded by the shared rule, as a group folds its
+ * trees, under Expand all every one a row. Returns what makes a branch of
+ * some of them, such as a group's roots. */
+function workListTrees(
+	roots: readonly string[],
+	facts: WorkListTreeFacts,
+): WorkBranchOf {
+	const rows = new Map<string, WorkListRow>();
+	// The latest rest in each tree, which orders an Idle fold.
+	const latestRest = new Map<string, number>();
+	const rowOf = (key: string) => rows.get(key) as WorkListRow;
+	const branch: WorkBranchOf = (keys, branchKey, level, foldOf) => {
+		const open: string[] = [];
+		const folded: Record<TreeFold, string[]> = { idle: [], ended: [] };
+		for (const key of keys) {
+			const kind = foldOf(key);
+			(kind === undefined ? open : folded[kind]).push(key);
+		}
+		// Idle trees by when they last came to rest, so the longest at rest is
+		// last. Every idle tree has an entry with a rest time (a shell without
+		// a provider is listed only for what it started); ended trees keep
+		// start order.
+		folded.idle.sort(
+			(left, right) =>
+				(latestRest.get(right) ?? 0) - (latestRest.get(left) ?? 0),
+		);
+		return {
+			rows: open.map(rowOf),
+			folds: TREE_FOLDS.map((kind) => ({
+				key: workFoldKey(kind, branchKey),
+				kind,
+				level,
+				rows: folded[kind].map(rowOf),
+			})),
+		};
+	};
+	const top = facts.depth === "top";
+	const managedFoldOf = top ? facts.foldOf : NEVER_FOLDS;
+	const levelOf = (depth: number) => Math.min(depth, WORK_LIST_MAX_LEVEL);
+	const places = workListPlaces(roots, facts.relations);
+	for (let index = places.length - 1; index >= 0; index -= 1) {
+		const { key, depth, under, children } = places[index];
+		let latest = facts.restingSince.get(key);
+		for (const child of children) {
+			const at = latestRest.get(child);
+			if (at !== undefined && (latest === undefined || at > latest)) {
+				latest = at;
+			}
+		}
+		if (latest !== undefined) latestRest.set(key, latest);
+		const managed =
+			children.length === 0
+				? undefined
+				: branch(
+						children,
+						workManagedKey(key),
+						levelOf(depth + 1),
+						managedFoldOf,
+					);
+		rows.set(key, {
+			key,
+			...(under === undefined ? {} : { under }),
+			level: levelOf(depth),
+			...(managed
+				? {
+						managed: {
+							...managed,
+							openByDefault: !top || managed.rows.length > 0,
+						},
+					}
+				: {}),
+		});
+	}
+	return branch;
 }
 
 export function workViewList(facts: WorkViewListFacts): WorkViewList {
@@ -198,49 +346,22 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		idle: new Set([...restingSince.keys(), ...stateless]),
 		news: new Set([...waiting, ...facts.resultsToday]),
 	};
-	const rowsFor = (keys: readonly string[]): WorkListRow[] =>
-		keys.flatMap((key) => [
-			{ key, level: 0 },
-			...(facts.depth === "all" ? subtreeRows(facts.relations, key) : []),
-		]);
+
+	const foldOf: WorkTreeFoldOf = (key) =>
+		treeFoldOf(facts.relations, key, foldSets);
+	const branch = workListTrees(roots, {
+		relations: facts.relations,
+		depth: facts.depth,
+		foldOf,
+		restingSince,
+	});
 	const group = (
 		identity: Pick<WorkListGroup, "key" | "projectId" | "projectName">,
 		keys: readonly string[],
-	): WorkListGroup => {
-		const open: string[] = [];
-		const folded: Record<TreeFold, { key: string; restingSince?: number }[]> = {
-			idle: [],
-			ended: [],
-		};
-		for (const key of keys) {
-			const kind = treeFoldOf(facts.relations, key, foldSets);
-			if (kind === undefined) open.push(key);
-			else if (kind === "ended") folded.ended.push({ key });
-			else {
-				const tree = [
-					key,
-					...subtreeRows(facts.relations, key).map((row) => row.key),
-				];
-				folded.idle.push({ key, restingSince: latestOf(tree, restingSince) });
-			}
-		}
-		// Idle trees by when they last came to rest, so the longest at rest
-		// is last. Every idle tree has an entry with a rest time (a shell
-		// without a provider is listed only for what it started); ended trees
-		// keep start order.
-		folded.idle.sort(
-			(left, right) => (right.restingSince ?? 0) - (left.restingSince ?? 0),
-		);
-		return {
-			...identity,
-			rows: rowsFor(open),
-			folds: TREE_FOLDS.map((kind) => ({
-				key: workFoldKey(kind, identity.key),
-				kind,
-				rows: rowsFor(folded[kind].map((tree) => tree.key)),
-			})),
-		};
-	};
+	): WorkListGroup => ({
+		...identity,
+		...branch(keys, identity.key, 0, foldOf),
+	});
 
 	const groups: WorkListGroup[] = [];
 	if (facts.grouping === "none") {
@@ -284,6 +405,7 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		resultsToday: {
 			key: RESULTS_TODAY_FOLD_KEY,
 			kind: "resultsToday",
+			level: 0,
 			rows: facts.resultsToday
 				.filter((key) => listed.has(key) && !waiting.has(key))
 				.map((key) => ({ key, level: 0 })),
@@ -291,40 +413,135 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 	};
 }
 
-/** The keys of every fold the list has, empty or not. */
+/** Every branch of the list's trees: each group, then what each manager's
+ * row holds, wherever it stands. */
+function workListBranches(list: WorkViewList): readonly WorkListBranch[] {
+	const branches: WorkListBranch[] = [...list.groups];
+	for (let index = 0; index < branches.length; index += 1) {
+		const { rows, folds } = branches[index];
+		for (const row of [...rows, ...folds.flatMap((fold) => fold.rows)]) {
+			if (row.managed) branches.push(row.managed);
+		}
+	}
+	return branches;
+}
+
+/** The keys of every fold the list has, empty or not, under a manager's row
+ * as well as below a group. */
 export function workListFoldKeys(list: WorkViewList): readonly string[] {
 	return [
-		...list.groups.flatMap((group) => group.folds.map((fold) => fold.key)),
+		...workListBranches(list).flatMap((branch) =>
+			branch.folds.map((fold) => fold.key),
+		),
 		list.resultsToday.key,
 	];
 }
 
+/** Every row that manages agents, by its key, wherever it stands. */
+export function workListManagers(
+	list: WorkViewList,
+): ReadonlyMap<string, WorkListRow> {
+	const managers = new Map<string, WorkListRow>();
+	for (const { rows, folds } of workListBranches(list)) {
+		for (const row of [...rows, ...folds.flatMap((fold) => fold.rows)]) {
+			if (row.managed) managers.set(row.key, row);
+		}
+	}
+	return managers;
+}
+
+/** What the person opened and closed in the list. */
+export interface WorkListOpen {
+	/** The folds they opened (WorkListFold.key); every fold starts closed. */
+	readonly folds: readonly string[];
+	/** Each manager's row they opened (true) or closed (false), by its key;
+	 * one they left alone opens by its default. */
+	readonly managers: Readonly<Record<string, boolean>>;
+}
+
+/** Whether a row shows what it manages: as the person left it, otherwise by
+ * its default. A row that manages none is never open. */
+export function workRowOpen(
+	row: WorkListRow,
+	managers: WorkListOpen["managers"],
+): boolean {
+	return (
+		row.managed !== undefined &&
+		(managers[row.key] ?? row.managed.openByDefault)
+	);
+}
+
+/** One line a branch draws: a row, or a fold that holds rows of its own. */
+export type WorkListLine =
+	| {
+			readonly kind: "row";
+			readonly row: WorkListRow;
+			/** Whether it shows what it manages (workRowOpen). */
+			readonly open: boolean;
+	  }
+	| { readonly kind: "fold"; readonly fold: WorkListFold };
+
+/** The lines a branch draws in reading order: each row, followed while it is
+ * open by the lines of what it manages, then the branch's folds. A fold with
+ * no rows draws nothing. */
+export function workBranchLines(
+	branch: WorkListBranch,
+	managers: WorkListOpen["managers"],
+): readonly WorkListLine[] {
+	const lines: WorkListLine[] = [];
+	type Pending =
+		| { readonly kind: "row"; readonly row: WorkListRow }
+		| { readonly kind: "fold"; readonly fold: WorkListFold };
+	const pending = (at: WorkListBranch): Pending[] => [
+		...at.rows.map((row) => ({ kind: "row" as const, row })),
+		...at.folds
+			.filter((fold) => fold.rows.length > 0)
+			.map((fold) => ({ kind: "fold" as const, fold })),
+	];
+	const stack = pending(branch).reverse();
+	while (stack.length > 0) {
+		const next = stack.pop() as Pending;
+		if (next.kind === "fold") {
+			lines.push(next);
+			continue;
+		}
+		const open = workRowOpen(next.row, managers);
+		lines.push({ kind: "row", row: next.row, open });
+		if (open && next.row.managed) {
+			stack.push(...pending(next.row.managed).reverse());
+		}
+	}
+	return lines;
+}
+
 /** Every row the list draws, in reading order, a row shown twice (under
  * Needs you and again in its group) at each of its places: what a
- * Shift-click ranges over. A fold contributes its rows only while its key is
- * in `openFolds`. */
+ * Shift-click ranges over. A fold contributes its rows only while it is
+ * open, a manager's row what it manages only while it is open. */
 export function workListDrawnRows(
 	list: WorkViewList,
-	openFolds: readonly string[],
+	open: WorkListOpen,
 ): readonly WorkListRow[] {
-	const foldRows = (fold: WorkListFold) =>
-		openFolds.includes(fold.key) ? fold.rows : [];
+	const drawn = (branch: WorkListBranch): WorkListRow[] =>
+		workBranchLines(branch, open.managers).flatMap((line) =>
+			line.kind === "row"
+				? [line.row]
+				: open.folds.includes(line.fold.key)
+					? drawn({ rows: line.fold.rows, folds: [] })
+					: [],
+		);
 	return [
 		...list.needsYou,
-		...list.groups.flatMap((group) => [
-			...group.rows,
-			...group.folds.flatMap(foldRows),
-		]),
-		...foldRows(list.resultsToday),
+		...list.groups.flatMap(drawn),
+		...drawn({ rows: [], folds: [list.resultsToday] }),
 	];
 }
 
 /** Every row the list shows, in reading order and each once, for keyboard
- * movement. A fold contributes its rows only while its key is in
- * `openFolds`. */
+ * movement. */
 export function workListOrder(
 	list: WorkViewList,
-	openFolds: readonly string[],
+	open: WorkListOpen,
 ): readonly string[] {
-	return [...new Set(workListDrawnRows(list, openFolds).map((row) => row.key))];
+	return [...new Set(workListDrawnRows(list, open).map((row) => row.key))];
 }

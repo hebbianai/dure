@@ -5,14 +5,21 @@ import {
 } from "@/lib/agents/relations/agentRelations";
 import {
 	RESULTS_TODAY_FOLD_KEY,
+	type WorkListBranch,
 	type WorkListFold,
 	type WorkListFoldKind,
+	type WorkListOpen,
+	type WorkListRow,
 	type WorkViewList,
 	type WorkViewListFacts,
+	workBranchLines,
 	workFoldKey,
 	workGroupKey,
+	workListDrawnRows,
 	workListFoldKeys,
+	workListManagers,
 	workListOrder,
+	workManagedKey,
 	workViewList,
 } from "@/lib/work/workViewList";
 
@@ -54,9 +61,37 @@ const foldOf = (
 	kind: WorkListFoldKind,
 ) => group.folds.find((fold) => fold.kind === kind) as WorkListFold;
 const emptyFolds = (groupKey: string) => [
-	{ key: `idle:${groupKey}`, kind: "idle", rows: [] },
-	{ key: `ended:${groupKey}`, kind: "ended", rows: [] },
+	{ key: `idle:${groupKey}`, kind: "idle", level: 0, rows: [] },
+	{ key: `ended:${groupKey}`, kind: "ended", level: 0, rows: [] },
 ];
+const open = (
+	folds: readonly string[] = [],
+	managers: Record<string, boolean> = {},
+): WorkListOpen => ({ folds, managers });
+/** Where each row stands: its key, the manager it stands under and its
+ * level. */
+const placed = (rows: readonly WorkListRow[]) =>
+	rows.map(({ key, under, level }) => ({
+		key,
+		...(under === undefined ? {} : { under }),
+		level,
+	}));
+/** What a branch draws, a line each: a row's key, two spaces in per level,
+ * with ▾ or ▸ on a managing row as it is open or closed; a fold as its kind
+ * and how many rows it holds. */
+const drawn = (
+	branch: WorkListBranch,
+	managers: Record<string, boolean> = {},
+): string[] =>
+	workBranchLines(branch, managers).map((line) =>
+		line.kind === "row"
+			? `${"  ".repeat(line.row.level)}${line.row.key}${
+					line.row.managed ? (line.open ? " ▾" : " ▸") : ""
+				}`
+			: `${"  ".repeat(line.fold.level)}[${line.fold.kind} · ${line.fold.rows.length}]`,
+	);
+const idle = (...entries: [string, number][]) =>
+	entries.map(([key, restingSince]) => ({ key, restingSince }));
 
 describe("workViewList", () => {
 	it("lists every agent, whatever its backend, pane or project, in project groups", () => {
@@ -78,7 +113,7 @@ describe("workViewList", () => {
 		]);
 	});
 
-	it("puts each project's top-level agents first, their subtrees summed up on their own rows", () => {
+	it("puts each project's top-level agents first, each holding the agents it manages", () => {
 		const list = workViewList(
 			facts(
 				[
@@ -90,15 +125,11 @@ describe("workViewList", () => {
 				[edge("worker", "lead"), edge("api-worker", "lead")],
 			),
 		);
-		expect(list.groups).toEqual([
-			{
-				key: "project:p-app",
-				projectId: "p-app",
-				projectName: "app",
-				rows: [{ key: "lead", level: 0 }],
-				folds: emptyFolds("project:p-app"),
-			},
-		]);
+		expect(
+			list.groups.map((group) => [group.key, group.projectName, keys(group.rows)]),
+		).toEqual([["project:p-app", "app", ["lead"]]]);
+		expect(list.groups[0].folds).toEqual(emptyFolds("project:p-app"));
+		expect(drawn(list.groups[0])).toEqual(["lead ▾", "  worker", "  api-worker"]);
 	});
 
 	it("expands every subtree depth first, in start order", () => {
@@ -115,12 +146,30 @@ describe("workViewList", () => {
 				{ depth: "all" },
 			),
 		);
-		expect(list.groups[0].rows).toEqual([
+		expect(drawn(list.groups[0])).toEqual([
+			"a ▾",
+			"  b ▾",
+			"    c ▾",
+			"    e",
+			"  d",
+		]);
+	});
+
+	it("indents a row at most two levels, a deeper one standing under the manager a level to its left", () => {
+		const list = workViewList(
+			facts(
+				["a", "b", "c", "d", "e"].map((key) => ({ key, projectId: "p-app" })),
+				[edge("b", "a"), edge("c", "b"), edge("d", "c"), edge("e", "d")],
+				{ depth: "all" },
+			),
+		);
+		// d and e stand at c's level, under b, so their paths name c and c › d.
+		expect(placed(workListDrawnRows(list, open()))).toEqual([
 			{ key: "a", level: 0 },
 			{ key: "b", under: "a", level: 1 },
 			{ key: "c", under: "b", level: 2 },
-			{ key: "e", under: "c", level: 3 },
-			{ key: "d", under: "a", level: 1 },
+			{ key: "d", under: "b", level: 2 },
+			{ key: "e", under: "b", level: 2 },
 		]);
 	});
 
@@ -181,8 +230,11 @@ describe("workViewList", () => {
 		);
 		expect(list.resultsToday.key).toBe(RESULTS_TODAY_FOLD_KEY);
 		expect(keys(list.resultsToday.rows)).toEqual(["b"]);
-		expect(workListOrder(list, [])).toEqual(["a", "b"]);
-		expect(workListOrder(list, [RESULTS_TODAY_FOLD_KEY])).toEqual(["a", "b"]);
+		expect(workListOrder(list, open())).toEqual(["a", "b"]);
+		expect(workListOrder(list, open([RESULTS_TODAY_FOLD_KEY]))).toEqual([
+			"a",
+			"b",
+		]);
 	});
 
 	it("folds each group's ended trees at its bottom, and keeps the rest open", () => {
@@ -232,13 +284,14 @@ describe("workViewList", () => {
 			[],
 		);
 		// The grandchild ended too: the whole tree folds, its subtree with it.
-		expect(
-			foldOf(tree({ ended: ["lead", "worker", "helper"], depth: "all" }), "ended")
-				.rows,
-		).toEqual([
-			{ key: "lead", level: 0 },
-			{ key: "worker", under: "lead", level: 1 },
-			{ key: "helper", under: "worker", level: 2 },
+		const ended = foldOf(
+			tree({ ended: ["lead", "worker", "helper"], depth: "all" }),
+			"ended",
+		);
+		expect(drawn({ rows: ended.rows, folds: [] })).toEqual([
+			"lead ▾",
+			"  worker ▾",
+			"    helper",
 		]);
 		const allEnded = { ended: ["lead", "worker", "helper"] };
 		expect(keys(tree({ ...allEnded, needsYou: ["helper"] }).rows)).toEqual([
@@ -270,8 +323,8 @@ describe("workViewList", () => {
 			workFoldKey("ended", workGroupKey("project", "p-api")),
 			RESULTS_TODAY_FOLD_KEY,
 		]);
-		expect(workListOrder(list, [])).toEqual(["app-live", "api-live"]);
-		expect(workListOrder(list, [appFold])).toEqual([
+		expect(workListOrder(list, open())).toEqual(["app-live", "api-live"]);
+		expect(workListOrder(list, open([appFold]))).toEqual([
 			"app-live",
 			"app-done",
 			"api-live",
@@ -290,11 +343,7 @@ describe("workViewList", () => {
 				{ depth: "all" },
 			),
 		);
-		expect(keys(list.groups.flatMap((group) => group.rows)).sort()).toEqual([
-			"x",
-			"y",
-			"z",
-		]);
+		expect([...workListOrder(list, open())].sort()).toEqual(["x", "y", "z"]);
 	});
 
 	it("lists providers found in plain shell panes as top-level rows in their project", () => {
@@ -328,10 +377,15 @@ describe("workViewList", () => {
 		expect(top.groups.map((group) => [group.projectId, keys(group.rows)])).toEqual([
 			["p-app", [shell.key]],
 		]);
+		expect(drawn(top.groups[0])).toEqual([
+			`${shell.key} ▾`,
+			"  lead ▾",
+			"    worker",
+		]);
 		const all = workViewList(
 			facts(agents, [], { shells: [shell], relations, depth: "all" }),
 		);
-		expect(all.groups[0].rows).toEqual([
+		expect(placed(workListDrawnRows(all, open()))).toEqual([
 			{ key: shell.key, level: 0 },
 			{ key: "lead", under: shell.key, level: 1 },
 			{ key: "worker", under: "lead", level: 2 },
@@ -435,8 +489,6 @@ describe("workViewList", () => {
 					overrides,
 				),
 			).groups[0];
-		const idle = (...entries: [string, number][]) =>
-			entries.map(([key, restingSince]) => ({ key, restingSince }));
 		// The worker is still busy: its lead stays open.
 		expect(keys(tree({ idle: idle(["lead", 1], ["solo", 2]) }).rows)).toEqual([
 			"lead",
@@ -447,10 +499,11 @@ describe("workViewList", () => {
 			"lead",
 			"solo",
 		]);
-		expect(foldOf(tree({ idle: quiet, depth: "all" }), "idle").rows).toEqual([
-			{ key: "lead", level: 0 },
-			{ key: "worker", under: "lead", level: 1 },
-			{ key: "solo", level: 0 },
+		const idleTrees = foldOf(tree({ idle: quiet, depth: "all" }), "idle");
+		expect(drawn({ rows: idleTrees.rows, folds: [] })).toEqual([
+			"lead ▾",
+			"  worker",
+			"solo",
 		]);
 		// A worker that needs a person, or has a result today, keeps it open.
 		expect(keys(tree({ idle: quiet, needsYou: ["worker"] }).rows)).toEqual([
@@ -511,11 +564,133 @@ describe("workViewList", () => {
 		);
 		const idleFold = workFoldKey("idle", workGroupKey("project", "p-app"));
 		const endedFold = workFoldKey("ended", workGroupKey("project", "p-app"));
-		expect(workListOrder(list, [])).toEqual(["live"]);
-		expect(workListOrder(list, [endedFold, idleFold])).toEqual([
+		expect(workListOrder(list, open())).toEqual(["live"]);
+		expect(workListOrder(list, open([endedFold, idleFold]))).toEqual([
 			"live",
 			"quiet",
 			"done",
 		]);
+	});
+});
+
+describe("a managing row", () => {
+	// lead manages three workers; which of them works, rests or ended varies.
+	const team = (overrides: Partial<WorkViewListFacts> = {}) =>
+		workViewList(
+			facts(
+				["lead", "w1", "w2", "w3"].map((key) => ({ key, projectId: "p-app" })),
+				[edge("w1", "lead"), edge("w2", "lead"), edge("w3", "lead")],
+				overrides,
+			),
+		);
+	// Every worker rested for over an hour or ended; the lead itself works.
+	const allRested = { idle: idle(["w1", 1], ["w2", 2]), ended: ["w3"] };
+
+	it("opens by default while anything it manages works, waits, needs a person or has a result today", () => {
+		// w1 works (it has not rested for an hour): the lead opens, its rested
+		// and ended workers folded under it by the shared rule.
+		expect(drawn(team({ idle: idle(["w2", 2]), ended: ["w3"] }).groups[0])).toEqual([
+			"lead ▾",
+			"  w1",
+			"  [idle · 1]",
+			"  [ended · 1]",
+		]);
+		// Once every one rested or ended, it stays closed.
+		expect(drawn(team(allRested).groups[0])).toEqual(["lead ▸"]);
+		// A worker a person is needed for, or with a result today, is news.
+		expect(drawn(team({ ...allRested, needsYou: ["w1"] }).groups[0])).toEqual([
+			"lead ▾",
+			"  w1",
+			"  [idle · 1]",
+			"  [ended · 1]",
+		]);
+		expect(
+			drawn(team({ ...allRested, resultsToday: ["w3"] }).groups[0]),
+		).toEqual(["lead ▾", "  w3", "  [idle · 2]"]);
+	});
+
+	it("opens or closes as the person left it, whatever its default", () => {
+		const working = team({ idle: idle(["w2", 2]), ended: ["w3"] }).groups[0];
+		expect(drawn(working, { lead: false })).toEqual(["lead ▸"]);
+		expect(drawn(team(allRested).groups[0], { lead: true })).toEqual([
+			"lead ▾",
+			"  [idle · 2]",
+			"  [ended · 1]",
+		]);
+	});
+
+	it("keeps a disclosure of its own on a manager it manages, opening by its own team", () => {
+		const group = workViewList(
+			facts(
+				["lead", "sub", "leaf", "sub2", "leaf2"].map((key) => ({
+					key,
+					projectId: "p-app",
+				})),
+				[
+					edge("sub", "lead"),
+					edge("leaf", "sub"),
+					edge("sub2", "lead"),
+					edge("leaf2", "sub2"),
+				],
+				{ ended: ["leaf2"] },
+			),
+		).groups[0];
+		expect(drawn(group)).toEqual(["lead ▾", "  sub ▾", "    leaf", "  sub2 ▸"]);
+		expect(drawn(group, { sub: false, sub2: true })).toEqual([
+			"lead ▾",
+			"  sub ▸",
+			"  sub2 ▾",
+			"    [ended · 1]",
+		]);
+		// Closing the lead hides every row below it, open or not.
+		expect(drawn(group, { lead: false, sub2: true })).toEqual(["lead ▸"]);
+	});
+
+	it("opens every one under Expand all, with nothing folded under it, until the person closes it", () => {
+		const group = team({ ...allRested, depth: "all" }).groups[0];
+		expect(drawn(group)).toEqual(["lead ▾", "  w1", "  w2", "  w3"]);
+		expect(drawn(group, { lead: false })).toEqual(["lead ▸"]);
+	});
+
+	it("draws and moves through what it manages only while it is open, and its folds only while they are open", () => {
+		const list = team(allRested);
+		const idleFold = workFoldKey("idle", workManagedKey("lead"));
+		expect(workListOrder(list, open())).toEqual(["lead"]);
+		expect(workListOrder(list, open([], { lead: true }))).toEqual(["lead"]);
+		expect(workListOrder(list, open([idleFold], { lead: true }))).toEqual([
+			"lead",
+			"w2",
+			"w1",
+		]);
+		// An open fold under a closed row stays out of view.
+		expect(workListOrder(list, open([idleFold]))).toEqual(["lead"]);
+	});
+
+	it("lists every fold and managing row, wherever it stands", () => {
+		const list = workViewList(
+			facts(
+				["lead", "worker", "done-lead", "done-worker"].map((key) => ({
+					key,
+					projectId: "p-app",
+				})),
+				[edge("worker", "lead"), edge("done-worker", "done-lead")],
+				{ ended: ["done-lead", "done-worker"] },
+			),
+		);
+		const group = workGroupKey("project", "p-app");
+		expect(workListFoldKeys(list)).toEqual([
+			workFoldKey("idle", group),
+			workFoldKey("ended", group),
+			workFoldKey("idle", workManagedKey("lead")),
+			workFoldKey("ended", workManagedKey("lead")),
+			workFoldKey("idle", workManagedKey("done-lead")),
+			workFoldKey("ended", workManagedKey("done-lead")),
+			RESULTS_TODAY_FOLD_KEY,
+		]);
+		// done-lead stands in its group's Ended fold, closed by default.
+		expect([...workListManagers(list).keys()]).toEqual(["lead", "done-lead"]);
+		expect(
+			drawn({ rows: foldOf(list.groups[0], "ended").rows, folds: [] }),
+		).toEqual(["done-lead ▸"]);
 	});
 });

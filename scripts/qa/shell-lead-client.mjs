@@ -222,8 +222,11 @@ for (const theme of ["light", "dark"]) {
   assert.equal(work.dark, theme === "dark", `work-${theme}: theme`);
   assert.equal(work.selected, shellKey);
   // Needs you lists every agent that waits for a person, at any depth, with
-  // its path; the project group is where Top level shows who stands where.
-  const grouped = work.rows.filter((entry) => entry.section !== work.needsYouHeading && !entry.folded);
+  // its path; the project group's top level shows who stands where, and an
+  // open lead's agents stand a level in.
+  const grouped = work.rows.filter(
+    (entry) => entry.section !== work.needsYouHeading && !entry.folded && entry.level === 0,
+  );
   const listed = grouped.map((entry) => entry.key);
   assert.ok(listed.includes(shellKey), "Work lists the shell in its project");
   for (const id of agentIds) assert.ok(!listed.includes(id), "at Top level the workers sit under the shell, not beside it");

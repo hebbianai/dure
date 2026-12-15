@@ -28,6 +28,7 @@ import {
 	workFoldKey,
 	workGroupKey,
 } from "@/lib/work/workViewList";
+import { workListLevel } from "@/lib/work/workListFocus";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { shellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
@@ -105,6 +106,32 @@ function rowWords(key: string, scope: ParentNode = document): string[] {
 		.flatMap((span) => (span.textContent ?? "").split(" · "));
 }
 
+/** How many levels a row is indented under its group's top level; its first
+ * copy in `scope`. */
+function levelOf(key: string, scope: ParentNode = document): number {
+	const row = Array.from(
+		scope.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
+	).find((candidate) => candidate.dataset.agentRowKey === key);
+	if (!row) throw new Error(`no row ${key}`);
+	const level = workListLevel(row);
+	// The indent the level stands for.
+	expect(row.closest("li")?.style.paddingLeft ?? "").toBe(
+		level === 0 ? "" : `${level * 12}px`,
+	);
+	return level;
+}
+
+/** The chevron that opens and closes what `title`'s row manages. */
+function managedToggle(title: string, count: number, open: boolean) {
+	const key = open ? "agents.row.hideManaged" : "agents.row.showManaged";
+	return screen.getByRole("button", {
+		name: t(count === 1 ? `${key}.one` : `${key}.other`, {
+			n: count,
+			name: title,
+		}),
+	});
+}
+
 function rowTitles(): string[] {
 	return Array.from(
 		document.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
@@ -155,7 +182,7 @@ afterEach(() => {
 });
 
 describe("Work list", () => {
-	it("lists the top level of each project, and what needs a person at any depth with its path", () => {
+	it("lists each project's top level, each lead open to what it manages while that works, and what needs a person at any depth with its path", () => {
 		render(<WorkPane />);
 		const needsYou = screen.getByRole("region", {
 			name: t("agents.nextUp.needsYou"),
@@ -166,10 +193,83 @@ describe("Work list", () => {
 		).toBeTruthy();
 		const app = screen.getByRole("region", { name: "app" });
 		expect(within(app).getByText("Agent coordinator")).toBeTruthy();
-		expect(within(app).queryByText("Agent worker")).toBeNull();
+		// The worker works and the helper needs a person: both leads open.
+		expect(levelOf("worker")).toBe(1);
+		expect(within(app).getByText("Agent helper")).toBeTruthy();
+		const coordinator = managedToggle("Agent coordinator", 2, true);
+		expect(coordinator.getAttribute("aria-expanded")).toBe("true");
 		expect(
 			within(screen.getByRole("region", { name: "api" })).getByText("Agent solo"),
 		).toBeTruthy();
+	});
+
+	it("opens and closes a lead by its chevron, or by Right and Left on its row, and keeps the choice", () => {
+		render(<WorkPane />);
+		const app = () => screen.getByRole("region", { name: "app" });
+		fireEvent.click(managedToggle("Agent coordinator", 2, true));
+		expect(within(app()).queryByText("Agent worker")).toBeNull();
+		expect(useWorkViewStore.getState().managerRowsOpen).toEqual({
+			coordinator: false,
+		});
+		const closed = managedToggle("Agent coordinator", 2, false);
+		expect(closed.getAttribute("aria-expanded")).toBe("false");
+		// It sits beside the row, not in it: a row is a button.
+		const row = document.querySelector<HTMLElement>(
+			'[data-agent-row-key="coordinator"]',
+		) as HTMLElement;
+		expect(row.contains(closed)).toBe(false);
+		expect(closed.parentElement).toBe(row.parentElement);
+
+		// Right opens the selected lead and Left closes it; on a row that
+		// manages none they do nothing.
+		fireEvent.click(row);
+		const list = row.closest<HTMLElement>('[tabindex="-1"]') as HTMLElement;
+		fireEvent.keyDown(list, { key: "ArrowRight" });
+		expect(levelOf("worker")).toBe(1);
+		fireEvent.keyDown(list, { key: "ArrowLeft" });
+		expect(within(app()).queryByText("Agent worker")).toBeNull();
+		fireEvent.keyDown(list, { key: "ArrowRight" });
+		act(() => useWorkViewStore.getState().select("helper"));
+		fireEvent.keyDown(list, { key: "ArrowLeft" });
+		expect(useWorkViewStore.getState().managerRowsOpen).toEqual({
+			coordinator: true,
+		});
+		// On the chevron itself, Left and Right do the same.
+		fireEvent.keyDown(managedToggle("Agent worker", 1, true), {
+			key: "ArrowLeft",
+		});
+		expect(within(app()).queryByText("Agent helper")).toBeNull();
+		expect(useWorkViewStore.getState().selected).toBe("helper");
+
+		// Expand all opens every lead again.
+		act(() =>
+			screen.getByRole("radio", { name: t("work.list.expandAll") }).click(),
+		);
+		expect(useWorkViewStore.getState().managerRowsOpen).toEqual({});
+		expect(levelOf("helper", app())).toBe(2);
+	});
+
+	it("keeps a lead whose agents all rested or ended closed until the person opens it", () => {
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: {
+				coordinator: "working",
+				worker: "exited",
+				helper: "exited",
+				solo: "waiting",
+			},
+		});
+		render(<WorkPane />);
+		const app = () => screen.getByRole("region", { name: "app" });
+		expect(within(app()).getByText("Agent coordinator")).toBeTruthy();
+		expect(within(app()).queryByText("Agent worker")).toBeNull();
+		fireEvent.click(managedToggle("Agent coordinator", 2, false));
+		// Its ended worker stays folded under it.
+		const fold = within(app()).getByText(`${t("work.list.ended")} · 1`);
+		expect(levelOf("worker")).toBe(1);
+		expect(fold.closest("details")?.open).toBe(false);
+		expect(workListLevel(fold)).toBe(1);
+		expect(fold.closest("li")?.style.paddingLeft).toBe("12px");
 	});
 
 	it("expands every subtree under its manager", () => {
@@ -252,12 +352,6 @@ describe("a person's manager choice", () => {
 		return row;
 	}
 
-	/** How many levels its row is indented under the group's top level. */
-	function levelOf(agentId: string): number {
-		const padding = rowOf(agentId).closest("li")?.style.paddingLeft ?? "";
-		return padding === "" ? 0 : Number.parseInt(padding, 10) / 12;
-	}
-
 	async function moveUnder(agentId: string): Promise<string[]> {
 		fireEvent.contextMenu(rowOf(agentId));
 		const trigger = await screen.findByRole("menuitem", {
@@ -307,7 +401,8 @@ describe("a person's manager choice", () => {
 			useStore.getState().agents.find((entry) => entry.id === "imported")
 				?.managerChoice,
 		).toEqual({ agentId: "coordinator" });
-		expect(within(app).queryByText("Agent imported")).toBeNull();
+		// The open coordinator holds it now.
+		expect(levelOf("imported")).toBe(1);
 		fireEvent.pointerLeave(list);
 		act(() =>
 			screen.getByRole("radio", { name: t("work.list.expandAll") }).click(),
@@ -364,7 +459,8 @@ describe("a person's manager choice", () => {
 		);
 		const app = screen.getByRole("region", { name: "app" });
 		expect(within(app).getByText("Agent worker")).toBeTruthy();
-		expect(within(app).queryByText("Agent helper")).toBeNull();
+		expect(levelOf("worker", app)).toBe(0);
+		expect(levelOf("helper", app)).toBe(1);
 		expect(
 			useStore.getState().agents.find((entry) => entry.id === "worker")
 				?.runParent,
@@ -490,7 +586,10 @@ describe("picking agents to move together", () => {
 		expect(managerChoiceOf("a2")).toBeUndefined();
 		expect(useWorkViewStore.getState().picks.keys.size).toBe(0);
 		const app = screen.getByRole("region", { name: "app" });
-		expect(within(app).queryByText("Agent a1")).toBeNull();
+		// Under the open coordinator now, beside the worker.
+		expect(levelOf("a1")).toBe(1);
+		expect(levelOf("a3")).toBe(1);
+		expect(levelOf("a2")).toBe(0);
 		expect(within(app).getByText("Agent a2")).toBeTruthy();
 	});
 
@@ -534,6 +633,12 @@ describe("picking agents to move together", () => {
 		act(() =>
 			screen.getByRole("radio", { name: t("work.list.topLevel") }).click(),
 		);
+		// The coordinator stays open while its worker works.
+		expect([...useWorkViewStore.getState().picks.keys]).toEqual([
+			"worker",
+			"solo",
+		]);
+		fireEvent.click(managedToggle("Agent coordinator", 2, true));
 		expect([...useWorkViewStore.getState().picks.keys]).toEqual(["solo"]);
 	});
 });
@@ -555,13 +660,15 @@ describe("ended and idle agents", () => {
 		const fold = label.closest("details") as HTMLDetailsElement;
 		expect(fold.open).toBe(false);
 		expect(within(fold).getByText("Agent coordinator")).toBeTruthy();
+		// Its root stays closed: nothing under it works.
+		expect(within(fold).queryByText("Agent worker")).toBeNull();
 		// Nothing is removed: the whole tree is listed under its root.
 		act(() => useWorkViewStore.getState().setDepth("all"));
-		expect(
-			within(screen.getByRole("region", { name: "app" })).getByText(
-				`${t("work.list.ended")} · 3`,
-			),
-		).toBeTruthy();
+		const all = within(screen.getByRole("region", { name: "app" }))
+			.getByText(`${t("work.list.ended")} · 1`)
+			.closest("details") as HTMLDetailsElement;
+		expect(within(all).getByText("Agent worker")).toBeTruthy();
+		expect(within(all).getByText("Agent helper")).toBeTruthy();
 		// Status unavailable is not an exit: it never folds.
 		const api = screen.getByRole("region", { name: "api" });
 		expect(within(api).queryByText(new RegExp(t("work.list.ended")))).toBeNull();
@@ -1117,14 +1224,22 @@ describe("a lead in a plain shell pane", () => {
 		});
 	});
 
-	it("lists the shell with what it started, under it when expanded", () => {
+	it("lists the shell with what it started under it, closed by its chevron", () => {
 		render(<WorkPane />);
-		expect(rowTitles()).toContain(shellKey);
-		expect(rowTitles()).not.toContain("started");
 		const shellRow = rowOf(shellKey);
 		expect(shellRow?.textContent).toContain(t("agents.row.manages", { n: 1 }));
+		// Nothing has reported on the agent yet, so the shell stays open.
+		let order = rowTitles();
+		expect(order.indexOf("started")).toBe(order.indexOf(shellKey) + 1);
+		const toggle = shellRow?.parentElement?.querySelector<HTMLElement>(
+			'[data-slot="agent-row-managed-toggle"]',
+		);
+		expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+		fireEvent.click(toggle as HTMLElement);
+		expect(rowTitles()).toContain(shellKey);
+		expect(rowTitles()).not.toContain("started");
 		act(() => useWorkViewStore.getState().setDepth("all"));
-		const order = rowTitles();
+		order = rowTitles();
 		expect(order.indexOf("started")).toBe(order.indexOf(shellKey) + 1);
 	});
 

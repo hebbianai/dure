@@ -1,9 +1,15 @@
-// Keyboard focus in the Work list, by entry key. Every row is an AgentRow,
-// which carries its entry's key (data-agent-row-key); the list itself is the
-// element marked data-slot="work-list". Detail columns render rows too, so
-// lookups stay inside the list. The module imports no store or React.
+// Keyboard focus in the Work list, by entry key, and where its rows stand.
+// Every row is an AgentRow, which carries its entry's key
+// (data-agent-row-key); each line of the list, a row or a fold, says its
+// level (data-work-list-level); the list itself is the element marked
+// data-slot="work-list". Detail columns render rows too, so lookups stay
+// inside the list. The module imports no store or React.
 
 const ROW_KEY_ATTRIBUTE = "data-agent-row-key";
+
+/** The attribute each line of the list (a row or a fold) carries its level
+ * in: how many steps it is indented below its group's top level. */
+export const WORK_LIST_LEVEL_ATTRIBUTE = "data-work-list-level";
 
 /** The Work list in `document`, or null while this window does not show it. */
 export function workListIn(document: Document): Element | null {
@@ -53,4 +59,13 @@ export function workListRowKey(target: EventTarget | null): string | undefined {
 		target.closest(`[${ROW_KEY_ATTRIBUTE}]`)?.getAttribute(ROW_KEY_ATTRIBUTE) ??
 		undefined
 	);
+}
+
+/** The level of the list line that holds `element`: 0 at its group's top
+ * level, or outside any line. */
+export function workListLevel(element: Element): number {
+	const level = element
+		.closest(`[${WORK_LIST_LEVEL_ATTRIBUTE}]`)
+		?.getAttribute(WORK_LIST_LEVEL_ATTRIBUTE);
+	return level ? Number(level) : 0;
 }
