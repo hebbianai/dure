@@ -2552,8 +2552,6 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         #[cfg(feature = "terminal-state-stream")]
         agent_prompt_admission:
             agent_prompt_admission::AgentPromptAdmissionSignal::default(),
-        #[cfg(feature = "terminal-state-stream")]
-        held_fresh_prompt: held_fresh_prompt::HeldFreshPrompt::default(),
         pty_fd,
         pty_io: Mutex::new(pty_io::PtyIo::new(reader, writer)),
         terminal_mutation_stopped: AtomicBool::new(false),
@@ -3004,9 +3002,6 @@ struct ServerState {
     host: Mutex<SessionHost>,
     #[cfg(feature = "terminal-state-stream")]
     agent_prompt_admission: agent_prompt_admission::AgentPromptAdmissionSignal,
-    /// A fresh agent's first prompt its sender left with the Host.
-    #[cfg(feature = "terminal-state-stream")]
-    held_fresh_prompt: held_fresh_prompt::HeldFreshPrompt,
     pty_fd: RawFd,
     /// Serializes terminal I/O transactions. In addition to writes, a PTY read
     /// stays under this lock until the Host ingests it, so an input decided

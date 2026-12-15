@@ -21,6 +21,7 @@ mod execution_location;
 mod ghostty_core;
 #[cfg(feature = "ghostty-core")]
 mod ghostty_state_projection;
+mod held_brief;
 mod held_prompts;
 #[cfg(feature = "ghostty-core")]
 mod history_find;
@@ -64,6 +65,7 @@ pub use canonical_snapshot::TerminalProjections;
 pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
 pub use execution_location::ExecutionLocationObservation;
+pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
@@ -658,6 +660,9 @@ pub struct TerminalReplay {
     /// only its process shows may have taken it as its first turn unseen
     /// (`AgentPromptTarget::started_by_report`).
     input_before_provider_report: bool,
+    /// A fresh brief its sender left with the Host, by its text; see
+    /// `held_brief`.
+    held_fresh_prompt: Option<AgentPromptKey>,
     // A bare Escape reached a provider-reported working turn. Host-owned and
     // not on the wire: it widens agent prompt admission while the projection
     // stays `working`, and every later typed runtime observation, applied
@@ -1025,6 +1030,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             provider_reported: false,
             input_before_provider_report: false,
+            held_fresh_prompt: None,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,
@@ -1090,6 +1096,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             provider_reported: false,
             input_before_provider_report: false,
+            held_fresh_prompt: None,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,
@@ -1573,10 +1580,7 @@ impl TerminalReplay {
     /// refusal. Both carry the same revision.
     #[must_use]
     pub fn agent_prompt_admission(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
-        if target.is_fresh()
-            && (self.fresh_agent_prompt_consumed
-                || (self.input_before_provider_report && !target.started_by_report()))
-        {
+        if self.fresh_prompt_spent(target) {
             return AgentPromptAdmission::Refused;
         }
         if self.has_pending_controller_input() {

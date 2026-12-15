@@ -1,3 +1,4 @@
+import { STARTUP_GATES } from "./run-startup-gate.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
@@ -69,7 +70,6 @@ const PERMISSION_MODES = ["default", "auto_edit", "plan", "skip_permissions"];
 // First-run prompts a provider stops at before it reads anything, including a
 // prompt handed to its launch command: Claude's folder-trust prompt and
 // Codex's sign-in screen.
-const STARTUP_GATES = ["workspace_trust", "login"];
 const PERMISSION_OVERRIDES = [
   "require_approvals",
   "auto_edit",
@@ -686,21 +686,6 @@ function validStageEvidence(value) {
     isDureDomainIdV1(value.session_id) &&
     isDureDomainIdV1(value.delivery_id)
   );
-}
-
-/**
- * The first-run gate a Run that has not succeeded is stopped at, as its
- * runtime launch recorded it: `login` (the account's login is missing or
- * expired, so Codex shows its sign-in screen or Claude fails its first turn
- * at sign-in) or `workspace_trust` (Claude's folder-trust prompt). Null for
- * a succeeded Run, whose gate was answered, and for a receipt that recorded
- * no known gate.
- */
-export function stoppedAtStartupGate(receipt) {
-  if (receipt?.state === "succeeded" || !Array.isArray(receipt?.completed)) return null;
-  const kind = receipt.completed.find((stage) => stage?.stage === "runtime_launch")
-    ?.evidence?.startup_gate?.kind;
-  return STARTUP_GATES.includes(kind) ? kind : null;
 }
 
 function validStartupGate(value) {

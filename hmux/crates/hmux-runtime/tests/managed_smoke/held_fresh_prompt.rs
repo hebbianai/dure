@@ -3,7 +3,7 @@
 //! the agent's start converges, at most once and never into a dialog, and
 //! the person's own prompt ends it unwritten.
 
-use hmux_client::{FreshAgentPromptDelivery, FreshAgentStart};
+use hmux_client::FreshAgentPromptDelivery;
 
 use super::*;
 
@@ -30,11 +30,7 @@ fn send_or_hold(
     prompt: &str,
     wait: Duration,
 ) -> Result<FreshAgentPromptDelivery, hmux_client::TerminalAgentPromptError> {
-    surface.send_or_hold_fresh_agent_prompt_confirmed(
-        prompt.into(),
-        FreshAgentStart::ProviderEvent,
-        wait,
-    )
+    surface.send_or_hold_fresh_agent_prompt_confirmed(prompt.into(), wait)
 }
 
 fn received(fixture: &UnixAgentPromptFixture) -> String {

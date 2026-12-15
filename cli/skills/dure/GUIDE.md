@@ -332,7 +332,8 @@ the session's Host. The receipt ends `prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust` and `dure ls` shows
 `input_required`. Answer the prompt in the session; once the folder is trusted
 Dure types the held brief, so never send it again. Dure never answers trust
-prompts. A Codex Run whose account's login is missing or expired stops the
+prompts. On a Host that cannot hold the brief (Windows, or a remote Host older
+than the hold) the receipt ends `retry_required` instead: retry once trusted. A Codex Run whose account's login is missing or expired stops the
 same way at Codex's sign-in screen, with `agent_spawn_prompt_behind_login`
 and a `login` startup gate. A Claude Run on such an account gets the same
 error and gate after Claude fails the prompt's turn at sign-in; Claude does not

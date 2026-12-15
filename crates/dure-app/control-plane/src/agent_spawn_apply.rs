@@ -749,9 +749,11 @@ async fn execute_prepared_stage(
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
             let AgentSpawnLaunchExecution::NativeCli {
+                prompt_target,
                 launcher,
                 prompt_deliverer,
                 prompt_activity_observer,
+                provider_state_preparer,
                 ..
             } = &execution.launch
             else {
@@ -764,23 +766,21 @@ async fn execute_prepared_stage(
             let session = runtime_session(&receipt)?;
             let session_id = session.session_id.clone();
             // The provider has read nothing yet: it is stopped at a first-run
-            // question only a person can answer. A prompt the launch command
-            // carried is queued inside the provider and must never be typed
-            // again. One that was not carried is still sent: the Host holds it
-            // and types it only once the provider is past the question.
+            // question only a person can answer.
             let startup_gate = runtime_launch_startup_gate(&receipt);
-            if let Some(gate) = startup_gate
-                .as_ref()
-                .filter(|gate| gate.launch_prompt_carried)
-            {
-                return prompt_behind_startup_gate(
-                    store,
-                    &receipt,
-                    attempt,
-                    gate,
-                    GatedPrompt::Carried,
-                )
-                .await;
+            if let Some(gate) = &startup_gate {
+                let host_holds_it = *prompt_target == AgentProviderPromptTargetV1::ProviderEvent;
+                let gate_answered =
+                    match (gate.launch_prompt_carried || host_holds_it, workspace_root) {
+                        (false, Some(root)) => {
+                            startup_gate_answered(*provider_state_preparer, &receipt, root).await
+                        }
+                        _ => false,
+                    };
+                if let Some(prompt) = prompt_stopped_at_gate(gate, host_holds_it, gate_answered) {
+                    return prompt_behind_startup_gate(store, &receipt, attempt, gate, prompt)
+                        .await;
+                }
             }
             if runtime_launch_accepted_initial_prompt(&receipt) {
                 return append(
@@ -1262,6 +1262,47 @@ fn runtime_launch_startup_gate(
             AgentSpawnStageEvidenceV1::RuntimeLaunch { startup_gate, .. } => startup_gate.clone(),
             _ => None,
         })
+}
+
+/// What the first-run gate the launch recorded leaves of a prompt delivery:
+/// `None` sends the prompt now. A prompt the launch command carried is
+/// queued inside the provider and must never be typed again. One the Host
+/// admits on the provider's own start report is sent, and the Host holds it
+/// until the provider is past the question. One the Host would admit on the
+/// agent's process alone could reach that question, so it waits for a
+/// positive reading that the person answered it, and a retry sends it then.
+fn prompt_stopped_at_gate(
+    gate: &AgentSpawnStartupGateV1,
+    host_holds_it: bool,
+    gate_answered: bool,
+) -> Option<GatedPrompt> {
+    if gate.launch_prompt_carried {
+        Some(GatedPrompt::Carried)
+    } else if host_holds_it || gate_answered {
+        None
+    } else {
+        Some(GatedPrompt::NotWritten)
+    }
+}
+
+/// Whether the gate recorded at launch has since been answered. Only a
+/// positive reading counts: an unreadable decision keeps the prompt out of
+/// the dialog.
+async fn startup_gate_answered(
+    preparer: &dyn AgentSpawnProviderStatePreparer,
+    receipt: &AgentSpawnJournalReceiptV1,
+    workspace_root: &str,
+) -> bool {
+    matches!(
+        preparer
+            .workspace_trusted(
+                &receipt.plan.request.provider_id,
+                &receipt.plan.request.execution_profile,
+                Path::new(workspace_root),
+            )
+            .await,
+        Ok(true)
+    )
 }
 
 /// Where a prompt stands when the provider's first-run gate stopped its

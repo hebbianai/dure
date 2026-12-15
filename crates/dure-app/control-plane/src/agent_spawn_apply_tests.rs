@@ -2997,6 +2997,28 @@ async fn codex_spawn_without_a_carried_prompt_does_not_wait_on_the_host() {
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
 }
 
+/// Behind a recorded first-run gate a prompt the launch carried is never
+/// typed. One the Host holds for the provider's own start report is sent at
+/// once. One the Host would admit on the agent's process alone could reach
+/// the question, so it waits until the gate reads answered.
+#[test]
+fn a_gated_prompt_is_sent_only_where_the_host_holds_it_or_the_gate_is_answered() {
+    let gate = |launch_prompt_carried| AgentSpawnStartupGateV1 {
+        kind: AgentSpawnStartupGateKindV1::WorkspaceTrust,
+        launch_prompt_carried,
+    };
+    assert_eq!(
+        prompt_stopped_at_gate(&gate(true), true, true),
+        Some(GatedPrompt::Carried)
+    );
+    assert_eq!(prompt_stopped_at_gate(&gate(false), true, false), None);
+    assert_eq!(
+        prompt_stopped_at_gate(&gate(false), false, false),
+        Some(GatedPrompt::NotWritten)
+    );
+    assert_eq!(prompt_stopped_at_gate(&gate(false), false, true), None);
+}
+
 #[test]
 fn each_provider_names_its_own_folder_trust_question() {
     for (provider, lead) in [

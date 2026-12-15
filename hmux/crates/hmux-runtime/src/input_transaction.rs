@@ -385,6 +385,23 @@ impl InputAdmission {
         }
     }
 
+    /// Whether this is a fresh brief whose attempt is over in the Host
+    /// (`SessionHost::fresh_prompt_attempt_over`); never for other writes.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn fresh_prompt_attempt_over(
+        &self,
+        host: &SessionHost,
+        fence: &SessionFence,
+    ) -> bool {
+        match self {
+            Self::AgentPrompt(prompt) => host.fresh_prompt_attempt_over(fence, &prompt.target),
+            Self::Ordinary
+            | Self::DraftGuarded { .. }
+            | Self::AttentionResponse(_)
+            | Self::DraftResolution { .. } => false,
+        }
+    }
+
     /// The same admission for the Host's own write of a held prompt: each
     /// pass waits `pass` for its start, and it is never held again.
     #[cfg(all(unix, feature = "terminal-state-stream"))]

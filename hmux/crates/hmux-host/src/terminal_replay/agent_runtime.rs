@@ -546,10 +546,16 @@ impl TerminalReplay {
     /// (`acknowledge_provider_report`).
     pub fn record_controller_write(&mut self) {
         if self.provider_reported {
-            self.fresh_agent_prompt_consumed = true;
+            self.spend_fresh_prompt();
         } else {
             self.input_before_provider_report = true;
         }
+    }
+
+    /// A fresh brief's one attempt is used up, whatever the provider has
+    /// reported: by the person's typed text, or by a sender's admitted write.
+    pub(super) fn spend_fresh_prompt(&mut self) {
+        self.fresh_agent_prompt_consumed = true;
     }
 
     /// Records draft-capable user input only after the PTY accepted it, when
@@ -610,7 +616,12 @@ impl TerminalReplay {
         // attempt: it chooses in that dialog (an arrow picking an option),
         // or, after an answer nothing took up yet, may recall a line that
         // only a later Enter, a prompt, could submit.
-        if !(edit.is_uncounted()
+        // Text the person typed is a prompt of theirs even before the
+        // provider reported anything; only keys that choose are left for its
+        // first report to settle (`record_controller_write`).
+        if matches!(edit, ControllerDraftEdit::Inserted(_)) {
+            self.spend_fresh_prompt();
+        } else if !(edit.is_uncounted()
             && read == ProgramStatusRead::Settled
             && self.terminal_dialog_open())
         {
@@ -1036,9 +1047,10 @@ impl TerminalReplay {
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // A sender's write through an admission check, a brief among them,
-        // uses the fresh attempt up whatever the provider reported.
-        if write == SubmitWrite::Admitted {
-            self.fresh_agent_prompt_consumed = true;
+        // and text submitted with its Enter use the fresh attempt up,
+        // whatever the provider reported.
+        if matches!(write, SubmitWrite::Admitted | SubmitWrite::OrdinaryText) {
+            self.spend_fresh_prompt();
         }
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
@@ -1192,7 +1204,7 @@ impl TerminalReplay {
             self.provider_reported = true;
             if self.input_before_provider_report {
                 if reports_turn {
-                    self.fresh_agent_prompt_consumed = true;
+                    self.spend_fresh_prompt();
                 } else {
                     self.change_controller_draft(ControllerDraft::Empty);
                     self.pending_controller_input = PendingControllerInput::None;

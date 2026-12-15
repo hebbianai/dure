@@ -3,7 +3,7 @@ use std::time::Duration;
 use dure_app::{AgentProviderPromptTargetV1, ProviderIdV1};
 use dure_provider_adapter::native_provider_prompt_target;
 use hmux_client::{
-    ClientError, FreshAgentPromptDelivery, FreshAgentStart, SessionFence, SessionSelector,
+    ClientError, FreshAgentPromptDelivery, SessionFence, SessionSelector,
     TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
     TerminalCommandInputReceipt, TerminalSurfaceAttachment,
 };
@@ -261,27 +261,29 @@ fn provider_fresh_prompt_target(provider_id: &str) -> AgentProviderPromptTargetV
         .unwrap_or_default()
 }
 
-/// Types a fresh agent's first prompt, or leaves it with the Host when the
-/// agent is not ready within the wait (`held`): behind a dialog or before the
-/// provider reports itself ready. A Host that predates the hold refuses it as
-/// not written instead.
+/// Types a fresh agent's first prompt. A provider that reports its own start
+/// may leave it with the Host when it is not ready within the wait (`held`):
+/// behind a dialog or before it reports itself ready. A Host that predates the
+/// hold refuses it as not written instead.
 pub(crate) fn send_fresh_agent_prompt(
     surface: &mut TerminalSurfaceAttachment,
     provider_id: &str,
     prompt: String,
     timeout: Duration,
 ) -> Result<HmuxInitialAgentPromptReceipt, HmuxInputFailure> {
-    let start = match provider_fresh_prompt_target(provider_id) {
-        AgentProviderPromptTargetV1::ProviderEvent => FreshAgentStart::ProviderEvent,
+    let delivery = match provider_fresh_prompt_target(provider_id) {
+        AgentProviderPromptTargetV1::ProviderEvent => {
+            surface.send_or_hold_fresh_agent_prompt_confirmed(prompt, timeout)
+        }
         // LaunchArgument is the preferred managed-create path. This endpoint
         // remains the explicit fallback when that create receipt says the
         // launch did not accept the prompt (old backend, custom command, or
         // bounded argv overflow).
-        AgentProviderPromptTargetV1::LaunchArgument => FreshAgentStart::ProcessObserved,
-    };
-    let delivery = surface
-        .send_or_hold_fresh_agent_prompt_confirmed(prompt, start, timeout)
-        .map_err(HmuxInputFailure::from_agent_prompt)?;
+        AgentProviderPromptTargetV1::LaunchArgument => surface
+            .send_process_observed_fresh_agent_prompt_confirmed(prompt, timeout)
+            .map(FreshAgentPromptDelivery::Written),
+    }
+    .map_err(HmuxInputFailure::from_agent_prompt)?;
     Ok(project_fresh_agent_prompt_delivery(&delivery))
 }
 

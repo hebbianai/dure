@@ -20,7 +20,7 @@ use dure_app::{
     WorkflowSessionLaunchFutureV1, WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
 };
 use hmux_client::{
-    FreshAgentPromptDelivery, FreshAgentStart, LocalSessionCatalog, LocalSessionObserver,
+    FreshAgentPromptDelivery, LocalSessionCatalog, LocalSessionObserver,
     ManagedCreateAdvanceResolution, ManagedCreateFailureDisposition, ManagedSessionCreator,
     ObserverAttachOptions, ObserverEvent, PresentationCheckpointPredecessor,
     ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionClass, SessionDescriptor,
@@ -1276,31 +1276,33 @@ fn deliver_agent_prompt(
         // A brief whose agent is not ready within the wait stays with the
         // Host, which types it once the agent can take it; it is never sent
         // again, so it reads as a write that may have happened.
-        WorkflowPromptDeliveryIntentV1::FreshAgent => {
-            let start = match agent_providers
-                .prompt_target(&request.session.provider_id, None)
-                .unwrap_or_default()
-            {
-                AgentProviderPromptTargetV1::ProviderEvent => FreshAgentStart::ProviderEvent,
-                AgentProviderPromptTargetV1::LaunchArgument => FreshAgentStart::ProcessObserved,
-            };
-            let delivered = surface.send_or_hold_fresh_agent_prompt_confirmed(
-                request.handoff.clone(),
-                start,
-                PROMPT_DELIVERY_TIMEOUT,
-            );
-            let _ = surface.detach();
-            return match delivered {
-                Ok(FreshAgentPromptDelivery::Written(receipt)) => Ok(prompt_evidence(&receipt)),
-                Ok(FreshAgentPromptDelivery::Held(_)) => {
-                    Err(prompt_failure(WORKFLOW_PROMPT_HELD_FOR_START, true))
-                }
-                Err(error) => Err(prompt_failure(
-                    error.code(),
-                    error.delivery_state() != "not_written",
-                )),
-            };
-        }
+        WorkflowPromptDeliveryIntentV1::FreshAgent => match agent_providers
+            .prompt_target(&request.session.provider_id, None)
+            .unwrap_or_default()
+        {
+            AgentProviderPromptTargetV1::ProviderEvent => {
+                let delivered = surface.send_or_hold_fresh_agent_prompt_confirmed(
+                    request.handoff.clone(),
+                    PROMPT_DELIVERY_TIMEOUT,
+                );
+                let _ = surface.detach();
+                return match delivered {
+                    Ok(FreshAgentPromptDelivery::Written(receipt)) => Ok(prompt_evidence(&receipt)),
+                    Ok(FreshAgentPromptDelivery::Held(_)) => {
+                        Err(prompt_failure(WORKFLOW_PROMPT_HELD_FOR_START, true))
+                    }
+                    Err(error) => Err(prompt_failure(
+                        error.code(),
+                        error.delivery_state() != "not_written",
+                    )),
+                };
+            }
+            AgentProviderPromptTargetV1::LaunchArgument => surface
+                .send_process_observed_fresh_agent_prompt_confirmed(
+                    request.handoff.clone(),
+                    PROMPT_DELIVERY_TIMEOUT,
+                ),
+        },
         WorkflowPromptDeliveryIntentV1::ExistingConversation {
             provider_conversation_id,
         } => surface.send_existing_idle_agent_prompt_confirmed(

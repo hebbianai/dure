@@ -165,7 +165,10 @@ lead. Instead:
    enough; so is answering it in the parked worker's pane (`dure read work-123`
    shows it).
 3. Once trusted, Dure types the held brief into the parked worker by itself:
-   watch for `activity: working` and continue. A worker that only reads and reports
+   watch for `activity: working` and continue. A Host that cannot hold the
+   brief (a Windows Host, or a remote Host older than the hold) writes
+   nothing instead: the receipt ends `retry_required` with the same error,
+   and you retry the Run once the folder is trusted. A worker that only reads and reports
    can instead run in the already-trusted project root (omit `--worktree`);
    never do that for a worker that edits files.
 

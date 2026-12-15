@@ -192,15 +192,6 @@ impl std::error::Error for TerminalCommandInputError {
     }
 }
 
-/// Which Host authority decides that a managed agent can take its first
-/// prompt: the provider's own readiness report, or, for a provider whose
-/// launch could have carried the prompt, the Host's sighting of its process.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FreshAgentStart {
-    ProviderEvent,
-    ProcessObserved,
-}
-
 /// What became of a managed agent's first prompt sent with its hold
 /// (`TerminalSurfaceAttachment::send_or_hold_fresh_agent_prompt_confirmed`).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1641,8 +1632,11 @@ impl TerminalSurfaceAttachment {
         prompt: String,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let target = self.fresh_agent_target(FreshAgentStart::ProviderEvent);
-        self.send_fresh_agent_prompt_target_confirmed(prompt, target, timeout)
+        self.send_fresh_agent_prompt_target_confirmed(
+            prompt,
+            agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {}),
+            timeout,
+        )
     }
 
     /// Delivers the first prompt to a provider whose conversation identity is
@@ -1653,25 +1647,37 @@ impl TerminalSurfaceAttachment {
         prompt: String,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let target = self.fresh_agent_target(FreshAgentStart::ProcessObserved);
+        let target = if self.input_writer.as_ref().is_some_and(|writer| {
+            writer.agent_prompt_selection() == Some(AgentPromptCapabilitySelection::Targeted)
+                && !writer.supports_process_observed_agent_prompt()
+        }) {
+            agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {})
+        } else {
+            agent_prompt_input_intent::Target::ProcessObservedFreshAgent(
+                ProcessObservedFreshAgentPromptTarget {},
+            )
+        };
         self.send_fresh_agent_prompt_target_confirmed(prompt, target, timeout)
     }
 
-    /// Delivers a managed agent's first prompt, and leaves it with the Host
-    /// when its start has not converged within the wait: behind a dialog the
-    /// program reports open, a startup gate, or a provider that has not
-    /// reported itself ready yet. The Host then writes it once the start
-    /// converges, at most once, and never into a dialog
-    /// ([`FreshAgentPromptDelivery::Held`]). A Host that predates the hold
-    /// refuses at the end of the wait, as for
-    /// [`Self::send_fresh_agent_prompt_confirmed`].
+    /// Delivers the first prompt of a managed agent whose provider reports
+    /// its own start, as [`Self::send_fresh_agent_prompt_confirmed`] does,
+    /// and leaves it with the Host when that start has not converged within
+    /// the wait: behind a dialog the program reports open, a startup gate, or
+    /// a provider that has not reported itself ready yet. The Host then
+    /// writes it once the start converges, at most once, and never into a
+    /// dialog ([`FreshAgentPromptDelivery::Held`]). A Host that predates the
+    /// hold refuses at the end of the wait instead.
+    ///
+    /// Only the provider-event start is offered: a brief admitted on the
+    /// agent's process alone could reach a dialog the provider never reports,
+    /// so it keeps its bounded wait.
     pub fn send_or_hold_fresh_agent_prompt_confirmed(
         &mut self,
         prompt: String,
-        start: FreshAgentStart,
         timeout: Duration,
     ) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
-        let target = self.fresh_agent_target(start);
+        let target = agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {});
         let admission_wait_ms = fresh_agent_prompt_admission_wait_ms(timeout)?;
         let (terminal_epoch, input, selection) =
             self.send_agent_prompt_intent(prompt, target, admission_wait_ms, true, timeout)?;
@@ -1685,23 +1691,6 @@ impl TerminalSurfaceAttachment {
         }
         written_agent_prompt(terminal_epoch, input, selection)
             .map(FreshAgentPromptDelivery::Written)
-    }
-
-    /// The wire target for a fresh prompt decided by `start`. A Targeted Host
-    /// without process-observed admission takes the provider-event target.
-    fn fresh_agent_target(&self, start: FreshAgentStart) -> agent_prompt_input_intent::Target {
-        let process_observed = start == FreshAgentStart::ProcessObserved
-            && !self.input_writer.as_ref().is_some_and(|writer| {
-                writer.agent_prompt_selection() == Some(AgentPromptCapabilitySelection::Targeted)
-                    && !writer.supports_process_observed_agent_prompt()
-            });
-        if process_observed {
-            agent_prompt_input_intent::Target::ProcessObservedFreshAgent(
-                ProcessObservedFreshAgentPromptTarget {},
-            )
-        } else {
-            agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {})
-        }
     }
 
     fn send_fresh_agent_prompt_target_confirmed(

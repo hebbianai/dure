@@ -167,7 +167,7 @@ fn refuse_wait(
     waited: crate::agent_prompt_admission::AgentPromptWaitOutcome,
 ) -> Result<InputApplication> {
     let mut host = lock(&state.host)?;
-    if let Some(claim) = hold_for_start(state, &host, admission, waited) {
+    if let Some(hold) = hold_for_start(state, &mut host, admission, waited) {
         let controller_generation = host.controller_generation();
         let mut held = failed_application(
             controller_generation,
@@ -175,7 +175,7 @@ fn refuse_wait(
             OperationReceiptReason::FreshPromptHeld,
             None,
         );
-        held.hold_started = claim == crate::held_fresh_prompt::HoldClaim::Started;
+        held.hold_started = hold == hmux_host::terminal_replay::FreshPromptHold::Started;
         return Ok(held);
     }
     let (reason, held) =
@@ -196,12 +196,11 @@ fn refuse_wait(
 #[cfg(feature = "terminal-state-stream")]
 fn hold_for_start(
     state: &ServerState,
-    host: &hmux_host::session_host::SessionHost,
+    host: &mut hmux_host::session_host::SessionHost,
     admission: &InputAdmission,
     waited: crate::agent_prompt_admission::AgentPromptWaitOutcome,
-) -> Option<crate::held_fresh_prompt::HoldClaim> {
-    use crate::held_fresh_prompt::HoldClaim;
-    use hmux_host::terminal_replay::AgentPromptAdmission;
+) -> Option<hmux_host::terminal_replay::FreshPromptHold> {
+    use hmux_host::terminal_replay::{AgentPromptAdmission, FreshPromptHold};
 
     let key = admission.held_prompt_key()?;
     let converging = waited == crate::agent_prompt_admission::AgentPromptWaitOutcome::TimedOut
@@ -213,9 +212,9 @@ fn hold_for_start(
     if !converging {
         return None;
     }
-    match state.held_fresh_prompt.claim(key) {
-        HoldClaim::Taken => None,
-        claim => Some(claim),
+    match host.hold_fresh_prompt(&state.fence, key) {
+        Ok(FreshPromptHold::Taken) | Err(_) => None,
+        Ok(hold) => Some(hold),
     }
 }
 

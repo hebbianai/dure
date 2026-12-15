@@ -121,7 +121,10 @@ carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 session: the person, or you with `dure send-keys … Enter --ignore-draft` once
 the user asks you to (`dure read` shows the choice; a guarded Enter waits while
 the prompt is open). Once the folder is trusted Dure types the held brief, so
-never send it again. Dure does not answer trust prompts for you. A Claude Run
+never send it again. Dure does not answer trust prompts for you. A Host that
+cannot hold the brief (a Windows Host, or a remote Host older than the hold)
+writes nothing instead: the receipt ends `retry_required` with the same error,
+so retry the Run once the folder is trusted. A Claude Run
 that is not ready within the delivery's wait for another reason, such as a
 dialog open in its terminal, ends the same way with `agent_spawn_prompt_held`:
 Dure types the brief once Claude is ready.
