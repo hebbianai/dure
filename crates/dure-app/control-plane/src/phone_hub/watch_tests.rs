@@ -947,6 +947,8 @@ async fn the_watch_sits_a_pass_out_while_it_still_raises_the_last() {
     assert_eq!(watched.hosts.probes(), [["a"]], "read for the rows");
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
 
+    // A second word, for an alert the task should never have been told.
+    open.send(()).unwrap();
     open.send(()).unwrap();
     watched.watch.settled().await;
     *watched.pushes.gate.lock().unwrap() = None;
@@ -2398,9 +2400,9 @@ async fn an_approval_is_in_the_rows_before_its_alert_goes() {
     );
 }
 
-/// While the watch's task is behind a slow push service, the approvals it
-/// serves still follow the Hosts: a phone that presses an alert it already
-/// has finds the request it answers.
+/// While the watch's task is behind a slow push service, the approvals the
+/// catalog serves still follow the Hosts: each pass is read for them, so
+/// none goes stale behind the push service.
 #[tokio::test(flavor = "multi_thread")]
 async fn approvals_follow_the_hosts_while_the_watch_is_behind() {
     let mut watched = Watched::new().await;
@@ -2420,6 +2422,8 @@ async fn approvals_follow_the_hosts_while_the_watch_is_behind() {
         watched.approvals(&["a"]).await,
         [("a-session".to_owned(), asks("attention-2", "Read", &BOTH))]
     );
+    // A second word, for an alert the task should never have been told.
+    open.send(()).unwrap();
     open.send(()).unwrap();
     watched.watch.settled().await;
     *watched.pushes.gate.lock().unwrap() = None;
@@ -2428,6 +2432,29 @@ async fn approvals_follow_the_hosts_while_the_watch_is_behind() {
         [alert("approval", "a", "e1:attention:attention-1")],
         "the task sat the second pass out"
     );
+}
+
+/// While behind, the watch still writes for the hub as it stands: once the
+/// hub no longer lets it reach a phone, it writes the rows no more, though
+/// its task is told nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_behind_stops_writing_once_it_reaches_no_phone() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    let (open, mut held) = watched.pushes.hold();
+    watched.read_on().await;
+    held.recv().await.unwrap();
+    assert_eq!(watched.approvals(&["a"]).await.len(), 1);
+
+    watched.watch.on = false;
+    watched.read_on().await;
+    assert_eq!(watched.approvals(&["a"]).await, []);
+    open.send(()).unwrap();
+    watched.watch.settled().await;
+    *watched.pushes.gate.lock().unwrap() = None;
 }
 
 /// A build that does not list `live_states.v1` serves the approval alone,

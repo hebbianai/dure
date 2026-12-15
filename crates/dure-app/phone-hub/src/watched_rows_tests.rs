@@ -475,8 +475,8 @@ fn without_live_states_a_row_gets_its_approval_alone() {
     assert_eq!(served.approval, Some(asks("attention-1")));
 }
 
-/// An approval is the binding's generation's, as the alert that names it
-/// is: a reading whose state names another generation still serves it, and
+/// An approval follows the generation the agent's binding names, as S3's
+/// did: a reading whose state names another generation still serves it, and
 /// no state.
 #[test]
 fn an_approval_follows_the_generation_its_binding_names() {

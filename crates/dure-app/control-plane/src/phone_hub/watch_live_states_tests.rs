@@ -251,8 +251,8 @@ async fn a_screens_layout_takes_its_rows_and_gives_them_back() {
     );
 }
 
-/// The rows are their own reader's: while the alert watch sits passes out
-/// behind a slow push service, the rows still follow the Hosts.
+/// While the alert watch's task sits passes out behind a slow push service,
+/// the rows still follow the Hosts, and both readers share one batch.
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_follow_the_hosts_while_the_watch_is_behind() {
     let mut watched = Watched::new().await;
@@ -282,12 +282,12 @@ async fn rows_follow_the_hosts_while_the_watch_is_behind() {
     assert_eq!(
         watched.hosts.probes(),
         [["a"]],
-        "the rows' reader widened it"
+        "the pass is read for the rows"
     );
     assert_eq!(
         watched.rows(&["a"]).await[0].1.as_deref(),
         Some("working"),
-        "the watch sat this pass out; the rows did not"
+        "the watch's task sat this pass out; the rows did not"
     );
     open.send(()).unwrap();
     watch.settled().await;

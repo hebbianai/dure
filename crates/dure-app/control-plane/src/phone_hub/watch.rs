@@ -73,7 +73,7 @@ pub(crate) struct AlertWatch {
     /// the hub does while it does not.
     on: bool,
     now_ms: Clock,
-    /// Whether it runs in this pass.
+    /// Whether it runs in this pass: its task is told the pass.
     runs: bool,
     /// The task has not ended the last pass it was told.
     behind: Arc<AtomicBool>,
@@ -201,6 +201,15 @@ impl Alerting {
             .ask(&self.registry, &self.push, &phones, clock);
         phones.iter().any(|phone| phone.alerted().is_some())
     }
+
+    /// As [`Self::reaches_a_phone`], without asking the push service again.
+    fn reached_a_phone(&self) -> bool {
+        self.push.configured()
+            && self
+                .registry
+                .load()
+                .is_ok_and(|phones| phones.iter().any(|phone| phone.alerted().is_some()))
+    }
 }
 
 impl AlertWatch {
@@ -242,7 +251,13 @@ impl HostReader for AlertWatch {
     fn widens(&mut self, state: &ServiceState) -> bool {
         if self.behind.load(Ordering::Acquire) {
             self.runs = false;
-            self.rows.again();
+            let alerting = self
+                .on
+                .then(|| state.phone_hub.alerting())
+                .flatten()
+                .filter(Alerting::reached_a_phone);
+            self.rows
+                .begin(alerting.as_ref().map(|alerting| &alerting.rows));
             return self.rows.writes();
         }
         let alerting = self
@@ -319,10 +334,10 @@ impl HostReader for AlertWatch {
         true
     }
 
-    /// On every reading it understands: its task looks at each, and tells
-    /// whoever awaits that look (`AlertOwner::looked`).
+    /// On every reading it understands while it runs: its task looks at
+    /// each, and tells whoever awaits that look (`AlertOwner::looked`).
     fn acts_on(&self, reading: &HostReading) -> bool {
-        Shown::of(reading).is_some()
+        self.runs && Shown::of(reading).is_some()
     }
 
     fn reads_working(&self) -> bool {
