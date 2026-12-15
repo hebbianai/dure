@@ -385,8 +385,10 @@ export const PROVIDERS = {
     configEnv: "DURE_ANTIGRAVITY_CONFIG_DIR",
     accountsThroughDure: true,
     backendSignIn: true,
-    // Qualified on #1925: launch flags, turn end and conversation, folder
-    // trust and accounts each checked against the signed-in CLI.
+    // Qualified on #1925 against the signed-in CLI on macOS: launch flags,
+    // turn end, conversation resume, folder trust and accounts. On Windows
+    // agy keeps its default account and, like every wrapped provider
+    // there, starts without the lifecycle plugin.
     basic: true,
     // The login stays in the account's folder on its host.
     credentialFiles: [],
