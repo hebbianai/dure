@@ -15,6 +15,7 @@ mod test_environment;
 mod app_state_snapshot;
 mod backdrop_blur;
 mod account_usage_collector;
+mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
 mod codex_usage_collector;

@@ -117,6 +117,20 @@ function namedWindows(windows, kind, key) {
 
 const RESET_KINDS = new Set(["fiveHour", "weekly", "modelWeekly", "other"]);
 
+/** The windows over one group of models whose length Dure knows, for pace. */
+const GROUP_WINDOW_KINDS = new Map([["5h", "fiveHour"], ["weekly", "weekly"]]);
+
+/** Each window over one group of the provider's models (Antigravity's), by
+ * the provider's names for the group and the window. A backend that predates
+ * them serves none. */
+function groupWindows(windows) {
+  return (Array.isArray(windows) ? windows : []).flatMap((window) => {
+    if (typeof window?.group !== "string" || typeof window.window !== "string") return [];
+    const current = pacedWindow(GROUP_WINDOW_KINDS.get(window.window) ?? "other", window);
+    return current ? [{ group: window.group, window: window.window, ...current }] : [];
+  });
+}
+
 /** The server's meter kinds for the 5-hour and weekly windows over every
  * model. A backend that predates reading them serves such a row as a window
  * Dure does not know. */
@@ -170,6 +184,7 @@ function usageSummary(usage) {
     modelWeekly: namedWindows(usage.modelWeekly, "modelWeekly", "model"),
     otherWindows: namedWindows(usage.otherWindows, "other", "name")
       .filter(({ name }) => !GENERAL_METER_KINDS.has(name)),
+    groupWindows: groupWindows(usage.groupWindows),
     resetWindows: resetWindows(usage.resetWindows),
     observedAtMs: safeInteger(usage.capturedAtMs),
     // An account past its window keeps working on purchased credits, so the
@@ -382,7 +397,8 @@ function formatUsage(usage, nowMs) {
   };
   const windows = [["5h", "fiveHour", usage.fiveHour], ["weekly", "weekly", usage.weekly],
     ...(usage.modelWeekly ?? []).map((value) => [`weekly ${value.model}`, "modelWeekly", value]),
-    ...(usage.otherWindows ?? []).map((value) => [OTHER_WINDOW_LABEL, "other", value])]
+    ...(usage.otherWindows ?? []).map((value) => [OTHER_WINDOW_LABEL, "other", value]),
+    ...(usage.groupWindows ?? []).map((value) => [`${value.group} ${value.window}`, "other", value])]
     .filter(([, , value]) => value).map(([label, kind, value]) => window(label, kind, value))
     .concat(formatResets(usage.resetWindows ?? [], nowMs));
   const { credits, usageResetsAvailable } = usage;

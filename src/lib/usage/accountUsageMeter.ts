@@ -1,4 +1,6 @@
 import type {
+	AntigravityUsageBucket,
+	AntigravityUsageSnapshot,
 	ClaudeUsageSnapshot,
 	CodexUsageSnapshot,
 	UsageRecentReport,
@@ -25,8 +27,10 @@ import {
 	codexMeter,
 	codexModelMeters,
 	type CodexMeter,
+	fmtReset,
 	type NamedLimitMeter,
 	type ProviderUsage,
+	rateLimitMeter,
 } from "@/lib/usage/usageMeter";
 import type { Provider } from "@/types";
 
@@ -145,6 +149,59 @@ export function codexAccountMeter(
 	return accountMeter(codexMeter(usage, nowSec), codexModelMeters(usage, nowSec));
 }
 
+/** One Dure Antigravity account's quotas (#1925). agy limits each group of
+ * its models over five hours and a week, and nothing over every model, so
+ * each group is a separate limit and the general meter stays empty. A group
+ * at 0% is kept: it is one of the account's own limits, not a limit beside
+ * one. A window whose reset has passed, or one Dure does not know, is left
+ * out until the next check reads it. */
+function antigravityAccountMeter(
+	snapshots: readonly AntigravityUsageSnapshot[] | undefined,
+	credentialId: string | undefined | null,
+	nowSec: number,
+): AccountUsageMeter | null {
+	const snapshot = accountSnapshotForCredential(snapshots, credentialId);
+	if (!snapshot) return null;
+	const groups = new Map<
+		string,
+		{ fiveHour?: AntigravityUsageBucket; weekly?: AntigravityUsageBucket }
+	>();
+	for (const bucket of snapshot.buckets ?? []) {
+		if (bucket.resetsAt != null && bucket.resetsAt <= nowSec) continue;
+		const window =
+			bucket.window === "5h"
+				? "fiveHour"
+				: bucket.window === "weekly"
+					? "weekly"
+					: null;
+		if (!window) continue;
+		groups.set(bucket.group, { ...groups.get(bucket.group), [window]: bucket });
+	}
+	const separate = [...groups].map(
+		([group, { fiveHour, weekly }]): NamedLimitMeter => ({
+			limitId: group,
+			limitName: group,
+			weeklyPct: weekly?.usedPercent ?? null,
+			weeklyResetLabel: fmtReset(weekly?.resetsAt, nowSec),
+			...rateLimitMeter(
+				fiveHour?.usedPercent ?? null,
+				weekly?.usedPercent ?? null,
+				fiveHour?.resetsAt ?? null,
+				weekly?.resetsAt ?? null,
+				nowSec,
+			),
+		}),
+	);
+	return {
+		pct: null,
+		window: null,
+		resetLabel: null,
+		separate,
+		resetWindows: [],
+		unchecked: null,
+	};
+}
+
 type ProviderAccountMeterResolver = (
 	report: UsageRecentReport,
 	credentialId: string | undefined,
@@ -167,6 +224,12 @@ const ACCOUNT_METER_RESOLVERS: Partial<
 		codexAccountMeter(
 			report.codexAccounts,
 			report.codexAccountSnapshots,
+			credentialId,
+			nowSec,
+		),
+	antigravity: (report, credentialId, _dir, nowSec) =>
+		antigravityAccountMeter(
+			report.antigravityAccountSnapshots,
 			credentialId,
 			nowSec,
 		),

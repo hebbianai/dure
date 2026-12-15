@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+	AntigravityUsageSnapshot,
 	ClaudeUsageSnapshot,
 	ClaudeUsageWindow,
 	CodexUsageSnapshot,
@@ -356,5 +357,68 @@ describe("account usage meters", () => {
 				nowSec,
 			),
 		).toBeNull();
+	});
+
+	describe("Antigravity", () => {
+		const bucket = (
+			group: string,
+			window: string,
+			usedPercent: number,
+			resetsAt: number | null,
+		) => ({ id: `${group}-${window}`, name: "Quota", group, window, usedPercent, resetsAt });
+		const report = (snapshots: AntigravityUsageSnapshot[]) => ({
+			claude: usage(0),
+			codex: usage(0),
+			claudeAccounts: [],
+			codexAccounts: [],
+			antigravityAccountSnapshots: snapshots,
+		});
+		const snapshot: AntigravityUsageSnapshot = {
+			credentialId: "acc-g",
+			capturedAt: nowSec - 60,
+			attemptedAt: nowSec - 60,
+			error: null,
+			buckets: [
+				bucket("Gemini Models", "weekly", 40, nowSec + 3 * 86_400),
+				bucket("Gemini Models", "5h", 20, nowSec + 3_600),
+				bucket("Claude and GPT models", "weekly", 0, null),
+				bucket("Claude and GPT models", "5h", 0, null),
+				// Reset since the reading, and a window Dure does not know.
+				bucket("Old Models", "5h", 90, nowSec - 1),
+				bucket("Other Models", "monthly", 50, nowSec + 3_600),
+			],
+		};
+
+		it("shows each group of models as its own limit, at 0% too", () => {
+			expect(supportsProviderAccountMeter("antigravity")).toBe(true);
+			const meter = providerAccountMeter(
+				"antigravity",
+				report([snapshot]),
+				"acc-g",
+				undefined,
+				nowSec,
+			);
+			expect(meter).toMatchObject({ pct: null, window: null, resetWindows: [] });
+			expect(
+				meter?.separate.map(({ limitName, pct, window, weeklyPct }) => ({
+					limitName,
+					pct,
+					window,
+					weeklyPct,
+				})),
+			).toEqual([
+				{ limitName: "Gemini Models", pct: 20, window: "5h", weeklyPct: 40 },
+				{ limitName: "Claude and GPT models", pct: 0, window: "5h", weeklyPct: 0 },
+			]);
+		});
+
+		it("has no meter for an account it never checked, nor the person's own login", () => {
+			expect(
+				providerAccountMeter("antigravity", report([snapshot]), "acc-x", undefined, nowSec),
+			).toBeNull();
+			expect(
+				providerAccountMeter("antigravity", report([snapshot]), undefined, undefined, nowSec),
+			).toBeNull();
+		});
 	});
 });

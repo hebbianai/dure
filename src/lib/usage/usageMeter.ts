@@ -114,7 +114,9 @@ export interface CodexMeter {
   resetLabel: string | null;
 }
 
-function rateLimitMeter(
+/** Which of a limit's 5-hour and weekly windows binds, by the provider's
+ *  readings of each. */
+export function rateLimitMeter(
   usedPercent: number | null,
   usedPercentWeekly: number | null,
   resetsAt: number | null,

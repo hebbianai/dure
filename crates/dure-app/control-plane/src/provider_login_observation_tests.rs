@@ -803,6 +803,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
                 name: "seven_day_lantern".into(),
                 window: window(3.0, Some(NOW_S + 60), captured),
             }],
+            group_windows: Vec::new(),
             reset_windows: vec![ResetUsageWindowV1 {
                 kind: ResetWindowKindV1::ModelWeekly,
                 name: Some("Opus".into()),
@@ -1148,4 +1149,85 @@ fn each_provider_reports_its_logins_organization_and_plan() {
         codex("unknown", None),
         organization("workspace-unknown", None, None, None)
     );
+}
+
+#[test]
+fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_own_login() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+    let profile = application_home.join("accounts/antigravity-work");
+    let bucket = |group: &str, window: &str, used: f64, resets_at: Option<i64>| {
+        json!({"id": format!("{group}-{window}"), "name": "Quota", "group": group,
+            "window": window, "usedPercent": used, "resetsAt": resets_at})
+    };
+    write(
+        &application_home.join(ANTIGRAVITY_USAGE_CHECK),
+        &json!({"schemaVersion": 1, "snapshots": [
+            {"credentialId": "acc-work", "capturedAt": NOW_S - 100, "attemptedAt": NOW_S - 100,
+                "error": null, "buckets": [
+                    bucket("Gemini Models", "5h", 30.0, Some(NOW_S + 60)),
+                    bucket("Gemini Models", "weekly", 55.0, Some(NOW_S - 10)),
+                    bucket("Claude and GPT models", "weekly", 0.0, None)]},
+            {"credentialId": "acc-out", "capturedAt": NOW_S - 900, "attemptedAt": NOW_S - 10,
+                "error": ANTIGRAVITY_NOT_SIGNED_IN, "buckets": []},
+        ]}),
+    );
+    let observe_at = |profile_directory, ids: &[&str]| {
+        let ids = ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        observe(
+            "antigravity",
+            &ProviderLoginLocationV1 {
+                application_home: &application_home,
+                platform_home: home,
+                profile_directory,
+                reference_ids: &ids,
+            },
+            NOW_MS,
+        )
+    };
+    let captured = NOW_S - 100;
+    assert_eq!(
+        observe_at(Some(&profile), &["acc-work"]),
+        ProviderLoginObservationV1 {
+            usage: LoginUsageV1 {
+                captured_at_ms: Some(captured * 1000),
+                group_windows: vec![
+                    GroupUsageWindowV1 {
+                        group: "Gemini Models".into(),
+                        window: "5h".into(),
+                        usage: window(30.0, Some(NOW_S + 60), captured),
+                    },
+                    GroupUsageWindowV1 {
+                        group: "Claude and GPT models".into(),
+                        window: "weekly".into(),
+                        usage: window(0.0, None, captured),
+                    },
+                ],
+                last_check: Some(UsageCheckV1 {
+                    checked_at_ms: captured * 1000,
+                    error: None,
+                }),
+                ..LoginUsageV1::default()
+            },
+            ..ProviderLoginObservationV1::default()
+        }
+    );
+    // The Gemini weekly quota reset since the reading, so it is left out.
+    let served = serde_json::to_value(&observe_at(Some(&profile), &["acc-work"]).usage).unwrap();
+    assert_eq!(
+        served["groupWindows"][0],
+        json!({"group": "Gemini Models", "window": "5h", "usedPercent": 30.0,
+            "resetsAtMs": (NOW_S + 60) * 1000, "capturedAtMs": captured * 1000})
+    );
+    // A quota of one group of models never stands for the whole account.
+    assert_eq!(
+        observe_at(Some(&profile), &["acc-work"]).limit_reading(),
+        Some((None, captured * 1000))
+    );
+    assert_eq!(
+        observe_at(Some(&profile), &["acc-out"]).signed_in,
+        Some(false)
+    );
+    assert_eq!(observe_at(None, &[]), ProviderLoginObservationV1::default());
 }
