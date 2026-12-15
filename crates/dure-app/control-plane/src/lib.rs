@@ -4043,7 +4043,15 @@ async fn dispatch_authorized(
             .await
         }
         "agent_goal.get" | "agent_goal.put" => {
-            boxed_operation(|| agent_goal::invoke(state, &request.operation, &request.body)).await
+            boxed_operation(|| {
+                agent_goal::invoke(
+                    state,
+                    &request.operation,
+                    &request.body,
+                    dure_app::AgentGoalWriter::Person,
+                )
+            })
+            .await
         }
         agent_conversation_history::OPERATION => {
             boxed_operation(|| agent_conversation_history::read(state, &request.body))

@@ -4,11 +4,11 @@ use crate::agent_conversation::{
 };
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
 use dure_app::{
-    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentProviderEventCommitV1,
-    AgentProviderEventIdentityV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMutationV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineStore,
+    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalWriter,
+    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentStartTurnIntentV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore,
 };
 
 struct GoalCommands {
@@ -58,6 +58,7 @@ impl AgentProviderCommands for GoalCommands {
                             status: AgentGoalStatusV1::Complete,
                             detail: Some("Both segments are complete".into()),
                         },
+                        AgentGoalWriter::Agent,
                         now_ms().unwrap(),
                     )
                     .await
