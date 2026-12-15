@@ -146,7 +146,10 @@ export function ChatNotice({
 }
 
 /** Dure's notice waiting in the composer's queue: what it says, and only a
- * way to drop it. A person neither edits nor reorders it. */
+ * way to drop it, shown on hover and on keyboard focus. A person neither
+ * edits nor reorders it. Every queued notice wears the queued notice's bell,
+ * so a message waiting to reach the agent never looks delivered; a remote
+ * message's way to drop it is the queue's own Remove. */
 export function QueuedNotice({
 	notice,
 	preview,
@@ -157,10 +160,14 @@ export function QueuedNotice({
 	preview: string;
 	onDismiss: () => void;
 }) {
-	const { attention, icon: Icon } = noticeLook(notice);
+	const message = notice.kind === "remote_message";
+	const { attention, icon: Icon } = message
+		? { attention: false, icon: Bell }
+		: noticeLook(notice);
 	return (
 		<div
 			data-dure-notice
+			data-queued-notice={notice.kind}
 			className="group/queued flex items-center gap-1 text-[0.92em] text-muted-foreground"
 		>
 			<Icon
@@ -171,7 +178,9 @@ export function QueuedNotice({
 				<NoticeLine notice={notice} markdown={preview} />
 			</span>
 			<IconButton
-				title={t("agents.chat.notice.dismiss")}
+				title={t(
+					message ? "agents.chat.queuedRemove" : "agents.chat.notice.dismiss",
+				)}
 				className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
 				onClick={onDismiss}
 			>

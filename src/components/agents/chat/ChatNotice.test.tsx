@@ -199,17 +199,26 @@ describe("a message from an agent on another backend", () => {
 		);
 	});
 
-	it("waits in the queue as Dure's notice, which a person removes and never edits", () => {
+	it("waits in the queue as Dure's queued notice, which a person removes and never edits", () => {
 		const onDismiss = vi.fn();
-		render(
+		const { container } = render(
 			<QueuedNotice notice={direct} preview={framed} onDismiss={onDismiss} />,
 		);
 		expect(screen.getByText("The build is green.")).toBeTruthy();
-		const dismiss = screen.getByRole("button", {
-			name: t("agents.chat.notice.dismiss"),
+		// The queued notice's bell, never the delivered row's inbox.
+		expect(
+			container
+				.querySelector("[data-queued-notice] svg")
+				?.getAttribute("class"),
+		).toContain("lucide-bell");
+		const remove = screen.getByRole("button", {
+			name: t("agents.chat.queuedRemove"),
 		});
-		expect(screen.getAllByRole("button")).toEqual([dismiss]);
-		fireEvent.click(dismiss);
+		expect(screen.getAllByRole("button")).toEqual([remove]);
+		// Shown on hover and on keyboard focus.
+		expect(remove.className).toContain("group-hover/queued:opacity-100");
+		expect(remove.className).toContain("focus-visible:opacity-100");
+		fireEvent.click(remove);
 		expect(onDismiss).toHaveBeenCalledOnce();
 	});
 });
