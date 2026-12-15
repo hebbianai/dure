@@ -5,8 +5,8 @@ proposals, documentation improvements and translations. Please follow our
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
 The first sections cover what a contributor needs: what you can build on your
-computer, setup, running tests, finding work, getting help and
-[your first pull request](#your-first-pull-request). Platform builds, code
+computer, setup, running tests, finding work,
+[your first pull request](#your-first-pull-request) and getting help. Platform builds, code
 design, releases and the details of CI follow.
 
 ## Start here
@@ -949,7 +949,8 @@ runs.
 
 The required `Public repository checks` result requires successful
 classification and documentation checks, plus every selected frontend, script,
-mobile web, shared-protocol, Hmux, app core, desktop and relay check. A failed
+mobile web, dependency advisory, Linux lint, shared-protocol, Hmux, app core,
+desktop and relay check. A failed
 classification or an unexpectedly skipped, failed or cancelled required job
 cannot pass this result. A newer update to the same pull request cancels its
 older run, and that cancelled run fails this result.

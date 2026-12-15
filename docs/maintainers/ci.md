@@ -35,8 +35,8 @@ entry unless it has the label `ci: macos`, as
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
-checks, plus every selected frontend, script, mobile web, shared-protocol, Hmux,
-app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
+checks, plus every selected frontend, script, mobile web, dependency advisory,
+Linux lint, shared-protocol, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
 cancelled required job cannot pass this result. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
@@ -79,7 +79,7 @@ either, the Hmux and desktop jobs and the macOS part of the shared-protocol job
 run on its merge queue entry, on the commit the queue then puts on `main`, and
 the pull request shows the check `macOS checks run in the merge queue`
 ([decision](../../scripts/lib/pull-request-macos-checks.mjs)). When its labels
-can't be read, it runs them. A manual dispatch on a branch,
+can't be read, or the change can't be compared, it runs them. A manual dispatch on a branch,
 `gh workflow run public-repository.yml --ref <branch>`, runs the complete checks
 on that branch.
 
@@ -95,11 +95,13 @@ off](ci-switches.md) without a merge.
 
 The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds
 the installer and starts the packaged app. It is not part of
-`Public repository checks` either, and the merge queue does not run it. It
-builds `main` every night, opening an issue when that fails, and a pull request
-only when that changes [what is particular to
-Windows](../../scripts/lib/windows-installer-paths.mjs) or has the label `ci: macos`,
-because its inputs take a hosted macOS runner for 17 minutes. For a risky
+`Public repository checks`, and the merge queue does not run it. It
+builds `main` every night, opening an issue when that fails. It builds a pull
+request only when that changes [what is particular to
+Windows](../../scripts/lib/windows-installer-paths.mjs), when its changes or its
+labels can't be read, or when a label on it or on the repository asks for its
+macOS checks ([above](#macos-checks-on-a-pull-request)), because its inputs take
+a hosted macOS runner for 17 minutes. For a risky
 change from a fork, ask for it in a comment: a maintainer sets the label
 `ci: macos`, then reruns all jobs of the pull request's
 `Windows desktop installer` run. On a branch of this repository, start it with
@@ -119,11 +121,10 @@ summary says that the failure comes from `main`.
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
-a job on a hosted macOS runner (a pull request that runs its macOS checks
-itself, such as one with the label `ci: macos`, the macOS supply of the
-Windows installer and of the Linux
-packages, a dispatch on another branch such as the checks the Dependabot jobs
-start, and the release build rehearsal) first waits for its [hosted macOS
+a job on a hosted macOS runner (the macOS supply of the Windows installer and
+of the Linux packages, a dispatch on another branch such as the checks the
+Dependabot jobs start, the release build rehearsal, and a pull request that runs
+its macOS checks itself, such as one with the label `ci: macos`) first waits for its [hosted macOS
 turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
 oldest first. Only the run at the front uses a runner to wait, because the
 number of jobs the account may run at once is limited. It starts its macOS jobs
@@ -191,4 +192,5 @@ run confirms that the queue checked each of them on top of a checked commit and
 repeats no code check. These runs do not block the push and nobody needs to
 wait for them; they record exact-commit evidence, which official releases require
 (see the [release guide](releasing.md)). Contributors with lower
-access remain subject to the required checks and pull-request workflow above.
+access remain subject to the required checks and the pull-request workflow in
+[Checks and review](../../CONTRIBUTING.md#checks-and-review).
