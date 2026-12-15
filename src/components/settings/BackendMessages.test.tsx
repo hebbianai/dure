@@ -143,10 +143,18 @@ describe("BackendMessages", () => {
 		expect(onChanged).toHaveBeenCalled();
 	});
 
-	it("says why a consent no longer holds and offers it again", () => {
+	it("says the one reason a consent no longer holds, and offers it again", () => {
+		show(
+			consents("presence", [{ ...given, holds: false, lapsed: "terminal" }]),
+		);
+		expect(
+			screen.getByText(t("settings.backends.messages.lapsed.terminal")),
+		).toBeTruthy();
+		cleanup();
+		// A backend that doesn't say which.
 		show(consents("presence", [{ ...given, holds: false }]));
 		expect(
-			screen.getByText(t("settings.backends.messages.lapsed")),
+			screen.getByText(t("settings.backends.messages.lapsed.unknown")),
 		).toBeTruthy();
 		expect(
 			screen.getByRole("button", {
@@ -291,8 +299,12 @@ describe("BackendMessages", () => {
 		const field = document.querySelector<HTMLInputElement>(
 			"[data-backend-messages-host]",
 		) as HTMLInputElement;
-		// Nothing is filled in for the person.
+		// Nothing is filled in for the person, and the dialog says what the
+		// typed host does and doesn't stop.
 		expect(field.value).toBe("");
+		expect(
+			screen.getByText(t("settings.backends.messages.terminal.disclosure")),
+		).toBeTruthy();
 		const confirm = () =>
 			screen.getByRole("button", {
 				name: t("settings.backends.messages.terminal.confirm"),

@@ -64,6 +64,28 @@ describe("readClientLinkConsents", () => {
 		});
 	});
 
+	it("reads why a consent no longer holds, and no reason it doesn't know", async () => {
+		const read = await readClientLinkConsents(
+			answer({
+				schemaVersion: 1,
+				asks: "presence",
+				keyUsable: true,
+				consents: [
+					{ consent, holds: false, lapsed: "moved" },
+					{
+						consent: { ...consent, profileId: "gpu-box" },
+						holds: false,
+						lapsed: "unplugged",
+					},
+				],
+			}),
+		);
+		expect(read.consents.map((entry) => entry.lapsed)).toEqual([
+			"moved",
+			undefined,
+		]);
+	});
+
 	it("takes nothing it can't read: another way of asking, a scope or a link it doesn't know", async () => {
 		for (const result of [
 			{ schemaVersion: 1, asks: "anyone", keyUsable: true, consents: [] },

@@ -39,14 +39,27 @@ export interface ClientLinkStateV1 {
 	readonly lastFailure: ClientLinkFailure | null;
 }
 
+/** Why a consent no longer holds, as the backend says it. */
+type ClientLinkLapse = "moved" | "terminal" | "unconfirmed";
+
+const LAPSES: ReadonlySet<string> = new Set([
+	"moved",
+	"terminal",
+	"unconfirmed",
+]);
+
 /** One profile's consent: what it opens up, how and when it was given,
- * whether it holds now and what its link is doing. */
+ * whether it holds now, why not when the backend says, and what its link
+ * is doing. */
 export interface ClientLinkConsentViewV1 {
 	readonly profileId: string;
 	readonly scope: ClientLinkScope;
 	readonly grantedVia: "presence" | "terminal";
 	readonly grantedAtMs: number;
 	readonly holds: boolean;
+	/** Absent from a backend that doesn't say, or for a reason this app
+	 * doesn't know. */
+	readonly lapsed?: ClientLinkLapse;
 	readonly link?: ClientLinkStateV1;
 }
 
@@ -168,6 +181,9 @@ function parseConsent(value: unknown): ClientLinkConsentViewV1 | undefined {
 		grantedVia,
 		grantedAtMs,
 		holds: entry.holds,
+		...(typeof entry.lapsed === "string" && LAPSES.has(entry.lapsed)
+			? { lapsed: entry.lapsed as ClientLinkLapse }
+			: {}),
 		...(link ? { link } : {}),
 	};
 }

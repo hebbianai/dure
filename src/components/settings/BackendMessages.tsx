@@ -96,6 +96,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
 	client_link_key_unavailable: "keyUnavailable",
 	client_link_consents_dropped: "consentsDropped",
 	client_link_store_failed: "store",
+	backend_transport_operation_full_window_only: "window",
 };
 
 /** The answers after a prompt showed after which nothing can have
@@ -297,7 +298,11 @@ function lineText(
 ): string {
 	if (!consent) return t("settings.backends.messages.off");
 	if (!keyUsable) return t("settings.backends.messages.lapsedKey");
-	if (!consent.holds) return t("settings.backends.messages.lapsed");
+	if (!consent.holds) {
+		return t(
+			`settings.backends.messages.lapsed.${consent.lapsed ?? "unknown"}`,
+		);
+	}
 	return t(`settings.backends.messages.on.${consent.scope}`);
 }
 
@@ -427,8 +432,10 @@ function TurnOnDialog({
 							onChange={(value) => {
 								if (!busy) setScope(value);
 							}}
-							// Chips hug their labels and wrap: the scopes' words are long.
-							variant="chips"
+							// One choice with a raised selected pill; the line below
+							// says exactly which agents the selected one covers.
+							variant="pills"
+							className="w-full"
 							aria-label={t("settings.backends.messages.dialog.scopeLabel")}
 							options={[
 								{
@@ -441,6 +448,9 @@ function TurnOnDialog({
 								},
 							]}
 						/>
+						<span data-backend-messages-scope-detail>
+							{t(`settings.backends.messages.scope.${scope}Detail`)}
+						</span>
 					</div>
 					{asks === "terminal" && (
 						<label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
@@ -454,6 +464,11 @@ function TurnOnDialog({
 								disabled={busy}
 								data-backend-messages-host
 							/>
+							{/* As the backend's own notes say: an agent that talks to
+							    it can send the host too. */}
+							<span data-backend-messages-disclosure>
+								{t("settings.backends.messages.terminal.disclosure")}
+							</span>
 						</label>
 					)}
 					{step.kind === "prompt" && (
