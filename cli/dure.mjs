@@ -29,7 +29,8 @@ import { assertNoConversationProjectOptions } from "./lib/conversation-project-o
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
 import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
-import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
+import { sessionExitedError } from "./lib/send-target-exited.mjs";
+import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
@@ -764,9 +765,10 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
   const expectedFenceJson = managedInputFenceJson(binding);
   if (!expectedFenceJson) {
     return {
-      kind: "unavailable",
-      detail:
+      kind: "failed",
+      failure: sendTargetUnavailable(
         "The complete generation fence required for managed Hmux input is missing. Reopen the pane or migrate the session.",
+      ),
     };
   }
   const result = run(
@@ -788,36 +790,41 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
     { capture: true, timeoutMs: MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0) },
   );
   if (result.status !== 0) {
-    let failure;
+    let answer;
     try {
-      failure = JSON.parse(result.stdout || "");
+      answer = JSON.parse(result.stdout || "");
     } catch {}
     const code =
-      typeof failure?.error?.code === "string" ? failure.error.code : null;
-    const detail = code
-      ? `${code}: ${failure.error.message || "Managed Hmux input was rejected"}` +
-        (typeof failure.error.deliveryState === "string" ? ` (deliveryState=${failure.error.deliveryState})` : "") +
-        draftGuardGuidance(code, draftGuard, text)
+      typeof answer?.error?.code === "string" ? answer.error.code : null;
+    const failure = code
+      ? new SendFailure(code,
+        `${code}: ${answer.error.message || "Managed Hmux input was rejected"}` +
+          (typeof answer.error.deliveryState === "string" ? ` (deliveryState=${answer.error.deliveryState})` : "") +
+          draftGuardGuidance(code, draftGuard, text),
+        { deliveryState: peerDeliveryState(answer.error.deliveryState) })
       : result.error?.code === "ETIMEDOUT"
-        ? `hmux_command_input_process_timeout: stage=process_watchdog deadlineMs=${MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0)} deliveryState=outcome_unknown. ` +
-          "Hmux did not return a final receipt; the message may already have reached the terminal. " +
-          "Inspect the target with dure read and dure inspect before sending again. Input was not retried."
-      : result.stderr?.trim() ||
-        result.error?.message ||
-        `Managed Hmux input command exited with status ${result.status ?? "unknown"}`;
+        ? new SendFailure("hmux_command_input_process_timeout",
+          `hmux_command_input_process_timeout: stage=process_watchdog deadlineMs=${MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0)} deliveryState=outcome_unknown. ` +
+            "Hmux did not return a final receipt; the message may already have reached the terminal. " +
+            "Inspect the target with dure read and dure inspect before sending again. Input was not retried.",
+          { deliveryState: OUTCOME_UNKNOWN })
+        : new SendFailure("hmux_command_input_failed",
+          result.stderr?.trim() ||
+            result.error?.message ||
+            `Managed Hmux input command exited with status ${result.status ?? "unknown"}`,
+          { deliveryState: OUTCOME_UNKNOWN });
     // Only Hmux's own exit verdict, before anything was written, lets a
     // caller follow the Agent elsewhere; see failDirectInput.
-    const exited = code === "hmux_session_exited" && failure.error.deliveryState === "not_written";
-    return { kind: "failed", detail, ...(exited ? { sessionExited: true } : {}) };
+    const exited = code === "hmux_session_exited" && answer.error.deliveryState === "not_written";
+    return { kind: "failed", failure, ...(exited ? { sessionExited: true } : {}) };
   }
+  const receiptInvalid = (message) => ({ kind: "failed",
+    failure: new SendFailure("hmux_command_input_receipt_invalid", message, { deliveryState: OUTCOME_UNKNOWN }) });
   let payload;
   try {
     payload = JSON.parse(result.stdout || "");
   } catch {
-    return {
-      kind: "failed",
-      detail: "The managed Hmux input command did not return a valid JSON receipt.",
-    };
+    return receiptInvalid("The managed Hmux input command did not return a valid JSON receipt.");
   }
   if (
     payload?.ok !== true ||
@@ -829,10 +836,7 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
       Boolean(draftGuard),
     )
   ) {
-    return {
-      kind: "failed",
-      detail: "Managed Hmux input did not return a final written_to_pty receipt.",
-    };
+    return receiptInvalid("Managed Hmux input did not return a final written_to_pty receipt.");
   }
   return {
     kind: "success",
@@ -938,18 +942,19 @@ function delay(milliseconds, signal) {
 /** Registry input that Hmux refused because the Session exited is thrown
  * as the shared exited-Session refusal, so `dure send` can follow the Agent
  * to its current Session or name the exited registration. Every other
- * failure ends the command. */
+ * failure is thrown as it is. */
 function failDirectInput(direct, binding) {
   if (direct.sessionExited) throw sessionExitedError(binding.sessionId);
-  fail(direct.detail);
+  throw direct.failure;
 }
 
+/** Terminal input to an exact Session; every failure is a SendFailure. */
 async function sendExactSession(sessionId, text, opts) {
   if (opts.backendSpecified || process.env.DURE_BACKEND_PROFILE?.trim()) {
-    fail("Exact Session input currently requires the local Hmux runtime; --backend is not supported.");
+    throw invalidSendArguments("Exact Session input currently requires the local Hmux runtime; --backend is not supported.");
   }
   if (opts.idempotencyKey !== undefined || opts.windowLabel !== undefined) {
-    fail("--idempotency-key and --window-label require a registered Agent and the app broker.");
+    throw invalidSendArguments("--idempotency-key and --window-label require a registered Agent and the app broker.");
   }
   const { resolveLocalManagedInputBinding } = await import("./lib/exact-session-input.mjs");
   let binding;
@@ -959,18 +964,20 @@ async function sendExactSession(sessionId, text, opts) {
       channel: APP_CHANNEL,
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });
-  } catch (error) { fail(error.message); }
+  } catch (error) { throw sendTargetUnavailable(error.message); }
   const compatibility = inspectManagedInputCompatibility();
   if (!compatibility.managedInputCompatible) {
-    fail(`Exact Session input requires the ${MANAGED_INPUT_HMUX_CAPABILITY} capability. Update the selected Hmux runtime.`);
+    throw sendTargetUnavailable(`Exact Session input requires the ${MANAGED_INPUT_HMUX_CAPABILITY} capability. Update the selected Hmux runtime.`);
   }
   // An hmux from before the guard still delivers, as input did before it.
   const guarded = managedInputDirectCompatible(compatibility, opts.draftGuard);
   const direct = sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
-  if (direct.kind !== "success") fail(direct.detail);
+  if (direct.kind !== "success") throw direct.failure;
   return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
 }
 
+/** Input to a registered Agent, terminal or chat, as `dure send` and
+ * `dure enter` write it; every failure is a SendFailure. */
 async function sendText(
   reg,
   agent,
@@ -982,15 +989,10 @@ async function sendText(
 ) {
 	if (agent.interactionProfile != null) {
 		const { sendStructuredAgentInput } = await import("./lib/structured-agent-input.mjs");
-		try {
-			return await sendStructuredAgentInput({
-				agent, text, enter, windowLabel,
-				idempotencyKey: requestedIdempotencyKey, descriptor: loadServer(),
-			});
-		} catch (error) {
-			if (isSessionExited(error)) throw error;
-			fail(error instanceof Error ? error.message : String(error));
-		}
+		return await sendStructuredAgentInput({
+			agent, text, enter, windowLabel,
+			idempotencyKey: requestedIdempotencyKey, descriptor: loadServer(),
+		});
 	}
   const binding = controllableHmuxBinding(agent);
   if (binding) {
@@ -998,7 +1000,7 @@ async function sendText(
       requestedIdempotencyKey !== undefined &&
       !/^[A-Za-z0-9_.-]{1,128}$/.test(requestedIdempotencyKey)
     ) {
-      fail(
+      throw invalidSendArguments(
         "--idempotency-key must contain 1–128 ASCII letters, digits, hyphens, underscores, or periods.",
       );
     }
@@ -1018,17 +1020,17 @@ async function sendText(
     const srv = loadServer();
     if (!srv) {
       if (requestedIdempotencyKey !== undefined) {
-        fail(
+        throw sendTargetUnavailable(
           "Input with --idempotency-key requires the current app broker. Direct input without the app does not automatically retry indeterminate outcomes.",
         );
       }
       if (binding.source === "ssh") {
-        fail("Remote Hmux input requires a Dure app server to verify the exact fence.");
+        throw sendTargetUnavailable("Remote Hmux input requires a Dure app server to verify the exact fence.");
       }
       if (binding.runtime === "hmux_managed_v1") {
         const compatibility = inspectManagedInputCompatibility();
         if (!compatibility.managedInputCompatible) {
-          fail(
+          throw sendTargetUnavailable(
             `Managed input without the app requires the ${MANAGED_INPUT_HMUX_CAPABILITY} capability. ` +
               `Update Hmux with \`pnpm hmux:install\` from the Dure repository root.`,
           );
@@ -1046,7 +1048,7 @@ async function sendText(
         if (direct.kind !== "success") failDirectInput(direct, binding);
         return { ...direct.input, unguardedReason: "hmux" };
       }
-      fail("The app server was not found. Reopen or migrate this legacy Hmux binding.");
+      throw sendTargetUnavailable("The app server was not found. Reopen or migrate this legacy Hmux binding.");
     }
     // An app from before the guard would ignore it; send ordinary input.
     const appGuards = Array.isArray(srv.capabilities) &&
@@ -1089,17 +1091,17 @@ async function sendText(
     };
     const attempt = await request();
     if (attempt.error) {
-      fail(
+      throw new SendFailure("app_server_request_failed",
         `App server request failed: ${attempt.error.message} (idempotency key: ${idempotencyKey}). Run dure diagnostics --json for the selected channel and session-preserving recovery. Delivery is uncertain; inspect before resending.`,
-      );
+        { deliveryState: OUTCOME_UNKNOWN });
     }
     const { res, response } = attempt;
     if (!res.ok || !response?.ok) {
       const code = typeof response?.error?.code === "string" ? response.error.code : "";
       const guidance = draftGuardGuidance(code, appDraftGuard, text);
-      fail(
+      throw new SendFailure(code || "app_server_input_refused",
         `${guidance ? `${code}: ` : ""}${response?.error?.message || `Managed Hmux input was rejected (HTTP ${res.status})`} (idempotency key: ${idempotencyKey})${guidance}`,
-      );
+        { deliveryState: peerDeliveryState(response?.error?.deliveryState) });
     }
     if (
       !validSemanticCommandInputReceipt(
@@ -1110,9 +1112,9 @@ async function sendText(
         Boolean(appDraftGuard),
       )
     ) {
-      fail(
+      throw new SendFailure("app_server_receipt_invalid",
         `The app server did not return a semantic written_to_pty receipt. The outcome is indeterminate and was not automatically retried. (idempotency key: ${idempotencyKey})`,
-      );
+        { deliveryState: OUTCOME_UNKNOWN });
     }
     return draftGuard && !appGuards
       ? { ...response.input, unguardedReason: "app" }
@@ -1121,10 +1123,9 @@ async function sendText(
 
   // The legacy daemon send path is retired (2026-08-16): every deliverable
   // agent is hmux-bound and handled above — anything else fails visibly.
-  fail(
+  throw sendTargetUnavailable(
     "This agent session does not use an Hmux runtime and cannot receive input. The legacy session daemon has been retired.",
   );
-  return null;
 }
 
 // ---------- 명령 ----------
@@ -1684,39 +1685,23 @@ async function cmdProjects(sub, opts) {
 }
 
 async function cmdProviderLaunchDefaults(sub, opts) {
-  const action = sub;
-  const providerId = opts.rest[1];
-  const permissionMode = opts.rest[2];
-  if (
-    !["get", "set"].includes(action) ||
-    (action === "get" && opts.rest.length !== 1) ||
-    (action === "set" &&
-      (opts.rest.length !== 3 ||
-        !providerId ||
-        !["require_approvals", "bypass_approvals"].includes(
-          permissionMode,
-        )))
-  ) {
-    fail(
-      "Usage: dure provider-defaults get [--backend ID] [--json]\n" +
-        "        dure provider-defaults set <provider-id> require_approvals|bypass_approvals [--idempotency-key KEY] [--backend ID] [--json]",
-    );
-  }
   const {
     collectProviderLaunchDefaults,
     formatProviderLaunchDefaults,
+    providerLaunchDefaultsCommand,
     providerLaunchDefaultsExitCode,
+    PROVIDER_LAUNCH_DEFAULTS_USAGE,
   } = await import("./lib/provider-launch-defaults.mjs");
+  const command = providerLaunchDefaultsCommand(sub, opts.rest);
+  if (!command) fail(PROVIDER_LAUNCH_DEFAULTS_USAGE);
   const backend = await backendProfileQueryContext(opts);
   const report = await collectProviderLaunchDefaults({
-    action,
-    providerId,
-    permissionMode,
+    ...command,
     idempotencyKey:
-      action === "set"
-        ? opts.idempotencyKey ||
-          `provider-defaults:${randomUUID().replaceAll("-", "")}`
-        : undefined,
+      command.action === "get"
+        ? undefined
+        : opts.idempotencyKey ||
+          `provider-defaults:${randomUUID().replaceAll("-", "")}`,
     backend,
   });
   process.stdout.write(
@@ -3973,8 +3958,8 @@ Usage:
                                       Discover registered accounts or configure automatic account recovery
   dure accounts <add|list|register> [provider] [--name NAME] [--dir NAME] [--backend ID] [--json]
                                       Sign a provider in on a backend's host, list its logins with sign-in and usage, or register one
-  dure provider-defaults <get|set> [provider mode] [--backend ID] [--json]
-                                      Read or change provider permission defaults on the selected backend
+  dure provider-defaults <get|set|feature> [provider mode|provider feature on|off] [--backend ID] [--json]
+                                      Read or change provider permission defaults and launch features on the selected backend
   dure providers capabilities [--json]
                                       Read-only bundled provider declarations; no runtime probe
   dure runtime get <agent-id> [--backend ID] [--json]
@@ -4372,11 +4357,11 @@ async function main() {
       return;
     }
     const { resolveRunPresentationTarget } = await import("./lib/run-presentation.mjs");
+    const interruption = opts.whenIdle ? captureInterruption() : undefined; // ends a --when-idle wait between tries
     const report = await collectRunsCommand({ opts,
       resolveBackend: () => backendProfileQueryContext(opts), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),
-      loadRegistry: loadClientProjection,
-    });
+      loadRegistry: loadClientProjection, signal: interruption?.signal }).finally(() => interruption?.dispose());
     process.stdout.write(`${opts.json ? JSON.stringify(report) : formatRunsCommand(report)}\n`);
     process.exitCode = runsCommandExitCode(report);
     return;
@@ -4467,7 +4452,6 @@ async function main() {
     return await runSendCommand(cmd === "help" ? ["--help"] : rest, {
       parseOptions: parseOpts,
       loadRegistry: () => loadRegistryOptional() ?? { agents: [] },
-      resolveAgent: resolveReadTarget,
       send: sendText,
       sendExactSession,
       targetBackend: sendTargetBackend,

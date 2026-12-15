@@ -1,27 +1,30 @@
 /**
- * 빌드 산출물 회수(GC) 판정 — 순수 모듈.
+ * Decides which build outputs may be reclaimed (GC). A pure module.
  *
- * 배경(2026-07-30 사고): 이 저장소는 링크 워크트리 ~100개를 동시에 둔다. 각
- * 워크트리는 cargo 워크스페이스마다 자기 `target/`을 갖고(`hmux/`, `src-tauri/`,
- * `crates/*`, `mobile/src-tauri/`), 하나가 10~50GiB까지
- * 자란다. 아무도 지우지 않으므로 총량은 단조 증가한다. 1.8TiB 디스크가
- * 386MiB만 남은 상태에서 발견됐고, 증상은 "빌드가 20분 돌다가
- * `No space left on device`로 죽는다"였다 — 게이트·CI·dev 앱 전부.
+ * Background (the 2026-07-30 incident): this repository keeps about 100 linked
+ * worktrees at once. Each has its own `target/` per cargo workspace (`hmux/`,
+ * `src-tauri/`, `crates/*`, `mobile/src-tauri/`), and one grows to
+ * 10-50GiB. Nobody removed them, so the total only grew. It was found with
+ * 386MiB left on a 1.8TiB disk, and the symptom was "the build runs for 20
+ * minutes, then dies with `No space left on device`", for gates, CI and the
+ * dev app alike.
  *
- * 나쁜 실패 양식이 두 가지다:
- *  1. **늦게** 실패한다. 남은 공간은 빌드 *시작 전에* 알 수 있는데도, cargo는
- *     링크 단계에서야 죽는다. 그때까지의 CPU와 대기 시간이 전부 버려진다.
- *  2. **남을 오염시킨다**. 한 워크트리가 디스크를 채우면 다른 에이전트의
- *     게이트도 같이 죽는다. 원인 워크트리는 로그에 나타나지 않는다.
+ * That failure is bad in two ways:
+ *  1. It fails **late**. Free space is known *before* a build starts, yet
+ *     cargo dies only at the link step, and all the CPU and waiting until then
+ *     are lost.
+ *  2. It **hurts others**. One worktree that fills the disk kills other
+ *     agents' gates too, and the worktree that caused it is in none of their
+ *     logs.
  *
- * 그래서 판정을 여기 순수 함수로 모았다 — 무엇을 지워도 되는지(eligibility),
- * 얼마나 지워야 하는지(reclaimNeed), 어느 것부터 지울지(planReclaim), 그리고
- * 지우기 직전 경로가 정말 빌드 산출물인지(isBuildOutputPath). fs·git·프로세스
- * 조회 없이 테스트된다.
+ * So the decisions live here as pure functions: what may go
+ * (eligibility), how much must go (reclaimNeed), what goes first
+ * (planReclaim), and whether a path about to be removed really is build output
+ * (isBuildOutputPath). They are tested without fs, git or process lookups.
  *
- * 지워도 되는 근거: `target/`은 AGENTS.md의 "Do not touch / generated" 목록에
- * 있다 — 커밋되지 않고 손으로 편집되지 않는 생성물이다. 손실은 재빌드 시간뿐,
- * 되돌릴 수 없는 상태는 없다.
+ * Why removing is safe: `target/` is generated output, never committed or
+ * edited by hand. What is lost is rebuild time, never state that cannot be
+ * recovered.
  */
 
 export const GIB = 1024 ** 3;

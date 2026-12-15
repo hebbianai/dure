@@ -34,6 +34,7 @@ use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::listener;
 use dure_phone_hub::pairing::OfferGrant;
 use dure_phone_hub::pairing_codes::{PairingCodes, Withdrawal, CODE_LIFETIME};
+use dure_phone_hub::push::{PushService, ServiceInUse};
 use dure_phone_hub::relay_dial;
 use dure_phone_hub::roundtrip::PendingRoundTrips;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
@@ -121,7 +122,7 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_agent_chats(agent_chats(app, state))
     .redeeming(Arc::clone(&state.codes))
-    .registering_push_with(Arc::new(super::desktop_host::push_service()));
+    .registering_push_with(Arc::new(push_service()?));
     // A phone's pictures go with the app's own chat attachments, and the
     // pictures a message attached as files are read back from there.
     let conversations = super::desktop_host::local_conversations();
@@ -174,6 +175,14 @@ pub(super) fn hub_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     Ok(root)
+}
+
+/// The push service of the hub this app hosts. The Dure home it shares with
+/// its backend says which (`dure_phone_hub::push::OVERRIDE_FILE`), so the hub
+/// sends to the same one wherever it moves.
+fn push_service() -> Result<PushService, String> {
+    let (home, _) = crate::app_home::app_root_resolution()?;
+    Ok(PushService::of_dure_home(home))
 }
 
 fn gateway_process(app: &tauri::AppHandle) -> Result<GatewayProcess, String> {
@@ -626,11 +635,15 @@ impl PhoneHost for InAppHub<'_> {
     ) -> Result<(), String> {
         dure_phone_hub::push::send_agent_notification(
             self.registry()?,
-            Arc::new(super::desktop_host::push_service()),
+            Arc::new(push_service()?),
             event,
             provider,
         )
         .await
+    }
+
+    async fn push_service_in_use(&self) -> Result<Option<ServiceInUse>, String> {
+        Ok(push_service()?.in_use())
     }
 }
 
@@ -1442,6 +1455,17 @@ pub fn hub_session_file_result(
     reply: dure_hub_protocol::session_file::SessionFileResult,
 ) -> bool {
     state.pending_file.settle(&request_id, reply)
+}
+
+/// The push service phone alerts go to now, for Settings → Mobile. None
+/// when the backend that hosts the phones does not say.
+#[tauri::command]
+pub async fn hub_push_service(app: tauri::AppHandle) -> Result<Option<ServiceInUse>, String> {
+    host::task(&app)?
+        .inside(move |route| async move {
+            phones::push_service_in_use(&phones::AppHubs(&app), route).await
+        })
+        .await
 }
 
 /// Send one agent's alert to the paired phones (`push.rs`).

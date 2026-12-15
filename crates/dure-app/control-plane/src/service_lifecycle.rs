@@ -326,6 +326,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(agent_runtime_recovery::run(Arc::clone(&state)));
         background_tasks.spawn(crate::managed_rehost_recovery::run(Arc::clone(&state)));
         background_tasks.spawn(idle::run(Arc::clone(&state)));
+        background_tasks.spawn(crate::client_link::keep_links(Arc::clone(&state)));
         background_tasks.spawn(crate::slack_connector::restore_when_active(Arc::clone(
             &state,
         )));
@@ -671,7 +672,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             &options.home,
             hmux_identity.clone(),
             dure_agent_transcripts::TranscriptLocations::from_environment(),
-            dure_phone_hub::push::PushService::from_environment(),
+            dure_phone_hub::push::PushService::of_dure_home(&options.home),
             backend_root,
             &descriptor.generation,
         ),
@@ -708,6 +709,10 @@ pub async fn prepare_with_agent_conversation_runtimes(
         home: options.home.clone(),
         consent_asking: crate::client_link::ConsentAsking::of_this_platform(),
         consent_keys: crate::client_link::ConsentKeys::of_this_build(&root),
+        client_links: Arc::new(crate::client_link::Links::new(
+            crate::client_link::LinkTiming::STANDARD,
+        )),
+        remote_outboxes: Arc::new(crate::client_link::SshOutboxes),
         store,
         credential_profiles,
         structured_runtimes,

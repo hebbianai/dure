@@ -980,7 +980,7 @@ ${readFileSync(sourcePath, "utf8").replace(/^#![^\n]*\n/, "")}`, "record queued 
     expect(readFileSync(statePath(), "utf8")).toBe(before);
   });
 
-  it("--help는 deploy request를 만들거나 기존 queue 상태를 덮어쓰지 않는다", () => {
+  it("--help neither creates a deploy request nor overwrites the queue state", () => {
     const emptyStatus = run(["--queue-status", "--json"]);
     expect(emptyStatus.status).toBe(0);
     expect(JSON.parse(emptyStatus.stdout).queue.status).toBe("empty");

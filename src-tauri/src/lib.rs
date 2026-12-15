@@ -61,6 +61,8 @@ mod hmux_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
 mod conversation_account;
+mod launch_answers;
+mod launch_features;
 #[cfg(test)]
 mod disposable_launch_home;
 mod launch_environment;
@@ -200,6 +202,9 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-given-key-v1",
     // Keys accepted in Dure are listed, and taken back with their Host (#1787).
     "ssh.host-accepted-keys-v1",
+    // A registered Host's unknown key waits for a person on a card, who
+    // accepts or declines it (#1787).
+    "ssh.host-key-asks-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -679,6 +684,7 @@ fn prepare_local_managed_create_launch(
         provider_id,
         conversation_id,
         account_moved: false,
+        launch_features: Default::default(),
         permission_mode,
         credential_id,
         credential_generation,
@@ -710,13 +716,17 @@ async fn hmux_managed_create_advance_v1<R: tauri::Runtime>(
     timing.mark("command.entry");
     let hmux = Arc::clone(&state.hmux);
     let mut launch = prepare_local_managed_create_launch(request)?;
+    let launch_id =
+        launch_answers::managed_create_launch_id(&launch.idempotency_key, launch.replace_current);
+    let launch_features = launch_features::turned_on(&app, &launch_id, &launch.provider_id);
     launch.account_moved = conversation_account::moved(
         &app,
-        &launch.idempotency_key,
+        &launch_id,
         &launch.provider_id,
         launch.conversation_id.as_deref(),
     )
     .await;
+    launch.launch_features = launch_features.await;
     timing.mark("profile.ready");
     let (result, mut timing) = tauri::async_runtime::spawn_blocking(move || {
         timing.mark("worker.entry");
@@ -898,6 +908,7 @@ async fn hmux_convert_session(
     request: hmux::SessionConversionRequest,
 ) -> Result<hmux::SessionConversionReceipt, String> {
     let hmux = Arc::clone(&state.hmux);
+    let request = request.asking_launch_features(&app).await;
     tauri::async_runtime::spawn_blocking(move || hmux.convert_session(&app, request))
         .await
         .map_err(|error| format!("convert Hmux session task failed: {error}"))?
@@ -1808,6 +1819,7 @@ mod tests {
         assert!(caps.features.contains(&"ssh.host-trust-v1"));
         assert!(caps.features.contains(&"ssh.host-given-key-v1"));
         assert!(caps.features.contains(&"ssh.host-accepted-keys-v1"));
+        assert!(caps.features.contains(&"ssh.host-key-asks-v1"));
     }
 
     #[test]
@@ -2232,6 +2244,7 @@ pub fn run() {
             hub::commands::hub_device_revoke,
             hub::commands::hub_code_withdraw,
             hub::commands::hub_push_agent_notification,
+            hub::commands::hub_push_service,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
             hub::host_state::hub_host_act,
@@ -2345,6 +2358,10 @@ pub fn run() {
             ssh::accepted::listing::ssh_dure_accepted_keys,
             ssh::accepted::listing::ssh_host_key_withdraw,
             ssh::accepted::listing::ssh_host_keys_forget,
+            ssh::accepted::listing::ssh_host_registered,
+            ssh::accepted::asks::ssh_host_key_asks,
+            ssh::accepted::asks::ssh_host_key_ask_again,
+            ssh::trust::ssh_host_key_answer,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,

@@ -129,9 +129,10 @@ tauri-plugin-barcode-scanner = "2"
 tauri-plugin-biometric = "2"
 
 # The interfaces this device is on, compared between censuses (`networks.rs`).
-# The version and features the desktop already uses for the same call.
+# `getifaddrs` straight from libc: nix's `net` feature does not build for
+# aarch64-apple-ios (its socket module names macOS-only libc constants).
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["net"] }
+libc = "0.2"
 
 # UIKit clipboard reads are explicit user actions on the main thread.
 # UserNotifications: responses to remote alerts and the notice an answer

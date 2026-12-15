@@ -33,26 +33,29 @@ export default defineConfig({
     // under shared-host contention without weakening the 5s test deadline.
     maxWorkers: "50%",
     exclude: EXCLUDE,
-    // 두 종류의 테스트는 작업량이 다르므로 데드라인도 다르다.
+    // The two kinds of tests do different amounts of work, so their deadlines
+    // differ.
     //
-    // src/**: 순수 모듈·컴포넌트 단위 테스트. 5초(Vitest 기본)를 넘기면 그건
-    // 느린 CI가 아니라 테스트가 잘못 설계된 것이다 — 이 규율은 유지한다.
+    // src/**: unit tests of pure modules and components. A test that needs more
+    // than 5 seconds (the Vitest default) is designed wrong, not run on a slow
+    // CI, and that rule stays.
     //
-    // scripts/**: node CLI·git·매니저 스크립트·PTY 픽스처를 실제로 spawn하는
-    // 통합 테스트. 로컬에서도 케이스당 1~5초가 정상이고, 공유 CI 러너의 경합
-    // 아래서는 그 위로 넘어간다. 2026-07-30 main CI red이 이것이었다:
-    // deploy-dev-app·ci-cargo-target-cache·hmux-remote-soak에서 "Test timed
-    // out in 5000ms"만 10건 — 세 파일 모두 프로세스를 띄우는 스위트다.
-    // 파일마다 timeout을 붙이면 새로 추가되는 스크립트 스위트에서 같은 red가
-    // 반복되므로 층에서 한 번 정한다. hookTimeout도 함께 올린다 — 픽스처
-    // 생성(git init, 원격 클론)이 같은 spawn 비용을 낸다.
+    // scripts/**: integration tests that really spawn node CLIs, git, manager
+    // scripts and PTY fixtures. 1-5 seconds a case is normal even locally, and
+    // more under contention on a shared CI runner. That was the 2026-07-30 red
+    // main: ten "Test timed out in 5000ms" in deploy-dev-app,
+    // ci-cargo-target-cache and hmux-remote-soak, all three suites that start
+    // processes. A timeout on every file would repeat the same red in each new
+    // script suite, so the project sets it once. hookTimeout rises with it:
+    // fixture setup (git init, cloning a remote) pays the same spawn cost.
     //
-    // 60초의 근거: verify job은 vitest를 nice로 낮춰 cargo 빌드와 같은 러너에서
-    // 경합시킨다(ci.yml). 그 아래서 ci-cargo-target-cache의 한 케이스가 로컬
-    // 0.8초 → CI 20초 초과로 관측됐다(25배). 스크립트 스위트는 전체 런타임의
-    // 소수이므로, 진짜 hang을 늦게 잡는 비용보다 경합으로 red가 되는 비용이
-    // 크다. 개별 test(..., timeout)로 이 값을 낮추지 말 것 — 층보다 낮은
-    // 오버라이드가 조용히 우선해 같은 red를 만든다(53a6b5e1이 그 사례).
+    // Why 60 seconds: the verify job runs vitest under nice on the same runner
+    // as a cargo build (ci.yml). There one ci-cargo-target-cache case went from
+    // 0.8 s locally to over 20 s (25x). The script suites are a small part of
+    // the whole run time, so a red from contention costs more than catching a
+    // real hang late. Do not lower this with test(..., timeout): an override
+    // below the project's silently wins and brings the same red back (53a6b5e1
+    // was that case).
     projects: [
       {
         extends: true,

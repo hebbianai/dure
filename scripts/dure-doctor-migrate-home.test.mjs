@@ -54,7 +54,7 @@ function exitedPid() {
 }
 
 describe("inspectMigrateHome", () => {
-  it("상태를 정확히 분류한다", () => {
+  it("classifies each home state exactly", () => {
     const home = fixtureHome();
     expect(inspectMigrateHome(home).state).toBe("nothing");
     seedLegacy(home);
@@ -70,7 +70,7 @@ describe("inspectMigrateHome", () => {
 });
 
 describe("migrateHome preview", () => {
-  it("아무것도 바꾸지 않고 계획과 차단자만 보고한다", () => {
+  it("reports only the plan and the blockers and changes nothing", () => {
     const home = fixtureHome();
     seedLegacy(home);
     mkdirSync(join(home, ".hebbian", "landing.lock"), { recursive: true });
@@ -85,7 +85,7 @@ describe("migrateHome preview", () => {
 });
 
 describe("migrateHome apply", () => {
-  it("이동 + 호환 symlink + 검증까지, 옛 경로가 계속 동작한다", () => {
+  it("moves, links the old path back and verifies it, so the old path keeps working", () => {
     const home = fixtureHome();
     seedLegacy(home, { "agents.json": `{"agents":[]}\n`, "orchestration.json": "{}\n" });
     const result = migrateHome(home, { apply: true });
@@ -100,7 +100,7 @@ describe("migrateHome apply", () => {
     );
   });
 
-  it("재실행은 no-op이다 (idempotent)", () => {
+  it("a second run changes nothing (idempotent)", () => {
     const home = fixtureHome();
     seedLegacy(home);
     migrateHome(home, { apply: true });
@@ -109,7 +109,7 @@ describe("migrateHome apply", () => {
     expect(again.applied).toBe(false);
   });
 
-  it("살아있는 검증 락 보유자가 있으면 apply를 거부한다", () => {
+  it("refuses --apply while a verification lock holder is alive", () => {
     const home = fixtureHome();
     seedLegacy(home);
     const locks = join(home, ".hebbian", "full-verification-locks");
@@ -122,7 +122,7 @@ describe("migrateHome apply", () => {
     expect(lstatSync(join(home, ".hebbian")).isDirectory()).toBe(true);
   });
 
-  it("죽은 보유자만 있으면 이동한다", () => {
+  it("moves when every lock holder is dead", () => {
     const home = fixtureHome();
     seedLegacy(home);
     const locks = join(home, ".hebbian", "full-verification-locks");
@@ -134,7 +134,7 @@ describe("migrateHome apply", () => {
     expect(migrateHome(home, { apply: true }).applied).toBe(true);
   });
 
-  it("양쪽 다 실제 디렉터리면 병합하지 않고 거부한다", () => {
+  it("refuses without merging when both are real directories", () => {
     const home = fixtureHome();
     seedLegacy(home);
     mkdirSync(join(home, ".dure"));
@@ -144,7 +144,7 @@ describe("migrateHome apply", () => {
     expect(lstatSync(join(home, ".hebbian")).isDirectory()).toBe(true);
   });
 
-  it("다른 마이그레이션이 락을 쥐고 있으면 거부한다", () => {
+  it("refuses while another migration holds the lock", () => {
     const home = fixtureHome();
     seedLegacy(home);
     mkdirSync(join(home, ".dure-migrate.lock"));
@@ -154,7 +154,7 @@ describe("migrateHome apply", () => {
 });
 
 describe("crash resume (fault injection)", () => {
-  it("rename 직후 중단 → 재실행이 symlink만 마저 만든다", () => {
+  it("after a stop right after the rename, a rerun only adds the symlink", () => {
     const home = fixtureHome();
     // 중단 상태 재현: .dure만 있고 저널이 moved를 증언한다.
     mkdirSync(join(home, ".dure"));
@@ -173,7 +173,7 @@ describe("crash resume (fault injection)", () => {
     expect(readlinkSync(join(home, ".hebbian"))).toBe(".dure");
   });
 
-  it("저널 증거 없는 .dure 단독은 이어가지 않는다 — 수동 확인 요구", () => {
+  it("does not resume a lone .dure without the journal; asks for a manual check", () => {
     const home = fixtureHome();
     mkdirSync(join(home, ".dure"));
     expect(() => migrateHome(home, { apply: true })).toThrow();
@@ -182,7 +182,7 @@ describe("crash resume (fault injection)", () => {
 });
 
 describe("collectQuiesceBlockers", () => {
-  it("판독 불가한 dev-deploy.lock은 fail-closed로 막는다", () => {
+  it("an unreadable dev-deploy.lock blocks the move (fail-closed)", () => {
     const home = fixtureHome();
     seedLegacy(home);
     mkdirSync(join(home, ".hebbian", "dev-deploy.lock"));
@@ -190,14 +190,14 @@ describe("collectQuiesceBlockers", () => {
     expect(blockers.some((b) => b.includes("dev-deploy.lock"))).toBe(true);
   });
 
-  it("잘못된 symlink 상태는 conflict로 분류된다", () => {
+  it("a wrong symlink is classified as a conflict", () => {
     const home = fixtureHome();
     mkdirSync(join(home, ".dure"));
     symlinkSync(join(home, "elsewhere"), join(home, ".hebbian"));
     expect(inspectMigrateHome(home).state).toBe("conflict");
   });
 
-  it("상대 legacy symlink도 같은 canonical root로 판정한다", () => {
+  it("a relative legacy symlink resolves to the same canonical root", () => {
     const home = fixtureHome();
     mkdirSync(join(home, ".dure"));
     symlinkSync(".dure", join(home, ".hebbian"));

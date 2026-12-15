@@ -210,7 +210,8 @@ pub(crate) async fn advance(
         return match state.agent_conversations.start_queued_turn(&binding).await {
             Ok(_) => Ok(wake_at_ms),
             // No provider takes the input and no effect was claimed. Runtime
-            // recovery relaunches the conversation. Its completion, or the
+            // recovery relaunches the conversation, or wakes it from
+            // hibernation. Its completion, or the
             // registration of a runtime launched by anyone, wakes this loop
             // to start the input.
             Err(AgentConversationApiErrorV1::RuntimeUnavailable) => {

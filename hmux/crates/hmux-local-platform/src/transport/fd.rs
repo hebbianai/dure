@@ -80,6 +80,10 @@ pub fn wait_until_writable(fd: RawFd, deadline: Instant) -> io::Result<bool> {
 }
 
 /// A descriptor pair used only to make a blocked `poll` return.
+///
+/// Both ends are nonblocking: an interrupt that finds the pipe full is
+/// dropped, because one pending byte wakes the `poll` just as well, and
+/// [`SelfPipe::clear`] takes the pending bytes without waiting for more.
 pub struct SelfPipe {
     read: RawFd,
     write: RawFd,
@@ -102,10 +106,12 @@ impl SelfPipe {
     /// target, so an unconditional `pipe2` would fail to compile before it
     /// could fail to run.
     ///
-    /// The fallback is `pipe` plus `FD_CLOEXEC` on both ends. That is not
-    /// atomic — a `fork` racing between the two calls would inherit the
-    /// descriptors — which is acceptable here only because hmux-client never
-    /// forks. Anything that changes should use `pipe2` where it exists.
+    /// The fallback is `pipe` plus `FD_CLOEXEC` and `O_NONBLOCK` on both ends.
+    /// The close-on-exec half is not atomic: a `fork` racing between the calls
+    /// would inherit the descriptors. That is acceptable for the Host, the one
+    /// user outside tests: it makes its one pipe at start-up, before it spawns
+    /// its provider, so at worst a later child keeps a copy of an idle pipe.
+    /// Anything else should use `pipe2` where it exists.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn create() -> io::Result<[RawFd; 2]> {
         let mut fds = [0_i32; 2];
@@ -114,8 +120,11 @@ impl SelfPipe {
             return Err(io::Error::last_os_error());
         }
         for fd in fds {
-            // SAFETY: fd was just returned by a successful pipe call.
-            if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            // SAFETY: fd was just returned by a successful pipe call; fcntl
+            // only reads and sets its descriptor and status flags.
+            if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1
+                || unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1
+            {
                 let error = io::Error::last_os_error();
                 // SAFETY: both descriptors are live and owned by us.
                 unsafe {
@@ -132,14 +141,34 @@ impl SelfPipe {
     fn create() -> io::Result<[RawFd; 2]> {
         let mut fds = [0_i32; 2];
         // SAFETY: fds points to two writable ints, which is what pipe2 expects.
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(fds)
     }
 
-    fn read_fd(&self) -> RawFd {
+    /// The descriptor to `poll` for readability.
+    pub fn read_fd(&self) -> RawFd {
         self.read
+    }
+
+    /// Takes every interrupt so far, for a waiter that sleeps on this pipe
+    /// again and again. An interrupt racing with this may be taken too, so
+    /// the waiter looks at what interrupts announce after it clears.
+    pub fn clear(&self) {
+        self.signalled.store(false, Ordering::Release);
+        let mut buffer = [0_u8; 64];
+        loop {
+            // SAFETY: read is a live nonblocking descriptor we own, and buffer
+            // is writable for its whole length.
+            let count = unsafe { libc::read(self.read, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if count > 0
+                || (count < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted)
+            {
+                continue;
+            }
+            break;
+        }
     }
 
     fn was_signalled(&self) -> bool {
@@ -640,6 +669,50 @@ mod tests {
 
     fn codec() -> FrameCodec {
         FrameCodec::new(FrameLimits::default())
+    }
+
+    fn readable(wake: &SelfPipe) -> bool {
+        let mut descriptor = libc::pollfd {
+            fd: wake.read_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: descriptor points to one initialized pollfd for the call.
+        let ready = unsafe { libc::poll(&mut descriptor, 1, 0) };
+        assert!(ready >= 0, "poll the self pipe");
+        ready > 0
+    }
+
+    #[test]
+    fn a_self_pipe_wakes_again_after_each_clear_and_never_blocks_an_interrupt() {
+        let wake = SelfPipe::new().unwrap();
+        assert!(!readable(&wake));
+
+        wake.interrupt();
+        wake.interrupt();
+        assert!(readable(&wake));
+        assert!(wake.was_signalled());
+        wake.clear();
+        assert!(!readable(&wake));
+        assert!(!wake.was_signalled());
+
+        // Far more interrupts than a pipe holds, with nobody taking them.
+        let filler = Arc::clone(&wake);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for _ in 0..200_000 {
+                filler.interrupt();
+            }
+            done_tx.send(()).unwrap();
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("an interrupt blocked on a full pipe");
+        wake.clear();
+        assert!(!readable(&wake));
+
+        wake.interrupt();
+        assert!(readable(&wake));
     }
 
     fn frame(reason: &str) -> WireFrame {

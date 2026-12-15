@@ -2,11 +2,18 @@ import {
   BackendProfileError,
   backendProfilesErrorReport,
 } from "./backend-profiles.mjs";
-import { backendTransportErrorReport } from "./backend-transport.mjs";
+import { BackendTransportError, backendTransportErrorReport } from "./backend-transport.mjs";
 import {
   LocalBackendError,
   localBackendErrorReport,
 } from "./local-backend-error.mjs";
+
+/** Whether `error` is a backend request's own failure, which
+ * backendRequestFailure reports as it is. */
+export function isBackendRequestError(error) {
+  return error instanceof LocalBackendError || error instanceof BackendProfileError ||
+    error instanceof BackendTransportError;
+}
 
 function projectLocalBackendReceipt(report) {
   return {
