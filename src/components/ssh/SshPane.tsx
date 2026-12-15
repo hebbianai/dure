@@ -402,6 +402,11 @@ export function SshPane() {
                   acceptedKeys.has(h.id)
                     ? t("ssh.removeHost.confirmWithKey", { name: h.name })
                     : t("ssh.removeHost.confirm", { name: h.name }),
+                  // Its backend stays: said next, so it shows inside the clamp.
+                  // This computer's profile for it goes with the Host.
+                  ...(plan.backendProfileId === undefined
+                    ? []
+                    : [t("ssh.removeHost.keepsBackend")]),
                   ...(cleansUp
                     ? [
                         t("ssh.removeHost.cleanupSummary", {
@@ -412,10 +417,6 @@ export function SshPane() {
                       ]
                     : []),
                   t("ssh.removeHost.keepsRemoteData"),
-                  // This computer's profile for it goes; the backend stays.
-                  ...(plan.backendProfileId === undefined
-                    ? []
-                    : [t("ssh.removeHost.keepsBackend")]),
                 ].join(" ")}
                 confirmLabel={t("ssh.removeHost.confirmLabel")}
                 busy={removingHost}
