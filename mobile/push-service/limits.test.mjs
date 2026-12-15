@@ -92,6 +92,10 @@ test("the service limits match the documented budgets", () => {
   assert.equal(limits.hubSends.take("binding+hub"), 300, "a minute's refill goes to the reserve first");
   assert.equal(limits.hubSends.take("binding+hub", { priority: true }), 0);
   assert.equal(burst(limits.hubSends, "other binding+hub", { priority: true }), 15, "a burst of approvals alone");
+  assert.equal(burst(limits.tokenMessages, "token"), 100);
+  assert.equal(limits.tokenMessages.take("token"), 864, "one more message every 864 s");
+  assert.equal(burst(limits.hubMessages, "binding+hub"), 10);
+  assert.equal(limits.hubMessages.take("binding+hub"), 60);
 });
 
 test("a client is an IPv4 address, or the /64 of an IPv6 one", () => {
