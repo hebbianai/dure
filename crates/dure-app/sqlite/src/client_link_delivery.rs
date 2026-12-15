@@ -232,6 +232,48 @@ impl SqliteDomainStore {
         }))
     }
 
+    /// The Runs recorded with any of `children` as their child agent, on any
+    /// profile.
+    pub async fn client_link_runs_of_children(
+        &self,
+        children: &[AgentIdV1],
+    ) -> Result<Vec<ClientLinkRunV1>, DomainStoreErrorV1> {
+        let ids =
+            serde_json::to_string(&children.iter().map(AgentIdV1::as_str).collect::<Vec<_>>())
+                .map_err(|error| crate::error::serialization("client link run children", error))?;
+        let rows = sqlx::query_as::<_, (String, String, String, String, String, i64)>(
+            "SELECT profile_id, backend_id, operation_id, parent_agent_id, child_agent_id, \
+             recorded_at_ms FROM client_link_runs \
+             WHERE child_agent_id IN (SELECT value FROM json_each(?1)) \
+             ORDER BY profile_id, backend_id, operation_id",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_runs", error))?;
+        let invalid = |field: &'static str| DomainStoreErrorV1::InvalidRecord {
+            field,
+            reason: "is not what was recorded".into(),
+        };
+        rows.into_iter()
+            .map(
+                |(profile_id, backend_id, operation, parent, child, recorded_at_ms)| {
+                    Ok(ClientLinkRunV1 {
+                        profile_id,
+                        backend_id,
+                        operation_id: OperationIdV1::new(operation)
+                            .map_err(|_| invalid("operationId"))?,
+                        parent_agent_id: AgentIdV1::new(parent)
+                            .map_err(|_| invalid("parentAgentId"))?,
+                        child_agent_id: AgentIdV1::new(child)
+                            .map_err(|_| invalid("childAgentId"))?,
+                        recorded_at_ms,
+                    })
+                },
+            )
+            .collect()
+    }
+
     /// Whether `agent_id` was introduced to `profile_id`'s backend while the
     /// profile expected `backend_id`.
     pub async fn client_link_introduced(

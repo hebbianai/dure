@@ -110,6 +110,24 @@ mod tests {
         assert!(!capabilities.contains("phone_hub.v1"));
     }
 
+    /// A backend that predates `client_link.v1` (before 0.2.126) still has
+    /// only an update available: the app reads its runs from the backend on
+    /// this computer, never from one over SSH (#1799).
+    #[test]
+    fn a_backend_without_client_link_lacks_nothing_the_app_asks_of_it() {
+        let older: Vec<String> = this_release()
+            .into_iter()
+            .filter(|capability| capability != "client_link.v1")
+            .collect();
+        assert_eq!(
+            profile_fit(&expected(older, (1, 0), (1, 0))),
+            ProfileFit {
+                missing_capabilities: Vec::new(),
+                protocol_supported: true,
+            }
+        );
+    }
+
     #[test]
     fn names_what_an_older_backend_did_not_declare() {
         let older: Vec<String> = this_release()
