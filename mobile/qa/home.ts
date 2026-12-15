@@ -67,7 +67,7 @@ await applyQaStore(query);
 watchTextSize();
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
-const served = asServed(
+const servedRows = asServed(
 	idle === "many"
 		? createCatchtypeFixture()
 		: createHomeFixture(
@@ -85,6 +85,10 @@ const served = asServed(
 		silent: query.has("silent") ? Number(query.get("silent")) : undefined,
 	},
 );
+// `&answers=none`: no agent's last answer could be read, so no result card
+// stands, as for an agent that reported no conversation.
+const served: CensusModel =
+	query.get("answers") === "none" ? { ...servedRows, finishedAnswers: {} } : servedRows;
 const ahead = ({ one: 1, two: 2, many: 3 } as Record<string, number>)[query.get("update") ?? ""] ?? 0;
 const feature = Number(query.get("feature") ?? 2);
 const listing: CensusModel = ahead
