@@ -392,6 +392,30 @@ impl Watched {
             })
             .collect()
     }
+
+    /// Each listed row's whole presentation, as a phone reads it.
+    async fn presentations(&self, names: &[&str]) -> Vec<Option<Value>> {
+        let sessions = {
+            let hosting = self.hosts.state.phone_hub.hosting.lock().await;
+            let hosting = hosting.as_ref().expect("the hub hosts");
+            hosting.local_sessions(
+                Arc::new(Census(names.iter().map(|name| listed(name)).collect())),
+                hosting.kept.layout(),
+                Arc::new(NoUnplacedAgents),
+            )
+        };
+        let catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
+            .await
+            .unwrap();
+        catalog
+            .sessions
+            .into_iter()
+            .map(|row| {
+                row.presentation
+                    .map(|presentation| serde_json::to_value(presentation).unwrap())
+            })
+            .collect()
+    }
 }
 
 /// This computer's Hmux sessions, as its census lists them.
@@ -906,8 +930,9 @@ async fn a_silent_agent_keeps_its_first_look_when_the_watch_starts_again() {
     );
 }
 
-/// While its task still raises what one pass read, the watch sits the next
+/// While its task still raises what one pass read, the task sits the next
 /// pass out: what it is handed never piles up behind a slow push service.
+/// The pass is still read, for the hub's rows alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_watch_sits_a_pass_out_while_it_still_raises_the_last() {
     let mut watched = Watched::new().await;
@@ -917,9 +942,13 @@ async fn the_watch_sits_a_pass_out_while_it_still_raises_the_last() {
     let (open, _held) = watched.pushes.hold();
     watched.read_on().await;
     assert_eq!(watched.hosts.probes(), [["a"]]);
+    watched.hosts.show("a", approval("e1", 0, "attention-2"));
     watched.read_on().await;
-    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+    assert_eq!(watched.hosts.probes(), [["a"]], "read for the rows");
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
 
+    // A second word, for an alert the task should never have been told.
+    open.send(()).unwrap();
     open.send(()).unwrap();
     watched.watch.settled().await;
     *watched.pushes.gate.lock().unwrap() = None;
@@ -2248,40 +2277,204 @@ async fn an_agent_no_pass_lists_any_more_shows_no_approval() {
     assert_eq!(watched.approvals(&["a"]).await, []);
 }
 
-/// While a screen is attached its own presentation stands, and the watch's
-/// reading is not shown. The watch still reads: once the screen left, its
-/// latest reading is shown (design 5.5).
+/// A pass that cannot read an agent's binding does not know which session it
+/// is bound to: the approval read of it stands through that pass.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_approval_the_watch_read_is_shown_only_while_no_screen_is_attached() {
+async fn an_approval_stands_while_its_agents_binding_cannot_be_read() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
     watched
         .hosts
         .show("a", asking("e1", "attention-1", "Bash", &BOTH));
     assert_eq!(watched.pass().await.len(), 1);
+    watched.hosts.corrupt_authority("a").await;
+    assert_eq!(watched.pass().await, []);
     assert_eq!(watched.approvals(&["a"]).await.len(), 1);
+}
 
-    let screen = watched.attach_screen().await;
-    assert_eq!(watched.approvals(&["a"]).await, []);
+/// The screen takes an approval's row over at its first published layout,
+/// as the rest of the row (#1246 S4): until it publishes, and on a row it
+/// does not seat, the approval the watch read is shown. The watch still
+/// reads: once the screen left, its latest reading is shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_layout_takes_an_approval_with_its_row() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+    }
     watched
         .hosts
-        .show("a", asking("e1", "attention-2", "Bash", &BOTH));
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    watched
+        .hosts
+        .show("b", asking("e1", "attention-2", "Bash", &BOTH));
+    assert_eq!(watched.pass().await.len(), 2);
+
+    let screen = watched.attach_screen().await;
+    assert_eq!(
+        watched.approvals(&["a", "b"]).await.len(),
+        2,
+        "a screen that published nothing yet holds no row"
+    );
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    let seat = json!({
+        "desktop": "Workspace", "project": "dure", "title": "Agent a", "order": 0,
+        "presentation": { "projectName": "dure" },
+    });
+    kept.publish(SidebarLayout {
+        placements: [(
+            "a-session".to_owned(),
+            serde_json::from_value(seat).unwrap(),
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    });
+    let unseated = ("b-session".to_owned(), asks("attention-2", "Bash", &BOTH));
+    assert_eq!(
+        watched.approvals(&["a", "b"]).await,
+        std::slice::from_ref(&unseated)
+    );
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-3", "Bash", &BOTH));
     watched.read().await;
-    assert_eq!(watched.approvals(&["a"]).await, []);
+    assert_eq!(
+        watched.approvals(&["a", "b"]).await,
+        std::slice::from_ref(&unseated)
+    );
 
     drop(screen);
-    let link = watched.alerting().screen;
+    let latest = [
+        ("a-session".to_owned(), asks("attention-3", "Bash", &BOTH)),
+        unseated,
+    ];
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while link.attached() {
+    while watched.approvals(&["a", "b"]).await != latest {
         assert!(
             std::time::Instant::now() < deadline,
             "the screen never left"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// What an approval asks is in the hub's rows before its alert reaches the
+/// push service: a phone reads it as the alert arrives (S4 design 7). It is
+/// written as the pass reads it, so an agent whose alert waits behind
+/// another's is served too.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_in_the_rows_before_its_alert_goes() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    watched
+        .hosts
+        .show("b", asking("e1", "attention-2", "Bash", &BOTH));
+    let (open, mut held) = watched.pushes.hold();
+    watched.read_on().await;
+    held.recv().await.unwrap();
+    assert_eq!(
+        watched.approvals(&["a", "b"]).await,
+        [
+            ("a-session".to_owned(), asks("attention-1", "Bash", &BOTH)),
+            ("b-session".to_owned(), asks("attention-2", "Bash", &BOTH)),
+        ],
+        "the first alert is still at the push service"
+    );
+    open.send(()).unwrap();
+    held.recv().await.unwrap();
+    open.send(()).unwrap();
+    watched.watch.settled().await;
+    *watched.pushes.gate.lock().unwrap() = None;
+    assert_eq!(
+        watched.pushes.take(),
+        [
+            alert("approval", "a", "e1:attention:attention-1"),
+            alert("approval", "b", "e1:attention:attention-2")
+        ]
+    );
+}
+
+/// While the watch's task is behind a slow push service, the approvals the
+/// catalog serves still follow the Hosts: each pass is read for them, so
+/// none goes stale behind the push service.
+#[tokio::test(flavor = "multi_thread")]
+async fn approvals_follow_the_hosts_while_the_watch_is_behind() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    let (open, mut held) = watched.pushes.hold();
+    watched.read_on().await;
+    held.recv().await.unwrap();
+
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-2", "Read", &BOTH));
+    watched.read_on().await;
     assert_eq!(
         watched.approvals(&["a"]).await,
-        [("a-session".to_owned(), asks("attention-2", "Bash", &BOTH))]
+        [("a-session".to_owned(), asks("attention-2", "Read", &BOTH))]
+    );
+    // A second word, for an alert the task should never have been told.
+    open.send(()).unwrap();
+    open.send(()).unwrap();
+    watched.watch.settled().await;
+    *watched.pushes.gate.lock().unwrap() = None;
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "a", "e1:attention:attention-1")],
+        "the task sat the second pass out"
+    );
+}
+
+/// While behind, the watch still writes for the hub as it stands: once the
+/// hub no longer lets it reach a phone, it writes the rows no more, though
+/// its task is told nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_behind_stops_writing_once_it_reaches_no_phone() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    let (open, mut held) = watched.pushes.hold();
+    watched.read_on().await;
+    held.recv().await.unwrap();
+    assert_eq!(watched.approvals(&["a"]).await.len(), 1);
+
+    watched.watch.on = false;
+    watched.read_on().await;
+    assert_eq!(watched.approvals(&["a"]).await, []);
+    open.send(()).unwrap();
+    watched.watch.settled().await;
+    *watched.pushes.gate.lock().unwrap() = None;
+}
+
+/// A build that does not list `live_states.v1` serves the approval alone,
+/// as it always did: no state and no time, on that row or any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_live_states_the_watch_serves_the_approval_alone() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.add("b", OTHER).await;
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    watched.hosts.show("b", working("e1", 0));
+    assert_eq!(watched.pass().await.len(), 1);
+    assert_eq!(
+        watched.presentations(&["a", "b"]).await,
+        [
+            Some(json!({ "approval": asks("attention-1", "Bash", &BOTH) })),
+            None
+        ]
     );
 }
 

@@ -4,8 +4,10 @@ import type {
 	RecoveryProfile,
 } from "@/lib/agents/accountRecoveryContract";
 import type { AccountProfile } from "@/types";
+import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import {
 	accountChoices,
+	registeredLoginProfile,
 	registryKeeps,
 	unlistedLoginAccounts,
 } from "./registeredLoginAccounts";
@@ -174,7 +176,7 @@ describe("accountChoices", () => {
 		);
 		expect(listed).toEqual([
 			{ id: "acc-1", name: "Work" },
-			{ id: "claude-home", name: "claude-home" },
+			{ id: "claude-home", name: "home" },
 		]);
 		expect(choiceOf("claude-work")).toBe("acc-1");
 		expect(choiceOf("claude-home")).toBe("claude-home");
@@ -208,7 +210,7 @@ describe("accountChoices", () => {
 			null,
 			[],
 		);
-		expect(listed).toEqual([{ id: "claude-work", name: "claude-work" }]);
+		expect(listed).toEqual([{ id: "claude-work", name: "work" }]);
 	});
 
 	it("is one choice for an app account whose directory the CLI registered", () => {
@@ -240,5 +242,55 @@ describe("accountChoices", () => {
 			[account("acc-new", "claude-new"), account("acc-codex", "codex-work", "codex")],
 		);
 		expect(listed).toEqual([{ id: "acc-new", name: "acc-new" }]);
+	});
+
+	it("marks a login nothing names as unnamed, keeping its ID as its name for the policy", () => {
+		const { choices: listed } = choices([profile("acc-Hzk7")], null, []);
+		expect(listed).toEqual([{ id: "acc-Hzk7", name: "acc-Hzk7", unnamed: true }]);
+	});
+
+	it("carries what the backend observed of each login, one reading per login", () => {
+		const reading: RegisteredLoginReading = { signedIn: false, usage: null };
+		const { choices: listed } = accountChoices({
+			provider: "claude",
+			profiles: [
+				profile("acc-1", "generation-1"),
+				profile("claude-work", "generation-1"),
+				profile("claude-home", "generation-2"),
+			],
+			policy: null,
+			accounts: [],
+			readings: new Map([["generation-1", reading]]),
+		});
+		// A login the backend served nothing for is known to be unobserved.
+		expect(listed).toEqual([
+			{ id: "claude-work", name: "work", reading },
+			{
+				id: "claude-home",
+				name: "home",
+				reading: { signedIn: null, usage: null },
+			},
+		]);
+	});
+});
+
+describe("registeredLoginProfile", () => {
+	it("runs on the login under its registered ID and current generation", () => {
+		expect(
+			registeredLoginProfile(
+				[profile("claude-work", "generation-3"), profile("claude-home")],
+				"claude-work",
+			),
+		).toEqual({
+			kind: "credential_reference",
+			reference_id: "claude-work",
+			credential_generation: "generation-3",
+		});
+	});
+
+	it("finds nothing for an ID the backend did not register", () => {
+		expect(registeredLoginProfile([profile("claude-work")], "acc-1")).toBe(
+			undefined,
+		);
 	});
 });

@@ -200,13 +200,13 @@ async fn input_for_an_agent_switching_to_a_terminal_is_refused_and_earlier_input
     let temp_dir = TempDir::new().unwrap();
     let store = agent_with_conversation(&temp_dir, &chat_selection()).await;
     let earlier = input("before-the-switch", 135);
-    store.enqueue_agent_turn(&earlier).await.unwrap();
+    store.enqueue_agent_turn(&earlier, None).await.unwrap();
 
     let plan = to_terminal("switch-to-terminal");
     store.admit_agent_runtime_transition(&plan).await.unwrap();
     assert!(refused_as_unavailable(
         store
-            .enqueue_agent_turn(&input("while-admitted", 145))
+            .enqueue_agent_turn(&input("while-admitted", 145), None)
             .await
     ));
     step(
@@ -219,14 +219,18 @@ async fn input_for_an_agent_switching_to_a_terminal_is_refused_and_earlier_input
     assert!(
         refused_as_unavailable(
             store
-                .enqueue_agent_turn(&input("after-the-chat-stopped", 155))
+                .enqueue_agent_turn(&input("after-the-chat-stopped", 155), None)
                 .await
         ),
         "the chat runtime stopped for a terminal, which never takes queued input"
     );
     // A replay of input the queue already holds still answers its receipt.
     assert_eq!(
-        store.enqueue_agent_turn(&earlier).await.unwrap().state,
+        store
+            .enqueue_agent_turn(&earlier, None)
+            .await
+            .unwrap()
+            .state,
         AgentQueuedTurnStateV1::Queued
     );
     assert_eq!(
@@ -272,7 +276,7 @@ async fn input_for_an_agent_switching_to_a_terminal_is_refused_and_earlier_input
     // A sender that still holds the old conversation is refused too.
     assert!(refused_as_unavailable(
         store
-            .enqueue_agent_turn(&input("after-the-switch", 180))
+            .enqueue_agent_turn(&input("after-the-switch", 180), None)
             .await
     ));
 }
@@ -282,7 +286,7 @@ async fn a_switch_that_keeps_the_chat_keeps_its_queue() {
     let temp_dir = TempDir::new().unwrap();
     let store = agent_with_conversation(&temp_dir, &chat_selection()).await;
     let earlier = input("before-the-switch", 135);
-    store.enqueue_agent_turn(&earlier).await.unwrap();
+    store.enqueue_agent_turn(&earlier, None).await.unwrap();
 
     let plan = to_terminal("switch-refused");
     store.admit_agent_runtime_transition(&plan).await.unwrap();
@@ -300,7 +304,7 @@ async fn a_switch_that_keeps_the_chat_keeps_its_queue() {
 
     let later = input("after-the-chat-stayed", 155);
     assert_eq!(
-        store.enqueue_agent_turn(&later).await.unwrap().state,
+        store.enqueue_agent_turn(&later, None).await.unwrap().state,
         AgentQueuedTurnStateV1::Queued
     );
     assert_eq!(
@@ -316,7 +320,7 @@ async fn input_for_an_agent_switching_to_chat_is_accepted_and_runs_after_the_com
     assert!(
         refused_as_unavailable(
             store
-                .enqueue_agent_turn(&input("before-the-switch", 135))
+                .enqueue_agent_turn(&input("before-the-switch", 135), None)
                 .await
         ),
         "the Agent is in a terminal and is not leaving it"
@@ -327,7 +331,7 @@ async fn input_for_an_agent_switching_to_chat_is_accepted_and_runs_after_the_com
     let while_admitted = input("while-admitted", 145);
     assert_eq!(
         store
-            .enqueue_agent_turn(&while_admitted)
+            .enqueue_agent_turn(&while_admitted, None)
             .await
             .unwrap()
             .state,
@@ -343,7 +347,7 @@ async fn input_for_an_agent_switching_to_chat_is_accepted_and_runs_after_the_com
     let after_the_terminal_stopped = input("after-the-terminal-stopped", 155);
     assert_eq!(
         store
-            .enqueue_agent_turn(&after_the_terminal_stopped)
+            .enqueue_agent_turn(&after_the_terminal_stopped, None)
             .await
             .unwrap()
             .state,
@@ -377,7 +381,7 @@ async fn a_switch_that_keeps_the_terminal_cancels_the_input_it_accepted() {
     let plan = to_chat("switch-refused");
     store.admit_agent_runtime_transition(&plan).await.unwrap();
     let accepted = input("while-admitted", 145);
-    store.enqueue_agent_turn(&accepted).await.unwrap();
+    store.enqueue_agent_turn(&accepted, None).await.unwrap();
 
     step(
         &store,
@@ -395,7 +399,7 @@ async fn a_switch_that_keeps_the_terminal_cancels_the_input_it_accepted() {
     assert!(store.agents_with_queued_turns().await.unwrap().is_empty());
     assert!(refused_as_unavailable(
         store
-            .enqueue_agent_turn(&input("after-the-terminal-stayed", 155))
+            .enqueue_agent_turn(&input("after-the-terminal-stayed", 155), None)
             .await
     ));
 }

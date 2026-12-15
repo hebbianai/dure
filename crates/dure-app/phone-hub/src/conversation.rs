@@ -42,7 +42,7 @@ use super::attached_pictures::AttachedPictures;
 use super::host::LocalBox;
 use super::record_images::{RecordImages, RecordKey};
 use super::watch::Changes;
-use super::watched_approvals;
+use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::{
     ObservedAgent, health_refusal, serves_conversation, transcript_answer,
@@ -798,7 +798,7 @@ fn attach_refusal(error: &ClientError) -> HubAgentPromptResult {
 /// Whether `request`'s answer may be given to the approval `pending` that it
 /// names: a Deny always, and an Allow when the phone showed all it allows or
 /// said that it did not (`takes_allow`). What counts as all is what this
-/// computer shows of it (`watched_approvals::approval`).
+/// computer shows of it (`watched_rows::approval`).
 ///
 /// Without `shown` an Allow is taken as one for this once, for the whole
 /// request. A card that predates `shown` had the request's text and no word
@@ -816,7 +816,7 @@ fn may_answer(
         AgentApprovalChoice::ApproveAlways => "always",
     };
     let asked = Asked {
-        whole: watched_approvals::approval(&request.attention_id, pending)
+        whole: watched_rows::approval(&request.attention_id, pending)
             .request
             .whole,
         scope,

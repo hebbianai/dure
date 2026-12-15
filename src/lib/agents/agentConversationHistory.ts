@@ -4,7 +4,9 @@ import {
 	providerSupportsConversationListing,
 	providerSupportsExplicitResume,
 	remoteAccountDir,
+	remoteProfileDirectory,
 } from "@/lib/agents/providers";
+import { registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
 import type { ConversationCredentialProfile } from "@/lib/ipc";
 import {
 	isLocalHmuxManagedBinding,
@@ -56,11 +58,19 @@ export function conversationHistoryCredentialProfile(input: {
 			candidate.provider === input.agent.provider &&
 			candidate.id === referenceId,
 	);
-	if (!account) throw new Error("credential_reference_unavailable");
-	return {
-		referenceId: account.id,
-		directory: input.remote ? remoteAccountDir(account) : account.dir,
-	};
+	if (account) {
+		return {
+			referenceId: account.id,
+			directory: input.remote ? remoteAccountDir(account) : account.dir,
+		};
+	}
+	// A login a remote backend registered under its folder's name, as the
+	// CLI registers one, is in that folder on the host (#1432).
+	const registered =
+		input.remote &&
+		registeredLoginDirectory(input.agent.provider, referenceId);
+	if (!registered) throw new Error("credential_reference_unavailable");
+	return { referenceId, directory: remoteProfileDirectory(registered) };
 }
 
 interface ConversationHistoryNativeAuthorityV1 {

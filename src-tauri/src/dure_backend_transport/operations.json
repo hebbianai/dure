@@ -76,6 +76,9 @@
 		"client_link.consent.remove": "client_link.v1",
 		"client_link.consent.wait": "client_link.v1",
 		"client_link.consents": "client_link.v1",
+		"client_link.relay.ask": "client_link.relay.v1",
+		"client_link.relay.put": "client_link.relay.v1",
+		"client_link.relay.remove": "client_link.relay.v1",
 		"client_link.runs": "client_link.v1"
 	},
 	"qa": {

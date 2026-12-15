@@ -14,6 +14,7 @@ import {
 	accountSnapshotForCredential,
 	accountSnapshotFreshness,
 } from "@/lib/usage/accountUsageSnapshots";
+import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import type { AccountProfile, Provider } from "@/types";
 
 function earliestReset(
@@ -27,6 +28,40 @@ function earliestReset(
 
 type AccountReading = Omit<AccountUsageObservation, "credentialId">;
 
+/** An account by its credential ID and, for one of this computer's accounts,
+ * its profile directory. A login a remote backend registered has none here,
+ * and carries what that backend observed of it, if it was read. */
+type ObservedAccount = Pick<AccountProfile, "id"> & {
+	readonly dir?: string;
+	readonly reading?: RegisteredLoginReading;
+};
+
+const UNREAD: AccountReading = {
+	usedPercent: null,
+	usedPercentWeekly: null,
+	resetsAtSec: null,
+	observedAtSec: null,
+};
+
+/** What a remote backend observed of one of its logins on its host. */
+function registeredLoginReading(
+	reading: RegisteredLoginReading | undefined,
+): AccountReading {
+	const usage = reading?.usage;
+	if (!usage) return UNREAD;
+	const seconds = (ms: number | null | undefined) =>
+		ms == null ? null : ms / 1000;
+	return {
+		usedPercent: usage.fiveHour?.usedPercent ?? null,
+		usedPercentWeekly: usage.weekly?.usedPercent ?? null,
+		resetsAtSec: earliestReset(
+			seconds(usage.fiveHour?.resetsAtMs),
+			seconds(usage.weekly?.resetsAtMs),
+		),
+		observedAtSec: seconds(usage.capturedAtMs),
+	};
+}
+
 /** One reader per provider that reports usage at all: a table, so adding a
  * provider is an entry here and nothing else, and a provider absent from it
  * reports nothing rather than a wrong reading. */
@@ -35,7 +70,7 @@ const READINGS: Partial<
 		Provider,
 		(
 			report: UsageRecentReport,
-			account: AccountProfile,
+			account: ObservedAccount,
 			nowSec: number,
 		) => AccountReading
 	>
@@ -76,19 +111,18 @@ const READINGS: Partial<
 export function accountUsageObservations(
 	provider: Provider,
 	report: UsageRecentReport | undefined,
-	pool: readonly AccountProfile[],
+	pool: readonly ObservedAccount[],
 	nowSec: number,
 ): AccountUsageObservation[] {
 	const read = READINGS[provider];
 	return pool.map((account) => ({
 		credentialId: account.id,
-		...(read && report
-			? read(report, account, nowSec)
-			: {
-					usedPercent: null,
-					usedPercentWeekly: null,
-					resetsAtSec: null,
-					observedAtSec: null,
-				}),
+		// A login with no folder here is used on another host: this
+		// computer's readings under the same ID describe another login.
+		...(account.dir === undefined
+			? registeredLoginReading(account.reading)
+			: read && report
+				? read(report, account, nowSec)
+				: UNREAD),
 	}));
 }

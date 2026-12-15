@@ -51,6 +51,32 @@ describe("conversation history credential profile", () => {
 		});
 	});
 
+	it("finds a login a remote backend registered under its folder's name in that folder on the host", () => {
+		const registered = {
+			...agent,
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "codex-team",
+				credential_generation: "generation-2",
+			},
+		};
+		expect(
+			conversationHistoryCredentialProfile({
+				agent: registered,
+				accounts,
+				remote: true,
+			}),
+		).toEqual({ referenceId: "codex-team", directory: ".dure/accounts/codex-team" });
+		// On this computer such a login would be one of its own accounts.
+		expect(() =>
+			conversationHistoryCredentialProfile({
+				agent: registered,
+				accounts,
+				remote: false,
+			}),
+		).toThrow("credential_reference_unavailable");
+	});
+
 	it("uses provider default only when the runtime committed provider default", () => {
 		expect(
 			conversationHistoryCredentialProfile({

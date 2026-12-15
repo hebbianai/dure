@@ -96,16 +96,21 @@ async fn remove_chat_worker(source: RemovalSource) {
     let turn = fixture
         .state
         .agent_conversations
-        .start_turn_intent(&dure_app::AgentStartTurnIntentV1 {
-            schema_version: 1,
-            interaction_session_id: binding.interaction_session_id.clone(),
-            runtime: binding.runtime.clone(),
-            turn_id: dure_app::AgentTurnIdV1::new("turn-remove-chat-worker").unwrap(),
-            client_message_id: dure_app::AgentClientMessageIdV1::new("message-remove-chat-worker")
+        .start_turn_intent(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-remove-chat-worker").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new(
+                    "message-remove-chat-worker",
+                )
                 .unwrap(),
-            input: "fixture removal turn".into(),
-            requested_at_ms: now_ms().unwrap(),
-        })
+                input: "fixture removal turn".into(),
+                requested_at_ms: now_ms().unwrap(),
+            },
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(turn.state, dure_app::AgentTurnEffectStateV1::Accepted);

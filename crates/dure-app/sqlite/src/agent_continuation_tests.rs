@@ -23,7 +23,10 @@ async fn completed_teammate_turn_invalidates_retained_input() {
     let store = provision(&root.path().join("continuation.sqlite")).await;
     let request = request(&store).await;
     let teammate = teammate();
-    store.record_agent_turn_intent(&teammate).await.unwrap();
+    store
+        .record_agent_turn_intent(&teammate, None)
+        .await
+        .unwrap();
     let mut completed = session_lifecycle(
         "teammate-done",
         AgentTimelineLifecycleStateV1::TurnCompleted,
@@ -54,7 +57,7 @@ async fn completed_teammate_turn_invalidates_retained_input() {
 async fn queued_human_input_precedes_automatic_input_even_at_current_cursor() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("continuation.sqlite")).await;
-    store.enqueue_agent_turn(&teammate()).await.unwrap();
+    store.enqueue_agent_turn(&teammate(), None).await.unwrap();
     let request = request(&store).await;
     let before = tail(&store).await;
     assert!(before.active_turn.is_none());
@@ -101,7 +104,7 @@ async fn original_receipt_survives_advanced_cursor_queue_and_store_reopen() {
         })
         .await
         .unwrap();
-    store.enqueue_agent_turn(&teammate()).await.unwrap();
+    store.enqueue_agent_turn(&teammate(), None).await.unwrap();
     let before = tail(&store).await;
     let replay = reopened
         .prepare_agent_continuation_turn(&request)
@@ -126,7 +129,10 @@ async fn current_cursor_does_not_override_runtime_history_or_pending_work() {
         let store = provision(&root.path().join("continuation.sqlite")).await;
         match boundary {
             "active" => {
-                store.record_agent_turn_intent(&teammate()).await.unwrap();
+                store
+                    .record_agent_turn_intent(&teammate(), None)
+                    .await
+                    .unwrap();
             }
             "pending" => {
                 store
@@ -210,7 +216,7 @@ async fn queued_direction_commits_before_waiting_continuation_admission() {
             }
         });
     drop(connection);
-    let queued = tokio::spawn(async move { writer.enqueue_agent_turn(&teammate()).await });
+    let queued = tokio::spawn(async move { writer.enqueue_agent_turn(&teammate(), None).await });
     tokio::time::timeout(std::time::Duration::from_secs(3), observation)
         .await
         .unwrap()

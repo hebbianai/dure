@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { BackendTransportError, createBackendTransportRequest } from "../cli/lib/backend-transport.mjs";
 import { sendChatInput } from "../cli/lib/chat-input.mjs";
 import { SendFailure } from "../cli/lib/send-failure.mjs";
 import { STEER_REFUSED, binding, recordedRefusal, refusal, sendBackend } from "./fixtures/send-backend.mjs";
@@ -32,6 +32,28 @@ describe("chat input through the backend's conversation", () => {
     expect(start.body.turnId).toMatch(/^dure-send-turn-[0-9a-f]{32}$/);
     expect(start.body.clientMessageId).toMatch(/^dure-send-[0-9a-f]{32}$/);
     expect(f.writes()).toHaveLength(1);
+  });
+
+  it("never says the message is the person's own, whoever runs it (#2239)", async () => {
+    // A new turn, a steer, and a message queued at a turn boundary.
+    for (const answers of [{}, RUNNING, { "agent_conversation.start_turn": CONFLICT }]) {
+      const f = chatBackend(answers);
+      await send(f);
+      expect(f.writes().length).toBeGreaterThan(0);
+      for (const write of f.writes()) {
+        expect(write).not.toHaveProperty("inputOrigin");
+        expect(write.requiredCapabilities).not.toContain("agent_conversation.person_input.v1");
+      }
+    }
+    // The CLI's envelope has no member for it at all.
+    const { request } = createBackendTransportRequest({
+      id: "local", transport: { kind: "local" }, deadlineMs: 1000,
+      expected: { backendId: "backend-1", generation: "local-v1-generation",
+        protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+        capabilities: ["agent_conversation.start_turn", "agent_conversation.person_input.v1"] },
+    }, { operation: "agent_conversation.start_turn", body: {}, inputOrigin: "person",
+      requiredCapabilities: ["agent_conversation.start_turn"] });
+    expect(request).not.toHaveProperty("inputOrigin");
   });
 
   it("steers the running turn", async () => {

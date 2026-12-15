@@ -114,9 +114,13 @@ function SelectItem({
   className,
   children,
   description,
+  trailing,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Item> & {
   description?: React.ReactNode
+  /** Quiet words after the option's name, such as its state; the trigger
+   *  shows only the name. */
+  trailing?: React.ReactNode
 }) {
   return (
     <SelectPrimitive.Item
@@ -141,6 +145,11 @@ function SelectItem({
           <span className="mt-1 block text-meta whitespace-normal text-muted-foreground">{description}</span>
         </span>
       ) : <SelectPrimitive.ItemText data-slot="select-item-text">{children}</SelectPrimitive.ItemText>}
+      {trailing && (
+        <span data-slot="select-item-trailing" className="ml-auto shrink-0 pl-3 text-meta text-muted-foreground">
+          {trailing}
+        </span>
+      )}
     </SelectPrimitive.Item>
   )
 }

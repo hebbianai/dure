@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => ({
 	repair: vi.fn(),
 	adoptCheckpoint: vi.fn(),
 	registerCredential: vi.fn(),
-	preflightRemote: vi.fn(),
+	readRegistry: vi.fn(),
 	convergeManagedRehost: vi.fn(),
 }));
 
@@ -76,11 +76,11 @@ vi.mock("@/lib/ipc/dureProviderCredentialProfile", () => ({
 	registerDureProviderCredentialProfile: mocks.registerCredential,
 }));
 
-vi.mock("@/lib/agents/remoteAccountOverlay", async (importOriginal) => ({
+vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => ({
 	...(await importOriginal<
-		typeof import("@/lib/agents/remoteAccountOverlay")
+		typeof import("@/lib/ipc/dureAccountRecovery")
 	>()),
-	preflightRemoteAccountLaunch: mocks.preflightRemote,
+	createAccountRecoveryClient: () => ({ get: mocks.readRegistry }),
 }));
 
 vi.mock("@/lib/sessions/managed/managedAgentRehostConvergence", () => ({
@@ -2554,7 +2554,7 @@ describe("useAgentPanelState", () => {
 		expect(mocks.repair).not.toHaveBeenCalled();
 	});
 
-	it("does not repair when exact credential registration rejects remote authority", async () => {
+	it("does not repair when the remote backend's registry read rejects its authority", async () => {
 		const id = "agent-stale-remote-account";
 		const backendProfileId = "ssh-profile-1";
 		const remoteProject = {
@@ -2620,16 +2620,7 @@ describe("useAgentPanelState", () => {
 		});
 		mocks.inspect.mockResolvedValueOnce(repairRequired);
 		mocks.inspectTransitionIntent.mockResolvedValueOnce(repairRequired);
-		mocks.preflightRemote.mockImplementationOnce(
-			async (_host, _provider, _cwd, _account, options) => {
-				await options.beforeOverlay?.();
-				return { version: "2.1.234" };
-			},
-		);
-		mocks.assertRouteAuthority
-			.mockResolvedValueOnce(routeAuthority)
-			.mockResolvedValueOnce(routeAuthority);
-		mocks.registerCredential.mockRejectedValueOnce(authorityChanged);
+		mocks.readRegistry.mockRejectedValueOnce(authorityChanged);
 		const panel = renderHook(() => useAgentPanelState(id, `agent:${id}`));
 		let caught: unknown;
 
@@ -2642,11 +2633,13 @@ describe("useAgentPanelState", () => {
 		});
 
 		expect(caught).toBe(authorityChanged);
-		expect(mocks.preflightRemote).toHaveBeenCalledOnce();
-		expect(mocks.registerCredential).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({ referenceId: "account-a" }),
-			{ profileId: backendProfileId, routeAuthority },
+		// A remote backend's login is its own: read from its registry on the
+		// exact route, never registered from this computer.
+		expect(mocks.readRegistry).toHaveBeenCalledExactlyOnceWith(
+			agent.provider,
+			routeAuthority,
 		);
+		expect(mocks.registerCredential).not.toHaveBeenCalled();
 		expect(mocks.repair).not.toHaveBeenCalled();
 		expect(mocks.transition).not.toHaveBeenCalled();
 		expect(useStore.getState().agents[0]?.interactionProfile).toMatchObject({
@@ -3190,17 +3183,16 @@ describe("useAgentPanelState", () => {
 			routeAuthority: oldAuthority,
 			targetExecutionProfile: parkedExecutionProfile,
 		};
-		mocks.registerCredential.mockResolvedValue({
-			kind: "credential_reference" as const,
-			reference_id: "account-b",
-			credential_generation: "credential-generation-9",
+		mocks.readRegistry.mockResolvedValue({
+			profiles: [
+				{
+					schemaVersion: 1,
+					providerId: "codex",
+					referenceId: "account-b",
+					credentialGeneration: "credential-generation-9",
+				},
+			],
 		});
-		mocks.preflightRemote.mockImplementation(
-			async (_host, _provider, _cwd, _account, options) => {
-				await options.beforeOverlay?.();
-				return { version: "2.1.234" };
-			},
-		);
 		useStore.setState({
 			agents: [agent],
 			projects: [],
@@ -3220,9 +3212,8 @@ describe("useAgentPanelState", () => {
 		});
 		mocks.inspectTransitionIntent.mockResolvedValueOnce(repairIntent);
 		mocks.assertRouteAuthority.mockResolvedValue(oldAuthority);
+		// Selected before preparing, then changed before the repair.
 		mocks.resolveSelectedRoute
-			.mockResolvedValueOnce(oldAuthority)
-			.mockResolvedValueOnce(oldAuthority)
 			.mockResolvedValueOnce(oldAuthority)
 			.mockResolvedValueOnce(newAuthority);
 		const panel = renderHook(() => useAgentPanelState(id, `agent:${id}`));
@@ -3243,11 +3234,11 @@ describe("useAgentPanelState", () => {
 		expect(caught).toMatchObject({
 			message: "client_agent_runtime_transition_conflict",
 		});
-		expect(mocks.preflightRemote).toHaveBeenCalledOnce();
-		expect(mocks.registerCredential).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({ referenceId: "account-b" }),
-			{ profileId: backendProfileId, routeAuthority: oldAuthority },
+		expect(mocks.readRegistry).toHaveBeenCalledExactlyOnceWith(
+			"codex",
+			oldAuthority,
 		);
+		expect(mocks.registerCredential).not.toHaveBeenCalled();
 		expect(mocks.repair).not.toHaveBeenCalled();
 		expect(mocks.transition).not.toHaveBeenCalled();
 		expect(mocks.assertRouteAuthority).not.toHaveBeenCalled();

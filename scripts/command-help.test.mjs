@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  childGroup,
   commandGroupHelp,
   commandUsage,
   formatCommandRows,
   formatGroupHelp,
+  formatSubcommandHelp,
+  groupRow,
   hasCommand,
+  rowsNamed,
   unknownCommand,
 } from "../cli/lib/command-help.mjs";
 
@@ -95,5 +99,64 @@ describe("command group help", () => {
     expect(commandUsage(GROUP, "pair")).toBe(
       "dure demo pair <ID>\n       dure demo pair <ID> --wait\n                      [--timeout SECONDS]",
     );
+  });
+});
+
+const SHARED = { text: "Every demo group says this." };
+const CHILD_A = {
+  command: "dure demo a",
+  title: "dure demo a — the first child",
+  rows: [{ name: "go", usage: ["dure demo a go"], summary: ["Go"] }],
+  notes: [{ about: ["go"], text: "Go says this." }, SHARED],
+};
+const CHILD_B = {
+  command: "dure demo b",
+  title: "dure demo b — the second child",
+  rows: [{ name: "stop", usage: ["dure demo b stop"], summary: ["Stop"] }],
+  notes: [SHARED],
+};
+const PARENT = {
+  command: "dure demo",
+  title: "dure demo — a parent",
+  rows: [{ name: "look", usage: ["dure demo look"], summary: ["Look"] }],
+  notes: [SHARED],
+  groups: { a: CHILD_A, b: CHILD_B },
+};
+
+describe("a group of groups", () => {
+  it("lists its own rows and its children's, and a note they share once", () => {
+    expect(formatGroupHelp(PARENT)).toBe(
+      `dure demo — a parent\n\nUsage:\n${formatCommandRows([...PARENT.rows, ...CHILD_A.rows, ...CHILD_B.rows])}` +
+        "\n\nEvery demo group says this.\n\nGo says this.",
+    );
+  });
+
+  it.each([
+    [["a", "--help"], formatGroupHelp(CHILD_A)],
+    [["help", "a"], formatGroupHelp(CHILD_A)],
+    [["a", "help"], formatGroupHelp(CHILD_A)],
+    [["a", "go", "--help"], formatSubcommandHelp(CHILD_A, "go")],
+    [["a", "help", "go"], formatSubcommandHelp(CHILD_A, "go")],
+    [["help", "a", "go"], formatSubcommandHelp(CHILD_A, "go")],
+    [["--help", "a", "go"], formatSubcommandHelp(CHILD_A, "go")],
+    [["look", "--help"], formatSubcommandHelp(PARENT, "look")],
+    [["--help"], formatGroupHelp(PARENT)],
+    [["a", "go"], undefined],
+    [["b", "stop", "ID"], undefined],
+  ])("%j asks a child for its help where it names one", (args, help) => {
+    expect(commandGroupHelp(PARENT, args)).toBe(help);
+  });
+
+  it("finds a child only by the word that runs it", () => {
+    expect(childGroup(PARENT, "a")).toBe(CHILD_A);
+    expect([undefined, "look", "toString", "__proto__"].map((word) => childGroup(PARENT, word))).toEqual([
+      undefined, undefined, undefined, undefined,
+    ]);
+    expect(childGroup(GROUP, "short")).toBeUndefined();
+  });
+
+  it("stands for a whole group with its listed subcommands and what its title says", () => {
+    expect(groupRow(GROUP)).toEqual({ usage: ["dure demo <short|long|pair> ..."], summary: ["A group to test with"] });
+    expect(rowsNamed(GROUP, "pair", "short")).toEqual([GROUP.rows[0], GROUP.rows[2], GROUP.rows[3]]);
   });
 });

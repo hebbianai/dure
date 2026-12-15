@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { AccountProfile, Agent, Project } from "@/types";
@@ -72,6 +73,12 @@ const ranOn = (referenceId: string) => ({
 	credentialGeneration: `generation-${referenceId}`,
 });
 
+/** A backend's registry that lists `profiles` and says which ran an Agent. */
+const registryOf = (
+	agentRan: ReturnType<typeof ranOn>[] | null,
+	profiles: ReturnType<typeof ranOn>[] = [],
+) => ({ profiles, policy: null, agentRan, logins: null });
+
 function harness(overrides: Partial<SessionAccountPorts> = {}) {
 	const replies: HubSessionAccountReply[] = [];
 	let current = agent();
@@ -84,7 +91,7 @@ function harness(overrides: Partial<SessionAccountPorts> = {}) {
 		usage: async () => {
 			throw new Error("usage is advisory");
 		},
-		agentRan: async () => {
+		registry: async () => {
 			throw new Error("whether an Agent ran is advisory");
 		},
 		switchAccount: async (_agentId, target) => {
@@ -162,10 +169,10 @@ describe("createHubSessionAccountAnswerer", () => {
 	});
 
 	it("marks the accounts the session's backend ran an Agent on, never the default", async () => {
-		const agentRan = vi.fn(async () => [ranOn("acct-work")]);
-		const { answer, replies } = harness({ agentRan });
+		const registry = vi.fn(async () => registryOf([ranOn("acct-work")]));
+		const { answer, replies } = harness({ registry });
 		await answer(read);
-		expect(agentRan).toHaveBeenCalledWith("local", "claude");
+		expect(registry).toHaveBeenCalledWith("local", "claude", false);
 		const [fallback, work, spare] = replies[0].accounts;
 		expect(fallback).not.toHaveProperty("agentRan");
 		expect(work).toMatchObject({ accountId: "acct-work", agentRan: true });
@@ -174,29 +181,123 @@ describe("createHubSessionAccountAnswerer", () => {
 
 	/** A switch registers the account on the backend that hosts the session,
 	 * so that backend, not this computer's, knows whether an Agent ran there. */
-	it("asks the backend that hosts a session on another computer", async () => {
-		const agentRan = vi.fn(async () => []);
+	it("asks the backend that hosts a session on another computer, and offers its logins", async () => {
+		const registry = vi.fn(async () =>
+			registryOf([], [ranOn("claude-work"), ranOn("acct-work")]),
+		);
 		const remote = remoteAgent("remote-box");
 		const { answer, replies } = harness({
-			agentRan,
+			registry,
 			agentForSession: () => remote,
 		});
 		await answer(read);
-		expect(agentRan).toHaveBeenCalledWith("remote-box", "claude");
-		expect(replies[0].accounts[2]).toMatchObject({ agentRan: false });
+		expect(registry).toHaveBeenCalledWith("remote-box", "claude", true);
+		// This computer's accounts never reach a remote backend's host.
+		expect(replies[0].accounts).toEqual([
+			{ accountId: null, current: false, pending: false },
+			{
+				accountId: "claude-work",
+				label: "work",
+				current: false,
+				pending: false,
+				agentRan: false,
+			},
+			{
+				// Nothing names this login: the phone gets no bare ID as a name.
+				accountId: "acct-work",
+				label: `${t("agents.account.unnamedLogin")} · acct-work`,
+				unnamed: true,
+				current: true,
+				pending: false,
+				agentRan: false,
+			},
+		]);
+	});
+
+	it("says a remote backend's logins could not be read rather than guessing the session's", async () => {
+		const remote = remoteAgent("remote-box");
+		const { answer, replies } = harness({
+			registry: async () => {
+				throw new Error("unreachable");
+			},
+			agentForSession: () => remote,
+			agentById: () => remote,
+		});
+		await answer(read);
+		await answer(press(null));
+		for (const reply of replies) {
+			expect(reply).toMatchObject({
+				outcome: "refused",
+				code: "failed",
+				detail: t("agents.account.hostLoginsFailed", { host: "remote-box" }),
+			});
+		}
+	});
+
+	it("never reads this computer's usage for a chat session on a remote backend", async () => {
+		const usage = vi.fn(async () => {
+			throw new Error("not this computer's");
+		});
+		const chat = {
+			id: "agent-chat",
+			provider: "claude",
+			projectId: "project-remote",
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "remote-box",
+				interactionSessionId: "interaction-1",
+			},
+		} as unknown as Agent;
+		const { answer, replies } = harness({
+			usage,
+			registry: async () => registryOf(null, [ranOn("claude-work")]),
+			agentForSession: () => chat,
+		});
+		await answer(read);
+		expect(replies[0].outcome).toBe("listed");
+		expect(usage).not.toHaveBeenCalled();
+	});
+
+	it("switches a remote backend's session only to a login that backend registered", async () => {
+		const registry = vi.fn(async () => registryOf(null, [ranOn("claude-work")]));
+		const switchAccount = vi.fn(
+			async (): Promise<AgentCredentialTransitionResult> => ({
+				kind: "completed",
+				conversationId: "conv-1",
+			}),
+		);
+		const remote = remoteAgent("remote-box");
+		const { answer, replies } = harness({
+			registry,
+			switchAccount,
+			agentForSession: () => remote,
+			agentById: () => remote,
+		});
+		await answer(press("acct-spare"));
+		expect(replies[0]).toMatchObject({
+			outcome: "refused",
+			code: "account_missing",
+		});
+		await answer(press("claude-work", "press-2"));
+		expect(registry).toHaveBeenCalledWith("remote-box", "claude", false);
+		expect(switchAccount).toHaveBeenCalledExactlyOnceWith(
+			"agent-remote",
+			"claude-work",
+		);
 	});
 
 	it("marks none when no backend hosts the session or it does not say", async () => {
-		const agentRan = vi.fn(async () => null);
+		const registry = vi.fn(async () => registryOf(null));
 		const direct = harness({
-			agentRan,
+			registry,
 			agentForSession: () => remoteAgent(undefined),
 		});
 		await direct.answer(read);
-		expect(agentRan).not.toHaveBeenCalled();
-		const older = harness({ agentRan });
+		expect(registry).not.toHaveBeenCalled();
+		const older = harness({ registry });
 		await older.answer(read);
-		expect(agentRan).toHaveBeenCalledTimes(1);
+		expect(registry).toHaveBeenCalledTimes(1);
 		for (const reply of [...direct.replies, ...older.replies]) {
 			expect(reply.outcome).toBe("listed");
 			for (const choice of reply.accounts) {
@@ -210,7 +311,7 @@ describe("createHubSessionAccountAnswerer", () => {
 	 * than no answer. */
 	it("answers inside the hub's deadline when the backend is slow to say", async () => {
 		const { answer, replies } = harness({
-			agentRan: () => new Promise(() => {}),
+			registry: () => new Promise(() => {}),
 		});
 		await answer({ ...read, answer_within_ms: 0 });
 		expect(replies[0].outcome).toBe("listed");

@@ -33,6 +33,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("continueAfterReset").is_some(),
         capability: "account_recovery.continue_after_reset.v1",
     },
+    // A backend that observes its logins on its host also has account
+    // recovery; an older one refuses the field (#1432).
+    BodyCapability {
+        operations: &["provider_recovery.get"],
+        applies: |body| body.get("observeLogins").is_some(),
+        capability: "account_recovery.login_observation.v1",
+    },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
         operations: &["agent_conversation.read_provider_history"],
@@ -136,12 +143,14 @@ pub(super) fn window_operation_capability(
 const LOCAL_PROFILE: &str = "local";
 
 /// What only a page in one of the app's full windows may send: asking the
-/// person for consent (#1799). Settings opens in a full window, the main one
-/// or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 3] = [
+/// person for consent, a profile's or a relay's (#1799). Settings opens in a
+/// full window, the main one or one torn out.
+const FULL_WINDOWS_ONLY: [&str; 5] = [
     "client_link.consent.ask",
     "client_link.consent.wait",
     "client_link.consent.put",
+    "client_link.relay.ask",
+    "client_link.relay.put",
 ];
 
 /// Why a window's page may not send an operation.
@@ -277,6 +286,9 @@ mod tests {
                 "client_link.consent.remove",
                 "client_link.consent.wait",
                 "client_link.consents",
+                "client_link.relay.ask",
+                "client_link.relay.put",
+                "client_link.relay.remove",
                 "client_link.runs",
             ]
         );
@@ -284,7 +296,9 @@ mod tests {
             assert!(!listed.screens.contains_key(*operation), "{operation}");
         }
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
-        assert!(!asked.contains("client_link.v1"), "{asked:?}");
+        for capability in ["client_link.v1", "client_link.relay.v1"] {
+            assert!(!asked.contains(capability), "{capability} {asked:?}");
+        }
     }
 
     /// What `local` lists goes on the route to this computer's backend alone;
@@ -341,6 +355,7 @@ mod tests {
         for operation in [
             "client_link.consents",
             "client_link.consent.remove",
+            "client_link.relay.remove",
             "client_link.runs",
         ] {
             assert_eq!(
@@ -513,6 +528,25 @@ mod tests {
                 "{operation}"
             );
         }
+    }
+
+    #[test]
+    fn observing_logins_requires_its_capability_but_a_plain_read_stays_compatible() {
+        use super::operation_body_capability;
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.get",
+                &serde_json::json!({"providerId": "claude", "observeLogins": true})
+            ),
+            Some("account_recovery.login_observation.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.get",
+                &serde_json::json!({"providerId": "claude"})
+            ),
+            Some("account_recovery.v1")
+        );
     }
 
     #[test]
