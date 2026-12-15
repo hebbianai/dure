@@ -43,6 +43,8 @@ pub(super) const GROUND_ASKS: usize = 8;
 const READ: &str = "conversations.read.v1";
 const THREADS: &str = "threads.v1";
 const SIGNATURES: &str = "signatures.v1";
+/// What the host reads a conversation's messages with, replies among them.
+const MESSAGES: &str = "messages.read.v1";
 /// What the host says who is in a conversation with.
 const MEMBERS: &str = "conversations.members.v1";
 
@@ -609,6 +611,46 @@ impl DeviceClient {
             .map_err(|failed| told_too(failed, said))?;
         read.key_use = most_telling(read.key_use, Some(said));
         Ok(read)
+    }
+
+    /// The messages of `conversation`, top-level ones and replies alike, in
+    /// their order, checked: each reply under the message at its root's
+    /// number, as a thread's are, and the rest as the timeline's. A host that
+    /// does not offer the read refuses it by its feature.
+    pub fn all_messages(
+        &self,
+        kept: &Kept,
+        conversation: &ResourceId,
+        range: Range,
+        limit: usize,
+    ) -> Result<Answered<MessagesRead>, Failed> {
+        let place = self.conversation(kept, conversation)?;
+        let query = Query::Messages {
+            conversation: conversation.clone(),
+            range,
+            limit: most(limit),
+        };
+        let page = self.messages(kept, &[MESSAGES, SIGNATURES], &query)?;
+        let said = page.key_use;
+        let MessagePage {
+            mut messages, more, ..
+        } = page.document;
+        let past = cut(&mut messages, limit, Keep::from(range));
+        let mut checked = self
+            .check_anywhere(kept, &place, messages)
+            .map_err(|failed| told_too(failed, said))?;
+        checked.dropped += past;
+        Ok(Answered {
+            key_use: most_telling(said, checked.key_use),
+            document: MessagesRead {
+                place,
+                root: None,
+                checked,
+                // What was let go of is still there to read.
+                more: more || past > 0,
+                following: None,
+            },
+        })
     }
 
     /// The conversation `id`, as the host listed it to this app, to be read

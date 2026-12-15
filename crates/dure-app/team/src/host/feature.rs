@@ -41,6 +41,7 @@ features! {
     NOTIFICATIONS = "notifications.v1",
     RETENTION = "retention.v1",
     SEARCH = "search.v1",
+    MESSAGES_READ = "messages.read.v1",
 }
 
 /// What a host of this build offers a team. An app shows no control for what is
@@ -60,6 +61,7 @@ pub const FEATURES: &[&str] = &[
     LIMITS,
     MODERATION,
     CONVERSATIONS_MEMBERS,
+    MESSAGES_READ,
 ];
 
 fn offered<'r>(
@@ -171,6 +173,7 @@ impl Query {
             }
             Self::ChannelMembers { .. } => Some(CONVERSATIONS_MEMBERS),
             Self::Thread { .. } => Some(THREADS),
+            Self::Messages { .. } => Some(MESSAGES_READ),
             Self::Members { .. } => Some(MEMBERS),
             Self::PendingJoins { .. } => Some(JOIN),
             Self::Watch { .. } => Some(WATCH),

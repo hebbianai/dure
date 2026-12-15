@@ -13,7 +13,9 @@
 // - team chat off, a direct message and a mention meanwhile, on again: none;
 // - with Zoe's main window closed: still one, from her torn-out window;
 // - what came while her app was closed: one notification as it starts again,
-//   and none on a start with nothing new, then one for the next message.
+//   and none on a start with nothing new, then one for the next message;
+// - a mention in a thread reply while her app was closed: one as it starts,
+//   and the conversation's unread count holds it (#1938).
 // Before a restart it waits as long as an alert may still be held, so a copy
 // would be counted.
 // Zoe's app is left on the plans channel, as the run's next steps expect.
@@ -161,10 +163,10 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     log(`zoe: the app started again (${what})`);
   }
 
-  /** What Ada's app's own team commands answer, with no key pressed in any
-   * window. */
-  async function adaCommand(script, args) {
-    const answer = await owner.call("POST", "/execute/async", {
+  /** What a person's app's own team commands answer, with no key pressed in
+   * any window. */
+  async function appCommand(window, who, script, args) {
+    const answer = await window.call("POST", "/execute/async", {
       script: `const done = arguments[arguments.length - 1];
         const args = arguments;
         const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -183,30 +185,52 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
         (async () => { ${script} })().then((value) => done(JSON.stringify(value)), (error) => done("error " + JSON.stringify(error && (error.code || error.message) || error)));`,
       args,
     });
-    if (String(answer).startsWith("error")) throw new Error(`ada: ${answer}`);
+    if (String(answer).startsWith("error")) throw new Error(`${who}: ${answer}`);
     return JSON.parse(answer);
   }
+  const adaCommand = (script, args) => appCommand(owner, "ada", script, args);
   /** Ada posts to the direct conversation or to plans, naming Zoe there, and
-   * gets back where each went. */
-  async function adaPosts(where, bodies) {
+   * gets back where each went. Under `root`, one she sent, each is a reply
+   * in its thread. */
+  async function adaPosts(where, bodies, root) {
     const sent = await adaCommand(
-      `const [where, bodies] = args;
+      `const [where, bodies, root] = args;
         const { conversations, everyone, command } = await team();
         const ada = everyone.find((each) => each.handle === "ada").principal;
         const target = where === "dm" ? conversations.find((each) => each.kind === "dm") : conversations.find((each) => each.name === "plans");
         const mentions = where === "plans" ? everyone.filter((each) => each.handle === "zoe").map((each) => each.principal) : [];
+        // A reply names the root it answers beside the command, as the app's
+        // own client sends it (src/lib/ipc/teamClient.ts).
+        const thread = root ? { thread: root.seq } : {};
+        const under = root ? { author: root.author, clientId: root.clientId } : undefined;
         const sent = [];
         for (const body of bodies) {
           const clientId = crypto.randomUUID();
-          const reply = await command({ do: "post", conversation: target.id, body: where === "plans" ? "@zoe " + body : body, mentions, clientId });
+          const reply = await command({ do: "post", conversation: target.id, ...thread, body: where === "plans" ? "@zoe " + body : body, mentions, clientId }, under);
           const seq = Number((JSON.stringify(reply).match(/"seq":(\\d+)/) || [])[1]);
           sent.push({ conversation: target.id, seq, clientId, author: ada, reply });
         }
         return sent;`,
-      [where, bodies],
+      [where, bodies, root],
     );
-    log(`ada: posted to ${where}: ${JSON.stringify(sent.map(({ seq }) => seq))}`);
+    log(`ada: posted to ${where}${root ? ` under ${root.seq}` : ""}: ${JSON.stringify(sent.map(({ seq }) => seq))}`);
     return sent;
+  }
+  /** What Zoe's app lists for the conversation named `name`: what she has not
+   * read there, and how many of those name her. */
+  async function zoeListed(name) {
+    const listed = await appCommand(
+      joiner,
+      "zoe",
+      `const [name] = args;
+        const { organization } = await team();
+        const read = await invoke("plugin:team|query", { organization, query: { read: "conversations", limit: 100 } });
+        const item = read.read.with.items.find((each) => each.conversation.name === name);
+        return { unread: item.unread, mentions: item.mentions, lastSeq: item.conversation.lastSeq };`,
+      [name],
+    );
+    log(`zoe: lists ${name} as ${JSON.stringify(listed)}`);
+    return listed;
   }
   /** Ada edits or deletes one of her messages. */
   async function adaChanges(message, change) {
@@ -404,6 +428,26 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     await zoeInWork();
     await adaPosts("dm", ["one more after the second start"]);
     await expectAlerts(["one more after the second start"], "a direct message after the second start", 180_000);
+
+    // #1938: a mention in a thread reply that came while Zoe's app was
+    // closed alerts once as it starts, as itself, and what she has not read
+    // in plans counts it.
+    const [root] = await adaPosts("plans", ["who takes the launch notes?"]);
+    await expectAlerts(["who takes the launch notes?"], "a mention in plans that a thread begins with");
+    await expectQuiet("no copy of it", HELD_MS);
+    const unreadBefore = await zoeListed("plans");
+    await quitZoe("before Ada replies in a thread");
+    await adaPosts("plans", ["could you take them this time?"], root);
+    await sleep(3_000);
+    await startZoe("after Ada replied in a thread");
+    await expectAlerts(["could you take them this time?"], "a mention in a thread reply while Zoe's app was closed, as one notification", 180_000);
+    displayShot("catch-up-thread");
+    await expectQuiet("no copy of it", HELD_MS);
+    const unreadAfter = await zoeListed("plans");
+    if (unreadAfter.unread !== unreadBefore.unread + 1 || unreadAfter.mentions !== unreadBefore.mentions + 1) {
+      throw new Error(`zoe: plans should count the reply: ${JSON.stringify({ unreadBefore, unreadAfter })}`);
+    }
+    await joiner.shot("alerts-rail-unread-thread");
 
     // Back where the run goes on: both on the plans channel. A click on the
     // Channels tab while it is open would fold the sidebar.

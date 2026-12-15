@@ -16,10 +16,10 @@ use crate::conversation::{
 };
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding, Greeted,
-    Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal,
-    Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, freeze,
-    greeted, log_keeps, opened, serve_command, serve_join, serve_query, swept,
+    Among, Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding,
+    Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query,
+    Refusal, Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found,
+    freeze, greeted, log_keeps, opened, serve_command, serve_join, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -770,44 +770,6 @@ impl MemoryHost {
             .get(&resource.id)
             .and_then(|place| self.messages.get(place))
     }
-
-    /// The messages of `conversation` under `root` (or the top-level ones)
-    /// in `range`, ascending.
-    fn page(
-        &self,
-        conversation: &ResourceId,
-        root: Option<u64>,
-        range: Range,
-        limit: usize,
-    ) -> Vec<Message> {
-        let wanted = self
-            .messages
-            .range((conversation.clone(), 0)..=(conversation.clone(), u64::MAX))
-            .map(|(_, message)| message)
-            .filter(|message| message.thread_root == root);
-        match range {
-            Range::Unknown => Vec::new(),
-            Range::After(seq) => wanted
-                .filter(|message| message.seq > seq)
-                .take(limit)
-                .cloned()
-                .collect(),
-            Range::Latest | Range::Before(_) => {
-                let before = match range {
-                    Range::Before(seq) => seq,
-                    _ => u64::MAX,
-                };
-                let mut newest: Vec<Message> = wanted
-                    .rev()
-                    .filter(|message| message.seq < before)
-                    .take(limit)
-                    .cloned()
-                    .collect();
-                newest.reverse();
-                newest
-            }
-        }
-    }
 }
 
 impl PolicyFacts for MemoryHost {
@@ -1109,18 +1071,40 @@ impl HostFacts for MemoryHost {
             .cloned()
     }
 
-    fn timeline(&self, conversation: &ResourceId, range: Range, limit: usize) -> Vec<Message> {
-        self.page(conversation, None, range, limit)
-    }
-
-    fn replies(
+    fn messages(
         &self,
         conversation: &ResourceId,
-        root: u64,
+        among: Among,
         range: Range,
         limit: usize,
     ) -> Vec<Message> {
-        self.page(conversation, Some(root), range, limit)
+        let wanted = self
+            .messages
+            .range((conversation.clone(), 0)..=(conversation.clone(), u64::MAX))
+            .map(|(_, message)| message)
+            .filter(|message| among.holds(message.thread_root));
+        match range {
+            Range::Unknown => Vec::new(),
+            Range::After(seq) => wanted
+                .filter(|message| message.seq > seq)
+                .take(limit)
+                .cloned()
+                .collect(),
+            Range::Latest | Range::Before(_) => {
+                let before = match range {
+                    Range::Before(seq) => seq,
+                    _ => u64::MAX,
+                };
+                let mut newest: Vec<Message> = wanted
+                    .rev()
+                    .filter(|message| message.seq < before)
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                newest.reverse();
+                newest
+            }
+        }
     }
 
     /// A text matches when the message says every word of it, in any

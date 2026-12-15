@@ -186,6 +186,7 @@ impl Host<'_> {
             Request::Query(query) => match query {
                 Query::Timeline { conversation, .. }
                 | Query::Thread { conversation, .. }
+                | Query::Messages { conversation, .. }
                 | Query::Search {
                     conversation: Some(conversation),
                     ..

@@ -221,14 +221,24 @@ function harness(
 			listeners.add(listener);
 			return () => void listeners.delete(listener);
 		},
+		// A conversation's page as each read serves it: the timeline only
+		// its top level.
 		query: vi.fn(
 			async (
 				_organization: string,
 				query: TeamQuery,
-			): Promise<TeamAnswer | TeamRefused> =>
-				"conversation" in query && pages.has(query.conversation)
-					? (pages.get(query.conversation) as TeamAnswer)
-					: UNREACHABLE,
+			): Promise<TeamAnswer | TeamRefused> => {
+				const answer =
+					"conversation" in query ? pages.get(query.conversation) : undefined;
+				if (answer?.answer !== "messages") return answer ?? UNREACHABLE;
+				const topLevel = query.read === "timeline";
+				return {
+					...answer,
+					messages: answer.messages.filter(
+						(each) => !topLevel || each.threadRoot === undefined,
+					),
+				};
+			},
 		),
 		sends: vi.fn(async () => true),
 		wanted: vi.fn(() => true),
@@ -283,8 +293,9 @@ describe("startChatAlertCatchUp", () => {
 		);
 		pages.set("dm-ray", page(...from(4, 9)));
 		await settled();
+		// Its messages, replies among them.
 		expect(ports.query).toHaveBeenCalledWith("studio", {
-			read: "timeline",
+			read: "messages",
 			conversation: "dm-ray",
 			range: "latest",
 			limit: CAUGHT_UP_PAGE,
@@ -302,6 +313,100 @@ describe("startChatAlertCatchUp", () => {
 				["dm-zoe", 2],
 			]),
 		);
+	});
+
+	it("alerts a mention in a thread reply as one in its thread", async () => {
+		const { ports, pages } = harness([listed(channel("design", 9, 3, 1))], {
+			stored: vi.fn(() => kept(["design", 5])),
+		});
+		const design = { conversation: "design" };
+		pages.set(
+			"design",
+			page(
+				message(6, design),
+				message(7, { ...design, threadRoot: 2, mentions: ["mina"] }),
+				message(8, { ...design, threadRoot: 6 }),
+			),
+		);
+		await settled();
+		expect(ports.query).toHaveBeenCalledTimes(1);
+		const [, alerts] = vi.mocked(ports.notifier.catchUp).mock.calls[0];
+		expect(alerts).toMatchObject([
+			{ seq: 7, thread: 2, reason: "mention", channel: "design" },
+		]);
+	});
+
+	it.each([
+		"feature_missing",
+		"unsupported",
+	])("reads only the top level of a host that refuses the read with replies as %s, for the rest of the catch-up", async (reason) => {
+		const asked: TeamQuery[] = [];
+		const query = vi.fn(
+			async (
+				_organization: string,
+				query: TeamQuery,
+			): Promise<TeamAnswer | TeamRefused> => {
+				asked.push(query);
+				if (query.read === "messages") return { refused: { reason } };
+				return "conversation" in query && query.conversation === "dm-ray"
+					? page(...from(4, 9))
+					: page(...from(4, 9, { conversation: "dm-zoe" }));
+			},
+		);
+		const { ports } = harness(
+			[listed(dm("dm-ray", 9, 3), dm("dm-zoe", 9, 3))],
+			{ stored: vi.fn(() => kept(["dm-ray", 5], ["dm-zoe", 7])), query },
+		);
+		await settled();
+		expect(
+			asked.map((each) => [
+				each.read,
+				"conversation" in each && each.conversation,
+			]),
+		).toEqual([
+			["messages", "dm-ray"],
+			["timeline", "dm-ray"],
+			["timeline", "dm-zoe"],
+		]);
+		const [, alerts, , through, unread] = vi.mocked(ports.notifier.catchUp)
+			.mock.calls[0];
+		expect(
+			alerts.map(({ conversation, seq }: { conversation: string; seq: number }) => [
+				conversation,
+				seq,
+			]),
+		).toEqual([
+			["dm-ray", 6],
+			["dm-ray", 7],
+			["dm-ray", 8],
+			["dm-ray", 9],
+			["dm-zoe", 8],
+			["dm-zoe", 9],
+		]);
+		expect(through).toEqual(
+			new Map([
+				["dm-ray", 9],
+				["dm-zoe", 9],
+			]),
+		);
+		expect(unread).toEqual(new Map());
+	});
+
+	it("takes a host it cannot reach for one to read again, not an older one", async () => {
+		const { ports } = harness([listed(dm("dm-ray", 9, 3))], {
+			stored: vi.fn(() => kept(["dm-ray", 5])),
+		});
+		await settled();
+		expect(ports.query).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(ports.query).mock.calls[0][1]).toMatchObject({
+			read: "messages",
+		});
+		const [, alerts, , through, unread] = vi.mocked(ports.notifier.catchUp)
+			.mock.calls[0];
+		expect(alerts).toEqual([]);
+		// Held where it read from, until a catch-up reads it.
+		expect(through).toEqual(new Map([["dm-ray", 5]]));
+		expect(unread).toEqual(new Map([["dm-ray", 5]]));
 	});
 
 	it("once team chat is on again, only marks at first, and reads after the next gap", async () => {
