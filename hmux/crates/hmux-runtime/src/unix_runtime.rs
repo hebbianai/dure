@@ -2529,7 +2529,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         runtime_identity::identity_observation(
             None,
             Instant::now(),
-            inspection_pace::INTERVALS[0],
+            inspection_pace::INTERVALS[0] + inspection_pace::INTERVALS[1],
         ),
     )?;
     if direct_launch::direct_launch_agent(&packet.provider_id, &provider_identity_program).is_some()
@@ -5884,6 +5884,7 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
         // every tick.
         let inspecting = state.inspection_pace.is_due(Instant::now());
         let interval = state.inspection_pace.current_interval();
+        let waits = state.inspection_pace.waits_through_next();
         if inspecting && sampler.is_none() {
             match SharedProcessSampler::host_default() {
                 Ok(ready) => {
@@ -5933,7 +5934,7 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                         runtime_identity::identity_observation(
                             identity.agent,
                             Instant::now(),
-                            interval,
+                            waits,
                         ),
                     )
                     .unwrap_or(false);

@@ -44,6 +44,8 @@ struct PaceState {
     step: usize,
     /// When the next inspection is due; `None` for now.
     due_at: Option<Instant>,
+    /// When the last inspection ran.
+    last_at: Option<Instant>,
     last_input: Option<Instant>,
     woken: bool,
     stopped: bool,
@@ -114,18 +116,27 @@ impl InspectionPace {
         self.lock().due_at.is_none_or(|due_at| now >= due_at)
     }
 
-    /// The wait the current step makes before the next inspection. What an
-    /// inspection observes stays current for longer than the wait after it,
-    /// which is at most twice this.
+    /// The wait the current step makes before the next inspection. The wait
+    /// after it is at most twice this.
     pub(crate) fn current_interval(&self) -> Duration {
         INTERVALS[self.lock().step]
+    }
+
+    /// The current step's wait and the longest that can follow it: what an
+    /// inspection observes stays current through both, so it lasts through
+    /// the next wait with one wait to spare, as at 750 ms before.
+    pub(crate) fn waits_through_next(&self) -> Duration {
+        let step = self.lock().step;
+        INTERVALS[step] + INTERVALS[(step + 1).min(INTERVALS.len() - 1)]
     }
 
     /// Records an inspection that found `inspection` at `now`, and answers
     /// how long until the next one is due.
     pub(crate) fn after(&self, inspection: Inspection, now: Instant) -> Duration {
-        let output = self.output_seen.swap(false, Ordering::AcqRel);
         let mut state = self.lock();
+        // Under the lock: output that lands now either counts here or wakes
+        // the wait that follows.
+        let output = self.output_seen.swap(false, Ordering::AcqRel);
         let focused = state
             .last_input
             .is_some_and(|at| now.saturating_duration_since(at) < FOCUS_WINDOW);
@@ -138,6 +149,7 @@ impl InspectionPace {
             (state.step + 1).min(INTERVALS.len() - 1)
         };
         state.due_at = Some(now + INTERVALS[state.step]);
+        state.last_at = Some(now);
         self.slowed.store(state.step > 0, Ordering::Release);
         INTERVALS[state.step]
     }
@@ -166,15 +178,16 @@ impl InspectionPace {
         }
     }
 
-    /// Back to the first step: an inspection due now, waking the wait. At
-    /// the first step nothing is cut short, so typing and output cost no
-    /// extra inspections.
+    /// Back to the first step: the next inspection due one first step after
+    /// the last, waking the wait. Nothing is inspected sooner than that, so
+    /// typing, output and changes cost no extra inspections; at the first
+    /// step nothing is cut short.
     fn back_to_first_step(&self, state: &mut PaceState) {
         if state.step == 0 {
             return;
         }
         state.step = 0;
-        state.due_at = None;
+        state.due_at = state.last_at.map(|at| at + INTERVALS[0]);
         state.woken = true;
         self.slowed.store(false, Ordering::Release);
         self.wake.notify_all();

@@ -85,6 +85,32 @@ fn output_keeps_the_first_step_and_never_brings_an_inspection_sooner() {
     assert_eq!(pace.after(STEADY, inspected + INTERVALS[0]), INTERVALS[1]);
 }
 
+/// A program writing about once a second: output just after the step went
+/// up wakes the wait, but the inspection stays one first step after the last.
+#[test]
+fn output_right_after_a_step_up_waits_for_the_first_step() {
+    let (pace, inspected) = pace();
+    assert_eq!(pace.after(STEADY, inspected), INTERVALS[1]);
+    pace.saw_output();
+    assert!(!pace.is_due(inspected + INTERVALS[0] - Duration::from_millis(1)));
+    assert!(pace.is_due(inspected + INTERVALS[0]));
+    assert_eq!(
+        pace.next_wait(inspected + Duration::from_millis(10)),
+        INTERVALS[0] - Duration::from_millis(10)
+    );
+}
+
+#[test]
+fn the_waits_an_observation_lasts_through_keep_one_to_spare() {
+    let (pace, now) = pace();
+    assert_eq!(pace.waits_through_next(), INTERVALS[0] + INTERVALS[1]);
+    for step in 1..INTERVALS.len() {
+        pace.after(STEADY, now);
+        let next = INTERVALS[(step + 1).min(INTERVALS.len() - 1)];
+        assert_eq!(pace.waits_through_next(), INTERVALS[step] + next);
+    }
+}
+
 #[test]
 fn output_input_or_a_change_makes_a_slowed_inspection_due_and_wakes_its_wait() {
     for wake in [
@@ -95,9 +121,10 @@ fn output_input_or_a_change_makes_a_slowed_inspection_due_and_wakes_its_wait() {
         let pace = Arc::new(InspectionPace::default());
         let long_ago = Instant::now() - FOCUS_WINDOW * 2;
         pace.after(STEADY, long_ago);
-        let now = Instant::now();
+        // The last inspection a first step ago: the wake makes it due now.
+        let now = Instant::now() - INTERVALS[0];
         pace.after(STEADY, now);
-        assert!(!pace.is_due(now));
+        assert!(!pace.is_due(Instant::now()));
         let waiting = {
             let pace = Arc::clone(&pace);
             thread::spawn(move || {
