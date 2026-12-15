@@ -7,6 +7,7 @@ import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
+import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import { useAgentActivityAt } from "@/components/agents/useAgentActivityAt";
@@ -17,7 +18,6 @@ import {
 } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { PanelStatus } from "@/components/common/PanelStatus";
-import { useStructuredAgentPanelState } from "@/components/panels/useAgentPanelState";
 import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -82,7 +82,7 @@ function WorkChatConversation({
 	// The window's shared lease on the session: the pane, its large window
 	// and this column read and send through the same controller.
 	const session = useAgentChatSession(agent.id, profile);
-	const { project } = useStructuredAgentPanelState(agent);
+	const attachmentTarget = useChatAttachmentTarget(agent);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const identity = session.draftIdentity;
 	// Like a shared conversation, the column runs no pane controls: it has no
@@ -92,6 +92,7 @@ function WorkChatConversation({
 		<AgentChatTranscript
 			session={session}
 			typography={{ fontSize, lineHeight }}
+			attachmentTarget={attachmentTarget}
 			renderPending={(pending) => (
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}
@@ -103,7 +104,7 @@ function WorkChatConversation({
 			<ChatComposer
 				session={session}
 				disabled={false}
-				attachmentsEnabled={project?.kind === "local"}
+				attachmentTarget={attachmentTarget}
 			/>
 		</AgentChatTranscript>
 	);

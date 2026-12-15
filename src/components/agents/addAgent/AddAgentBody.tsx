@@ -661,8 +661,8 @@ export function AddAgentBody({
   }, []);
 
   // Chat agents never use Code Mode, and setup needs a terminal.
-  const codeModeUnusedOn =
-    form.hostLacksCodeMode &&
+  const codeModeSettingNotAppliedOn =
+    form.codeModeSettingNotSent &&
     (setupLine !== null || agentSpawnRuntime(form.provider, uiPrefs) === "terminal")
       ? sshHosts.find((host) => host.id === form.hostId)
       : undefined;
@@ -800,9 +800,11 @@ export function AddAgentBody({
                 </SelectOption>
               ))}
             </SelectField>
-            {codeModeUnusedOn && (
+            {codeModeSettingNotAppliedOn && (
               <p className="text-meta leading-4 break-words text-muted-foreground">
-                {t("agents.hostBackend.codeModeUnused", { host: codeModeUnusedOn.name })}
+                {t("agents.hostBackend.codeModeSettingNotApplied", {
+                  host: codeModeSettingNotAppliedOn.name,
+                })}
               </p>
             )}
           </div>

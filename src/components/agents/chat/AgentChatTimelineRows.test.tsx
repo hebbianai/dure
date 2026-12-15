@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { ChatAttachmentTargetContext } from "@/components/agents/chat/ChatAttachmentTargetContext";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
@@ -391,6 +392,32 @@ describe("TranscriptContents", () => {
 		expect(unavailableLine()).toBe(t("agents.chat.image.unavailable"));
 		expect(view.queryByAltText("missing.png")).toBeNull();
 		expect(attachmentObservers.size).toBe(0);
+	});
+
+	it("says images a message sent to a Host went there, with the file icon, and never reads them here", () => {
+		mocks.readChatAttachment.mockReset();
+		render(
+			<ChatAttachmentTargetContext.Provider
+				value={{ kind: "host", hostId: "host-1", hostName: "Build box" }}
+			>
+				<TranscriptContents
+					page={attachmentPage([
+						"/tmp/dure-drop.a1/before.png",
+						"/tmp/dure-drop.a1/after.png",
+					])}
+					loadingOlder={false}
+					onLoadOlder={async () => {}}
+				/>
+			</ChatAttachmentTargetContext.Provider>,
+		);
+		const line = document.querySelector('[data-slot="message-images-on-host"]');
+		expect(line?.textContent).toBe(
+			t("agents.chat.image.sentToHostCount", { count: 2, host: "Build box" }),
+		);
+		expect(line?.querySelector("svg")?.getAttribute("class")).toContain("lucide-file");
+		expect(unavailableLine()).toBeUndefined();
+		expect(attachmentObservers.size).toBe(0);
+		expect(mocks.readChatAttachment).not.toHaveBeenCalled();
 	});
 
 	it("does not read an attachment after its row unmounts before intersection", () => {

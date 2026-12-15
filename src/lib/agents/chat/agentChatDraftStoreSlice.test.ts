@@ -162,3 +162,28 @@ it("keeps staged move images out of durable storage and removes them when their 
 	await commitAgents([]);
 	expect(useStore.getState().chatDraftMoves).toEqual({});
 });
+
+it("takes files into a server Chat agent's draft, whose composer uploads them to its Host, and refuses them once that Host is gone", () => {
+	const onServer = {
+		id: agent().projectId,
+		name: "Draft",
+		path: "/home/dev/repo",
+		kind: "ssh" as const,
+		sshHostId: "host-1",
+		isRepo: true,
+	};
+	useStore.setState({
+		projects: [onServer],
+		sshHosts: [{ id: "host-1", name: "Build box", host: "build.test", port: 22 } as never],
+	});
+	const target = prepareAgentChatDraftTarget(agent());
+	appendAgentChatDraft(target, "From the browser", [image]);
+	expect(
+		useStore.getState().chatDrafts[agent().id][agentChatDraftKey(target.identity)],
+	).toEqual({ text: "From the browser", attachments: [image] });
+
+	useStore.setState({ sshHosts: [] });
+	expect(() =>
+		appendAgentChatDraft(prepareAgentChatDraftTarget(agent()), "Again", [image]),
+	).toThrow("capture_chat_attachments_unavailable");
+});
