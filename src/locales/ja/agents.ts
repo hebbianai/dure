@@ -502,6 +502,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.promptTooLong": "リクエストが長すぎます(最大16 KiB)。",
 	"agents.quickDispatch.removeAttachment": "添付を削除",
 	"agents.quickDispatch.storageFailed": "リクエストを保存できませんでした — もう一度お試しください。",
+	"agents.quickDispatch.targetChanged": "このリクエストの送信先サーバーが Dure で変更されました。もう一度開始する前に、エージェントがそのサーバーですでに動いていないか確認してください。",
 	"agents.quickDispatch.title": "新しいエージェント",
 	"agents.remove.alsoDeleteWorktree": "専用ワークツリーもディスクから削除",
 	"agents.remove.cleanupUnsafe": "セッションを安全にクリーンアップできませんでした。状態を更新してからもう一度削除してください。",

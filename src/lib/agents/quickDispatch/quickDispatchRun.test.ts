@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
 import { supportsCanonicalAddAgentRun } from "@/lib/agents/addAgentCanonicalRun";
 import { quickDispatchAgentId } from "@/lib/agents/quickDispatch/quickDispatchRemote";
@@ -70,6 +71,7 @@ function makeDeps() {
 		runPreparedCanonical: (prepared: { input: unknown }, paneTarget: unknown) =>
 			runCanonical(prepared.input, paneTarget),
 		claimStart: vi.fn((_intentId: string, starter: "backend" | "app") => starter),
+		releaseStart: vi.fn(),
 		runRemote: vi.fn().mockResolvedValue({ id: "remote-agent" }),
 		progress: vi.fn(),
 		complete: vi.fn(),
@@ -304,6 +306,19 @@ describe("runQuickDispatch", () => {
 			atMs: 42,
 		});
 		expect(reportedStages(deps)).toEqual(["spawning", "failed"]);
+	});
+
+	it("joins a run of the same dispatch that is still going", async () => {
+		const deps = makeDeps();
+		await Promise.all([
+			runQuickDispatch(intent, deps as never),
+			runQuickDispatch(intent, deps as never),
+		]);
+		expect(deps.runCanonical).toHaveBeenCalledOnce();
+		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
+
+		await runQuickDispatch(intent, deps as never);
+		expect(deps.runCanonical).toHaveBeenCalledTimes(2);
 	});
 
 	it("recovers when a same-intent retry succeeds", async () => {
@@ -866,10 +881,21 @@ describe("SSH dispatch pipeline", () => {
   resumed.prepareCanonical.mockResolvedValue(null);
   await runQuickDispatch({ ...intent, remoteTarget, startedBy: "backend" }, resumed as never);
 
-  for (const { fail, runRemote } of [deps, resumed]) {
-   expect(fail).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({ code: "quick_dispatch_target_changed" }));
+  for (const { fail, runRemote, releaseStart } of [deps, resumed]) {
+   expect(fail).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({
+    code: "quick_dispatch_target_changed",
+    message: t("agents.quickDispatch.targetChanged"),
+   }));
    expect(runRemote).not.toHaveBeenCalled();
+   expect(releaseStart).not.toHaveBeenCalled();
   }
+ });
+ it("lets a later attempt choose again when the backend certainly started nothing", async () => {
+  const deps = makeDeps();
+  deps.readState = () => ({ projects: [remote], agents: [], accounts: [], sshHosts: [host] });
+  deps.runCanonical.mockRejectedValue(Object.assign(new Error("can't be reached"), { code: "backend_transport_ssh_failed" }));
+  await runQuickDispatch({ ...intent, remoteTarget }, deps as never);
+  expect(deps.releaseStart).toHaveBeenCalledWith(intent.intentId);
  });
  it("leaves a dispatch the app took to the app before its agent is registered", async () => {
   const deps = makeDeps();

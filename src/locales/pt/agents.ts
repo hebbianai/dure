@@ -501,6 +501,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.promptTooLong": "O pedido é muito longo (máx. 16 KiB).",
 	"agents.quickDispatch.removeAttachment": "Remover anexo",
 	"agents.quickDispatch.storageFailed": "Não foi possível salvar o pedido — tente novamente.",
+	"agents.quickDispatch.targetChanged": "O servidor de destino mudou no Dure. Antes de iniciar de novo, verifique se o agente já está em execução lá.",
 	"agents.quickDispatch.title": "Novo agente",
 	"agents.remove.alsoDeleteWorktree": "Também excluir a worktree dedicada do disco",
 	"agents.remove.cleanupUnsafe": "Não foi possível limpar a sessão com segurança. Atualize o estado e tente remover novamente.",

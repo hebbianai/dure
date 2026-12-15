@@ -501,6 +501,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.promptTooLong": "요청이 너무 길어요 (최대 16 KiB).",
 	"agents.quickDispatch.removeAttachment": "첨부 제거",
 	"agents.quickDispatch.storageFailed": "요청을 저장하지 못했습니다 — 다시 시도하세요.",
+	"agents.quickDispatch.targetChanged": "이 요청을 보낸 서버가 Dure에서 변경되었습니다. 다시 시작하기 전에 에이전트가 그 서버에서 이미 실행 중인지 확인하세요.",
 	"agents.quickDispatch.title": "새 에이전트",
 	"agents.remove.alsoDeleteWorktree": "전용 워크트리도 디스크에서 삭제",
 	"agents.remove.cleanupUnsafe": "세션을 안전하게 정리하지 못했습니다. 상태를 새로고침한 뒤 다시 제거하세요.",

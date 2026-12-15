@@ -31,6 +31,7 @@ import {
 	type QuickDispatchIntentResolutionV1,
 	type QuickDispatchIntentV1,
 	readQuickDispatchIntents,
+	releaseQuickDispatchStart,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import {
 	deterministicQuickDispatchName,
@@ -50,6 +51,7 @@ import {
 	loadRepoBranchState,
 	type RepoBranchState,
 } from "@/lib/agents/repoBranchLoad";
+import { t } from "@/lib/i18n";
 import { probeSetupCommand, setupShellCommand } from "@/lib/agents/setupRun";
 import { listDir, listRemoteDir } from "@/lib/ipc";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
@@ -122,6 +124,7 @@ export interface QuickDispatchRunDependencies {
 	prepareCanonical: typeof prepareCanonicalAddAgentRun;
 	/** Returns who the first attempt found starts the agent. */
 	claimStart: typeof claimQuickDispatchStart;
+	releaseStart: typeof releaseQuickDispatchStart;
 	runPreparedCanonical: typeof runPreparedCanonicalAddAgentPresenting;
 	runRemote: typeof runRemoteQuickDispatch;
 	/** Live stage reporting for the launcher's progress pill. Best-effort
@@ -195,6 +198,7 @@ const defaultDependencies: QuickDispatchRunDependencies = {
 	resolvePaneTarget: resolveActiveSpacePaneTarget,
 	prepareCanonical: prepareCanonicalAddAgentRun,
 	claimStart: claimQuickDispatchStart,
+	releaseStart: releaseQuickDispatchStart,
 	runPreparedCanonical: runPreparedCanonicalAddAgentPresenting,
 	runRemote: runRemoteQuickDispatch,
 	progress: (intent, stage) =>
@@ -234,9 +238,9 @@ const SAME_INTENT_RETRY_DELAY_MS = 1500;
 /** Assembles and starts a canonical background run from a durable intent.
  *  Never rejects — every failure, expected or not, marks the intent failed
  *  with a code instead of throwing out of this function. */
-export async function runQuickDispatch(
+async function runIntent(
 	intent: QuickDispatchIntentV1,
-	deps: QuickDispatchRunDependencies = defaultDependencies,
+	deps: QuickDispatchRunDependencies,
 ): Promise<void> {
 	// Progress is best-effort presentation: a throwing listener must never
 	// turn a healthy dispatch into a failure, so every report is guarded.
@@ -256,7 +260,10 @@ export async function runQuickDispatch(
 			throw new QuickDispatchError("quick_dispatch_project_unavailable");
 		}
 		if (!sameQuickDispatchRemoteTarget(intent.remoteTarget, quickDispatchRemoteTarget(project, state.sshHosts ?? []))) {
-			throw new QuickDispatchError("quick_dispatch_target_changed");
+			throw new QuickDispatchError(
+				"quick_dispatch_target_changed",
+				t("agents.quickDispatch.targetChanged"),
+			);
 		}
 		const useWorktree = intent.useWorktree !== false;
 		const credential = resolveAgentLaunchCredential({
@@ -407,13 +414,23 @@ export async function runQuickDispatch(
 						await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)
 					).id;
 				} else if (prepared) {
-					spawnedAgentId = (
-						await deps.runPreparedCanonical(prepared, paneTarget)
-					).run?.agentId;
+					try {
+						spawnedAgentId = (
+							await deps.runPreparedCanonical(prepared, paneTarget)
+						).run?.agentId;
+					} catch (cause) {
+						if (!shouldRetryCanonicalAddAgentAction(cause)) {
+							deps.releaseStart(intent.intentId);
+						}
+						throw cause;
+					}
 				} else {
 					// The backend may hold a Run of this dispatch, and the Host no
 					// longer leads to one backend.
-					throw new QuickDispatchError("quick_dispatch_target_changed");
+					throw new QuickDispatchError(
+						"quick_dispatch_target_changed",
+						t("agents.quickDispatch.targetChanged"),
+					);
 				}
 				break;
 			} catch (cause) {
@@ -461,6 +478,22 @@ export async function runQuickDispatch(
 		}
 		report("failed");
 	}
+}
+
+const running = new Map<string, Promise<void>>();
+
+/** Runs one dispatch. One that is still running is joined, not run again: a
+ *  second run could outlive the intent the first completes. */
+export function runQuickDispatch(
+	intent: QuickDispatchIntentV1,
+	deps: QuickDispatchRunDependencies = defaultDependencies,
+): Promise<void> {
+	const { intentId } = intent;
+	const current = running.get(intentId);
+	if (current) return current;
+	const run = runIntent(intent, deps).finally(() => running.delete(intentId));
+	running.set(intentId, run);
+	return run;
 }
 
 /** Dependency surface for boot resume, separate from the run pipeline's own

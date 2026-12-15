@@ -390,7 +390,8 @@ export function AddAgentBody({
   };
 
   const submit = async () => {
-    if (!project || busy || (!directCreationRef.current && !ready)) return;
+    const kept = directCreationRef.current ?? canonicalActionRef.current;
+    if (!project || busy || (!kept && !ready)) return;
     setBusy(true);
     setError(null);
     let preparedRun: PreparedCanonicalAddAgentRun | null = null;
@@ -847,7 +848,7 @@ export function AddAgentBody({
             type="button"
             size="lg"
             className="gap-2 px-4 shadow-xs"
-            disabled={busy || (!directCreationRef.current && !ready)}
+            disabled={busy || (!retained && !ready)}
             onClick={() => void submit()}
           >
             {busy

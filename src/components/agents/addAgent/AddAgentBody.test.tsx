@@ -1386,6 +1386,41 @@ describe("canonical backend Run", () => {
 		expect(previewBodies[1]).toEqual(previewBodies[0]);
 	});
 
+	it("can always retry a kept Run, whatever the project looks like by then", async () => {
+		const answer = invokeMock.getMockImplementation()!;
+		let lost = true;
+		invokeMock.mockImplementation(async (command, arguments_) => {
+			const operation = (arguments_ as { operation?: string } | undefined)?.operation;
+			if (lost && (operation === "agent_spawn.apply" || operation === "agent_spawn.status"))
+				throw { code: "backend_transport_timeout", message: "response lost" };
+			return answer(command, arguments_);
+		});
+		mocks.listBranches.mockResolvedValue([
+			{ name: "main", isHead: true },
+			{ name: "agent/claude-2" },
+		]);
+		mocks.scanWorktrees.mockResolvedValue([
+			{ path: "/repo", branch: "main", isMain: true },
+			{ path: "/repo/.worktrees/claude-2", branch: "agent/claude-2", isMain: false },
+		]);
+		useStore.setState({ accounts: [], activeAccounts: {}, agents: [] });
+		const onClose = vi.fn();
+		renderBody({ initialProvider: "claude", onClose });
+		await waitForSubmitEnabled();
+		fireEvent.click(submitButton());
+		await waitFor(() => expect(submitButton().textContent).toContain(t("common.retry")));
+		await waitForSubmitEnabled();
+
+		// Another agent takes this one's number, and the next name is in use.
+		lost = false;
+		act(() => {
+			useStore.setState({ agents: [{ ...createdAgent, id: "other", projectId: repo.id }] });
+		});
+		expect(submitButton().disabled).toBe(false);
+		fireEvent.click(submitButton());
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+	});
+
 	it("reuses the completed Run when its projected Agent is still missing", async () => {
 		const backend = createAgentRunBackendFixture({ projectId: repo.id });
 		const previewBodies: Record<string, unknown>[] = [];
@@ -2115,6 +2150,20 @@ describe("생성 후 setup 실행", () => {
 });
 
 describe("ordinary folder locations", () => {
+	it("keeps Home chosen once starting there has registered it", async () => {
+		const registeredHome = { ...homeLocation, id: "project-home" };
+		useStore.setState({ projects: [repo] });
+		renderBody({ defaultProject: homeLocation });
+		await waitForSubmitEnabled();
+		const control = () => screen.getByRole("combobox", { name: "위치" }) as HTMLButtonElement;
+		const location = () => control().textContent;
+		chooseSelectValue(control(), "location-home");
+		expect(location()).toBe(`${t("agents.location.home")}~`);
+
+		act(() => { useStore.setState({ projects: [repo, registeredHome] }); });
+		expect(location()).toBe(`${t("agents.location.home")}~`);
+	});
+
 	it("submits Home as the default location when no project is registered", async () => {
 		const registeredHome = { ...homeLocation, id: "project-home" };
 		const ensureProjectForPath = vi.fn().mockResolvedValue(registeredHome);

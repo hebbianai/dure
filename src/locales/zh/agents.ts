@@ -502,6 +502,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.promptTooLong": "请求过长(最多 16 KiB)。",
 	"agents.quickDispatch.removeAttachment": "移除附件",
 	"agents.quickDispatch.storageFailed": "无法保存请求 — 请重试。",
+	"agents.quickDispatch.targetChanged": "此请求发往的服务器在 Dure 中已更改。重新启动之前，请先确认智能体是否已在该服务器上运行。",
 	"agents.quickDispatch.title": "新建代理",
 	"agents.remove.alsoDeleteWorktree": "同时从磁盘中删除专属 Worktree",
 	"agents.remove.cleanupUnsafe": "无法安全清理会话。请刷新状态后重新移除。",
