@@ -1668,6 +1668,7 @@ version = "0.1.0"
 dependencies = [
  "dure-app",
  "dure-git-checkout",
+ "dure-provider-adapter",
  "dure-provider-transcript",
  "fs2",
  "hmux-runtime-contract",

@@ -2216,6 +2216,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_CHILD_RUNS,
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
+    crate::client_link_consents::CREATE_RELAY_CONSENTS,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3552,6 +3553,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             74 => {
+                // The person's consents that agents on one remote backend
+                // may message agents on another through this computer
+                // (#1799), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    74,
+                    75,
+                    &[crate::client_link_consents::CREATE_RELAY_CONSENTS],
+                    "migrate_v74_to_v75",
+                )
+                .await?;
+            }
+            75 => {
                 // Dure's notices are rows of their own in a conversation,
                 // and a child's record keeps what a notice gave its parent
                 // (#1795), which an older host cannot read.
@@ -3559,10 +3575,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    74,
                     75,
+                    76,
                     &[],
-                    "migrate_v74_to_v75",
+                    "migrate_v75_to_v76",
                 )
                 .await?;
             }

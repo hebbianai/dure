@@ -14,7 +14,7 @@ pub(crate) mod subscription;
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
 use operation_capability::{
-    declared_form, operation_body_capability, window_operation_capability,
+    declared_form, operation_body_capability, window_may_send, WindowRefusal,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -510,33 +510,60 @@ impl<'a> ProfileSummary<'a> {
 }
 
 /// A window may send only what `operations.json` lists for windows
-/// (`operation_capability.rs`). The phone hub's operations, team hosting among
+/// (`operation_capability.rs`): what it lists under `local` only to this
+/// computer's backend, and a request for the person's consent only from one
+/// of the app's full windows. The phone hub's operations, team hosting among
 /// them, are the app's own (`hub/backend_hub.rs`): a window that needs one of
 /// these gets a typed command of its own, which checks who calls.
-fn sent_by_windows(operation: &str) -> Result<(), DureBackendTransportError> {
-    if window_operation_capability(operation, cfg!(debug_assertions)).is_some() {
+fn sent_by_windows(
+    operation: &str,
+    route: &DureBackendRouteV1,
+    full_window: bool,
+) -> Result<(), DureBackendTransportError> {
+    let Err(refusal) = window_may_send(
+        operation,
+        route.profile_id(),
+        full_window,
+        cfg!(debug_assertions),
+    ) else {
         return Ok(());
-    }
+    };
+    let (code, message, why) = match refusal {
+        WindowRefusal::NotListed => (
+            "backend_transport_operation_not_listed",
+            "this version of the app does not send this operation",
+            "operations.json does not list it for windows of this build",
+        ),
+        WindowRefusal::LocalOnly => (
+            "backend_transport_operation_local_only",
+            "this operation goes to the backend on this computer alone",
+            "it goes to the backend on this computer alone",
+        ),
+        WindowRefusal::FullWindowOnly => (
+            "backend_transport_operation_full_window_only",
+            "only one of the app's own windows asks for consent",
+            "only a page in one of the app's full windows sends it",
+        ),
+    };
     // The name is the page's: kept short, and on one line.
     let named: String = operation.chars().take(80).collect();
-    eprintln!(
-        "[backend] Refused {named:?} from a window: operations.json does not \
-         list it for windows of this build"
-    );
-    Err(DureBackendTransportError::new(
-        "backend_transport_operation_not_listed",
-        "this version of the app does not send this operation",
-    ))
+    eprintln!("[backend] Refused {named:?} from a window: {why}");
+    Err(DureBackendTransportError::new(code, message))
 }
 
 #[tauri::command]
-pub async fn dure_backend_request(
+pub async fn dure_backend_request<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     state: State<'_, DureBackendTransportState>,
     route: DureBackendRouteV1,
     operation: String,
     body: Value,
 ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-    sent_by_windows(&operation)?;
+    sent_by_windows(
+        &operation,
+        &route,
+        crate::full_window::caller(&webview).is_some(),
+    )?;
     let root = app_root()?;
     state
         .request(&root, &route, &operation, body)
@@ -596,9 +623,70 @@ mod tests {
             "backend.shutdown",
             "",
         ] {
-            let refused = sent_by_windows(operation).unwrap_err();
+            let local = DureBackendRouteV1::Selected {
+                profile_id: Some("local".into()),
+            };
+            let refused = sent_by_windows(operation, &local, true).unwrap_err();
             assert_eq!(refused.code(), "backend_transport_operation_not_listed", "{operation}");
         }
+    }
+
+    /// The command itself checks who calls and where to: a page outside the
+    /// app's full windows doesn't ask for consent, and what goes to this
+    /// computer's backend alone goes on no other route. Each is refused
+    /// before the request reads any home or backend.
+    #[test]
+    fn a_window_asks_for_consent_only_from_a_full_window_and_only_here() {
+        use crate::full_window::test_support::{self, invoke, window};
+        use crate::full_window::MAIN_WINDOW_LABEL;
+        use tauri::Manager;
+
+        let app = test_support::app(
+            tauri::test::mock_builder()
+                .manage(DureBackendTransportState::default())
+                .invoke_handler(tauri::generate_handler![dure_backend_request]),
+        );
+        let request = |page: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+                       profile: &str,
+                       operation: &str| {
+            invoke(
+                page,
+                "dure_backend_request",
+                json!({
+                    "route": { "kind": "selected", "profileId": profile },
+                    "operation": operation,
+                    "body": { "schemaVersion": 1 },
+                }),
+            )
+            .unwrap_err()
+        };
+        let popout = window(&app, "win-popout-agent-1");
+        for operation in [
+            "client_link.consent.ask",
+            "client_link.consent.wait",
+            "client_link.consent.put",
+        ] {
+            let refused = request(&popout, "local", operation);
+            assert!(
+                refused.contains("backend_transport_operation_full_window_only"),
+                "{operation}: {refused}"
+            );
+        }
+        let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+        for operation in ["client_link.consents", "client_link.consent.put"] {
+            let refused = request(&main, "remote-a", operation);
+            assert!(
+                refused.contains("backend_transport_operation_local_only"),
+                "{operation}: {refused}"
+            );
+        }
+        // Main, led to another site, is no full window's page either.
+        main.navigate("https://example.com/".parse().unwrap()).unwrap();
+        let refused = request(&main, "local", "client_link.consent.ask");
+        assert!(
+            refused.contains("backend_transport_operation_full_window_only"),
+            "{refused}"
+        );
     }
 
     /// The profile list names each profile's kind and what its backend lacks
