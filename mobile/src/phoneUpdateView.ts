@@ -3,12 +3,8 @@ import iconX from "./assets/icon-x.svg";
 import type { HubSessions } from "./allSessions";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
-import {
-	type PhoneUpdateNotice,
-	phoneStoreUrl,
-	phoneUpdateMessage,
-	phoneUpdateNotice,
-} from "./phoneUpdate";
+import { phoneUpdateSource } from "./appStore";
+import { type PhoneUpdateNotice, phoneUpdateMessage, phoneUpdateNotice } from "./phoneUpdate";
 import "./phoneUpdateView.css";
 
 export interface PhoneUpdateActions {
@@ -57,6 +53,7 @@ export function renderPhoneUpdateLine(
 	hubs: readonly HubSessions[],
 	actions: PhoneUpdateActions,
 ): HTMLElement | undefined {
-	const notice = phoneUpdateNotice(hubs);
-	return notice && renderPhoneUpdateNotice(notice, phoneStoreUrl(), actions);
+	const source = phoneUpdateSource();
+	const notice = phoneUpdateNotice(hubs, source);
+	return notice && renderPhoneUpdateNotice(notice, source.page, actions);
 }
