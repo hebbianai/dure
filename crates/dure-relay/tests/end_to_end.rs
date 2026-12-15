@@ -490,6 +490,25 @@ fn a_client_whose_hub_leaves_while_it_waits_is_told_offline_at_once() {
     assert_eq!(next, OFFLINE);
 }
 
+/// A hub that is slow to answer is still there: while its control connection
+/// lasts, its client waits for the answer and is never told the computer is
+/// offline. One that says nothing at all leaves its client to the timeout
+/// (`a_role_this_relay_does_not_serve_leaves_the_client_to_its_timeout`).
+#[test]
+fn a_client_of_a_slow_hub_that_stays_connected_takes_its_late_answer() {
+    let endpoint = start_relay();
+    let mut control = register_control(&endpoint, "server-slow", &hub_identity());
+    let mut waiting = dial(&endpoint, "server-slow");
+    let connection_id = announced(&mut control);
+
+    // Slow, and well inside the time a hub has to answer.
+    thread::sleep(Duration::from_secs(1));
+    let _hub_end = accept(&endpoint, "server-slow", connection_id);
+
+    let answer: RelayAnswer = read_frame(&mut waiting).expect("an answer");
+    assert_eq!(answer, RelayAnswer::Paired);
+}
+
 /// A hub that registers again is still there: a client announced on the
 /// connection the new one replaced still takes the hub's answer.
 #[test]
