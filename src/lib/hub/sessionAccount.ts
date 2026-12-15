@@ -38,6 +38,7 @@ import type { UsageRecentReport } from "@/lib/ipc";
 import {
 	type AccountUsageMeter,
 	providerAccountMeter,
+	tightestSeparateLimit,
 } from "@/lib/usage/accountUsageMeter";
 import { separateLimitReading } from "@/lib/usage/usageMeter";
 import type { AccountProfile, Agent } from "@/types";
@@ -132,7 +133,10 @@ function wireUsage(
 	meter: AccountUsageMeter | null,
 ): Pick<SessionAccountChoiceReply, "usage" | "separateLimits"> {
 	if (!meter) return {};
-	const separateLimits = meter.separate.map(
+	// An account with no limit over every model shows its tightest quota
+	// alone, as the desktop's account menu does.
+	const tightest = tightestSeparateLimit(meter);
+	const separateLimits = (tightest ? [tightest] : meter.separate).map(
 		(limit): SessionAccountSeparateLimitReply => {
 			const reading = separateLimitReading(limit);
 			return {

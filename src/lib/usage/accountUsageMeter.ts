@@ -197,6 +197,18 @@ function antigravityAccountMeter(
 	};
 }
 
+/** What sums up an account with no limit over every model, such as
+ * Antigravity's, whose quotas each cover a group of models: its fullest
+ * quota. Null for an account with such a limit, or with no quota read. */
+export function tightestSeparateLimit(
+	meter: AccountUsageMeter,
+): NamedLimitMeter | null {
+	if (meter.pct != null || meter.separate.length === 0) return null;
+	return meter.separate.reduce((tightest, limit) =>
+		(limit.pct ?? -1) > (tightest.pct ?? -1) ? limit : tightest,
+	);
+}
+
 type ProviderAccountMeterResolver = (
 	report: UsageRecentReport,
 	credentialId: string | undefined,
