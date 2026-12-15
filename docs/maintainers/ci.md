@@ -72,7 +72,12 @@ ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
 Hmux programs the app bundles, CI's desktop checks build only the runtime, which
 some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
-with a program that fails the job if a check runs it. These jobs use hosted runners with read-only repository permissions; they do
+with a program that fails the job if a check runs it. They build the dure
+crate's tests without debug info, which saves about 100 seconds; a failing
+test still names its file and line. For a backtrace with line numbers, run
+`RUST_BACKTRACE=1 pnpm verify:push:desktop`, which keeps full debug info, or
+dispatch the workflow on a branch whose `desktop:verify:ci` drops the two
+`--config profile.*.package.dure.debug=false` flags. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path also run the
