@@ -3718,6 +3718,7 @@ mod tests {
                     usage: None,
                     separate_limits: Vec::new(),
                     agent_ran: None,
+                    unnamed: false,
                 },
                 SessionAccountChoice {
                     account_id: Some("account-work".into()),
@@ -3736,6 +3737,7 @@ mod tests {
                         resets_in: Some("1d 2h".into()),
                     }],
                     agent_ran: Some(false),
+                    unnamed: false,
                 },
             ],
         )

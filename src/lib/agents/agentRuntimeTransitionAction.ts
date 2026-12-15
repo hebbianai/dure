@@ -230,7 +230,6 @@ export async function transitionAgentRuntime(
 				projectionContext,
 				agent: credentialContext.agent,
 				accounts: credentialContext.accounts,
-				sshHosts: credentialContext.sshHosts,
 			})
 		: undefined;
 	const repairCredentialPreparation = repairIntent
@@ -239,7 +238,6 @@ export async function transitionAgentRuntime(
 				projectionContext,
 				agent: credentialContext.agent,
 				accounts: credentialContext.accounts,
-				sshHosts: credentialContext.sshHosts,
 			})
 		: undefined;
 	const credentialPreparation =
@@ -735,7 +733,6 @@ function currentCredentialActionContext(agentId: string) {
 	return {
 		agent,
 		accounts: state.accounts,
-		sshHosts: state.sshHosts,
 	};
 }
 

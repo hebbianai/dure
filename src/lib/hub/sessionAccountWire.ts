@@ -50,6 +50,9 @@ export interface SessionAccountChoiceReply {
 	/** Whether the backend hosting the session ran an Agent on this account
 	 * through Dure. Absent when it does not say, and for the default account. */
 	readonly agentRan?: boolean;
+	/** Nothing names this login: the phone names it in its own language
+	 * with its ID. `label` says the same for a phone that predates this. */
+	readonly unnamed?: true;
 }
 
 type HubSessionAccountOutcome =

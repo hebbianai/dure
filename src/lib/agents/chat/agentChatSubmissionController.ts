@@ -29,7 +29,10 @@ import type {
 	AgentConversationStartTurnV1,
 	DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import {
+	type DureBackendInputOriginV1,
+	DureBackendRequestError,
+} from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 interface SubmissionControllerOptions {
@@ -60,11 +63,21 @@ interface AgentChatRetention {
 	turn?: AgentChatDeliverySubmission;
 }
 
-/** The first write of one input: a new turn or queued input, or a steer
- * into the running turn. */
+/** What the person types and sends at the composer is their own message,
+ * and the backend is told so: it lifts a goal pause they caused. Text sent
+ * again (a resend of the last message) and a sender's input (`dure send`
+ * the app carries) are not the person's new message. */
+const TYPED_INPUT_ORIGIN: DureBackendInputOriginV1 = "person";
+
+/** The first write of one input: a new turn or queued input, which carries
+ * its origin, or a steer into the running turn from `inputOrigin`. */
 type AgentChatInputWrite =
 	| { readonly turn: AgentChatDeliverySubmission }
-	| { readonly steer: AgentChatActiveTurnV1; readonly text: AgentChatInput };
+	| {
+			readonly steer: AgentChatActiveTurnV1;
+			readonly text: AgentChatInput;
+			readonly inputOrigin?: DureBackendInputOriginV1;
+	  };
 
 function deliveryUnconfirmed(details?: Record<string, unknown>) {
 	return new DureBackendRequestError(
@@ -151,13 +164,24 @@ export class AgentChatSubmissionController {
 		input: string,
 		restore?: (input: string, error: unknown) => void,
 	): Promise<void> {
-		await this.sendFromSession(input, (text) => this.firstWrite(text), restore);
+		await this.sendFromSession(
+			input,
+			(text) => this.firstWrite(text, TYPED_INPUT_ORIGIN),
+			restore,
+		);
+	}
+
+	/** Text the session sends again, such as the last message after an
+	 * account handoff: delivered and retained as the composer's input is, but
+	 * not the person's new message. */
+	async resend(input: string): Promise<void> {
+		await this.sendFromSession(input, (text) => this.firstWrite(text));
 	}
 
 	/** The composer's input for the conversation's queue, behind any turn. */
 	async queueMessage(input: string): Promise<void> {
 		await this.sendFromSession(input, (text) => ({
-			turn: this.newTurn("enqueue", text),
+			turn: this.newTurn("enqueue", text, TYPED_INPUT_ORIGIN),
 		}));
 	}
 
@@ -217,16 +241,20 @@ export class AgentChatSubmissionController {
 	}
 
 	/** A steer while a turn runs, a new turn otherwise. */
-	private firstWrite(text: AgentChatInput): AgentChatInputWrite {
+	private firstWrite(
+		text: AgentChatInput,
+		inputOrigin?: DureBackendInputOriginV1,
+	): AgentChatInputWrite {
 		const activeTurn = this.snapshot.activeTurn;
 		return activeTurn
-			? { steer: activeTurn, text }
-			: { turn: this.newTurn("start", text) };
+			? { steer: activeTurn, text, inputOrigin }
+			: { turn: this.newTurn("start", text, inputOrigin) };
 	}
 
 	private newTurn(
 		kind: AgentChatDeliverySubmission["kind"],
 		input: AgentChatInput,
+		inputOrigin?: DureBackendInputOriginV1,
 	): AgentChatDeliverySubmission {
 		this.refuseWhileProviderExited();
 		const { binding, routeAuthority } = this.requireConversationAuthority();
@@ -235,6 +263,7 @@ export class AgentChatSubmissionController {
 			kind,
 			routeAuthority,
 			request: this.actionRequests.startTurn(binding.runtime, input),
+			...(inputOrigin ? { inputOrigin } : {}),
 		};
 	}
 
@@ -246,10 +275,11 @@ export class AgentChatSubmissionController {
 	 * conversation did not take because a turn started or ended between the
 	 * read that chose that write and the write goes into its queue: a new
 	 * turn as the same input, under the same IDs, and a steer as a new input,
-	 * since a refused steer may be recorded under its ID. With `retention`, the
-	 * session retains each new turn or queued input before it is written,
-	 * until it is delivered; a new turn's queued copy shares its record. The
-	 * caller holds `sending` and refreshes once it is released.
+	 * since a refused steer may be recorded under its ID; every write keeps
+	 * the input's origin. With `retention`, the session retains each new turn
+	 * or queued input before it is written, until it is delivered; a new
+	 * turn's queued copy shares its record. The caller holds `sending` and
+	 * refreshes once it is released.
 	 */
 	private async deliver(
 		first: AgentChatInputWrite,
@@ -302,12 +332,12 @@ export class AgentChatSubmissionController {
 			written = this.steerUnsupported
 				? { refused: STEER_UNSUPPORTED }
 				: await outcomeOf("steered", () =>
-						this.client.steerTurn(request, route),
+						this.client.steerTurn(request, route, first.inputOrigin),
 					);
 			if ("refused" in written && written.refused === STEER_UNSUPPORTED)
 				this.steerUnsupported = true;
 			enqueue = async () => {
-				const queued = this.newTurn("enqueue", first.text);
+				const queued = this.newTurn("enqueue", first.text, first.inputOrigin);
 				await retain(queued);
 				return writeTurn(queued);
 			};
@@ -530,12 +560,17 @@ export class AgentChatSubmissionController {
 	/** Asks the backend to take the turn; anything short of that throws. */
 	private async requestTurn(turn: AgentChatDeliverySubmission): Promise<void> {
 		if (turn.kind === "enqueue") {
-			await this.client.enqueueTurn(turn.request, turn.routeAuthority);
+			await this.client.enqueueTurn(
+				turn.request,
+				turn.routeAuthority,
+				turn.inputOrigin,
+			);
 			return;
 		}
 		const state = await this.client.startTurn(
 			turn.request,
 			turn.routeAuthority,
+			turn.inputOrigin,
 		);
 		if (state !== "accepted") throw deliveryUnconfirmed({ state });
 	}

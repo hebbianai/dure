@@ -349,6 +349,10 @@ export class AgentChatSessionController {
 		await this.submissions.send(input, restore);
 	}
 
+	resend(input: string): Promise<void> {
+		return this.submissions.resend(input);
+	}
+
 	deliverFromSender(input: string): Promise<AgentInputDelivery> {
 		return this.submissions.deliverFromSender(input);
 	}

@@ -409,6 +409,11 @@ struct BackendRequest {
     body: Value,
     #[serde(default)]
     connection: Option<BackendConnection>,
+    /// The person's mark on turn input: only a client the person writes in
+    /// (the app's composer) sends it. It names the route the input came on,
+    /// not an authenticated identity.
+    #[serde(default)]
+    input_origin: Option<dure_app::AgentInputOriginV1>,
 }
 
 /// Its `Debug` leaves the body out: a body may hold what a person wrote, such
@@ -424,6 +429,7 @@ impl std::fmt::Debug for BackendRequest {
             .field("operation", &self.operation)
             .field("expected", &self.expected)
             .field("connection", &self.connection)
+            .field("input_origin", &self.input_origin)
             .finish_non_exhaustive()
     }
 }
@@ -1817,6 +1823,16 @@ fn validate_request(
         return Err("backend_request_invalid".into());
     }
     if request.connection.is_some() && !requests_persistent_connection(request) {
+        return Err("backend_request_invalid".into());
+    }
+    // Refused, not dropped: a request on any other route carrying the
+    // person's mark is a defect of its client.
+    if request.input_origin.is_some()
+        && !agent_conversation_api::takes_input_origin(
+            &request.operation,
+            &request.expected.required_capabilities,
+        )
+    {
         return Err("backend_request_invalid".into());
     }
     let expected = &request.expected;
@@ -4022,6 +4038,7 @@ async fn dispatch_authorized(
             &request.operation,
             &request.body,
             agent_conversation_api::ReadForm::of(&request.expected.required_capabilities),
+            request.input_origin,
         )
     })
     .await

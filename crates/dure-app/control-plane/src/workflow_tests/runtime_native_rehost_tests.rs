@@ -296,6 +296,7 @@ fn native_rehost_request(state: &ServiceState, body: Value) -> BackendRequest {
         },
         body,
         connection: None,
+        input_origin: None,
     }
 }
 
@@ -318,6 +319,7 @@ fn native_resume_request(state: &ServiceState, body: Value) -> BackendRequest {
         },
         body,
         connection: None,
+        input_origin: None,
     }
 }
 
@@ -3223,6 +3225,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
                 "agentId": "native-rehost-agent-1",
             }),
             connection: None,
+            input_origin: None,
         },
     )
     .await
@@ -3519,6 +3522,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
                 "agentId": "native-rehost-agent-1",
             }),
             connection: None,
+            input_origin: None,
         },
     )
     .await

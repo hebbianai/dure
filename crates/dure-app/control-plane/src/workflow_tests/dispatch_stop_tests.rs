@@ -2519,6 +2519,7 @@ fn dispatch_stop_request(
         },
         body,
         connection: None,
+        input_origin: None,
     }
 }
 

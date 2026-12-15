@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
 	hostRoute: vi.fn(),
 	run: vi.fn(),
 	gitExec: vi.fn(),
-	preflight: vi.fn(),
+	registry: vi.fn(),
 	register: vi.fn(),
 	ensureDefaults: vi.fn(),
 	presentManaged: vi.fn(),
@@ -34,9 +34,9 @@ vi.mock("@/lib/scm/history/git", async (importOriginal) => ({
 	...(await importOriginal<object>()),
 	gitExec: mocks.gitExec,
 }));
-vi.mock("@/lib/agents/remoteAccountOverlay", async (importOriginal) => ({
+vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => ({
 	...(await importOriginal<object>()),
-	preflightRemoteAccountLaunch: mocks.preflight,
+	createAccountRecoveryClient: () => ({ get: mocks.registry }),
 }));
 vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (importOriginal) => ({
 	...(await importOriginal<object>()),
@@ -66,6 +66,7 @@ vi.mock("@/lib/agents/structuredRunPresentation", async (importOriginal) => ({
 import {
 	type CanonicalAddAgentRunPolicy,
 	prepareCanonicalAddAgentRun,
+	supportsCanonicalAddAgentRun,
 	runCanonicalAddAgentPresenting,
 } from "@/lib/agents/addAgentCanonicalRun";
 import { t } from "@/lib/i18n";
@@ -234,47 +235,66 @@ describe("a new agent in an SSH project", () => {
 		expect(await permission("auto_edit")).toBe("auto_edit");
 	});
 
-	it("puts a chosen account on the Host before that backend records it", async () => {
-		const account: AccountProfile = {
-			id: "account-work",
-			name: "work",
-			provider: "claude",
-			dir: "/home/me/.dure/accounts/claude-work",
-		};
-		const order: string[] = [];
-		mocks.preflight.mockImplementation(async () => {
-			order.push("host");
-		});
-		mocks.register.mockImplementation(async () => {
-			order.push("backend");
-			return {
-				kind: "credential_reference",
-				reference_id: account.id,
-				credential_generation: "credential-1",
-			};
+	it("starts on a login the Host's backend registered, copying nothing to it (#1432)", async () => {
+		mocks.registry.mockResolvedValue({
+			profiles: [
+				{
+					schemaVersion: 1,
+					providerId: "claude",
+					referenceId: "claude-work",
+					credentialGeneration: "generation-3",
+				},
+			],
 		});
 
 		const prepared = await prepareCanonicalAddAgentRun({
 			...policy,
-			accountId: account.id,
-			account,
+			accountId: "claude-work",
 		});
 
-		expect(order).toEqual(["host", "backend"]);
-		expect(mocks.preflight).toHaveBeenCalledWith(
-			host,
-			"claude",
-			"/srv/app",
-			account,
-			expect.objectContaining({ requireCredential: true }),
-		);
-		expect(mocks.register).toHaveBeenCalledWith(
-			expect.objectContaining({ referenceId: account.id }),
-			{ profileId: "build", routeAuthority: authority },
-		);
-		expect(prepared?.request.executionProfile).toMatchObject({
-			reference_id: account.id,
+		expect(mocks.registry).toHaveBeenCalledExactlyOnceWith("claude", authority);
+		expect(mocks.register).not.toHaveBeenCalled();
+		expect(prepared?.request.executionProfile).toEqual({
+			kind: "credential_reference",
+			reference_id: "claude-work",
+			credential_generation: "generation-3",
 		});
+	});
+
+	it("takes a launch that carries this computer's account through the Host's backend, on its login of that ID or its default", async () => {
+		// Quick add and quick dispatch attach the active account before the route is known.
+		const account: AccountProfile = {
+			id: "claude-work",
+			name: "work",
+			provider: "claude",
+			dir: "/home/me/.dure/accounts/claude-work",
+		};
+		const launch = { ...policy, accountId: account.id, account };
+		expect(supportsCanonicalAddAgentRun(launch)).toBe(true);
+
+		mocks.registry.mockResolvedValueOnce({
+			profiles: [
+				{ schemaVersion: 1, providerId: "claude", referenceId: "claude-work", credentialGeneration: "generation-9" },
+			],
+		});
+		expect((await prepareCanonicalAddAgentRun(launch))?.request.executionProfile).toEqual({
+			kind: "credential_reference",
+			reference_id: "claude-work",
+			credential_generation: "generation-9",
+		});
+		mocks.registry.mockResolvedValueOnce({ profiles: [] });
+		expect((await prepareCanonicalAddAgentRun({ ...launch, actionId: "quick-2" }))?.request.executionProfile).toEqual({
+			kind: "provider_default",
+		});
+		expect(mocks.register).not.toHaveBeenCalled();
+	});
+
+	it("does not start on a login the Host's backend did not register", async () => {
+		mocks.registry.mockResolvedValue({ profiles: [] });
+		await expect(
+			prepareCanonicalAddAgentRun({ ...policy, accountId: "account-work" }),
+		).rejects.toThrow("credential_reference_unavailable");
+		expect(mocks.register).not.toHaveBeenCalled();
 	});
 
 	it.each([

@@ -11,7 +11,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::domain_store::{validate_domain_id, validate_token};
-use crate::{AgentIdV1, DomainIdErrorV1, DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1};
+use crate::{
+    AgentIdV1, AgentInputOriginV1, DomainIdErrorV1, DomainStoreErrorV1, DomainStoreFuture,
+    ProviderIdV1,
+};
 
 pub const AGENT_TIMELINE_SCHEMA_VERSION_V1: u16 = 1;
 pub const MAX_AGENT_TIMELINE_PAGE_ITEMS_V1: usize = 128;
@@ -1631,9 +1634,13 @@ pub trait AgentTimelineStore: Send + Sync {
         snapshot: &'a AgentPendingSnapshotV1,
     ) -> DomainStoreFuture<'a, AgentTimelineCommitReceiptV1>;
 
+    /// Journals a new turn's input. `origin` is the route a client says it
+    /// came from: the person's own message is marked in the same
+    /// transaction, so it can lift a goal pause the person caused.
     fn record_agent_turn_intent<'a>(
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     fn prepare_agent_continuation_turn<'a>(
@@ -1643,10 +1650,11 @@ pub trait AgentTimelineStore: Send + Sync {
 
     /// Journals a mid-turn steer: the durable user row joins the RUNNING
     /// turn (no TurnStarted row), with the same idempotent effect tracking
-    /// a turn intent gets.
+    /// and `origin` a turn intent gets.
     fn record_agent_steer_intent<'a>(
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     fn complete_agent_turn_effect<'a>(

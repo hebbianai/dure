@@ -33,6 +33,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("continueAfterReset").is_some(),
         capability: "account_recovery.continue_after_reset.v1",
     },
+    // A backend that observes its logins on its host also has account
+    // recovery; an older one refuses the field (#1432).
+    BodyCapability {
+        operations: &["provider_recovery.get"],
+        applies: |body| body.get("observeLogins").is_some(),
+        capability: "account_recovery.login_observation.v1",
+    },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
         operations: &["agent_conversation.read_provider_history"],
@@ -521,6 +528,25 @@ mod tests {
                 "{operation}"
             );
         }
+    }
+
+    #[test]
+    fn observing_logins_requires_its_capability_but_a_plain_read_stays_compatible() {
+        use super::operation_body_capability;
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.get",
+                &serde_json::json!({"providerId": "claude", "observeLogins": true})
+            ),
+            Some("account_recovery.login_observation.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.get",
+                &serde_json::json!({"providerId": "claude"})
+            ),
+            Some("account_recovery.v1")
+        );
     }
 
     #[test]

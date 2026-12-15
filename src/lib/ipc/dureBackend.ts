@@ -303,11 +303,18 @@ export function dureBackendInvokeFailure(
 	return new DureBackendRequestError(code, message, failure, details);
 }
 
+/** Whose message a request's turn input is, as the backend is told: only
+ * the person's own, written at the app's composer, is marked. It names the
+ * route the input came on, not an authenticated identity. The desktop sends
+ * it only to a backend that reads it, and refuses no request for its lack. */
+export type DureBackendInputOriginV1 = "person";
+
 /** Sends what a screen may send. */
 export type DureBackendRequester = (
 	operation: DureBackendOperation,
 	body: Record<string, unknown>,
 	request?: DureBackendRequestRouteV1,
+	inputOrigin?: DureBackendInputOriginV1,
 ) => Promise<DureBackendResponse>;
 
 /** Shared generation-fenced IPC carrier. Domain clients still own parsing and
@@ -341,6 +348,7 @@ export function createDureBackendRequester<
 		operation: Operation,
 		body: Record<string, unknown>,
 		request?: DureBackendRequestRouteV1,
+		inputOrigin?: DureBackendInputOriginV1,
 	): Promise<DureBackendResponse> => {
 		// An exact route is already the operation's sole authority. The selected
 		// snapshot fence only orders unresolved selected-route observations; it
@@ -357,6 +365,7 @@ export function createDureBackendRequester<
 					: selectedDureBackendRoute(profileId),
 				operation,
 				body,
+				...(inputOrigin ? { inputOrigin } : {}),
 			});
 		} catch (error) {
 			throw dureBackendInvokeFailure(

@@ -58,6 +58,7 @@ function snapshot(
 		policy: null,
 		profiles: [],
 		agentRan: null,
+		logins: null,
 		routeAuthority: testDureBackendRouteAuthority(
 			backend,
 			"generation-1",
@@ -92,7 +93,8 @@ afterEach(cleanup);
 
 it("edits the viewed server's allowed account order without selecting or copying personal accounts", async () => {
 	const authority = snapshot("team").routeAuthority;
-	const profiles = ["one", "two"].map((referenceId) => ({
+	// Registered under their folders' names, so they read "one" and "two".
+	const profiles = ["codex-one", "codex-two"].map((referenceId) => ({
 		schemaVersion: 1,
 		providerId: "codex",
 		referenceId,
@@ -239,8 +241,9 @@ it("joining a remote server neither lists nor copies personal credentials", asyn
 	await waitFor(() => expect(view.result.current.ready).toBe(true));
 	act(() => view.result.current.setBackendId("team"));
 	await waitFor(() => expect(view.result.current.ready).toBe(true));
+	// Nothing names this login: the screen shows it as unnamed.
 	expect(view.result.current.options).toEqual([
-		{ id: "shared", name: "shared" },
+		{ id: "shared", name: "shared", unnamed: true },
 	]);
 	expect(mocks.register).not.toHaveBeenCalled();
 	act(() => {

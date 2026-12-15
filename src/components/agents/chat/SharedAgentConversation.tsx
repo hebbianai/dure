@@ -169,7 +169,7 @@ function SharedConversationContent({
 													...(!locked &&
 													failure?.userInput !== undefined &&
 													!session.retryTurnAvailable
-														? { resend: () => session.send(failure.userInput!) }
+														? { resend: () => session.resend(failure.userInput!) }
 														: {}),
 												},
 											}

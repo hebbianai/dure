@@ -1,17 +1,14 @@
 import { KeyRound } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import { useSharedConversationAccountsState } from "@/components/agents/chat/useSharedConversationAccountsState";
-import {
-	DropdownMenuItem,
-	DropdownMenuLabel,
-} from "@/components/ui/dropdown-menu";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import { backendAddLoginCommand } from "@/lib/agents/agentAccountChoices";
+import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgentConversation";
-import { sharedConversationAccounts } from "@/lib/agents/chat/sharedConversationAccounts";
-import type { AccountChoices } from "@/lib/agents/registeredLoginAccounts";
+import { sharedConversationChoices } from "@/lib/agents/chat/sharedConversationAccounts";
 import { t } from "@/lib/i18n";
 import type { Provider } from "@/types";
 
@@ -38,27 +35,17 @@ export function SharedConversationAccountMenu({
 }) {
 	const localAccounts = useSharedConversationAccountsState();
 	const local = target.authority.target.source === "local";
-	const [accounts, setAccounts] = useState<AccountChoices>();
-	const [loadError, setLoadError] = useState(false);
-	const [revision, setRevision] = useState(0);
 	const [manageOpen, setManageOpen] = useState(false);
-	useEffect(() => {
-		if (!open) return;
-		let current = true;
-		setAccounts(undefined);
-		setLoadError(false);
-		void sharedConversationAccounts(target, provider, localAccounts).then(
-			(options) => {
-				if (current) setAccounts(options);
-			},
-			() => {
-				if (current) setLoadError(true);
-			},
-		);
-		return () => {
-			current = false;
-		};
-	}, [open, target, provider, localAccounts, revision]);
+	// Read while the menu is open; a remote server observes its logins.
+	const logins = useBackendLogins(
+		open ? target.authority.profileId : undefined,
+		provider,
+		{ routeAuthority: target.authority, open, observe: !local },
+	);
+	const accounts =
+		logins.registry &&
+		sharedConversationChoices(target, provider, logins.registry, localAccounts);
+	const loadError = logins.failed;
 	// The conversation's account may be one login's other ID.
 	const current = selectedId && (accounts?.choiceOf(selectedId) ?? selectedId);
 	const choices = (accounts?.choices ?? []).map((account) => ({
@@ -80,8 +67,22 @@ export function SharedConversationAccountMenu({
 				currentAccountId={current}
 				localUsage={local}
 				hostName={local ? undefined : target.authority.profileId}
-				disabled={disabled || loadError}
-				loading={open && !accounts && !loadError}
+				disabled={disabled}
+				loading={open && logins.loading}
+				checking={logins.observing}
+				loadFailure={
+					loadError
+						? {
+								message: t("agents.runtime.switchFailed"),
+								retry: logins.retry,
+							}
+						: undefined
+				}
+				addLogin={
+					local
+						? undefined
+						: backendAddLoginCommand(provider, target.authority.profileId)
+				}
 				onSwitch={(id) => {
 					if (id === current) return;
 					onSelect(
@@ -92,23 +93,6 @@ export function SharedConversationAccountMenu({
 					);
 				}}
 				onManageAccounts={local ? () => setManageOpen(true) : undefined}
-				header={
-					loadError && (
-						<>
-							<DropdownMenuLabel className="whitespace-normal text-xs text-destructive">
-								{t("agents.runtime.switchFailed")}
-							</DropdownMenuLabel>
-							<DropdownMenuItem
-								onSelect={(event) => {
-									event.preventDefault();
-									setRevision((value) => value + 1);
-								}}
-							>
-								{t("common.retry")}
-							</DropdownMenuItem>
-						</>
-					)
-				}
 				trigger={
 					<ToolbarControl
 						label={t("common.paneAccount")}

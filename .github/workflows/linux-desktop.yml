@@ -2,8 +2,15 @@ name: Linux desktop packages
 
 # Pull requests that change the Linux packaging path build and start the Linux
 # packages as a check, and a maintainer can dispatch this for any commit to get
-# test packages. The release calls linux-desktop-build.yml directly.
+# test packages. The release calls linux-desktop-build.yml directly. Most
+# changes that can break the packages' smoke, such as the Host's or the agent
+# start's, run none of this before a release, so a scheduled run builds main
+# every night and opens an issue when that fails (#2269).
 on:
+  schedule:
+    # 04:37 in Seoul, off the hour: main sees the fewest merges then, and the
+    # nightly Windows installer's hosted Mac is done.
+    - cron: "37 19 * * *"
   workflow_dispatch:
     inputs:
       ref:
@@ -20,6 +27,9 @@ on:
       - scripts/lib/packaged-node.mjs
       - scripts/linux-desktop-supply.mjs
       - scripts/linux-release-packages.mjs
+      # The smoke installs the fake Claude and starts a managed agent from it,
+      # so a change there runs the smoke on its pull request too (#2269).
+      - scripts/qa/fake-provider/**
       - scripts/qa/linux-package-smoke.sh
       - scripts/stage-dure-cli.mjs
       - scripts/stage-hmux-runtime.sh
@@ -35,6 +45,8 @@ concurrency:
 jobs:
   macos-turn:
     name: Hosted macOS turn
+    # A fork's copy of the schedule builds nothing; GitHub skips the jobs below.
+    if: ${{ github.event_name != 'schedule' || github.repository == 'hebbianai/dure' }}
     permissions:
       actions: read
       contents: read
@@ -49,3 +61,25 @@ jobs:
     uses: ./.github/workflows/linux-desktop-build.yml
     with:
       ref: ${{ inputs.ref || github.sha }}
+
+  # Nothing else builds and starts the Linux packages from main before a
+  # release, so a failed night opens an issue.
+  report:
+    name: Report a failed night
+    needs: [macos-turn, packages]
+    if: >-
+      ${{ always() && github.event_name == 'schedule' &&
+      github.repository == 'hebbianai/dure' && needs.packages.result != 'success' }}
+    # What the called workflow asks for, also at its top: GitHub refuses to start
+    # a run whose caller grants less.
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-failed-night.yml
+    with:
+      title: The nightly Linux package build of main failed
+      body: >-
+        The [nightly build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        of ${{ github.sha }} did not finish with Linux packages that pass their smoke
+        (.github/workflows/linux-desktop.yml). Pull requests build them only when they change the
+        Linux packaging path, so any change since the last good night can be the cause.

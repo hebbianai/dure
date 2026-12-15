@@ -97,23 +97,40 @@ export function accountMenuLimitDescription(
 		.join(" · ");
 }
 
-/** Keep account identity separate from secondary usage or login information. */
+/** Keep account identity separate from secondary usage or login information.
+ * `secondary` follows the name, quieter: what tells apart logins that share
+ * it, such as an unnamed login's ID. */
 export function AccountMenuLabel({
 	label,
+	secondary,
 	limit,
 	detail,
 }: {
 	label: string;
+	secondary?: string;
 	limit?: AccountMenuLimit | null;
 	detail?: string;
 }) {
 	return (
 		<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-			<Titled title={label}>
-				<span data-slot="account-menu-label" className="truncate text-xs">
-					{label}
-				</span>
-			</Titled>
+			<span className="flex min-w-0 items-baseline gap-1.5">
+				<Titled title={label}>
+					<span
+						data-slot="account-menu-label"
+						className="min-w-0 truncate text-xs"
+					>
+						{label}
+					</span>
+				</Titled>
+				{secondary && (
+					<span
+						data-slot="account-menu-secondary"
+						className="shrink-0 font-mono text-meta text-muted-foreground"
+					>
+						{secondary}
+					</span>
+				)}
+			</span>
 			{(detail || limit?.reset || limit?.pct != null) && (
 				<span
 					data-slot="account-menu-detail"

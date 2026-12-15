@@ -2106,6 +2106,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_goals::ACTIVE_GOALS,
     crate::agent_goals::CREATE_MUTATIONS,
     crate::agent_goals::CREATE_PAUSERS,
+    crate::agent_person_inputs::CREATE_PERSON_INPUTS,
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
     CREATE_SESSION_BINDINGS,
@@ -3595,6 +3596,22 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     77,
                     &[crate::agent_goals::CREATE_PAUSERS],
                     "migrate_v76_to_v77",
+                )
+                .await?;
+            }
+            77 => {
+                // Which turn inputs a client marked as the person's own
+                // message, so it can lift a goal pause the person caused
+                // (#2239). No record clients read changes; an older host
+                // cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    77,
+                    78,
+                    &[crate::agent_person_inputs::CREATE_PERSON_INPUTS],
+                    "migrate_v77_to_v78",
                 )
                 .await?;
             }

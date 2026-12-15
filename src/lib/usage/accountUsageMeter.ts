@@ -21,6 +21,10 @@ import {
 	type UncheckedUsage,
 	uncheckedUsage,
 } from "@/lib/usage/accountUsageSnapshots";
+import type {
+	LoginUsageWindow,
+	RegisteredLoginUsage,
+} from "@/lib/usage/registeredLoginUsage";
 import {
 	claudeMeter,
 	codexMeter,
@@ -195,6 +199,93 @@ function antigravityAccountMeter(
 		resetWindows: [],
 		unchecked: null,
 	};
+}
+
+const RESET_WINDOW: Record<
+	RegisteredLoginUsage["resetWindows"][number]["kind"],
+	"5h" | "weekly" | null
+> = { fiveHour: "5h", weekly: "weekly", modelWeekly: "weekly", other: null };
+
+/** A login a backend observed on its own host (`registeredLoginReadings`),
+ * as the same meter a row of this computer's accounts draws. A window whose
+ * reset has passed since the host looked is left out, as the local readers
+ * leave it. Quotas over a group of models are the login's own limits, as
+ * Antigravity's are, so they are kept at 0% too. */
+export function registeredLoginMeter(
+	usage: RegisteredLoginUsage | null,
+	nowSec: number,
+): AccountUsageMeter | null {
+	if (!usage) return null;
+	const seconds = (ms: number | null) => (ms === null ? null : ms / 1000);
+	const current = <W extends LoginUsageWindow>(window: W | null) =>
+		window && (window.resetsAtMs === null || window.resetsAtMs / 1000 > nowSec)
+			? window
+			: null;
+	const limit = (
+		window: LoginUsageWindow,
+		limitId: string,
+		limitName: string | null,
+		kind: "5h" | "weekly" | null,
+	): NamedLimitMeter => {
+		const resetLabel = fmtReset(seconds(window.resetsAtMs), nowSec);
+		const weekly = kind === "weekly";
+		return {
+			limitId,
+			limitName,
+			pct: window.usedPercent,
+			window: kind,
+			resetLabel,
+			weeklyPct: weekly ? window.usedPercent : null,
+			weeklyResetLabel: weekly ? resetLabel : null,
+		};
+	};
+	const fiveHour = current(usage.fiveHour);
+	const weekly = current(usage.weekly);
+	const general = codexMeter(
+		{
+			...EMPTY_USAGE,
+			usedPercent: fiveHour?.usedPercent ?? null,
+			usedPercentWeekly: weekly?.usedPercent ?? null,
+			resetsAt: seconds(fiveHour?.resetsAtMs ?? null),
+			weeklyResetsAt: seconds(weekly?.resetsAtMs ?? null),
+			usedPercentCapturedAt: seconds(usage.capturedAtMs),
+		},
+		nowSec,
+	);
+	const meter = accountMeter(
+		general,
+		[
+			...usage.modelWeekly
+				.filter((window) => current(window))
+				.map((window) =>
+					limit(window, `model:${window.model}`, window.model, "weekly"),
+				),
+			...usage.otherWindows
+				.filter((window) => current(window))
+				.map((window, index) => limit(window, `other:${index}`, null, null)),
+		],
+		usage.resetWindows.map((reset) => ({
+			id: `${reset.kind}:${reset.name ?? ""}`,
+			general: reset.kind === "fiveHour" || reset.kind === "weekly",
+			name: reset.name,
+			window: RESET_WINDOW[reset.kind],
+			resetAt: reset.resetAtMs / 1000,
+		})),
+	);
+	const quotas = usage.groupWindows
+		.filter(
+			(window) =>
+				current(window) && (window.window === "5h" || window.window === "weekly"),
+		)
+		.map((window) =>
+			limit(
+				window,
+				`${window.group}/${window.window}`,
+				window.group,
+				window.window as "5h" | "weekly",
+			),
+		);
+	return { ...meter, separate: [...meter.separate, ...quotas] };
 }
 
 /** What sums up an account with no limit over every model, such as

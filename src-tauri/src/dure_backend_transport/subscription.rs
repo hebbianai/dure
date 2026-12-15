@@ -499,7 +499,8 @@ fn resolve_subscription_authority(
         &selected,
         super::declared_form(kind.capability(), &selected.profile.expected.capabilities),
     )?;
-    let request = serialize_request(&selected, request_id, kind.operation(), body, &required)?;
+    let request =
+        serialize_request(&selected, request_id, kind.operation(), body, &required, None)?;
     Ok(SubscriptionAuthority {
         selected,
         request,

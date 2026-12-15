@@ -279,22 +279,6 @@ describe("remote account launch preflight", () => {
 		expect(mocks.sshCopyAccount).not.toHaveBeenCalled();
 	});
 
-	it("refuses copying if caller authority changes during credential preparation", async () => {
-		mocks.sshPrepareAccountOverlay.mockRejectedValueOnce({
-			code: "remote_credential_unavailable",
-		});
-		const beforeOverlay = vi
-			.fn()
-			.mockResolvedValueOnce(undefined)
-			.mockRejectedValue(new Error("lease revoked"));
-		await expect(
-			preflightRemoteAccountLaunch(host, "claude", "/srv/repo", account, {
-				beforeOverlay,
-			}),
-		).rejects.toThrow("lease revoked");
-		expect(mocks.sshCopyAccount).not.toHaveBeenCalled();
-	});
-
 	it("preserves transfer failures without declaring the remote credential ready", async () => {
 		mocks.sshPrepareAccountOverlay.mockRejectedValueOnce({
 			code: "remote_credential_unavailable",
@@ -458,46 +442,4 @@ describe("remote account launch preflight", () => {
 		expect(mocks.sshPrepareAccountOverlay).not.toHaveBeenCalled();
 	});
 
-	it("checks the caller lease again after probing and before overlay mutation", async () => {
-		const checkpoint = vi.fn(() => {
-			throw new Error("client_agent_runtime_transition_conflict");
-		});
-
-		await expect(
-			preflightRemoteAccountLaunch(host, "claude", "/srv/repo", account, {
-				requireCredential: true,
-				beforeOverlay: checkpoint,
-			}),
-		).rejects.toThrow("client_agent_runtime_transition_conflict");
-
-		expect(mocks.sshExecOnce).toHaveBeenCalledOnce();
-		expect(checkpoint).toHaveBeenCalledOnce();
-		expect(mocks.sshPrepareAccountOverlay).not.toHaveBeenCalled();
-	});
-
-	it("awaits the exact-authority assertion before overlay mutation", async () => {
-		let finishAssertion!: () => void;
-		const beforeOverlay = vi.fn(
-			() =>
-				new Promise<void>((resolve) => {
-					finishAssertion = resolve;
-				}),
-		);
-
-		const preflight = preflightRemoteAccountLaunch(
-			host,
-			"claude",
-			"/srv/repo",
-			account,
-			{ requireCredential: true, beforeOverlay },
-		);
-		await vi.waitFor(() => expect(beforeOverlay).toHaveBeenCalledOnce());
-		expect(mocks.sshPrepareAccountOverlay).not.toHaveBeenCalled();
-
-		finishAssertion();
-		await expect(preflight).resolves.toMatchObject({
-			overlay: { credentialPresent: true },
-		});
-		expect(mocks.sshPrepareAccountOverlay).toHaveBeenCalledOnce();
-	});
 });

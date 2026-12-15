@@ -55,15 +55,18 @@ impl StructuredAgentSessionLauncher for RegisteredStructuredAgentSessionLauncher
     fn start_turn(&self, request: StructuredAgentPromptRequest) -> StructuredPromptFuture<'_> {
         Box::pin(async move {
             self.conversations
-                .start_turn_intent(&AgentStartTurnIntentV1 {
-                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                    interaction_session_id: request.binding.interaction_session_id,
-                    runtime: request.binding.runtime,
-                    turn_id: request.turn_id,
-                    client_message_id: request.client_message_id,
-                    input: request.input,
-                    requested_at_ms: request.requested_at_ms,
-                })
+                .start_turn_intent(
+                    &AgentStartTurnIntentV1 {
+                        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                        interaction_session_id: request.binding.interaction_session_id,
+                        runtime: request.binding.runtime,
+                        turn_id: request.turn_id,
+                        client_message_id: request.client_message_id,
+                        input: request.input,
+                        requested_at_ms: request.requested_at_ms,
+                    },
+                    None,
+                )
                 .await
                 .map_err(|error| failure(error.code()))
         })
