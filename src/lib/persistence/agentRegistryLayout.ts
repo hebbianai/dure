@@ -3,8 +3,8 @@
 //
 // It is one JSON document, so every reader can still parse it whole. Its
 // lines carry the parts, one each, so a reader can also take it record by
-// record: the CLI then needs no more than one agent at a time to find an
-// agent, and a record it can't read costs that record, not the registry.
+// record: the CLI then holds one line of text at a time, and a record it
+// can't read costs that record, not the registry.
 //
 //   {"layout":"line-v1", ...every other field...,
 //   "clientPresentation":{...},
@@ -36,7 +36,7 @@ export function serializeAgentRegistry(
 		`"agents":[`,
 		...agents.map(
 			(agent, index) =>
-				`${JSON.stringify(agent)}${index < agents.length - 1 ? "," : ""}`,
+				`${JSON.stringify(agent ?? null)}${index < agents.length - 1 ? "," : ""}`,
 		),
 		"]}",
 	];

@@ -90,9 +90,6 @@ export function listWorktrees(cwd) {
   return readGitWorktreeInventory(cwd).map((entry) => entry.path);
 }
 
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function normalizedSessionPath(path) {
   if (

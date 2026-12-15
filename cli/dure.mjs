@@ -28,6 +28,7 @@ import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
+import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { sessionExitedError } from "./lib/send-target-exited.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
@@ -152,23 +153,23 @@ function prepareInvocation() {
   }
 }
 
+/** The app's whole agent registry. Its callers take a name's one match as
+ * the Agent, so a registry read only in part is no registry for them. */
 function loadRegistry() {
-  try {
-    return JSON.parse(readFileSync(REG, "utf8"));
-  } catch {
-    fail(
-      `Cannot read the agent registry: ${REG}\n` +
-        `Launch the Dure app once to create it.`,
-    );
-  }
+  const read = readAgentRegistryFile(REG);
+  if (read.state === "available") return read.registry;
+  fail(
+    read.state === "partial"
+      ? `The agent registry could only be read in part: ${REG}\n` +
+          `Restart the Dure app so it writes it again.`
+      : `Cannot read the agent registry: ${REG}\n` +
+          `Launch the Dure app once to create it.`,
+  );
 }
 
 function loadRegistryOptional() {
-  try {
-    return JSON.parse(readFileSync(REG, "utf8"));
-  } catch {
-    return undefined;
-  }
+  const read = readAgentRegistryFile(REG);
+  return read.state === "available" ? read.registry : undefined;
 }
 
 /** Ends the command with status 1. It unwinds to the entry point instead of

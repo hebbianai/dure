@@ -50,6 +50,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "project-contract.mjs",
   "space-selection.mjs",
   "client-registry.mjs",
+  "agent-registry-file.mjs",
   "fd-verified-read.mjs",
   "orchestration-next-work.mjs",
   "backend-capabilities.mjs",

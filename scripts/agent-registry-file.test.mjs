@@ -75,6 +75,20 @@ describe("the agent registry file", () => {
     expect(read.registry.agents).toHaveLength(3);
   });
 
+  it("says so when the client presentation is past the line bound", () => {
+    const huge = `"clientPresentation":{"spaces":"${"z".repeat(MAX_AGENT_REGISTRY_LINE_BYTES)}"},`;
+    const read = readAgentRegistryFile(registryFile(lineRegistry(agentLines).replace(presentationLine, huge)));
+    expect(read.state).toBe("partial");
+    expect(read.registry.clientPresentation).toBeNull();
+    expect(read.registry.agents).toHaveLength(3);
+  });
+
+  it("reads a registry without a presentation as complete", () => {
+    const read = readAgentRegistryFile(registryFile(lineRegistry(agentLines).replace(presentationLine, '"clientPresentation":null,')));
+    expect(read.state).toBe("available");
+    expect(read.registry.clientPresentation).toBeNull();
+  });
+
   it("parses an earlier app's pretty-printed registry whole", () => {
     const read = readAgentRegistryFile(registryFile(JSON.stringify(sample, null, 2)));
     expect(read.state).toBe("available");
@@ -83,8 +97,9 @@ describe("the agent registry file", () => {
   });
 
   it("parses a registry with a layout it doesn't know whole", () => {
+    // Its lines look like line-v1's: only the marker says otherwise.
     const later = vector.replace(`{"layout":"${AGENT_REGISTRY_LAYOUT}"`, '{"layout":"line-v9"');
-    const read = readAgentRegistryFile(registryFile(later.replace(/\n/g, " ")));
+    const read = readAgentRegistryFile(registryFile(later));
     expect(read.state).toBe("available");
     expect(read.registry.agents).toEqual(sample.agents);
     expect(read.registry.layout).toBe("line-v9");
@@ -114,6 +129,21 @@ describe("the agent registry file", () => {
     expect(bound, "MAX_REGISTRY_BYTES in agent_registry.rs").not.toBeNull();
     const bytes = bound[1].split("*").reduce((product, factor) => product * Number(factor.replace(/[_\s]/g, "")), 1);
     expect(MAX_AGENT_REGISTRY_BYTES).toBe(bytes);
+  });
+
+  it("reads no registry that changed while it was read", () => {
+    const path = registryFile(vector);
+    const descriptor = openSync(path, "r");
+    try {
+      const before = fstatSync(descriptor, { bigint: true });
+      writeFileSync(path, `${vector} `);
+      const seen = [];
+      expect(readVerifiedDescriptorLines(descriptor, before, (line) => {
+        seen.push(line);
+      }, { maxLineBytes: MAX_AGENT_REGISTRY_LINE_BYTES })).toBeNull();
+    } finally {
+      closeSync(descriptor);
+    }
   });
 
   it("reads no registry larger than the writer ever writes", () => {
@@ -161,6 +191,13 @@ describe("verified reads by line", () => {
     } finally {
       closeSync(descriptor);
     }
+  });
+
+  it("keeps a character whose bytes a chunk boundary splits", () => {
+    // 64 KiB chunks: put a three-byte character across the first boundary.
+    const before = "a".repeat(64 * 1024 - 1);
+    const text = `${before}\u{d55c}tail\nnext\n`;
+    expect(linesOf(text, 128 * 1024)).toEqual({ result: "read", seen: [`${before}\u{d55c}tail`, "next"] });
   });
 
   it("reports content that changed after its snapshot", () => {

@@ -2,7 +2,6 @@ import { readAgentRegistryFile } from "./agent-registry-file.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { paneAgentIds, parseClientPresentation } from "./client-presentation-state.mjs";
 
-
 export function agentDisplayName(agent) {
   const displayName = typeof agent?.displayName === "string" ? agent.displayName.trim() : "";
   return displayName || agent.name;

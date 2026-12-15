@@ -1,11 +1,12 @@
 // Reads the agent registry the app publishes (`agents.json`).
 //
 // The `line-v1` layout (src/lib/persistence/agentRegistryLayout.ts writes it)
-// is read record by record: one line at a time, so a large registry needs no
-// more memory than its largest record, and an agent that can't be read costs
-// that agent rather than the whole registry. A registry without that marker,
-// from an earlier app or a later layout, is one JSON document and is parsed
-// whole.
+// is read record by record: the raw text is held one line at a time, and an
+// agent that can't be read costs that agent rather than the whole registry.
+// The agents read are all kept, since a name is only known to select one
+// Agent once every Agent was compared. A registry without that marker, from
+// an earlier app or a later layout, is one JSON document and is parsed whole.
+// Both are bounded by the writer's own bound, not by a count of agents.
 import { closeSync, fstatSync, openSync } from "node:fs";
 import {
   readVerifiedDescriptorLines,
@@ -89,15 +90,18 @@ function readLines(descriptor, before) {
         return true;
       }
       case "presentation":
-        if (line === null || !line.startsWith(PRESENTATION_FIELD)) {
+        // The layout's second line is the presentation, read or not.
+        if (line !== null && !line.startsWith(PRESENTATION_FIELD)) {
           broken = true;
           return false;
         }
         try {
-          clientPresentation = JSON.parse(withoutTrailingComma(line.slice(PRESENTATION_FIELD.length)));
+          clientPresentation =
+            line === null ? null : JSON.parse(withoutTrailingComma(line.slice(PRESENTATION_FIELD.length)));
         } catch {
-          unread += 1;
+          clientPresentation = null;
         }
+        if (clientPresentation === null && line !== `${PRESENTATION_FIELD}null,`) unread += 1;
         stage = "agents-open";
         return true;
       case "agents-open":
