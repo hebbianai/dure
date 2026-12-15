@@ -2421,11 +2421,11 @@ describe("dure run and spawn CLI", () => {
     }
     expect(existsSync(remote.log)).toBe(false);
     // agy has one only from a backend whose launcher opens it.
-    const older = run("antigravity", { DURE_AGENT_SPAWN_FIXTURE_RELEASE: "0.2.130" });
+    const older = run("antigravity", { DURE_AGENT_SPAWN_FIXTURE_RELEASE: "0.2.131" });
     expect(older.status).toBe(2);
     expect(JSON.parse(older.stdout).error).toMatchObject({
       code: "run_send_delivery_unsupported",
-      message: expect.stringContaining("Backend remote-a runs Dure 0.2.130."),
+      message: expect.stringContaining("Backend remote-a runs Dure 0.2.131."),
     });
     expect(existsSync(remote.log)).toBe(false);
   });
@@ -2439,7 +2439,7 @@ describe("dure run and spawn CLI", () => {
       ["run", prompt, "--project", "dure", "--provider", "antigravity", "--send-delivery", "inbox",
         "--idempotency-key", "run-inbox-agy", "--backend", "remote-a", "--json"],
       { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`,
-        DURE_AGENT_SPAWN_FIXTURE_RELEASE: "0.2.131" },
+        DURE_AGENT_SPAWN_FIXTURE_RELEASE: "0.2.132" },
     );
     const [preview] = JSON.parse(readFileSync(remote.log, "utf8"));
     expect(preview.request.operation).toBe("agent_spawn.preview");

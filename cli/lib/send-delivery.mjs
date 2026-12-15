@@ -20,10 +20,10 @@ import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs
 import { SendFailure } from "./send-failure.mjs";
 
 /** The first release whose backends' agy launcher opens the inbox, as
- * older-readers.mjs pins its own. Main was at the released 0.2.130 when the
- * launcher integration landed, so it first ships in 0.2.131; raise this if it
- * ships later. */
-const AGY_INBOX_FIRST_RELEASE = "0.2.131";
+ * older-readers.mjs pins its own. 0.2.131 was published without it, so it
+ * first ships in 0.2.132. If a later release is published before this lands,
+ * raise the pin and list that release in the send-delivery tests. */
+const AGY_INBOX_FIRST_RELEASE = "0.2.132";
 
 /** Whether the backend behind `profile` runs on Windows: a local one on a
  * Windows computer, or one behind a named pipe. A backend over SSH runs on
