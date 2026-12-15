@@ -140,6 +140,9 @@ ndk-context = "0.1"
 # aarch64-apple-ios (its socket module names macOS-only libc constants).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# #2101 demonstration only, never to merge: #1955's dependency, which doesn't
+# build for aarch64-apple-ios.
+nix = { version = "0.31", default-features = false, features = ["net"] }
 
 # UIKit clipboard reads are explicit user actions on the main thread.
 # UserNotifications: responses to remote alerts and the notice an answer
