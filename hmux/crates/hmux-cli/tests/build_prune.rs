@@ -175,9 +175,13 @@ impl Fixture {
     }
 
     fn prune(&self, arguments: &[&str]) -> Output {
+        self.prune_reading(self.discovery.path(), arguments)
+    }
+
+    fn prune_reading(&self, discovery_root: &Path, arguments: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_hmux"))
             .arg("--discovery-root")
-            .arg(self.discovery.path())
+            .arg(discovery_root)
             .args(["builds", "prune", "--install-root"])
             .arg(&self.store)
             .args(arguments)
@@ -321,6 +325,34 @@ fn nothing_is_removed_while_a_session_record_cannot_be_read() {
         assert!(stderr.contains("cannot be read"), "{stderr}");
     }
     assert!(stale.is_dir());
+}
+
+#[test]
+fn a_discovery_root_behind_a_link_that_does_not_resolve_stops_the_prune() {
+    let fixture = Fixture::new();
+    fixture.install("current-build");
+    let stale = fixture.install("stale-build");
+    fixture.link_current("current-build");
+    let unmounted = fixture.store.parent().unwrap().join("unmounted-home");
+    std::os::unix::fs::symlink(
+        fixture.store.parent().unwrap().join("no-volume"),
+        &unmounted,
+    )
+    .unwrap();
+
+    for root in [unmounted.clone(), unmounted.join("state/hmux-hosts")] {
+        let output = fixture.prune_reading(&root, &["--retain", "0", "--apply"]);
+        assert!(!output.status.success(), "{}", root.display());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("cannot be read"), "{stderr}");
+    }
+    assert!(stale.is_dir());
+
+    let report = report(fixture.prune(&["--json"]));
+    assert_eq!(
+        report["discoveryRoots"],
+        serde_json::json!([fixture.discovery.path()])
+    );
 }
 
 #[test]

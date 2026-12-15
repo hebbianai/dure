@@ -2,7 +2,8 @@
 
 // `pnpm hmux:prune`: preview, or with --apply remove, the Hmux builds nothing
 // uses any more. The store's own current CLI does it (`hmux builds prune`),
-// so what counts as in use has one owner, the same one the installer calls.
+// the same one `scripts/install-hmux.sh` asks after an install, so what counts
+// as in use has one owner.
 // Arguments go to that command unchanged; `hmux builds prune --help` lists
 // them.
 
@@ -32,20 +33,22 @@ if (!installRoot) {
   console.error("hmux:prune: HMUX_INSTALL_ROOT or HOME is required");
   process.exit(1);
 }
-const cli = path.join(
-  installRoot,
-  "current/bin",
-  process.platform === "win32" ? "hmux.exe" : "hmux",
-);
-const capabilities = spawnSync(cli, ["capabilities"], { encoding: "utf8" });
-if (capabilities.error?.code === "ENOENT") {
-  console.error(`hmux:prune: ${installRoot} has no current Hmux build`);
+if (process.platform === "win32") {
+  console.error("hmux:prune: Hmux prunes installed builds on macOS and Linux only");
   process.exit(1);
 }
-if (
-  capabilities.status !== 0 ||
-  !capabilities.stdout.split("\n").includes(PRUNE_CAPABILITY)
-) {
+const cli = path.join(installRoot, "current/bin/hmux");
+const capabilities = spawnSync(cli, ["capabilities"], { encoding: "utf8" });
+if (capabilities.error?.code === "ENOENT") {
+  console.error(`hmux:prune: ${installRoot} has no current Hmux CLI at ${cli}`);
+  process.exit(1);
+}
+if (capabilities.error || capabilities.status !== 0) {
+  const detail = capabilities.error?.message ?? capabilities.stderr.trim();
+  console.error(`hmux:prune: ${cli} capabilities failed: ${detail}`);
+  process.exit(1);
+}
+if (!capabilities.stdout.split("\n").includes(PRUNE_CAPABILITY)) {
   console.error(
     `hmux:prune: ${cli} cannot prune builds; install a newer Hmux with pnpm hmux:install`,
   );

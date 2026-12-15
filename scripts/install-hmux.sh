@@ -589,18 +589,19 @@ atomic_symlink \
   "$hmux_install_root/current/bin/hmux-runtime${hmux_suffix}" \
   "$hmux_command_directory/hmux-runtime${hmux_suffix}"
 
-# Builds nothing uses any more are removed by the build just installed, while
-# this script still holds the lock. Hmux decides what is in use from its own
-# session listing, so a CLI that does not list the prune removes nothing. A
-# failed prune leaves the store as it is and never fails the install: `current`
-# has moved already.
-hmux_installed_cli="$hmux_version_directory/bin/hmux${hmux_suffix}"
+# Builds nothing uses any more are removed by `current`'s CLI, while this
+# script still holds the lock: the newest build on the store decides, the same
+# one `pnpm hmux:prune` runs, so an older computer's install never applies
+# older rules. Hmux decides what is in use from its own session listing, and a
+# CLI that does not list the prune removes nothing. A failed prune never fails
+# the install: `current` has moved already.
+hmux_current_cli="$hmux_install_root/current/bin/hmux${hmux_suffix}"
 hmux_pruned=
-if "$hmux_installed_cli" capabilities 2>/dev/null |
+if "$hmux_current_cli" capabilities 2>/dev/null |
   grep -Fx installed_build_prune_v1 >/dev/null; then
-  if ! hmux_pruned=$("$hmux_installed_cli" builds prune --apply --lock-held \
+  if ! hmux_pruned=$("$hmux_current_cli" builds prune --apply --lock-held \
     --install-root "$hmux_install_root" 2>&1); then
-    echo "warning: unused Hmux builds were not removed: ${hmux_pruned#hmux: error: }" >&2
+    echo "warning: pruning unused Hmux builds failed: ${hmux_pruned#hmux: error: }" >&2
     hmux_pruned=
   fi
 fi

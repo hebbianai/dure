@@ -22,8 +22,15 @@ pub struct DiscoveredSession {
 pub enum SessionRecord {
     /// A session whose manifest this build read, a Starting one included.
     Session(Box<DiscoveredSession>),
-    /// A session folder whose manifest exists but cannot be read by this build:
-    /// damaged, or written by a newer build in a form this one does not know.
+    /// A readable manifest whose identity does not lead back to its folder.
+    /// Nothing attaches to it, but it still names the build its Host runs.
+    Misplaced {
+        path: PathBuf,
+        manifest: Box<DiscoveryManifest>,
+    },
+    /// A place the census could not read: a manifest that is damaged or in a
+    /// form a newer build writes, a session or workspace folder that fails the
+    /// private-storage checks, or an entry the directory walk could not open.
     Unreadable(PathBuf),
 }
 
@@ -202,10 +209,16 @@ pub(super) fn visit_session_records(
             SessionSlot::Folder(session_path) => {
                 match read_session_folder(root, session_path, true) {
                     Ok(SessionFolder::Listed(session)) => observe(SessionRecord::Session(session)),
+                    Ok(SessionFolder::NotListed(manifest)) => observe(SessionRecord::Misplaced {
+                        path: session_path.to_path_buf(),
+                        manifest,
+                    }),
+                    Ok(SessionFolder::Empty) => {}
+                    // Retired or cleaned up while the census ran.
+                    Err(error) if is_missing(&error) => {}
                     Ok(SessionFolder::Unreadable) | Err(_) => {
                         observe(SessionRecord::Unreadable(session_path.to_path_buf()));
                     }
-                    Ok(SessionFolder::Empty | SessionFolder::NotListed) => {}
                 }
             }
             SessionSlot::Unreadable(path) => observe(SessionRecord::Unreadable(path.to_path_buf())),
@@ -371,12 +384,18 @@ fn walk_session_folders(
         // Refuse to descend into a symlinked or non-private workspace directory
         // before read_dir can follow it; a non-conforming entry is skipped, not
         // fatal, so one hostile directory cannot blind the whole census.
-        if private_storage::validate_directory(&workspace_path).is_err() {
-            visit(SessionSlot::Unreadable(&workspace_path))?;
-            continue;
+        match private_storage::validate_directory(&workspace_path) {
+            Ok(()) => {}
+            // Removed while the walk ran.
+            Err(error) if is_missing(&error) => continue,
+            Err(_) => {
+                visit(SessionSlot::Unreadable(&workspace_path))?;
+                continue;
+            }
         }
         let session_entries = match fs::read_dir(&workspace_path) {
             Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(_) => {
                 visit(SessionSlot::Unreadable(&workspace_path))?;
                 continue;
@@ -432,7 +451,7 @@ enum SessionFolder {
     Unreadable,
     /// A readable manifest the census leaves out: a Starting one it was not
     /// asked for, or one copied under a folder that is not its own.
-    NotListed,
+    NotListed(Box<DiscoveryManifest>),
 }
 
 fn read_session_folder(
@@ -448,33 +467,40 @@ fn read_session_folder(
     }
     let manifest = match read_current_manifest_at(&manifest_path, root.limits()) {
         Ok(manifest) => manifest,
+        // Retired between the check above and the read.
+        Err(error) if is_missing(&error) => return Ok(SessionFolder::Empty),
         // A truncated, oversized, or relabeled manifest is stale debris in a
         // census context, not a hard failure.
         Err(_) => return Ok(SessionFolder::Unreadable),
     };
     if !include_starting && matches!(manifest, DiscoveryManifest::Starting(_)) {
-        return Ok(SessionFolder::NotListed);
+        return Ok(SessionFolder::NotListed(Box::new(manifest)));
     }
     // Path-identity fence: the manifest's own lifetime must resolve back to this
     // exact discovery path, exactly as read_candidate enforces, so a manifest
     // copied under a mismatched directory is never presented as a live session.
     let lifetime = &manifest.common().lifetime;
-    let Ok(key) = DiscoveryKey::new(
+    let key = DiscoveryKey::new(
         &lifetime.workspace_id,
         &lifetime.session_id,
         &lifetime.runner_instance,
         lifetime.channel_epoch,
-    ) else {
-        return Ok(SessionFolder::NotListed);
+    );
+    let Ok(key) = key else {
+        return Ok(SessionFolder::NotListed(Box::new(manifest)));
     };
     if root.path().join(key.relative_path()) != session_path {
-        return Ok(SessionFolder::NotListed);
+        return Ok(SessionFolder::NotListed(Box::new(manifest)));
     }
     Ok(SessionFolder::Listed(Box::new(DiscoveredSession {
         key,
         manifest,
         discovery_path: session_path.to_path_buf(),
     })))
+}
+
+fn is_missing(error: &DiscoveryError) -> bool {
+    matches!(error, DiscoveryError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound)
 }
 
 fn has_component_prefix(path: &Path, prefix: &str) -> bool {

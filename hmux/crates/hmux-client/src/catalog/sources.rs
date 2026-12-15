@@ -16,15 +16,38 @@ impl LocalSessionCatalog {
     /// Visit every session record of every configured root, Starting sessions
     /// and records this build cannot read included. See
     /// [`DiscoveryRoot::visit_session_records`] for what counts as a record.
+    ///
+    /// A root that does not exist holds no sessions. A root that is a symlink,
+    /// or that is missing only because a link on its way does not resolve (a
+    /// Dure home on a volume that is not mounted), is reported unreadable: it
+    /// says nothing about whether its Hosts exited.
     pub fn visit_session_records(
         &self,
         mut observe: impl FnMut(hmux_host::local_discovery::SessionRecord),
     ) -> Result<(), ClientError> {
+        use hmux_host::local_discovery::SessionRecord;
         for path in self.discovery_paths() {
-            let Some(root) = Self::open_path_if_present(path)? else {
-                continue;
-            };
-            root.visit_session_records(&mut observe)?;
+            match std::fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    observe(SessionRecord::Unreadable(path.to_path_buf()));
+                    continue;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if behind_unresolved_link(path) {
+                        observe(SessionRecord::Unreadable(path.to_path_buf()));
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    return Err(ClientError::Discovery(DiscoveryError::Io {
+                        operation: "inspect discovery root",
+                        path: path.to_path_buf(),
+                        source: error,
+                    }));
+                }
+            }
+            DiscoveryRoot::open(path)?.visit_session_records(&mut observe)?;
         }
         Ok(())
     }
@@ -87,4 +110,18 @@ impl LocalSessionCatalog {
         }
         Ok(source)
     }
+}
+
+/// Whether the nearest entry on `path`'s way that exists is a link that does
+/// not resolve, so `path` is missing for that reason rather than never made.
+fn behind_unresolved_link(path: &Path) -> bool {
+    path.ancestors()
+        .find_map(|ancestor| {
+            std::fs::symlink_metadata(ancestor)
+                .ok()
+                .map(|m| (ancestor, m))
+        })
+        .is_some_and(|(ancestor, metadata)| {
+            metadata.file_type().is_symlink() && std::fs::metadata(ancestor).is_err()
+        })
 }

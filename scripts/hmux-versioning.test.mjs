@@ -879,8 +879,8 @@ describe("a Host's Hmux store shared by several computers", { timeout: 20_000 },
 });
 
 // A CLI that answers the installer's capability probe and records each prune
-// it is asked for, with whether the store's lock was held at that moment.
-function pruningCli({ listsPrune = true, fails = false } = {}) {
+// it is asked for: which CLI, and whether the store's lock was held.
+function pruningCli({ name = "cli", listsPrune = true, fails = false } = {}) {
   return [
     "#!/bin/sh",
     'if [ "$1" = capabilities ]; then',
@@ -890,7 +890,7 @@ function pruningCli({ listsPrune = true, fails = false } = {}) {
     "for hmux_argument do hmux_store=$hmux_argument; done",
     "hmux_lock=free",
     '[ -d "$hmux_store/.mutation-lock" ] && hmux_lock=held',
-    `printf '%s (%s)\n' "$*" "$hmux_lock" >>"$HOME/prune.log"`,
+    `printf '%s: %s (%s)\n' ${name} "$*" "$hmux_lock" >>"$HOME/prune.log"`,
     fails
       ? 'echo "cannot read the store" >&2; exit 1'
       : 'echo "Removed 1 unused Hmux build(s), 1 KiB: old-build; 2 kept."',
@@ -904,20 +904,39 @@ function pruneRequests(host) {
 }
 
 describe("unused builds in a Host's Hmux store", { timeout: 20_000 }, () => {
-  test("an install prunes through the CLI it installed, while it holds the lock", () => {
+  test("an install prunes through current's CLI, while it holds the lock", () => {
     const host = temporaryDirectory();
     const tree = releaseTree("0.2.140+pruning", "0.2.140", pruningCli());
 
     const installed = installPrebuiltFixture(host, tree);
 
     expect(pruneRequests(host)).toBe(
-      `builds prune --apply --lock-held --install-root ${fs.realpathSync(installed.installRoot)} (held)\n`,
+      `cli: builds prune --apply --lock-held --install-root ${fs.realpathSync(installed.installRoot)} (held)\n`,
     );
     expect(installed.stdout).toContain(
       "  pruned: Removed 1 unused Hmux build(s), 1 KiB: old-build; 2 kept.\n",
     );
     expect(fs.existsSync(path.join(installed.installRoot, ".mutation-lock"))).toBe(
       false,
+    );
+  });
+
+  test("an older computer's install is pruned by the newer current's rules", () => {
+    const host = temporaryDirectory();
+    installPrebuiltFixture(
+      host,
+      releaseTree("0.2.140+newer", "0.2.140", pruningCli({ name: "newer" })),
+    );
+    const installed = installPrebuiltFixture(
+      host,
+      releaseTree("0.2.139+older", "0.2.139", pruningCli({ name: "older" })),
+    );
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.140+newer");
+    const requests = pruneRequests(host).trim().split("\n");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toBe(
+      `newer: builds prune --apply --lock-held --install-root ${fs.realpathSync(installed.installRoot)} (held)`,
     );
   });
 
@@ -943,7 +962,7 @@ describe("unused builds in a Host's Hmux store", { timeout: 20_000 }, () => {
 
     expect(storeLink(host, "current")).toBe("versions/0.2.140+failing");
     expect(installed.stderr).toContain(
-      "warning: unused Hmux builds were not removed: cannot read the store",
+      "warning: pruning unused Hmux builds failed: cannot read the store",
     );
     expect(installed.stdout).not.toContain("pruned:");
   });

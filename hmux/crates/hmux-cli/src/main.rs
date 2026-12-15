@@ -134,7 +134,7 @@ enum Command {
     #[cfg(unix)]
     Gc(local_state_gc::GcArgs),
 
-    /// Inspect the Hmux builds installed in a store.
+    /// Preview or remove the Hmux builds installed in a store.
     #[cfg(unix)]
     Builds {
         #[command(subcommand)]

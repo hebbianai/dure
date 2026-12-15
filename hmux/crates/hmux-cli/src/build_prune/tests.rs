@@ -330,27 +330,30 @@ fn applying_takes_each_unused_build_out_of_the_store_before_deleting_it() {
 }
 
 #[test]
-fn applying_stops_before_a_build_that_came_into_use_while_pruning() {
+fn a_build_that_came_into_use_while_pruning_stays_and_the_others_go() {
     let (_temp, store) = new_store();
     install(&store, "current-build", base());
-    let candidate = install(&store, "candidate-build", base() - seconds(1));
+    let resumed = install(&store, "resumed-build", base() - seconds(1));
+    let relinked = install(&store, "relinked-build", base() - seconds(2));
+    let unused = install(&store, "unused-build", base() - seconds(3));
     link(&store, "current", "current-build");
     let plan = plan_prune(&store, &SessionKeeps::default(), &policy(0), later()).unwrap();
-    assert_eq!(removals(&plan), ["candidate-build"]);
+    assert_eq!(
+        removals(&plan),
+        ["relinked-build", "resumed-build", "unused-build"]
+    );
+    link(&store, "previous", "relinked-build");
 
-    let error = remove_unused(&store, &plan, || {
+    let removed = remove_unused(&store, &plan, || {
         let mut sessions = SessionKeeps::default();
-        sessions.observe("candidate-build", true, HostProcess::Absent)?;
+        sessions.observe("resumed-build", true, HostProcess::Absent)?;
         Ok(sessions)
     })
-    .unwrap_err();
-    assert!(error.to_string().contains("came into use"), "{error}");
-    assert!(candidate.is_dir());
+    .unwrap();
 
-    link(&store, "previous", "candidate-build");
-    let error = remove_unused(&store, &plan, no_sessions).unwrap_err();
-    assert!(error.to_string().contains("came into use"), "{error}");
-    assert!(candidate.is_dir());
+    assert_eq!(removed, ["unused-build"]);
+    assert!(resumed.is_dir() && relinked.is_dir());
+    assert!(!unused.exists());
 }
 
 #[test]
@@ -397,7 +400,7 @@ fn an_interrupted_removal_is_finished_by_the_next_prune() {
     fs::write(outside.join("keep"), b"data").unwrap();
     symlink(&outside, store.root.join(".remove.link")).unwrap();
 
-    store.finish_interrupted_removals().unwrap();
+    store.finish_interrupted_removals();
 
     assert!(!interrupted.exists());
     assert!(

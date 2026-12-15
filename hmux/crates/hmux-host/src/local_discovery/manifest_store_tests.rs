@@ -1058,7 +1058,7 @@ fn list_sessions_reports_ready_and_exited_and_skips_starting_and_carries_class()
 }
 
 #[test]
-fn session_records_include_starting_sessions_and_name_unreadable_manifests() {
+fn session_records_include_starting_and_misplaced_sessions_and_name_unreadable_ones() {
     let temp = TempDir::new().unwrap();
     let root = DiscoveryRoot::create(temp.path().join("hmux")).unwrap();
     publish_named_session(
@@ -1091,11 +1091,28 @@ fn session_records_include_starting_sessions_and_name_unreadable_manifests() {
     // A session folder without a manifest was retired or never published.
     root.session(DiscoveryKey::new("workspace", "session_empty", "runner-1", 4).unwrap())
         .unwrap();
+    // A readable manifest copied under a folder that is not its own.
+    let ready_manifest = fs::read(
+        root.session(DiscoveryKey::new("workspace", "session_ready", "runner-1", 4).unwrap())
+            .unwrap()
+            .manifest_path(),
+    )
+    .unwrap();
+    let misplaced = root
+        .session(DiscoveryKey::new("workspace", "session_copy", "runner-1", 4).unwrap())
+        .unwrap();
+    let mut copy = private_storage::open_new_file(&misplaced.manifest_path()).unwrap();
+    copy.write_all(&ready_manifest).unwrap();
+    copy.sync_all().unwrap();
 
     let mut sessions = Vec::new();
+    let mut misplaced_builds = Vec::new();
     let mut unreadable = Vec::new();
     root.visit_session_records(|record| match record {
         SessionRecord::Session(session) => sessions.push(session.key.session_id().to_string()),
+        SessionRecord::Misplaced { path, manifest } => {
+            misplaced_builds.push((path, manifest.common().host_build_version.clone()));
+        }
         SessionRecord::Unreadable(path) => unreadable.push(path),
     })
     .unwrap();
@@ -1104,6 +1121,10 @@ fn session_records_include_starting_sessions_and_name_unreadable_manifests() {
     assert_eq!(
         sessions,
         ["session_exited", "session_ready", "session_starting"]
+    );
+    assert_eq!(
+        misplaced_builds,
+        [(misplaced.path().to_path_buf(), "build-v1".to_string())]
     );
     assert_eq!(unreadable, [damaged.path().to_path_buf()]);
     // The ordinary listing keeps its meaning: no Starting session, no debris.

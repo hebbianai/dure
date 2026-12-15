@@ -8,15 +8,19 @@
 //! - a session in Hmux's own listing names it: a live Host (Starting, Ready or
 //!   Exited), a durable Ready receipt whose Host is gone (its rehost runs that
 //!   build's hooks), or a Host whose liveness cannot be told;
-//! - an install placed or verified it within the last hour, because another
-//!   computer starts its sessions from its build right after its install;
-//! - it is one of the `--retain` most recently installed others, within the
-//!   version and byte budgets.
+//! - its folder is dated within the last hour: `scripts/install-hmux.sh`
+//!   touches the folder of every build it installs or verifies, because
+//!   another computer starts its sessions from its build right after its
+//!   install (the desktop app does not date the folders it reuses);
+//! - it is one of the `--retain` others with the newest folder dates, within
+//!   the version and byte budgets.
 //!
 //! Every other build is renamed out of `versions/` and then deleted, so a
 //! removal that stops halfway never leaves a broken tree under a build id the
-//! installer would refuse to replace. Nothing is removed when a session record
-//! cannot be read: it may be a newer build's session.
+//! installer would refuse to replace. Nothing is removed while any place the
+//! census reads cannot be read (a damaged or newer record, a folder that fails
+//! the private-storage checks, a root behind a link that does not resolve): it
+//! may hold a newer build's session.
 
 use clap::{Args, Subcommand};
 use hmux_client::{
@@ -59,13 +63,13 @@ pub(crate) struct PruneArgs {
     #[arg(long, value_name = "PATH")]
     install_root: Option<PathBuf>,
 
-    /// The caller holds <install root>/.mutation-lock already, as the
-    /// installer does while it runs this.
+    /// Do not take <install root>/.mutation-lock: the caller holds it, as the
+    /// installer does while it runs this. Only checked to exist.
     #[arg(long, requires = "apply")]
     lock_held: bool,
 
-    /// How many otherwise unused builds stay, the most recently installed
-    /// first.
+    /// How many otherwise unused builds stay, newest folder date first. Every
+    /// install refreshes the date of the build it installs or verifies.
     #[arg(long, value_name = "N", default_value_t = DEFAULT_RETAIN)]
     retain: usize,
 
@@ -90,9 +94,10 @@ pub(crate) fn execute(
         max_bytes: args.max_bytes,
         recent_install: RECENT_INSTALL,
     };
+    let discovery_roots: Vec<&Path> = catalog.discovery_paths().collect();
     let Some(store) = Store::open(&install_root(args.install_root)?)? else {
         // No store: nothing is installed, so there is nothing to prune.
-        return print_report(&Report::empty(&policy, args.apply), json);
+        return print_report(&Report::empty(&policy, discovery_roots, args.apply), json);
     };
     let census = || session_keeps(catalog);
     let (plan, removed) = if args.apply {
@@ -102,7 +107,7 @@ pub(crate) fn execute(
         } else {
             Some(MutationLock::acquire(&store)?)
         };
-        store.finish_interrupted_removals()?;
+        store.finish_interrupted_removals();
         let plan = plan_prune(&store, &census()?, &policy, SystemTime::now())?;
         let removed = remove_unused(&store, &plan, census)?;
         (plan, Some(removed))
@@ -112,7 +117,10 @@ pub(crate) fn execute(
             None,
         )
     };
-    print_report(&Report::new(&store.root, &policy, &plan, removed), json)
+    print_report(
+        &Report::new(&store.root, &policy, discovery_roots, &plan, removed),
+        json,
+    )
 }
 
 fn print_report(report: &Report<'_>, json: bool) -> Result<(), Box<dyn Error>> {
@@ -250,18 +258,19 @@ fn session_keeps(catalog: &LocalSessionCatalog) -> Result<SessionKeeps, Box<dyn 
     let mut unreadable = Vec::new();
     let mut refused = None;
     catalog.visit_session_records(|record| {
-        let session = match record {
-            SessionRecord::Session(session) => session,
+        let manifest = match &record {
+            SessionRecord::Session(session) => &session.manifest,
+            SessionRecord::Misplaced { manifest, .. } => manifest.as_ref(),
             SessionRecord::Unreadable(path) => {
-                unreadable.push(path);
+                unreadable.push(path.clone());
                 return;
             }
         };
         if refused.is_some() {
             return;
         }
-        let common = session.manifest.common();
-        let ready = matches!(session.manifest, DiscoveryManifest::Ready(_));
+        let common = manifest.common();
+        let ready = matches!(manifest, DiscoveryManifest::Ready(_));
         let host = host_process(&ProcessDescriptor {
             process_id: common.host_process.process_id,
             start_marker: common.host_process.start_marker.clone(),
@@ -275,7 +284,7 @@ fn session_keeps(catalog: &LocalSessionCatalog) -> Result<SessionKeeps, Box<dyn 
     }
     if let Some(first) = unreadable.first() {
         return Err(PruneError::new(format!(
-            "{} session record(s) cannot be read, so the builds they use are unknown and nothing was removed (first: {})",
+            "{} session record(s) cannot be read, so the builds they use are unknown and nothing more was removed (first: {})",
             unreadable.len(),
             first.display()
         ))
@@ -438,24 +447,23 @@ impl Store {
     }
 
     /// Delete what an earlier prune took out of `versions/` but did not finish
-    /// deleting. Only this command makes these folders, under the lock.
-    fn finish_interrupted_removals(&self) -> Result<(), PruneError> {
-        let entries =
-            fs::read_dir(&self.root).map_err(|error| PruneError::io("read", &self.root, error))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| PruneError::io("read", &self.root, error))?;
+    /// deleting. Only this command makes these folders, under the lock. This is
+    /// best effort: they are no longer builds, so one that cannot be deleted
+    /// now is tried again by the next prune and never stops this one.
+    fn finish_interrupted_removals(&self) {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        for entry in entries.flatten() {
             let is_removal = entry
                 .file_name()
                 .to_str()
                 .is_some_and(|name| name.starts_with(REMOVAL_PREFIX));
             let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
             if is_removal && is_directory {
-                let path = entry.path();
-                fs::remove_dir_all(&path)
-                    .map_err(|error| PruneError::io("delete", &path, error))?;
+                let _ = fs::remove_dir_all(entry.path());
             }
         }
-        Ok(())
     }
 }
 
@@ -597,47 +605,81 @@ fn plan_prune(
     })
 }
 
-/// Remove every build the plan keeps nothing for, checking again right before
-/// each one that no link or session has started to use it.
+/// Remove every build the plan keeps nothing for. One more census right before
+/// the batch, and the links before each build, catch anything that started to
+/// use one since the plan; such a build stays. A census per build would hold
+/// the lock, which the desktop app does not wait for, far longer.
 fn remove_unused(
     store: &Store,
     plan: &Plan,
-    mut census: impl FnMut() -> Result<SessionKeeps, Box<dyn Error>>,
+    census: impl FnOnce() -> Result<SessionKeeps, Box<dyn Error>>,
 ) -> Result<Vec<String>, Box<dyn Error>> {
-    let mut removed = Vec::new();
-    for build in plan.removals() {
-        let build_id = build.build_id.as_str();
-        let current = store.linked_build("current")?;
-        let previous = store.linked_build("previous")?;
-        if current.as_deref() == Some(build_id)
-            || previous.as_deref() == Some(build_id)
-            || census()?.keeps(build_id)
-        {
-            return Err(PruneError::new(format!(
-                "stopped before removing Hmux build {build_id}: it came into use while pruning"
-            ))
-            .into());
-        }
-        let path = store.versions.join(build_id);
-        let metadata =
-            fs::symlink_metadata(&path).map_err(|error| PruneError::io("inspect", &path, error))?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(
-                PruneError::new(format!("{} is not a build folder", path.display())).into(),
-            );
-        }
-        store.verify_install_metadata(build_id)?;
-        let removal = store.root.join(format!("{REMOVAL_PREFIX}{build_id}"));
-        fs::rename(&path, &removal).map_err(|error| PruneError::io("move", &path, error))?;
-        removed.push(build_id.to_owned());
-        fs::remove_dir_all(&removal).map_err(|error| {
-            PruneError::new(format!(
-                "Hmux build {build_id} left the store, but deleting {} failed: {error}; the next prune finishes it",
-                removal.display()
-            ))
-        })?;
+    let candidates: Vec<&str> = plan
+        .removals()
+        .map(|build| build.build_id.as_str())
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(removed)
+    let sessions = census()?;
+    if store.versions_directory()?.is_none() {
+        return Err(PruneError::new(format!("{} is gone", store.versions.display())).into());
+    }
+    let mut taken = Vec::new();
+    let mut failure = None;
+    for build_id in candidates {
+        match take_out(store, &sessions, build_id) {
+            Ok(Some(removal)) => taken.push((build_id, removal)),
+            Ok(None) => {}
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    // Out of `versions/` they are no longer builds. A folder that cannot be
+    // deleted now is finished by the next prune.
+    let removed = taken
+        .into_iter()
+        .map(|(build_id, removal)| {
+            let _ = fs::remove_dir_all(removal);
+            build_id.to_owned()
+        })
+        .collect();
+    match failure {
+        Some(error) => Err(error.into()),
+        None => Ok(removed),
+    }
+}
+
+/// Move one unused build out of `versions/`, or leave it when a link or a
+/// session has started to use it.
+fn take_out(
+    store: &Store,
+    sessions: &SessionKeeps,
+    build_id: &str,
+) -> Result<Option<PathBuf>, PruneError> {
+    let current = store.linked_build("current")?;
+    let previous = store.linked_build("previous")?;
+    if current.as_deref() == Some(build_id)
+        || previous.as_deref() == Some(build_id)
+        || sessions.keeps(build_id)
+    {
+        return Ok(None);
+    }
+    let path = store.versions.join(build_id);
+    let metadata =
+        fs::symlink_metadata(&path).map_err(|error| PruneError::io("inspect", &path, error))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(PruneError::new(format!(
+            "{} is not a build folder",
+            path.display()
+        )));
+    }
+    store.verify_install_metadata(build_id)?;
+    let removal = store.root.join(format!("{REMOVAL_PREFIX}{build_id}"));
+    fs::rename(&path, &removal).map_err(|error| PruneError::io("move", &path, error))?;
+    Ok(Some(removal))
 }
 
 struct MutationLock(PathBuf);
@@ -683,6 +725,7 @@ struct Report<'a> {
     mode: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     install_root: Option<&'a Path>,
+    discovery_roots: Vec<&'a Path>,
     retain: usize,
     max_versions: usize,
     max_bytes: u64,
@@ -699,28 +742,36 @@ struct Report<'a> {
 }
 
 impl<'a> Report<'a> {
-    fn empty(policy: &Policy, apply: bool) -> Report<'static> {
+    fn empty(policy: &Policy, discovery_roots: Vec<&'a Path>, apply: bool) -> Self {
         static NOTHING: Plan = Plan {
             current: None,
             previous: None,
             builds: Vec::new(),
             budget_unmet: false,
         };
-        Report::build(None, policy, &NOTHING, apply.then(Vec::new))
+        Self::build(
+            None,
+            policy,
+            discovery_roots,
+            &NOTHING,
+            apply.then(Vec::new),
+        )
     }
 
     fn new(
         install_root: &'a Path,
         policy: &Policy,
+        discovery_roots: Vec<&'a Path>,
         plan: &'a Plan,
         removed: Option<Vec<String>>,
     ) -> Self {
-        Self::build(Some(install_root), policy, plan, removed)
+        Self::build(Some(install_root), policy, discovery_roots, plan, removed)
     }
 
     fn build(
         install_root: Option<&'a Path>,
         policy: &Policy,
+        discovery_roots: Vec<&'a Path>,
         plan: &'a Plan,
         removed: Option<Vec<String>>,
     ) -> Self {
@@ -739,6 +790,7 @@ impl<'a> Report<'a> {
                 "dry_run"
             },
             install_root,
+            discovery_roots,
             retain: policy.retain,
             max_versions: policy.max_versions,
             max_bytes: policy.max_bytes,
@@ -786,6 +838,12 @@ impl<'a> Report<'a> {
             install_root.display(),
             human_bytes(self.installed_bytes)
         )];
+        let roots: Vec<String> = self
+            .discovery_roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect();
+        lines.push(format!("Sessions read from {}.", roots.join(", ")));
         for build in &self.kept {
             let reasons: Vec<&str> = build.reasons.iter().map(|reason| reason.label()).collect();
             lines.push(format!(
