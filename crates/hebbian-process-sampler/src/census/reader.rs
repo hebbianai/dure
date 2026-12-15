@@ -32,9 +32,14 @@ pub(super) struct Read {
     pub(super) pid: u32,
     pub(super) start_time: Option<u64>,
     pub(super) command: String,
+    /// Shown by name because its read is stuck, not because it can't be read.
+    pub(super) stuck: bool,
 }
 
 enum Progress {
+    /// About to read: sent first, so that no read starts for a request that
+    /// has stopped waiting.
+    Reading,
     Read(Read),
     Done,
 }
@@ -97,6 +102,7 @@ impl CommandReader {
                         pid,
                         start_time: unread.start_time,
                         command: unread.shown_without_command_line(),
+                        stuck: true,
                     });
                 } else {
                     to_read.push((pid, unread));
@@ -125,10 +131,12 @@ impl CommandReader {
             return results;
         }
         loop {
+            // Often enough that a read is called stuck soon after it is.
             let wait = deadline
                 .saturating_duration_since(Instant::now())
-                .min(self.stuck_after);
+                .min(self.stuck_after / 4);
             match updates.recv_timeout(wait) {
+                Ok(Progress::Reading) => {}
                 Ok(Progress::Read(read)) => results.push(read),
                 Ok(Progress::Done) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {
@@ -184,6 +192,9 @@ impl CommandReader {
                 // It ends once no request can send it another batch.
                 for batch in incoming {
                     for (pid, unread) in batch.processes {
+                        if batch.progress.send(Progress::Reading).is_err() {
+                            break;
+                        }
                         lock(&state)
                             .reading
                             .insert(reader, (pid, unread.start_time, Instant::now()));
@@ -202,6 +213,7 @@ impl CommandReader {
                             pid,
                             start_time: unread.start_time,
                             command,
+                            stuck: false,
                         };
                         if batch.progress.send(Progress::Read(read)).is_err() {
                             break;

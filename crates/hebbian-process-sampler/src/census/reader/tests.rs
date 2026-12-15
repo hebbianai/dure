@@ -159,6 +159,32 @@ fn a_batch_queued_behind_a_stuck_read_is_read_by_the_next_reader() {
     assert!(first.join().unwrap().is_empty());
     let read = reader.read(vec![(5, unread(50, "five"))], soon());
     assert_eq!(commands(&read), [(5, "/usr/bin/tool-5")]);
+    // Once the stuck read returns, the reader left waiting starts no read
+    // for the batch nobody waits for any more.
+    let deadline = Instant::now() + STUCK * 2;
+    while !reader.lock().stuck.is_empty() {
+        assert!(Instant::now() < deadline, "the stuck read never returned");
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_stuck_first_read_is_called_stuck_soon_after_the_bound() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let reader = reader(|_| STUCK, Arc::clone(&reads));
+    let started = Instant::now();
+    let read = reader.read(vec![(2, unread(20, "nfs-tool"))], soon());
+    assert!(read.is_empty());
+    assert!(
+        started.elapsed() < STUCK_AFTER_HERE * 2,
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(reader.lock().stuck.values().any(|stuck| stuck.0 == 2));
+    let read = reader.read(vec![(2, unread(20, "nfs-tool"))], soon());
+    assert!(read[0].stuck);
 }
 
 #[test]
