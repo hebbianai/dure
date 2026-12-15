@@ -12,7 +12,6 @@ import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCre
 import type { AccountProfile, Agent, Provider, SshHostConfig } from "@/types";
 
 export interface AgentRuntimeCredentialPreparationInput {
-	agentId: string;
 	provider: Provider;
 	backendProfileId: string;
 	account?: AccountProfile;
@@ -42,7 +41,6 @@ export interface AgentRuntimeCredentialAction {
 }
 
 export interface AgentRuntimeCredentialActionContext {
-	readonly agentId: string;
 	readonly backendProfileId: string;
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
 	readonly action: AgentRuntimeCredentialAction;
@@ -142,7 +140,6 @@ export function createAgentRuntimeCredentialPreparation(
  * workspace come from the typed projection, while local/SSH routing comes
  * only from the observed route authority. */
 export function resolveAgentRuntimeCredentialPreparation({
-	agentId,
 	backendProfileId,
 	routeAuthority,
 	action,
@@ -178,7 +175,6 @@ export function resolveAgentRuntimeCredentialPreparation({
 			routeFailure,
 		);
 		return createAgentRuntimeCredentialPreparation({
-			agentId,
 			provider,
 			backendProfileId,
 			account,
@@ -186,7 +182,6 @@ export function resolveAgentRuntimeCredentialPreparation({
 		});
 	}
 	return createAgentRuntimeCredentialPreparation({
-		agentId,
 		provider,
 		backendProfileId,
 		account,

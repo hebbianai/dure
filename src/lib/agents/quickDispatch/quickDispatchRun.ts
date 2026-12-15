@@ -15,7 +15,7 @@ import {
 	shouldRetryCanonicalAddAgentAction,
 	supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
-import { runRemoteQuickDispatch } from "./quickDispatchRemote";
+import { quickDispatchAgentId, runRemoteQuickDispatch } from "./quickDispatchRemote";
 import { quickDispatchRemoteTarget, sameQuickDispatchRemoteTarget } from "./quickDispatchDefaults";
 import { gitExec } from "@/lib/scm/history/git";
 import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
@@ -120,7 +120,8 @@ export interface QuickDispatchRunDependencies {
 	runCanonical: (
 		input: CanonicalAddAgentRunPolicy,
 		paneTarget: CanonicalRunPaneTarget | null,
-	) => Promise<CanonicalAddAgentPresentationResult>;
+	) => Promise<CanonicalAddAgentPresentationResult | null>;
+	/** For an SSH Host without a backend, where the app starts the agent. */
 	runRemote: typeof runRemoteQuickDispatch;
 	/** Live stage reporting for the launcher's progress pill. Best-effort
 	 *  presentation only — the pipeline guards every call, so a throwing
@@ -383,11 +384,18 @@ export async function runQuickDispatch(
 		// through to the journaled failure below — a spawn that fails every
 		// time must end as a visible failure, never a forever-pending row.
 		let spawnedAgentId: string | undefined;
+		// An agent the app began before its Host had a backend stays the app's.
+		const begunByApp = deps
+			.readState()
+			.agents.some(({ id }) => id === quickDispatchAgentId(intent.intentId));
 		for (let attempt = 1; ; attempt += 1) {
 			try {
-				spawnedAgentId = project.kind === "ssh"
-					? (await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)).id
-					: (await deps.runCanonical(runPolicy, paneTarget))?.run?.agentId;
+				const presented = begunByApp
+					? null
+					: await deps.runCanonical(runPolicy, paneTarget);
+				spawnedAgentId = presented
+					? presented.run?.agentId
+					: (await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)).id;
 				break;
 			} catch (cause) {
 				if (

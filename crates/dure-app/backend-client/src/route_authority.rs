@@ -223,15 +223,16 @@ fn ssh_reference_identity(references: Option<&SshReferences>) -> Value {
     }
 }
 
-fn target_for(selected: &SelectedProfile) -> DureBackendPresentationTargetV1 {
-    match &selected.profile.transport {
+/// The computer `profile`'s backend runs on, as the app's windows name it.
+pub fn target_for(profile: &BackendProfile) -> DureBackendPresentationTargetV1 {
+    match &profile.transport {
         ProfileTransport::Local { .. } => DureBackendPresentationTargetV1::Local {
             host_id: "local".into(),
         },
         ProfileTransport::Ssh {
             host, port, user, ..
         } => DureBackendPresentationTargetV1::Ssh {
-            host_id: selected.profile.id.clone(),
+            host_id: profile.id.clone(),
             remote: DureBackendSshCoordinatesV1 {
                 host: host.clone(),
                 port: *port,
@@ -260,7 +261,7 @@ pub fn authority_for(selected: &SelectedProfile) -> DureBackendRouteAuthorityV1 
             id: selected.profile.expected.backend_id.clone(),
             generation: selected.profile.expected.generation.clone(),
         },
-        target: target_for(selected),
+        target: target_for(&selected.profile),
     }
 }
 

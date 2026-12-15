@@ -20,7 +20,10 @@ import { type AgentRunPresentationWorktree, projectAgentRunWorkspace } from "@/l
 import { t } from "@/lib/i18n";
 import { providerInstallCommand, providerInstallExecutionCommand } from "@/lib/agents/providerInstallCommand";
 import { createAgentRunBackendFixture } from "@/test/dureAgentRunFixtures";
-import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import {
+	testDureBackendProfile,
+	testDureBackendRouteAuthority,
+} from "@/test/dureBackendRouteFixtures";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -48,6 +51,7 @@ const mocks = vi.hoisted(() => ({
 	ensureProjectForPath: vi.fn(),
 	beginManagedRuntimeEnsure: vi.fn(),
 	prepareRemoteAccountLogin: vi.fn(),
+	preflightRemoteAccountLaunch: vi.fn(),
 	registeredAccountSync: vi.fn(),
 }));
 
@@ -119,6 +123,7 @@ vi.mock("@/lib/sessions/launch/managedRuntimeEnsure", () => ({
 vi.mock("@/lib/agents/remoteAccountOverlay", async (original) => ({
 	...(await original<object>()),
 	prepareRemoteAccountLogin: mocks.prepareRemoteAccountLogin,
+	preflightRemoteAccountLaunch: mocks.preflightRemoteAccountLaunch,
 }));
 vi.mock("@/lib/agents/agentInstalls", async (original) => ({
 	...(await original<typeof import("@/lib/agents/agentInstalls")>()),
@@ -309,6 +314,10 @@ beforeEach(() => {
 		};
 		if (command === "git_exec") {
 			return { stdout: `${"d".repeat(40)}\n`, stderr: "", code: 0 };
+		}
+		// No SSH Host has a backend unless a test gives one.
+		if (command === "dure_backend_profiles") {
+			return { schemaVersion: 1, profiles: [] };
 		}
 		if (command === "dure_backend_route_assert") {
 			return defaultBackend.invokeCommand(
@@ -851,6 +860,140 @@ describe("managed runtime creation", () => {
 		})));
 		await screen.findByText("cd: /srv/repo: No such file or directory");
 		expect(screen.queryByText(t("agents.add.installationGuide"))).toBeNull();
+	});
+});
+
+describe("an SSH Host with a Dure backend", () => {
+	const host: SshHostConfig = {
+		id: "host-backend", name: "Build box", host: "backend.example.test",
+		port: 22, user: "dure", auth: "auto",
+	};
+	const project: Project = {
+		...repo, id: "remote-repo", kind: "ssh", sshHostId: host.id, path: "/srv/repo",
+	};
+	let spawn: (operation: string) => unknown;
+	let overlay: () => Promise<unknown>;
+	let requests: Array<{ operation: string; route: unknown; body: Record<string, unknown> }>;
+
+	beforeEach(() => {
+		requests = [];
+		spawn = () => undefined;
+		overlay = async () => ({});
+		const hostBackend = createAgentRunBackendFixture({ projectId: repo.id, profileId: "build" });
+		const localInvoke = invokeMock.getMockImplementation()!;
+		invokeMock.mockImplementation(async (command, args) => {
+			const request = args as { operation?: string; route?: { profileId?: string; authority?: { profileId: string } }; body?: Record<string, unknown> };
+			if (command === "dure_backend_profiles") {
+				return { schemaVersion: 1, profiles: [testDureBackendProfile("build", "ssh")] };
+			}
+			if (command === "ssh_exec_once") {
+				return { stdout: `${"e".repeat(40)}\n`, stderr: "", code: 0 };
+			}
+			const profile = request?.route?.profileId ?? request?.route?.authority?.profileId;
+			if (command === "dure_backend_route_assert" && profile === "build") {
+				return hostBackend.invokeCommand(command, args as never);
+			}
+			if (command === "dure_backend_request" && request.operation?.startsWith("agent_spawn.")) {
+				requests.push(request as never);
+				const answer = await spawn(request.operation);
+				return answer ?? hostBackend.invokeCommand(command, args as never);
+			}
+			if (request?.operation === "provider_credential_profile.register") {
+				const local = await localInvoke(command, args) as object;
+				return { ...local, routeAuthority: testDureBackendRouteAuthority("dure-local", "generation-1", "build") };
+			}
+			return localInvoke(command, args);
+		});
+		mocks.preflightRemoteAccountLaunch.mockImplementation(() => overlay());
+		mocks.ensureProjectForPath.mockResolvedValue(project);
+		mocks.listRemoteDir.mockResolvedValue([{ name: "pnpm-lock.yaml", isDir: false }]);
+		useStore.setState({ projects: [project], sshHosts: [host], agents: [], activeAccounts: {} });
+	});
+
+	it("starts the agent there, with setup off so that Chat stays possible", async () => {
+		const onClose = vi.fn();
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+		await waitForSubmitEnabled();
+		await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("dure_backend_profiles"));
+		await act(async () => { fireEvent.click(submitButton()); });
+
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		const preview = requests.find(({ operation }) => operation === "agent_spawn.preview")!;
+		expect(preview.route).toMatchObject({ kind: "exact", authority: { profileId: "build" } });
+		expect(preview.body).toMatchObject({ projectPath: project.path });
+		expect(preview.body).not.toHaveProperty("setupCommand");
+		expect(addAgent).not.toHaveBeenCalled();
+		expect(mocks.beginManagedRuntimeEnsure).not.toHaveBeenCalled();
+	});
+
+	it("says that the Host's backend can't be reached and starts nothing beside it", async () => {
+		spawn = () => {
+			throw { code: "backend_transport_ssh_failed", message: "ssh: exit 255" };
+		};
+		const onClose = vi.fn();
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+		await waitForSubmitEnabled();
+		fireEvent.click(submitButton());
+
+		await screen.findByText(t("agents.hostBackend.unreachable", { host: host.name }));
+		expect(onClose).not.toHaveBeenCalled();
+		expect(addAgent).not.toHaveBeenCalled();
+	});
+
+	it("offers to sign a chosen account in on the Host, with nothing started yet", async () => {
+		overlay = async () => {
+			throw new Error("remote_credential_unavailable: remote profile has no credential");
+		};
+		mocks.prepareRemoteAccountLogin.mockResolvedValue("remote-login-command");
+		useStore.setState({ activeAccounts: { codex: codexWork.id } });
+		const onClose = vi.fn();
+		renderBody({ initialHostId: host.id, initialProvider: "codex", onClose });
+		await waitForSubmitEnabled();
+		fireEvent.click(submitButton());
+
+		await screen.findByText(t("agents.add.hostLoginRequired", { account: codexWork.name, host: host.name }));
+		fireEvent.click(screen.getByRole("button", { name: t("agents.account.loginOnHost") }));
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		expect(mocks.prepareRemoteAccountLogin).toHaveBeenCalledWith(host, project.path, codexWork);
+		expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			expect.objectContaining({ kind: "ssh", hostId: host.id, cwd: project.path, commandLine: "remote-login-command" }),
+		);
+		expect(addAgent).not.toHaveBeenCalled();
+		expect(requests).toEqual([]);
+	});
+
+	it("installs a CLI that backend misses on the Host, in a pane the closed dialog leaves usable", async () => {
+		const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+		spawn = (operation) => {
+			if (operation === "agent_spawn.preview") return undefined;
+			throw {
+				code: "agent_spawn_provider_unavailable",
+				message: "Provider executable not found.",
+				details: { reasonCode: "provider_executable_not_found", disposition: "terminal" },
+			};
+		};
+		const onClose = vi.fn();
+		try {
+			renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+			await waitForSubmitEnabled();
+			fireEvent.click(submitButton());
+			fireEvent.click(await screen.findByText(t("agents.add.installationGuide")));
+			screen.getByText(t("agents.add.installationGuideHintHost", { host: host.name }));
+			fireEvent.click(screen.getByRole("button", { name: `Claude Code ${t("common.install")}` }));
+
+			expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(
+				expect.anything(),
+				expect.objectContaining({
+					kind: "ssh",
+					hostId: host.id,
+					commandLine: providerInstallExecutionCommand("claude", providerInstallCommand("claude", "linux")!, "linux"),
+				}),
+			);
+			expect(onClose).toHaveBeenCalledOnce();
+		} finally {
+			platform.mockRestore();
+		}
 	});
 });
 

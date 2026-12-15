@@ -224,7 +224,6 @@ export async function transitionAgentRuntime(
 			: undefined);
 	const targetCredentialPreparation = targetCredentialAction
 		? resolveAgentRuntimeCredentialPreparation({
-				agentId,
 				backendProfileId: observation.backendProfileId,
 				routeAuthority: observation.routeAuthority,
 				action: targetCredentialAction,

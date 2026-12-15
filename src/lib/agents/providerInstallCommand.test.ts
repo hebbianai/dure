@@ -37,7 +37,7 @@ describe("providerInstallGuidanceForRun", () => {
 		).toBeUndefined();
 	});
 
-	it("does not infer a local installer from missing context, a remote host, or an unsupported target", () => {
+	it("does not infer an installer from missing context, another failure, or an unsupported target", () => {
 		expect(
 			providerInstallGuidanceForRun(missing, undefined, "macos"),
 		).toBeUndefined();
@@ -63,21 +63,24 @@ describe("providerInstallGuidanceForRun", () => {
 				missing,
 				{
 					...prepared,
-					source: "ssh",
-				},
-				"macos",
-			),
-		).toBeUndefined();
-		expect(
-			providerInstallGuidanceForRun(
-				missing,
-				{
-					...prepared,
 					provider: "opencode",
 				},
 				"macos",
 			),
 		).toBeUndefined();
+	});
+
+	it("guides a start on a Host's backend to the Host's installer, not this computer's", () => {
+		expect(
+			providerInstallGuidanceForRun(
+				missing,
+				{ ...prepared, source: "ssh" },
+				"windows",
+			),
+		).toEqual({
+			provider: prepared.provider,
+			command: providerInstallCommand(prepared.provider, "linux"),
+		});
 	});
 
 	it("guides an SSH start to the Host's POSIX installer only when the Host check names that CLI as missing", () => {

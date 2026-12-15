@@ -1,3 +1,4 @@
+import type { BackendPresentationTarget } from "@/lib/cli/backendPresentationTarget";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
@@ -11,19 +12,18 @@ export function testDureBackendRouteAuthority(
 		profileId,
 		revision: `sha256:${"a".repeat(64)}`,
 		backend: { id: backendId, generation },
-		target:
-			profileId === "local"
-				? { source: "local", hostId: "local" }
-				: {
-						source: "ssh",
-						hostId: profileId,
-						remote: {
-							host: "backend.example.test",
-							port: 22,
-							user: "dure",
-						},
-					},
+		target: testTarget(profileId),
 	};
+}
+
+function testTarget(profileId: string): BackendPresentationTarget {
+	return profileId === "local"
+		? { source: "local", hostId: "local" }
+		: {
+				source: "ssh",
+				hostId: profileId,
+				remote: { host: "backend.example.test", port: 22, user: "dure" },
+			};
 }
 
 /** A profile list entry whose backend lacks nothing this app asks for. */
@@ -36,6 +36,7 @@ export function testDureBackendProfile(
 		id,
 		default: false,
 		kind,
+		target: testTarget(id),
 		missingCapabilities: [],
 		protocolSupported: true,
 		...overrides,

@@ -45,6 +45,20 @@ const hosts: SshHostConfig[] = [
 	},
 ];
 
+const A = { host: "a.example.test", port: 22, user: "dure" };
+const B = { host: "b.example.test", port: 2222, user: "dure" };
+
+function sshProfile(
+	id: string,
+	remote: { host: string; port: number; user: string },
+	overrides: Partial<DureBackendProfileSummary> = {},
+) {
+	return testDureBackendProfile(id, "ssh", {
+		target: { source: "ssh", hostId: id, remote },
+		...overrides,
+	});
+}
+
 function runtime(
 	profiles: DureBackendProfileSummary[],
 	routes: Record<string, DureBackendRouteAuthorityV1 | Error>,
@@ -61,25 +75,17 @@ function runtime(
 
 describe("SSH Host backend routes", () => {
 	it("finds the SSH profile whose transport reaches the Host", async () => {
-		const serving = route("profile-b", {
-			host: "b.example.test",
-			port: 2222,
-			user: "dure",
-		});
+		const serving = route("profile-b", B);
 		const backends = runtime(
 			[
 				testDureBackendProfile("local", "local", { default: true }),
-				testDureBackendProfile("profile-a", "ssh"),
-				testDureBackendProfile("profile-b", "ssh"),
-				testDureBackendProfile("profile-broken", "ssh"),
+				sshProfile("profile-a", A),
+				sshProfile("profile-b", B),
+				sshProfile("profile-broken", { ...A, user: "other" }),
 			],
 			{
 				local: route("local"),
-				"profile-a": route("profile-a", {
-					host: "a.example.test",
-					port: 22,
-					user: "dure",
-				}),
+				"profile-a": route("profile-a", A),
 				"profile-b": serving,
 				"profile-broken": new Error("backend_transport_profile_invalid"),
 			},
@@ -88,27 +94,19 @@ describe("SSH Host backend routes", () => {
 		await expect(
 			resolveSshHostDureBackendRouteAuthority("host-b", hosts, backends),
 		).resolves.toEqual(serving);
-		// Only SSH profiles are asked for a route.
-		expect(backends.resolve).not.toHaveBeenCalledWith("local");
+		// Only the profile that serves the Host is asked for its route.
+		expect(backends.resolve.mock.calls).toEqual([["profile-b"]]);
 	});
 
 	it("finds nothing for an unserved Host or a Host two profiles reach", async () => {
 		const twoForA = runtime(
 			[
-				testDureBackendProfile("profile-a", "ssh", { default: true }),
-				testDureBackendProfile("profile-a2", "ssh"),
+				sshProfile("profile-a", A, { default: true }),
+				sshProfile("profile-a2", A),
 			],
 			{
-				"profile-a": route("profile-a", {
-					host: "a.example.test",
-					port: 22,
-					user: "dure",
-				}),
-				"profile-a2": route("profile-a2", {
-					host: "a.example.test",
-					port: 22,
-					user: "dure",
-				}),
+				"profile-a": route("profile-a", A),
+				"profile-a2": route("profile-a2", A),
 			},
 		);
 
@@ -119,6 +117,44 @@ describe("SSH Host backend routes", () => {
 			resolveSshHostDureBackendRouteAuthority("host-a", hosts, twoForA),
 		).resolves.toBeUndefined();
 	});
+
+	it("says why the Host's backend has no route instead of finding nothing", async () => {
+		const broken = Object.assign(new Error("the pinned keys are gone"), {
+			code: "backend_transport_reference_unavailable",
+		});
+		const backends = runtime([sshProfile("profile-b", B)], {
+			"profile-b": broken,
+		});
+
+		await expect(
+			resolveSshHostDureBackendRouteAuthority("host-b", hosts, backends),
+		).rejects.toBe(broken);
+	});
+
+	it("finds nothing on a computer that has no profile catalog yet", async () => {
+		const backends = {
+			...runtime([], {}),
+			profiles: async () => {
+				throw { code: "backend_transport_profile_unavailable", message: "gone" };
+			},
+		};
+		await expect(
+			resolveSshHostDureBackendRouteAuthority("host-b", hosts, backends),
+		).resolves.toBeUndefined();
+
+		const unreadable = {
+			code: "backend_transport_profile_invalid",
+			message: "the backend profile catalog is invalid",
+		};
+		await expect(
+			resolveSshHostDureBackendRouteAuthority("host-b", hosts, {
+				...backends,
+				profiles: async () => {
+					throw unreadable;
+				},
+			}),
+		).rejects.toBe(unreadable);
+	});
 });
 
 describe("listDureBackendProfiles", () => {
@@ -126,6 +162,7 @@ describe("listDureBackendProfiles", () => {
 		id: "build-vm",
 		default: false,
 		kind: "ssh",
+		target: { source: "ssh", hostId: "build-vm", remote: B },
 		missingCapabilities: ["agent_manager.v1"],
 		protocolSupported: true,
 	};
@@ -161,6 +198,8 @@ describe("listDureBackendProfiles", () => {
 			{ ...entry, missingCapabilities: undefined },
 			{ ...entry, missingCapabilities: [""] },
 			{ ...entry, protocolSupported: "yes" },
+			{ ...entry, target: undefined },
+			{ ...entry, target: { source: "local", hostId: "local" } },
 		]) {
 			vi.mocked(invoke).mockResolvedValueOnce({
 				schemaVersion: 1,

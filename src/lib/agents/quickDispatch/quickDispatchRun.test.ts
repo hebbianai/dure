@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "@/types";
 import { supportsCanonicalAddAgentRun } from "@/lib/agents/addAgentCanonicalRun";
+import { quickDispatchAgentId } from "@/lib/agents/quickDispatch/quickDispatchRemote";
 import type { QuickDispatchIntentV1 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import { MAX_QUICK_DISPATCH_PROMPT_BYTES } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
 import type { QuickDispatchRunDependencies } from "@/lib/agents/quickDispatch/quickDispatchRun";
@@ -799,10 +800,11 @@ describe("SSH dispatch pipeline", () => {
  const remoteTarget = { hostId: host.id, path: remote.path, host: host.host, user: host.user, port: host.port, registrationGeneration: null, sshConfigAlias: null };
  it.each([false, true])("dispatches on SSH with all choices (worktree=%s)", async (useWorktree) => {
   const deps = makeDeps();
+  // The Host has no backend.
+  deps.runCanonical.mockResolvedValue(null);
   deps.readState = () => ({ projects: [remote], agents: [], accounts: [codexWork], sshHosts: [host], uiPrefs: { defaultAgentPane: "terminal" } });
   await runQuickDispatch({ ...intent, providerId: "codex", accountId: codexWork.id, permissionOverride: "auto_edit", useWorktree, remoteTarget }, deps as never);
   expect(deps.fail).not.toHaveBeenCalled();
-  expect(deps.runCanonical).not.toHaveBeenCalled();
   expect(deps.runRemote).toHaveBeenCalledWith(expect.objectContaining({ project: remote, provider: "codex", model: "opus", effort: "xhigh", accountId: codexWork.id, permissionOverride: "auto_edit", useWorktree, prompt: expect.stringContaining("/att/1.png") }), expect.anything(), remoteTarget);
   expect(deps.suggestName).not.toHaveBeenCalled();
   if (useWorktree) {
@@ -820,5 +822,30 @@ describe("SSH dispatch pipeline", () => {
    expect(deps.runRemote).not.toHaveBeenCalled();
    expect(deps.runCanonical).not.toHaveBeenCalled();
   }
+ });
+ it("starts through the Host's backend when it has one, and never beside it", async () => {
+  const deps = makeDeps();
+  deps.runCanonical.mockResolvedValue({ run: { agentId: "agent-host" }, disposition: "pane" });
+  deps.readState = () => ({ projects: [remote], agents: [], accounts: [], sshHosts: [host] });
+  await runQuickDispatch({ ...intent, remoteTarget }, deps as never);
+  expect(deps.runCanonical).toHaveBeenCalledWith(expect.objectContaining({ project: remote }), expect.anything());
+  expect(deps.complete).toHaveBeenCalledWith(intent.intentId);
+
+  const unreachable = makeDeps();
+  unreachable.runCanonical.mockRejectedValue(Object.assign(new Error("can't be reached"), { code: "backend_transport_ssh_failed" }));
+  unreachable.readState = deps.readState;
+  await runQuickDispatch({ ...intent, remoteTarget }, unreachable as never);
+  expect(unreachable.fail).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({ code: "backend_transport_ssh_failed" }));
+
+  expect(deps.runRemote).not.toHaveBeenCalled();
+  expect(unreachable.runRemote).not.toHaveBeenCalled();
+ });
+ it("finishes an agent the app had begun, even when the Host has a backend by now", async () => {
+  const deps = makeDeps();
+  const begun = { id: quickDispatchAgentId(intent.intentId), projectId: remote.id, name: "begun" };
+  deps.readState = () => ({ projects: [remote], agents: [begun], accounts: [], sshHosts: [host] }) as never;
+  await runQuickDispatch({ ...intent, remoteTarget }, deps as never);
+  expect(deps.runCanonical).not.toHaveBeenCalled();
+  expect(deps.runRemote).toHaveBeenCalledOnce();
  });
 });

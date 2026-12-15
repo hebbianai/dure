@@ -33,6 +33,7 @@ import { providerSupportsAccountProfiles } from "@/lib/agents/providerCredential
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
+import { useHostRunsBackend } from "./useHostRunsBackend";
 
 /** gh 인증이 준비되지 않았을 때 Github 탭에 띄울 안내. 번역은 여기서 건다 —
  *  gh.ts는 키만 주고 완성된 문장을 만들지 않는다(기본 언어가 영어다). */
@@ -102,16 +103,17 @@ export function useAddAgentForm(
   if (!visibleProviders.includes(provider)) {
     chooseProvider(resolveDefaultProvider(preferredProvider, availableProviders));
   }
-  const [runSetup, setRunSetup] = useState(
-    () => initialHostId !== null || !supportsStructuredChat(resolvedInitialProvider),
-  );
+  // Setup needs a terminal, so it starts off where the agent can open as Chat:
+  // a backend runs it and its provider has Chat.
+  const opensAsChat = useHostRunsBackend(hostId) && supportsStructuredChat(provider);
+  const [runSetup, setRunSetup] = useState(!opensAsChat);
   const [ghState, setGhState] = useState<GhAuthState | null>(null);
   const [ghItems, setGhItems] = useState<GhWorkItem[]>([]);
   const [setupCommand, setSetupCommand] = useState<string | null>(null);
 
   useEffect(() => {
-    setRunSetup(hostId !== null || !supportsStructuredChat(provider));
-  }, [hostId, provider]);
+    setRunSetup(!opensAsChat);
+  }, [hostId, provider, opensAsChat]);
 
   const hosts = useMemo(() => hostOptions(projects, sshHosts), [projects, sshHosts]);
   const hostProjects = useMemo(() => {

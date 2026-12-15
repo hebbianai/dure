@@ -97,3 +97,15 @@ export function resolveBackendPresentationSshHost(
 	}
 	return matches[0];
 }
+
+/** The registered SSH Host a backend's runs are shown on; undefined for this
+ * computer's backend. */
+export function presentationSshHostId(
+	target: BackendPresentationTarget,
+	hosts: readonly SshHostConfig[],
+	fail: PresentationTargetFailure,
+): string | undefined {
+	return target.source === "ssh"
+		? resolveBackendPresentationSshHost(target, hosts, fail).id
+		: undefined;
+}

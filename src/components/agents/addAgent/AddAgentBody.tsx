@@ -14,15 +14,10 @@ import {
   prepareCanonicalAddAgentRun,
   runPreparedCanonicalAddAgentPresenting,
   shouldRetryCanonicalAddAgentAction,
-  supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
-import {
-  isRemoteCredentialUnavailable,
-  prepareRemoteAccountLogin,
-} from "@/lib/agents/remoteAccountOverlay";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { AccountProfile, Agent, Project, Provider, SshHostConfig } from "@/types";
+import type { Agent, Project, Provider, SshHostConfig } from "@/types";
 import { PROVIDERS } from "@/types";
 import {
   openAgentPanelOnDesktop,
@@ -65,10 +60,10 @@ import {
 } from "@/lib/sessions/launch/spawnSaga";
 import { spawnFailureMessage } from "@/lib/sessions/launch/spawnFailure";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { ProviderInstallGuidance, type ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
-import { type ProviderInstallCommand, providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
-import { openProviderInstall } from "@/lib/agents/providerInstallPane";
+import type { ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
+import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
 import { HostRail } from "./HostRail";
+import { type HostLaunch, LaunchFailureHelp } from "./LaunchFailureHelp";
 import { LocationSection } from "./LocationSection";
 import { Button } from "@/components/ui/button";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
@@ -96,9 +91,6 @@ import { ProjectRepositoryNotice } from "@/components/agents/ProjectRepositoryNo
 
 interface DirectAgentCreation {
   agent: Agent;
-  host?: SshHostConfig;
-  account?: AccountProfile;
-  desktopId: string;
   resume: () => Promise<void>;
 }
 
@@ -203,11 +195,11 @@ export function AddAgentBody({
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ProviderSetupFailure | null>(null);
-  const error = failure?.cause;
   const setError = (cause: unknown, guide?: ProviderSetupFailure["guide"]) =>
     setFailure(cause == null ? null : { cause, guide });
-  const canonicalActionRef = useRef<Promise<PreparedCanonicalAddAgentRun> | null>(null);
+  const canonicalActionRef = useRef<Promise<PreparedCanonicalAddAgentRun | null> | null>(null);
   const directCreationRef = useRef<DirectAgentCreation | null>(null);
+  const hostLaunchRef = useRef<HostLaunch | null>(null);
 
   const project = form.project;
   const repository = useProjectRepository(project);
@@ -401,7 +393,7 @@ export function AddAgentBody({
     if (!project || busy || (!directCreationRef.current && !ready)) return;
     setBusy(true);
     setError(null);
-    let preparedRun: PreparedCanonicalAddAgentRun | undefined;
+    let preparedRun: PreparedCanonicalAddAgentRun | null = null;
     try {
       if (directCreationRef.current) {
         await directCreationRef.current.resume();
@@ -435,6 +427,18 @@ export function AddAgentBody({
             (account) => account.id === form.accountId,
           )
         : undefined;
+      const launchHost = sshHosts.find(
+        (host) => host.id === launchProject.sshHostId,
+      );
+      hostLaunchRef.current = launchHost
+        ? {
+            host: launchHost,
+            account: selectedAccount,
+            provider: form.provider,
+            cwd: launchProject.path,
+            desktopId: targetSpaceId,
+          }
+        : null;
       const interactionPreference =
         agentSpawnInteractionPreference(uiPrefs);
       const canonicalPolicy: CanonicalAddAgentRunPolicy = {
@@ -455,19 +459,18 @@ export function AddAgentBody({
         ...(interactionPreference ? { interactionPreference } : {}),
         actionId: crypto.randomUUID(),
       };
-      const canonicalRun = supportsCanonicalAddAgentRun(canonicalPolicy);
-      if (canonicalRun) {
-        const preparation =
-          canonicalActionRef.current ?? prepareCanonicalAddAgentRun(canonicalPolicy);
-        canonicalActionRef.current = preparation;
-        try {
-          preparedRun = await preparation;
-        } catch (cause) {
-          if (canonicalActionRef.current === preparation) {
-            canonicalActionRef.current = null;
-          }
-          throw cause;
+      const preparation =
+        canonicalActionRef.current ?? prepareCanonicalAddAgentRun(canonicalPolicy);
+      canonicalActionRef.current = preparation;
+      try {
+        preparedRun = await preparation;
+      } finally {
+        // Only a prepared Run is one to come back to.
+        if (!preparedRun && canonicalActionRef.current === preparation) {
+          canonicalActionRef.current = null;
         }
+      }
+      if (preparedRun) {
         let result: CanonicalAddAgentPresentationResult;
         try {
           result = await runPreparedCanonicalAddAgentPresenting(
@@ -600,13 +603,11 @@ export function AddAgentBody({
         cwd: agent.worktreePath,
         host: setupHost(launchProject, sshHosts),
       });
+      if (hostLaunchRef.current) hostLaunchRef.current.cwd = agent.worktreePath;
       // Keep the registered Agent and launch inputs across explicit retries.
       // Neither login nor a retry may register another pane or worktree.
       const creation: DirectAgentCreation = {
         agent,
-        host: sshHosts.find((host) => host.id === launchProject.sshHostId),
-        account: selectedAccount,
-        desktopId: targetSpaceId,
         resume: async () => {
           let launched = agent;
           const runtime = beginManagedRuntimeEnsure(agent, { columns: 120, rows: 30 });
@@ -629,11 +630,11 @@ export function AddAgentBody({
 
       onClose();
     } catch (cause) {
-      const creation = directCreationRef.current;
+      const hostLaunch = hostLaunchRef.current;
       setError(cause, providerInstallGuidanceForRun(cause, preparedRun ? {
         provider: preparedRun.input.provider,
         source: preparedRun.routeAuthority.target.source,
-      } : creation?.host && { provider: creation.agent.provider, source: "ssh" }));
+      } : hostLaunch && { provider: hostLaunch.provider, source: "ssh" }));
     } finally {
       setBusy(false);
     }
@@ -655,42 +656,6 @@ export function AddAgentBody({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-
-  // Local: the pane must be usable, not behind this modal. SSH (only its creations
-  // carry a Host): the agent is registered, so the dialog stays for Try again.
-  const installHost = directCreationRef.current?.host;
-  const installProvider = (entry: ProviderInstallCommand) => {
-    openProviderInstall(entry, directCreationRef.current?.desktopId ?? desktopId ?? activeSpaceId, installHost);
-    if (!installHost) onClose();
-  };
-
-  const loginCreation = isRemoteCredentialUnavailable(error)
-    ? directCreationRef.current
-    : null;
-  const openLogin = async () => {
-    if (!loginCreation?.account || !loginCreation.host || busy) return;
-    const { agent, account, host, desktopId: targetDesktopId } = loginCreation;
-    setBusy(true);
-    try {
-      const commandLine = await prepareRemoteAccountLogin(host, agent.worktreePath, account);
-      withDesktopDockview(targetDesktopId, (api) => {
-        void openTerminal(api, {
-          kind: "ssh",
-          hostId: host.id,
-          hostName: host.name,
-          cwd: agent.worktreePath,
-          commandLine,
-          title: t("common.loginWithName", { name: account.name }),
-        });
-        // The login pane must be usable, not hidden behind this modal.
-        onClose();
-      });
-    } catch (cause) {
-      setError(cause);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     // Columns stretch to the taller one: the rail draws the divider as its own
@@ -860,19 +825,16 @@ export function AddAgentBody({
             )}
 
           </fieldset>
-          {loginCreation?.account && loginCreation.host ? (
-            <div className="flex flex-col items-start gap-2" role="status">
-              <p className="text-meta text-muted-foreground">
-                {t("agents.add.remoteLoginRequired", {
-                  account: loginCreation.account.name,
-                  host: loginCreation.host.name,
-                })}
-              </p>
-              <Button type="button" disabled={busy} onClick={() => void openLogin()}>
-                {t("agents.account.loginOnHost")}
-              </Button>
-            </div>
-          ) : <ProviderInstallGuidance failure={failure} hostName={installHost?.name} onInstall={installProvider} />}
+          <LaunchFailureHelp
+            failure={failure}
+            hostLaunch={hostLaunchRef.current}
+            agentRegistered={directCreationRef.current !== null}
+            desktopId={desktopId ?? activeSpaceId}
+            busy={busy}
+            onBusyChange={setBusy}
+            onError={setError}
+            onClose={onClose}
+          />
         </div>
 
         {/* 2256:29082 — 오른쪽 정렬 기본 버튼 + ⌘↵ */}
