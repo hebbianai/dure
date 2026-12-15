@@ -72,7 +72,7 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
   } else {
     if (stage.switching) {
       const waiting = element("div", "account-sheet__waiting");
-      waiting.append(loader(16), element("span", undefined, t("account.switching", { account: accountName(stage.switching.label) })));
+      waiting.append(loader(16), element("span", undefined, t("account.switching", { account: accountName(stage.switching) })));
       panel.append(waiting);
     } else if (stage.notice) {
       panel.append(notice(stage.notice));
@@ -86,7 +86,7 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
   panel.append(close);
 
   if (stage.kind === "ready" && stage.confirm) {
-    const name = accountName(stage.confirm.label);
+    const name = accountName(stage.confirm);
     host.append(
       renderConfirmDialog(
         {
@@ -144,7 +144,7 @@ function accountRow(choice: SessionAccountChoice, press?: () => void): HTMLEleme
   }
 
   const copy = element("span", "account-sheet__copy");
-  copy.append(element("span", "account-sheet__name", accountName(choice.label)));
+  copy.append(element("span", "account-sheet__name", accountName(choice)));
   const separate = choice.separate_limits ?? [];
   const general = usageText(choice.usage);
   const usage = general ?? t("account.usage.unknown");

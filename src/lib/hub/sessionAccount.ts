@@ -186,8 +186,8 @@ const UNREAD: SessionAccountReadings = {
 	agentRan: null,
 };
 
-/** A row's name on the phone, which shows the label as it comes: an
- * unnamed login as such, with its ID beside it. */
+/** A row's name as this computer writes it. A phone names an unnamed login
+ * in its own language (`unnamed`); one that predates that shows this. */
 function phoneLabel(choice: AccountChoice): string {
 	const { name, id } = accountChoiceName(choice);
 	return id ? `${name} · ${id}` : name;
@@ -231,6 +231,7 @@ export function sessionAccountChoices(
 			...(choice.id !== null && choice.name !== undefined
 				? { label: phoneLabel({ ...choice, id: choice.id, name: choice.name }) }
 				: {}),
+			...(choice.unnamed ? { unnamed: true as const } : {}),
 			current: choice.id === currentId,
 			pending: pendingId !== undefined && choice.id === pendingId,
 			...wireUsage(meter),

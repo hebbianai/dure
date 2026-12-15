@@ -1511,6 +1511,8 @@ struct HubSessionAccountChoiceReply {
     separate_limits: Vec<HubSeparateLimitReply>,
     #[serde(default)]
     agent_ran: Option<bool>,
+    #[serde(default)]
+    unnamed: bool,
 }
 
 #[derive(Deserialize)]
@@ -1585,6 +1587,7 @@ impl HubSessionAccountReply {
                     })
                     .collect(),
                 agent_ran: choice.agent_ran,
+                unnamed: choice.unnamed,
             })
             .collect();
         let mut result = HubSessionAccountResult::answered(self.outcome, accounts);

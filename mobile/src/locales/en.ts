@@ -97,6 +97,7 @@ export const en: Record<string, string> = {
   "account.current": "Current",
   "account.switchTo": "Switch to",
   "account.default": "Default account",
+  "account.unnamed": "Unnamed login · {id}",
   "account.summaryPending": "{current} → {next} after this turn",
   "account.pendingDetail": "Switches after this turn · {usage}",
   "account.usage.fiveHour": "{percent}% of the 5-hour limit used",

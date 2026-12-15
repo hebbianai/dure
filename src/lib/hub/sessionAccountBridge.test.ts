@@ -206,6 +206,7 @@ describe("createHubSessionAccountAnswerer", () => {
 				// Nothing names this login: the phone gets no bare ID as a name.
 				accountId: "acct-work",
 				label: `${t("agents.account.unnamedLogin")} · acct-work`,
+				unnamed: true,
 				current: true,
 				pending: false,
 				agentRan: false,

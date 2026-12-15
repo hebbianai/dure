@@ -97,6 +97,7 @@ export const ko: Record<string, string> = {
   "account.current": "현재 계정",
   "account.switchTo": "전환할 계정",
   "account.default": "기본",
+  "account.unnamed": "이름 없는 로그인 · {id}",
   "account.summaryPending": "{current} → 이번 턴이 끝나면 {next}",
   "account.pendingDetail": "이번 턴이 끝나면 전환 · {usage}",
   "account.usage.fiveHour": "5시간 한도 {percent}% 사용",

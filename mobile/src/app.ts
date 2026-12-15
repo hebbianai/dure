@@ -2293,7 +2293,7 @@ export function startApp(root: HTMLElement): () => void {
         stage: {
           kind: "ready",
           accounts: answer.accounts.length > 0 ? answer.accounts : accounts,
-          notice: outcomeNotice(answer, accountName(target.label)),
+          notice: outcomeNotice(answer, accountName(target)),
         },
       }));
       // The row's account line comes from the catalog; ask for it again.
