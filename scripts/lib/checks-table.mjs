@@ -19,10 +19,11 @@ const PULL_REQUEST_EVENTS = new Set([
 ]);
 const ON_THE_PULL_REQUEST = new Set(["pull_request", "pull_request_target", "workflow_run"]);
 const PNPM_SCRIPT = /(?:^|[\s;&|(])pnpm\s+(?:run\s+)?([\w:-]+)/g;
-// A script file by its path from the repository root, also after "./",
-// `${{ github.workspace }}/` or `$GITHUB_WORKSPACE/`.
+// A script file by its path from the repository root, also after "./", an
+// expression such as `${{ github.workspace }}/`, a variable such as
+// `$repo_root/` or a command substitution such as `$(git rev-parse ...)/`.
 const SCRIPT_FILE =
-  /(?:^|[^\w./$-]|\}\/|\$GITHUB_WORKSPACE\/|\$\{GITHUB_WORKSPACE\}\/)(?:\.\/)?((?:[\w-][\w.-]*\/)+[\w.-]+\.(?:mjs|cjs|js|sh|py))(?![\w./-])/g;
+  /(?:^|[^\w./$-]|\}\/|\)\/|\$\w+\/)(?:\.\/)?((?:[\w-][\w.-]*\/)+[\w.-]+\.(?:mjs|cjs|js|sh|py))(?![\w./-])/g;
 const CALLED_WORKFLOW = /uses:\s*["']?\.\/(\.github\/workflows\/[\w.-]+)/g;
 const CARGO = /(?:\brustup\s+run\s+([\w.-]+)\s+)?\bcargo\s+(\+[\w.-]+\s+)?[\w-]+([^\n&|;]*)/g;
 const isTest = (path) => /\.test\.[cm]?js$/.test(path);
@@ -182,7 +183,7 @@ export function startedWorkflows(workflows) {
 function cargoCommands(text) {
   return [...text.matchAll(CARGO)].map(([, rustup, toolchain, args]) => ({
     manifest:
-      args.match(/--manifest-path[ =]["']?([^\s"']+)/)?.[1].replace(/^(?:\$\{\{[^}]*\}\}\/|\.\/)/, "") ?? null,
+      args.match(/--manifest-path[ =]["']?([^\s"']+)/)?.[1].replace(/^(?:\$\{\{[^}]*\}\}\/|\$\{?\w+\}?\/|\$\([^)]*\)\/|\.\/)/, "") ?? null,
     toolchain: toolchain?.trim() ?? (rustup ? `+${rustup}` : null),
     target: args.match(/--target[ =]["']?([^\s"']+)/)?.[1] ?? null,
     packages: [...args.matchAll(/(?:^|\s)(?:-p|--package)[ =]([\w-]+)/g)].map(([, name]) => name),
@@ -191,13 +192,16 @@ function cargoCommands(text) {
 
 /**
  * Whether a cargo command is of this kind: the same manifest, and the same
- * toolchain, target and one of the packages where the kind has them.
+ * toolchain, target and one of the packages where the kind has them. A command
+ * that names no package, such as one for the whole workspace, covers them all.
  */
 const isCargoOf = (command, kind) =>
   command.manifest === kind.manifest &&
   (kind.toolchain === null || command.toolchain === kind.toolchain) &&
   (kind.target === null || command.target === kind.target) &&
-  (kind.packages.length === 0 || command.packages.some((name) => kind.packages.includes(name)));
+  (kind.packages.length === 0 ||
+    command.packages.length === 0 ||
+    command.packages.some((name) => kind.packages.includes(name)));
 
 /**
  * The package scripts that these scripts run, themselves included, with the
@@ -269,12 +273,13 @@ export function suiteMarkers(names, packageScripts) {
 
 const namesScript = (text, name) => new RegExp(`(?<![\\w:-])${escape(name)}(?![\\w:-])`).test(text);
 const namesFile = (text, path) => new RegExp(`(?<![\\w-])(?:\\./)?${escape(path)}(?![\\w./-])`).test(text);
-// A crate's directory, alone or at the start of a path, also after "./" or
-// a GitHub expression such as `${{ github.workspace }}/`; not a script name
+// A crate's directory, alone or at the start of a path, also after "./", a
+// GitHub expression such as `${{ github.workspace }}/`, a variable such as
+// `$repo_root/` or a command substitution's `)/`; not a script name
 // such as `hmux:test` or a file such as `hmux.md`. A dependency audit reads a
 // crate's Cargo.lock without running its suite.
 const namesCrate = (text, crate) =>
-  new RegExp(`(?:^|[^\\w./-]|\\}/)(?:\\./)?${escape(crate)}(?!/Cargo\\.lock)(?![\\w.:-])`, "m").test(text);
+  new RegExp(`(?:^|[^\\w./-]|\\}/|\\)/|\\$\\w+/)(?:\\./)?${escape(crate)}(?!/Cargo\\.lock)(?![\\w.:-])`, "m").test(text);
 const cargoLabel = ({ manifest, toolchain, target }) =>
   `cargo ${toolchain ? `${toolchain} ` : ""}on ${manifest}${target ? ` for ${target}` : ""}`;
 
@@ -394,8 +399,10 @@ export function checksTableProblems({
     problems.push(`${file}: no job of the public checks runs on the plan's ${key}.`);
   }
 
-  // Each suite the table or the paragraph says no job runs, and who says so.
+  // Each suite the table or the paragraph says no job runs, and who says so;
+  // the suites whose row names jobs.
   const claims = new Map();
+  const withJobs = new Set();
   for (const row of table.rows) {
     const suites = row.suites.filter((suite) => names.has(suite));
     for (const suite of row.suites.filter((suite) => !names.has(suite))) {
@@ -421,7 +428,9 @@ export function checksTableProblems({
         if (keys.some((key) => plan.linuxLintedJobs.includes(key))) {
           for (const job of jobsOf(LINUX_LINTS)) expected.add(job);
         }
-        if (!sameSet(row.jobs, expected)) wrong.set(listed(expected), [...(wrong.get(listed(expected)) ?? []), suite]);
+        if (!sameSet([...new Set(row.jobs.map(known))], expected)) {
+          wrong.set(listed(expected), [...(wrong.get(listed(expected)) ?? []), suite]);
+        }
         continue;
       }
       if (rowJobs.length === 0) continue;
@@ -481,6 +490,7 @@ export function checksTableProblems({
       }
     }
     if (row.jobs.length === 0) for (const suite of suites) claims.set(suite, "the checks table says no job runs");
+    else for (const suite of suites) withJobs.add(suite);
   }
   for (const suite of table.leftOut) {
     if (!names.has(suite)) {
@@ -492,7 +502,9 @@ export function checksTableProblems({
 
   const workflowChains = new Map(started.map((path) => [path, runChain(workflows[path], context)]));
   for (const [suite, claim] of claims) {
-    const own = markers.get(suite);
+    // A suite whose row names jobs builds its crate there; the paragraph says
+    // they leave out its own scripts, files and cargo commands.
+    const own = withJobs.has(suite) ? { ...markers.get(suite), crates: [] } : markers.get(suite);
     if (own.scripts.length + own.files.length + own.crates.length + own.commands.length === 0) {
       problems.push(`${file}: ${claim} \`${suite}\`, but no package script, file or crate is that suite's alone, so the check can't tell.`);
       continue;
