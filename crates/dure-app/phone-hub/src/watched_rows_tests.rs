@@ -909,6 +909,22 @@ fn session(session_id: &str) -> SessionDescriptor {
 /// This box's `sessions` and the remote box's, as a phone lists them from a
 /// build without `live_states.v1`.
 fn listed(rows: Option<&Rows>, sessions: Vec<SessionDescriptor>) -> HubCatalog {
+    listed_by(
+        rows,
+        sessions,
+        false,
+        Arc::new(crate::host::NoAgentRecovery),
+    )
+}
+
+/// As [`listed`], from a build that lists `live_states.v1` or not, where
+/// `recovery` says what recovery does.
+fn listed_by(
+    rows: Option<&Rows>,
+    sessions: Vec<SessionDescriptor>,
+    live_states: bool,
+    recovery: Arc<dyn crate::host::AgentRecovery>,
+) -> HubCatalog {
     let LocalSessions {
         box_id,
         box_label,
@@ -927,8 +943,8 @@ fn listed(rows: Option<&Rows>, sessions: Vec<SessionDescriptor>) -> HubCatalog {
         remotes,
         unplaced,
         rows: rows.map(|rows| Arc::clone(&rows.rows)),
-        live_states: false,
-        recovery: Arc::new(crate::host::NoAgentRecovery),
+        live_states,
+        recovery,
     }
     .catalog()
 }
@@ -1025,4 +1041,46 @@ fn without_an_approval_read_the_catalog_is_as_where_nothing_reads() {
     rows.read("unseated", 1, working(0), now);
     rows.asking("elsewhere", 1, blocked(), Some(asks("attention-2")), now);
     assert_eq!(listed(Some(&rows), sessions()), nothing_reads);
+}
+
+/// What recovery does, counting how often the catalog asked.
+struct Asked {
+    times: std::sync::atomic::AtomicUsize,
+    recovery: Recovery,
+}
+
+impl crate::host::AgentRecovery for Asked {
+    fn read(&self, _: Duration) -> Recovery {
+        self.times.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.recovery.clone()
+    }
+}
+
+/// Only a build that lists `live_states.v1` asks what recovery does, once a
+/// list, and its rows say it; a build without it never asks, so its catalog
+/// costs no read of recovery's records.
+#[test]
+fn only_a_build_with_live_states_asks_what_recovery_does() {
+    let rows = Rows::new();
+    let now = rows.rows.now_ms();
+    rows.read("unseated", 1, signed_out("attention-1"), now);
+    let asked = Arc::new(Asked {
+        times: std::sync::atomic::AtomicUsize::new(0),
+        recovery: moves("unseated", None, None),
+    });
+    let ours = |catalog: HubCatalog| {
+        catalog
+            .sessions
+            .into_iter()
+            .find(|row| row.box_id == BOX_ID && row.session_id == "unseated")
+            .and_then(|row| row.presentation)
+    };
+
+    let off = listed_by(Some(&rows), vec![session("unseated")], false, asked.clone());
+    assert_eq!(asked.times.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(state(ours(off).as_ref()), None);
+
+    let on = listed_by(Some(&rows), vec![session("unseated")], true, asked.clone());
+    assert_eq!(asked.times.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(signing(ours(on)), connecting_to_switch());
 }
