@@ -30,7 +30,13 @@ describe("dure send --to-client flags", () => {
       expect(extractToClient(args)).toEqual({ toClient: undefined, clientId: undefined, remaining: args });
     }
     expect(() => extractToClient(["--to-client"])).toThrow(/requires an agent/);
-    expect(() => extractToClient(["--to-client", "--client", "x", "hi"])).toThrow(/requires an agent name or Agent ID, or --parent/);
+    expect(() => extractToClient(["--to-client", "--client", "x", "hi"])).toThrow(/requires an agent name or Agent ID, --parent, or --via/);
+    // --via names a backend profile and an Agent ID there, before the text.
+    expect(extractToClient(["--to-client", "--via", "gpu-box", "claude-7", "--client", "computer-0123456789", "ping"]))
+      .toEqual({ toClient: { relay: { profileId: "gpu-box", agentId: "claude-7" } }, clientId: "computer-0123456789", remaining: ["ping"] });
+    for (const args of [["--to-client", "--via"], ["--to-client", "--via", "gpu-box"], ["--to-client", "--via", "gpu-box", "--client"]]) {
+      expect(() => extractToClient(args)).toThrow(/--via requires the computer's profile ID/);
+    }
     // --parent names the recipient: anywhere else it would eat a word of the message.
     expect(() => extractToClient(["--to-client", "claude-1", "--parent", "PR", "opened"])).toThrow(/goes right after --to-client/);
     expect(() => extractToClient(["--to-client", "--parent", "--client", "computer-0123456789", "hi"]))
@@ -69,6 +75,27 @@ describe("sendToClient", () => {
       content: { kind: "message", text: "done" },
       sender: { agentId: "agent-work" },
     });
+  });
+
+  it("leaves a message for the computer to relay to an agent on another backend, by its Agent ID", async () => {
+    const request = vi.fn(async () => ({ result: receipt }));
+    await sendToClient({ to: { relay: { profileId: "gpu-box", agentId: "claude-7" } }, text: "ping", backend: backend(),
+      environment: insideChatAgent, request });
+    expect(request.mock.calls[0][1].body).toEqual({
+      schemaVersion: 1,
+      recipient: { relay: { profileId: "gpu-box", agentId: "claude-7" } },
+      content: { kind: "message", text: "ping" },
+      sender: { agentId: "agent-work" },
+    });
+    for (const relay of [{ profileId: "GPU box", agentId: "claude-7" }, { profileId: "gpu-box", agentId: "a b" }]) {
+      await expect(sendToClient({ to: { relay }, text: "ping", backend: backend(), environment: insideChatAgent, request }))
+        .rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    }
+    expect(request).toHaveBeenCalledTimes(1);
+    // A backend from before --via refuses it as invalid: update it.
+    await expect(sendToClient({ to: { relay: { profileId: "gpu-box", agentId: "claude-7" } }, text: "ping", backend: backend(),
+      environment: insideChatAgent, request: vi.fn(async () => { throw remote("client_outbox_request_invalid"); }) }))
+      .rejects.toThrow(/can't leave a message for a computer to relay yet/);
   });
 
   it("sends nothing it can't vouch for", async () => {
@@ -164,6 +191,20 @@ describe("dure send --to-client", () => {
     await runSendCommand(["--to-client", "--parent", "--json", "done"], c);
     const report = JSON.parse(output.mock.calls[0][0]);
     expect(report).toMatchObject({ apiVersion: "dure.send/v1", ok: false });
+  });
+
+  it("leaves it for the computer to relay with --via, and says one that doesn't relay settles it unsupported", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    // The CLI's own parser: --via and its two words never reach it.
+    const c = { ...collaborators(), parseOptions: parseOpts };
+    await runSendCommand(["--to-client", "--via", "gpu-box", "claude-7", "tests", "pass"], c);
+    expect(c.failures).toEqual([]);
+    expect(c.sendToClient).toHaveBeenCalledWith({ to: { relay: { profileId: "gpu-box", agentId: "claude-7" } },
+      text: "tests pass", clientId: undefined, backend: hostBackend });
+    expect(output.mock.calls[0][0]).toBe(
+      `Left for claude-7 on gpu-box, through computer ${receipt.clientId}: entry ${receipt.entryId}, queued. ` +
+      "That computer passes it on only if it relays messages from this backend to that one; one that doesn't " +
+      "settles it unsupported.\n");
   });
 
   it("leaves it for the agent that started this one with --parent", async () => {

@@ -28,6 +28,7 @@ Usage: dure send <name> <text...> [options]
        dure send --backend <profile> <name> <text...> [options]
        dure send --to-client <agent> <text...> [--client ID] [--json]
        dure send --to-client --parent <text...> [--json]
+       dure send --to-client --via <profile> <agent-id> <text...> [--client ID] [--json]
 
 Options:
   --file PATH            Read exact UTF-8 text from a regular file (up to 64 KiB)
@@ -47,6 +48,7 @@ Options:
   --json                 Print the delivery receipt, or the failure, as JSON without prompt text
   --to-client AGENT      Leave the message for AGENT on a computer that uses this backend
   --to-client --parent   Leave it for the agent of a computer that started this one
+  --to-client --via P ID Leave it for a computer to relay to Agent ID on its profile P
   --client ID            Another computer than the one whose agent started this one, or one
                          of several that take messages from this backend
   --window-label LABEL   Select the app window for input delivery
@@ -169,7 +171,9 @@ the agent this command runs in, so it works only inside an agent of this backend
 that an agent of a computer started here (dure run --backend there) sends to that computer,
 and --to-client --parent sends to that agent itself, by its Agent ID. Otherwise the message
 goes to the one computer that reads this backend, and with several, --client names one.
-Nothing is written to a terminal.
+--to-client --via PROFILE AGENT_ID leaves it for that computer to relay to the agent with
+that Agent ID on another backend it reaches by PROFILE (names there aren't looked up). A
+computer that doesn't relay settles it unsupported. Nothing is written to a terminal.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a
 turn that stops the same way. On current Hosts a tracked message waits instead
@@ -682,7 +686,7 @@ async function sendCommand(args, {
 const NOT_FOR_CLIENT = ["--track", "--from", "--replaces", "--workspace", "--backend", "--no-enter",
   "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key"];
 
-/** `dure send --to-client AGENT|--parent [--client ID] <text...>`. */
+/** `dure send --to-client AGENT|--parent|--via PROFILE AGENT_ID [--client ID] <text...>`. */
 async function runSendToClient({ toClient, clientId, remaining }, { parseOptions, targetBackend, sendToClient }) {
   const parsed = await fromInput(() => extractSource(remaining));
   const terminator = parsed.remaining.indexOf("--");
