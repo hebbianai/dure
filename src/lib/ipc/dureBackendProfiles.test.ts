@@ -4,6 +4,7 @@ import {
 	type DureBackendProfileSummary,
 	listDureBackendProfiles,
 	resolveSshHostDureBackendRouteAuthority,
+	sshHostOfProfile,
 } from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { SshHostConfig } from "@/types";
@@ -118,6 +119,36 @@ describe("SSH Host backend routes", () => {
 		).resolves.toBeUndefined();
 	});
 
+	it("takes the profile pinned for a Host over others at its address", async () => {
+		const twin: SshHostConfig = { ...hosts[0], id: "host-a-twin", name: "A2" };
+		const pinned = route("profile-pinned", A);
+		const backends = runtime(
+			[
+				sshProfile("profile-old", A),
+				sshProfile("profile-pinned", A, { hostId: "host-a" }),
+			],
+			{ "profile-old": route("profile-old", A), "profile-pinned": pinned },
+		);
+
+		// Two Hosts at one address: the link tells them apart.
+		await expect(
+			resolveSshHostDureBackendRouteAuthority("host-a", [...hosts, twin], backends),
+		).resolves.toEqual(pinned);
+		expect(backends.resolve.mock.calls).toEqual([["profile-pinned"]]);
+	});
+
+	it("gives a pinned profile no Host once their addresses differ", () => {
+		const moved = sshProfile("profile-pinned", { ...A, port: 2200 }, { hostId: "host-a" });
+		const old = sshProfile("profile-old", A);
+
+		expect(sshHostOfProfile(moved, [moved, old], hosts)).toBeUndefined();
+		// The Host is then reached as before the link: by its address.
+		expect(sshHostOfProfile(old, [moved, old], hosts)?.id).toBe("host-a");
+		// A profile pinned for a Host that is gone has none.
+		const gone = sshProfile("profile-gone", B, { hostId: "host-gone" });
+		expect(sshHostOfProfile(gone, [gone], hosts)).toBeUndefined();
+	});
+
 	it("says why the Host's backend has no route instead of finding nothing", async () => {
 		const broken = Object.assign(new Error("the pinned keys are gone"), {
 			code: "backend_transport_reference_unavailable",
@@ -175,6 +206,15 @@ describe("listDureBackendProfiles", () => {
 		await expect(listDureBackendProfiles()).resolves.toEqual([entry]);
 	});
 
+	it("reads the Host a profile was pinned for", async () => {
+		const linked = { ...entry, hostId: "ssh-V1StGXR8_Z5jdHi6B-myT" };
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [linked],
+		});
+		await expect(listDureBackendProfiles()).resolves.toEqual([linked]);
+	});
+
 	it("reads the catalog again when the CLI replaced it during the read", async () => {
 		vi.mocked(invoke)
 			.mockRejectedValueOnce({
@@ -200,6 +240,9 @@ describe("listDureBackendProfiles", () => {
 			{ ...entry, protocolSupported: "yes" },
 			{ ...entry, target: undefined },
 			{ ...entry, target: { source: "local", hostId: "local" } },
+			{ ...entry, hostId: "" },
+			{ ...entry, hostId: "ssh.host" },
+			{ ...entry, hostId: 7 },
 		]) {
 			vi.mocked(invoke).mockResolvedValueOnce({
 				schemaVersion: 1,

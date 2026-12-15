@@ -19,7 +19,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import {
+	removeDureBackendProfile,
 	repinDureBackend,
+	setupDureBackend,
 	updateDureBackend,
 } from "@/lib/ipc/dureBackendActions";
 
@@ -105,6 +107,60 @@ describe("re-pinning a backend", () => {
 			code: "backend_profiles_repin_other_backend",
 			message:
 				"that host now runs another backend than the one this profile pins",
+		});
+	});
+});
+
+describe("setting a backend up on a Host", () => {
+	it("names the Host and the profile, passes each stage on, then the release it installed", async () => {
+		mocks.invoke.mockImplementation(async () => {
+			mocks.channels[0]?.onmessage?.({ stage: "connect" });
+			return { version: "0.2.131" };
+		});
+		const stages: unknown[] = [];
+		await expect(
+			setupDureBackend("ssh-vm", "build-box", (stage) => stages.push(stage)),
+		).resolves.toEqual({ kind: "done", version: "0.2.131" });
+		expect(stages).toEqual([{ stage: "connect" }]);
+		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_setup", {
+			hostId: "ssh-vm",
+			profileId: "build-box",
+			onStage: mocks.channels[0],
+		});
+	});
+
+	it("keeps the CLI's code when the Host's key isn't trusted yet", async () => {
+		mocks.invoke.mockRejectedValue({
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
+		});
+		await expect(
+			setupDureBackend("ssh-vm", "build-box", () => {}),
+		).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
+		});
+	});
+});
+
+describe("removing a backend profile", () => {
+	it("takes the profile out, with no release to tell, or keeps the CLI's refusal", async () => {
+		mocks.invoke.mockResolvedValueOnce(null);
+		await expect(removeDureBackendProfile("vm-1")).resolves.toEqual({
+			kind: "done",
+			version: null,
+		});
+		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_profile_remove", {
+			profileId: "vm-1",
+		});
+		mocks.invoke.mockRejectedValueOnce({
+			code: "backend_profiles_selection_not_found",
+			message: "selected backend profile does not exist",
+		});
+		await expect(removeDureBackendProfile("vm-1")).resolves.toMatchObject({
+			kind: "refused",
+			code: "backend_profiles_selection_not_found",
 		});
 	});
 });

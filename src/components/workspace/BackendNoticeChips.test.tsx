@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { BackendNoticeChips } from "./BackendNoticeChips";
+import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/i18n", () => ({
 	currentLang: () => "en",
@@ -62,6 +63,7 @@ describe("BackendNoticeChips", () => {
 			backends: [
 				{
 					profileId: "build-vm",
+					profile: testProfileEvidence("build-vm"),
 					remote: { host: "build.example.test", port: 22, user: "dure" },
 					kind: "outdated",
 					reason: "features",

@@ -8,6 +8,7 @@ import {
 	type BackendAction,
 	type BackendActionFailure,
 	type BackendActionRun,
+	type BackendActionSubject,
 	backendActionFailure,
 	backendActionWaits,
 	offeredBackendAction,
@@ -18,6 +19,7 @@ import {
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/ipc/dureBackendActions", () => ({
 	updateDureBackend: vi.fn(),
@@ -40,6 +42,7 @@ const run = (id: string) => useBackendActionStore.getState().runs[id];
 const remote = { host: "vm.example.test", port: 22, user: "dure" };
 const behind = (profileId: string, version = "0.2.116"): BackendStatus => ({
 	profileId,
+	profile: testProfileEvidence(profileId),
 	remote,
 	kind: "behind",
 	version,
@@ -50,7 +53,10 @@ function pendingUpdate(stages: BackendUpdateProgress[]) {
 	let finish: (outcome: BackendActionOutcome) => void = () => {};
 	let report: (progress: BackendUpdateProgress) => void = () => {};
 	const update = vi.fn(
-		(_id: string, onStage: (progress: BackendUpdateProgress) => void) => {
+		(
+			_subject: BackendActionSubject,
+			onStage: (progress: BackendUpdateProgress) => void,
+		) => {
 			report = onStage;
 			for (const stage of stages) onStage(stage);
 			return new Promise<BackendActionOutcome>((resolve) => {
@@ -229,8 +235,19 @@ describe("the run a row shows", () => {
 	it("gives way to the status once the backend is read anew", () => {
 		for (const status of [
 			behind("vm-1", "0.2.118"),
-			{ profileId: "vm-1", remote, kind: "current", version: "0.2.121" },
-			{ profileId: "vm-1", remote, kind: "unreachable" },
+			{
+				profileId: "vm-1",
+				profile: testProfileEvidence("vm-1"),
+				remote,
+				kind: "current",
+				version: "0.2.121",
+			},
+			{
+				profileId: "vm-1",
+				profile: testProfileEvidence("vm-1"),
+				remote,
+				kind: "unreachable",
+			},
 		] satisfies BackendStatus[])
 			expect(shownBackendAction(status, ended)).toBeUndefined();
 	});
@@ -244,7 +261,12 @@ describe("the run a row shows", () => {
 		} as const;
 		expect(
 			shownBackendAction(
-				{ profileId: "vm-1", remote, kind: "unreachable" },
+				{
+					profileId: "vm-1",
+					profile: testProfileEvidence("vm-1"),
+					remote,
+					kind: "unreachable",
+				},
 				running,
 			),
 		).toBe(running);
@@ -344,6 +366,7 @@ describe("the status a row shows", () => {
 	it("is being checked once an action succeeded, until the watch reads it anew", () => {
 		const replaced: BackendStatus = {
 			profileId: "vm-1",
+			profile: testProfileEvidence("vm-1"),
 			remote,
 			kind: "replaced",
 		};
@@ -363,6 +386,7 @@ describe("the status a row shows", () => {
 describe("ended runs", () => {
 	const replaced: BackendStatus = {
 		profileId: "vm-1",
+		profile: testProfileEvidence("vm-1"),
 		remote,
 		kind: "replaced",
 	};
@@ -380,7 +404,13 @@ describe("ended runs", () => {
 		watchReads([replaced]);
 		expect(run("vm-1")).toMatchObject({ phase: "done" });
 		watchReads([
-			{ profileId: "vm-1", remote, kind: "current", version: "0.2.124" },
+			{
+				profileId: "vm-1",
+				profile: testProfileEvidence("vm-1"),
+				remote,
+				kind: "current",
+				version: "0.2.124",
+			},
 		]);
 		expect(run("vm-1")).toBeUndefined();
 		watchReads([replaced]);
@@ -428,6 +458,7 @@ describe("ended runs", () => {
 describe("re-pinning a backend from Settings", () => {
 	const replaced: BackendStatus = {
 		profileId: "vm-1",
+		profile: testProfileEvidence("vm-1"),
 		remote,
 		kind: "replaced",
 	};
@@ -443,7 +474,10 @@ describe("re-pinning a backend from Settings", () => {
 			progress: null,
 		});
 		await started;
-		expect(repin).toHaveBeenCalledWith("vm-1", expect.any(Function));
+		expect(repin).toHaveBeenCalledWith(
+			{ profileId: "vm-1" },
+			expect.any(Function),
+		);
 		expect(run("vm-1")).toEqual({
 			action: "repin",
 			basis: "replaced:",

@@ -15,6 +15,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { BackendsPage } from "./BackendsPage";
+import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
 	openExternalUrl: vi.fn(async () => {}),
@@ -65,6 +66,7 @@ describe("BackendsPage", () => {
 		show([
 			{
 				profileId: "build-vm",
+				profile: testProfileEvidence("build-vm"),
 				remote,
 				kind: "outdated",
 				reason: "features",
@@ -72,16 +74,44 @@ describe("BackendsPage", () => {
 			},
 			{
 				profileId: "old-box",
+				profile: testProfileEvidence("old-box"),
 				remote,
 				kind: "outdated",
 				reason: "fix",
 				version: "0.2.94",
 			},
-			{ profileId: "gpu-box", remote, kind: "behind", version: "0.2.110" },
-			{ profileId: "staging", remote: null, kind: "unreachable" },
-			{ profileId: "ci", remote, kind: "current", version: "0.2.117" },
-			{ profileId: "new", remote, kind: "checking" },
-			{ profileId: "lab", remote, kind: "replaced" },
+			{
+				profileId: "gpu-box",
+				profile: testProfileEvidence("gpu-box"),
+				remote,
+				kind: "behind",
+				version: "0.2.110",
+			},
+			{
+				profileId: "staging",
+				profile: testProfileEvidence("staging"),
+				remote: null,
+				kind: "unreachable",
+			},
+			{
+				profileId: "ci",
+				profile: testProfileEvidence("ci"),
+				remote,
+				kind: "current",
+				version: "0.2.117",
+			},
+			{
+				profileId: "new",
+				profile: testProfileEvidence("new"),
+				remote,
+				kind: "checking",
+			},
+			{
+				profileId: "lab",
+				profile: testProfileEvidence("lab"),
+				remote,
+				kind: "replaced",
+			},
 		]);
 
 		expect(
@@ -125,7 +155,13 @@ describe("BackendsPage", () => {
 
 	it("opens the update steps from a backend that needs an update", () => {
 		show([
-			{ profileId: "gpu-box", remote, kind: "behind", version: "0.2.110" },
+			{
+				profileId: "gpu-box",
+				profile: testProfileEvidence("gpu-box"),
+				remote,
+				kind: "behind",
+				version: "0.2.110",
+			},
 		]);
 
 		fireEvent.click(screen.getByRole("button", { name: "How to update it" }));
@@ -143,7 +179,14 @@ describe("BackendsPage", () => {
 					finish = () => resolve({ kind: "done", version: null });
 				}),
 		);
-		show([{ profileId: "lab", remote, kind: "replaced" }]);
+		show([
+			{
+				profileId: "lab",
+				profile: testProfileEvidence("lab"),
+				remote,
+				kind: "replaced",
+			},
+		]);
 
 		fireEvent.click(screen.getByRole("button", { name: "Pin again" }));
 
@@ -178,8 +221,18 @@ describe("BackendsPage", () => {
 				message: "could not connect to that SSH host",
 			});
 		show([
-			{ profileId: "lab", remote, kind: "replaced" },
-			{ profileId: "vm", remote, kind: "replaced" },
+			{
+				profileId: "lab",
+				profile: testProfileEvidence("lab"),
+				remote,
+				kind: "replaced",
+			},
+			{
+				profileId: "vm",
+				profile: testProfileEvidence("vm"),
+				remote,
+				kind: "replaced",
+			},
 		]);
 		// Rows sort by name within a status, so lab's comes first.
 		await act(async () => {
@@ -220,6 +273,7 @@ describe("BackendsPage", () => {
 		});
 		const replaced: BackendStatus = {
 			profileId: "lab",
+			profile: testProfileEvidence("lab"),
 			remote,
 			kind: "replaced",
 		};

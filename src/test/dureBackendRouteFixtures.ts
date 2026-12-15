@@ -1,5 +1,8 @@
 import type { BackendPresentationTarget } from "@/lib/cli/backendPresentationTarget";
-import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type {
+	DureBackendProfileSummary,
+	ProfileHostEvidence,
+} from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 export function testDureBackendRouteAuthority(
@@ -24,6 +27,11 @@ function testTarget(profileId: string): BackendPresentationTarget {
 				hostId: profileId,
 				remote: { host: "backend.example.test", port: 22, user: "dure" },
 			};
+}
+
+/** Where a profile in a backend status points, linked to no Host. */
+export function testProfileEvidence(profileId: string): ProfileHostEvidence {
+	return { target: testTarget(profileId) };
 }
 
 /** A profile list entry whose backend lacks nothing this app asks for. */

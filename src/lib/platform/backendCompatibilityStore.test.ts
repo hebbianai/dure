@@ -22,7 +22,7 @@ import {
   useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
 import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
-import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
+import { testDureBackendProfile, testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 function compat(mode: string, backendBuild: string | null, packageVersion?: string) {
   return {
@@ -155,11 +155,18 @@ describe("backend compatibility watch", () => {
 
     // Settings lists the SSH backends; this computer's own is kept apart.
     expect(useBackendCompatibilityStore.getState().backends).toEqual([
-      { profileId: "build-vm", remote, kind: "behind", version: "0.2.96" },
+      {
+        profileId: "build-vm",
+        remote,
+        profile: testProfileEvidence("build-vm"),
+        kind: "behind",
+        version: "0.2.96",
+      },
     ]);
     expect(useBackendCompatibilityStore.getState().localBackend).toEqual({
       profileId: "local",
       remote: null,
+      profile: testProfileEvidence("local"),
       kind: "behind",
       version: "0.2.99",
     });

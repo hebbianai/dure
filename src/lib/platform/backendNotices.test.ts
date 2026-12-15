@@ -3,6 +3,7 @@ import { setLang } from "@/lib/i18n";
 import type { AppCompatibility } from "@/lib/platform/backendCompatibility";
 import { backendNotices } from "@/lib/platform/backendNotices";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 function compatibility(
 	mode: AppCompatibility["mode"],
@@ -34,17 +35,46 @@ const outdated = (
 	profileId: string,
 	reason: "features" | "fix",
 	version: string | null = null,
-): BackendStatus => ({ profileId, remote, kind: "outdated", reason, version });
+): BackendStatus => ({
+	profileId,
+	profile: testProfileEvidence(profileId),
+	remote,
+	kind: "outdated",
+	reason,
+	version,
+});
 
 describe("backendNotices", () => {
 	it("shows nothing while the app matches and no backend is outdated", () => {
 		expect(backendNotices(null, [])).toEqual([]);
 		expect(
 			backendNotices(compatibility("current"), [
-				{ profileId: "behind", remote, kind: "behind", version: "0.2.80" },
-				{ profileId: "away", remote, kind: "unreachable" },
-				{ profileId: "new", remote, kind: "current", version: "0.2.86" },
-				{ profileId: "asking", remote, kind: "checking" },
+				{
+					profileId: "behind",
+					profile: testProfileEvidence("behind"),
+					remote,
+					kind: "behind",
+					version: "0.2.80",
+				},
+				{
+					profileId: "away",
+					profile: testProfileEvidence("away"),
+					remote,
+					kind: "unreachable",
+				},
+				{
+					profileId: "new",
+					profile: testProfileEvidence("new"),
+					remote,
+					kind: "current",
+					version: "0.2.86",
+				},
+				{
+					profileId: "asking",
+					profile: testProfileEvidence("asking"),
+					remote,
+					kind: "checking",
+				},
 			]),
 		).toEqual([]);
 	});
@@ -53,7 +83,12 @@ describe("backendNotices", () => {
 		setLang("en");
 		const [notice] = backendNotices(compatibility("current"), [
 			outdated("build-vm", "features", "0.2.63"),
-			{ profileId: "away", remote, kind: "unreachable" },
+			{
+				profileId: "away",
+				profile: testProfileEvidence("away"),
+				remote,
+				kind: "unreachable",
+			},
 			outdated("old-vm", "fix", "0.2.90"),
 		]);
 
@@ -77,6 +112,7 @@ describe("backendNotices", () => {
 		setLang("en");
 		const replaced: BackendStatus = {
 			profileId: "lab",
+			profile: testProfileEvidence("lab"),
 			remote,
 			kind: "replaced",
 		};

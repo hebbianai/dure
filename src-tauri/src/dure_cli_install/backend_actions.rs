@@ -270,7 +270,10 @@ fn backend_command(
     let mut command = CommandSpec::new(cli);
     command.args(action.command()).arg(profile_id);
     match (action, host_id) {
-        (BackendAction::Setup, Some(host_id)) if crate::ssh::accepted::valid_host_id(host_id) => {
+        // An ID the app makes, which never reads as an option.
+        (BackendAction::Setup, Some(host_id))
+            if crate::ssh::accepted::valid_host_id(host_id) && !host_id.starts_with('-') =>
+        {
             command.args(["--host", host_id]);
         }
         (BackendAction::Setup, _) | (_, Some(_)) => {

@@ -11,13 +11,7 @@ import {
   reachesSshDestination,
   resolveBackendProfilesPath,
 } from "./backend-profiles.mjs";
-import {
-  BACKEND_HOST_LINKS_FILE,
-  MAX_BACKEND_HOST_LINKS_BYTES,
-  backendHostLinksSource,
-  parseBackendHostLinks,
-  relinkBackendHost,
-} from "./backend-host-links.mjs";
+import { changeBackendHostLinks, relinkBackendHost } from "./backend-host-links.mjs";
 import {
   BACKEND_SSH_REFERENCES_FILE,
   BACKEND_SSH_REFERENCES_KIND,
@@ -127,13 +121,7 @@ function writeSshRoute(root, profileId, alias) {
 /** Record that profile `profileId` is the backend of app SSH Host `hostId`,
  * or of none when that is undefined. Answers whether that changed. */
 function writeHostLink(root, profileId, hostId) {
-  const path = join(root, BACKEND_HOST_LINKS_FILE);
-  const source = readOwnerFile(path, MAX_BACKEND_HOST_LINKS_BYTES);
-  const links = source === null ? new Map() : parseBackendHostLinks(source);
-  const next = backendHostLinksSource(relinkBackendHost(links, profileId, hostId));
-  if (next === backendHostLinksSource(links)) return false;
-  replaceOwnerStateFile(path, next, source);
-  return true;
+  return changeBackendHostLinks(root, (links) => relinkBackendHost(links, profileId, hostId));
 }
 
 export function writeProfile(catalogPath, profile) {

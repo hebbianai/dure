@@ -1,8 +1,11 @@
-// Settings → Backends' Update and Pin again (#1751, #1932): the app's own
-// channel CLI runs `dure backend update <ID>`, which installs this app's
-// release on the host the profile reaches, or `dure backend repin <ID>`,
-// which pins the profile to the backend now running there. Both go through
-// that profile's pinned files alone.
+// What the app's own channel CLI runs for a backend profile. Settings →
+// Backends' Set up runs `dure backend install <ID> --host <HOST>`, which
+// installs this app's release on that SSH Host and pins a profile linked to
+// it (#1949); Update runs `dure backend update <ID>`, which installs it on the
+// host the profile reaches; Pin again runs `dure backend repin <ID>`, which
+// pins the profile to the backend now running there (#1751, #1932). Removing a
+// Host runs `dure profiles remove <ID>` for its backend's profile. Update and
+// Pin again go through that profile's pinned files alone.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { asRecord as record } from "@/lib/payloadGuards";
@@ -58,11 +61,12 @@ function refused(error: unknown): BackendActionOutcome {
 	};
 }
 
-/** Updates the backend profile `profileId` reaches to this app's release.
- * `onStage` hears each stage as it starts. Full app windows only; another
- * window's update or re-pin of the same backend is refused while it runs. */
-export async function updateDureBackend(
-	profileId: string,
+/** Runs `command`, an action that installs this app's release, telling
+ * `onStage` of each stage as it starts: the release now running, or the CLI's
+ * refusal. */
+async function installRelease(
+	command: string,
+	args: Record<string, string>,
 	onStage: (progress: BackendUpdateProgress) => void,
 ): Promise<BackendActionOutcome> {
 	const channel = new Channel<unknown>();
@@ -72,7 +76,7 @@ export async function updateDureBackend(
 	};
 	try {
 		const answer = record(
-			await invoke("dure_backend_update", { profileId, onStage: channel }),
+			await invoke(command, { ...args, onStage: channel }),
 		);
 		return typeof answer?.version === "string"
 			? { kind: "done", version: answer.version }
@@ -82,15 +86,52 @@ export async function updateDureBackend(
 	}
 }
 
-/** Pins profile `profileId` to the backend now running on its host, after
- * another generation replaced the one it pinned. Full app windows only. */
-export async function repinDureBackend(
+/** Runs `command`, an action that installs nothing. */
+async function changeProfile(
+	command: string,
 	profileId: string,
 ): Promise<BackendActionOutcome> {
 	try {
-		await invoke("dure_backend_repin", { profileId });
+		await invoke(command, { profileId });
 		return { kind: "done", version: null };
 	} catch (error) {
 		return refused(error);
 	}
+}
+
+/** Sets up this app's release on registered SSH Host `hostId` as backend
+ * profile `profileId`, linked to that Host. Full app windows only. */
+export function setupDureBackend(
+	hostId: string,
+	profileId: string,
+	onStage: (progress: BackendUpdateProgress) => void,
+): Promise<BackendActionOutcome> {
+	return installRelease("dure_backend_setup", { hostId, profileId }, onStage);
+}
+
+/** Updates the backend profile `profileId` reaches to this app's release.
+ * `onStage` hears each stage as it starts. Full app windows only; another
+ * window's action on the same backend is refused while it runs. */
+export function updateDureBackend(
+	profileId: string,
+	onStage: (progress: BackendUpdateProgress) => void,
+): Promise<BackendActionOutcome> {
+	return installRelease("dure_backend_update", { profileId }, onStage);
+}
+
+/** Pins profile `profileId` to the backend now running on its host, after
+ * another generation replaced the one it pinned. Full app windows only. */
+export function repinDureBackend(
+	profileId: string,
+): Promise<BackendActionOutcome> {
+	return changeProfile("dure_backend_repin", profileId);
+}
+
+/** Takes SSH profile `profileId` out of this computer's backend profiles,
+ * with its link to a Host; the backend on that host keeps running. Full app
+ * windows only. */
+export function removeDureBackendProfile(
+	profileId: string,
+): Promise<BackendActionOutcome> {
+	return changeProfile("dure_backend_profile_remove", profileId);
 }

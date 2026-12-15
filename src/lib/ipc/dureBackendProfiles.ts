@@ -20,6 +20,10 @@ export interface DureBackendProfileChoice {
 export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	/** The computer the profile's backend runs on. */
 	target: BackendPresentationTarget;
+	/** The registered SSH Host the profile was pinned for, as the CLI recorded
+	 * it (`backend-hosts.json`); absent for one pinned before that, or by
+	 * hand. */
+	hostId?: string;
 	/** What this app can ask a backend for that the profile's backend did not
 	 * declare when the profile was added (#1751). */
 	missingCapabilities: readonly string[];
@@ -44,6 +48,40 @@ function capabilityList(value: unknown): readonly string[] | undefined {
 
 function invalidProfileList(): never {
 	throw new Error("backend_profiles_response_invalid");
+}
+
+/** A Host ID as the app makes them (src-tauri `ssh::accepted::valid_host_id`). */
+const SSH_HOST_ID = /^[A-Za-z0-9_-]{1,2048}$/;
+
+/** A profile's `target` and the Host it was pinned for, as another window
+ * published them; undefined unless both read whole. */
+export function parseProfileHostEvidence(
+	value: unknown,
+): ProfileHostEvidence | undefined {
+	const entry = asRecord(value);
+	if (!entry) return undefined;
+	try {
+		return {
+			target: parseBackendPresentationTarget(asRecord(entry.target) ?? {}, () => {
+				throw new Error("invalid");
+			}),
+			...linkedHostId(entry.hostId, () => {
+				throw new Error("invalid");
+			}),
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+function linkedHostId(
+	value: unknown,
+	fail: () => never = invalidProfileList,
+): { hostId?: string } {
+	if (value === undefined) return {};
+	return typeof value === "string" && SSH_HOST_ID.test(value)
+		? { hostId: value }
+		: fail();
 }
 
 /** The catalog, read once more when the CLI replaced it during the read. */
@@ -85,6 +123,7 @@ export async function listDureBackendProfiles(): Promise<
 			default: entry.default,
 			kind: target.source,
 			target,
+			...linkedHostId(entry.hostId),
 			missingCapabilities,
 			protocolSupported: entry.protocolSupported,
 		};
@@ -105,28 +144,61 @@ async function profilesIfAny(
 	}
 }
 
-function servesSshHost(
-	{ target }: DureBackendProfileSummary,
-	hostId: string,
+/** What tells which registered SSH Host a profile is the backend of. */
+export type ProfileHostEvidence = Pick<
+	DureBackendProfileSummary,
+	"target" | "hostId"
+>;
+
+/** The registered Host `target` names, when its coordinates agree with the
+ * Host's, by the rule every SSH route is checked with. */
+function presentedHost(
+	target: BackendPresentationTarget,
 	hosts: readonly SshHostConfig[],
-): boolean {
-	if (target.source !== "ssh") return false;
+): SshHostConfig | undefined {
+	if (target.source !== "ssh") return undefined;
 	try {
-		return (
-			resolveBackendPresentationSshHost(target, hosts, (code) => {
-				throw new Error(code);
-			}).id === hostId
-		);
+		return resolveBackendPresentationSshHost(target, hosts, (code) => {
+			throw new Error(code);
+		});
 	} catch {
-		return false;
+		return undefined;
 	}
 }
 
-/** The route of the one backend profile that serves a registered SSH Host,
- * matched by the same transport coordinates every SSH route is checked with.
- * Undefined when no profile reaches the Host, or more than one does. Rejects
- * when one does and can't be used, so that a Host whose backend needs
- * attention never reads as a Host without a backend. */
+/** The registered SSH Host whose backend `profile` is: the Host it was
+ * pinned for while its address is still the profile's; for one pinned before
+ * the CLI recorded Hosts, the one Host its address reaches, unless another
+ * profile was pinned for that Host. `profiles` is the whole catalog. */
+export function sshHostOfProfile<Profile extends ProfileHostEvidence>(
+	profile: Profile,
+	profiles: readonly Profile[],
+	hosts: readonly SshHostConfig[],
+): SshHostConfig | undefined {
+	if (profile.hostId !== undefined) return pinnedForHost(profile, hosts);
+	const host = presentedHost(profile.target, hosts);
+	return host &&
+		!profiles.some((other) => pinnedForHost(other, [host]) !== undefined)
+		? host
+		: undefined;
+}
+
+/** The Host `profile` was pinned for, while their addresses agree. */
+function pinnedForHost(
+	{ target, hostId }: ProfileHostEvidence,
+	hosts: readonly SshHostConfig[],
+): SshHostConfig | undefined {
+	const host = hosts.find((candidate) => candidate.id === hostId);
+	return host && target.source === "ssh"
+		? presentedHost({ ...target, hostId: host.id }, [host])
+		: undefined;
+}
+
+/** The route of the one backend profile that serves a registered SSH Host
+ * (`sshHostOfProfile`). Undefined when none does, or more than one profile
+ * pinned before Hosts were recorded reaches it. Rejects when one does and
+ * can't be used, so that a Host whose backend needs attention never reads as
+ * a Host without a backend. */
 export async function resolveSshHostDureBackendRouteAuthority(
 	hostId: string,
 	hosts: readonly SshHostConfig[],
@@ -138,8 +210,9 @@ export async function resolveSshHostDureBackendRouteAuthority(
 		resolve: resolveSelectedDureBackendRouteAuthority,
 	},
 ): Promise<DureBackendRouteAuthorityV1 | undefined> {
-	const serving = (await profilesIfAny(runtime.profiles)).filter((profile) =>
-		servesSshHost(profile, hostId, hosts),
+	const profiles = await profilesIfAny(runtime.profiles);
+	const serving = profiles.filter(
+		(profile) => sshHostOfProfile(profile, profiles, hosts)?.id === hostId,
 	);
 	return serving.length === 1 ? runtime.resolve(serving[0].id) : undefined;
 }

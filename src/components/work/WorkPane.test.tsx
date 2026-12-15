@@ -57,6 +57,7 @@ vi.mock("@/lib/ipc/dureAgentManager", async (importOriginal) => ({
 
 import { WorkMain } from "@/components/work/WorkMain";
 import { WorkPane } from "@/components/work/WorkPane";
+import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 // app: coordinator ── worker ── helper (an SSH agent, no pane anywhere)
 // api: solo
@@ -436,7 +437,12 @@ describe("Work list", () => {
 		act(() =>
 			useBackendCompatibilityStore.setState({
 				backends: [
-					{ profileId: "build-box", remote: null, kind: "unreachable" },
+					{
+						profileId: "build-box",
+						profile: testProfileEvidence("build-box"),
+						remote: null,
+						kind: "unreachable",
+					},
 				],
 			}),
 		);

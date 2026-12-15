@@ -33,6 +33,7 @@ import {
 import type { Agent } from "@/types";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import { NativeAgentResponseView } from "./NativeAgentResponseView";
+import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 const mocks = vi.hoisted(() => ({
 	read: vi.fn(),
@@ -636,6 +637,7 @@ describe("Pro conversation view", () => {
 					},
 					localBackend: {
 						profileId: "local",
+						profile: testProfileEvidence("local"),
 						remote: null,
 						kind: "behind",
 						version: "0.2.99",

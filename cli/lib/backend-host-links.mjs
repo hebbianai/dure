@@ -1,5 +1,8 @@
+import { join } from "node:path";
 import { BackendTransportError } from "./backend-transport-error.mjs";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
+import { replaceOwnerStateFile } from "./local-backend.mjs";
+import { readOwnerFile } from "./owner-file-read.mjs";
 
 // Which app SSH Host each backend profile is that Host's backend for (#1949),
 // beside the profile catalog. `dure profiles add --host` and `dure backend
@@ -12,11 +15,15 @@ import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
 // catalog strictly and would refuse every profile over a field it doesn't
 // know. A link may carry fields this release doesn't know: a later one adds
 // the backend's instance there, and this one still reads the Host.
+//
+// Only the CLI writes it, through `changeBackendHostLinks`: an owner-only
+// file replaced by a rename only while it still holds what was read, as every
+// file beside the profiles is. The app only reads it.
 const BACKEND_HOST_LINKS_SCHEMA_VERSION = 1;
 const BACKEND_HOST_LINKS_KIND = "dure.backend_hosts";
-export const BACKEND_HOST_LINKS_FILE = "backend-hosts.json";
+const BACKEND_HOST_LINKS_FILE = "backend-hosts.json";
 // As the app reads every catalog beside the profiles.
-export const MAX_BACKEND_HOST_LINKS_BYTES = 64 * 1024;
+const MAX_BACKEND_HOST_LINKS_BYTES = 64 * 1024;
 // As many as the profile catalog holds.
 const MAX_BACKEND_HOST_LINKS = 32;
 // A Host ID as the app makes them (src-tauri ssh/accepted.rs `valid_host_id`).
@@ -96,4 +103,24 @@ export function relinkBackendHost(links, profileId, hostId) {
   );
   if (hostId !== undefined) next.set(profileId, Object.freeze({ profileId, hostId }));
   return next;
+}
+
+/** Every link the catalog in Dure home `root` holds; none where it has no
+ * `backend-hosts.json`. */
+export function readBackendHostLinks(root) {
+  const source = readOwnerFile(join(root, BACKEND_HOST_LINKS_FILE), MAX_BACKEND_HOST_LINKS_BYTES);
+  return source === null ? new Map() : parseBackendHostLinks(source);
+}
+
+/** Applies `change` (links → links) to the catalog in Dure home `root`, and
+ * writes the result back when it differs, refusing when another writer
+ * changed the file since it was read. Answers whether it wrote. */
+export function changeBackendHostLinks(root, change) {
+  const path = join(root, BACKEND_HOST_LINKS_FILE);
+  const source = readOwnerFile(path, MAX_BACKEND_HOST_LINKS_BYTES);
+  const links = source === null ? new Map() : parseBackendHostLinks(source);
+  const next = backendHostLinksSource(change(links));
+  if (next === backendHostLinksSource(links)) return false;
+  replaceOwnerStateFile(path, next, source);
+  return true;
 }
