@@ -742,16 +742,25 @@ mod tests {
             // A copy staged by a write that never finished goes too.
             fs::write(folder.join(format!("{KEY_FILE}.new")), b"staged").unwrap();
 
-            // A store that does not keep it: the file stays and still signs.
-            let refusing = store();
-            *refusing.refuse_writes.lock().unwrap() = true;
-            {
-                let _platform = testing::use_store(refusing);
-                assert_eq!(move_key(&folder), Ok(()));
+            // A store that does not keep it, or gives back other bytes: the
+            // file stays and still signs, and the store keeps nothing.
+            for fault in ["refused", "corrupted"] {
+                let failing = store();
+                match fault {
+                    "refused" => *failing.refuse_writes.lock().unwrap() = true,
+                    _ => *failing.corrupt_writes.lock().unwrap() = true,
+                }
+                let _platform = testing::use_store(failing);
+                assert_eq!(move_key(&folder), Ok(()), "{fault}");
                 let key = PushKey::load_or_create(&folder).unwrap();
-                assert_eq!((key.key_id(), key.epoch()), older);
+                assert_eq!((key.key_id(), key.epoch()), older, "{fault}");
+                assert_eq!(kept(failing), None, "{fault}");
+                assert_eq!(
+                    fs::read(folder.join(KEY_FILE)).unwrap(),
+                    key_file,
+                    "{fault}"
+                );
             }
-            assert!(folder.join(KEY_FILE).exists());
 
             let credentials = store();
             let _platform = testing::use_store(credentials);

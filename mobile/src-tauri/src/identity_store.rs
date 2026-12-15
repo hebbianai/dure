@@ -245,10 +245,12 @@ fn read_slot(path: &Path) -> Result<Option<String>, IdentityStoreError> {
     slot(path).read()?.map(key_text).transpose()
 }
 
+/// A key that is not text is refused by where it stops being text: the
+/// conversion's own error holds the key's bytes, and an error reaches logs.
 fn key_text(bytes: Vec<u8>) -> Result<String, IdentityStoreError> {
     String::from_utf8(bytes).map_err(|error| IdentityStoreError::Io {
         operation: SSH_KEY.read,
-        source: io::Error::new(io::ErrorKind::InvalidData, error),
+        source: io::Error::new(io::ErrorKind::InvalidData, error.utf8_error()),
     })
 }
 
