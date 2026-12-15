@@ -28,6 +28,7 @@ import {
   updateSshBackend,
 } from "../cli/lib/backend-install.mjs";
 import {
+  backendProfileAddErrorReport,
   formatBackendProfileRepinReport,
   repinSshBackendProfile,
 } from "../cli/lib/backend-profile-add.mjs";
@@ -1390,6 +1391,35 @@ describe("dure backend repin", () => {
     const error = await refusal(repin(linuxHost(), machine, "vm-1", { ifUpdated: true }));
 
     expect(error.message).toContain(`: it runs Dure ${VERSION}, and this profile pinned 0.2.89.`);
+    // For the app to name them too.
+    expect(backendProfileAddErrorReport(error).error).toEqual({
+      code: "backend_profiles_repin_older_release",
+      message: error.message,
+      releases: { running: VERSION, pinned: "0.2.89" },
+    });
+  });
+
+  it("puts back no profile that was removed while it was pinned again", async () => {
+    const machine = computer({ link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.87" } });
+    const host = linuxHost();
+    const catalogPath = join(machine.environment.DURE_HOME, "backend-profiles.json");
+    const removeWhileItReads = async (argv, input, options) => {
+      const answer = await host.sshExchange(argv, input, options);
+      if (host.calls.at(-1) === "backend.release") {
+        const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+        catalog.profiles = catalog.profiles.filter(({ id }) => id !== "vm-1");
+        writeFileSync(catalogPath, `${json(catalog)}\n`, { mode: 0o600 });
+      }
+      return answer;
+    };
+
+    const error = await refusal(
+      repin({ ...host, sshExchange: removeWhileItReads }, machine, "vm-1", { ifUpdated: true }),
+    );
+
+    expect(error.code).toBe("backend_profiles_selection_not_found");
+    expect(machine.profile()).toBeUndefined();
+    expect(machine.profile("other")).toBeDefined();
   });
 
   it("follows no update for a profile that already pins the backend there, and keeps the one it followed", async () => {

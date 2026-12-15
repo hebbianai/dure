@@ -34,6 +34,7 @@ import {
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
 import type { HostSetup } from "@/lib/platform/backendHostRows";
+import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendStatus,
 	MINIMUM_BACKEND_RELEASE,
@@ -43,6 +44,7 @@ import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
 } from "@/lib/platform/publicDocs";
+import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
 
@@ -51,7 +53,9 @@ import type { SshHostConfig } from "@/types";
  * then every Host without one (#1949). The title bar warns about a replaced
  * or an outdated one; this page also says which have an update or can't be
  * reached. It sets one up on a Host, updates one on an older release to this
- * app's, and pins one another generation replaced again (#1932). Each says
+ * app's, and pins one another generation replaced again (#1932); one another
+ * computer updated was pinned again by itself and says so, or says which
+ * check kept it from that (#1995). Each says
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
  * computer (#1799). Each also has its own launch features, such as Code
@@ -249,6 +253,18 @@ function actionLine(
 	}
 }
 
+/** Why a replaced backend wasn't pinned again by itself, when a check
+ * failed, naming both releases where an older one came with them. */
+function replacedLine(failed: BackendFailedCheck | undefined): string {
+	if (!failed) return t("settings.backends.next.replaced");
+	if (failed.check === "olderRelease" && failed.releases)
+		return t(
+			"settings.backends.next.replacedCheck.olderReleaseNamed",
+			failed.releases,
+		);
+	return t(`settings.backends.next.replacedCheck.${failed.check}`);
+}
+
 /** What to do about a backend. */
 function nextStep(
 	backend: BackendStatus,
@@ -272,7 +288,7 @@ function nextStep(
 				link: update,
 			};
 		case "replaced":
-			return { text: t("settings.backends.next.replaced") };
+			return { text: replacedLine(backend.failedCheck) };
 		case "unreachable":
 			return {
 				text: t("settings.backends.next.unreachable"),
@@ -444,6 +460,14 @@ function BackendRow({
 										{`${remote.user}@${remote.host}:${remote.port}`}
 									</span>
 								)}
+							</span>
+						)}
+						{backend.updatedElsewhere && (
+							<span data-updated-elsewhere>
+								{t("settings.backends.updatedElsewhere", {
+									version: backend.updatedElsewhere.release,
+									when: momentLabel(backend.updatedElsewhere.atMs, Date.now()),
+								})}
 							</span>
 						)}
 						{step && <StepLine step={step} />}

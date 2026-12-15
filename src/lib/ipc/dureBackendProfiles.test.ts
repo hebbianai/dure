@@ -287,6 +287,33 @@ describe("listDureBackendProfiles", () => {
 		await expect(listDureBackendProfiles()).resolves.toEqual([linked]);
 	});
 
+	it("reads the update another computer made that the profile followed by itself", async () => {
+		const followed = {
+			...entry,
+			lastAutomaticRepin: { toRelease: "0.2.141", atMs: 1_765_000_000_000 },
+		};
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [followed],
+		});
+		await expect(listDureBackendProfiles()).resolves.toEqual([followed]);
+		for (const note of [
+			"0.2.141",
+			{ toRelease: "0.2", atMs: 1_765_000_000_000 },
+			{ toRelease: "0.2.141", atMs: 0 },
+			{ toRelease: "0.2.141", atMs: 1.5 },
+			{ toRelease: "0.2.141" },
+		]) {
+			vi.mocked(invoke).mockResolvedValueOnce({
+				schemaVersion: 1,
+				profiles: [{ ...entry, lastAutomaticRepin: note }],
+			});
+			await expect(listDureBackendProfiles()).rejects.toThrow(
+				"backend_profiles_response_invalid",
+			);
+		}
+	});
+
 	it("reads the catalog again when the CLI replaced it during the read", async () => {
 		vi.mocked(invoke)
 			.mockRejectedValueOnce({

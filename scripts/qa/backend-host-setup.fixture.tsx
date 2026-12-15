@@ -1,6 +1,9 @@
 // Settings → Backends with SSH Hosts, its Set up confirmation, and Add Host's
 // offer (#1949, #2245), over the canned backend of `pnpm ui:capture`.
 // `?scene=` picks what shows: `page` (the default) lists every kind of row,
+// a backend this computer pinned again by itself after another computer
+// updated it and two it didn't, for another install and an older release
+// (#1995),
 // `empty` only Hosts without a backend, `confirm-checking`, `confirm-ready`,
 // `confirm-refused`, `confirm-key` and `confirm-lingering` (a Host whose
 // agents stop at logout, #1948) open the confirmation in each state,
@@ -19,6 +22,7 @@ import {
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -56,14 +60,28 @@ const HOSTS = [
 ];
 // Registered again by hand at build-box's address.
 const TWIN = host("ssh-build-2", "build-box-2", "build.example.test");
+// Backends another generation replaced, which weren't pinned again by
+// themselves: another install runs on the first, an older release on the
+// second.
+const REPLACED_ELSEWHERE = [
+	host("ssh-nas", "nas", "nas.example.test"),
+	host("ssh-edge", "edge-box", "edge.example.test"),
+];
+/** When another computer's update of build-box was followed: today, 2:05 PM. */
+const FOLLOWED_AT = new Date().setHours(14, 5, 0, 0);
 
 /** A backend status for the profile pinned for `hostOf`. */
 function backend(
 	profileId: string,
 	hostOf: SshHostConfig,
 	state:
-		| { kind: "current" | "behind"; version: string }
-		| { kind: "replaced" | "unreachable" },
+		| {
+				kind: "current" | "behind";
+				version: string;
+				updatedElsewhere?: { release: string; atMs: number };
+		  }
+		| { kind: "replaced"; failedCheck?: BackendFailedCheck }
+		| { kind: "unreachable" },
 ): BackendStatus {
 	return {
 		profileId,
@@ -141,6 +159,9 @@ bridge.invoke = (cmd, args) => {
 							catalogEntry("build-box", build),
 							catalogEntry("ci-runner", ci),
 							catalogEntry("mini", moved, "10.0.0.7"),
+							...(scene === "page"
+								? REPLACED_ELSEWHERE.map((hostOf) => catalogEntry(hostOf.name, hostOf))
+								: []),
 						],
 		});
 	}
@@ -172,8 +193,11 @@ function seed() {
 				? [gpu, lab, laptop]
 				: scene === "shared"
 					? [build, TWIN, gpu]
-					: hosts,
+					: scene === "page"
+						? [...hosts, ...REPLACED_ELSEWHERE]
+						: hosts,
 	});
+	const [nas, edge] = REPLACED_ELSEWHERE;
 	useBackendCompatibilityStore.setState({
 		compatibility: {
 			mode: "current",
@@ -198,8 +222,29 @@ function seed() {
 				: scene === "shared"
 					? [backend("build-box", build, { kind: "current", version: VERSION })]
 					: [
-						backend("build-box", build, { kind: "current", version: VERSION }),
+						backend("build-box", build, {
+							kind: "current",
+							version: VERSION,
+							...(scene === "page" && {
+								updatedElsewhere: { release: VERSION, atMs: FOLLOWED_AT },
+							}),
+						}),
 						backend("ci-runner", ci, { kind: "behind", version: "0.2.118" }),
+						...(scene === "page"
+							? [
+								backend("nas", nas, {
+									kind: "replaced",
+									failedCheck: { check: "otherInstall" },
+								}),
+								backend("edge-box", edge, {
+									kind: "replaced",
+									failedCheck: {
+										check: "olderRelease",
+										releases: { running: "0.2.120", pinned: VERSION },
+									},
+								}),
+							]
+							: []),
 					],
 	});
 	if (scene === "page")

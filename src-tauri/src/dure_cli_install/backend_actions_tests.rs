@@ -275,15 +275,40 @@ fn an_answer_that_does_not_match_its_exit_is_a_failure() {
 
 #[test]
 fn one_update_of_a_backend_at_a_time() {
-    let first = claim("vm-claim").unwrap();
+    let first = claim("vm-claim", Duration::ZERO).unwrap();
     assert_eq!(
-        claim("vm-claim").err().unwrap().code,
+        claim("vm-claim", Duration::ZERO).err().unwrap().code,
         "backend_update_running"
     );
-    let other = claim("vm-other").unwrap();
+    let other = claim("vm-other", Duration::ZERO).unwrap();
     drop(first);
-    drop(claim("vm-claim").unwrap());
+    drop(claim("vm-claim", Duration::ZERO).unwrap());
     drop(other);
+}
+
+/// A removal waits out an action under way on its profile, such as the
+/// backends watch's own re-pin, and is refused only once its wait is over.
+#[test]
+fn a_removal_waits_for_the_action_under_way_on_its_profile() {
+    assert_eq!(BackendAction::Remove.waits_for(), REPIN_TIMEOUT);
+    assert_eq!(BackendAction::RepinIfUpdated.waits_for(), Duration::ZERO);
+
+    let running = claim("vm-wait", Duration::ZERO).unwrap();
+    let waiting = std::thread::spawn(|| claim("vm-wait", Duration::from_secs(30)).map(drop));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!waiting.is_finished());
+    drop(running);
+    assert_eq!(waiting.join().unwrap(), Ok(()));
+
+    let running = claim("vm-wait", Duration::ZERO).unwrap();
+    assert_eq!(
+        claim("vm-wait", Duration::from_millis(50))
+            .err()
+            .unwrap()
+            .code,
+        "backend_update_running"
+    );
+    drop(running);
 }
 
 fn command_of(
@@ -323,6 +348,12 @@ fn the_profile_id_is_one_token() {
             [command[0], command[1], "vm-1", "--json"]
         );
     }
+    assert_eq!(
+        command_of(BackendAction::RepinIfUpdated, "vm-1", None)
+            .unwrap()
+            .arguments(),
+        ["backend", "repin", "vm-1", "--if-updated", "--json"]
+    );
 }
 
 #[test]
@@ -459,6 +490,41 @@ fn a_repin_refusal_keeps_the_cli_code_and_a_mismatched_answer_is_a_failure() {
             "{stdout}"
         );
     }
+}
+
+/// A re-pin the app runs by itself answers as a person's does, and its
+/// refusal keeps the code that names the check that failed (#1995).
+#[test]
+fn a_repin_if_updated_answers_as_a_repin_and_keeps_the_check_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let followed = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.repin","destination":"dure@vm:22","previousGeneration":"local-v1-a","update":{"fromRelease":"0.2.140","toRelease":"0.2.141","atMs":1765000000000},"profile":{}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::RepinIfUpdated,
+            &fake_cli(dir.path(), "", followed, 0)
+        ),
+        Ok(())
+    );
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_repin_older_release","message":"it runs Dure 0.2.139, and this profile pinned 0.2.140","releases":{"running":"0.2.139","pinned":"0.2.140"}}}"#;
+    let error = finished(
+        BackendAction::RepinIfUpdated,
+        &fake_cli(dir.path(), "", refused, 2),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "backend_profiles_repin_older_release");
+    assert_eq!(
+        serde_json::to_value(&error).unwrap()["releases"],
+        serde_json::json!({ "running": "0.2.139", "pinned": "0.2.140" })
+    );
+    // Releases it can't show are left out; the refusal stands.
+    let odd = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_repin_older_release","message":"older","releases":{"running":"0.2.139 --x","pinned":"0.2.140"}}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::RepinIfUpdated,
+            &fake_cli(dir.path(), "", odd, 2)
+        ),
+        Err(refusal("backend_profiles_repin_older_release", "older"))
+    );
 }
 
 #[test]
