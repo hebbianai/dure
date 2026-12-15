@@ -3,8 +3,8 @@ use super::*;
 use crate::local_discovery::PresentationCheckpointSource;
 use crate::local_discovery::{
     ClaimLinkage, DiscoveryKey, DiscoveryManifest, ExitedManifest, HostLifetimeIdentity,
-    LocalEndpoint, LocalEndpointKind, ManifestCommon, ReadyManifest, SessionClass,
-    StartingManifest,
+    LocalEndpoint, LocalEndpointKind, ManifestCommon, ManifestLimits, ReadyManifest, SessionClass,
+    SessionDiscovery, StartingManifest,
 };
 use crate::local_protocol::{
     Exit, ProcessProof, ProtocolVersion, RuntimeContext, SessionFence, VersionRange,
@@ -31,31 +31,8 @@ fn create_empty_session(root: &DiscoveryRoot, session_id: &str) -> PathBuf {
         .to_path_buf()
 }
 
-fn publish_ready(root: &DiscoveryRoot, session_id: &str) -> PathBuf {
-    publish_ready_with_processes(
-        root,
-        session_id,
-        ProcessProof {
-            process_id: 100,
-            start_marker: "host-start".into(),
-        },
-        ProcessProof {
-            process_id: 101,
-            start_marker: "provider-start".into(),
-        },
-    )
-}
-
-fn publish_ready_with_processes(
-    root: &DiscoveryRoot,
-    session_id: &str,
-    host_process: ProcessProof,
-    provider_process: ProcessProof,
-) -> PathBuf {
-    let discovery = root
-        .session(DiscoveryKey::new("workspace", session_id, "runner", 1).unwrap())
-        .unwrap();
-    let common = ManifestCommon {
+fn fixture_common(session_id: &str, host_process: ProcessProof) -> ManifestCommon {
+    ManifestCommon {
         launch_program: None,
         schema_version: 1,
         host_build_version: "build-v1".into(),
@@ -83,7 +60,34 @@ fn publish_ready_with_processes(
         session_class: SessionClass::Managed,
         session_name: None,
         retirement_policy: None,
-    };
+    }
+}
+
+fn publish_ready(root: &DiscoveryRoot, session_id: &str) -> PathBuf {
+    publish_ready_with_processes(
+        root,
+        session_id,
+        ProcessProof {
+            process_id: 100,
+            start_marker: "host-start".into(),
+        },
+        ProcessProof {
+            process_id: 101,
+            start_marker: "provider-start".into(),
+        },
+    )
+}
+
+fn publish_ready_with_processes(
+    root: &DiscoveryRoot,
+    session_id: &str,
+    host_process: ProcessProof,
+    provider_process: ProcessProof,
+) -> PathBuf {
+    let discovery = root
+        .session(DiscoveryKey::new("workspace", session_id, "runner", 1).unwrap())
+        .unwrap();
+    let common = fixture_common(session_id, host_process);
     let lock = discovery.acquire_lifetime_lock().unwrap();
     discovery
         .publish_starting(
@@ -136,38 +140,24 @@ fn publish_retired_with_processes(
     host_process: ProcessProof,
     provider_process: ProcessProof,
 ) -> PathBuf {
+    let discovery = publish_exited(root, session_id, host_process, provider_process);
+    let generation = discovery.read_manifest().unwrap().generation();
+    let lock = discovery.acquire_lifetime_lock().unwrap();
+    discovery.retire_exited_current(&lock, &generation).unwrap();
+    drop(lock);
+    discovery.path().to_path_buf()
+}
+
+fn publish_exited(
+    root: &DiscoveryRoot,
+    session_id: &str,
+    host_process: ProcessProof,
+    provider_process: ProcessProof,
+) -> SessionDiscovery {
     let discovery = root
         .session(DiscoveryKey::new("workspace", session_id, "runner", 1).unwrap())
         .unwrap();
-    let common = ManifestCommon {
-        launch_program: None,
-        schema_version: 1,
-        host_build_version: "build-v1".into(),
-        supported_protocol: VersionRange {
-            minimum: ProtocolVersion { major: 1, minor: 0 },
-            maximum: ProtocolVersion { major: 1, minor: 1 },
-        },
-        capabilities: Vec::new(),
-        lifetime: HostLifetimeIdentity {
-            workspace_id: "workspace".into(),
-            session_id: session_id.into(),
-            runner_principal: "runner".into(),
-            runner_instance: "runner".into(),
-            channel_epoch: 1,
-        },
-        host_instance_id: format!("host-{session_id}"),
-        provider_id: "fixture".into(),
-        runtime_context: RuntimeContext::default(),
-        claim_linkage: ClaimLinkage {
-            claim_id: None,
-            kickoff_action_id: None,
-        },
-        host_process,
-        created_unix_ms: 1,
-        session_class: SessionClass::Managed,
-        session_name: None,
-        retirement_policy: None,
-    };
+    let common = fixture_common(session_id, host_process);
     let exited = ExitedManifest {
         common: common.clone(),
         tombstone: Box::new(ExitTombstone {
@@ -199,7 +189,6 @@ fn publish_retired_with_processes(
         capability_token: "token".into(),
         exited_unix_ms: 3,
     };
-    let generation = DiscoveryManifest::Exited(exited.clone()).generation();
     let lock = discovery.acquire_lifetime_lock().unwrap();
     discovery
         .publish_starting(
@@ -211,9 +200,8 @@ fn publish_retired_with_processes(
         )
         .unwrap();
     discovery.publish_exited(&lock, exited).unwrap();
-    discovery.retire_exited_current(&lock, &generation).unwrap();
     drop(lock);
-    discovery.path().to_path_buf()
+    discovery
 }
 
 fn immediate_policy() -> DiscoveryGcPolicy {
@@ -1550,6 +1538,221 @@ fn malformed_retired_process_evidence_is_protected_not_treated_as_absent() {
     assert_eq!(report.removed_sessions, 0);
     assert!(report.budget_unmet);
     assert!(session.exists());
+}
+
+fn kept_for_an_unreadable_manifest(
+    report: &DiscoveryGcReport,
+    root: &DiscoveryRoot,
+    session: &Path,
+) -> bool {
+    let relative_path = relative(root.path(), session)
+        .to_string_lossy()
+        .into_owned();
+    report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.relative_path == relative_path
+            && diagnostic.reason == UNREADABLE_MANIFEST_DIAGNOSTIC
+    })
+}
+
+fn exited_fixture(root: &DiscoveryRoot, session_id: &str) -> SessionDiscovery {
+    publish_exited(
+        root,
+        session_id,
+        ProcessProof {
+            process_id: 400,
+            start_marker: format!("{session_id}-host"),
+        },
+        ProcessProof {
+            process_id: 401,
+            start_marker: format!("{session_id}-provider"),
+        },
+    )
+}
+
+fn apply_gc(root: &DiscoveryRoot, policy: &DiscoveryGcPolicy) -> DiscoveryGcReport {
+    let maintenance = root.acquire_maintenance_exclusive().unwrap();
+    root.collect_garbage_locked_with_process_probe(
+        &maintenance,
+        DiscoveryGcMode::Apply,
+        policy,
+        &BTreeSet::new(),
+        |_| DiscoveryGcProcessStatus::Absent,
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_older_reader_keeps_an_exited_session_whose_manifest_lists_more_than_it_accepts() {
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let newer = exited_fixture(&root, "newer-host");
+    // A newer Host lists more capabilities than a reader of this build's age
+    // accepts. Only an older reader refuses its manifest.
+    let mut listing = match newer.read_manifest().unwrap() {
+        DiscoveryManifest::Exited(exited) => exited,
+        _ => panic!("fixture must be exited"),
+    };
+    listing.common.capabilities = (0..65)
+        .map(|index| format!("newer.capability.{index}"))
+        .collect();
+    let manifest_path = newer.path().join(MANIFEST_FILE_NAME);
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec(&DiscoveryManifest::Exited(listing)).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        newer.read_manifest(),
+        Ok(DiscoveryManifest::Exited(_))
+    ));
+    let older = DiscoveryRoot::open_with_limits(
+        root.path(),
+        ManifestLimits {
+            max_capabilities: 64,
+            ..ManifestLimits::default()
+        },
+    )
+    .unwrap();
+    assert!(read_current_manifest_at(&manifest_path, older.limits()).is_err());
+    let mut policy = immediate_policy();
+    policy.selection = DiscoveryGcSelection::AllEligible;
+
+    let report = apply_gc(&older, &policy);
+
+    assert_eq!(report.planned_sessions, 0, "{report:?}");
+    assert_eq!(report.removed_sessions, 0, "{report:?}");
+    assert_eq!(report.protected_sessions, 1, "{report:?}");
+    assert!(
+        kept_for_an_unreadable_manifest(&report, &older, newer.path()),
+        "{report:?}"
+    );
+    assert!(newer.path().exists());
+    assert!(matches!(
+        newer.read_manifest(),
+        Ok(DiscoveryManifest::Exited(_))
+    ));
+}
+
+#[test]
+fn an_older_reader_keeps_a_session_whose_manifest_is_larger_than_it_accepts() {
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let newer = exited_fixture(&root, "larger-manifest");
+    let manifest_bytes = fs::metadata(newer.path().join(MANIFEST_FILE_NAME))
+        .unwrap()
+        .len() as usize;
+    let older = DiscoveryRoot::open_with_limits(
+        root.path(),
+        ManifestLimits {
+            max_manifest_bytes: manifest_bytes - 1,
+            ..ManifestLimits::default()
+        },
+    )
+    .unwrap();
+
+    let report = apply_gc(&older, &immediate_policy());
+
+    assert_eq!(report.removed_sessions, 0, "{report:?}");
+    assert!(
+        kept_for_an_unreadable_manifest(&report, &older, newer.path()),
+        "{report:?}"
+    );
+    assert!(matches!(
+        newer.read_manifest(),
+        Ok(DiscoveryManifest::Exited(_))
+    ));
+}
+
+#[test]
+fn a_manifest_in_a_newer_version_or_format_is_kept() {
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let newer_version = exited_fixture(&root, "newer-version");
+    let version_path = newer_version.path().join(MANIFEST_FILE_NAME);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&version_path).unwrap()).unwrap();
+    manifest["manifest"]["common"]["schema_version"] = serde_json::Value::from(2);
+    fs::write(&version_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let newer_format = create_empty_session(&root, "newer-format");
+    let mut record =
+        private_storage::open_new_file(&newer_format.join(MANIFEST_FILE_NAME)).unwrap();
+    record
+        .write_all(br#"{"lifecycle":"a_lifecycle_from_a_newer_hmux","manifest":{}}"#)
+        .unwrap();
+    drop(record);
+
+    let report = apply_gc(&root, &immediate_policy());
+
+    assert_eq!(report.removed_sessions, 0, "{report:?}");
+    for kept in [newer_version.path(), newer_format.as_path()] {
+        assert!(kept.exists());
+        assert!(
+            kept_for_an_unreadable_manifest(&report, &root, kept),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_manifest_that_is_not_json_is_debris_once_the_grace_period_passes() {
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let missing = create_empty_session(&root, "missing-manifest");
+    let truncated = exited_fixture(&root, "truncated-manifest");
+    let truncated_path = truncated.path().join(MANIFEST_FILE_NAME);
+    let whole = fs::read(&truncated_path).unwrap();
+    fs::write(&truncated_path, &whole[..whole.len() / 2]).unwrap();
+    let garbled = create_empty_session(&root, "garbled-manifest");
+    let mut record = private_storage::open_new_file(&garbled.join(MANIFEST_FILE_NAME)).unwrap();
+    record.write_all(b"{not-json").unwrap();
+    drop(record);
+    let sessions = [missing.as_path(), truncated.path(), garbled.as_path()];
+    let mut within_grace = immediate_policy();
+    within_grace.minimum_age_ms = DEFAULT_MINIMUM_AGE_MS;
+    within_grace.maximum_age_ms = DEFAULT_MAXIMUM_AGE_MS;
+
+    let fresh = apply_gc(&root, &within_grace);
+
+    assert_eq!(fresh.removed_sessions, 0, "{fresh:?}");
+    assert_eq!(fresh.protected_sessions, 3, "{fresh:?}");
+    assert!(fresh.diagnostics.is_empty(), "{fresh:?}");
+    assert!(sessions.iter().all(|session| session.exists()));
+
+    let expired = apply_gc(&root, &immediate_policy());
+
+    assert_eq!(expired.removed_sessions, 3, "{expired:?}");
+    assert!(sessions.iter().all(|session| !session.exists()));
+}
+
+#[test]
+fn only_bytes_that_are_not_json_count_as_a_missing_manifest() {
+    let parse = |bytes: &[u8]| {
+        DiscoveryError::Serialization(
+            serde_json::from_slice::<DiscoveryManifest>(bytes).unwrap_err(),
+        )
+    };
+    for not_json in [
+        &b""[..],
+        b"{not-json",
+        br#"{"lifecycle":"exited","manifest":{"#,
+    ] {
+        assert!(manifest_is_not_json(&parse(not_json)));
+    }
+    let refused = [
+        parse(br#"{"lifecycle":"a_lifecycle_from_a_newer_hmux","manifest":{}}"#),
+        DiscoveryError::io(
+            "read manifest",
+            Path::new(MANIFEST_FILE_NAME),
+            io::Error::other("device error"),
+        ),
+        DiscoveryError::ManifestTooLarge {
+            actual: 300 * 1024,
+            maximum: 256 * 1024,
+        },
+    ];
+    for error in refused {
+        assert!(!manifest_is_not_json(&error), "{error:?}");
+    }
 }
 
 #[test]

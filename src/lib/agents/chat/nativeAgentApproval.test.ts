@@ -10,15 +10,16 @@ import {
 const request: AgentApprovalRequest = {
 	toolName: "Bash",
 	summary: "cargo test",
-	choices: ["approve", "approve_always", "deny"],
+	choices: ["approve", "deny"],
+	alwaysRule: "Bash(cargo test *)",
 };
 
 describe("native agent approvals", () => {
 	it("offers exactly the provider's answers and maps them back", () => {
 		expect(nativeAgentApprovalDecisions(request)).toEqual([
 			"allow",
-			"allow_always",
 			"deny",
+			"allow_always",
 		]);
 		expect(nativeAgentApprovalChoice(request, { decision: "allow" })).toBe(
 			"approve",
@@ -26,13 +27,29 @@ describe("native agent approvals", () => {
 		expect(
 			nativeAgentApprovalChoice(request, { decision: "allow_always" }),
 		).toBe("approve_always");
-		const onlyOnce = { ...request, choices: ["approve", "deny"] as const };
-		expect(
-			nativeAgentApprovalChoice(onlyOnce, { decision: "allow_always" }),
-		).toBeUndefined();
 		for (const answer of [undefined, "allow", { decision: "toString" }, {}]) {
 			expect(nativeAgentApprovalChoice(request, answer)).toBeUndefined();
 		}
+	});
+
+	it("offers Always allow only beside the rule it saves", () => {
+		for (const onlyOnce of [
+			{ ...request, alwaysRule: undefined },
+			{
+				...request,
+				choices: ["approve", "approve_always", "deny"] as const,
+				alwaysRule: undefined,
+			},
+		]) {
+			expect(nativeAgentApprovalDecisions(onlyOnce)).toEqual(["allow", "deny"]);
+			expect(
+				nativeAgentApprovalChoice(onlyOnce, { decision: "allow_always" }),
+			).toBeUndefined();
+		}
+		// None of it while the request is answered in the terminal.
+		expect(nativeAgentApprovalDecisions({ ...request, choices: [] })).toEqual(
+			[],
+		);
 	});
 
 	it("renders as a permission request named by the approval", () => {

@@ -9,10 +9,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { TURN_JOB_NAME } from "./lib/hosted-macos-line.mjs";
+import { newestPullRequestRun, restartRun } from "./lib/pull-request-runs.mjs";
 
 const WORKFLOW = "public-repository.yml";
 const POLL_MS = 5_000;
-// The jobs in front of the line take about a minute, and so does a cancellation.
+// The jobs in front of the line take about a minute. The cancellation has its
+// own wait (STOP_LIMIT_MS in lib/pull-request-runs.mjs).
 export const WAIT_LIMIT_MS = 5 * 60_000;
 const ATTEMPTS = WAIT_LIMIT_MS / POLL_MS;
 
@@ -33,9 +35,7 @@ export function restartPlan({ run, jobs }) {
 export async function restartUrgentChecks({ api, gh, repository, pullRequest, sleep = delay }) {
   const headNow = () => api(`repos/${repository}/pulls/${pullRequest}`).head.sha;
   const head = headNow();
-  const newest = () =>
-    api(`repos/${repository}/actions/workflows/${WORKFLOW}/runs?event=pull_request&head_sha=${head}&per_page=1`)
-      .workflow_runs[0];
+  const newest = () => newestPullRequestRun({ api, repository, workflow: WORKFLOW, head });
   const until = async (done) => {
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
       const result = done();
@@ -52,14 +52,11 @@ export async function restartUrgentChecks({ api, gh, repository, pullRequest, sl
   });
   if (!plan) throw new Error("the checks did not reach the line in time; start them again by hand");
   if (plan.next === "nothing") return "Its checks don't stand in the line, so nothing was restarted.";
-  gh(["run", "cancel", String(plan.run.id), "--repo", repository]);
-  const stopped = await until(() => api(`repos/${repository}/actions/runs/${plan.run.id}`).status === "completed");
-  if (!stopped) throw new Error(`run ${plan.run.id} did not stop in time; start it again by hand`);
-  // A push in the meantime started checks that read the label themselves. The old
-  // run would cancel them: they share the pull request's concurrency group.
-  if (headNow() !== head) return "A newer push has started its own checks, so the old ones stay cancelled.";
-  gh(["run", "rerun", String(plan.run.id), "--repo", repository]);
-  return `Started ${plan.run.html_url} again, so that it reads the label.`;
+  // A push in the meantime started checks that read the label themselves.
+  const outcome = await restartRun({ api, gh, repository, run: plan.run, stillCurrent: () => headNow() === head, sleep });
+  return outcome === "restarted"
+    ? `Started ${plan.run.html_url} again, so that it reads the label.`
+    : "A newer push has started its own checks, so the old ones stay cancelled.";
 }
 
 if (import.meta.main) {

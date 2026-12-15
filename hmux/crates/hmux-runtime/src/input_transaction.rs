@@ -128,6 +128,7 @@ impl InputAdmission {
                             [key] if key.modifiers == 0 && !key.repeat => Some(key.key.clone()),
                             _ => None,
                         },
+                        arrived_at: std::time::Instant::now(),
                     },
                 ))
             } else {

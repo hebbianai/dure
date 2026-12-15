@@ -1045,7 +1045,9 @@ impl CatalogSource for LocalSessions {
                 chat_sessions: layout.chat_sessions(chats.agents, &self.box_id, &self.box_label),
                 hub_catalog_version: HUB_CATALOG_VERSION,
                 layout: layout.to_catalog_layout(),
-                push_registration: None,
+                // Every host takes a grant (#660 S3). With no service to use,
+                // the registration answers `not_configured`.
+                push_registration: Some(dure_hub_protocol::push::PUSH_REGISTRATION_VERSION),
                 sessions: Vec::new(),
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
@@ -1766,6 +1768,11 @@ mod tests {
                 vec!["agent-chat".to_string()]
             )],
             "an exited row and a seated one are not asked about"
+        );
+        // Every host takes a phone's alert grant (#660 S3).
+        assert_eq!(
+            catalog.push_registration,
+            Some(dure_hub_protocol::push::PUSH_REGISTRATION_VERSION)
         );
         let layout = catalog
             .layout

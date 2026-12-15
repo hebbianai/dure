@@ -6,7 +6,9 @@
 // turn: the rule the backend's own input to an agent follows (dure-app
 // `AgentConversationApi::deliver_input`). `dure send` without the app
 // (cli/lib/chat-input.mjs) and the desktop chat's senders
-// (AgentChatSubmissionController) read it from here.
+// (AgentChatSubmissionController) read it from here; the phone's hub reads
+// its Rust twin (crates/dure-app/phone-hub/src/agent_chat_delivery.rs). Both
+// are held to crates/dure-app/testdata/agent-input-delivery-v1.json.
 
 /** Refusals after which the conversation queues the input instead, when it
  * kept nothing of the write (or, on an older backend, only the steer it

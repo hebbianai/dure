@@ -1,11 +1,14 @@
 import {
 	type MouseEvent,
+	type ReactElement,
 	type ReactNode,
 	useId,
 	useMemo,
+	useRef,
 	useState,
 } from "react";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
+import { useStackedAnswers } from "@/components/agents/chat/useStackedAnswers";
 import {
 	PendingQuestionHeading,
 	PendingQuestionSummary,
@@ -250,22 +253,50 @@ function PendingQuestionForm({
 
 /** A permission request's answers, at the card's end. An `aside` is read on
  * the way to them: beside them where it fits on their line and above them
- * where it does not, with the answers kept together. */
+ * where it does not, with the answers kept together: on one row, or, where
+ * they do not fit on one, in one full-width column with the last of them,
+ * the main answer, on top. */
 function PermissionAnswers({
 	aside,
+	saves,
 	children,
 }: {
 	aside?: string;
-	children: ReactNode;
+	/** What "Always allow" saves, said with the answers. */
+	saves?: ReactNode;
+	/** The answers, least committal first, each with a key and its words. */
+	children: readonly ReactElement<{ children: string }>[];
 }) {
-	const answers = "flex flex-wrap justify-end gap-2";
-	if (!aside) return <div className={cn("mt-3", answers)}>{children}</div>;
+	const row = useRef<HTMLDivElement>(null);
+	const say = JSON.stringify(
+		children.map((answer) => [answer.key, answer.props.children]),
+	);
+	const stacked = useStackedAnswers(row, say);
+	const answers = stacked
+		? "flex w-full flex-col gap-2 [&>*]:w-full"
+		: "flex flex-wrap justify-end gap-2";
+	const shown = stacked ? [...children].reverse() : children;
+	const lines = [aside, saves].filter(Boolean);
+	if (lines.length === 0)
+		return (
+			<div ref={row} className={cn("mt-3", answers)}>
+				{shown}
+			</div>
+		);
+	const line = "text-balance text-[11px] leading-4 text-muted-foreground";
 	return (
 		<div className="mt-3 flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
-			<p className="min-w-0 flex-auto text-balance text-[11px] leading-4 text-muted-foreground">
-				{aside}
-			</p>
-			<div className={answers}>{children}</div>
+			{lines.length === 1 ? (
+				<p className={cn("min-w-0 flex-auto", line)}>{lines[0]}</p>
+			) : (
+				<div className="min-w-0 flex-auto space-y-1">
+					<p className={line}>{aside}</p>
+					<p className={line}>{saves}</p>
+				</div>
+			)}
+			<div ref={row} className={answers}>
+				{shown}
+			</div>
 		</div>
 	);
 }
@@ -301,6 +332,9 @@ interface AgentPendingRequestCardProps {
 	/** One quiet line beside a permission request's answers, such as what the
 	 * card does not show. */
 	aside?: string;
+	/** What "Always allow" saves, shown with it: the rule as the provider
+	 * writes it. */
+	alwaysRule?: string;
 	/** The requests whose cards are drawn together with this one, itself
 	 * included: when they change, the cards may have moved. */
 	stack?: readonly string[];
@@ -330,10 +364,13 @@ function RequestCard({
 	answersElsewhere = false,
 	notice,
 	aside,
+	alwaysRule,
 	stack,
 }: AgentPendingRequestCardProps) {
-	const { held, answers, pressHandlers, pressBeganHeld } =
-		useHeldAnswers(stack);
+	const { held, answers, pressHandlers, pressBeganHeld } = useHeldAnswers(
+		stack,
+		[permissionDecisions, alwaysRule ?? null],
+	);
 	const onAnswer = (answer: unknown, click?: { readonly detail: number }) => {
 		if (answers(click) && !busy) give(answer);
 	};
@@ -357,6 +394,11 @@ function RequestCard({
 				: undefined,
 		[pending.request.kind, pending.request.payload],
 	);
+	// "Always allow" only beside the rule it saves.
+	const offersAlways =
+		!planApproval &&
+		Boolean(alwaysRule) &&
+		permissionDecisions.includes("allow_always");
 	// Only what the card does not say already.
 	const hasDetails = useMemo(
 		() =>
@@ -485,47 +527,67 @@ function RequestCard({
 			{pending.request.kind === "permission" &&
 				!answersElsewhere &&
 				permissionDecisions.length > 0 && (
-					<PermissionAnswers aside={aside}>
-						{permissionDecisions.includes("deny") && (
-							<Button
-								size="sm"
-								variant="outline"
-								disabled={busy}
-								{...heldButton(held)}
-								onClick={(click) => onAnswer({ decision: "deny" }, click)}
-							>
-								{planApproval
-									? t("agents.chat.planKeepPlanning")
-									: t("agents.chat.deny")}
-							</Button>
-						)}
-						{!planApproval && permissionDecisions.includes("allow_always") && (
-							<Button
-								size="sm"
-								variant="outline"
-								disabled={busy}
-								{...heldButton(held)}
-								onClick={(click) =>
-									onAnswer({ decision: "allow_always" }, click)
-								}
-							>
-								{t("agents.chat.allowAlways")}
-							</Button>
-						)}
-						{permissionDecisions.includes("allow") && (
-							<Button
-								size="sm"
-								disabled={busy}
-								{...heldButton(held)}
-								onClick={(click) => onAnswer({ decision: "allow" }, click)}
-							>
-								{planApproval
-									? t("agents.chat.planApprove")
-									: permission.allowScope === "turn"
-										? t("agents.chat.allowForTurn")
-										: t("agents.chat.allow")}
-							</Button>
-						)}
+					<PermissionAnswers
+						aside={aside}
+						saves={
+							offersAlways && (
+								<>
+									{t("agents.chat.allowAlwaysSaves")}{" "}
+									<code
+										data-selectable
+										className="font-mono text-foreground [overflow-wrap:anywhere]"
+									>
+										{alwaysRule}
+									</code>
+								</>
+							)
+						}
+					>
+						{[
+							permissionDecisions.includes("deny") && (
+								<Button
+									key="deny"
+									size="sm"
+									variant="outline"
+									disabled={busy}
+									{...heldButton(held)}
+									onClick={(click) => onAnswer({ decision: "deny" }, click)}
+								>
+									{planApproval
+										? t("agents.chat.planKeepPlanning")
+										: t("agents.chat.deny")}
+								</Button>
+							),
+							offersAlways && (
+								<Button
+									key="allow_always"
+									size="sm"
+									variant="outline"
+									disabled={busy}
+									{...heldButton(held)}
+									onClick={(click) =>
+										onAnswer({ decision: "allow_always" }, click)
+									}
+								>
+									{t("agents.chat.allowAlways")}
+								</Button>
+							),
+							permissionDecisions.includes("allow") && (
+								<Button
+									key="allow"
+									size="sm"
+									disabled={busy}
+									{...heldButton(held)}
+									onClick={(click) => onAnswer({ decision: "allow" }, click)}
+								>
+									{planApproval
+										? t("agents.chat.planApprove")
+										: permission.allowScope === "turn"
+											? t("agents.chat.allowForTurn")
+											: t("agents.chat.allow")}
+								</Button>
+							),
+						].filter((answer) => answer !== false)}
 					</PermissionAnswers>
 				)}
 		</section>

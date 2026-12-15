@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { URGENT_LABEL } from "./hosted-macos-turn.mjs";
+import { STOP_LIMIT_MS } from "./lib/pull-request-runs.mjs";
 import { WAIT_LIMIT_MS, restartPlan, restartUrgentChecks } from "./restart-urgent-checks.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -145,7 +146,8 @@ describe("the urgent pull request workflow", () => {
     expect(env).toEqual({ GH_TOKEN: "${{ github.token }}", PULL_REQUEST: "${{ github.event.pull_request.number }}" });
     expect(unlabel.steps[0].env.GH_TOKEN).toBe("${{ github.token }}");
     // Cut off after the cancellation, it would leave the checks cancelled.
-    expect(restart["timeout-minutes"] * 60_000).toBeGreaterThanOrEqual(3 * WAIT_LIMIT_MS);
+    // Both waits, and five minutes for the job's setup.
+    expect(restart["timeout-minutes"] * 60_000).toBeGreaterThanOrEqual(WAIT_LIMIT_MS + STOP_LIMIT_MS + 5 * 60_000);
   });
 
   it("waits for no event that GitHub blocks on a public repository", () => {

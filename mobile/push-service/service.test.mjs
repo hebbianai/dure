@@ -653,6 +653,16 @@ test("v2: a request names its audience, and its event id is an identifier", asyn
   assert.throws(() => createPushServer({ sender }), /audience/);
 });
 
+test("v2: the audience a computer names is the one this service lists (shared vectors)", async () => {
+  const { vectors } = JSON.parse(readFileSync(new URL("../../crates/dure-hub-protocol/testdata/push-audience-v1.json", import.meta.url), "utf8"));
+  for (const { endpoint, audience } of vectors) {
+    const now = clock();
+    const post = await service({ sender: recorder(), now, audiences: [endpoint] });
+    const answer = await post("/v2/register", v2(now, "register", grantFor(phoneKey(), now), { audience }));
+    assert.equal(answer.status, 202, endpoint);
+  }
+});
+
 test("v2: a token APNs refuses leaves no record and stays refused for a day", async () => {
   const now = clock();
   const directory = tempDirectory();

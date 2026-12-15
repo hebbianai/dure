@@ -133,7 +133,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.keepsRemoteData": "远程文件夹和 Worktree 不会被删除。",
 	"ssh.ports.menu": "端口…",
 	"ssh.ports.title": "{name} 上的端口",
-	"ssh.ports.description": "你的进程在那里监听的端口。转发一个端口即可在这台电脑上打开它。",
+	"ssh.ports.description": "你的进程在那里监听的端口。转发的端口会在这台电脑上打开，并在每次启动时重新打开，直到你停止它。",
 	"ssh.ports.loading": "正在读取端口…",
 	"ssh.ports.empty": "目前你的进程在那里没有监听任何端口。",
 	"ssh.ports.listFailed": "无法读取端口：{message}",

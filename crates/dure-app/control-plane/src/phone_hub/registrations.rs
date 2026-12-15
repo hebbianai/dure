@@ -8,7 +8,12 @@
 //! does so from the Host pass, which runs with or without the watch.
 //!
 //! Only a phone that was taken is remembered across backends
-//! (`DeviceToken::registered`). A refusal is kept here, in memory.
+//! (`DeviceToken::alerted`). A refusal is kept here, in memory.
+//!
+//! A phone that has spoken V2 is never asked about here, whatever its last
+//! answer was: asking would register it anew, and the service would send it
+//! a challenge alert, a banner when Dure is not in front. Its own sync does
+//! that, in the foreground (`dure_phone_hub::push`, #660 S3).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -52,11 +57,15 @@ impl Registrations {
         asked.retain(|id, asked| {
             phones.iter().any(|phone| {
                 phone.device_id == *id
-                    && !phone.registered
+                    && phone.alerted().is_none()
+                    && phone.asked_by_computer()
                     && phone.push.as_ref() == Some(&asked.subscription)
             })
         });
-        for phone in phones.iter().filter(|phone| !phone.registered) {
+        for phone in phones
+            .iter()
+            .filter(|phone| phone.alerted().is_none() && phone.asked_by_computer())
+        {
             let Some(subscription) = &phone.push else {
                 continue;
             };

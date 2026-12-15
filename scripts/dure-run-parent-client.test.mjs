@@ -3,7 +3,8 @@ import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { spawnParentRequestFields } from "../cli/lib/contracts/spawn-parent.mjs";
 import { CLIENT_LINK_CAPABILITY } from "../cli/lib/profile-messages-command.mjs";
 import { collectAgentRun } from "../cli/lib/agent-run.mjs";
-import { identifyCaller, introduceCaller, resolveRunParentAcrossBackends } from "../cli/lib/run-parent.mjs";
+import { identifyCaller, introduceCaller } from "../cli/lib/client-introduction.mjs";
+import { resolveRunParentAcrossBackends } from "../cli/lib/run-parent.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
 // A Run started on a remote backend by an agent of this computer records

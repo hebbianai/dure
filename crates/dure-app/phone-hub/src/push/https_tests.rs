@@ -135,9 +135,32 @@ fn a_rate_limited_answer_says_when_to_try_again() {
     assert_eq!(
         service.trusted().post(&service.url, &request()),
         Ok(Answer {
-            status: 429,
             retry_after: Some(Duration::from_secs(42)),
+            ..Answer::from(429)
         })
+    );
+}
+
+/// What the body says is part of the answer: on v2 a refusal of the bound
+/// phone's grant, or the key a challenge went to. A body past a status and a
+/// key, or one that is no JSON, says nothing.
+#[test]
+fn an_answer_keeps_what_its_body_says() {
+    let service = Service::answering(
+        "HTTP/1.1 202 Accepted\r\ncontent-length: 42\r\n\r\n{\"status\":\"challenge_sent\",\"key\":\"k.00ff\"}",
+    );
+    assert_eq!(
+        service.trusted().post(&service.url, &request()),
+        Ok(Answer {
+            key: Some("k.00ff".into()),
+            ..Answer::saying(202, "challenge_sent")
+        })
+    );
+    let service =
+        Service::answering("HTTP/1.1 403 Forbidden\r\ncontent-length: 9\r\n\r\nnot json!");
+    assert_eq!(
+        service.trusted().post(&service.url, &request()),
+        Ok(Answer::from(403))
     );
 }
 

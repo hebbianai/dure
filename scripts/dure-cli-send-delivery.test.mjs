@@ -58,7 +58,7 @@ describe("dure send to an Agent whose Run chose inbox delivery", () => {
     const c = collaborators();
     await runSendCommand(["worker", "build is green"], c);
     expect(c.failures).toEqual([]);
-    expect(c.sendDelivery).toHaveBeenCalledWith(agent);
+    expect(c.sendDelivery).toHaveBeenCalledWith(agent, null);
     expect(c.sendTracked).toHaveBeenCalledTimes(1);
     expect(c.sendTracked.mock.calls[0][1]).toBe("build is green");
     expect(c.sendTracked.mock.calls[0][2].messageTitle).toBe("[dure send · unregistered]");
@@ -70,7 +70,7 @@ describe("dure send to an Agent whose Run chose inbox delivery", () => {
     quiet();
     const c = collaborators({ target: "session-9" });
     await runSendCommand(["session-9", "--workspace", "workspace-1", "hello"], c);
-    expect(c.sendDelivery).toHaveBeenCalledWith("session-9");
+    expect(c.sendDelivery).toHaveBeenCalledWith("session-9", null);
     expect(c.sendTracked.mock.calls[0][0]).toBe("session-9");
     expect(c.sendExactSession).not.toHaveBeenCalled();
   });
@@ -314,7 +314,9 @@ describe("reading a target's send delivery while its backend is busy", () => {
     const f = refusingBackend("recovering", Infinity);
     await expect(sendTargetDelivery({ target: agent, ...f })).rejects.toMatchObject({
       code: "dure_send_delivery_unreadable", message: "its backend refused the read (recovering)",
-      cause: { details: { code: "recovering", disposition: "retry_same" } },
+      cause: { details: { code: "recovering", disposition: "retry_same" },
+        message: "the backend rejected the request. It was still switching to a new generation after about 4 s; " +
+          "run the same command again shortly" },
     });
     expect(f.requests).toHaveLength(4);
     expect(f.pauses).toEqual([250, 1_000, 3_000]);

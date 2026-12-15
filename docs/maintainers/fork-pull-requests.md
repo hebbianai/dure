@@ -33,33 +33,34 @@ author has a merged pull request.
 ## 2. Run its macOS checks when it needs them
 
 A pull request leaves its macOS checks to the merge queue unless it has the label
-`ci: macos` ([rule](../../CONTRIBUTING.md#checks-and-review)). Its queue entry
+`ci: macos` ([rule](ci.md#macos-checks-on-a-pull-request)). Its queue entry
 runs them, and a failure there takes it out and starts everything behind it
 again. When a change is particular to macOS and the author can't run the local
 gate on a Mac, set the label `ci: macos`, then rerun all jobs of the pull
 request's `Public repository` run and of its `Windows desktop installer` run.
 Runs read the label when they start: setting it starts nothing, and a rerun of
-the failed jobs keeps the run's plan.
+the failed jobs keeps the run's plan. From a checkout of `main`, with your own
+`gh` login:
 
 ```sh
-gh pr edit <number> --repo hebbianai/dure --add-label "ci: macos"
-gh run list --repo hebbianai/dure --workflow public-repository.yml --commit <full SHA of the pull request's head>
-gh run list --repo hebbianai/dure --workflow windows-desktop.yml --commit <full SHA of the pull request's head>
-# all jobs
-gh run rerun <run> --repo hebbianai/dure
+node scripts/fork-pr.mjs <number> --macos
 ```
+
+It sets the label, then starts both runs of the pull request's head again from
+the beginning, after cancelling one that is still going.
 
 ## 3. Rerun failed jobs on request
 
 When the author names a job that failed for a reason outside their change, such
-as a known flaky test or a download error, rerun it:
+as a known flaky test or a download error, rerun the failed jobs of the pull
+request's finished runs:
 
 ```sh
-gh run rerun <run> --repo hebbianai/dure --failed
+node scripts/fork-pr.mjs <number> --rerun-failed
 ```
 
 A rerun of failed jobs asks for no new [hosted macOS
-turn](../../CONTRIBUTING.md#checks-and-review), so rerun a hosted macOS job only
+turn](ci.md#the-line-for-hosted-macos-runners), so rerun a hosted macOS job only
 while no release, `main` or merge queue job waits for such a runner.
 
 ## 4. Urgent fixes
@@ -93,9 +94,11 @@ node scripts/enqueue-pull-request.mjs <number>
 ```
 
 It waits until the pull request is merged or comes back, and prints the reason.
-The author can't queue it again and sees no reason on the pull request, so when
-it comes back, comment with the failed jobs and a link to the run. Queue it again
-once they have fixed it.
+When the queue's checks fail,
+[merge-queue-failure-comment.yml](../../.github/workflows/merge-queue-failure-comment.yml)
+comments on the pull request with the failed jobs and a link to the run. The
+author can't queue it again, so queue it again once they have fixed it. For a
+job that failed for a reason outside the change, queue it again without a fix.
 
 ## A red Dependency advisories check on every pull request
 

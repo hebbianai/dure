@@ -83,7 +83,8 @@ impl PromptRequest {
     }
 
     /// It as surfaces see it while the program shows its dialog: an approval
-    /// names that dialog when it takes an answer. Neither carries the dialog.
+    /// names that dialog when it takes an answer. Neither carries the dialog,
+    /// and the Host reads what "Always allow" saves from the dialog itself.
     fn shown(&self) -> Self {
         match self {
             Self::Approval(request) => Self::Approval(AgentApprovalRequest {
@@ -93,6 +94,7 @@ impl PromptRequest {
                     .filter(|dialog| dialog.drawing.is_some())
                     .map(|dialog| dialog.name.clone()),
                 dialog: None,
+                always: None,
                 ..request.clone()
             }),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
@@ -126,6 +128,7 @@ impl PromptRequest {
             Self::Approval(request) => Self::Approval(AgentApprovalRequest {
                 dialog: None,
                 dialog_name: None,
+                always: None,
                 ..request
             }),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
@@ -249,6 +252,7 @@ mod tests {
                     terminal_only: false,
                 }),
                 dialog_name: None,
+                always: None,
             })),
         }
     }

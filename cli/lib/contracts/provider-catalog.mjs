@@ -385,6 +385,12 @@ export const PROVIDERS = {
     configEnv: "DURE_ANTIGRAVITY_CONFIG_DIR",
     accountsThroughDure: true,
     backendSignIn: true,
+    // Qualified on #1925 against the signed-in CLI on macOS: launch flags,
+    // turn end, conversation resume, folder trust and accounts. Basic
+    // offers it on macOS and Linux only (providersForInterfaceMode): on
+    // Windows agy starts without the lifecycle plugin, so it would never
+    // leave "working", and it keeps its default account.
+    basic: true,
     // The login stays in the account's folder on its host.
     credentialFiles: [],
     logo: "antigravity",

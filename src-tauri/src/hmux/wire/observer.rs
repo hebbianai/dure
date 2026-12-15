@@ -124,6 +124,10 @@ pub struct ObserverApprovalRequest {
     /// The tool name and the summary say the whole request.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
+    /// What "Always allow" saves beside `dialog_name`, as the dialog shows
+    /// it: a card offers that choice only with it, and shows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub always_rule: Option<String>,
 }
 
 impl fmt::Debug for ObserverApprovalRequest {
@@ -135,6 +139,7 @@ impl fmt::Debug for ObserverApprovalRequest {
             .field("summary_len", &self.summary.len())
             .field("choices", &self.choices)
             .field("dialog_named", &self.dialog_name.is_some())
+            .field("always_rule_len", &self.always_rule.as_ref().map(String::len))
             .finish()
     }
 }
@@ -305,6 +310,7 @@ pub(crate) fn project_agent_runtime_state(
                 choices: request.choices,
                 dialog_name: request.dialog_name,
                 whole: request.whole,
+                always_rule: request.always.map(|always| always.rule),
             })
         }),
         question_request: state

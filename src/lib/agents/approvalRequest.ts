@@ -22,6 +22,11 @@ export interface AgentApprovalRequest {
 	readonly whole?: true;
 	/** The dialog the choices answer, present exactly when there are any. */
 	readonly dialogName?: string;
+	/** What "Always allow" saves, as the dialog shows it: the rule as the
+	 * provider writes it, such as `Bash(npm run *)`. Only beside `dialogName`;
+	 * `approve_always` is offered with it alone, never in `choices`, so
+	 * surfaces that predate it do not offer that choice without the rule. */
+	readonly alwaysRule?: string;
 }
 
 const CHOICES: ReadonlySet<string> = new Set<AgentApprovalChoice>([
@@ -63,7 +68,7 @@ function isChoices(value: unknown): value is AgentApprovalChoice[] {
 }
 
 /** What a pending approval asks, from its `toolName`, `summary`, `choices`,
- * `dialogName` and `whole`. Optional presentation from newer Hosts must never
+ * `dialogName`, `whole` and `alwaysRule`. Optional presentation from newer Hosts must never
  * invalidate the Host's semantic state: anything malformed is simply absent,
  * and the approval is answered in the terminal as before. A request whose Host
  * does not name the dialog on the terminal, as older ones cannot, has no
@@ -72,7 +77,7 @@ export function parseAgentApprovalRequest(
 	value: unknown,
 ): AgentApprovalRequest | undefined {
 	if (!record(value)) return undefined;
-	const { toolName, summary, choices, dialogName, whole } = value;
+	const { toolName, summary, choices, dialogName, whole, alwaysRule } = value;
 	if (
 		typeof toolName !== "string" ||
 		!toolName ||
@@ -95,6 +100,14 @@ export function parseAgentApprovalRequest(
 		dialogName !== "" &&
 		bytes(dialogName) <= DIALOG_NAME_MAX_BYTES &&
 		!hasControl(dialogName, false);
+	// A rule shown otherwise than it is saved is not offered.
+	const savesShown =
+		onTheTerminal &&
+		typeof alwaysRule === "string" &&
+		alwaysRule.trim() !== "" &&
+		bytes(alwaysRule) <= SUMMARY_MAX_BYTES &&
+		!hasControl(alwaysRule, false) &&
+		alwaysRule.replace(FORMATTING, "") === alwaysRule;
 	return {
 		toolName: tool,
 		...(shown ? { summary: shown } : {}),
@@ -102,6 +115,7 @@ export function parseAgentApprovalRequest(
 		...(whole === true && tool === toolName && shown === asked
 			? { whole: true as const }
 			: {}),
+		...(savesShown ? { alwaysRule } : {}),
 	};
 }
 

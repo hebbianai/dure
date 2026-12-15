@@ -1,5 +1,5 @@
 // Reads which modules a Rust source declares, in which files, and on which
-// platforms. For tests that hold path lists to the source.
+// platforms. rust-module-files.mjs builds on it to list the files a crate compiles.
 import { join } from "node:path/posix";
 
 // The attributes in front of an item, read backwards from it: comments, doc

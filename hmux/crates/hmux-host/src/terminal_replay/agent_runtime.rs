@@ -237,6 +237,11 @@ pub struct AttentionResponse {
     /// The key to write (W3C `KeyboardEvent` `key`), if it is a single one
     /// pressed alone. An approval takes no other.
     pub key: Option<String>,
+    /// When it reached the Host. An option that saves a rule takes it only
+    /// for the rule that had settled on the dialog by then
+    /// (`answerable_always`), so a rule drawn while it waits is never the
+    /// one it saves.
+    pub arrived_at: Instant,
 }
 
 /// How long the program must have written nothing before an approval's answer
@@ -694,7 +699,7 @@ impl TerminalReplay {
         if current.program_status == program_status
             && current.held_prompts == held_prompts
             && !wait_changes
-            && !self.offered_dialog_changes()
+            && !self.offered_dialog_changes(now)
         {
             return Ok(None);
         }
@@ -822,7 +827,7 @@ impl TerminalReplay {
                     && response
                         .key
                         .as_deref()
-                        .is_some_and(|key| self.takes_answer(key))))
+                        .is_some_and(|key| self.takes_answer(key, response.arrived_at.min(now)))))
     }
 
     /// Whether `response` waits at `now` before its key is written: the

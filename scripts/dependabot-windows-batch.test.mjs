@@ -196,6 +196,7 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
       // The nightly runs of main share the step (report-failed-night.yml).
       expect(report.uses).toBe("./.github/workflows/report-failed-night.yml");
       expect(report.with.body).toContain("/actions/runs/${{ github.run_id }}");
+      expect(report.with.body).toContain('only with the label "ci: macos"');
       const reporter = workflow("report-failed-night.yml");
       expect(Object.keys(reporter.on)).toEqual(["workflow_call"]);
       expect(reporter.jobs.report.permissions).toEqual({ issues: "write" });

@@ -41,13 +41,21 @@ impl Scripted {
     }
 
     fn body_of(&self, operation: &str) -> Value {
+        self.bodies_of(operation)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("{operation} was not called"))
+    }
+
+    /// Each body `operation` was asked with, in order.
+    fn bodies_of(&self, operation: &str) -> Vec<Value> {
         self.calls
             .lock()
             .unwrap()
             .iter()
-            .find(|(_, called, _)| called == operation)
+            .filter(|(_, called, _)| called == operation)
             .map(|(_, _, body)| body.clone())
-            .unwrap_or_else(|| panic!("{operation} was not called"))
+            .collect()
     }
 }
 
@@ -218,17 +226,107 @@ fn receipt(body: &Value, state: &str) -> Value {
     })
 }
 
+/// A queued input's record, as `agent_conversation.enqueue_turn` answers.
+fn queued(body: &Value) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "receipt": {
+            "intent": body,
+            "state": "queued",
+            "timelineCursor": {"epoch": "timeline-1", "sequence": 12},
+        },
+    })
+}
+
+/// The intent one write of `input` sends, under these IDs.
+fn intent(turn_id: &str, client_message_id: &str, input: &str) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "interactionSessionId": "interaction-1",
+        "runtime": {"runtimeGeneration": "runtime-1", "providerEpoch": "provider-1"},
+        "turnId": turn_id,
+        "clientMessageId": client_message_id,
+        "input": input,
+        "requestedAtMs": 1,
+    })
+}
+
+/// What the conversation keeps under each client message ID, as its store
+/// answers `agent_conversation.inspect_input`: a turn effect or a queued
+/// input.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<BTreeMap<String, Value>>>);
+
+impl Kept {
+    /// Keeps the input `answer` (a write's answer) carries a receipt for.
+    fn keep(&self, kind: &str, answer: &Value) {
+        let receipt = answer["receipt"].clone();
+        let id = receipt["intent"]["clientMessageId"]
+            .as_str()
+            .expect("a receipt names its input")
+            .to_string();
+        self.0
+            .lock()
+            .unwrap()
+            .insert(id, json!({"kind": kind, "receipt": receipt}));
+    }
+
+    fn input(&self, client_message_id: &Value) -> Value {
+        let kept = self.0.lock().unwrap();
+        client_message_id
+            .as_str()
+            .and_then(|id| kept.get(id))
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+}
+
+/// The record kind each input write leaves in the conversation.
+fn kept_as(operation: &str) -> Option<&'static str> {
+    match operation {
+        "agent_conversation.start_turn" | "agent_conversation.steer_turn" => Some("turn"),
+        "agent_conversation.enqueue_turn" => Some("queued"),
+        _ => None,
+    }
+}
+
 /// A backend with one listed agent, an active turn or none, and `writes` for
 /// the write operations.
 fn backend(
     active: bool,
     writes: impl Fn(&str, &Value) -> Result<Value, BackendFailure> + Send + Sync + 'static,
 ) -> Arc<Scripted> {
+    conversation(active, Kept::default(), writes)
+}
+
+/// [`backend`], whose conversation keeps what was written the way its store
+/// does: an input write answered with a receipt is kept under the input's ID
+/// for `inspect_input`, as is anything a test keeps in `kept` itself, and the
+/// queue takes no ID that already has a turn effect ("this input already has
+/// a turn effect", `dure-app-sqlite`'s `enqueue_agent_turn`).
+fn conversation(
+    active: bool,
+    kept: Kept,
+    writes: impl Fn(&str, &Value) -> Result<Value, BackendFailure> + Send + Sync + 'static,
+) -> Arc<Scripted> {
     Scripted::new(move |operation, body| match operation {
         "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
         "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": page(active)})),
-        "agent_conversation.inspect_input" => Ok(json!({"schemaVersion": 1, "input": null})),
-        other => writes(other, body),
+        "agent_conversation.inspect_input" => {
+            Ok(json!({"schemaVersion": 1, "input": kept.input(&body["clientMessageId"])}))
+        }
+        "agent_conversation.enqueue_turn"
+            if kept.input(&body["clientMessageId"])["kind"] == "turn" =>
+        {
+            Err(failure("agent_conversation_conflict"))
+        }
+        other => {
+            let answer = writes(other, body)?;
+            if let Some(kind) = kept_as(other) {
+                kept.keep(kind, &answer);
+            }
+            Ok(answer)
+        }
     })
 }
 
@@ -731,8 +829,14 @@ fn a_message_starts_a_turn_when_none_runs() {
         start["runtime"],
         json!({"runtimeGeneration": "runtime-1", "providerEpoch": "provider-1"})
     );
-    let inspect = backend.body_of("agent_conversation.inspect_input");
-    assert_eq!(inspect["clientMessageId"], "phone-message-press-1");
+    // It first looks for what an earlier press of it did: its queued copy,
+    // then its first write.
+    let inspected: Vec<Value> = backend
+        .bodies_of("agent_conversation.inspect_input")
+        .iter()
+        .map(|body| body["clientMessageId"].clone())
+        .collect();
+    assert_eq!(inspected, ["phone-queued-press-1", "phone-message-press-1"]);
 }
 
 /// A send asks the backend several times. They share the phone's one wait: a
@@ -814,14 +918,13 @@ fn a_message_steers_the_running_turn() {
     );
 }
 
-/// The desktop composer's fallback: a provider without steering queues.
+/// The desktop composer's fallback: a provider without steering queues. The
+/// backend refuses that steer before it records anything.
 #[test]
 fn a_message_waits_behind_a_turn_the_provider_cannot_steer() {
     let backend = backend(true, |operation, body| match operation {
         "agent_conversation.steer_turn" => Err(failure("agent_conversation_steer_unsupported")),
-        "agent_conversation.enqueue_turn" => {
-            Ok(json!({"schemaVersion": 1, "receipt": {"intent": body}}))
-        }
+        "agent_conversation.enqueue_turn" => Ok(queued(body)),
         other => panic!("unexpected {other}"),
     });
     let result = send(&chats(&backend), "press-1", "after this, run lint");
@@ -831,8 +934,41 @@ fn a_message_waits_behind_a_turn_the_provider_cannot_steer() {
         "{result:?}"
     );
     let queued = backend.body_of("agent_conversation.enqueue_turn");
-    assert_eq!(queued["turnId"], "phone-turn-press-1");
-    assert_eq!(queued["clientMessageId"], "phone-message-press-1");
+    assert_eq!(queued["turnId"], "phone-queued-turn-press-1");
+    assert_eq!(queued["clientMessageId"], "phone-queued-press-1");
+}
+
+/// A backend before v0.2.122 recorded a steer to a provider without a
+/// mid-turn channel and then refused it, as a provider that refuses a steer
+/// itself still does. The queue takes no ID that already has a turn effect,
+/// so the message waits there under IDs of its own (#1814).
+#[test]
+fn a_steer_recorded_before_it_was_refused_waits_in_the_queue_under_ids_of_its_own() {
+    let kept = Kept::default();
+    let backend = conversation(true, kept.clone(), move |operation, body| match operation {
+        "agent_conversation.steer_turn" => {
+            let mut refused = receipt(body, "failed");
+            refused["receipt"]["providerReceipt"] = json!({
+                "errorCode": "steer_unsupported",
+                "errorDetail": "this provider cannot accept mid-turn input",
+            });
+            kept.keep("turn", &refused);
+            Err(failure("agent_conversation_steer_unsupported"))
+        }
+        "agent_conversation.enqueue_turn" => Ok(queued(body)),
+        other => panic!("unexpected {other}"),
+    });
+    let result = send(&chats(&backend), "press-1", "after this, run lint");
+    assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
+    assert_eq!(result.delivery, Some(AgentChatDelivery::Queued));
+    let queued = backend.body_of("agent_conversation.enqueue_turn");
+    assert_eq!(queued["turnId"], "phone-queued-turn-press-1");
+    assert_eq!(queued["clientMessageId"], "phone-queued-press-1");
+    assert_eq!(queued["input"], "after this, run lint");
+    assert_eq!(
+        backend.body_of("agent_conversation.steer_turn")["clientMessageId"],
+        "phone-message-press-1"
+    );
 }
 
 /// The provider behind the chat ended. The message waits in the
@@ -845,17 +981,15 @@ fn a_message_to_an_agent_whose_provider_ended_waits_for_its_relaunch() {
             "agent_conversation.start_turn" | "agent_conversation.steer_turn" => {
                 Err(failure("agent_conversation_runtime_unavailable"))
             }
-            "agent_conversation.enqueue_turn" => {
-                Ok(json!({"schemaVersion": 1, "receipt": {"intent": body}}))
-            }
+            "agent_conversation.enqueue_turn" => Ok(queued(body)),
             other => panic!("unexpected {other}"),
         });
         let result = send(&chats(&backend), "press-1", "are you still there?");
         assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
         assert_eq!(result.delivery, Some(AgentChatDelivery::Relaunching));
         let queued = backend.body_of("agent_conversation.enqueue_turn");
-        assert_eq!(queued["turnId"], "phone-turn-press-1");
-        assert_eq!(queued["clientMessageId"], "phone-message-press-1");
+        assert_eq!(queued["turnId"], "phone-queued-turn-press-1");
+        assert_eq!(queued["clientMessageId"], "phone-queued-press-1");
         assert_eq!(queued["input"], "are you still there?");
         assert_eq!(
             queued["runtime"],
@@ -881,24 +1015,36 @@ fn a_message_the_queue_refuses_after_the_provider_ended_is_refused() {
     assert_eq!(result.code, Some(AgentChatRefusal::AgentNotFound));
 }
 
+/// A turn effect the conversation keeps, as a start or steer of `input` under
+/// these IDs left it.
+fn kept_turn(kept: &Kept, turn_id: &str, client_message_id: &str, state: &str) {
+    kept.keep(
+        "turn",
+        &receipt(&intent(turn_id, client_message_id, "hi"), state),
+    );
+}
+
+/// A backend whose conversation already keeps what `keep` puts there, and
+/// that takes no write but a queued copy.
+fn retried(active: bool, keep: impl FnOnce(&Kept)) -> Arc<Scripted> {
+    let kept = Kept::default();
+    keep(&kept);
+    conversation(active, kept, |operation, body| match operation {
+        "agent_conversation.enqueue_turn" => Ok(queued(body)),
+        other => panic!("{other} was sent again"),
+    })
+}
+
 /// A retry after a lost answer finds the message instead of sending another.
 #[test]
 fn a_retried_press_reports_the_message_it_already_sent() {
-    let backend = Scripted::new(|operation, _| match operation {
-        "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
-        "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": page(false)})),
-        "agent_conversation.inspect_input" => {
-            let intent = json!({
-                "schemaVersion": 1, "interactionSessionId": "interaction-1",
-                "runtime": {"runtimeGeneration": "runtime-1", "providerEpoch": "provider-1"},
-                "turnId": "phone-turn-press-1", "clientMessageId": "phone-message-press-1",
-                "input": "hi", "requestedAtMs": 1,
-            });
-            Ok(
-                json!({"schemaVersion": 1, "input": {"kind": "turn", "receipt": receipt(&intent, "accepted")["receipt"]}}),
-            )
-        }
-        other => panic!("unexpected {other}"),
+    let backend = retried(false, |kept| {
+        kept_turn(
+            kept,
+            "phone-turn-press-1",
+            "phone-message-press-1",
+            "accepted",
+        );
     });
     let result = send(&chats(&backend), "press-1", "hi");
     assert_eq!(
@@ -911,9 +1057,127 @@ fn a_retried_press_reports_the_message_it_already_sent() {
         [
             "agent_conversation.inspect",
             "agent_conversation.read",
+            "agent_conversation.inspect_input",
             "agent_conversation.inspect_input"
         ]
     );
+}
+
+/// A press whose message went into the queue finds its queued copy there,
+/// beside the steer the provider refused.
+#[test]
+fn a_retried_press_reports_its_queued_copy() {
+    let backend = retried(true, |kept| {
+        kept_turn(kept, "turn-a", "phone-message-press-1", "failed");
+        kept.keep(
+            "queued",
+            &queued(&intent(
+                "phone-queued-turn-press-1",
+                "phone-queued-press-1",
+                "hi",
+            )),
+        );
+    });
+    let result = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
+    assert_eq!(result.delivery, Some(AgentChatDelivery::Queued));
+    assert_eq!(
+        backend.body_of("agent_conversation.inspect_input")["clientMessageId"],
+        "phone-queued-press-1"
+    );
+    assert!(
+        !backend
+            .operations()
+            .contains(&"agent_conversation.enqueue_turn".to_string())
+    );
+}
+
+/// The press ended before its message reached the queue: the steer the
+/// provider refused is all the conversation keeps, so the retry queues it.
+#[test]
+fn a_retried_press_whose_steer_was_refused_queues_it() {
+    let backend = retried(true, |kept| {
+        kept_turn(kept, "turn-a", "phone-message-press-1", "failed");
+    });
+    let result = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
+    assert_eq!(result.delivery, Some(AgentChatDelivery::Queued));
+    let queued = backend.body_of("agent_conversation.enqueue_turn");
+    assert_eq!(queued["clientMessageId"], "phone-queued-press-1");
+    assert_eq!(queued["input"], "hi");
+}
+
+/// A provider that steers can still refuse one steer, for example when the
+/// turn is just ending. The conversation keeps that steer as failed, and the
+/// message waits in the queue as `dure send`'s and the desktop's would.
+#[test]
+fn a_steer_its_provider_refused_waits_in_the_queue() {
+    let kept = Kept::default();
+    let backend = conversation(true, kept.clone(), move |operation, body| match operation {
+        "agent_conversation.steer_turn" => {
+            let mut refused = receipt(body, "failed");
+            refused["receipt"]["providerReceipt"] =
+                json!({"errorCode": "turn_not_running", "errorDetail": "the turn already ended"});
+            kept.keep("turn", &refused);
+            Err(failure("agent_conversation_provider_failed"))
+        }
+        "agent_conversation.enqueue_turn" => Ok(queued(body)),
+        other => panic!("unexpected {other}"),
+    });
+    let result = send(&chats(&backend), "press-1", "also update the docs");
+    assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
+    assert_eq!(result.delivery, Some(AgentChatDelivery::Queued));
+    assert_eq!(
+        backend.body_of("agent_conversation.enqueue_turn")["clientMessageId"],
+        "phone-queued-press-1"
+    );
+}
+
+/// The page showed a turn that ended before the steer reached it, or showed
+/// none and a turn started first. The conversation took nothing, so the
+/// message starts the next turn from the queue.
+#[test]
+fn a_message_whose_turn_changed_under_it_waits_in_the_queue() {
+    for active in [true, false] {
+        let backend = backend(active, |operation, body| match operation {
+            "agent_conversation.steer_turn" | "agent_conversation.start_turn" => {
+                Err(failure("agent_conversation_conflict"))
+            }
+            "agent_conversation.enqueue_turn" => Ok(queued(body)),
+            other => panic!("unexpected {other}"),
+        });
+        let result = send(&chats(&backend), "press-1", "hi");
+        assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
+        assert_eq!(result.delivery, Some(AgentChatDelivery::Queued));
+        assert_eq!(
+            backend.body_of("agent_conversation.enqueue_turn")["clientMessageId"],
+            "phone-queued-press-1"
+        );
+    }
+}
+
+/// After a write that may have been recorded, a record that cannot be read
+/// leaves the message unconfirmed, and nothing is queued.
+#[test]
+fn a_refused_write_whose_record_cannot_be_read_is_unknown() {
+    let reads = Mutex::new(0);
+    let backend = Scripted::new(move |operation, _| match operation {
+        "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+        "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": page(true)})),
+        "agent_conversation.inspect_input" => {
+            let mut reads = reads.lock().unwrap();
+            *reads += 1;
+            if *reads > 2 {
+                Err(failure("backend_transport_unavailable"))
+            } else {
+                Ok(json!({"schemaVersion": 1, "input": null}))
+            }
+        }
+        "agent_conversation.steer_turn" => Err(failure("agent_conversation_conflict")),
+        other => panic!("unexpected {other}"),
+    });
+    let result = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(result.state, AgentChatActionState::Unknown, "{result:?}");
 }
 
 #[test]
