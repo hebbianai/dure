@@ -217,6 +217,16 @@ fn publish_exact_file(
     })
 }
 
+/// Where the provider starts on the host, as far as its publication can know.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProviderStart {
+    /// In the launch's working directory, with its provider state environment.
+    InWorkingDirectory,
+    /// After a setup command in the provider's own shell, which can change
+    /// both: the settings the provider reads there are unknown.
+    AfterSetupCommand,
+}
+
 /// Publish the provider's managed integration on the remote host. `settings`
 /// are the launch selection's provider settings, which join the integration's
 /// settings document.
@@ -226,6 +236,7 @@ pub(crate) fn ensure(
     runtime: &crate::remote_hmux_install::RemoteHmuxRuntimeLocation,
     cwd: &str,
     environment: &hmux_client::ProviderStateEnvironment,
+    start: ProviderStart,
     settings: serde_json::Map<String, serde_json::Value>,
 ) -> Result<Option<ProviderRuntimeIntegrationV1>, String> {
     ensure_with(
@@ -233,6 +244,7 @@ pub(crate) fn ensure(
         runtime,
         cwd,
         environment,
+        start,
         settings,
         &mut |command, stdin| {
             crate::ssh::exec_once_within(opts, command, stdin, crate::ssh::ExecBudget::DEFAULT)
@@ -245,6 +257,7 @@ fn ensure_with(
     runtime: &crate::remote_hmux_install::RemoteHmuxRuntimeLocation,
     cwd: &str,
     environment: &hmux_client::ProviderStateEnvironment,
+    start: ProviderStart,
     settings: serde_json::Map<String, serde_json::Value>,
     exec: &mut impl FnMut(&str, Option<&str>) -> Result<crate::ssh::ExecResult, String>,
 ) -> Result<Option<ProviderRuntimeIntegrationV1>, String> {
@@ -262,13 +275,17 @@ fn ensure_with(
     if provider_id != "claude" {
         return Ok(None);
     }
-    let mode = claude_settings_layers::stored_mode(cwd, environment, exec)
-        .unwrap_or_else(|code| {
-            eprintln!(
-                "remote_claude_permission_mode_unknown: settings layers {code}; declaring no permission mode"
-            );
-            None
-        });
+    let mode = match start {
+        ProviderStart::InWorkingDirectory => {
+            claude_settings_layers::stored_mode(cwd, environment, exec).unwrap_or_else(|code| {
+                eprintln!(
+                    "remote_claude_permission_mode_unknown: settings layers {code}; declaring no permission mode"
+                );
+                None
+            })
+        }
+        ProviderStart::AfterSetupCommand => None,
+    };
     let plan = claude_publication_plan(runtime, settings, mode.as_deref())?;
     publish_exact_file(&plan.hook, exec)?;
     publish_exact_file(&plan.settings, exec)?;
@@ -560,6 +577,7 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
                 &self.runtime,
                 self.home.to_str().unwrap(),
                 &self.environment,
+                ProviderStart::InWorkingDirectory,
                 serde_json::Map::new(),
                 &mut |command, stdin| {
                     use std::io::Write;
@@ -740,6 +758,7 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
                 &fixture.runtime,
                 fixture.home.to_str().unwrap(),
                 &fixture.environment,
+                ProviderStart::InWorkingDirectory,
                 serde_json::Map::new(),
                 &mut |_, _| {
                     calls += 1;

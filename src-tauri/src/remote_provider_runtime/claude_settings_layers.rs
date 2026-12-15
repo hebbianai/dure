@@ -21,6 +21,8 @@ def refuse(constant):
 
 def layer(text):
     document = json.loads(text, parse_constant=refuse)
+    # What Dure's own parser refuses too: numbers out of range, lone surrogates.
+    json.dumps(document, ensure_ascii=False, allow_nan=False).encode('utf-8')
     if not isinstance(document, dict): return 'unreadable'
     permissions = document.get('permissions')
     return {'defaultMode': permissions['defaultMode']} if isinstance(permissions, dict) and 'defaultMode' in permissions else {}
@@ -41,7 +43,7 @@ def read(path, limit):
             if not chunk: return layer(data.decode('utf-8'))
             data += chunk
         return 'unreadable'
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return 'unreadable'
     finally:
         os.close(fd)
@@ -182,6 +184,7 @@ fn command(
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::super::ProviderStart;
     use super::*;
 
     /// A remote host's home with the provider-default Claude config directory,
@@ -291,6 +294,7 @@ mod tests {
         fn published(
             &self,
             environment: &hmux_client::ProviderStateEnvironment,
+            start: ProviderStart,
             mut reader: impl FnMut(&str) -> Result<crate::ssh::ExecResult, String>,
         ) -> serde_json::Value {
             let integration = super::super::ensure_with(
@@ -298,6 +302,7 @@ mod tests {
                 &self.runtime,
                 self.project.to_str().unwrap(),
                 environment,
+                start,
                 serde_json::Map::new(),
                 &mut |command, stdin| {
                     if command.contains("dure-claude-settings") {
@@ -345,13 +350,14 @@ mod tests {
             (ClaudeFixture::provider_default(), "acceptEdits"),
             (f.account(), "plan"),
         ] {
-            let settings = f.published(&environment, |command| {
-                let reported = f.run(command, None);
-                // Of each layer, only its permission mode leaves the host.
-                assert!(!reported.stdout.contains("private-settings-secret"));
-                assert!(!reported.stdout.contains("Bash(ls)"));
-                Ok(reported)
-            });
+            let settings =
+                f.published(&environment, ProviderStart::InWorkingDirectory, |command| {
+                    let reported = f.run(command, None);
+                    // Of each layer, only its permission mode leaves the host.
+                    assert!(!reported.stdout.contains("private-settings-secret"));
+                    assert!(!reported.stdout.contains("Bash(ls)"));
+                    Ok(reported)
+                });
             assert_eq!(
                 settings["permissions"],
                 serde_json::json!({ "defaultMode": stored })
@@ -414,8 +420,21 @@ mod tests {
         // A layer that cannot be read is never taken for an absent one.
         std::fs::create_dir(f.project.join(".claude")).unwrap();
         let local = f.project.join(".claude/settings.local.json");
-        std::fs::write(&local, "{ not json").unwrap();
-        assert_eq!(f.mode(&f.project, &environment), Ok(None), "invalid");
+        for unreadable in [
+            "{ not json",
+            r#"{"permissions":{"allow":[]},"size":1e400}"#,
+            r#"{"permissions":{"allow":[]},"name":"\ud800"}"#,
+        ] {
+            // What Dure's own parser refuses on this computer.
+            assert_eq!(
+                dure_provider_adapter::claude_permission_mode::SettingsLayer::parse(
+                    unreadable.as_bytes()
+                ),
+                SettingsLayer::Unreadable
+            );
+            std::fs::write(&local, unreadable).unwrap();
+            assert_eq!(f.mode(&f.project, &environment), Ok(None), "{unreadable}");
+        }
         std::fs::remove_file(&local).unwrap();
         let fifo = std::process::Command::new("mkfifo")
             .arg(&local)
@@ -468,6 +487,21 @@ mod tests {
     }
 
     #[test]
+    fn remote_claude_declares_nothing_after_a_setup_command() {
+        // A setup command runs first in Claude's own shell, and can change
+        // its directory or the account it reads.
+        let f = ClaudeFixture::new();
+        f.store(&f.home.join(".claude"), "acceptEdits");
+        let settings = f.published(
+            &ClaudeFixture::provider_default(),
+            ProviderStart::AfterSetupCommand,
+            |_| panic!("no settings layers are read for a launch Dure cannot place"),
+        );
+        assert!(settings.get("permissions").is_none(), "{settings}");
+        assert!(settings["hooks"]["SessionStart"].is_array());
+    }
+
+    #[test]
     fn remote_claude_launches_without_a_mode_when_its_layers_are_unknown() {
         let f = ClaudeFixture::new();
         f.store(&f.home.join(".claude"), "acceptEdits");
@@ -489,7 +523,11 @@ mod tests {
             }),
         ];
         for reader in readers {
-            let settings = f.published(&ClaudeFixture::provider_default(), |_| reader());
+            let settings = f.published(
+                &ClaudeFixture::provider_default(),
+                ProviderStart::InWorkingDirectory,
+                |_| reader(),
+            );
             assert!(settings.get("permissions").is_none(), "{settings}");
             assert!(settings["hooks"]["SessionStart"].is_array());
         }
