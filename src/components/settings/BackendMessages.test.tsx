@@ -1,0 +1,256 @@
+// @vitest-environment jsdom
+
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLang, t } from "@/lib/i18n";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { ClientLinkConsentsV1 } from "@/lib/ipc/dureClientLinkConsents";
+import {
+	askClientLinkConsent,
+	putClientLinkConsent,
+	removeClientLinkConsent,
+	waitClientLinkConsent,
+} from "@/lib/ipc/dureClientLinkConsents";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { BackendMessages } from "./BackendMessages";
+
+vi.mock("@/lib/ipc/dureClientLinkConsents", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("@/lib/ipc/dureClientLinkConsents")
+	>()),
+	askClientLinkConsent: vi.fn(),
+	waitClientLinkConsent: vi.fn(),
+	putClientLinkConsent: vi.fn(),
+	removeClientLinkConsent: vi.fn(),
+}));
+
+const backend = {
+	profileId: "build-box",
+	remote: { host: "build.example.test", port: 22, user: "dev" },
+	kind: "current",
+	version: "0.2.130",
+} as BackendStatus;
+
+const consents = (
+	asks: ClientLinkConsentsV1["asks"],
+	entries: ClientLinkConsentsV1["consents"] = [],
+	keyUsable = true,
+): ClientLinkConsentsV1 => ({ asks, keyUsable, consents: entries });
+
+const given = {
+	profileId: "build-box",
+	scope: "introduced" as const,
+	grantedVia: "presence" as const,
+	grantedAtMs: Date.UTC(2026, 11, 15, 9, 0),
+	holds: true,
+	link: {
+		phase: "reading" as const,
+		lastReadAtMs: Date.UTC(2026, 11, 15, 9, 5),
+		delivered: 5,
+		notDelivered: 1,
+		held: 0,
+		failuresInARow: 0,
+		lastFailure: null,
+	},
+};
+
+function show(read: ClientLinkConsentsV1 | null) {
+	const onChanged = vi.fn(async () => {});
+	render(
+		<BackendMessages backend={backend} consents={read} onChanged={onChanged} />,
+	);
+	return onChanged;
+}
+
+const refused = (code: string) =>
+	new DureBackendRequestError(code, code, {
+		kind: "operation",
+		disposition: "terminal",
+	});
+
+beforeEach(() => setLang("en"));
+afterEach(() => {
+	cleanup();
+	vi.mocked(askClientLinkConsent).mockReset();
+	vi.mocked(waitClientLinkConsent).mockReset();
+	vi.mocked(putClientLinkConsent).mockReset();
+	vi.mocked(removeClientLinkConsent).mockReset();
+});
+
+describe("BackendMessages", () => {
+	it("says when agents there can't message yours, and offers to turn it on", () => {
+		show(consents("presence"));
+		expect(screen.getByText(t("settings.backends.messages.off"))).toBeTruthy();
+		expect(
+			screen.getByRole("button", {
+				name: t("settings.backends.messages.turnOn"),
+			}),
+		).toBeTruthy();
+	});
+
+	it("says what a consent that holds opens up, how it was given and what its link did, and turns it off", async () => {
+		vi.mocked(removeClientLinkConsent).mockResolvedValue(undefined);
+		const onChanged = show(consents("presence", [given]));
+		expect(
+			screen.getByText(t("settings.backends.messages.on.introduced")),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				t("settings.backends.messages.link.reading", {
+					delivered: 5,
+					notDelivered: 1,
+					held: 0,
+				}),
+			),
+		).toBeTruthy();
+		await act(async () =>
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("settings.backends.messages.turnOff"),
+				}),
+			),
+		);
+		expect(removeClientLinkConsent).toHaveBeenCalledWith("build-box");
+		expect(onChanged).toHaveBeenCalled();
+	});
+
+	it("says why a consent no longer holds and offers it again", () => {
+		show(consents("presence", [{ ...given, holds: false }]));
+		expect(
+			screen.getByText(t("settings.backends.messages.lapsed")),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("button", {
+				name: t("settings.backends.messages.turnOnAgain"),
+			}),
+		).toBeTruthy();
+	});
+
+	it("says when this computer's backend can't keep the consent", () => {
+		show(null);
+		expect(
+			screen.getByText(t("settings.backends.messages.unsupported")),
+		).toBeTruthy();
+	});
+
+	it("on a Mac, asks at the system's prompt and shows the code only once it shows", async () => {
+		let answer: () => void = () => {};
+		vi.mocked(askClientLinkConsent).mockResolvedValue({
+			askId: "a".repeat(32),
+			code: "4821",
+		});
+		vi.mocked(waitClientLinkConsent).mockImplementation(
+			() => new Promise<void>((resolve) => (answer = resolve)),
+		);
+		const onChanged = show(consents("presence"));
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.backends.messages.turnOn"),
+			}),
+		);
+		// No host to type on a Mac: only the person at the prompt can answer.
+		expect(document.querySelector("[data-backend-messages-host]")).toBeNull();
+		expect(document.querySelector("[data-backend-messages-code]")).toBeNull();
+		await act(async () =>
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("settings.backends.messages.presence.continue"),
+				}),
+			),
+		);
+		expect(askClientLinkConsent).toHaveBeenCalledWith(
+			"build-box",
+			"introduced",
+		);
+		expect(
+			screen.getByText(
+				t("settings.backends.messages.presence.code", { code: "4821" }),
+			),
+		).toBeTruthy();
+		await act(async () => answer());
+		await waitFor(() => expect(onChanged).toHaveBeenCalled());
+	});
+
+	it("on a Mac, says what the backend said of the prompt, and that a prompt it didn't hear of may still be open", async () => {
+		vi.mocked(askClientLinkConsent).mockResolvedValue({
+			askId: "a".repeat(32),
+			code: "4821",
+		});
+		vi.mocked(waitClientLinkConsent).mockRejectedValueOnce(
+			refused("client_link_consent_declined"),
+		);
+		show(consents("presence"));
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.backends.messages.turnOn"),
+			}),
+		);
+		const go = () =>
+			act(async () =>
+				fireEvent.click(
+					screen.getByRole("button", {
+						name: t("settings.backends.messages.presence.continue"),
+					}),
+				),
+			);
+		await go();
+		expect(
+			screen.getByText(t("settings.backends.messages.failed.declined")),
+		).toBeTruthy();
+		vi.mocked(waitClientLinkConsent).mockRejectedValueOnce(
+			refused("backend_transport_timeout"),
+		);
+		await go();
+		expect(
+			screen.getByText(
+				t("settings.backends.messages.failed.outcomeUnknown", { code: "4821" }),
+			),
+		).toBeTruthy();
+	});
+
+	it("elsewhere, gives it only with the host typed, as the CLI asks", async () => {
+		vi.mocked(putClientLinkConsent).mockResolvedValue(undefined);
+		const onChanged = show(consents("terminal"));
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.backends.messages.turnOn"),
+			}),
+		);
+		const field = document.querySelector<HTMLInputElement>(
+			"[data-backend-messages-host]",
+		) as HTMLInputElement;
+		// Nothing is filled in for the person.
+		expect(field.value).toBe("");
+		const confirm = () =>
+			screen.getByRole("button", {
+				name: t("settings.backends.messages.terminal.confirm"),
+			});
+		expect((confirm() as HTMLButtonElement).disabled).toBe(true);
+		fireEvent.change(field, { target: { value: "build-box" } });
+		await act(async () => fireEvent.click(confirm()));
+		expect(
+			screen.getByText(t("settings.backends.messages.failed.hostMismatch")),
+		).toBeTruthy();
+		expect(putClientLinkConsent).not.toHaveBeenCalled();
+		fireEvent.click(
+			screen.getByRole("radio", {
+				name: t("settings.backends.messages.scope.any"),
+			}),
+		);
+		fireEvent.change(field, { target: { value: "build.example.test" } });
+		await act(async () => fireEvent.click(confirm()));
+		expect(putClientLinkConsent).toHaveBeenCalledWith(
+			"build-box",
+			"any",
+			"build.example.test",
+		);
+		await waitFor(() => expect(onChanged).toHaveBeenCalled());
+	});
+});

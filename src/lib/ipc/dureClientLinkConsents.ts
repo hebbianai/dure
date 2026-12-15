@@ -1,0 +1,256 @@
+// Consent for a remote backend's agents to message this computer's agents
+// (#1799), as this computer's own backend keeps it (`client_link.v1`): the
+// same operations `dure profiles messages` uses. The backend alone decides
+// how it asks the person: at the system's prompt on macOS, which only the
+// person can answer, or with the profile's host typed by the person
+// elsewhere. Nothing here asks any other way.
+
+import { t } from "@/lib/i18n";
+import {
+	createDureBackendRequester,
+	type DureBackendInvoke,
+	DureBackendRequestError,
+} from "@/lib/ipc/dureBackend";
+import { asRecord } from "@/lib/payloadGuards";
+
+export type ClientLinkScope = "introduced" | "any";
+
+/** How this computer's backend asks the person for consent. */
+type ClientLinkAsking = "presence" | "terminal";
+
+/** Why a profile's link isn't reading now, in the backend's words. */
+type ClientLinkFailure =
+	| "unsupported"
+	| "refused"
+	| "unreachable"
+	| "malformed"
+	| "stale"
+	| "moved"
+	| "local";
+
+export interface ClientLinkStateV1 {
+	readonly phase: "linking" | "reading" | "retrying" | "parked";
+	readonly lastReadAtMs: number | null;
+	readonly delivered: number;
+	readonly notDelivered: number;
+	readonly held: number;
+	readonly failuresInARow: number;
+	readonly lastFailure: ClientLinkFailure | null;
+}
+
+/** One profile's consent: what it opens up, how and when it was given,
+ * whether it holds now and what its link is doing. */
+export interface ClientLinkConsentViewV1 {
+	readonly profileId: string;
+	readonly scope: ClientLinkScope;
+	readonly grantedVia: "presence" | "terminal";
+	readonly grantedAtMs: number;
+	readonly holds: boolean;
+	readonly link?: ClientLinkStateV1;
+}
+
+export interface ClientLinkConsentsV1 {
+	readonly asks: ClientLinkAsking;
+	/** Whether any consent can hold now: not while the backend's key is
+	 * retired, missing or unreadable. */
+	readonly keyUsable: boolean;
+	readonly consents: readonly ClientLinkConsentViewV1[];
+}
+
+const invalid = () =>
+	new DureBackendRequestError(
+		"client_link_response_invalid",
+		t("settings.backends.messages.failed.invalid"),
+		{ kind: "contract" },
+	);
+
+function requester(invokeCommand?: DureBackendInvoke) {
+	return createDureBackendRequester({
+		profileId: "local",
+		invokeCommand,
+		invalidResponseCode: "client_link_response_invalid",
+		invalidResponseMessage: "settings.backends.messages.failed.invalid",
+		backendChangedCode: "client_link_backend_changed",
+		backendChangedMessage: "ipc.dureBackend.generationChanged",
+		requestFailedCode: "client_link_transport_failed",
+		requestFailedMessage: "settings.backends.messages.failed.transport",
+	});
+}
+
+const FAILURES: ReadonlySet<string> = new Set([
+	"unsupported",
+	"refused",
+	"unreachable",
+	"malformed",
+	"stale",
+	"moved",
+	"local",
+]);
+
+const count = (value: unknown): number | undefined =>
+	Number.isSafeInteger(value) && (value as number) >= 0
+		? (value as number)
+		: undefined;
+
+function parseLink(value: unknown): ClientLinkStateV1 | undefined {
+	const link = asRecord(value);
+	const phase = link?.phase;
+	const delivered = count(link?.delivered);
+	const notDelivered = count(link?.notDelivered);
+	const held = count(link?.held);
+	const failuresInARow = count(link?.failuresInARow);
+	const lastReadAtMs = link?.lastReadAtMs;
+	const lastFailure = link?.lastFailure;
+	if (
+		!link ||
+		(phase !== "linking" &&
+			phase !== "reading" &&
+			phase !== "retrying" &&
+			phase !== "parked") ||
+		delivered === undefined ||
+		notDelivered === undefined ||
+		held === undefined ||
+		failuresInARow === undefined ||
+		(lastReadAtMs !== null && count(lastReadAtMs) === undefined) ||
+		(lastFailure !== null &&
+			(typeof lastFailure !== "string" || !FAILURES.has(lastFailure)))
+	) {
+		return undefined;
+	}
+	return {
+		phase,
+		lastReadAtMs: lastReadAtMs as number | null,
+		delivered,
+		notDelivered,
+		held,
+		failuresInARow,
+		lastFailure: lastFailure as ClientLinkFailure | null,
+	};
+}
+
+function parseConsent(value: unknown): ClientLinkConsentViewV1 | undefined {
+	const entry = asRecord(value);
+	const consent = asRecord(entry?.consent);
+	const scope = consent?.scope;
+	const grantedVia = consent?.grantedVia;
+	const grantedAtMs = count(consent?.grantedAtMs);
+	if (
+		!entry ||
+		!consent ||
+		typeof consent.profileId !== "string" ||
+		(scope !== "introduced" && scope !== "any") ||
+		(grantedVia !== "presence" && grantedVia !== "terminal") ||
+		grantedAtMs === undefined ||
+		typeof entry.holds !== "boolean"
+	) {
+		return undefined;
+	}
+	const link =
+		entry.link === null || entry.link === undefined
+			? undefined
+			: parseLink(entry.link);
+	if (entry.link !== null && entry.link !== undefined && !link)
+		return undefined;
+	return {
+		profileId: consent.profileId,
+		scope,
+		grantedVia,
+		grantedAtMs,
+		holds: entry.holds,
+		...(link ? { link } : {}),
+	};
+}
+
+/** Every consent this computer's backend keeps, and how it asks. */
+export async function readClientLinkConsents(
+	invokeCommand?: DureBackendInvoke,
+): Promise<ClientLinkConsentsV1> {
+	const response = await requester(invokeCommand)(
+		"client_link.consents",
+		{ schemaVersion: 1 },
+		{ kind: "complete_selected_snapshot" },
+	);
+	const result = asRecord(response.result);
+	const asks = result?.asks;
+	if (
+		result?.schemaVersion !== 1 ||
+		(asks !== "presence" && asks !== "terminal") ||
+		typeof result.keyUsable !== "boolean" ||
+		!Array.isArray(result.consents)
+	) {
+		throw invalid();
+	}
+	const consents: ClientLinkConsentViewV1[] = [];
+	for (const entry of result.consents) {
+		const consent = parseConsent(entry);
+		if (!consent) throw invalid();
+		consents.push(consent);
+	}
+	return { asks, keyUsable: result.keyUsable, consents };
+}
+
+/** macOS: has the backend show the system's prompt, and answers with the
+ * code it chose for that prompt once the prompt is showing. */
+export async function askClientLinkConsent(
+	profileId: string,
+	scope: ClientLinkScope,
+	invokeCommand?: DureBackendInvoke,
+): Promise<{ readonly askId: string; readonly code: string }> {
+	const response = await requester(invokeCommand)(
+		"client_link.consent.ask",
+		{ schemaVersion: 1, profileId, scope },
+		{ kind: "complete_selected_snapshot" },
+	);
+	const result = asRecord(response.result);
+	const code = result?.code;
+	const askId = result?.askId;
+	if (
+		typeof code !== "string" ||
+		!/^\d{4}$/.test(code) ||
+		typeof askId !== "string"
+	) {
+		throw invalid();
+	}
+	return { askId, code };
+}
+
+/** macOS: waits for the person's answer at the prompt `askId` showed. */
+export async function waitClientLinkConsent(
+	askId: string,
+	invokeCommand?: DureBackendInvoke,
+): Promise<void> {
+	await requester(invokeCommand)(
+		"client_link.consent.wait",
+		{ schemaVersion: 1, askId },
+		{ kind: "complete_selected_snapshot" },
+	);
+}
+
+/** Linux and Windows: gives consent with the profile's host, as the person
+ * typed it. The backend checks it against the profile. */
+export async function putClientLinkConsent(
+	profileId: string,
+	scope: ClientLinkScope,
+	typedHost: string,
+	invokeCommand?: DureBackendInvoke,
+): Promise<void> {
+	await requester(invokeCommand)(
+		"client_link.consent.put",
+		{ schemaVersion: 1, profileId, scope, typedHost },
+		{ kind: "complete_selected_snapshot" },
+	);
+}
+
+/** Withdraws the consent, from anywhere: nothing more from there reaches
+ * an agent here, and what waits as a Chat agent's queued input is taken
+ * back. */
+export async function removeClientLinkConsent(
+	profileId: string,
+	invokeCommand?: DureBackendInvoke,
+): Promise<void> {
+	await requester(invokeCommand)(
+		"client_link.consent.remove",
+		{ schemaVersion: 1, profileId },
+		{ kind: "complete_selected_snapshot" },
+	);
+}
