@@ -71,7 +71,6 @@ function makeDeps() {
 		runPreparedCanonical: (prepared: { input: unknown }, paneTarget: unknown) =>
 			runCanonical(prepared.input, paneTarget),
 		claimStart: vi.fn((_intentId: string, starter: "backend" | "app") => starter),
-		releaseStart: vi.fn(),
 		runRemote: vi.fn().mockResolvedValue({ id: "remote-agent" }),
 		progress: vi.fn(),
 		complete: vi.fn(),
@@ -881,21 +880,13 @@ describe("SSH dispatch pipeline", () => {
   resumed.prepareCanonical.mockResolvedValue(null);
   await runQuickDispatch({ ...intent, remoteTarget, startedBy: "backend" }, resumed as never);
 
-  for (const { fail, runRemote, releaseStart } of [deps, resumed]) {
+  for (const { fail, runRemote } of [deps, resumed]) {
    expect(fail).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({
     code: "quick_dispatch_target_changed",
     message: t("agents.quickDispatch.targetChanged"),
    }));
    expect(runRemote).not.toHaveBeenCalled();
-   expect(releaseStart).not.toHaveBeenCalled();
   }
- });
- it("lets a later attempt choose again when the backend certainly started nothing", async () => {
-  const deps = makeDeps();
-  deps.readState = () => ({ projects: [remote], agents: [], accounts: [], sshHosts: [host] });
-  deps.runCanonical.mockRejectedValue(Object.assign(new Error("can't be reached"), { code: "backend_transport_ssh_failed" }));
-  await runQuickDispatch({ ...intent, remoteTarget }, deps as never);
-  expect(deps.releaseStart).toHaveBeenCalledWith(intent.intentId);
  });
  it("leaves a dispatch the app took to the app before its agent is registered", async () => {
   const deps = makeDeps();

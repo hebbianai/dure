@@ -31,7 +31,6 @@ import {
 	type QuickDispatchIntentResolutionV1,
 	type QuickDispatchIntentV1,
 	readQuickDispatchIntents,
-	releaseQuickDispatchStart,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import {
 	deterministicQuickDispatchName,
@@ -124,7 +123,6 @@ export interface QuickDispatchRunDependencies {
 	prepareCanonical: typeof prepareCanonicalAddAgentRun;
 	/** Returns who the first attempt found starts the agent. */
 	claimStart: typeof claimQuickDispatchStart;
-	releaseStart: typeof releaseQuickDispatchStart;
 	runPreparedCanonical: typeof runPreparedCanonicalAddAgentPresenting;
 	runRemote: typeof runRemoteQuickDispatch;
 	/** Live stage reporting for the launcher's progress pill. Best-effort
@@ -198,7 +196,6 @@ const defaultDependencies: QuickDispatchRunDependencies = {
 	resolvePaneTarget: resolveActiveSpacePaneTarget,
 	prepareCanonical: prepareCanonicalAddAgentRun,
 	claimStart: claimQuickDispatchStart,
-	releaseStart: releaseQuickDispatchStart,
 	runPreparedCanonical: runPreparedCanonicalAddAgentPresenting,
 	runRemote: runRemoteQuickDispatch,
 	progress: (intent, stage) =>
@@ -414,16 +411,9 @@ async function runIntent(
 						await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)
 					).id;
 				} else if (prepared) {
-					try {
-						spawnedAgentId = (
-							await deps.runPreparedCanonical(prepared, paneTarget)
-						).run?.agentId;
-					} catch (cause) {
-						if (!shouldRetryCanonicalAddAgentAction(cause)) {
-							deps.releaseStart(intent.intentId);
-						}
-						throw cause;
-					}
+					spawnedAgentId = (
+						await deps.runPreparedCanonical(prepared, paneTarget)
+					).run?.agentId;
 				} else {
 					// The backend may hold a Run of this dispatch, and the Host no
 					// longer leads to one backend.

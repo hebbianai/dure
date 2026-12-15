@@ -492,7 +492,8 @@ export function pinQuickDispatchIntentResolution(
 }
 
 /** First-writer authority for who starts the agent: the first attempt's
- * answer, which every later one gets too. */
+ * answer, which every later one gets too. It is never taken back, not even for
+ * a backend that could not be reached: an earlier attempt's Run may be there. */
 export function claimQuickDispatchStart(
 	intentId: string,
 	starter: QuickDispatchStarter,
@@ -509,22 +510,4 @@ export function claimQuickDispatchStart(
 		storage,
 	);
 	return starter;
-}
-
-/** Takes back a backend's claim once it certainly started nothing, so that a
- * later attempt may find that the app starts the agent. The app's own claim
- * stays: its agent is registered before it runs. */
-export function releaseQuickDispatchStart(
-	intentId: string,
-	storage = browserStorage(),
-): void {
-	saveIntents(
-		loadIntents(storage).map((intent) => {
-			if (intent.intentId !== intentId || intent.startedBy !== "backend")
-				return intent;
-			const { startedBy: _released, ...rest } = intent;
-			return rest;
-		}),
-		storage,
-	);
 }

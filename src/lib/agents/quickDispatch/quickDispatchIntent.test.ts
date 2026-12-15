@@ -7,7 +7,6 @@ import {
 	newQuickDispatchIntentId,
 	pinQuickDispatchIntentResolution,
 	readQuickDispatchIntents,
-	releaseQuickDispatchStart,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 
 const input = {
@@ -58,16 +57,6 @@ describe("quick-dispatch intent journal", () => {
 		expect(() => claimQuickDispatchStart("qd_missing", "app")).toThrow(
 			"quick_dispatch_intent_not_found",
 		);
-	});
-
-	it("forgets a backend that certainly started nothing, but never the app's own start", () => {
-		const { intentId } = beginQuickDispatchIntent(input);
-		claimQuickDispatchStart(intentId, "backend");
-		releaseQuickDispatchStart(intentId);
-		expect(readQuickDispatchIntents()[0]).not.toHaveProperty("startedBy");
-		claimQuickDispatchStart(intentId, "app");
-		releaseQuickDispatchStart(intentId);
-		expect(readQuickDispatchIntents()[0]).toMatchObject({ startedBy: "app" });
 	});
 
 	it("preserves the exact auto-edit permission in the journal", () => {
