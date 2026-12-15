@@ -4030,6 +4030,9 @@ async fn dispatch_authorized(
         | client_link::CONSENT_PUT
         | client_link::CONSENT_REMOVE
         | client_link::CONSENTS
+        | client_link::RELAY_ASK
+        | client_link::RELAY_PUT
+        | client_link::RELAY_REMOVE
         | client_link::INTRODUCE
         | client_link::RECORD_RUN
         | client_link::RUNS

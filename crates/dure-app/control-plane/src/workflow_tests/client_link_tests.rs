@@ -634,7 +634,7 @@ async fn a_consent_written_into_the_store_never_holds() {
         }
         state
             .store
-            .replace_client_link_consents(&written, &[])
+            .replace_client_link_consents(&written, &[], &[])
             .await
             .unwrap();
         assert!(!holds(&state, &forged.profile_id).await, "{forged:?}");
@@ -660,7 +660,7 @@ async fn a_consent_saved_from_before_a_change_never_holds_again() {
     assert!(holds(&state, "remote-b").await);
     state
         .store
-        .replace_client_link_consents(&before, &[])
+        .replace_client_link_consents(&before, &[], &[])
         .await
         .unwrap();
     assert!(!holds(&state, "remote-a").await);
@@ -679,7 +679,7 @@ async fn a_consent_saved_from_before_a_change_never_holds_again() {
     assert_eq!(removed["removed"], true);
     state
         .store
-        .replace_client_link_consents(&kept, &[])
+        .replace_client_link_consents(&kept, &[], &[])
         .await
         .unwrap();
     assert!(!holds(&state, "remote-a").await);
@@ -758,7 +758,7 @@ async fn a_consent_withdrawn_without_its_key_never_comes_back() {
     std::fs::write(&key, &kept).unwrap();
     state
         .store
-        .replace_client_link_consents(&saved, &[])
+        .replace_client_link_consents(&saved, &[], &[])
         .await
         .unwrap();
     assert_eq!(listed(&state).await["keyUsable"], false);
@@ -776,7 +776,7 @@ async fn a_consent_withdrawn_without_its_key_never_comes_back() {
     assert!(!holds(&state, "remote-a").await);
     state
         .store
-        .replace_client_link_consents(&saved, &[])
+        .replace_client_link_consents(&saved, &[], &[])
         .await
         .unwrap();
     assert!(!holds(&state, "remote-a").await);
@@ -825,7 +825,7 @@ async fn consents_lost_after_the_key_changed_are_said_lost() {
     pool.close().await;
     state
         .store
-        .replace_client_link_consents(&saved, &[])
+        .replace_client_link_consents(&saved, &[], &[])
         .await
         .unwrap();
     assert!(!holds(&state, "remote-a").await);
@@ -1652,4 +1652,373 @@ async fn introduce(
     )
     .await
     .unwrap();
+}
+
+/// The host `remote-b` points at in the relay tests: another than
+/// `remote-a`'s, so that typing the wrong one shows.
+const GPU: &str = "gpu.example.test";
+
+/// The fixture's profiles, with `remote-b` on [`GPU`].
+fn profiles_on_two_hosts(state: &ServiceState) -> std::collections::BTreeMap<String, PathBuf> {
+    let paths = write_ssh_reference_fixture(&state.home);
+    let mut gpu = remote_profile("remote-b", false);
+    gpu["transport"]["host"] = json!(GPU);
+    write_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            gpu,
+        ],
+    );
+    paths
+}
+
+fn relay_body(from: &str, to: &str, typed_host: Option<&str>) -> Value {
+    let mut body = json!({ "schemaVersion": 1, "fromProfileId": from, "toProfileId": to });
+    if let Some(host) = typed_host {
+        body["typedHost"] = json!(host);
+    }
+    body
+}
+
+async fn give_relay(
+    state: &ServiceState,
+    from: &str,
+    to: &str,
+    typed_host: Option<&str>,
+) -> Result<Value, BackendDispatchError> {
+    link_request(
+        state,
+        "client_link.relay.put",
+        relay_body(from, to, typed_host),
+    )
+    .await
+}
+
+async fn withdraw_relay(state: &ServiceState, from: &str, to: &str) -> Value {
+    link_request(
+        state,
+        "client_link.relay.remove",
+        relay_body(from, to, None),
+    )
+    .await
+    .unwrap()
+}
+
+/// The relays the listing names, as `from>to`, each with whether it holds.
+async fn relays(state: &ServiceState) -> Vec<(String, bool)> {
+    listed(state).await["relays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                format!(
+                    "{}>{}",
+                    row["relay"]["from"]["profileId"].as_str().unwrap(),
+                    row["relay"]["to"]["profileId"].as_str().unwrap()
+                ),
+                row["holds"] == true,
+            )
+        })
+        .collect()
+}
+
+/// A relay consent lets agents on one backend message agents on another
+/// through this computer, one way. It is given beside both profiles' own
+/// consents, with the host of the backend written into typed, and names
+/// both ends as their profiles pointed.
+#[tokio::test]
+async fn a_relay_goes_one_way_and_only_beside_both_consents() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    profiles_on_two_hosts(&state);
+    assert_eq!(
+        refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
+        "client_link_relay_needs_consents"
+    );
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    assert_eq!(
+        refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
+        "client_link_relay_needs_consents"
+    );
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    for (body, code) in [
+        (
+            relay_body("remote-a", "remote-b", Some(HOST)),
+            "client_link_consent_host_mismatch",
+        ),
+        (
+            relay_body("remote-a", "remote-b", None),
+            "client_link_consent_host_mismatch",
+        ),
+        (
+            relay_body("remote-a", "remote-a", Some(HOST)),
+            "client_link_request_invalid",
+        ),
+        (
+            relay_body("remote-a", "local", Some("localhost")),
+            "client_link_profile_not_remote",
+        ),
+    ] {
+        assert_eq!(
+            refused(link_request(&state, "client_link.relay.put", body).await),
+            code
+        );
+    }
+    let given = give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    assert_eq!(given["othersDropped"], false);
+    let relay = &given["relay"];
+    assert_eq!(relay["from"]["profileId"], "remote-a");
+    assert_eq!(relay["from"]["destination"]["host"], HOST);
+    assert_eq!(relay["to"]["profileId"], "remote-b");
+    assert_eq!(relay["to"]["destination"]["host"], GPU);
+    assert_eq!(relay["grantedVia"], "terminal");
+    // The other way is a consent of its own.
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+    // Both profiles' consents still hold beside it.
+    assert!(holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+}
+
+/// Withdrawing the relay ends it alone; withdrawing either profile's
+/// consent ends every relay to or from it, and giving that consent again
+/// doesn't bring them back.
+#[tokio::test]
+async fn withdrawing_either_profile_or_the_pair_ends_the_relay() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    profiles_on_two_hosts(&state);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    give_relay(&state, "remote-b", "remote-a", Some(HOST))
+        .await
+        .unwrap();
+    assert_eq!(relays(&state).await.len(), 2);
+
+    let removed = withdraw_relay(&state, "remote-a", "remote-b").await;
+    assert_eq!(removed["removed"], true);
+    assert_eq!(
+        relays(&state).await,
+        [("remote-b>remote-a".to_owned(), true)]
+    );
+    assert_eq!(
+        withdraw_relay(&state, "remote-a", "remote-b").await["removed"],
+        false
+    );
+
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-b" }),
+    )
+    .await
+    .unwrap();
+    assert!(relays(&state).await.is_empty());
+    assert!(holds(&state, "remote-a").await);
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    assert!(relays(&state).await.is_empty());
+}
+
+/// A relay row written into the store by hand, changed there, or saved from
+/// before a change and written back, never holds: only this backend's key
+/// seals one, under a label of its own.
+#[tokio::test]
+async fn a_relay_written_into_the_store_never_holds() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    profiles_on_two_hosts(&state);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    let consents = rows(&state).await;
+    let given = state
+        .store
+        .client_link_relay_consents()
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(given.mac.len(), 64);
+    let turned = dure_app::ClientLinkRelayConsentV1 {
+        from: given.to.clone(),
+        to: given.from.clone(),
+        ..given.clone()
+    };
+    for forged in [
+        dure_app::ClientLinkRelayConsentV1 {
+            mac: String::new(),
+            ..given.clone()
+        },
+        turned,
+    ] {
+        state
+            .store
+            .replace_client_link_consents(&consents, std::slice::from_ref(&forged), &[])
+            .await
+            .unwrap();
+        assert!(
+            relays(&state).await.iter().all(|(_, holds)| !holds),
+            "{forged:?}"
+        );
+    }
+
+    // Saved from before a change, and written back.
+    state
+        .store
+        .replace_client_link_consents(&consents, std::slice::from_ref(&given), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+    withdraw_relay(&state, "remote-a", "remote-b").await;
+    let consents = rows(&state).await;
+    state
+        .store
+        .replace_client_link_consents(&consents, &[given], &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
+}
+
+/// A relay holds only while both profiles point where they did and pin
+/// what they did.
+#[tokio::test]
+async fn a_relay_holds_only_where_both_profiles_pointed() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let paths = profiles_on_two_hosts(&state);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    std::fs::write(&paths["__KNOWN_HOSTS_B__"], b"another-host-key\n").unwrap();
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
+    std::fs::write(&paths["__KNOWN_HOSTS_B__"], b"fixture-material\n").unwrap();
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+
+    // B is pointed elsewhere and its own consent given again there: the
+    // relay, given for where B pointed, doesn't follow it.
+    let mut moved = remote_profile("remote-b", false);
+    moved["transport"]["host"] = json!("tpu.example.test");
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            moved,
+        ],
+    );
+    give(&state, put("remote-b", Some("tpu.example.test")))
+        .await
+        .unwrap();
+    assert!(holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
+}
+
+/// A backend that asks at the prompt honours no relay a terminal gave,
+/// even beside profile consents given at its prompt.
+#[tokio::test]
+async fn a_mac_honours_no_relay_a_terminal_gave() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    profiles_on_two_hosts(&state);
+    let presence = prompt(Ok(()));
+    state.consent_asking = shows(&presence);
+    for profile in ["remote-a", "remote-b"] {
+        let asked_for = ask(&state, profile, "introduced").await.unwrap();
+        wait(&state, &asked_for).await.unwrap();
+        pause_ends(&state, 0).await;
+    }
+    state.consent_asking = ConsentAsking::Terminal;
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+    state.consent_asking = shows(&presence);
+    assert!(holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
+}
+
+/// On a Mac a relay is asked for at the system's prompt, as a profile's
+/// consent is: words naming both servers and the way messages go, a code
+/// the backend chose, the same pause before the next prompt, and no typed
+/// host taken. Only consent given there holds.
+#[tokio::test]
+async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    profiles_on_two_hosts(&state);
+    let presence = prompt(Ok(()));
+    state.consent_asking = shows(&presence);
+    for profile in ["remote-a", "remote-b"] {
+        let asked_for = ask(&state, profile, "introduced").await.unwrap();
+        wait(&state, &asked_for).await.unwrap();
+        pause_ends(&state, 0).await;
+    }
+    assert_eq!(
+        refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
+        "client_link_request_invalid"
+    );
+    let asked_for = link_request(
+        &state,
+        "client_link.relay.ask",
+        relay_body("remote-a", "remote-b", None),
+    )
+    .await
+    .unwrap();
+    let code = asked_for["code"].as_str().unwrap().to_owned();
+    assert_eq!(
+        presence.asked.lock().unwrap()[2].0,
+        format!(
+            "allow messages from agents on the server {HOST} (port 22, user dure_runner) to \
+             reach agents on the server {GPU} (port 22, user dure_runner) through this Mac (code \
+             {code})"
+        )
+    );
+    let given = wait(&state, &asked_for).await.unwrap();
+    assert_eq!(given["relay"]["grantedVia"], "presence");
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+    // The same pause follows a relay's prompt.
+    assert_eq!(
+        refused(
+            link_request(
+                &state,
+                "client_link.relay.ask",
+                relay_body("remote-b", "remote-a", None),
+            )
+            .await
+        ),
+        "client_link_consent_paused"
+    );
 }
