@@ -228,6 +228,23 @@ impl FakeHosts {
         );
     }
 
+    /// The Agents the store holds an absence for, in Agent order.
+    async fn absences(&self) -> Vec<String> {
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        let absences = sqlx::query_scalar(
+            "SELECT agent_id FROM agent_runtime_host_absences ORDER BY agent_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        absences
+    }
+
     async fn set_runner_principal(&self, name: &str, principal: &str) {
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
@@ -843,6 +860,7 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
         vec![names(&["a", "b", "c", "d", "e", "f"])]
     );
     assert_eq!(recorder.last(), (true, names(&["a"])));
+    assert_eq!(hosts.absences().await, names(&["b", "c"]));
     read(&mut pass, &mut recorder).await;
     assert_eq!(probed_in_order(&hosts), vec![names(&["a", "d", "e", "f"])]);
     assert_eq!(recorder.last(), (true, names(&["a"])));
@@ -901,4 +919,24 @@ async fn archived_agents_leave_the_probe_batches() {
         assert_eq!(sizes(hosts.probes()), expected);
         assert_eq!(recorder.last().1.len(), 47);
     }
+}
+
+/// A Host that answers `stale_transport` may still come back (a slow or
+/// capped Host reads so too), so however often the pass reads it, it records
+/// no absence and probes it again.
+#[tokio::test]
+async fn a_stale_transport_host_writes_no_absence() {
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.answer("a", probed("a", "stale_transport"));
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    for _ in 0..3 {
+        pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+            .await
+            .unwrap();
+        assert_eq!(hosts.probes(), vec![names(&["a"])]);
+        assert_eq!(recorder.last(), (true, Vec::new()));
+    }
+    assert_eq!(hosts.absences().await, Vec::<String>::new());
 }
