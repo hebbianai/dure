@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -20,4 +23,29 @@ test("malformed hook input never echoes its content to stderr", () => {
   assert.equal(result.stdout, "{}");
   assert.doesNotMatch(result.stderr, new RegExp(sentinel));
   assert.match(result.stderr, /Dure Fixture lifecycle: hook input is not JSON \(SyntaxError\)/);
+});
+
+// A runtime whose reply is not JSON must be reported as a lifecycle failure, not as bad hook input.
+test("malformed runtime reply is reported as a lifecycle failure without echoing the reply", () => {
+  const sentinel = "REPLY-LEAK-9C1D";
+  const dir = mkdtempSync(join(tmpdir(), "managed-hook-report-"));
+  try {
+    const runtime = join(dir, "runtime");
+    // Drains the framed request, then answers with four header bytes followed by a non-JSON body.
+    writeFileSync(runtime, `#!/bin/sh\ncat >/dev/null\nprintf 'XXXX${sentinel} not json'\n`);
+    chmodSync(runtime, 0o755);
+    const script = `
+      const { reportManagedHook } = await import(${JSON.stringify(reporter)});
+      await reportManagedHook(${JSON.stringify(runtime)}, () => ({ state: "report" }), "Fixture");
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script],
+      { input: "{}", encoding: "utf8" });
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, "{}");
+    assert.doesNotMatch(result.stderr, new RegExp(sentinel));
+    assert.doesNotMatch(result.stderr, /hook input is not JSON/);
+    assert.match(result.stderr, /Dure Fixture lifecycle: lifecycle report failed \(SyntaxError\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
