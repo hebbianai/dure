@@ -283,6 +283,11 @@ fn queries() -> Vec<Query> {
             range: Range::Latest,
             limit: 20,
         },
+        Query::Messages {
+            conversation: general(),
+            range: Range::Latest,
+            limit: 20,
+        },
         Query::Search {
             text: "spam".to_string(),
             conversation: None,

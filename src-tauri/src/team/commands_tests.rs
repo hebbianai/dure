@@ -1061,6 +1061,13 @@ fn a_window_reads_conversations_their_messages_and_what_it_may_do_and_nothing_el
         })),
         Ok(true)
     );
+    // A conversation's messages with their replies.
+    assert_eq!(
+        read(
+            json!({ "read": "messages", "conversation": "general", "range": { "after": 3 }, "limit": 50 })
+        ),
+        Ok(true)
+    );
     assert_eq!(
         read(json!({
             "read": "granted",
@@ -1087,6 +1094,7 @@ fn a_window_reads_conversations_their_messages_and_what_it_may_do_and_nothing_el
         json!({ "read": "attachment", "conversation": "general", "seq": 3, "attachment": "f-1" }),
         json!({ "read": "timeline", "conversation": "general", "range": "around", "limit": 5 }),
         json!({ "read": "timeline", "conversation": "general", "range": { "around": 3 }, "limit": 5 }),
+        json!({ "read": "messages", "conversation": "general", "range": "around", "limit": 5 }),
         json!({ "read": "something_newer" }),
     ] {
         // Refused as it is read, or read and not allowed.

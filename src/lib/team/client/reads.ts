@@ -12,6 +12,14 @@ export const unread = (answer: unknown): answer is TeamRefused =>
 	"refused" in answer &&
 	[UNREACHABLE.refused.reason, "busy"].includes((answer as TeamRefused).refused.reason);
 
+/** Refused by a host that does not serve what was asked, as one older than
+ * the read refuses it: asking that host again will not change it. */
+export const notServed = (answer: unknown): answer is TeamRefused =>
+	typeof answer === "object" &&
+	answer !== null &&
+	"refused" in answer &&
+	["feature_missing", "unsupported"].includes((answer as TeamRefused).refused.reason);
+
 /** Asks a host. `take` takes an answer in, this one or one made of several,
  * as of when this was asked: what came since is applied over it. */
 export type AskHost = (

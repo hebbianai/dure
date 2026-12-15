@@ -157,6 +157,16 @@ fn a_query_and_a_reply_keep_their_shape() {
             limit: 10
         }
     );
+    let every = Query::Messages {
+        conversation: conversation("general"),
+        range: Range::After(4),
+        limit: 50,
+    };
+    assert_eq!(
+        serde_json::to_value(&every).expect("encodes"),
+        json!({"read": "messages", "conversation": "general", "range": {"after": 4}, "limit": 50})
+    );
+    assert_eq!(every.requires(), Some("messages.read.v1"));
     assert_eq!(
         serde_json::to_value(Reply::Posted {
             seq: 7,

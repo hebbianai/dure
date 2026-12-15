@@ -217,6 +217,56 @@ function gapThenRead(a: ReturnType<typeof app>, after: WorkspaceState) {
 }
 
 describe("the catch-up as the app wires it", () => {
+	it("alerts once for a mention in a thread reply that came while the app was closed, and opens its thread", async () => {
+		const place = memoryPlace();
+		const design: Item = {
+			conversation: {
+				id: "design",
+				kind: "channel",
+				visibility: "open",
+				name: "design",
+				lastSeq: 6,
+			},
+			lastReadSeq: 3,
+			unread: 3,
+			mentions: 1,
+		};
+		writeAlertMarks(
+			"studio",
+			{ marks: new Map([["design", 3]]) },
+			["design"],
+			place,
+		);
+		const inDesign = { conversation: "design" };
+		const posted = [
+			message(4, inDesign),
+			message(5, { ...inDesign, threadRoot: 2, mentions: ["mina"] }),
+			message(6, { ...inDesign, threadRoot: 4 }),
+		];
+		/** A host's answers: its timeline holds only the top level. */
+		const host = (query: TeamQuery) =>
+			query.read === "messages"
+				? page(...posted)
+				: page(...posted.filter((each) => each.threadRoot === undefined));
+		const a = app([listed("studio", design)], place);
+		a.answerWith(host);
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(a.sent).toMatchObject([
+			{
+				title: "Ray Kim in #design",
+				body: "message 5",
+				opens: { conversation: "design", seq: 5, thread: 2 },
+			},
+		]);
+		a.stop();
+		// The next start: nothing more.
+		const again = app([listed("studio", design)], place);
+		again.answerWith(host);
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(again.sent).toEqual([]);
+		again.stop();
+	});
+
 	it("leaves a workspace's kept marks alone until its list is in", async () => {
 		const place = memoryPlace();
 		keep("lab", place, 5);
