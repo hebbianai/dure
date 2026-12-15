@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { APP_STORE_URL } from "./openExternal";
+import { APP_STORE_URL, TESTFLIGHT_URL } from "./openExternal";
 import type { PhoneUpdateSource } from "./appStore";
 import {
 	phoneUpdateMessage,
@@ -24,7 +24,7 @@ const computer = (hubId: string, hubLabel: string, newerPhoneFeature?: number) =
 });
 
 /** A store that lists a newer phone than this one. */
-const NEWER: PhoneUpdateSource = { page: APP_STORE_URL, newer: "0.1.13" };
+const NEWER: PhoneUpdateSource = { page: APP_STORE_URL, store: { newer: "0.1.13" } };
 
 describe("phoneUpdateNotice", () => {
 	it("names, in one notice, each computer that serves a newer phone feature, and no other", () => {
@@ -42,10 +42,12 @@ describe("phoneUpdateNotice", () => {
 		});
 	});
 
-	it("waits until the store lists a newer phone, and has nothing to wait for without a store", () => {
+	it("waits until the store lists a newer phone, and has nothing to wait for without one", () => {
 		const ahead = [computer("SHA256:a", "Studio", 2)];
-		expect(phoneUpdateNotice(ahead, { page: APP_STORE_URL }, memoryStorage())).toBeUndefined();
+		expect(phoneUpdateNotice(ahead, { page: APP_STORE_URL, store: {} }, memoryStorage())).toBeUndefined();
 		expect(phoneUpdateNotice(ahead, NEWER, memoryStorage())?.computers).toHaveLength(1);
+		// No store to wait for: TestFlight is ahead of the store, and Android has none.
+		expect(phoneUpdateNotice(ahead, { page: TESTFLIGHT_URL }, memoryStorage())?.computers).toHaveLength(1);
 		expect(phoneUpdateNotice(ahead, {}, memoryStorage())?.computers).toHaveLength(1);
 	});
 
