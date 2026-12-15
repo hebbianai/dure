@@ -378,6 +378,14 @@ export const PROVIDERS = {
     // cmd는 설치 감지(command -v)와 프로세스 감지의 키이기도 하다.
     label: "Antigravity",
     cmd: "agy",
+    // agy reads no variable for its folder. Dure's launcher, sign-in and
+    // removal move it onto the account folder this variable names
+    // (dure_app::provider_account_invocation_v1), and keep the account's
+    // login in files there, never the keychain.
+    configEnv: "DURE_ANTIGRAVITY_CONFIG_DIR",
+    accountsThroughDure: true,
+    backendSignIn: true,
+    // The login stays in the account's folder on its host.
     credentialFiles: [],
     logo: "antigravity",
     resumeCmd: "agy --continue",

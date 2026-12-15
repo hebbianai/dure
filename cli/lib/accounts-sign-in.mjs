@@ -12,7 +12,7 @@
 import { createInterface } from "node:readline";
 import { backendCapabilityUnsupported, backendRequestFailure } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { accountRows, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS }
+import { accountRows, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS, wordList }
   from "./recovery-accounts.mjs";
 
 const REGISTER_OPERATION = "provider_credential_profile.register";
@@ -123,7 +123,7 @@ export function signInGuidance(failure, { providerId, directory, signInId }, bac
         `there and register the folder with dure accounts register (see dure accounts help).`;
     case "provider_sign_in_unsupported":
       return `Backend ${backendId} can't sign ${providerId} in. dure accounts add signs in ` +
-        `${SIGN_IN_PROVIDERS.join(" and ")}; register another login signed in there with dure accounts register.`;
+        `${wordList(SIGN_IN_PROVIDERS, "and")}; register another login signed in there with dure accounts register.`;
     case "provider_sign_in_busy":
       return `Backend ${backendId} already runs as many sign-ins as it allows. Finish one, then run ${again}`;
     case "provider_sign_in_not_found":

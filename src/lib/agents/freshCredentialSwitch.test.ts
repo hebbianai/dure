@@ -4,6 +4,7 @@ import {
 	managedCredentialSwitchFailureMessage,
 	managedCredentialSwitchIdentityBlock,
 } from "@/lib/agents/freshCredentialSwitch";
+import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import {
 	managedAgentFixture,
@@ -125,6 +126,30 @@ describe("fresh credential switch eligibility", () => {
 		});
 		expect(
 			managedCredentialSwitchIdentityBlock(candidate, zeroTurnRuntime),
+		).toBeUndefined();
+	});
+
+	it("keeps a started Antigravity conversation on its account and lets a fresh one switch", () => {
+		const started = agent({
+			name: "antigravity-1",
+			provider: "antigravity",
+			conversationId: "549a466f-1b1a-4923-93fb-2d0ab52d9a51",
+			conversationIdentity: {
+				state: "ready",
+				conversationId: "549a466f-1b1a-4923-93fb-2d0ab52d9a51",
+			},
+		});
+		expect(managedCredentialSwitchIdentityBlock(started, zeroTurnRuntime)).toMatchObject({
+			code: "account_switch_conversation_stays",
+			reason: t("agents.account.conversationStaysOnAccount", {
+				label: "Antigravity",
+			}),
+		});
+		const fresh = agent({ name: "antigravity-2", provider: "antigravity" });
+		expect(managedCredentialSwitchIdentityBlock(fresh, zeroTurnRuntime)).toBeUndefined();
+		// A conversation of another provider still moves with its agent.
+		expect(
+			managedCredentialSwitchIdentityBlock({ ...started, provider: "codex" }, zeroTurnRuntime),
 		).toBeUndefined();
 	});
 

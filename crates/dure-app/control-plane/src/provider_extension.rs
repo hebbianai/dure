@@ -608,6 +608,13 @@ fn test_integration_source() -> Arc<dyn ProviderRuntimeIntegrationSource> {
                     path: "/fixture/managed-openclaude-launch.sh".into(),
                 },
             ),
+            // Only its launcher moves a launch onto a Dure account.
+            (
+                ProviderIdV1::new("antigravity").unwrap(),
+                ProviderRuntimeIntegrationV1::CommandWrapper {
+                    path: "/fixture/managed-antigravity-launch.sh".into(),
+                },
+            ),
         ]),
     })
 }

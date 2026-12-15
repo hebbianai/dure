@@ -346,6 +346,7 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountFailed": "변경하지 못했습니다. 다시 시도하세요.",
 	"agents.account.interruptAndSwitchNow": "현재 작업 중단 후 지금 전환",
 	"agents.account.loginOnHost": "이 호스트에서 로그인",
+	"agents.account.conversationStaysOnAccount": "{label}의 대화는 시작한 계정에 남습니다. 다른 계정을 쓰려면 새 에이전트를 시작하세요.",
 	"agents.account.pinnedFromFirstRun": "첫 실행부터 선택한 계정으로 고정됩니다.",
 	"agents.account.scheduleSwitchFailed": "계정 전환 예약 실패: {error}",
 	"agents.account.switchAfterTurn": "현재 작업이 끝나면 {name} 계정으로 전환",

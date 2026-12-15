@@ -121,6 +121,20 @@ export function remoteAccountDir(account: AccountProfile): string {
   return `.dure/accounts/${providerAccountDirectoryName(account)}`;
 }
 
+/** A provider whose accounts reach it only through Dure (`accountsThroughDure`)
+ * was asked to run on an account from a shell command, which would start it
+ * on the person's own login instead. */
+export class ProviderAccountThroughDureError extends Error {
+	readonly code = "provider_account_through_dure";
+
+	constructor(readonly provider: Provider) {
+		super(
+			`${spec(provider).label} accounts start only through Dure on the account's own host`,
+		);
+		this.name = "ProviderAccountThroughDureError";
+	}
+}
+
 /** 원격 명령 앞에 붙일 계정 env. Profile provisioning is a separate
  * backend preflight and must complete before this command is launched. */
 function remoteAccountPrefix(
@@ -130,6 +144,9 @@ function remoteAccountPrefix(
   const providerSpec = spec(provider);
   const env = providerSpec.configEnv;
   if (!account || !env) return "";
+  if (providerSpec.accountsThroughDure) {
+    throw new ProviderAccountThroughDureError(provider);
+  }
   const base = `$HOME/${remoteAccountDir(account)}`;
   const dir = `"${base}"`;
   if (
@@ -320,12 +337,50 @@ export class ProviderExplicitResumeUnsupportedError extends Error {
 	}
 }
 
-/** Provider login command for either the system credential or one profile. */
+/** Provider login command for either the system credential or one profile.
+ * An account of a provider whose accounts reach it only through Dure signs
+ * in through the backend, which runs the provider on the account's folder. */
 export function providerLoginCmd(
 	provider: Provider,
 	account?: AccountProfile,
 ): string {
+	if (account && spec(provider).accountsThroughDure) {
+		const name = providerAccountDirectoryName(account).slice(provider.length + 1);
+		// The app's own backend, which holds its accounts, whatever the
+		// CLI's default backend is.
+		return `dure accounts add ${provider} --name ${shellQuote(name)} --backend local`;
+	}
 	return localAccountPrefix(provider, account) + loginBase(provider);
+}
+
+/** The command that removes an account of a provider whose accounts reach it
+ * only through Dure: the backend signs it out, then deletes its folder with
+ * its sign-in. Undefined for other providers, whose folders Dure keeps. */
+export function providerAccountRemoveCmd(
+	account: AccountProfile,
+): string | undefined {
+	if (!spec(account.provider).accountsThroughDure) return undefined;
+	return `dure accounts remove ${account.provider} --account ${shellQuote(providerAccountDirectoryName(account))} --backend local`;
+}
+
+/** The folder name of a new account of a provider whose accounts reach it only
+ * through Dure: the backend's sign-in takes lowercase letters, digits, - and
+ * _ only, and the name is also its account ID there. `taken` holds the folder
+ * names already in use. */
+export function accountThroughDureFolderName(
+	name: string,
+	taken: readonly string[],
+): string {
+	const base =
+		name
+			.toLowerCase()
+			.replace(/[^a-z0-9_-]+/g, "-")
+			.replace(/^-+|-+$/g, "") || "account";
+	let candidate = base;
+	for (let next = 2; taken.includes(candidate); next += 1) {
+		candidate = `${base}-${next}`;
+	}
+	return candidate;
 }
 
 /** 원격 호스트에서 이 계정으로 로그인하는 명령 — 자격증명은 원격에만 생긴다. */
