@@ -351,6 +351,25 @@ describe("a host that ends a user's processes at logout", () => {
     expect(readdirSync(home)).toEqual(["bin"]);
   });
 
+  it("still reads the host when loginctl can't say whether the user lingers", () => {
+    const home = hostHome(scratch("dure-backend-install-logout-"), { killUserProcesses: "yes" });
+    writeFileSync(
+      join(home, "bin", "loginctl"),
+      `#!/bin/sh
+case "$1" in
+  show-session) printf 'KillOnlyUsers=\\nKillExcludeUsers=\\nKillUserProcesses=yes\\n' ;;
+  *) echo "Failed to get user: Connection timed out" >&2; exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+
+    const facts = loginFacts(home);
+
+    expect(facts.Linger).toBeUndefined();
+    expect(facts.KillUserProcesses).toBe("yes");
+  });
+
   it("lets the user linger when it allows that, and says what it answered when it does not", () => {
     const allowing = hostHome(scratch("dure-backend-install-logout-"), { killUserProcesses: "yes" });
     const refusing = hostHome(scratch("dure-backend-install-logout-"), {

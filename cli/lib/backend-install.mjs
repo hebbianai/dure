@@ -62,7 +62,8 @@ import {
 //
 // `dure backend install --check` makes the same refusals without changing the
 // host or downloading the package: it reads the host and the package's first
-// bytes, and says how much room the install needs there and how much is free.
+// bytes, and says how much room the install needs there and how much is free,
+// and whether the install will first ask the host to let the user linger.
 
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
@@ -146,7 +147,7 @@ async function keepBackendAfterLogout(run, assessed) {
   const { lingers, said } = hostLingering(await askHost(run, HOST_LINGERING_SCRIPT));
   if (!lingers) {
     fail("backend_install_lingering_refused", {
-      detail: `run ${LINGERING_FIX_COMMAND} on that host once, then this command again. Nothing was installed${said ? ` (${said})` : ""}`,
+      detail: `run ${LINGERING_FIX_COMMAND} on that host once, then try again. Nothing was installed${said ? ` (${said})` : ""}`,
     });
   }
 }
@@ -360,6 +361,8 @@ export function installSshBackend(request, given) {
  * the same refusals before the download, and the room it needs there,
  * without changing the host or downloading the package. Resolves a report
  * with `refusal` null when it would, and the refusal otherwise.
+ * `stopsAtLogout` says the install will first ask the host to let the user
+ * linger, which a host may refuse; only asking tells.
  */
 export function checkSshBackendInstall(request, given) {
   const [options, hostDependencies] = releaseOptions(given);
@@ -372,6 +375,7 @@ export function checkSshBackendInstall(request, given) {
       hostId: request.hostId,
       release: { version: options.packageVersion },
       space: null,
+      stopsAtLogout: false,
       refusal: null,
     };
     const refused = (refusal) => {
@@ -388,12 +392,13 @@ export function checkSshBackendInstall(request, given) {
         neededBytes: space.neededKiB * 1024,
         freeBytes: assessed.freeKiB === null ? null : assessed.freeKiB * 1024,
       },
+      stopsAtLogout: assessed.stopsAtLogout,
       refusal: space.refusal ? refused(space.refusal) : null,
     };
   });
 }
 
-export function formatBackendInstallCheckReport({ hostId, release, space, refusal }) {
+export function formatBackendInstallCheckReport({ hostId, release, space, stopsAtLogout, refusal }) {
   const megabytes = (bytes) => `${Math.ceil(bytes / (1024 * 1024))} MB`;
   const room =
     space === null
@@ -403,11 +408,17 @@ export function formatBackendInstallCheckReport({ hostId, release, space, refusa
             space.freeBytes === null ? "its free space is unknown" : `${megabytes(space.freeBytes)} free`
           }`,
         ];
+  const lingering = stopsAtLogout
+    ? [
+        `  that host ends this user's processes at logout: the install first asks it to let this user linger, which some hosts leave to an administrator (${LINGERING_FIX_COMMAND})`,
+      ]
+    : [];
   return [
     refusal === null
       ? `Dure ${release.version} can be installed on SSH host ${hostId}`
       : `Dure ${release.version} can't be installed on SSH host ${hostId}: ${refusal.message}`,
     ...room,
+    ...lingering,
   ].join("\n");
 }
 

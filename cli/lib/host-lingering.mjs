@@ -22,12 +22,12 @@ export const LINGERING_STATE = 'loginctl show-user "$(id -un)" --property=Linger
  * `key=value` facts about the logind login an SSH command runs in, for
  * `stopsAtLogout`. A command outside such a login prints none: logind ends
  * nothing else at logout. `loginctl show-session` without a session states
- * logind's own settings.
+ * logind's own settings. It ends with success whatever loginctl answered.
  */
 export const LOGOUT_FACTS_SCRIPT = `if [ -n "\${XDG_SESSION_ID:-}" ] && command -v loginctl >/dev/null 2>&1; then
   printf 'loginUser=%s\\n' "$(id -un)"
   loginctl show-session --property=KillUserProcesses --property=KillOnlyUsers --property=KillExcludeUsers </dev/null 2>/dev/null
-  ${LINGERING_STATE} 2>/dev/null
+  ${LINGERING_STATE} 2>/dev/null || :
 fi
 `;
 

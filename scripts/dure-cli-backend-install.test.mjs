@@ -711,7 +711,7 @@ describe("dure backend install", () => {
     expect(error.code).toBe("backend_install_lingering_refused");
     expect(error.message).toBe(
       "that host ends this user's processes at logout, and only an administrator can let them keep running there: " +
-        "run sudo loginctl enable-linger $USER on that host once, then this command again. " +
+        "run sudo loginctl enable-linger $USER on that host once, then try again. " +
         "Nothing was installed (Could not enable linger: Access denied [2J)",
     );
     expect(host.calls).toEqual(["facts", "lingering"]);
@@ -977,6 +977,7 @@ describe("dure backend install --check", () => {
       hostId: HOST.id,
       release: { version: VERSION, package: DEB },
       space: { neededBytes: 2 * INSTALLED_KIB * 1024, freeBytes: 50000000 * 1024 },
+      stopsAtLogout: false,
       refusal: null,
     });
     // Nothing on the host changed, and nothing here was written.
@@ -988,6 +989,22 @@ describe("dure backend install --check", () => {
     expect(formatBackendInstallCheckReport(report)).toBe(
       `Dure ${VERSION} can be installed on SSH host ${HOST.id}\n  needs 2 MB there; 48829 MB free`,
     );
+  });
+
+  it("says the install will ask a host that ends the user's processes at logout to let the user linger, and asks nothing", async () => {
+    const host = linuxHost({ facts: factsOutput({ login: ENDS_AT_LOGOUT }) });
+    const { run } = checker(host);
+
+    const report = await run();
+
+    expect(report).toMatchObject({ stopsAtLogout: true, refusal: null });
+    expect(host.calls).toEqual(["facts"]);
+    expect(formatBackendInstallCheckReport(report).split("\n")).toEqual([
+      `Dure ${VERSION} can be installed on SSH host ${HOST.id}`,
+      "  needs 2 MB there; 48829 MB free",
+      "  that host ends this user's processes at logout: the install first asks it to let this user linger, " +
+        "which some hosts leave to an administrator (sudo loginctl enable-linger $USER)",
+    ]);
   });
 
   it("reads further when the control member ends past the first bytes", async () => {
@@ -1201,7 +1218,7 @@ describe("dure backend update", () => {
     const error = await refusal(run());
 
     expect(error.code).toBe("backend_install_lingering_refused");
-    expect(error.message).toMatch(/then this command again\. Nothing was installed$/);
+    expect(error.message).toMatch(/then try again\. Nothing was installed$/);
     expect(host.calls).toEqual(["facts", "lingering"]);
     expect(profile().expected.generation).toBe(OLD_GENERATION);
   });
