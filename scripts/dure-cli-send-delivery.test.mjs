@@ -400,11 +400,11 @@ describe("which Runs may take dure send only through their inbox", () => {
   });
 
   /** Releases that never carry the agy launcher's inbox: none may pass.
-   * 0.2.130 and 0.2.131 were published without it; the 0.2.132 and 0.2.133
-   * tags were burned. If one more is published without it before this lands
-   * (0.2.134 is cut from a commit without it), add it here and raise
-   * AGY_INBOX_FIRST_RELEASE in send-delivery.mjs (#1925). */
-  const RELEASES_WITHOUT_AGY_INBOX = ["0.2.130", "0.2.131", "0.2.132", "0.2.133"];
+   * 0.2.130, 0.2.131 and 0.2.134 were published without it; the 0.2.132 and
+   * 0.2.133 tags were burned. If one more is published without it before this
+   * lands, add it here and raise AGY_INBOX_FIRST_RELEASE in send-delivery.mjs
+   * (#1925). */
+  const RELEASES_WITHOUT_AGY_INBOX = ["0.2.130", "0.2.131", "0.2.132", "0.2.133", "0.2.134"];
 
   it.each(RELEASES_WITHOUT_AGY_INBOX)("refuses agy's inbox on %s, which never carries it", async (version) => {
     expect((await check("antigravity", { profile: profile(unix) }, reported(version)))?.code)

@@ -20,11 +20,11 @@ import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs
 import { SendFailure } from "./send-failure.mjs";
 
 /** The first release whose backends' agy launcher opens the inbox, as
- * older-readers.mjs pins its own. 0.2.130 and 0.2.131 were published without
- * it, the 0.2.132 and 0.2.133 tags were burned, and 0.2.134 is cut from a
- * commit without it, so it first ships in 0.2.135. Re-check right before this
- * lands: if another release is cut without it, raise the pin and list that
- * release in the send-delivery tests. */
+ * older-readers.mjs pins its own. 0.2.130, 0.2.131 and 0.2.134 were
+ * published without it and the 0.2.132 and 0.2.133 tags were burned, so it
+ * first ships in 0.2.135. Re-check right before this lands: if another release
+ * is cut without it, raise the pin and list that release in the send-delivery
+ * tests. */
 const AGY_INBOX_FIRST_RELEASE = "0.2.135";
 
 /** Whether the backend behind `profile` runs on Windows: a local one on a
