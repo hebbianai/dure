@@ -28,10 +28,12 @@ pub fn connect_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
         .log_slow_statements(log::LevelFilter::Warn, SLOW_STATEMENT)
 }
 
-/// `sql` with its comments left out, every string and number literal replaced
-/// by `?`, quoted names and numbered placeholders kept, and runs of white
-/// space made one space; at most about [`MAX_SHAPE_BYTES`] bytes. No value
-/// written into the text survives it.
+/// `sql` with its comments left out; every string and number literal, and
+/// whatever stands in double quotes, replaced by `?`; names quoted in
+/// backticks or brackets and numbered placeholders kept; and runs of white
+/// space made one space; at most about [`MAX_SHAPE_BYTES`] bytes. SQLite reads
+/// a double-quoted word that names no column as a string, so double quotes
+/// keep nothing. No value written into the text survives it.
 pub fn shape(sql: &str) -> String {
     let mut shape = String::new();
     let mut characters = sql.chars().peekable();
@@ -54,15 +56,21 @@ pub fn shape(sql: &str) -> String {
                 }
                 separate(&mut shape);
             }
-            '\'' => {
-                skip_quoted(&mut characters, '\'', None);
+            '\'' | '"' => {
+                skip_quoted(&mut characters, character, None);
                 shape.push('?');
             }
-            '"' | '`' | '[' => {
+            '`' | '[' => {
                 let close = if character == '[' { ']' } else { character };
-                shape.push(character);
-                skip_quoted(&mut characters, close, Some(&mut shape));
-                shape.push(close);
+                let mut name = String::new();
+                if skip_quoted(&mut characters, close, Some(&mut name)) {
+                    shape.push(character);
+                    shape.push_str(&name);
+                    shape.push(close);
+                } else {
+                    // An unclosed name may run into literals: keep none of it.
+                    shape.push('?');
+                }
             }
             digit if digit.is_ascii_digit() => {
                 let numbers_a_placeholder = shape.ends_with('?');
@@ -84,20 +92,25 @@ pub fn shape(sql: &str) -> String {
             other => shape.push(other),
         }
     }
-    shape.trim_end().to_owned()
+    // A long quoted name can pass the bound in one step.
+    let mut end = shape.len().min(MAX_SHAPE_BYTES);
+    while !shape.is_char_boundary(end) {
+        end -= 1;
+    }
+    shape[..end].trim_end().to_owned()
 }
 
 /// Consumes a quoted run up to its closing `close`, which a doubled `close`
-/// escapes, keeping what it held in `kept` when given.
+/// escapes, keeping what it held in `kept` when given. Whether it was closed.
 fn skip_quoted(
     characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
     close: char,
     mut kept: Option<&mut String>,
-) {
+) -> bool {
     while let Some(inside) = characters.next() {
         if inside == close {
             if close == ']' || characters.next_if_eq(&close).is_none() {
-                return;
+                return true;
             }
             if let Some(kept) = kept.as_deref_mut() {
                 kept.push(close);
@@ -107,6 +120,7 @@ fn skip_quoted(
             kept.push(inside);
         }
     }
+    false
 }
 
 fn separate(shape: &mut String) {

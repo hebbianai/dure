@@ -18,22 +18,32 @@ fn comments_are_left_out_and_quoted_names_kept_whole() {
     // An apostrophe in a comment or a quoted name starts no literal.
     assert_eq!(
         shape(
-            "SELECT a -- serve the agent's latest\n FROM \"it's\" /* don't 'x' */ \
-             JOIN [a'b] JOIN `c'd` WHERE a = 'secret' AND b = \"x\"\"y\" - 1"
+            "SELECT a -- serve the agent's latest\n FROM t /* don't 'x' */ \
+             JOIN [a'b] JOIN `c'd` WHERE a = 'secret' AND b = `x``y` - 1"
         ),
-        "SELECT a FROM \"it's\" JOIN [a'b] JOIN `c'd` WHERE a = ? AND b = \"x\"\"y\" - ?"
+        "SELECT a FROM t JOIN [a'b] JOIN `c'd` WHERE a = ? AND b = `x``y` - ?"
     );
-    // An unfinished comment or literal ends the shape there.
+    // SQLite reads a double-quoted word that names no column as a string.
+    assert_eq!(
+        shape("SELECT \"it's\" FROM t WHERE name = \"double quoted secret 123\""),
+        "SELECT ? FROM t WHERE name = ?"
+    );
+    // An unfinished comment, literal or name ends the shape there.
     assert_eq!(shape("SELECT 1 /* never closed 'secret'"), "SELECT ?");
     assert_eq!(shape("SELECT 'never closed secret"), "SELECT ?");
+    assert_eq!(shape("SELECT \"x FROM t WHERE a = 'secret'"), "SELECT ?");
+    assert_eq!(shape("SELECT [x FROM t WHERE a = 'secret'"), "SELECT ?");
 }
 
 #[test]
 fn a_long_statement_is_cut() {
     let sql = format!("SELECT {} FROM t", "column_name, ".repeat(1_000));
     let shaped = shape(&sql);
-    assert!(shaped.len() <= MAX_SHAPE_BYTES + 4, "{}", shaped.len());
+    assert!(shaped.len() <= MAX_SHAPE_BYTES, "{}", shaped.len());
     assert!(shaped.starts_with("SELECT column_name, column_name,"));
+    // Also a long name in one quoted run.
+    let quoted = format!("SELECT [{}] FROM t", "ü".repeat(3_000));
+    assert!(shape(&quoted).len() <= MAX_SHAPE_BYTES);
 }
 
 #[test]

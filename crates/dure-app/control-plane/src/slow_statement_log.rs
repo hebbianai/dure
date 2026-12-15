@@ -8,7 +8,7 @@
 //!   waiting for a lock or for its caller included;
 //! - the rows it returned and changed;
 //! - its shape: its SQL text without comments, every string and number
-//!   literal replaced by `?`.
+//!   literal and whatever stands in double quotes replaced by `?`.
 //!
 //! SQLx never reports bound values, and the shape drops any literal written
 //! into the text, so no conversation text, ID or path reaches the log. Only
