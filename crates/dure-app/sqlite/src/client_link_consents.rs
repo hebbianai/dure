@@ -525,9 +525,13 @@ mod tests {
     }
 
     fn relay(from: &str, to: &str) -> ClientLinkRelayConsentV1 {
+        // Each profile reaches a backend of its own.
         let end = |profile: &str| dure_app::ClientLinkRelayEndV1 {
             profile_id: profile.into(),
-            destination: consent(profile, ClientLinkScopeV1::Any).destination,
+            destination: ClientLinkDestinationV1 {
+                backend_id: format!("backend-{profile}"),
+                ..consent(profile, ClientLinkScopeV1::Any).destination
+            },
             host_key_pin: "a".repeat(64),
         };
         ClientLinkRelayConsentV1 {
@@ -579,6 +583,16 @@ mod tests {
         assert_eq!(
             store.client_link_relay_consents().await.unwrap(),
             [relay("ci-box", "gpu-box")]
+        );
+        // A relay to another profile of the same backend is no pair.
+        let mut one_backend = relay("ci-box", "gpu-box");
+        one_backend.to.destination.backend_id = one_backend.from.destination.backend_id.clone();
+        one_backend.to.destination.host = "gpu.example.test".into();
+        assert!(
+            store
+                .replace_client_link_consents(&profiles, &[one_backend], &[])
+                .await
+                .is_err()
         );
         // A relay to its own profile is no pair.
         assert!(

@@ -1205,6 +1205,13 @@ async fn relay_ends_now(
         })
     };
     let ends = (end(from)?, end(to)?);
+    if ends.0.reaches_the_backend_of(&ends.1) {
+        return Err(
+            BackendDispatchError::terminal("client_link_relay_same_backend").with_message(
+                "the two profiles reach one backend: a relay goes from one backend to another",
+            ),
+        );
+    }
     let holding = try_holding_consents(state)
         .await
         .map_err(|()| key_unavailable(state.consent_keys.place()))?;

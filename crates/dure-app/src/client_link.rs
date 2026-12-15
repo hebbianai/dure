@@ -243,6 +243,15 @@ impl ClientLinkRelayEndV1 {
         hex("hostKeyPin", &self.host_key_pin, 64)
     }
 
+    /// Whether `other` reaches the same backend: the one it expects, or the
+    /// same place. Two profiles of one backend are no pair to relay
+    /// between.
+    #[must_use]
+    pub fn reaches_the_backend_of(&self, other: &Self) -> bool {
+        self.destination.backend_id == other.destination.backend_id
+            || self.destination == other.destination
+    }
+
     /// Whether the profile still points at `destination` and pins
     /// `host_key_pin`.
     #[must_use]
@@ -308,6 +317,9 @@ impl ClientLinkRelayConsentV1 {
         self.to.validate()?;
         if self.from.profile_id == self.to.profile_id {
             return Err(invalid("to", "must be another profile than from"));
+        }
+        if self.from.reaches_the_backend_of(&self.to) {
+            return Err(invalid("to", "must reach another backend than from"));
         }
         if self.granted_at_ms < 0 {
             return Err(invalid("grantedAtMs", "must be nonnegative"));
