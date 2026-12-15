@@ -17,6 +17,14 @@ resolver = "2"
 [profile.dev.package.terminal-core-ghostty]
 opt-level = 2
 
+# terminal-core-ghostty's build script checks the SHA-256 of the Ghostty
+# proof's files, about 237 MB, every time it runs: in each fresh CI target, for
+# the test build and again for the lint build. A build script's dependencies
+# take this setting too, and unoptimized hashing was about a fifth of that
+# script's time (#1598).
+[profile.dev.package.sha2]
+opt-level = 3
+
 [workspace.package]
 version = "0.2.130"
 edition = "2024"
