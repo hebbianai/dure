@@ -4074,7 +4074,7 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n       dure profiles messages <ID> [on [--scope any] | off]\n${APP_SSH_HOST_ID_SOURCE}`;
+const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n       dure profiles remove <ID> [--json]\n       dure profiles messages <ID> [on [--scope any] | off]\n${APP_SSH_HOST_ID_SOURCE}`;
 
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
@@ -4104,7 +4104,7 @@ async function cmdProfiles(opts) {
     process.stdout.write(`${PROFILES_USAGE}\n`);
     return;
   }
-  if (action === "add") return await cmdBackendSetup("runProfilesAddCommand", opts);
+  if (action === "add" || action === "remove") return await cmdBackendSetup(action === "add" ? "runProfilesAddCommand" : "runProfilesRemoveCommand", opts);
   if (action === "messages") {
     const { runProfileMessagesCommand } = await import("./lib/profile-messages-command.mjs");
     process.exitCode = await runProfileMessagesCommand(opts.rest.slice(1), { fail });
