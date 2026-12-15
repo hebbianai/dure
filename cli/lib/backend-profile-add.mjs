@@ -8,6 +8,7 @@ import {
 } from "./app-control-client.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
+import { isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   assertDestinationAvailable,
   catalogSource,
@@ -332,10 +333,11 @@ async function probeBackendIdentity(draft, { run, request }) {
  * Open one registered app host for `step` under the profile `profileId` will
  * become. Every refusal that needs no connection happens first, and nothing is
  * written until the step calls `host.pin()`, which verifies the backend now
- * running there and persists its profile. `host.run(command, input, options)`
- * runs one SSH command with the host's checked trust and credentials. The app
- * is asked for the Host's keys again before every connection and on each side
- * of the pin's write: once they change, nothing more is dialled or written.
+ * running there and persists its profile, linked to that Host.
+ * `host.run(command, input, options)` runs one SSH command with the host's
+ * checked trust and credentials. The app is asked for the Host's keys again
+ * before every connection and on each side of the pin's write: once they
+ * change, nothing more is dialled or written.
  */
 export async function withRegisteredSshHost(
   { profileId, hostId },
@@ -349,6 +351,7 @@ export async function withRegisteredSshHost(
   step,
 ) {
   parseProfileId(profileId);
+  if (!isDureSshHostIdV1(hostId)) fail("backend_profiles_add_host_invalid");
   const host = await lookupHost(hostId);
   const { auth, keyPath } = profileAuth(profileId, host, homeDirectory);
   const draft = sshProfile(
@@ -392,6 +395,7 @@ export async function withRegisteredSshHost(
           knownHosts,
           keyPath,
           alias,
+          hostId,
           confirm: stillTrusted,
         });
         return {

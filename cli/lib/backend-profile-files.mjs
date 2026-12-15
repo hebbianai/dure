@@ -11,6 +11,7 @@ import {
   reachesSshDestination,
   resolveBackendProfilesPath,
 } from "./backend-profiles.mjs";
+import { changeBackendHostLinks, relinkBackendHost } from "./backend-host-links.mjs";
 import {
   BACKEND_SSH_REFERENCES_FILE,
   BACKEND_SSH_REFERENCES_KIND,
@@ -30,7 +31,8 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 // The files an SSH backend profile is kept in, beside the profile catalog:
 // its entry in backend-profiles.json, its references in
 // backend-ssh-references.json, the alias it follows in
-// backend-ssh-routes.json, and the host keys it pins in
+// backend-ssh-routes.json, the app SSH Host it is the backend of in
+// backend-hosts.json, and the host keys it pins in
 // backend-ssh/<ID>.known_hosts. `dure profiles add` writes them and
 // `dure profiles remove` takes them out. Each file is read as an owner-only
 // file and replaced by a rename only while it still holds what was read. The
@@ -116,6 +118,12 @@ function writeSshRoute(root, profileId, alias) {
   return true;
 }
 
+/** Record that profile `profileId` is the backend of app SSH Host `hostId`,
+ * or of none when that is undefined. Answers whether that changed. */
+function writeHostLink(root, profileId, hostId) {
+  return changeBackendHostLinks(root, (links) => relinkBackendHost(links, profileId, hostId));
+}
+
 export function writeProfile(catalogPath, profile) {
   const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) fail("backend_profiles_config_missing");
@@ -161,14 +169,15 @@ async function pinKnownHosts(path, knownHosts, confirm) {
 }
 
 /** Trust material and the route land before the profile, so a reader never
- * finds a profile whose references are missing. `confirm` answers whether
- * the keys may still be pinned (`pinKnownHosts`); nothing else is written
- * when it refuses. */
+ * finds a profile whose references are missing; the link to `hostId`, the
+ * app SSH Host the profile was pinned for, lands after it. `confirm` answers whether the
+ * keys may still be pinned (`pinKnownHosts`); nothing else is written when it
+ * refuses. */
 export async function persistProfile(
   root,
   catalogPath,
   profile,
-  { knownHosts, keyPath, alias, confirm },
+  { knownHosts, keyPath, alias, hostId, confirm },
 ) {
   mkdirSync(join(root, SSH_MATERIAL_DIRECTORY), { recursive: true, mode: 0o700 });
   const knownHostsPath = pinnedKnownHostsPath(root, profile.id);
@@ -183,7 +192,11 @@ export async function persistProfile(
     return true;
   });
   writeSshRoute(root, profile.id, alias);
-  return writeProfile(catalogPath, profile);
+  const written = writeProfile(catalogPath, profile);
+  // After the profile: a refused profile write takes no Host's link away,
+  // and a profile written without its link is found by its address.
+  writeHostLink(root, profile.id, hostId);
+  return written;
 }
 
 /** Take profile `profileId`'s entry out of the catalog. The last one takes
@@ -224,7 +237,7 @@ function removePinnedCopy(path) {
 /**
  * Take the SSH profile `profileId` out of this computer's backend profiles,
  * with everything kept for it beside them: its references, the alias it
- * follows and the host keys it pinned. The profile goes first, so a reader
+ * follows, its link to an app SSH Host and the host keys it pinned. The profile goes first, so a reader
  * never finds a profile whose references are missing, and running it again
  * finishes a removal cut short. Only Dure's own copy of the keys is deleted:
  * a key file or known_hosts a reference names elsewhere stays where it is.
@@ -242,6 +255,7 @@ export function removeSshProfile(profileId, { environment = process.env } = {}) 
         .includes(true),
     ),
     route: writeSshRoute(root, profileId, undefined),
+    hostLink: writeHostLink(root, profileId, undefined),
     pinnedKeys: removePinnedCopy(pinnedKnownHostsPath(root, profileId)),
   };
   if (!Object.values(removed).includes(true)) fail("backend_profiles_selection_not_found");
