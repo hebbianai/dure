@@ -320,7 +320,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.managedAgentDone.title": "다른 에이전트가 관리하는 에이전트의 턴 완료",
 	"settings.notifications.event.managedAgentDone.desc": "끄면 다른 에이전트가 관리하지 않는 에이전트만 턴을 마쳤을 때 알립니다. 승인, 질문, 종료는 모든 에이전트에 대해 알립니다.",
 	"notifications.agentMessage.personTitle": "명령에서 보낸 메시지",
-	"notifications.agentMessage.serverCommandTitle": "{server}의 명령에서 보낸 메시지",
+	"notifications.agentMessage.serverCommandTitle": "{server}의 명령이 보낸 메시지",
 	"settings.notifications.enable.desc": "백그라운드 이벤트에 대한 기본 시스템 알림입니다.",
 	"settings.nav.keyword.version": "버전",
 	"settings.appearance.scheme.bundledCredit": "번들 스킴 {n}종은 iTerm2-Color-Schemes(MIT 라이선스)에서 제공됩니다",
