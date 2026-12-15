@@ -103,7 +103,7 @@ jobs:
           persist-credentials: false
       - name: Install Linux build and smoke dependencies
         # A build of a commit from before scripts/ci-apt-update.sh updates from
-        # every source, as it did then.
+        # every source, as it did then; the script handles this job's 22.04.
         run: |
           if [ -f scripts/ci-apt-update.sh ]; then sh scripts/ci-apt-update.sh; else sudo apt-get update; fi
           sudo apt-get install -y --no-install-recommends \
