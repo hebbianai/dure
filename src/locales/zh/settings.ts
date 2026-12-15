@@ -101,6 +101,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.relays.dialog.description": "任何能在 {host} 上以 {user} 身份运行的人也都能留下这些消息。",
 	"settings.backends.relays.dialog.targetLabel": "哪个后端的智能体",
 	"settings.backends.relays.dialog.direction": "只单向经由这台计算机：除非你也开启反方向，{to} 上的智能体无法经由这条路回复。每条消息都会作为不可信文本到达它指定的智能体：它不回答任何问题，也不批准任何事情。",
+	"settings.backends.relays.dialog.hostMismatch": "这不是消息要去的 {to} 的主机。没有任何更改。",
 	"settings.backends.messages.failed.relayNeedsConsents": "请先开启来自这两个后端的消息。没有任何更改。",
 	"settings.backends.messages.failed.relaySameBackend": "这两个配置文件指向同一个后端，或同一个后端主目录的两个副本：消息要从一个后端传到另一个后端。没有任何更改。",
 	"settings.backends.messages.failed.relayWordsTooLong": "两台服务器和配置文件的名称太长，这台 Mac 的确认提示无法完整显示。更短的配置文件名称也许可以。没有任何更改。",

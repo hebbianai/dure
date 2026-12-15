@@ -79,15 +79,18 @@ function show(
 	backends: readonly BackendStatus[] = [BUILD, GPU],
 ) {
 	const onChanged = vi.fn(async () => {});
-	const { container } = render(
+	const at = (consents: ClientLinkConsentsV1) => (
 		<BackendRelays
 			backend={shown}
 			backends={backends}
-			read={{ kind: "read", consents: read }}
+			read={{ kind: "read", consents }}
 			onChanged={onChanged}
-		/>,
+		/>
 	);
-	return { onChanged, container };
+	const { container, rerender } = render(at(read));
+	// What a later read shows, the page staying open.
+	const reread = (next: ClientLinkConsentsV1) => rerender(at(next));
+	return { onChanged, container, reread };
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
@@ -255,7 +258,9 @@ describe("BackendRelays", () => {
 		await act(async () => fireEvent.click(confirm()));
 		expect(putClientLinkRelay).not.toHaveBeenCalled();
 		expect(
-			screen.getByText(t("settings.backends.messages.failed.hostMismatch")),
+			screen.getByText(
+				t("settings.backends.relays.dialog.hostMismatch", { to: "gpu-box" }),
+			),
 		).toBeTruthy();
 		fireEvent.change(field, { target: { value: "gpu.example.test" } });
 		await act(async () => fireEvent.click(confirm()));
@@ -313,5 +318,92 @@ describe("BackendRelays", () => {
 				{ exact: false },
 			),
 		).toBeTruthy();
+	});
+
+	it("keeps an open dialog's backend through a read that no longer offers it, and asks for that one", async () => {
+		vi.mocked(askClientLinkRelay).mockResolvedValue({
+			askId: "a".repeat(32),
+			code: "4821",
+		});
+		vi.mocked(waitClientLinkConsent).mockImplementation(
+			() => new Promise(() => {}),
+		);
+		const { reread } = show(consents(), BUILD);
+		fireEvent.click(add());
+		// The relay was given elsewhere meanwhile: gpu-box is no longer offered.
+		reread(consents({ relays: [relay("build-box", "gpu-box")] }));
+		expect(
+			screen.getByText(
+				t("settings.backends.relays.dialog.titleTo", {
+					from: "build-box",
+					to: "gpu-box",
+				}),
+			),
+		).toBeTruthy();
+		await act(async () =>
+			fireEvent.click(
+				button(t("settings.backends.messages.presence.continue")),
+			),
+		);
+		expect(askClientLinkRelay).toHaveBeenCalledWith("build-box", "gpu-box");
+	});
+
+	it("stays open through a read that leaves nothing about relays to show", () => {
+		const { reread } = show(consents(), BUILD);
+		fireEvent.click(add());
+		reread(consents({ keyUsable: false }));
+		expect(
+			document.querySelector("[data-backend-messages-dialog]"),
+		).toBeTruthy();
+	});
+
+	it("says which backend's host to type when another is typed", async () => {
+		show(consents({ asks: "terminal" }), BUILD);
+		fireEvent.click(add());
+		const field = document.querySelector<HTMLInputElement>(
+			"[data-backend-messages-host]",
+		) as HTMLInputElement;
+		fireEvent.change(field, { target: { value: "build.example.test" } });
+		await act(async () =>
+			fireEvent.click(button(t("settings.backends.messages.terminal.confirm"))),
+		);
+		expect(
+			screen.getByText(
+				t("settings.backends.relays.dialog.hostMismatch", { to: "gpu-box" }),
+			),
+		).toBeTruthy();
+		expect(putClientLinkRelay).not.toHaveBeenCalled();
+	});
+
+	it("removes two relays at once, each until its own answer", async () => {
+		const answers: Array<() => void> = [];
+		vi.mocked(removeClientLinkRelay).mockImplementation(
+			() =>
+				new Promise((resolve) =>
+					answers.push(() => resolve({ othersStopped: false })),
+				),
+		);
+		show(
+			consents({
+				consents: [on("build-box"), on("gpu-box"), on("ci-box")],
+				relays: [relay("build-box", "gpu-box"), relay("build-box", "ci-box")],
+			}),
+			BUILD,
+			[BUILD, GPU, CI],
+		);
+		for (const off of screen.getAllByRole("button", {
+			name: t("settings.backends.messages.turnOff"),
+		})) {
+			fireEvent.click(off);
+		}
+		const turningOff = () =>
+			screen.queryAllByRole("button", {
+				name: t("settings.backends.messages.turningOff"),
+			});
+		expect(turningOff()).toHaveLength(2);
+		await act(async () => answers[0]());
+		expect(turningOff()).toHaveLength(1);
+		await act(async () => answers[1]());
+		expect(turningOff()).toHaveLength(0);
 	});
 });

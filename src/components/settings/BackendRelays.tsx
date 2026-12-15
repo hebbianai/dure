@@ -30,6 +30,17 @@ const MOST_PILLS = 4;
 
 const keyOf = (relay: ClientLinkRelayViewV1) => `${relay.from}>${relay.to}`;
 
+/** What a relay's dialog asks for, fixed when it opens: a later read may
+ * change the lines and the backends offered, never the dialog's own. */
+interface RelayAsk {
+	readonly from: string;
+	/** Where `from`'s profile points: whoever runs there can relay too. */
+	readonly fromRemote: { readonly host: string; readonly user: string };
+	/** Never empty. */
+	readonly targets: readonly BackendRelayTarget[];
+	readonly asks: ClientLinkConsentsV1["asks"];
+}
+
 /** What a relay's line says, from the card's side: `there` is the card's
  * backend. */
 function lineText({ relay, side, passes }: BackendRelayLine): string {
@@ -60,24 +71,37 @@ export function BackendRelays({
 	read: ClientLinkConsentsRead;
 	onChanged: () => Promise<void>;
 }) {
-	// The relay asked for: a new one from this backend, or one again.
-	const [asking, setAsking] = useState<
-		| { readonly kind: "new" }
-		| { readonly kind: "again"; readonly relay: ClientLinkRelayViewV1 }
-	>();
-	const [removing, setRemoving] = useState<string>();
+	// The relay asked for, a new one from this backend or one again: it
+	// stays open through any read until the person or the backend ends it.
+	const [asking, setAsking] = useState<RelayAsk>();
+	// The relays being removed, each on its own.
+	const [removing, setRemoving] = useState<ReadonlySet<string>>(
+		() => new Set(),
+	);
 	const [error, setError] = useState<string>();
 	const [notice, setNotice] = useState<string>();
-	if (read.kind !== "read") return null;
-	const { consents } = read;
-	const lines = relayLinesOf(backend.profileId, consents);
-	const targets = relayTargetsOf(backend.profileId, consents, backends);
-	if (lines.length === 0 && targets.length === 0) return null;
-	const hostOf = (profileId: string) =>
-		backends.find((candidate) => candidate.profileId === profileId)?.remote
-			?.host;
+	const consents = read.kind === "read" ? read.consents : undefined;
+	const lines = consents ? relayLinesOf(backend.profileId, consents) : [];
+	const targets = consents
+		? relayTargetsOf(backend.profileId, consents, backends)
+		: [];
+	if (!consents || (lines.length === 0 && targets.length === 0 && !asking)) {
+		return null;
+	}
+	const remoteOf = (profileId: string) =>
+		backends.find((candidate) => candidate.profileId === profileId)?.remote ??
+		undefined;
+	/** The dialog for a relay from `from` to one of `to`, when both ends
+	 * are backends reached over SSH. */
+	const askFor = (from: string, to: readonly BackendRelayTarget[]) => {
+		const fromRemote = remoteOf(from);
+		return fromRemote && to.length > 0
+			? { from, fromRemote, targets: to, asks: consents.asks }
+			: undefined;
+	};
 	const remove = async (relay: ClientLinkRelayViewV1) => {
-		setRemoving(keyOf(relay));
+		const key = keyOf(relay);
+		setRemoving((current) => new Set(current).add(key));
 		setError(undefined);
 		setNotice(undefined);
 		try {
@@ -94,7 +118,11 @@ export function BackendRelays({
 			// A lost answer may hide a change: show what the backend holds.
 			await onChanged().catch(() => undefined);
 		} finally {
-			setRemoving(undefined);
+			setRemoving((current) => {
+				const next = new Set(current);
+				next.delete(key);
+				return next;
+			});
 		}
 	};
 	const given = async ({ othersDropped }: { othersDropped: boolean }) => {
@@ -105,17 +133,7 @@ export function BackendRelays({
 		);
 		await onChanged();
 	};
-	const again =
-		asking?.kind === "again"
-			? (() => {
-					const host = hostOf(asking.relay.to);
-					return host ? { profileId: asking.relay.to, host } : undefined;
-				})()
-			: undefined;
-	const from = asking?.kind === "again" ? asking.relay.from : backend.profileId;
-	const fromRemote = backends.find(
-		(candidate) => candidate.profileId === from,
-	)?.remote;
+	const added = askFor(backend.profileId, targets);
 	return (
 		<div
 			className="flex flex-col gap-1.5"
@@ -123,7 +141,14 @@ export function BackendRelays({
 		>
 			{lines.map((line) => {
 				const key = keyOf(line.relay);
-				const busy = removing === key;
+				const busy = removing.has(key);
+				const toHost = remoteOf(line.relay.to)?.host;
+				const again =
+					line.canTurnOnAgain && toHost
+						? askFor(line.relay.from, [
+								{ profileId: line.relay.to, host: toHost },
+							])
+						: undefined;
 				return (
 					<div
 						key={`${line.side}:${key}`}
@@ -139,13 +164,11 @@ export function BackendRelays({
 							{lineText(line)}
 						</p>
 						<div className="flex shrink-0 gap-1.5">
-							{line.canTurnOnAgain && (
+							{again && (
 								<Button
 									size="sm"
 									variant="outline"
-									onClick={() =>
-										setAsking({ kind: "again", relay: line.relay })
-									}
+									onClick={() => setAsking(again)}
 								>
 									{t("settings.backends.messages.turnOnAgain")}
 								</Button>
@@ -170,13 +193,9 @@ export function BackendRelays({
 					</div>
 				);
 			})}
-			{targets.length > 0 && (
+			{added && (
 				<div className="flex justify-end">
-					<Button
-						size="sm"
-						variant="outline"
-						onClick={() => setAsking({ kind: "new" })}
-					>
+					<Button size="sm" variant="outline" onClick={() => setAsking(added)}>
 						{t("settings.backends.relays.add")}
 					</Button>
 				</div>
@@ -187,12 +206,9 @@ export function BackendRelays({
 					{notice}
 				</p>
 			)}
-			{asking && fromRemote && (asking.kind === "new" || again) && (
+			{asking && (
 				<RelayDialog
-					from={from}
-					fromRemote={fromRemote}
-					targets={again ? [again] : targets}
-					asks={consents.asks}
+					ask={asking}
 					onClose={() => setAsking(undefined)}
 					onRefresh={onChanged}
 					onGiven={given}
@@ -205,19 +221,12 @@ export function BackendRelays({
 /** Asks for a relay's consent from `from` to one of `targets`: chosen here
  * when there are several, named in the title when there is one. */
 function RelayDialog({
-	from,
-	fromRemote,
-	targets,
-	asks,
+	ask: { from, fromRemote, targets, asks },
 	onClose,
 	onRefresh,
 	onGiven,
 }: {
-	from: string;
-	/** Where `from`'s profile points: whoever runs there can relay too. */
-	fromRemote: { readonly host: string; readonly user: string };
-	targets: readonly BackendRelayTarget[];
-	asks: ClientLinkConsentsV1["asks"];
+	ask: RelayAsk;
 	onClose: () => void;
 	onRefresh: () => Promise<void>;
 	onGiven: (recorded: { readonly othersDropped: boolean }) => Promise<void>;
@@ -241,6 +250,9 @@ function RelayDialog({
 				host: fromRemote.host,
 			})}
 			host={target.host}
+			hostMismatch={t("settings.backends.relays.dialog.hostMismatch", {
+				to: target.profileId,
+			})}
 			asks={asks}
 			ask={() => askClientLinkRelay(from, target.profileId)}
 			put={(typedHost) => putClientLinkRelay(from, target.profileId, typedHost)}

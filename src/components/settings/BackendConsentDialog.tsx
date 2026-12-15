@@ -91,6 +91,7 @@ export function BackendConsentDialog({
 	description,
 	choice,
 	host,
+	hostMismatch = t("settings.backends.messages.failed.hostMismatch"),
 	asks,
 	ask,
 	put,
@@ -105,6 +106,9 @@ export function BackendConsentDialog({
 	/** The host the person types where the backend asks at a terminal: of
 	 * the backend the consent opens up. */
 	host: string;
+	/** What a typed host other than `host` is told, when the profile's own
+	 * wording would name the wrong one. */
+	hostMismatch?: string;
 	asks: ClientLinkConsentsV1["asks"];
 	/** macOS: has the backend show its prompt. */
 	ask: () => Promise<ClientLinkAsked>;
@@ -157,7 +161,7 @@ export function BackendConsentDialog({
 		setError(undefined);
 		// As the CLI does: the person types the host the profile points at.
 		if (typed.trim() !== host) {
-			setError(t("settings.backends.messages.failed.hostMismatch"));
+			setError(hostMismatch);
 			return;
 		}
 		setStep({ kind: "giving" });

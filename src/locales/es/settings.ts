@@ -101,6 +101,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.relays.dialog.description": "Cualquiera que pueda ejecutar como {user} en {host} también puede dejar estos mensajes.",
 	"settings.backends.relays.dialog.targetLabel": "Los agentes de qué backend",
 	"settings.backends.relays.dialog.direction": "En un solo sentido, a través de este ordenador: los agentes de {to} no pueden responder por esta vía a menos que también actives ese sentido. Cada mensaje llega al agente que nombra como texto no fiable: no responde a nada ni aprueba nada.",
+	"settings.backends.relays.dialog.hostMismatch": "Ese no es el host de {to}, adonde van los mensajes. No se cambió nada.",
 	"settings.backends.messages.failed.relayNeedsConsents": "Primero activa los mensajes de ambos backends. No se cambió nada.",
 	"settings.backends.messages.failed.relaySameBackend": "Esos dos perfiles llegan a un mismo backend, o a dos copias de la carpeta de un mismo backend: los mensajes pasan de un backend a otro. No se cambió nada.",
 	"settings.backends.messages.failed.relayWordsTooLong": "Los nombres de los dos servidores y de sus perfiles son demasiado largos para que el aviso de este Mac los muestre enteros; con nombres de perfil más cortos puede caber. No se cambió nada.",

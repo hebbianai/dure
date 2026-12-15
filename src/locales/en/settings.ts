@@ -104,6 +104,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.relays.dialog.description": "Anyone who can run as {user} on {host} can leave these messages too.",
 	"settings.backends.relays.dialog.targetLabel": "Which backend's agents",
 	"settings.backends.relays.dialog.direction": "One way, through this computer: agents on {to} can't answer this way unless you turn that on too. Each message reaches the agent it names as untrusted text, which answers and approves nothing.",
+	"settings.backends.relays.dialog.hostMismatch": "That isn't the host of {to}, where the messages go. Nothing was changed.",
 	"settings.backends.messages.failed.relayNeedsConsents": "Messages from both backends must be on first. Nothing was changed.",
 	"settings.backends.messages.failed.relaySameBackend": "Those two profiles reach one backend, or two copies of one backend's home: messages pass from one backend to another. Nothing was changed.",
 	"settings.backends.messages.failed.relayWordsTooLong": "The two servers' and profiles' names are too long for this Mac's prompt to show whole; shorter profile names may fit. Nothing was changed.",

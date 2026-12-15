@@ -101,6 +101,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.relays.dialog.description": "{host} で {user} として実行できる人なら誰でも、こうしたメッセージを残せます。",
 	"settings.backends.relays.dialog.targetLabel": "受け取るバックエンド",
 	"settings.backends.relays.dialog.direction": "このコンピューターを経由する一方向だけです。逆向きもオンにしない限り、{to} のエージェントはこの経路で返信できません。各メッセージは宛先のエージェントに信頼できないテキストとして届き、何にも答えず、何も承認しません。",
+	"settings.backends.relays.dialog.hostMismatch": "メッセージの届け先 {to} のホストではありません。何も変更されていません。",
 	"settings.backends.messages.failed.relayNeedsConsents": "先に両方のバックエンドからのメッセージをオンにしてください。何も変更されていません。",
 	"settings.backends.messages.failed.relaySameBackend": "2 つのプロファイルは同じバックエンド、または同じバックエンドのホームの 2 つのコピーを指しています。メッセージはあるバックエンドから別のバックエンドへ渡るものです。何も変更されていません。",
 	"settings.backends.messages.failed.relayWordsTooLong": "2 つのサーバーとプロファイルの名前が長すぎて、この Mac の確認画面に全部表示できません。プロファイル名を短くすれば収まるかもしれません。何も変更されていません。",

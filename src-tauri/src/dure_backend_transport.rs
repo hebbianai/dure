@@ -700,7 +700,9 @@ mod tests {
         for operation in [
             "client_link.consents",
             "client_link.consent.put",
+            "client_link.relay.ask",
             "client_link.relay.put",
+            "client_link.relay.remove",
         ] {
             let refused = request(&main, "remote-a", operation);
             assert!(
