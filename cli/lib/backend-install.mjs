@@ -7,8 +7,10 @@ import { providerSignInNext } from "./app-ssh-hosts.mjs";
 import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
   HOST_FACTS_SCRIPT,
+  HOST_LINGERING_SCRIPT,
   assessHost,
   hostInstallCommand,
+  hostLingering,
   hostReadiness,
   hostReadinessScript,
   hostRollbackScript,
@@ -28,6 +30,7 @@ import {
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { debDataArchive, debInstalledSizeKiB } from "./deb-archive.mjs";
+import { LINGERING_FIX_COMMAND } from "./host-lingering.mjs";
 import { linuxDebPackage } from "./release-assets.mjs";
 import {
   ReleaseDownloadError,
@@ -43,10 +46,13 @@ import {
 //    cannot run on, or a downgrade, before downloading anything.
 // 2. Download the release's Linux package and verify it here, before any byte
 //    leaves this machine; refuse a host without room for it.
-// 3. Install it the way a source install does (`dure install --global`, then
+// 3. On a host that ends a user's processes at logout, ask it to let the user
+//    linger, which the backend needs to outlive the install's login. Refuse
+//    when it won't (#1429).
+// 4. Install it the way a source install does (`dure install --global`, then
 //    `dure backend activate`), keeping the global commands it replaces. If
 //    that fails, or the backend now running is not this build, put them back.
-// 4. Pin the profile; only then set the host up to start the backend when it
+// 5. Pin the profile; only then set the host up to start the backend when it
 //    boots, prefetch the Claude chat runtime and ask the host's `dure doctor`
 //    what is not ready yet, which cannot fail the install.
 //
@@ -80,6 +86,8 @@ const MESSAGES = Object.freeze({
     "the backend running on that host after activation is not the build just installed",
   backend_install_host_busy:
     "another computer is installing or updating Dure on that host; try again when it is done",
+  backend_install_lingering_refused:
+    "that host ends this user's processes at logout, and only an administrator can let them keep running there",
 });
 
 /** Refusals of a host that a source build there can still serve. */
@@ -110,12 +118,30 @@ function runScript(run, script, deadlineMs, maxResponseBytes = MAX_OUTPUT_BYTES)
   return run(SSH_STDIN_SHELL, Buffer.from(script, "utf8"), { deadlineMs, maxResponseBytes });
 }
 
-async function readHostFacts(run) {
-  const exchange = await runScript(run, HOST_FACTS_SCRIPT, FACTS_DEADLINE_MS, MAX_FACTS_BYTES);
+/** What a short host script printed; a connection that failed fails. */
+async function askHost(run, script) {
+  const exchange = await runScript(run, script, FACTS_DEADLINE_MS, MAX_FACTS_BYTES);
   if (exchange?.kind !== "success") {
     fail("backend_install_ssh_failed", { detail: describeSshFailure(exchange) });
   }
-  return parseHostFacts(exchange.stdout);
+  return exchange.stdout;
+}
+
+async function readHostFacts(run) {
+  return parseHostFacts(await askHost(run, HOST_FACTS_SCRIPT));
+}
+
+/** On a host that ends this user's processes at logout, have it let the user
+ * linger first: only then does the backend the install starts leave the
+ * install's login, and outlive it. A host that refuses gets nothing. */
+async function keepBackendAfterLogout(run, assessed) {
+  if (!assessed.stopsAtLogout) return;
+  const { lingers, said } = hostLingering(await askHost(run, HOST_LINGERING_SCRIPT));
+  if (!lingers) {
+    fail("backend_install_lingering_refused", {
+      detail: `run ${LINGERING_FIX_COMMAND} on that host once, then this command again. Nothing was installed${said ? ` (${said})` : ""}`,
+    });
+  }
 }
 
 function readPackage(file) {
@@ -237,6 +263,7 @@ async function installRelease(
     const contents = readPackage(asset.file);
     const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
+    await keepBackendAfterLogout(host.run, assessed);
     onProgress({ stage: "install", name: asset.name });
     // Names this run on the host, so its rollback and checks act on its own
     // backup only.

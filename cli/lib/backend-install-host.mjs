@@ -3,6 +3,12 @@ import {
   BOOT_SERVICE_SCRIPT,
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
+import {
+  ENABLE_LINGERING,
+  LINGERING_STATE,
+  LOGOUT_FACTS_SCRIPT,
+  stopsAtLogout,
+} from "./host-lingering.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { LINUX_DEB_DURE_CLI_PAYLOAD } from "./release-assets.mjs";
 
@@ -89,7 +95,7 @@ fi
 if [ -r "$HOME/.dure/backend/control-plane.json" ]; then
   printf 'running=%s\\n' "$(sed -n 's|.*"controlPlaneIdentity":{"executablePath":"\\([^"]*\\)".*|\\1|p' "$HOME/.dure/backend/control-plane.json" | head -n 1)"
 fi
-`;
+${LOGOUT_FACTS_SCRIPT}`;
 
 export function parseHostFacts(stdout) {
   const facts = {};
@@ -98,6 +104,17 @@ export function parseHostFacts(stdout) {
     if (separator > 0) facts[line.slice(0, separator)] = hostText(line.slice(separator + 1));
   }
   return facts;
+}
+
+const isFact = (line) => /^[A-Za-z]+=/.test(line);
+
+/** A script's `key=value` facts, and what else it printed, quoted for a
+ * person: what the host said about the facts. */
+function factsAndSaid(lines) {
+  return {
+    facts: parseHostFacts(lines.filter(isFact).join("\n")),
+    said: hostText(lines.filter((line) => !isFact(line)).join("\n"), { maxChars: MAX_QUOTED_CHARS }),
+  };
 }
 
 function installedVersion(text) {
@@ -131,8 +148,9 @@ function refusal(code, detail) {
  * 64-bit userland, glibc of at least MINIMUM_GLIBC and `flock`, and no newer
  * release installed or running unless the caller allows a downgrade, which
  * the refusal says `downgradeFlag` does when there is one. Returns
- * `{ arch, installedVersion, runningVersion, freeKiB }` or
- * `{ refusal: { code, detail } }`.
+ * `{ arch, installedVersion, runningVersion, freeKiB, stopsAtLogout }` or
+ * `{ refusal: { code, detail } }`; `stopsAtLogout` says the backend would
+ * stop with the login that starts it unless the user lingers.
  */
 export function assessHost(
   facts,
@@ -188,7 +206,13 @@ export function assessHost(
     );
   }
   const freeKiB = /^\d{1,15}$/.test(facts.freeKiB ?? "") ? Number(facts.freeKiB) : null;
-  return { arch, installedVersion: installed, runningVersion: running, freeKiB };
+  return {
+    arch,
+    installedVersion: installed,
+    runningVersion: running,
+    freeKiB,
+    stopsAtLogout: stopsAtLogout(facts),
+  };
 }
 
 /** Room to stage the payload and install it, with the Claude chat runtime:
@@ -309,6 +333,21 @@ echo restored
 `;
 }
 
+/** Asks the host to let this user linger and prints `Linger=` as logind then
+ * has it, after what loginctl said. */
+export const HOST_LINGERING_SCRIPT = `# dure-backend-install lingering
+${ENABLE_LINGERING} 2>&1
+${LINGERING_STATE} 2>&1
+exit 0
+`;
+
+/** Whether the host lets this user linger now, as HOST_LINGERING_SCRIPT found
+ * it, and what it said when it does not. */
+export function hostLingering(stdout) {
+  const { facts, said } = factsAndSaid(stdout.toString("utf8").split("\n"));
+  return facts.Linger === "yes" ? { lingers: true, said: null } : { lingers: false, said };
+}
+
 /** After run `token`'s profile is pinned: its backup goes, then the start at
  * boot, the Claude chat runtime, then what is missing. */
 export function hostReadinessScript(token) {
@@ -397,12 +436,8 @@ export function installedBuild(steps) {
 
 /** Whether the host starts its backend when it boots, as the `boot` step found it. */
 function hostBootService(steps) {
-  const lines = steps.get("boot") ?? [];
-  const isFact = (line) => /^[A-Za-z]+=/.test(line);
-  return bootServiceDependency(
-    parseHostFacts(lines.filter(isFact).join("\n")),
-    hostText(lines.filter((line) => !isFact(line)).join("\n"), { maxChars: MAX_QUOTED_CHARS }),
-  );
+  const { facts, said } = factsAndSaid(steps.get("boot") ?? []);
+  return bootServiceDependency(facts, said);
 }
 
 /** Every dependency the host still misses, from `dure doctor` with the fresher
