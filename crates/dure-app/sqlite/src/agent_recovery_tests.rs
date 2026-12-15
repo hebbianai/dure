@@ -1765,6 +1765,27 @@ mod native {
         );
     }
 
+    /// The idle candidates leave out a stopped Agent, as recovery's
+    /// candidates and the wider list do: its Host is no longer the runtime's.
+    #[tokio::test]
+    async fn the_idle_candidates_leave_out_stopped_agents() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("idle-stopped.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let idle = || store.agent_runtime_native_candidates(None);
+        assert_eq!(idle().await.unwrap(), vec![agent()]);
+        let source = selection(AgentInteractionProfileV1::NativeCli);
+        let close = admit_close(&store, &source, "close").await;
+        assert_eq!(idle().await.unwrap(), Vec::<AgentIdV1>::new());
+        settle_close(&store, close, AgentRuntimeCloseAdvanceV1::Stopped).await;
+        assert_eq!(idle().await.unwrap(), Vec::<AgentIdV1>::new());
+        assert_eq!(candidates(&store).await, Vec::new());
+    }
+
     #[tokio::test]
     async fn native_failures_that_cannot_recover_write_no_attempt() {
         let root = TempDir::new().unwrap();
