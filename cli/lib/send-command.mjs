@@ -132,9 +132,10 @@ through its durable inbox: every send to it is a tracked message, as with --trac
 terminal-only options and provider commands such as /compact are refused for it, a target
 without an inbox refuses, a Chat agent also with --track, and nothing falls back to terminal
 input. Before each send without --track, and each tracked send to a Chat agent, the CLI
-reads the target's Run records from its backend; if it cannot, nothing is sent. The choice
-belongs to the Run and nothing changes it later. dure send-keys still
-writes keys to a terminal.
+reads the target's Run records from its backend. A backend that refuses the read because it
+is busy or switching to a new generation is asked again for about four seconds; if the read
+still fails, nothing is sent. The choice belongs to the Run and nothing changes it later.
+dure send-keys still writes keys to a terminal.
 When the target's wake is held (unsubmitted input or a turn in progress), the output says
 why; --json reports it as diagnostic. The message stays in the inbox; do not resend.
 When the backend refuses a tracked message or does not answer in time, the send reads it
@@ -146,9 +147,11 @@ since a backend that did not answer may still store the message; read its state 
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
 --to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
 on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
-backend until that computer reads it over the backend profile it holds and puts it in its
-agent's inbox. No computer reads these messages yet, so for now the send is refused and
-nothing is kept. The backend names the sending agent itself, from
+backend, up to 7 days, until that computer reads it over the backend profile it holds, which it
+does only while the person there consents (dure profiles messages on that computer). That
+computer puts it in its agent's inbox as untrusted text, which answers and approves nothing,
+or reports it not delivered. With no such computer the send is refused and nothing is kept.
+The backend names the sending agent itself, from
 the agent this command runs in, so it works only inside an agent of this backend. With
 several such computers, --client names one. Nothing is written to a terminal.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit

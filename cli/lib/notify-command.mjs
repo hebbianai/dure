@@ -1,6 +1,8 @@
 import { parseArgs } from "node:util";
 import { requestAppControl } from "./app-control-client.mjs";
-import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { backendRefusalCode } from "./backend-transport-error.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
 const NOTIFY_CAPABILITY = "agent.notify_v1";
@@ -9,7 +11,7 @@ const NOTIFY_CAPABILITY = "agent.notify_v1";
 const PHONE_HUB_CAPABILITY = "phone_hub.v1";
 /** What a backend answers while it does not take notices, or is busy: the
  * app's path is then the one that reaches the person. */
-const BACKEND_STEPS_ASIDE = new Set(["backend_operation_unsupported", "recovering", "backend_busy"]);
+const BACKEND_STEPS_ASIDE = new Set(["backend_operation_unsupported", ...BACKEND_ADMISSION_REFUSALS]);
 /** How long this host's backend may take: it waits up to 3 s for the apps it
  * told, and a backend that does not answer by then is not waited for. */
 const BACKEND_DEADLINE_MS = 6_000;
@@ -108,12 +110,6 @@ async function recordedBackend() {
   return recordedLocalBackend();
 }
 
-/** The remote code of a backend's refusal, if the backend answered at all. */
-function backendRefusal(error) {
-  if (!(error instanceof BackendTransportError)) return undefined;
-  return backendTransportErrorReport(error).error.remoteCode;
-}
-
 /**
  * This host's backend's receipt for `message`, or undefined when the app's
  * path should reach the person instead: no backend, one that does not take
@@ -134,7 +130,7 @@ async function noticeFromBackend({ loadBackend, message, environment, requestBac
     // A receipt reads as the app's does.
     return { ok: true, ...response.result };
   } catch (error) {
-    const code = backendRefusal(error);
+    const code = backendRefusalCode(error);
     if (code === undefined || BACKEND_STEPS_ASIDE.has(code)) return undefined;
     throw Object.assign(new Error(code === "phone_hub_notice_invalid"
       ? "This host's backend refused the message. Nothing was shown."

@@ -17,6 +17,7 @@ const documentPaths = [
   "CONTRIBUTING.md",
   "README.md",
   ".github/PULL_REQUEST_TEMPLATE.md",
+  "scripts/qa/README.md",
   ...readdirSync(join(root, "docs/readme"))
     .filter((name) => name.endsWith(".md"))
     .map((name) => `docs/readme/${name}`),

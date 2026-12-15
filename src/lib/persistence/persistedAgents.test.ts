@@ -131,6 +131,15 @@ describe("normalizePersistedAgents", () => {
 		expect("nameSupplied" in unread).toBe(false);
 	});
 
+	it("keeps an SSH Agent's launch features across restart", () => {
+		const [kept, none] = normalizePersistedAgents([
+			{ ...agent, launchFeatures: ["experimental_code_mode"] },
+			{ ...agent, id: "agent-2" },
+		]);
+		expect(kept.launchFeatures).toEqual(["experimental_code_mode"]);
+		expect("launchFeatures" in none).toBe(false);
+	});
+
 	it("keeps a person's manager choice across restart and drops a malformed one", () => {
 		const [under, topLevel, malformed, plain] = normalizePersistedAgents([
 			{ ...agent, managerChoice: { agentId: "agent-lead" } },

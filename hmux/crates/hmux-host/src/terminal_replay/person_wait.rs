@@ -115,6 +115,8 @@ impl TerminalReplay {
         {
             self.attention_input_since_raised = false;
         }
+        self.follow_answerable_dialog(now, true);
+        let observed = self.agent_runtime_state.as_ref()?;
         let mut published = published;
         if let Some(request) = published.approval_request.as_mut() {
             request.dialog_name = self.offered_dialog_name(observed);
