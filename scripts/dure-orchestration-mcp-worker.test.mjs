@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
@@ -87,5 +89,22 @@ describe("orchestration worker metadata boundary", () => {
       expect(rejected.status).toBe(2);
       expect(rejected.stdout).toBe("");
     }
+  });
+});
+
+describe("what agents can read of a remote sender (#1799)", () => {
+  // The app's read of a wake names a remote agent by the ID and name its
+  // machine chose; every other orchestration reply leaves them out. No
+  // command or tool an agent uses sends that read.
+  it("sends the app's wake read from no CLI command or MCP tool", () => {
+    const cli = fileURLToPath(new URL("../cli/", import.meta.url));
+    const sources = readdirSync(cli, { recursive: true })
+      .filter((file) => /\.(mjs|js|cjs)$/u.test(String(file)))
+      .map((file) => join(cli, String(file)));
+    expect(sources.length).toBeGreaterThan(0);
+    const senders = sources.filter((file) =>
+      readFileSync(file, "utf8").includes("interaction.wake.inspect"),
+    );
+    expect(senders).toEqual([]);
   });
 });
