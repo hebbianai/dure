@@ -161,16 +161,27 @@ fn activity_state(reading: &Reading) -> State {
 /// Whether recovery is moving this reading's sign-out (`signOutRecovery`):
 /// a running sign-out in the terminal recovery watches, not the one its last
 /// attempt stopped on, and either the one its attempt took or, within the
-/// grace, one it lists but has not taken yet.
-fn recovery_moves(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) -> bool {
-    let (Some((move_, age_ms)), Some(id)) = (sign_out, reading.attention_id.as_deref()) else {
+/// grace, one it lists but has not taken yet. `sign_out` is as for
+/// [`shows`]. Nobody is called for a sign-out it moves.
+#[must_use]
+pub fn recovery_moves(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) -> bool {
+    let (Some((move_, age_ms)), Some(id)) = (sign_out, signs_out(reading)) else {
         return false;
     };
-    reading.lifecycle == AgentRuntimeLifecycle::Running
-        && activity_state(reading) == State::SignedOut
-        && reading.terminal_epoch == move_.terminal_epoch
+    reading.terminal_epoch == move_.terminal_epoch
         && move_.stopped_attention_id.as_deref() != Some(id)
         && (move_.moving_attention_id.as_deref() == Some(id) || age_ms < SIGN_OUT_RECOVERY_GRACE_MS)
+}
+
+/// The sign-out episode `reading` shows, by its attention id: a running
+/// Host waiting at the provider's sign-in (`signOutSighting`). With the
+/// reading's terminal epoch it names the episode a grace is counted from.
+#[must_use]
+pub fn signs_out(reading: &Reading) -> Option<&str> {
+    (reading.lifecycle == AgentRuntimeLifecycle::Running
+        && activity_state(reading) == State::SignedOut)
+        .then_some(reading.attention_id.as_deref())
+        .flatten()
 }
 
 /// The wait a running Host raised itself (`hostWaitOf`): a reason only

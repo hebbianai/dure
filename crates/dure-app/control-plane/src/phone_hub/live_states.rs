@@ -16,6 +16,9 @@
 //! the approvals a phone answers from its alerts come from there in every
 //! build. While the watch keeps up, a nudged read after a phone answered
 //! takes the request away at once; otherwise the next pass does.
+//!
+//! Both count time by the rows' own clock, which also dates each reading
+//! and the readers' first sight of a sign-out.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -41,8 +44,6 @@ pub(crate) const FEATURE: &str = "live_states.v1";
 const ASKED_WIDENS_MS: u64 = 24 * 60 * 60 * 1_000;
 /// How long after a phone asked the working agents are read between passes.
 const ASKED_QUICK_MS: u64 = 2 * 60 * 1_000;
-
-type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// Whether this build reads rows for its phones.
 pub(crate) fn offered() -> bool {
@@ -140,12 +141,13 @@ impl RowsWriter {
             .map(|(attention_id, request)| watched_rows::approval(attention_id, &request));
         rows.read(Read {
             key,
+            agent_id: host.agent_id.as_str(),
             workspace_id: &host.authority.runtime_workspace_id,
             terminal_epoch: host.terminal_epoch(),
             revision,
             reading,
             approval,
-            now_ms: watched_rows::now_ms(),
+            now_ms: rows.now_ms(),
         });
     }
 
@@ -161,20 +163,18 @@ impl RowsWriter {
 /// The reader. It runs in the pass's task and writes the hub's rows.
 pub(crate) struct LiveStates {
     on: bool,
-    now_ms: Clock,
     rows: RowsWriter,
 }
 
 impl LiveStates {
     /// The reader of this backend's hub.
     pub(crate) fn new() -> Self {
-        Self::start(offered(), Arc::new(super::alerts::now_ms))
+        Self::start(offered())
     }
 
-    pub(super) fn start(on: bool, now_ms: Clock) -> Self {
+    pub(super) fn start(on: bool) -> Self {
         Self {
             on,
-            now_ms,
             rows: RowsWriter::new(Writer::Rows),
         }
     }
@@ -185,12 +185,11 @@ impl HostReader for LiveStates {
     /// alerts or asked for the catalog in the last day, and then reads every
     /// open terminal agent.
     fn widens(&mut self, state: &ServiceState) -> bool {
-        let now = (self.now_ms)();
         let alerting = self
             .on
             .then(|| state.phone_hub.alerting())
             .flatten()
-            .filter(|alerting| alerting.looked_at(ASKED_WIDENS_MS, now));
+            .filter(|alerting| alerting.looked_at(ASKED_WIDENS_MS));
         self.rows
             .begin(alerting.as_ref().map(|alerting| &alerting.rows));
         self.rows.writes()
@@ -231,7 +230,7 @@ impl HostReader for LiveStates {
             return false;
         }
         state.phone_hub.alerting().is_some_and(|alerting| {
-            !alerting.screen.attached() && alerting.looked_at(ASKED_QUICK_MS, (self.now_ms)())
+            !alerting.screen.attached() && alerting.looked_at(ASKED_QUICK_MS)
         })
     }
 
@@ -242,16 +241,16 @@ impl HostReader for LiveStates {
 
 impl Alerting {
     /// Whether a paired phone looks at this computer's rows: it takes alerts
-    /// the push service took, or asked for the catalog in the `within_ms`
-    /// before `now_ms`. The push service is not asked here; the alert watch
-    /// asks it at the pass's pace.
-    fn looked_at(&self, within_ms: u64, now_ms: u64) -> bool {
+    /// the push service took, or asked for the catalog in the last
+    /// `within_ms` by the rows' clock. The push service is not asked here;
+    /// the alert watch asks it at the pass's pace.
+    fn looked_at(&self, within_ms: u64) -> bool {
         let Ok(phones) = self.registry.load() else {
             return false;
         };
         !phones.is_empty()
             && ((self.push.configured() && phones.iter().any(|phone| phone.alerted().is_some()))
-                || self.rows.asked_within(within_ms, now_ms))
+                || self.rows.asked_within(within_ms, self.rows.now_ms()))
     }
 }
 

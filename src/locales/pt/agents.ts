@@ -164,8 +164,10 @@ export const agents: Record<string, string> = {
 	"agents.chat.allowForTurn": "Permitir durante este turno",
 	"agents.chat.answerPlaceholder": "Digite uma resposta",
 	"agents.chat.attachmentRemove": "Remover anexo",
-	"agents.chat.attachmentRemoteUnavailable":
-		"Os anexos ainda não estão disponíveis em sessões remotas do Chat.",
+	"agents.chat.attachmentUnavailable": "Não é possível anexar arquivos nesta conversa.",
+	"agents.chat.attachmentUploading": "Enviando para {host}…",
+	"agents.chat.attachmentUploadFailed":
+		"Não foi possível enviar os arquivos para {host}. Envie de novo para tentar outra vez.",
 	"agents.chat.effortLabel": "Esforço de raciocínio",
 	"agents.chat.modelLabel": "Modelo",
 	"agents.launch.quotaLimit": "{account} atingiu o limite de {group}",
@@ -204,6 +206,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.open": "Abrir {name}",
 	"agents.chat.image.unavailable": "Imagem indisponível",
 	"agents.chat.image.unavailableCount": "{count} imagens indisponíveis",
+	"agents.chat.image.sentToHost": "Imagem enviada para {host}",
+	"agents.chat.image.sentToHostCount": "{count} imagens enviadas para {host}",
 	"agents.chat.image.count": "{count} imagens",
 	"agents.chat.queuedHint": "Enviado quando o turno atual terminar",
 	"agents.chat.queuedRemove": "Descartar mensagem na fila",
@@ -397,7 +401,8 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.outdated": "O backend do Dure em {host} é antigo demais para iniciar este agente. Atualize-o em Configurações → Backends e tente de novo.",
 	"agents.hostBackend.moved": "O backend de {host} foi configurado para o endereço que ele tinha antes. Configure de novo em Configurações → Backends.",
 	"agents.hostBackend.shared": "Outro host tem o endereço de {host}, então este aplicativo não conseguiria mostrar os agentes deste backend. Remova um dos dois hosts para usá-lo.",
-	"agents.hostBackend.codeModeUnused": "O Code Mode ainda não é usado em agentes iniciados pelo backend de {host}.",
+	"agents.hostBackend.codeModeSettingNotApplied":
+		"A configuração de Code Mode deste app ainda não se aplica a agentes iniciados pelo backend de {host}.",
 	"agents.remote.cliNotFound": "{provider} não está instalado em {host}, ou {command} não está no PATH.",
 	"agents.add.submit": "Adicionar agente",
 	"agents.add.title": "Adicionar agente",

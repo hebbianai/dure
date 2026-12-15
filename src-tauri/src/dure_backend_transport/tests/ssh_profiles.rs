@@ -40,6 +40,7 @@ async fn real_ssh_profiles_keep_native_authority_isolated() {
                     },
                     "client_view.authority.read",
                     serde_json::json!({ "schemaVersion": 1 }),
+                    None,
                 )
                 .await;
             results.push((id, result));

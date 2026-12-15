@@ -164,8 +164,10 @@ export const agents: Record<string, string> = {
 	"agents.chat.allowForTurn": "이번 턴 동안 허용",
 	"agents.chat.answerPlaceholder": "답변을 입력하세요",
 	"agents.chat.attachmentRemove": "첨부 삭제",
-	"agents.chat.attachmentRemoteUnavailable":
-		"원격 Chat 세션에서는 아직 첨부를 사용할 수 없습니다.",
+	"agents.chat.attachmentUnavailable": "이 대화에서는 파일을 첨부할 수 없습니다.",
+	"agents.chat.attachmentUploading": "{host}에 업로드 중…",
+	"agents.chat.attachmentUploadFailed":
+		"{host}에 파일을 업로드하지 못했습니다. 다시 보내 재시도하세요.",
 	"agents.chat.effortLabel": "추론 강도",
 	"agents.chat.modelLabel": "모델",
 	"agents.launch.quotaLimit": "{account} 계정이 {group} 한도에 도달했습니다",
@@ -204,6 +206,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.open": "{name} 열기",
 	"agents.chat.image.unavailable": "이미지를 불러올 수 없음",
 	"agents.chat.image.unavailableCount": "이미지 {count}개를 불러올 수 없음",
+	"agents.chat.image.sentToHost": "{host}에 보낸 이미지",
+	"agents.chat.image.sentToHostCount": "{host}에 보낸 이미지 {count}개",
 	"agents.chat.image.count": "이미지 {count}개",
 	"agents.chat.queuedHint": "지금 턴이 끝나면 전송됩니다",
 	"agents.chat.queuedRemove": "대기 메시지 삭제",
@@ -397,7 +401,8 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.outdated": "{host}의 Dure 백엔드가 오래되어 이 에이전트를 시작할 수 없습니다. 설정 → 백엔드에서 업데이트한 뒤 다시 시도하세요.",
 	"agents.hostBackend.moved": "{host} 호스트의 백엔드가 예전 주소로 설정되어 있습니다. 설정 → 백엔드에서 다시 설정하세요.",
 	"agents.hostBackend.shared": "다른 호스트가 {host} 호스트와 같은 주소를 쓰고 있어 이 앱이 이 백엔드의 에이전트를 보여 줄 수 없습니다. 이 백엔드를 쓰려면 두 호스트 중 하나를 제거하세요.",
-	"agents.hostBackend.codeModeUnused": "{host}의 백엔드로 시작하는 에이전트에는 아직 Code Mode가 적용되지 않습니다.",
+	"agents.hostBackend.codeModeSettingNotApplied":
+		"이 앱의 Code Mode 설정은 아직 {host}의 백엔드로 시작하는 에이전트에 적용되지 않습니다.",
 	"agents.remote.cliNotFound": "{host}에서 {provider}의 {command} 명령을 찾을 수 없습니다. 설치되어 있지 않거나 PATH에 없습니다.",
 	"agents.add.submit": "새 에이전트 추가하기",
 	"agents.add.title": "에이전트 추가",

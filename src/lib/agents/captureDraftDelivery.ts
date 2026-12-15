@@ -4,7 +4,10 @@
 
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { deliverAgentChatDraft } from "@/lib/agents/chat/agentChatDraftDelivery";
-import { revalidateAgentChatDraftTarget } from "@/lib/agents/chat/agentChatDraftInput";
+import {
+	assertChatDraftTakesFiles,
+	revalidateAgentChatDraftTarget,
+} from "@/lib/agents/chat/agentChatDraftInput";
 import {
 	type DroppedFilePayload,
 	preparedFilePaths,
@@ -62,11 +65,10 @@ export async function deliverCaptureToAgent(
 		}
 		if (prepared.kind !== "hmux" && prepared.kind !== "structured_draft")
 			throw new Error("capture_target_requires_draft_input");
-		if (prepared.kind === "structured_draft") {
-			revalidateAgentChatDraftTarget(prepared.target);
-			if (prepared.target.project?.kind !== "local")
-				throw new Error("capture_chat_attachments_unavailable");
-		}
+		if (prepared.kind === "structured_draft")
+			assertChatDraftTakesFiles(
+				revalidateAgentChatDraftTarget(prepared.target),
+			);
 		const files = await Promise.all(
 			attachments.map(async (attachment) => {
 				if (attachment.kind === "bytes") return attachment.file;

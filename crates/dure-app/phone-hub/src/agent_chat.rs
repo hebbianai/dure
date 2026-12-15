@@ -29,11 +29,11 @@ use super::shown_text::{shown_provider_words, shown_token};
 use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
-    AgentInputReceiptV1, AgentInteractionBindingV1, AgentPendingAnswerReceiptV1,
-    AgentPendingAnswerStateV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
-    AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, waiting_prompts,
+    AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1,
+    AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1, AgentPendingRequestKindV1,
+    AgentPendingRequestV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1,
+    AgentTimelineToolStateV1, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, waiting_prompts,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatLatestFailure, AgentChatOption,
@@ -89,12 +89,15 @@ const SCREEN_UNREACHABLE: &str = "screen_unreachable";
 /// The hub answers a phone on a thread of its own, so a provider that never
 /// answers must not hold it. A write that was started may still be done.
 pub trait ChatBackend: Send + Sync {
+    /// `origin` marks turn input as the person's own message (#2239): the
+    /// writes of a phone's send carry it, and nothing else the hub asks.
     fn request(
         &self,
         profile_id: &str,
         operation: &str,
         body: Value,
         within: Duration,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure>;
     /// Subscribe to one conversation (`agent_conversation.subscribe`), the
     /// way the desktop's chat subscribes.
@@ -368,16 +371,27 @@ impl Asked<'_> {
         }
     }
 
+    /// A read or an action that is no message of the person's.
     fn call(
         &self,
         profile_id: &str,
         operation: &str,
         body: Value,
     ) -> Result<Value, BackendFailure> {
+        self.call_from(profile_id, operation, body, None)
+    }
+
+    fn call_from(
+        &self,
+        profile_id: &str,
+        operation: &str,
+        body: Value,
+        origin: Option<AgentInputOriginV1>,
+    ) -> Result<Value, BackendFailure> {
         let within = self.within()?;
         self.chats
             .backend
-            .request(profile_id, operation, body, within)
+            .request(profile_id, operation, body, within, origin)
     }
 
     fn bound(&self, agent_id: &str) -> Result<Bound, Refusal> {
@@ -480,7 +494,8 @@ impl Asked<'_> {
     }
 
     /// Writes the message under `sent` as `write`, and what the backend's
-    /// answer says became of it.
+    /// answer says became of it. It is the person's own message, typed on
+    /// their paired phone, and every write of it says so.
     fn write(
         &self,
         bound: &Bound,
@@ -497,7 +512,8 @@ impl Asked<'_> {
             "input": input,
             "requestedAtMs": (self.chats.now_ms)(),
         });
-        match self.call(&bound.profile_id, write.operation(), intent) {
+        let person = Some(AgentInputOriginV1::Person);
+        match self.call_from(&bound.profile_id, write.operation(), intent, person) {
             Ok(result) => serde_json::from_value::<AgentInputReceiptV1>(
                 json!({ "kind": write.record_kind(), "receipt": result.get("receipt") }),
             )

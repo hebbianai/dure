@@ -165,8 +165,10 @@ export const agents: Record<string, string> = {
 	"agents.chat.allowForTurn": "本回合内允许",
 	"agents.chat.answerPlaceholder": "输入回答",
 	"agents.chat.attachmentRemove": "移除附件",
-	"agents.chat.attachmentRemoteUnavailable":
-		"远程 Chat 会话暂不支持附件。",
+	"agents.chat.attachmentUnavailable": "此对话无法附加文件。",
+	"agents.chat.attachmentUploading": "正在上传到 {host}…",
+	"agents.chat.attachmentUploadFailed":
+		"无法将文件上传到 {host}。再次发送即可重试。",
 	"agents.chat.effortLabel": "推理强度",
 	"agents.chat.modelLabel": "模型",
 	"agents.launch.quotaLimit": "{account} 已达到 {group} 的用量上限",
@@ -205,6 +207,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.open": "打开 {name}",
 	"agents.chat.image.unavailable": "无法显示图片",
 	"agents.chat.image.unavailableCount": "{count} 张图片无法显示",
+	"agents.chat.image.sentToHost": "已发送到 {host} 的图片",
+	"agents.chat.image.sentToHostCount": "已发送到 {host} 的 {count} 张图片",
 	"agents.chat.image.count": "{count} 张图片",
 	"agents.chat.queuedHint": "当前回合结束后发送",
 	"agents.chat.queuedRemove": "删除排队消息",
@@ -398,7 +402,8 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.outdated": "{host} 上的 Dure 后端版本过旧，无法启动此 Agent。请在“设置”→“后端”中更新它，然后重试。",
 	"agents.hostBackend.moved": "{host} 的后端是按之前的地址设置的。请在设置 → 后端中重新设置。",
 	"agents.hostBackend.shared": "另一台主机与 {host} 地址相同，此应用无法显示这个后端的代理。要使用它，请移除这两台主机中的一台。",
-	"agents.hostBackend.codeModeUnused": "通过 {host} 的后端启动的 Agent 暂不使用 Code Mode。",
+	"agents.hostBackend.codeModeSettingNotApplied":
+		"此应用的 Code Mode 设置暂不适用于通过 {host} 的后端启动的 Agent。",
 	"agents.remote.cliNotFound": "{host} 上未安装 {provider}，或在 PATH 中找不到 {command}。",
 	"agents.add.submit": "添加代理",
 	"agents.add.title": "添加代理",

@@ -395,6 +395,7 @@ mod tests {
             _: &str,
             _: serde_json::Value,
             _: Duration,
+            _: Option<dure_app::AgentInputOriginV1>,
         ) -> Result<serde_json::Value, BackendFailure> {
             Err(BackendFailure::deadline_exceeded())
         }

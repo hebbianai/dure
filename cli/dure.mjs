@@ -85,7 +85,10 @@ import { BACKEND_COMMANDS } from "./lib/backend-commands-help.mjs";
 import { CLIENT_COMMANDS_HELP } from "./lib/client-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./lib/profiles-commands-help.mjs";
 import { BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/server-help-sections.mjs";
-import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./lib/command-help.mjs";
+import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCommand } from "./lib/command-help.mjs";
+import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
+import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
+import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -179,6 +182,17 @@ function fail(msg) {
     process.stderr.isTTY ? `\x1b[31m${msg}\x1b[0m\n` : `${msg}\n`,
   );
   throw new CommandExit(1);
+}
+
+/** The subcommand `args` run in command group `group` (the command-help.mjs
+ * shape), or undefined once the help they ask for is printed. `runs` names the
+ * subcommands the caller runs; any other name, listed in the table or not, is
+ * refused with the group's listing, so none runs as another. */
+function groupSubcommand(group, args, runs) {
+  const help = commandGroupHelp(group, args);
+  if (help !== undefined) return void process.stdout.write(`${help}\n`);
+  if (!hasCommand(group, args[0]) || !runs.includes(args[0])) fail(unknownCommand(group, args[0]));
+  return args[0];
 }
 
 /** The Agents an Agent ID, name, project/name, Session ID or pane ID that
@@ -385,14 +399,7 @@ function parseOrchestrationMilliseconds(
 }
 
 function cmdOrchestrationStatus(subcommand, opts) {
-  if (
-    (subcommand !== "status" && subcommand !== "health") ||
-    opts.rest.length !== 1
-  ) {
-    fail(
-      "Usage: dure orch <status|health> [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]",
-    );
-  }
+  if (opts.rest.length !== 1) fail(`Usage: ${commandUsage(ORCH_COMMANDS, subcommand)}`);
   const timeoutMs = parseOrchestrationMilliseconds(opts.timeoutMs, {
     fallback: DEFAULT_ORCHESTRATION_STATUS_TIMEOUT_MS,
     maximum: MAX_ORCHESTRATION_STATUS_TIMEOUT_MS,
@@ -500,15 +507,11 @@ async function cmdOrchestrationTool(opts) {
   }
 }
 
-async function cmdBackend(subcommand, opts) {
-  const help = commandGroupHelp(BACKEND_COMMANDS, opts.rest);
-  if (help !== undefined) {
-    process.stdout.write(`${help}\n`);
-    return;
-  }
-  if (!hasCommand(BACKEND_COMMANDS, subcommand)) fail(unknownCommand(BACKEND_COMMANDS, subcommand));
-  const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
+async function cmdBackend(opts) {
   const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest, [...Object.keys(setup), "reconcile", "activate", "status", "health"]);
+  if (subcommand === undefined) return;
+  const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
   if (Object.hasOwn(setup, subcommand)) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     const { backendReconcileRequest, runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
@@ -527,8 +530,7 @@ async function cmdBackend(subcommand, opts) {
     });
     return;
   }
-  // A subcommand the table lists but nothing here runs is refused, never run as status.
-  if (subcommand !== "status" && subcommand !== "health") fail(unknownCommand(BACKEND_COMMANDS, subcommand));
+  // status and health
   if (opts.rest.length !== 1) fail(usage);
   const deadlineMs = parseBackendMilliseconds(opts.timeoutMs, {
     name: "--timeout-ms",
@@ -1677,16 +1679,17 @@ async function cmdProjects(sub, opts) {
   process.exitCode = projectCommandExitCode(report);
 }
 
-async function cmdProviderLaunchDefaults(sub, opts) {
+async function cmdProviderLaunchDefaults(opts) {
+  const sub = groupSubcommand(PROVIDER_DEFAULTS_COMMANDS, opts.rest, ["get", "set", "feature"]);
+  if (sub === undefined) return;
   const {
     collectProviderLaunchDefaults,
     formatProviderLaunchDefaults,
     providerLaunchDefaultsCommand,
     providerLaunchDefaultsExitCode,
-    PROVIDER_LAUNCH_DEFAULTS_USAGE,
   } = await import("./lib/provider-launch-defaults.mjs");
   const command = providerLaunchDefaultsCommand(sub, opts.rest);
-  if (!command) fail(PROVIDER_LAUNCH_DEFAULTS_USAGE);
+  if (!command) fail(`Usage: ${commandUsage(PROVIDER_DEFAULTS_COMMANDS, sub)}`);
   const backend = await backendProfileQueryContext(opts);
   const report = await collectProviderLaunchDefaults({
     ...command,
@@ -2513,18 +2516,12 @@ async function cmdWorkflow(sub, opts) {
   }
 }
 
-async function cmdSpaces(sub, opts) {
-  const action = sub;
+async function cmdSpaces(opts) {
+  const action = groupSubcommand(SPACES_COMMANDS, opts.rest, ["list", "show"]);
+  if (action === undefined) return;
   const spaceId = opts.rest[1];
-  if (
-    !["list", "show"].includes(action) ||
-    (action === "list" && opts.rest.length !== 1) ||
-    (action === "show" && (opts.rest.length !== 2 || !spaceId))
-  ) {
-    fail(
-      "Usage: dure spaces list [--backend ID] [--json] [--deadline-ms N] [--probe-budget-ms N]\n" +
-        "        dure spaces show <id-or-name> [--backend ID] [--json]",
-    );
+  if (opts.rest.length !== (action === "show" ? 2 : 1) || (action === "show" && !spaceId)) {
+    fail(`Usage: ${commandUsage(SPACES_COMMANDS, action)}`);
   }
   const { formatSpaceQuery, spaceQueryExitCode } = await import(
     "./lib/space-query.mjs"
@@ -2957,50 +2954,23 @@ function nowMs() {
   return Date.now();
 }
 
-const ORCH_HELP = `dure orchestration — durable interaction service client
-
-  orchestration events-canary --session-file PATH [--backend ID] [--json]
-      Observe existing event delivery state without enrolling or acknowledging.
-  orchestration tool <tool-name> [<arguments-json>] [--provider claude|codex] [--json]
-      Run one dure-orchestration MCP tool from the shell when the provider could not
-      connect the MCP server. Arguments are the MCP tool's own (default {}), and the
-      same handler runs, so orchestration_context_get_current resolves this Session and
-      orchestration_events_read '{"acknowledgement":{"through":N,"idempotencyKey":"K"}}'
-      advances the local cursor checkpoint. The provider defaults to the one this shell
-      runs under (Claude Code) or the only installed integration.
-  orchestration invoke <method> <body-json> [--backend ID] [--json]
-      Call the versioned orchestration API through the selected local/SSH backend.
-      DURE_ORCHESTRATION_ENDPOINT selects a hosted HTTPS authority instead.
-      Methods are dotted, for example interaction.open, interaction.get,
-      interaction.progress, interaction.answer, events.read, dispatch.complete,
-      dispatch.context.get. The body is the method's body without the MCP wrapper.
-      events.read with an acknowledgement does not move the local cursor checkpoint;
-      use 'orchestration tool orchestration_events_read' for that.
-      dispatch.deadline.set: exact target, writeCapability, expectedDispatchRevision,
-        idempotencyKey, dueAtMs (Unix ms or null to clear), changedAtMs, schemaVersion: 1.
-      dispatch.deadline.get: exact target, readCapability, schemaVersion: 1.
-      Copy capabilities/revision from dispatch context; see 'dure skills get dure'.
-      Overdue deadlines queue coordinator attention; they never interrupt a worker.
-  orchestration status [--json] [--repo PATH] [--backend ID]
-  orchestration health [--json] [--repo PATH] [--backend ID]
-
-Context lookup failures include reasonCode and disposition. retry_same keeps
-the current Dispatch; it does not authorize a reset or a new Run. If the reason
-is hmux_runtime_identity_changed, restart the Dure app that owns the backend
-and reconnect the tools before retrying. See 'dure skills get dure'.
-
-Legacy file-mailbox commands (send/inbox/check/ask/task/gate/reset/dispatch)
-are retired. They never read or write ~/.dure/orchestration.json.`;
-
-function cmdOrch(sub) {
-  if (sub === undefined || sub === "help" || sub === "-h" || sub === "--help") {
-    process.stdout.write(`${ORCH_HELP}\n`);
+/** `dure orchestration` (or `dure orch`) with the words after it. */
+async function cmdOrch(args) {
+  const opts = parseOpts(args);
+  const mailbox = fileMailboxRefusal(opts.rest[0]);
+  if (mailbox !== undefined) fail(mailbox);
+  const subcommand = groupSubcommand(ORCH_COMMANDS, opts.rest, ["events-canary", "invoke", "tool", "status", "health"]);
+  if (subcommand === undefined) return;
+  if (subcommand === "events-canary") {
+    // It reads its own options, before or after it.
+    const { runEventCanaryCommand } = await import("./lib/orchestration-event-canary.mjs");
+    const at = args.indexOf(subcommand);
+    process.exitCode = await runEventCanaryCommand(args.filter((_, index) => index !== at), CLI_SCRIPT_PATH);
     return;
   }
-  fail(
-    `orchestration subcommand '${sub}' was retired with the file mailbox.\n` +
-      "Use 'dure orchestration invoke' or the shared MCP client; terminal input is not an orchestration transport.",
-  );
+  if (subcommand === "invoke") return await cmdOrchestrationInvoke(opts);
+  if (subcommand === "tool") return await cmdOrchestrationTool(opts);
+  return cmdOrchestrationStatus(subcommand, opts);
 }
 
 async function cmdSchedule(sub, opts) {
@@ -3889,12 +3859,7 @@ Usage:
                                       Alias for stop; supports both legacy and backend-owned Agents
   dure stop <agent-name-or-id> [--target-panel-id <pane>] --yes [--json]
                                       Stop and remove an Agent and its panes; preserve workspace and history
-  dure orchestration events-canary --session-file PATH [--backend ID] [--json]
-                                      Read-only event observation for an existing exact session
-  dure orchestration invoke <method> <body-json> [--backend ID] [--json]
-                                      Call the same versioned API on local, SSH or hosted backends
-  dure orchestration tool <tool-name> [<arguments-json>] [--provider claude|codex] [--json]
-                                      Run a dure-orchestration MCP tool when the MCP server is unavailable
+${formatGroupRows(ORCH_COMMANDS)}
   dure workflow delegate --summary <text> (--file PATH | --stdin | --instructions <text>)
                                       Hand a task to a new worker; wait for its result with dure wait --task
   dure workflow done --task <id> --dispatch <id> --generation <n> [--result <text>]
@@ -3937,16 +3902,12 @@ ${CLIENT_COMMANDS_HELP}
                                       Discover registered accounts or configure automatic account recovery
   dure accounts <add|list|register> [provider] [--name NAME] [--dir NAME] [--backend ID] [--json]
                                       Sign a provider in on a backend's host, list its logins with sign-in and usage, or register one
-  dure provider-defaults <get|set|feature> [provider mode|provider feature on|off] [--backend ID] [--json]
-                                      Read or change provider permission defaults and launch features on the selected backend
+${formatGroupRows(PROVIDER_DEFAULTS_COMMANDS)}
   dure providers capabilities [--json]
                                       Read-only bundled provider declarations; no runtime probe
   dure runtime get <agent-id> [--backend ID] [--json]
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
-  dure spaces list [--backend ID] [--json]
-                                      List client-local Spaces and pane counts without the app
-  dure spaces show <id-or-name> [--backend ID] [--json]
-                                      Inspect each pane's exact session generation and liveness
+${formatGroupRows(SPACES_COMMANDS)}
   dure sessions recent [--json]    List recent provider-native sessions (requires the app)
   dure workspace import preview    Preview the desktop/pane plan and its exact token
   dure workspace import status     Read the import journal and receipt status
@@ -3956,10 +3917,6 @@ ${CLIENT_COMMANDS_HELP}
   dure jev evaluate <request.json|-> [--json]
                                       Evaluate typed questions with TypeSafe Jev
 ${BACKEND_COMMANDS_HELP}
-  dure orch status [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
-                                      Read combined CI and host status independently of the app
-  dure orch health [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
-                                      Exit 0 healthy, 1 degraded, 2 unknown
   dure diagnostics [--json] [--check] [--require app,hmux,path,cli]
                                       Check CLI/app compatibility; show channel and session-preserving recovery
                                       Live backend/session health requires the reported read-only checks
@@ -4070,21 +4027,15 @@ async function cmdProfiles(opts) {
   } = await import("./lib/backend-profiles.mjs");
   const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }] = await Promise.all([
     import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs")]);
-  const [action, profileId] = opts.rest;
-  const help = commandGroupHelp(PROFILES_COMMANDS, opts.rest);
-  if (help !== undefined) {
-    process.stdout.write(`${help}\n`);
-    return;
-  }
-  if (!hasCommand(PROFILES_COMMANDS, action)) fail(unknownCommand(PROFILES_COMMANDS, action));
+  const action = groupSubcommand(PROFILES_COMMANDS, opts.rest, ["add", "remove", "messages", "list", "show", "resolve", "test"]);
+  if (action === undefined) return;
+  const profileId = opts.rest[1];
   if (action === "add" || action === "remove") return await cmdBackendSetup(action === "add" ? "runProfilesAddCommand" : "runProfilesRemoveCommand", opts);
   if (action === "messages") {
     const { runProfileMessagesCommand } = await import("./lib/profile-messages-command.mjs");
     process.exitCode = await runProfileMessagesCommand(opts.rest.slice(1), { fail });
     return;
   }
-  // A subcommand the table lists but nothing here runs is refused, never run as another.
-  if (!new Set(["list", "show", "resolve", "test"]).has(action)) fail(unknownCommand(PROFILES_COMMANDS, action));
   if (action === "show" && !profileId) fail(`Usage: ${commandUsage(PROFILES_COMMANDS, "show")}`);
   if (opts.rest.length > (new Set(["show", "test"]).has(action) ? 2 : 1)) {
     fail(`Usage: ${commandUsage(PROFILES_COMMANDS, action)}`);
@@ -4490,11 +4441,7 @@ async function main() {
     );
     return;
   }
-  if ((cmd === "orch" || cmd === "orchestration") && rest[0] === "events-canary") {
-    const { runEventCanaryCommand } = await import("./lib/orchestration-event-canary.mjs");
-    process.exitCode = await runEventCanaryCommand(rest.slice(1), CLI_SCRIPT_PATH);
-    return;
-  }
+  if (cmd === "orch" || cmd === "orchestration") return await cmdOrch(rest);
   if (cmd === "client") return await cmdClient(rest);
   if (cmd === "stop" || (cmd === "hmux" && rest[0] === "stop")) {
     const { AGENT_STOP_HELP, parseAgentStopCommand } = await import("./lib/agent-stop-command.mjs");
@@ -4522,28 +4469,7 @@ async function main() {
   // 레지스트리(앱이 기록)가 필요 없는 명령 — 앱이 한 번도 안 돌았어도 동작
   if (cmd === "version" || cmd === "--version") return cmdVersion(opts);
   if (cmd === "backend" || cmd === "server") {
-    return await cmdBackend(opts.rest[0], opts);
-  }
-  if (
-    (cmd === "orch" || cmd === "orchestration") &&
-    (opts.rest[0] === "status" || opts.rest[0] === "health")
-  ) {
-    return cmdOrchestrationStatus(opts.rest[0], opts);
-  }
-  if (
-    (cmd === "orch" || cmd === "orchestration") &&
-    opts.rest[0] === "invoke"
-  ) {
-    return await cmdOrchestrationInvoke(opts);
-  }
-  if (
-    (cmd === "orch" || cmd === "orchestration") &&
-    opts.rest[0] === "tool"
-  ) {
-    return await cmdOrchestrationTool(opts);
-  }
-  if (cmd === "orch" || cmd === "orchestration") {
-    return cmdOrch(opts.rest[0]);
+    return await cmdBackend(opts);
   }
   if (cmd === "diagnostics") return await cmdDiagnostics(opts);
   if (cmd === "profiles") return await cmdProfiles(opts);
@@ -4566,7 +4492,7 @@ async function main() {
     );
   }
   if (cmd === "provider-defaults") {
-    return await cmdProviderLaunchDefaults(opts.rest[0], opts);
+    return await cmdProviderLaunchDefaults(opts);
   }
   if (cmd === "run") return await cmdRun(opts);
   if (
@@ -4584,7 +4510,7 @@ async function main() {
     return await cmdRun(opts, { legacySpawn: true });
   }
   if (cmd === "workflow") return await cmdWorkflow(opts.rest[0], opts);
-  if (cmd === "spaces") return await cmdSpaces(opts.rest[0], opts);
+  if (cmd === "spaces") return await cmdSpaces(opts);
   if (cmd === "workspace") return await cmdWorkspace(opts);
   if (cmd === "__ssh") return await cmdInternalSsh(rest);
   if (cmd === "install") return await cmdInstall(opts);

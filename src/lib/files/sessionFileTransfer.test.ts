@@ -1,7 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
+import { ExternalFileDropError } from "@/lib/files/externalFileDrop";
 import {
+	saveChatSessionAttachments,
 	saveSessionFiles,
 	saveTerminalSessionAttachments,
 	saveTerminalSessionFiles,
@@ -232,4 +234,27 @@ it("keeps a local session's message attachments where the app reads them back, r
 	);
 	expect(mocks.chat).not.toHaveBeenCalled();
 	expect(mocks.upload).toHaveBeenCalledOnce();
+});
+
+it("keeps a Chat message's files with the app's chat attachments on this computer, and uploads them to the Host its agent runs on", async () => {
+	mocks.chat.mockReset().mockResolvedValue(["C:\\app\\chat-attachments\\interaction-1\\0-element.png"]);
+	// This computer's paths are its own, a Windows one included.
+	await expect(
+		saveChatSessionAttachments({ kind: "this_computer" }, "interaction-1", files),
+	).resolves.toEqual(["C:\\app\\chat-attachments\\interaction-1\\0-element.png"]);
+	expect(mocks.chat).toHaveBeenCalledWith("interaction-1", files);
+	expect(mocks.upload).not.toHaveBeenCalled();
+
+	mocks.chat.mockClear();
+	const onHost = { kind: "host", hostId: host.id, hostName: host.name } as const;
+	await expect(
+		saveChatSessionAttachments(onHost, "interaction-1", files),
+	).resolves.toEqual(["/tmp/remote/element.png"]);
+	expect(mocks.chat).not.toHaveBeenCalled();
+	expect(mocks.route).not.toHaveBeenCalled();
+
+	mocks.upload.mockResolvedValueOnce(["relative/element.png"]);
+	await expect(
+		saveChatSessionAttachments(onHost, "interaction-1", files),
+	).rejects.toBeInstanceOf(ExternalFileDropError);
 });

@@ -61,6 +61,7 @@ mod kept_layout;
 mod live_states;
 mod local_box;
 pub(crate) mod notices;
+mod recovery;
 mod registrations;
 mod screen;
 mod team_ops;
@@ -80,7 +81,9 @@ use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::alerts::{AgentFacts, Alert, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::devices::DeviceRegistry;
-use dure_phone_hub::host::{ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label};
+use dure_phone_hub::host::{
+    AgentRecovery, ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label,
+};
 use dure_phone_hub::layout::LayoutState;
 use dure_phone_hub::pairing_codes::{self, PairingCodes};
 use dure_phone_hub::push::{PushEvent, PushService};
@@ -90,7 +93,7 @@ use dure_phone_hub::screen_link::chats::ChatsByProfile;
 use dure_phone_hub::screen_link::hub::HubLink;
 use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
-use dure_phone_hub::watched_rows::WatchedRows;
+use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
 use kept_layout::KeptLayout;
@@ -254,6 +257,9 @@ pub(crate) struct PhoneHubService {
     closing: tokio::sync::watch::Sender<bool>,
     /// The notices this backend takes, also with no hub hosted here.
     pub(crate) notices: notices::Notices,
+    /// The clock of the rows the hub's readers keep: the wall clock, but in
+    /// a test.
+    rows_clock: watched_rows::Clock,
 }
 
 /// What the hub's own watch raises alerts through, while this backend hosts
@@ -360,12 +366,14 @@ impl Hosting {
         .await;
     }
 
-    /// This box's sessions as a phone lists them, counted by `local`.
+    /// This box's sessions as a phone lists them, counted by `local`, with
+    /// what `recovery` does for its agents.
     fn local_sessions(
         &self,
         local: Arc<dyn LocalBox>,
         chats: Arc<dyn ChatAgents>,
         unplaced: Arc<dyn UnplacedAgents>,
+        recovery: Arc<dyn AgentRecovery>,
     ) -> LocalSessions {
         LocalSessions {
             box_id: THIS_BOX_ID.to_string(),
@@ -377,6 +385,7 @@ impl Hosting {
             unplaced,
             rows: Some(Arc::clone(&self.rows)),
             live_states: self.live_states_on,
+            recovery,
         }
     }
 }
@@ -407,7 +416,15 @@ impl PhoneHubService {
             stopped_unsaved: tokio::sync::Notify::new(),
             closing: tokio::sync::watch::Sender::new(false),
             notices: notices::Notices::new(dure_home, notices::offered()),
+            rows_clock: Arc::new(alerts::now_ms),
         }
+    }
+
+    /// The rows the hub's readers keep go by `clock` from the next hosting
+    /// on, as a test's watch does.
+    #[cfg(test)]
+    pub(crate) fn time_rows_by(&mut self, clock: watched_rows::Clock) {
+        self.rows_clock = clock;
     }
 
     /// As a build with `offers` would be.
@@ -881,7 +898,10 @@ impl PhoneHubService {
             Arc::clone(&kept),
             Arc::clone(&alerts),
         );
-        let rows = Arc::new(WatchedRows::new(kept.layout()));
+        let rows = Arc::new(WatchedRows::timed(
+            kept.layout(),
+            Arc::clone(&self.rows_clock),
+        ));
         let mut hosting = Hosting {
             team,
             switch: self.switch.read(&lock),
@@ -992,7 +1012,12 @@ impl PhoneHubService {
         ));
         let check_identity = self.hmux.clone();
         let services = HubServices::with_gateway(
-            Arc::new(hosting.local_sessions(local.clone(), chats.clone(), own_chats)),
+            Arc::new(hosting.local_sessions(
+                local.clone(),
+                chats.clone(),
+                Arc::clone(&own_chats) as Arc<dyn UnplacedAgents>,
+                own_chats,
+            )),
             GatewayProcess::new(
                 THIS_BOX_ID.to_string(),
                 self.hmux.executable_path.clone(),

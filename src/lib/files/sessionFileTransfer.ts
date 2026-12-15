@@ -1,5 +1,9 @@
+import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 import { sameSshHostOperationalIdentity } from "@/lib/agents/resourceOperationalIdentity";
-import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
+import {
+	type DroppedFilePayload,
+	preparedFilePaths,
+} from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
 import {
 	prepareTrustedSshTarget,
@@ -130,4 +134,25 @@ export async function saveTerminalSessionAttachments(
 		terminalEpoch,
 		paths,
 	});
+}
+
+/** Saves the files a person attached to a Chat agent's message where its
+ * provider reads them (`ChatAttachmentTarget`) and answers the absolute paths
+ * the message references them by. On this computer they are kept with the
+ * app's chat attachments (`<app_root>/chat-attachments/
+ * <interactionSessionId>/`), where the conversation reads its thumbnails
+ * back. On a Host each message's files get a fresh private directory there,
+ * as quick dispatch and a terminal on that Host take them, and the Host's
+ * answer must be one absolute path per file. */
+export async function saveChatSessionAttachments(
+	target: Exclude<ChatAttachmentTarget, { kind: "unavailable" }>,
+	interactionSessionId: string,
+	files: DroppedFilePayload[],
+): Promise<string[]> {
+	if (target.kind === "this_computer")
+		return saveChatAttachments(interactionSessionId, files);
+	return preparedFilePaths(
+		await saveSessionFiles(target.hostId, files),
+		files.length,
+	);
 }
