@@ -37,7 +37,7 @@ use dure_app::{
     CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1, CLIENT_OUTBOX_MAX_SETTLEMENTS_V1,
     CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
     ClientLinkConsentV1, ClientOutboxClientV1, ClientOutboxContentV1, ClientOutboxEntryV1,
-    ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
+    ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1,
     ClientOutboxSettleRequestV1, ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
 };
 use dure_backend_client::{
@@ -875,10 +875,7 @@ fn result_of(held: &Held) -> Option<(String, String, String)> {
     let ClientOutboxContentV1::ChildResult { operation_id, .. } = &entry.content else {
         return None;
     };
-    let parent = match &entry.recipient {
-        ClientOutboxRecipientV1::AgentId(agent_id) => format!("agent:{}", agent_id.as_str()),
-        ClientOutboxRecipientV1::Name(name) => format!("name:{name}"),
-    };
+    let parent = entry.recipient.key();
     Some((
         operation_id.as_str().to_owned(),
         entry.sender.agent_id.as_str().to_owned(),

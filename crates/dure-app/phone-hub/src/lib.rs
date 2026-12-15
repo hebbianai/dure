@@ -48,6 +48,7 @@ mod record_images;
 pub mod relay_dial;
 pub mod remote_rows;
 pub mod roundtrip;
+pub mod row_state;
 pub mod screen_link;
 pub mod seats;
 pub mod server;

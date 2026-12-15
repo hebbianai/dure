@@ -11,7 +11,11 @@ import type {
 	DureAgentNoticeV1,
 } from "@/lib/ipc/dureAgentNotices";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import type { RelayedAgentNotice } from "@/lib/ipc/notifications";
+import type {
+	AgentNoticeAdmission,
+	AgentNoticeReceipt,
+	RelayedAgentNotice,
+} from "@/lib/ipc/notifications";
 import { useStore } from "@/store";
 
 type StoreState = ReturnType<typeof useStore.getState>;
@@ -73,10 +77,18 @@ const shown = async () => ({
 	phone: { status: "not_sent" as const, reason: "unsupported" as const },
 });
 
+const admitted = async (
+	_sender: string,
+	_text: string,
+): Promise<AgentNoticeAdmission> => ({ outcome: "admitted", notice: "a.1" });
+
 function dependencies(serverName: string | null = null) {
 	return {
+		admit: vi.fn(admitted),
 		notify: vi.fn(shown),
-		answer: vi.fn(async () => {}),
+		answer: vi.fn(
+			async (_profileId: string, _receipt: AgentNoticeReceipt) => {},
+		),
 		relay: vi.fn(
 			async (_notice: RelayedAgentNotice): Promise<number | null> => null,
 		),
@@ -327,7 +339,7 @@ describe("showBackendNotice", () => {
 			await showBackendNotice(SERVER, notice(sender), sent);
 			return sent;
 		};
-		// A command's: no phone takes one yet, so it would only spend budget.
+		// A command's: its push would name no server, so it is not relayed.
 		// Its desktop title names the server.
 		const command = await relayedFor(null);
 		expect(command.relay).not.toHaveBeenCalled();
@@ -504,6 +516,87 @@ describe("showBackendNotice", () => {
 		]);
 		expect(JSON.stringify(warn.mock.calls)).not.toContain("Tests pass");
 		warn.mockRestore();
+	});
+});
+
+describe("a server's notices and the app's own admission", () => {
+	const refusedAs = { status: "not_sent", reason: "rate_limited" };
+
+	it("shows a followed server's notices only within the app's budget for that server", async () => {
+		withAgents([
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+		]);
+		const sent = dependencies("build box");
+		// One sender's budget, as the app's admission keeps it: 3 at once.
+		let left = 3;
+		sent.admit.mockImplementation(async () =>
+			left-- > 0
+				? { outcome: "admitted", notice: "a.1" }
+				: { outcome: "rate_limited", retryAfterMs: 20_000 },
+		);
+		for (let index = 0; index < 10; index++) {
+			await showBackendNotice(
+				SERVER,
+				{
+					...notice({ agentId: "agent-there", key: "x", name: "x" }),
+					id: `n.${index}`,
+				},
+				sent,
+			);
+		}
+		expect(sent.admit.mock.calls.map(([sender]) => sender)).toEqual(
+			Array(10).fill(`server:${SERVER}`),
+		);
+		expect(sent.admit).toHaveBeenCalledWith(`server:${SERVER}`, "Tests pass");
+		expect(sent.notify).toHaveBeenCalledTimes(3);
+		expect(sent.relay).toHaveBeenCalledTimes(3);
+		const answers = sent.answer.mock.calls.map(([, receipt]) => receipt.status);
+		expect(answers.filter((status) => status === "shown")).toHaveLength(3);
+		expect(sent.answer).toHaveBeenLastCalledWith(SERVER, {
+			notice: "n.9",
+			subscriber: SUBSCRIBER,
+			...refusedAs,
+		});
+	});
+
+	it("does not show or hand on a notice whose text the app's rules refuse, nor one it could not check", async () => {
+		withAgents([
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+		]);
+		for (const admit of [
+			async (): Promise<AgentNoticeAdmission> => ({
+				outcome: "invalid",
+				reason: "format_character",
+			}),
+			async (): Promise<AgentNoticeAdmission> => {
+				throw new Error("no admission");
+			},
+		]) {
+			const sent = { ...dependencies("build box"), admit: vi.fn(admit) };
+			await showBackendNotice(
+				SERVER,
+				notice({ agentId: "agent-there", key: "x", name: "x" }),
+				sent,
+			);
+			expect(sent.notify).not.toHaveBeenCalled();
+			expect(sent.relay).not.toHaveBeenCalled();
+			expect(sent.answer).toHaveBeenCalledWith(SERVER, {
+				notice: "n.7",
+				subscriber: SUBSCRIBER,
+				...refusedAs,
+			});
+		}
+	});
+
+	it("leaves this computer's own backend's notices as they were", async () => {
+		const local = dependencies();
+		await showBackendNotice("local", notice(null), local);
+		expect(local.admit).not.toHaveBeenCalled();
+		expect(local.notify).toHaveBeenCalledTimes(1);
+		expect(local.answer).toHaveBeenCalledWith(
+			"local",
+			expect.objectContaining({ status: "shown" }),
+		);
 	});
 });
 

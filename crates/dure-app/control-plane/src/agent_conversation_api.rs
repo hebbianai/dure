@@ -43,6 +43,38 @@ pub const ENQUEUE_TURN_OPERATION: &str = "agent_conversation.enqueue_turn";
 pub const CANCEL_QUEUED_TURN_OPERATION: &str = "agent_conversation.cancel_queued_turn";
 pub const ANSWER_PENDING_OPERATION: &str = "agent_conversation.answer_pending";
 pub const INTERRUPT_TURN_OPERATION: &str = "agent_conversation.interrupt_turn";
+/// Reads and subscriptions that show Dure's notices typed (#1795).
+pub const READ_V8_CAPABILITY: &str = "agent_conversation.read.v8";
+pub const SUBSCRIBE_V8_CAPABILITY: &str = "agent_conversation.subscribe.v8";
+
+/// The form of a conversation read a client asked for: its page, its
+/// subscription and a read of its queue. A client that names v8 sees Dure's
+/// notices typed; every other one sees them exactly as v7 answered, a notice
+/// being the user message it was before.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadForm {
+    V7,
+    V8,
+}
+
+impl ReadForm {
+    pub fn of(required_capabilities: &[String]) -> Self {
+        if required_capabilities.iter().any(|capability| {
+            capability == READ_V8_CAPABILITY || capability == SUBSCRIBE_V8_CAPABILITY
+        }) {
+            Self::V8
+        } else {
+            Self::V7
+        }
+    }
+
+    pub fn shape(self, read: AgentTimelineReadV1) -> AgentTimelineReadV1 {
+        match self {
+            Self::V8 => read,
+            Self::V7 => read.into_v7(),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum AgentConversationApiErrorV1 {
@@ -365,6 +397,7 @@ where
         }
     }
 
+    /// Answers one operation, a read in the form v7 answers it.
     pub async fn dispatch(
         &self,
         operation: &str,
@@ -373,11 +406,24 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
+        self.dispatch_as(operation, body, ReadForm::V7).await
+    }
+
+    /// Answers one operation, a read in the form the client asked for.
+    pub async fn dispatch_as(
+        &self,
+        operation: &str,
+        body: &Value,
+        form: ReadForm,
+    ) -> Option<Result<Value, AgentConversationApiErrorV1>>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
         match operation {
             CREATE_OPERATION => Some(self.create(body).await),
             INSPECT_OPERATION => Some(self.inspect(body).await),
-            READ_OPERATION => Some(self.read(body).await),
-            READ_QUEUE_OPERATION => Some(self.read_queue(body).await),
+            READ_OPERATION => Some(self.read(body, form).await),
+            READ_QUEUE_OPERATION => Some(self.read_queue(body, form).await),
             INSPECT_INPUT_OPERATION => Some(self.inspect_input(body).await),
             START_TURN_OPERATION => Some(self.start_turn(body).await),
             CONTINUE_TURN_OPERATION => Some(self.continue_turn(body).await),
@@ -533,13 +579,17 @@ where
         Ok(json!({ "schemaVersion": 1, "binding": binding }))
     }
 
-    async fn read(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1> {
+    async fn read(
+        &self,
+        body: &Value,
+        form: ReadForm,
+    ) -> Result<Value, AgentConversationApiErrorV1> {
         let request: AgentTimelineReadRequestV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
         request
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let read = self.service.read(&request).await?;
+        let read = form.shape(self.service.read(&request).await?);
         Ok(json!({ "schemaVersion": 1, "read": read }))
     }
 
@@ -690,23 +740,15 @@ where
         Ok(held(&intent, InputState::Queued))
     }
 
-    /// Gives Dure's own input that waits in the queue new text, in its place,
-    /// and returns where it stands: still queued, or taken or withdrawn
-    /// before, when it keeps the text it had.
-    pub(crate) async fn revise_queued(
+    /// Tells the conversation's readers that Dure's notice that waits in its
+    /// queue says something new.
+    pub(crate) async fn announce_queue_change(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,
-        client_message_id: &dure_app::AgentClientMessageIdV1,
-        input: &str,
-    ) -> Result<InputState, AgentConversationApiErrorV1>
-    where
-        S: dure_app::AgentQueuedTurnStore,
-    {
-        let receipt = self
-            .service
-            .revise_queued_turn(interaction_session_id, client_message_id, input)
-            .await?;
-        Ok(InputState::of_queued(receipt.state))
+    ) {
+        self.service
+            .announce_queue_change(interaction_session_id)
+            .await;
     }
 
     async fn intent_state(
@@ -786,7 +828,11 @@ where
         Ok(json!({ "schemaVersion": 1, "input": self.service.inspect_input(&request).await? }))
     }
 
-    async fn read_queue(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1>
+    async fn read_queue(
+        &self,
+        body: &Value,
+        form: ReadForm,
+    ) -> Result<Value, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
@@ -796,6 +842,10 @@ where
             return Err(AgentConversationApiErrorV1::RequestInvalid);
         }
         let page = self.service.read_queue(&request).await?;
+        let page = match form {
+            ReadForm::V8 => page,
+            ReadForm::V7 => page.into_v7(),
+        };
         Ok(json!({"schemaVersion": 1, "page": page}))
     }
 
@@ -988,16 +1038,18 @@ pub(super) async fn handle_subscription(
     reader: BufReader<UnixStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
+    let form = ReadForm::of(&request.expected.required_capabilities);
     serve_subscription(
         state,
         reader,
         request,
-        |state, body| async move {
-            let subscription = state
+        move |state, body| async move {
+            let mut subscription = state
                 .agent_conversations
                 .subscribe(&body)
                 .await
                 .map_err(agent_conversation_api_error)?;
+            subscription.initial = form.shape(subscription.initial);
             Ok((
                 json!({ "schemaVersion": 1, "read": subscription.initial }),
                 subscription,

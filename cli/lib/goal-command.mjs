@@ -11,8 +11,10 @@ const GOAL_HELP = `dure goal — continue an explicit goal in the same conversat
                        --expected-revision N [--detail TEXT] [--request-id KEY] [--backend ID]
 
 Use revision 0 for the first goal. Read the current revision before changing it.
-Active goals continue after successful segments. Pausing stops future continuation;
-already admitted work keeps running. Failures are not automatically retried.
+Active goals continue after successful segments, also when a tool failed inside
+one: the agent assesses its result. A request the person declines pauses the goal.
+Pausing stops future continuation; already admitted work keeps running. Failed
+segments are not automatically retried.
 Goals need a structured conversation such as the app's chat; an agent running a
 native CLI (dure run, a terminal pane) is refused with
 agent_goal_interaction_profile_unsupported, which retrying cannot change.

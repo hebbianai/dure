@@ -13,6 +13,7 @@
 //! decides everything else: whether this backend may reach it at all, which
 //! of its agents a recipient names, and the words a delivered entry carries.
 
+use dure_app_protocol::valid_backend_profile_id;
 use serde::{Deserialize, Serialize};
 
 use crate::{AgentIdV1, DomainStoreErrorV1, OperationIdV1};
@@ -101,6 +102,10 @@ pub struct ClientOutboxLinkedClientV1 {
     pub last_seen_at_ms: i64,
 }
 
+/// What a computer names in `accepts` to be handed relays: entries for an
+/// agent on another backend it reaches ([`ClientOutboxRelayV1`]).
+pub const CLIENT_OUTBOX_RELAY_FEATURE_V1: &str = "relay";
+
 /// Who an entry is for, as the sender named it. The computer resolves it
 /// against its own agents; this backend never learns which agents exist
 /// there.
@@ -109,6 +114,7 @@ pub struct ClientOutboxLinkedClientV1 {
 pub enum ClientOutboxRecipientV1 {
     AgentId(AgentIdV1),
     Name(String),
+    Relay(ClientOutboxRelayV1),
 }
 
 impl ClientOutboxRecipientV1 {
@@ -116,6 +122,45 @@ impl ClientOutboxRecipientV1 {
         match self {
             Self::AgentId(_) => Ok(()),
             Self::Name(name) => agent_name("recipient.name", name),
+            Self::Relay(relay) => relay.validate(),
+        }
+    }
+
+    /// One key per agent named, as the outbox counts what waits for each.
+    #[must_use]
+    pub fn key(&self) -> String {
+        match self {
+            Self::AgentId(agent_id) => format!("agent:{}", agent_id.as_str()),
+            Self::Name(name) => format!("name:{name}"),
+            Self::Relay(relay) => {
+                format!("relay:{}:{}", relay.profile_id, relay.agent_id.as_str())
+            }
+        }
+    }
+}
+
+/// An agent on another backend that the computer reaches, by its Agent ID
+/// there, and the computer's profile ID for that backend (#1799). The
+/// computer may relay the message to it; this backend hands relays only to
+/// a computer that names [`CLIENT_OUTBOX_RELAY_FEATURE_V1`], and settles
+/// them `unsupported` for any other. Names on the other backend aren't
+/// looked up.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxRelayV1 {
+    pub profile_id: String,
+    pub agent_id: AgentIdV1,
+}
+
+impl ClientOutboxRelayV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if valid_backend_profile_id(&self.profile_id) {
+            Ok(())
+        } else {
+            Err(invalid(
+                "recipient.relay.profileId",
+                "must be a backend profile ID",
+            ))
         }
     }
 }
@@ -405,6 +450,18 @@ impl ClientOutboxReadRequestV1 {
     #[must_use]
     pub fn accepts(&self, content: &ClientOutboxContentV1) -> bool {
         self.accepts.iter().any(|kind| kind == content.kind())
+    }
+
+    /// Whether this reader takes `entry`: its content kind, and for a relay,
+    /// the relay feature.
+    #[must_use]
+    pub fn accepts_entry(&self, entry: &ClientOutboxEntryV1) -> bool {
+        self.accepts(&entry.content)
+            && (!matches!(entry.recipient, ClientOutboxRecipientV1::Relay(_))
+                || self
+                    .accepts
+                    .iter()
+                    .any(|feature| feature == CLIENT_OUTBOX_RELAY_FEATURE_V1))
     }
 }
 
@@ -882,6 +939,7 @@ mod tests {
         assert!(read(0, vec![]).validate().is_err());
         assert!(read(0, vec!["message"]).accepts(&message("hi")));
         assert!(!read(0, vec!["child_result"]).accepts(&message("hi")));
+        assert!(read(0, vec!["message", "relay"]).validate().is_ok());
         assert!(read(0, vec!["message", "Message"]).validate().is_err());
         for bad in [
             "",

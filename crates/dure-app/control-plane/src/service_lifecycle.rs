@@ -404,6 +404,11 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
         Arc::new(agent_conversation_api::AgentConversationRuntimeRegistry::default()),
     )
     .await?;
+    // The store's slow statements, in this backend's own directory, which
+    // `prepare` made owner-only.
+    if let Err(error) = crate::slow_statement_log::install(&backend_root) {
+        eprintln!("Dure slow-statement log is off: {error}");
+    }
     let descriptor = &prepared.runtime.state.descriptor;
     let run = HubRun::begin(
         &backend_root,
@@ -727,6 +732,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),
+        host_absences: Default::default(),
         native_limits: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),

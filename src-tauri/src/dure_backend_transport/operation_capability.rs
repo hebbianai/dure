@@ -131,6 +131,52 @@ pub(super) fn window_operation_capability(
         .map(String::as_str)
 }
 
+/// The profile of the backend on this computer: the one route what `local`
+/// lists may go on.
+const LOCAL_PROFILE: &str = "local";
+
+/// What only a page in one of the app's full windows may send: asking the
+/// person for consent (#1799). Settings opens in a full window, the main one
+/// or one torn out.
+const FULL_WINDOWS_ONLY: [&str; 3] = [
+    "client_link.consent.ask",
+    "client_link.consent.wait",
+    "client_link.consent.put",
+];
+
+/// Why a window's page may not send an operation.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WindowRefusal {
+    /// `operations.json` doesn't list it for windows of this build.
+    NotListed,
+    /// It goes to the backend on this computer alone, and the route names
+    /// another profile, or none.
+    LocalOnly,
+    /// It asks the person for consent, and the page isn't a full window's.
+    FullWindowOnly,
+}
+
+/// Whether a window's page may send `operation` on a route to `profile_id`
+/// (`None`: whichever profile is selected), from one of the app's full
+/// windows or not.
+pub(super) fn window_may_send(
+    operation: &str,
+    profile_id: Option<&str>,
+    full_window: bool,
+    development: bool,
+) -> Result<(), WindowRefusal> {
+    if window_operation_capability(operation, development).is_none() {
+        return Err(WindowRefusal::NotListed);
+    }
+    if OPERATIONS.local.contains_key(operation) && profile_id != Some(LOCAL_PROFILE) {
+        return Err(WindowRefusal::LocalOnly);
+    }
+    if FULL_WINDOWS_ONLY.contains(&operation) && !full_window {
+        return Err(WindowRefusal::FullWindowOnly);
+    }
+    Ok(())
+}
+
 /// Every capability a window's request can need in a release: what screens
 /// send, and what their bodies can ask for beyond it. A configured backend
 /// that lacks one of them can't serve all of this app (#1751). What windows
@@ -144,6 +190,28 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
 }
 
+/// Capabilities whose newer form the app asks for wherever the backend
+/// declares it. A backend that predates the newer form answers the older,
+/// which the app still reads: a conversation read without typed notices
+/// (#1795). A read of the conversation's queue has no capability of its own
+/// for them; it asks for the read's, which only a backend with typed queued
+/// notices declares.
+const NEWER_FORMS: &[(&str, &str)] = &[
+    ("agent_conversation.read.v7", "agent_conversation.read.v8"),
+    ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
+    ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+];
+
+/// The form of `capability` to ask a backend that declares `declared`.
+pub(super) fn declared_form(capability: &'static str, declared: &[String]) -> &'static str {
+    NEWER_FORMS
+        .iter()
+        .find(|(older, newer)| {
+            *older == capability && declared.iter().any(|capability| capability == newer)
+        })
+        .map_or(capability, |(_, newer)| newer)
+}
+
 /// The capability of an operation the transport carries, for a window or for
 /// the app itself.
 pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
@@ -153,6 +221,32 @@ pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// A backend that declares a conversation read's newer form is asked for
+    /// it; an older one keeps answering the form it has.
+    #[test]
+    fn a_conversation_read_asks_for_typed_notices_only_where_the_backend_has_them() {
+        let declared = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let newer = declared(&[
+            "agent_conversation.read.v7",
+            "agent_conversation.read.v8",
+            "agent_conversation.subscribe.v7",
+            "agent_conversation.subscribe.v8",
+        ]);
+        let older = declared(&["agent_conversation.read.v7", "agent_conversation.subscribe.v7"]);
+        for (capability, typed) in [
+            ("agent_conversation.read.v7", "agent_conversation.read.v8"),
+            ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
+            ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+        ] {
+            assert_eq!(super::declared_form(capability, &newer), typed);
+            assert_eq!(super::declared_form(capability, &older), capability);
+        }
+        assert_eq!(
+            super::declared_form("agent_conversation.inspect_input", &newer),
+            "agent_conversation.inspect_input"
+        );
+    }
+
     /// A QA page's operation is refused in a release, as any other name is.
     #[test]
     fn a_release_passes_what_screens_send_and_nothing_of_the_qa_pages() {
@@ -175,12 +269,86 @@ mod tests {
     fn what_windows_send_only_here_asks_nothing_of_a_backend_over_ssh() {
         let listed = &*super::OPERATIONS;
         let local: Vec<&str> = listed.local.keys().map(String::as_str).collect();
-        assert_eq!(local, ["client_link.runs"]);
+        assert_eq!(
+            local,
+            [
+                "client_link.consent.ask",
+                "client_link.consent.put",
+                "client_link.consent.remove",
+                "client_link.consent.wait",
+                "client_link.consents",
+                "client_link.runs",
+            ]
+        );
         for operation in &local {
             assert!(!listed.screens.contains_key(*operation), "{operation}");
         }
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         assert!(!asked.contains("client_link.v1"), "{asked:?}");
+    }
+
+    /// What `local` lists goes on the route to this computer's backend alone;
+    /// what `screens` lists goes on any route.
+    #[test]
+    fn what_windows_send_only_here_goes_on_no_other_route() {
+        use super::{window_may_send, WindowRefusal};
+        for operation in super::OPERATIONS.local.keys() {
+            assert_eq!(
+                window_may_send(operation, Some("local"), true, false),
+                Ok(()),
+                "{operation}"
+            );
+            for elsewhere in [Some("remote-a"), Some("Local"), None] {
+                assert_eq!(
+                    window_may_send(operation, elsewhere, true, false),
+                    Err(WindowRefusal::LocalOnly),
+                    "{operation} {elsewhere:?}"
+                );
+            }
+        }
+        for profile in [Some("local"), Some("remote-a"), None] {
+            assert_eq!(
+                window_may_send("agent_conversation.read", profile, false, false),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            window_may_send("phone_hub.pair", Some("local"), true, false),
+            Err(WindowRefusal::NotListed)
+        );
+    }
+
+    /// Only a page in one of the app's full windows asks the person for
+    /// consent; what reads or withdraws it may come from any window.
+    #[test]
+    fn only_a_full_window_asks_for_consent() {
+        use super::{window_may_send, WindowRefusal, FULL_WINDOWS_ONLY};
+        for operation in FULL_WINDOWS_ONLY {
+            assert!(
+                super::OPERATIONS.local.contains_key(operation),
+                "{operation}"
+            );
+            assert_eq!(
+                window_may_send(operation, Some("local"), true, false),
+                Ok(())
+            );
+            assert_eq!(
+                window_may_send(operation, Some("local"), false, false),
+                Err(WindowRefusal::FullWindowOnly),
+                "{operation}"
+            );
+        }
+        for operation in [
+            "client_link.consents",
+            "client_link.consent.remove",
+            "client_link.runs",
+        ] {
+            assert_eq!(
+                window_may_send(operation, Some("local"), false, false),
+                Ok(()),
+                "{operation}"
+            );
+        }
     }
 
     /// The phone's chat reaches the backend through the app. What it sends

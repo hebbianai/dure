@@ -63,9 +63,10 @@ test("names the job that keeps each cache on main, and only main's runs keep the
     ["hmux-runtime-build", "runDesktopChecks"],
     ["hub-protocol", "runSharedProtocolChecks"],
     ["mobile-rust", "runMobileRustChecks"],
+    ["windows-check", "runWindowsChecks"],
   ]);
   const main = "${{ github.ref == 'refs/heads/main' }}";
-  for (const job of ["shared-protocol", "mobile-rust"]) {
+  for (const job of ["shared-protocol", "mobile-rust", "windows"]) {
     const rust = workflow.jobs[job].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(MAIN_CACHES.some((cache) => cache.job === planKey(job) && cache.rustCache)).toBe(true);
     expect(rust.with["save-if"], job).toBe(main);
@@ -111,6 +112,7 @@ test("computes both hashes in this checkout, as the jobs' step does", () => {
 test.each([
   ["hub-protocol", "shared-protocol"],
   ["mobile-rust", "mobile-rust"],
+  ["windows-check", "windows"],
 ])("reads the %s Rust cache's prefixes, the files its key reads and its step from the workflow", (family, name) => {
   const job = workflow.jobs[name];
   const rust = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
@@ -270,6 +272,7 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     { key: `hmux-runtime-build-macOS-ARM64-${hashes["hmux-runtime-build"]}`, created_at },
     ...["ubuntu-24.04", "windows-2025", "macos-15"].map((name) => ({ key: `v0-rust-hub-protocol-${name}-x-e-l`, created_at })),
     ...["ubuntu-24.04", "macos-15"].map((name) => ({ key: `v0-rust-mobile-rust-${name}-x-e-l`, created_at })),
+    { key: "v0-rust-windows-check-windows-2025-x-e-l", created_at },
   ];
   const routes = [];
   const read = ({ head, lastRun, caches = current, broken = null }) =>
@@ -294,9 +297,16 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     "hmux-runtime-build": false,
     "hub-protocol": false,
     "mobile-rust": false,
+    "windows-check": false,
   });
   expect(routes).toEqual(
-    ["hmux-ghostty-vt-proof-", "hmux-runtime-build-", "v0-rust-hub-protocol-", "v0-rust-mobile-rust-"].map(
+    [
+      "hmux-ghostty-vt-proof-",
+      "hmux-runtime-build-",
+      "v0-rust-hub-protocol-",
+      "v0-rust-mobile-rust-",
+      "v0-rust-windows-check-",
+    ].map(
       (prefix) => `repos/hebbianai/dure/actions/caches?key=${prefix}&ref=refs%2Fheads%2Fmain&sort=created_at&direction=desc&per_page=100`,
     ),
   );
@@ -307,6 +317,7 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     "hmux-runtime-build": false,
     "hub-protocol": false,
     "mobile-rust": false,
+    "windows-check": false,
   });
   // The Rust cache refills when the range since main's last checked run touches
   // what its key reads, and not again once a run there finished.
@@ -317,6 +328,8 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   expect(read({ head: protocol, lastRun: head })["mobile-rust"]).toBe(false);
   const phone = repo.commit({ "mobile/src-tauri/Cargo.lock": "version = 4\n# changed\n" });
   expect(read({ head: phone, lastRun: protocol })).toMatchObject({ "hub-protocol": false, "mobile-rust": true });
+  const desktop = repo.commit({ "src-tauri/Cargo.lock": "version = 4\n# changed\n" });
+  expect(read({ head: desktop, lastRun: phone })).toMatchObject({ "mobile-rust": false, "windows-check": true });
   // So does a change to the step's settings, but not to its comments.
   const workflowAt = (edit) => repo.commit({ [CACHE_WORKFLOW]: edit(fs.readFileSync(path.join(repo.root, CACHE_WORKFLOW), "utf8")) });
   const commented = workflowAt((text) => text.replace("shared-key: hub-protocol-", "# A note.\n          shared-key: hub-protocol-"));
@@ -335,6 +348,7 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     "hmux-runtime-build": "false: main_cache_listing_invalid: hmux-runtime-build",
     "hub-protocol": false,
     "mobile-rust": false,
+    "windows-check": false,
   });
   expect(read({ head: setting, lastRun: setting, broken: "v0-rust-hub-protocol-" })["hub-protocol"]).toBe(
     "true: main_cache_listing_invalid: hub-protocol",

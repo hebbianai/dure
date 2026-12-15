@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
 import { AgentSlackShare } from "@/components/agents/chat/AgentSlackShare";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
+import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useChatInputLatency } from "@/components/agents/chat/useChatInputLatency";
@@ -27,6 +28,7 @@ import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeL
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
+import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
@@ -186,7 +188,10 @@ export function ChatComposer({
 		session.retryTurnAvailable &&
 		(exitedSendPending || session.sending);
 	const pendingQueueEdits = session.pendingQueueEdits ?? [];
-	const queueRows = [
+	const queueRows: readonly Pick<
+		AgentQueuedInputV1,
+		"clientMessageId" | "preview" | "notice"
+	>[] = [
 		...pendingQueueEdits,
 		...session.queuedMessages.filter(
 			(queued) =>
@@ -503,53 +508,65 @@ export function ChatComposer({
 					)}
 					{queueRows.length > 0 && (
 						<div className="flex flex-col gap-1 border-b border-glass-hairline px-1 pt-0.5 pb-1.5">
-							{queueRows.map((input) => (
-								<div
-									key={input.clientMessageId}
-									className="group/queued flex items-baseline gap-1.5 text-[0.92em]"
-								>
-									<span
-										data-selectable
-										className="min-w-0 flex-1 truncate text-muted-foreground"
-									>
-										{input.preview}
-									</span>
-									{pendingQueueEdits.includes(input) && (
-										<span className="shrink-0 text-muted-foreground">
-											{t("agents.chat.queuedEditPending")}
-										</span>
-									)}
-									<IconButton
-										title={t("agents.chat.queuedEdit")}
-										className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
-										onClick={() => {
-											if (!mayEditDraft()) return;
-											void session
-												.dequeueMessage(input.clientMessageId, (removed) => {
-													if (!mayEditDraft()) return false;
-													setDraft((current) =>
-														current ? `${current}\n${removed}` : removed,
-													);
-													return true;
-												})
-												.catch(() => {});
-										}}
-									>
-										<CornerUpLeft aria-hidden="true" />
-									</IconButton>
-									<IconButton
-										title={t("agents.chat.queuedRemove")}
-										className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
-										onClick={() =>
+							{queueRows.map((input) =>
+								input.notice ? (
+									<QueuedNotice
+										key={input.clientMessageId}
+										notice={input.notice}
+										onDismiss={() =>
 											void session
 												.dequeueMessage(input.clientMessageId)
 												.catch(() => {})
 										}
+									/>
+								) : (
+									<div
+										key={input.clientMessageId}
+										className="group/queued flex items-baseline gap-1.5 text-[0.92em]"
 									>
-										<X aria-hidden="true" />
-									</IconButton>
-								</div>
-							))}
+										<span
+											data-selectable
+											className="min-w-0 flex-1 truncate text-muted-foreground"
+										>
+											{input.preview}
+										</span>
+										{pendingQueueEdits.includes(input) && (
+											<span className="shrink-0 text-muted-foreground">
+												{t("agents.chat.queuedEditPending")}
+											</span>
+										)}
+										<IconButton
+											title={t("agents.chat.queuedEdit")}
+											className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
+											onClick={() => {
+												if (!mayEditDraft()) return;
+												void session
+													.dequeueMessage(input.clientMessageId, (removed) => {
+														if (!mayEditDraft()) return false;
+														setDraft((current) =>
+															current ? `${current}\n${removed}` : removed,
+														);
+														return true;
+													})
+													.catch(() => {});
+											}}
+										>
+											<CornerUpLeft aria-hidden="true" />
+										</IconButton>
+										<IconButton
+											title={t("agents.chat.queuedRemove")}
+											className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
+											onClick={() =>
+												void session
+													.dequeueMessage(input.clientMessageId)
+													.catch(() => {})
+											}
+										>
+											<X aria-hidden="true" />
+										</IconButton>
+									</div>
+								),
+							)}
 							{session.queuedMoreAfter != null && (
 								<Button
 									type="button"

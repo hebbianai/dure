@@ -176,6 +176,64 @@ describe("agent conversation contract", () => {
 		expect(parseAgentTimelineReadV1(payload, request())).toBeUndefined();
 	});
 
+	it("reads Dure's typed notice as a row and on its queued input, and nothing a v7 page lacks", () => {
+		const notice = {
+			kind: "child_results",
+			parts: [
+				{ agentId: "agent-5", name: "work-5", outcome: "turn_completed" },
+				{ agentId: null, name: "work-7", outcome: "input_required" },
+			],
+			revision: "3f2a",
+		};
+		const value = read();
+		value.page.rows[0].item.body = {
+			type: "notice",
+			notice,
+			markdown: "2 runs need a look",
+		} as never;
+		value.page.queuedInputs.inputs = [
+			{
+				clientMessageId: "child-results-1",
+				sequence: 2,
+				preview: "Your child Run **work-6** finished a turn.",
+				notice,
+			},
+		] as never;
+		const parsed = parseAgentTimelineReadV1(value, request());
+		expect(parsed?.type === "page" && parsed.page.rows[0].item.body).toEqual({
+			type: "notice",
+			notice,
+			markdown: "2 runs need a look",
+		});
+		expect(
+			parsed?.type === "page" && parsed.page.queuedInputs?.inputs[0].notice,
+		).toEqual(notice);
+		// A v7 page's queued input has no notice key, and reads as before.
+		const v7 = read();
+		v7.page.queuedInputs.inputs = [
+			{ clientMessageId: "queued-1", sequence: 2, preview: "Later" },
+		] as never;
+		const plain = parseAgentTimelineReadV1(v7, request());
+		expect(
+			plain?.type === "page" && plain.page.queuedInputs?.inputs[0],
+		).toEqual({ clientMessageId: "queued-1", sequence: 2, preview: "Later" });
+		// A notice the client can't word is refused, not shown as text.
+		for (const bad of [
+			{ ...notice, parts: [] },
+			{ ...notice, kind: "remote_message" },
+			{ ...notice, parts: [{ ...notice.parts[0], outcome: "celebrated" }] },
+			{ ...notice, extra: true },
+		]) {
+			const broken = read();
+			broken.page.rows[0].item.body = {
+				type: "notice",
+				notice: bad,
+				markdown: "x",
+			} as never;
+			expect(parseAgentTimelineReadV1(broken, request())).toBeUndefined();
+		}
+	});
+
 	it("keeps automatic goal continuation distinct from a human message", () => {
 		const value = read();
 		const parsed = parseAgentTimelineReadV1(

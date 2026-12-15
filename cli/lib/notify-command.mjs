@@ -26,26 +26,29 @@ const BACKEND_MAY_HAVE_ACTED = new Set([
 ]);
 const MAX_CODE_POINTS = 280;
 const MAX_SESSION_ID_LENGTH = 512;
-/** Where reaching the person from a host without the app is tracked. */
-const BACKEND_HOST_ISSUE = "https://github.com/hebbianai/dure/issues/1297";
-
 const NOTIFY_HELP = `dure notify <message...> [--json]
 
-Show the person one short message as a desktop notification from the running
-Dure app on this computer. Inside an agent's pane it is titled with that agent
-and project, and clicking it opens the agent; anywhere else it is titled
-"Message from a command". The phone does not receive these messages yet, and
-from a host that runs only the Dure backend, such as a server or an SSH host,
-nothing reaches the person yet: ${BACKEND_HOST_ISSUE}
+Send the person one short message through this host's Dure backend. The Dure
+app shows it as a desktop notification, and paired phones get it too when
+their notifications are set to All. Inside an agent's pane it is titled with
+that agent and project, and clicking it opens the agent; anywhere else it is
+titled "Message from a command". On a
+server or SSH host it reaches the person while the Dure app on their computer
+runs an agent through that host's Dure backend, and an agent's message reaches
+their phones through that computer (the receipt there says phone not_sent).
 
 Words are joined with spaces. The message is 1 to 280 characters; line breaks
 are kept, and other control characters, invisible characters and characters that
 reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
-and at most 30 an hour. While 256 senders have each sent within the hour, a new
-sender waits. Settings > Notifications > Messages from agents turns them off.
+and at most 30 an hour; a computer at most 6 at once, then 1 a minute, and 100 a
+day. While 256 senders have each sent within the hour, a new sender waits. A
+phone takes about 100 messages a day, and 10 at once from one computer, then 1
+a minute. Settings > Notifications > Messages from agents turns them off, on the
+desktop and the phones.
 
-Exit 0 when the message was shown, 1 when nothing was shown (notifications
-off, rate limited, failed, or no running app), 2 for a usage error.
+Exit 0 when the message was shown or queued for a phone, 1 when it reached
+neither (notifications off, rate limited, failed, or nothing to show it), 2 for
+a usage error.
 --json prints the receipt; put -- before a message that starts with -.`;
 
 /** The app's admission rules, checked first so a mistake is reported at
@@ -120,15 +123,16 @@ async function recordedBackend() {
 }
 
 /**
- * This host's backend's receipt for `message`, or undefined when the app's
- * path should reach the person instead: no backend, one that does not take
- * notices, one this process cannot reach, or one that is busy. The backend
- * names the sender from the agent this process runs as.
+ * This host's backend's receipt for `message`, or `{ aside }` when the app's
+ * path should reach the person instead, saying why: no backend that takes
+ * notices (`none`), one that does not take them now (`unsupported`), one this
+ * process cannot reach (`unreachable`), or one that is busy (`busy`). The
+ * backend names the sender from the agent this process runs as.
  */
 async function noticeFromBackend({ loadBackend, message, environment, requestBackend }) {
   // Reading the recorded profile neither starts nor fails: no backend is null.
   const backend = await loadBackend?.();
-  if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return undefined;
+  if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return { aside: { why: "none" } };
   const sender = callerClaim(environment);
   try {
     const response = await requestBackend(backend.profile, {
@@ -145,11 +149,30 @@ async function noticeFromBackend({ loadBackend, message, environment, requestBac
         "This host's backend took the message but did not say what became of it; it may have been shown. It was not sent again."),
       { code: error.code });
     }
-    if (code === undefined || BACKEND_STEPS_ASIDE.has(code)) return undefined;
+    if (code === undefined) return { aside: { why: "unreachable", code: error?.code } };
+    if (code === "backend_operation_unsupported") return { aside: { why: "unsupported", code } };
+    if (BACKEND_STEPS_ASIDE.has(code)) return { aside: { why: "busy", code } };
     throw Object.assign(new Error(code === "phone_hub_notice_invalid"
       ? "This host's backend refused the message. Nothing was shown."
       : `This host's backend could not take the message (${code}). Nothing was shown.`), { code });
   }
+}
+
+/** Why nothing could show the message: no running app here, and why this
+ * host's backend did not take it. */
+function noAppMessage({ why, code }) {
+  const backend = {
+    none: "this host has no Dure backend that takes messages",
+    unsupported: "this host's Dure backend does not take messages",
+    unreachable: `this host's Dure backend did not answer (${code ?? "unreachable"})`,
+    busy: `this host's Dure backend is busy (${code})`,
+  }[why];
+  const next = why === "busy"
+    ? "Try again in a moment."
+    : why === "unreachable"
+      ? "Start Dure on this host, or the Dure app."
+      : "Update Dure on this host, or start the Dure app.";
+  return `No running Dure app was found on this computer, and ${backend}, so nothing was shown. ${next}`;
 }
 
 /** The app's desktop part beside the backend's phone part, for a backend
@@ -212,8 +235,11 @@ export async function runNotifyCommand(args, {
     return 2;
   }
   let fromBackend;
+  let aside = { why: "none" };
   try {
-    fromBackend = await noticeFromBackend({ loadBackend, message, environment, requestBackend });
+    const answer = await noticeFromBackend({ loadBackend, message, environment, requestBackend });
+    if (answer?.aside) aside = answer.aside;
+    else fromBackend = answer;
   } catch (error) {
     refuse(error.code, error.message);
     return error.code === "phone_hub_notice_invalid" ? 2 : 1;
@@ -242,11 +268,7 @@ export async function runNotifyCommand(args, {
     return 1;
   }
   if (!descriptor) {
-    refuse("client_unavailable",
-      "No running Dure app was found on this computer, so nothing was shown. dure notify shows " +
-      "messages through the Dure app on the same computer; from a host that runs only the Dure " +
-      "backend, such as a server or an SSH host, it cannot reach your other computers or your " +
-      `phone yet: ${BACKEND_HOST_ISSUE}`);
+    refuse("client_unavailable", noAppMessage(aside));
     return 1;
   }
   if (!Array.isArray(descriptor.capabilities) || !descriptor.capabilities.includes(NOTIFY_CAPABILITY)) {

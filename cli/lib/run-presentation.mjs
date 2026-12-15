@@ -4,11 +4,8 @@ import {
   publicAppControlIdentity,
   requestAppControl,
 } from "./app-control-client.mjs";
-import {
-  AGENT_SPAWN_SEND_DELIVERIES,
-  agentSpawnLaunchProjection,
-  stoppedAtStartupGate,
-} from "./agent-spawn-query.mjs";
+import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
+import { stoppedAtStartupGate } from "./run-startup-gate.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
 import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";

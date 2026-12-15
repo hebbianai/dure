@@ -432,6 +432,14 @@ impl RemoteManagedLaunchOptions {
         Ok(session.launch)
     }
 
+    /// Where [`Self::command`] starts the provider.
+    fn provider_start(&self) -> crate::remote_provider_runtime::ProviderStart {
+        match self.setup_command {
+            None => crate::remote_provider_runtime::ProviderStart::InWorkingDirectory,
+            Some(_) => crate::remote_provider_runtime::ProviderStart::AfterSetupCommand,
+        }
+    }
+
     fn command(&self, command: Vec<String>) -> Vec<String> {
         match &self.setup_command {
             None => command,
@@ -1335,6 +1343,10 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
         provisioned.runtime(),
         &request.cwd,
         &provider_state_environment,
+        request.launch_options.as_ref().map_or(
+            crate::remote_provider_runtime::ProviderStart::InWorkingDirectory,
+            RemoteManagedLaunchOptions::provider_start,
+        ),
         launch_settings,
     )?;
     let github_directory = crate::remote_github::prepare(
@@ -1678,12 +1690,14 @@ pub(crate) async fn remote_hmux_managed_rehost(
                     &provider_id,
                     &launch_features,
                 )?;
+                // A rehost runs no setup command.
                 let integration = crate::remote_provider_runtime::ensure(
                     &account_ssh,
                     &provider_id,
                     provisioned.runtime(),
                     &cwd,
                     &provider_state_environment,
+                    crate::remote_provider_runtime::ProviderStart::InWorkingDirectory,
                     launch_settings,
                 )?;
                 let github_directory = crate::remote_github::prepare(
@@ -2420,7 +2434,14 @@ mod tests {
         });
         let prepared =
             prepare_remote_managed_create(serde_json::from_value(value).unwrap()).unwrap();
-        assert!(prepared.expected.initial_prompt_accepted);
+        // Claude's brief is typed once it is ready, never carried on its
+        // command line (#865).
+        assert!(!prepared.expected.initial_prompt_accepted);
+        assert!(!prepared
+            .launch_plan
+            .arguments
+            .iter()
+            .any(|arg| arg == "Fix the remote repo"));
         assert_eq!(prepared.launch_plan.executable, "claude");
         for value in [
             "--model",
@@ -2429,7 +2450,6 @@ mod tests {
             "high",
             "--permission-mode",
             "acceptEdits",
-            "Fix the remote repo",
         ] {
             assert!(
                 prepared

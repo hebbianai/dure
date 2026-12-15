@@ -15,6 +15,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// What the phone's chat sends this computer's backend through, as the hub
+/// gives it: it waits on the runtime it was made on, so call it off that
+/// runtime's threads.
+pub(crate) fn chat_backend(
+    backend: std::sync::Weak<crate::ServiceState>,
+) -> impl dure_phone_hub::agent_chat::ChatBackend {
+    super::chats::BackendChats::new(backend)
+}
+
 /// The host lock of `dure_home`, which no other backend holds in the test.
 pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
     HubHome::in_dure_home(dure_home).lock_host_in_test()

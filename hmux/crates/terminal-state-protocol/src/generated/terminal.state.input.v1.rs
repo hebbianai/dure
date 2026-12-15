@@ -54,6 +54,17 @@ pub struct AgentPromptInputIntent {
     /// targets require zero.
     #[prost(uint32, tag = "2")]
     pub admission_wait_ms: u32,
+    /// Fresh targets only. When the start is still converging at the end of
+    /// admission_wait_ms (the provider has not reported itself ready, a dialog
+    /// the program reports open or a startup gate holds the keys), the Host keeps
+    /// the prompt instead of refusing it and answers
+    /// INPUT_REFUSAL_REASON_FRESH_PROMPT_HELD. It writes the prompt once the
+    /// start converges, at most once and only through the same admission. A final
+    /// refusal, such as the person's own input, a failed start or the provider's
+    /// exit, drops it unwritten. Hosts that predate the field refuse at the end
+    /// of the wait, as before.
+    #[prost(bool, tag = "6")]
+    pub hold_until_admitted: bool,
     #[prost(oneof = "agent_prompt_input_intent::Target", tags = "3, 4, 5")]
     pub target: ::core::option::Option<agent_prompt_input_intent::Target>,
 }
@@ -471,6 +482,13 @@ pub enum InputRefusalReason {
     /// the keys. Nothing was written; the person decides again on the current
     /// draft, or in the terminal.
     DraftChanged = 10,
+    /// A fresh agent prompt that declared hold_until_admitted was still waiting
+    /// for its start when its admission wait ended. Nothing is written yet: the
+    /// Host keeps the prompt and writes it once the start converges, at most
+    /// once. The sender must not send it again; the same prompt sent again while
+    /// it is held gets this answer too. Only a prompt that declared the hold
+    /// receives it.
+    FreshPromptHeld = 11,
 }
 impl InputRefusalReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -490,6 +508,7 @@ impl InputRefusalReason {
             Self::AttentionChanged => "INPUT_REFUSAL_REASON_ATTENTION_CHANGED",
             Self::ProviderLimit => "INPUT_REFUSAL_REASON_PROVIDER_LIMIT",
             Self::DraftChanged => "INPUT_REFUSAL_REASON_DRAFT_CHANGED",
+            Self::FreshPromptHeld => "INPUT_REFUSAL_REASON_FRESH_PROMPT_HELD",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -506,6 +525,7 @@ impl InputRefusalReason {
             "INPUT_REFUSAL_REASON_ATTENTION_CHANGED" => Some(Self::AttentionChanged),
             "INPUT_REFUSAL_REASON_PROVIDER_LIMIT" => Some(Self::ProviderLimit),
             "INPUT_REFUSAL_REASON_DRAFT_CHANGED" => Some(Self::DraftChanged),
+            "INPUT_REFUSAL_REASON_FRESH_PROMPT_HELD" => Some(Self::FreshPromptHeld),
             _ => None,
         }
     }

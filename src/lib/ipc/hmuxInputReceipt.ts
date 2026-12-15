@@ -112,7 +112,25 @@ export function parseHmuxInitialAgentPromptReceipt(
 	const runtimeRevision = receipt.initialAgentRuntimeRevision;
 	if (
 		receipt.terminalEpoch !== expectedTerminalEpoch ||
-		!isCanonicalDecimalString(receipt.recordId, { nonZero: true }) ||
+		!isCanonicalDecimalString(receipt.recordId, { nonZero: true })
+	) {
+		invalidReceipt("hmux_initial_agent_prompt_receipt_invalid");
+	}
+	if (receipt.held !== undefined) {
+		if (
+			receipt.held !== true ||
+			receipt.inputBaselineOutputSequence !== undefined ||
+			runtimeRevision !== undefined
+		) {
+			invalidReceipt("hmux_initial_agent_prompt_receipt_invalid");
+		}
+		return {
+			terminalEpoch: receipt.terminalEpoch,
+			recordId: receipt.recordId,
+			held: true,
+		};
+	}
+	if (
 		!isCanonicalDecimalString(receipt.inputBaselineOutputSequence) ||
 		(runtimeRevision !== undefined &&
 			!isCanonicalDecimalString(runtimeRevision, { nonZero: true }))

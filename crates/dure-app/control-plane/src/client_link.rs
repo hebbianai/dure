@@ -5,7 +5,7 @@
 //!   consent for one SSH backend profile at the system's prompt. `ask`
 //!   shows the prompt, with a code this backend chose for it, and answers
 //!   with that code once the prompt is showing; `wait` gives the answer.
-//! - `client_link.consent.put` (Linux and Windows): consent for one SSH
+//! - `client_link.consent.put` (Linux): consent for one SSH
 //!   backend profile, with the host a person typed.
 //! - `client_link.consent.remove`: withdraws it, from anywhere.
 //!
@@ -39,7 +39,7 @@
 //!   for a while, longer with each refusal in a row. The store counts a
 //!   prompt as refused before it is shown, so neither stopping the backend
 //!   mid-prompt nor a second process on the store lifts the pause.
-//! - On Linux and Windows the request carries the profile's host, typed by
+//! - On Linux the request carries the profile's host, typed by
 //!   a person. The CLI asks for it only at an interactive terminal outside
 //!   any agent, but an agent that talks to this backend itself can send it
 //!   too: that way slows a hijacked local agent down, and doesn't stop one.
@@ -58,7 +58,8 @@ use std::time::Duration;
 use dure_app::{
     CLIENT_LINK_SCHEMA_VERSION_V1, ClientLinkConsentAskV1, ClientLinkConsentPutV1,
     ClientLinkConsentV1, ClientLinkConsentWaitV1, ClientLinkDestinationV1, ClientLinkGrantedViaV1,
-    ClientLinkPromptPauseV1, ClientLinkScopeV1,
+    ClientLinkPromptPauseV1, ClientLinkRelayAskV1, ClientLinkRelayConsentV1, ClientLinkRelayEndV1,
+    ClientLinkRelayPutV1, ClientLinkRelayRemoveV1, ClientLinkScopeV1,
 };
 use dure_backend_client::{ProfileTransport, RuntimeConfig, read_catalog, selected_profile};
 use dure_presence::{Languages, Phrases, PresenceError, fill};
@@ -96,6 +97,9 @@ pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
 pub(crate) const CONSENT_PUT: &str = "client_link.consent.put";
 pub(crate) const CONSENT_REMOVE: &str = "client_link.consent.remove";
 pub(crate) const CONSENTS: &str = "client_link.consents";
+pub(crate) const RELAY_ASK: &str = "client_link.relay.ask";
+pub(crate) const RELAY_PUT: &str = "client_link.relay.put";
+pub(crate) const RELAY_REMOVE: &str = "client_link.relay.remove";
 
 /// How long the system's prompt waits for the person before it closes as
 /// cancelled. `consent.wait` has that much longer than an ordinary request.
@@ -152,21 +156,61 @@ struct Ask {
 /// it dropped the others, or why there is none.
 type Answer = Result<Recorded, Unanswered>;
 
-/// A consent kept, and whether keeping it ended a retired key's
-/// retirement, which dropped every other consent.
+/// A consent or relay consent kept, and whether keeping it ended a retired
+/// key's retirement, which dropped every other consent.
 #[derive(Clone, Debug)]
 struct Recorded {
-    consent: ClientLinkConsentV1,
+    kept: Asked,
     others_dropped: bool,
 }
 
 impl Recorded {
     fn encode(&self) -> Value {
+        let (name, kept) = match &self.kept {
+            Asked::Consent(consent) => ("consent", json!(consent)),
+            Asked::Relay(relay) => ("relay", json!(relay)),
+        };
         json!({
             "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
-            "consent": self.consent,
+            name: kept,
             "othersDropped": self.others_dropped,
         })
+    }
+}
+
+/// What the person is asked for: a profile's consent, or a relay's.
+#[derive(Clone, Debug)]
+enum Asked {
+    Consent(ClientLinkConsentV1),
+    Relay(ClientLinkRelayConsentV1),
+}
+
+impl Asked {
+    /// As given at `at`, when the person answered.
+    fn given_at(self, at: i64) -> Self {
+        match self {
+            Self::Consent(consent) => Self::Consent(ClientLinkConsentV1 {
+                granted_at_ms: at,
+                ..consent
+            }),
+            Self::Relay(relay) => Self::Relay(ClientLinkRelayConsentV1 {
+                granted_at_ms: at,
+                ..relay
+            }),
+        }
+    }
+
+    /// Keeps it in place of any earlier one for its profile or pair.
+    async fn record(
+        self,
+        store: &SqliteDomainStore,
+        home: &Path,
+        keys: &ConsentKeys,
+    ) -> Result<Recorded, Changed> {
+        match self {
+            Self::Consent(consent) => record(store, home, keys, consent).await,
+            Self::Relay(relay) => record_relay(store, home, keys, relay).await,
+        }
     }
 }
 
@@ -259,6 +303,71 @@ impl Prompt {
             .validate()
             .map_err(|error| WIRE.store_error(error))?;
         let (destination, host_key_pin) = profile_now(state, &request.profile_id)?;
+        let asked = Asked::Consent(ClientLinkConsentV1 {
+            schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
+            consent_id: random_id()?,
+            profile_id: request.profile_id,
+            destination: destination.clone(),
+            host_key_pin,
+            scope: request.scope,
+            granted_via: ClientLinkGrantedViaV1::Presence,
+            granted_at_ms: 0,
+            mac: String::new(),
+        });
+        let scope = request.scope;
+        self.show(state, asked, move |code, languages| {
+            Some(prompt_words(&destination, scope, code, languages))
+        })
+        .await
+    }
+
+    /// Shows the prompt for a relay consent: both profiles' consents must
+    /// hold, and its words, naming both servers, must fit whole.
+    async fn ask_relay(
+        &self,
+        state: &ServiceState,
+        request: ClientLinkRelayAskV1,
+    ) -> Result<Value, BackendDispatchError> {
+        request
+            .validate()
+            .map_err(|error| WIRE.store_error(error))?;
+        let (from, to) =
+            relay_ends_now(state, &request.from_profile_id, &request.to_profile_id).await?;
+        let asked = Asked::Relay(ClientLinkRelayConsentV1 {
+            schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
+            consent_id: random_id()?,
+            from: from.clone(),
+            to: to.clone(),
+            granted_via: ClientLinkGrantedViaV1::Presence,
+            granted_at_ms: 0,
+            mac: String::new(),
+        });
+        self.show(state, asked, move |code, languages| {
+            relay_prompt_words(&from.destination, &to.destination, code, languages)
+        })
+        .await
+    }
+
+    /// Shows the prompt for `asked`, in `words` with its code, one at a
+    /// time: chooses its code and the words, claims the prompt in the store,
+    /// unless the pause still holds, and answers with the code and the ask's
+    /// ID once the prompt is showing. A task of its own waits for the
+    /// person, records what the prompt ended as, and keeps what was asked
+    /// for when the person passed, whether or not anyone waits for it.
+    /// Words that can't be shown whole aren't shown at all, and cost no
+    /// pause. Nothing here falls back to another way of asking.
+    async fn show(
+        &self,
+        state: &ServiceState,
+        asked: Asked,
+        words: impl FnOnce(&str, &Languages) -> Option<String>,
+    ) -> Result<Value, BackendDispatchError> {
+        let code = random_code()?;
+        let words = words(&code, &self.asker.languages()).ok_or_else(|| {
+            BackendDispatchError::terminal("client_link_relay_words_too_long").with_message(
+                "the two servers' names are too long for this Mac's prompt to show whole",
+            )
+        })?;
         // A consent that can't be sealed isn't asked for: the person's pass
         // and the pause it costs would be spent for nothing.
         on_the_key(
@@ -273,9 +382,7 @@ impl Prompt {
         };
         let now = clock()?;
         let claim = claim_prompt(&state.store, now).await?;
-        let code = random_code()?;
         let ask_id = random_id()?;
-        let words = prompt_words(&destination, request.scope, &code, &self.asker.languages());
         let (tell, answer) = watch::channel(None);
         let shown = Arc::new(AtomicU8::new(UNDECIDED));
         let decided = Arc::clone(&shown);
@@ -288,17 +395,6 @@ impl Prompt {
         let home = state.home.clone();
         let keys = state.consent_keys.clone();
         let links = Arc::clone(&state.client_links);
-        let consent = ClientLinkConsentV1 {
-            schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
-            consent_id: random_id()?,
-            profile_id: request.profile_id,
-            destination,
-            host_key_pin,
-            scope: request.scope,
-            granted_via: ClientLinkGrantedViaV1::Presence,
-            granted_at_ms: now,
-            mac: String::new(),
-        };
         tokio::spawn(async move {
             let _open = open;
             let said = tokio::task::spawn_blocking(move || asker.ask(&words, PROMPT_WAIT))
@@ -334,21 +430,15 @@ impl Prompt {
                 links.close_gates(None).await;
             }
             let answer = match said {
-                Ok(()) => record(
-                    &store,
-                    &home,
-                    &keys,
-                    ClientLinkConsentV1 {
-                        granted_at_ms: ended_at,
-                        ..consent
-                    },
-                )
-                .await
-                .map_err(|error| match error {
-                    Changed::KeyUnavailable => Unanswered::KeyUnavailable(keys.place()),
-                    Changed::Dropped => Unanswered::Dropped,
-                    Changed::Failed(_) => Unanswered::NotRecorded,
-                }),
+                Ok(()) => asked
+                    .given_at(ended_at)
+                    .record(&store, &home, &keys)
+                    .await
+                    .map_err(|error| match error {
+                        Changed::KeyUnavailable => Unanswered::KeyUnavailable(keys.place()),
+                        Changed::Dropped => Unanswered::Dropped,
+                        Changed::Failed(_) => Unanswered::NotRecorded,
+                    }),
                 Err(error) => Err(Unanswered::Prompt(error)),
             };
             links.consents_changed();
@@ -511,6 +601,36 @@ pub(crate) fn prompt_words(
         .unwrap_or_default()
 }
 
+/// The words of the system's prompt for a relay consent: both servers, as
+/// this backend's catalog names them, the way messages go between them, and
+/// the asking command's code. `None` when even the computer's language alone
+/// is too long to be shown whole: two long host names can be.
+pub(crate) fn relay_prompt_words(
+    from: &ClientLinkDestinationV1,
+    to: &ClientLinkDestinationV1,
+    code: &str,
+    languages: &Languages,
+) -> Option<String> {
+    static PHRASES: LazyLock<Phrases> =
+        LazyLock::new(|| Phrases::parse(include_str!("client_link_prompt.json")));
+    // As in [`prompt_words`]: no host, user or code can end the phrase.
+    let values = [
+        ("from_host", from.host.clone()),
+        ("from_port", from.port.to_string()),
+        ("from_user", from.user.clone()),
+        ("to_host", to.host.clone()),
+        ("to_port", to.port.to_string()),
+        ("to_user", to.user.clone()),
+        ("code", code.to_owned()),
+    ];
+    let words = PHRASES
+        .words_within(languages, |copy| {
+            Ok::<_, ()>(fill(&copy["allow_relay"], &values))
+        })
+        .ok()?;
+    (words.encode_utf16().count() <= dure_presence::MAX_WORDS_UTF16).then_some(words)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BareBodyV1 {
@@ -539,6 +659,32 @@ pub(crate) async fn invoke(
             ConsentAsking::Terminal => Err(WIRE.request_invalid()),
         },
         CONSENT_PUT => put(state, WIRE.parse(body)?).await,
+        RELAY_ASK => match &state.consent_asking {
+            ConsentAsking::Presence(prompt) => prompt.ask_relay(state, WIRE.parse(body)?).await,
+            ConsentAsking::Terminal => Err(WIRE.request_invalid()),
+        },
+        RELAY_PUT => put_relay(state, WIRE.parse(body)?).await,
+        RELAY_REMOVE => {
+            let request: ClientLinkRelayRemoveV1 = WIRE.parse(body)?;
+            request
+                .validate()
+                .map_err(|error| WIRE.store_error(error))?;
+            let withdrawn = withdraw(
+                state,
+                Withdrawal::Relay {
+                    from: &request.from_profile_id,
+                    to: &request.to_profile_id,
+                },
+            )
+            .await;
+            state.client_links.consents_changed();
+            let withdrawn = withdrawn?;
+            Ok(json!({
+                "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+                "removed": withdrawn.removed,
+                "othersStopped": withdrawn.others_stopped,
+            }))
+        }
         INTRODUCE => introduce::introduce(state, WIRE.parse(body)?).await,
         RECORD_RUN => introduce::record_run(state, WIRE.parse(body)?).await,
         RUNS => introduce::runs(state, WIRE.parse(body)?).await,
@@ -546,7 +692,7 @@ pub(crate) async fn invoke(
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
-            let withdrawn = withdraw(state, &request.profile_id).await;
+            let withdrawn = withdraw(state, Withdrawal::Profile(&request.profile_id)).await;
             state.client_links.consents_changed();
             let withdrawn = withdrawn?;
             // Taken back now; the keeper takes back whatever this misses.
@@ -566,14 +712,31 @@ pub(crate) async fn invoke(
         CONSENTS => {
             let request: BareBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
-            let (consents, key) = consents(state).await?;
+            let (set, key) = consents(state).await?;
             let key_usable = key.is_some();
-            let consents = consents
+            let relays = set
+                .relays
+                .iter()
+                .map(|relay| {
+                    let holds = honours_relay(state, key.as_ref(), relay, &set.consents);
+                    json!({ "relay": relay, "holds": holds })
+                })
+                .collect::<Vec<_>>();
+            let consents = set
+                .consents
                 .into_iter()
                 .map(|consent| {
-                    let holds = honours(state, key.as_ref(), &consent);
+                    let lapsed = lapse(state, key.as_ref(), &consent);
                     let link = state.client_links.state(&consent.profile_id);
-                    json!({ "consent": consent, "holds": holds, "link": link })
+                    let mut entry = json!({
+                        "consent": consent,
+                        "holds": lapsed.is_none(),
+                        "link": link,
+                    });
+                    if let Some(lapsed) = lapsed {
+                        entry["lapsed"] = json!(lapsed);
+                    }
+                    entry
                 })
                 .collect::<Vec<_>>();
             Ok(json!({
@@ -583,6 +746,7 @@ pub(crate) async fn invoke(
                 // is retired, missing or can't be read.
                 "keyUsable": key_usable,
                 "consents": consents,
+                "relays": relays,
             }))
         }
         _ => Err("backend_operation_unsupported".into()),
@@ -632,6 +796,7 @@ pub(crate) async fn withdraw_queued_inputs(
                 schema_version: 1,
                 interaction_session_id,
                 client_message_id,
+                notice_revision: None,
             })
             .await;
         let recorded = match (canceled, clock()) {
@@ -680,17 +845,59 @@ pub(crate) fn honours(
     key: Option<&Key>,
     consent: &ClientLinkConsentV1,
 ) -> bool {
-    let taken = match state.consent_asking {
-        ConsentAsking::Presence(_) => consent.granted_via == ClientLinkGrantedViaV1::Presence,
-        ConsentAsking::Terminal => true,
-    };
-    key.is_some_and(|key| sealed_under(key, consent))
-        && taken
-        && profile_now(state, &consent.profile_id)
-            .is_ok_and(|(destination, pin)| consent.holds_for(&destination, &pin))
+    lapse(state, key, consent).is_none()
 }
 
-/// Consent at a terminal, on Linux and Windows: the host the person typed
+/// Why this backend doesn't honour `consent` now, or `None` when it does:
+/// - `unconfirmed`: it isn't sealed under the key now, or there is none;
+/// - `terminal`: a terminal gave it, and this backend asks at the prompt;
+/// - `moved`: the profile points elsewhere, pins another host key, or is
+///   gone.
+pub(crate) fn lapse(
+    state: &ServiceState,
+    key: Option<&Key>,
+    consent: &ClientLinkConsentV1,
+) -> Option<&'static str> {
+    if !key.is_some_and(|key| sealed_under(key, consent)) {
+        return Some("unconfirmed");
+    }
+    if matches!(state.consent_asking, ConsentAsking::Presence(_))
+        && consent.granted_via != ClientLinkGrantedViaV1::Presence
+    {
+        return Some("terminal");
+    }
+    let pointed = profile_now(state, &consent.profile_id)
+        .is_ok_and(|(destination, pin)| consent.holds_for(&destination, &pin));
+    (!pointed).then_some("moved")
+}
+
+/// Whether this backend honours `relay` now: sealed under `key`, given in a
+/// way it takes, each profile still pointing where it did and pinning what
+/// it did, and each profile's own consent, among `consents`, honoured too.
+pub(crate) fn honours_relay(
+    state: &ServiceState,
+    key: Option<&Key>,
+    relay: &ClientLinkRelayConsentV1,
+    consents: &[ClientLinkConsentV1],
+) -> bool {
+    let taken = match state.consent_asking {
+        ConsentAsking::Presence(_) => relay.granted_via == ClientLinkGrantedViaV1::Presence,
+        ConsentAsking::Terminal => true,
+    };
+    let end_holds = |end: &ClientLinkRelayEndV1| {
+        profile_now(state, &end.profile_id)
+            .is_ok_and(|(destination, pin)| end.holds_for(&destination, &pin))
+            && consents
+                .iter()
+                .any(|consent| consent.profile_id == end.profile_id && honours(state, key, consent))
+    };
+    key.is_some_and(|key| sealed_under(key, relay))
+        && taken
+        && end_holds(&relay.from)
+        && end_holds(&relay.to)
+}
+
+/// Consent at a terminal, on Linux: the host the person typed
 /// must be the profile's. A Mac takes consent only at its prompt.
 async fn put(
     state: &ServiceState,
@@ -785,10 +992,31 @@ async fn read_key(keys: &ConsentKeys) -> Result<Option<Key>, BackendDispatchErro
         .map_err(|_| key_unavailable(keys.place()))
 }
 
+/// Every consent and every relay consent: one set, which the consent key
+/// seals as a whole.
+#[derive(Default)]
+struct ConsentSet {
+    consents: Vec<ClientLinkConsentV1>,
+    relays: Vec<ClientLinkRelayConsentV1>,
+}
+
+impl ConsentSet {
+    /// Leaves out every relay that lacks the consent of one of its two
+    /// profiles: a relay holds only beside them, so withdrawing either ends
+    /// it, and giving that consent again doesn't bring it back.
+    fn drop_unpaired_relays(&mut self) {
+        let consents = &self.consents;
+        let given = |profile: &str| consents.iter().any(|consent| consent.profile_id == profile);
+        self.relays
+            .retain(|relay| given(&relay.from.profile_id) && given(&relay.to.profile_id));
+    }
+}
+
 /// Changes the consents, and returns them with the key they are sealed
-/// under. It keeps the consents sealed under the key now, of profiles the
-/// catalog still has, applies `change`, and seals the result under a new
-/// key. The new key takes the old one's place first, only if the old one is
+/// under. It keeps the consents and relay consents sealed under the key
+/// now, of profiles the catalog still has, applies `change`, drops each
+/// relay that lacks one of its profiles' consents, and seals the result
+/// under a new key. The new key takes the old one's place first, only if the old one is
 /// still the one read; then the rows are kept, and a retired key is
 /// reinstated. An interruption anywhere leaves nothing holding: the old key
 /// never verifies anything again, so a row saved from before the change and
@@ -797,7 +1025,7 @@ async fn change_consents(
     store: &SqliteDomainStore,
     home: &Path,
     keys: &ConsentKeys,
-    change: impl FnOnce(&mut Vec<ClientLinkConsentV1>),
+    change: impl FnOnce(&mut ConsentSet),
 ) -> Result<Change, Changed> {
     let _one = CHANGES.lock().await;
     let stored = on_the_key(keys, ConsentKeys::stored, Err(KeyError::Unavailable))
@@ -808,30 +1036,44 @@ async fn change_consents(
         .client_link_consents()
         .await
         .map_err(|error| Changed::Failed(WIRE.store_error(error)))?;
+    let relay_rows = store
+        .client_link_relay_consents()
+        .await
+        .map_err(|error| Changed::Failed(WIRE.store_error(error)))?;
     let rows_for: Vec<String> = rows
         .iter()
         .map(|consent| consent.profile_id.clone())
         .collect();
-    let mut consents: Vec<ClientLinkConsentV1> = match stored.filter(|_| !retired) {
-        Some(key) => rows
-            .into_iter()
-            .filter(|consent| sealed_under(&key, consent))
-            .collect(),
-        None => Vec::new(),
+    let mut set = match stored.filter(|_| !retired) {
+        Some(key) => ConsentSet {
+            consents: rows
+                .into_iter()
+                .filter(|consent| sealed_under(&key, consent))
+                .collect(),
+            relays: relay_rows
+                .into_iter()
+                .filter(|relay| sealed_under(&key, relay))
+                .collect(),
+        },
+        None => ConsentSet::default(),
     };
     if let Ok(catalog) = read_catalog(home) {
-        consents.retain(|consent| {
+        set.consents.retain(|consent| {
             catalog
                 .profiles
                 .iter()
                 .any(|profile| profile.id == consent.profile_id)
         });
     }
-    let held: Vec<String> = consents
+    set.drop_unpaired_relays();
+    let held: Vec<String> = set
+        .consents
         .iter()
         .map(|consent| consent.profile_id.clone())
         .collect();
-    change(&mut consents);
+    change(&mut set);
+    set.drop_unpaired_relays();
+    let ConsentSet { consents, relays } = set;
     // Every profile whose row stops standing for a consent that held, by
     // this change or before it, has its recorded Runs forgotten with it: a
     // consent given again starts from none.
@@ -854,6 +1096,13 @@ async fn change_consents(
             ..consent
         })
         .collect();
+    let sealed_relays: Vec<_> = relays
+        .into_iter()
+        .map(|relay| ClientLinkRelayConsentV1 {
+            mac: seal(&next, &relay),
+            ..relay
+        })
+        .collect();
     let swapped = on_the_key(
         keys,
         move |keys| keys.swap(stored.as_ref(), &next),
@@ -864,7 +1113,7 @@ async fn change_consents(
         Err(SwapError::Untouched) => return Err(Changed::KeyUnavailable),
         Err(SwapError::Gone) => false,
         Ok(()) => store
-            .replace_client_link_consents(&sealed, &withdrawn)
+            .replace_client_link_consents(&sealed, &sealed_relays, &withdrawn)
             .await
             .is_ok(),
     };
@@ -883,15 +1132,18 @@ async fn change_consents(
     }
     Ok(Change {
         consents: sealed,
+        relays: sealed_relays,
         key: next,
         ended_retirement: retired,
     })
 }
 
-/// A change made: the consents now, the key they are sealed under, and
-/// whether it ended a retirement, which dropped every consent from before.
+/// A change made: the consents and relay consents now, the key they are
+/// sealed under, and whether it ended a retirement, which dropped every
+/// consent from before.
 struct Change {
     consents: Vec<ClientLinkConsentV1>,
+    relays: Vec<ClientLinkRelayConsentV1>,
     key: Key,
     ended_retirement: bool,
 }
@@ -904,9 +1156,9 @@ async fn record(
     consent: ClientLinkConsentV1,
 ) -> Result<Recorded, Changed> {
     let profile_id = consent.profile_id.clone();
-    let change = change_consents(store, home, keys, |consents| {
-        consents.retain(|kept| kept.profile_id != profile_id);
-        consents.push(consent);
+    let change = change_consents(store, home, keys, |set| {
+        set.consents.retain(|kept| kept.profile_id != profile_id);
+        set.consents.push(consent);
     })
     .await?;
     let others_dropped = change.ended_retirement;
@@ -915,7 +1167,7 @@ async fn record(
         .into_iter()
         .find(|kept| kept.profile_id == profile_id)
         .map(|consent| Recorded {
-            consent,
+            kept: Asked::Consent(consent),
             others_dropped,
         })
         .ok_or_else(|| {
@@ -927,6 +1179,112 @@ async fn record(
         })
 }
 
+/// Keeps `relay` in place of any earlier one for its pair. It is kept only
+/// beside both its profiles' consents.
+async fn record_relay(
+    store: &SqliteDomainStore,
+    home: &Path,
+    keys: &ConsentKeys,
+    relay: ClientLinkRelayConsentV1,
+) -> Result<Recorded, Changed> {
+    let (from, to) = (relay.from.profile_id.clone(), relay.to.profile_id.clone());
+    let change = change_consents(store, home, keys, |set| {
+        set.relays.retain(|kept| !kept.is_pair(&from, &to));
+        set.relays.push(relay);
+    })
+    .await?;
+    let others_dropped = change.ended_retirement;
+    change
+        .relays
+        .into_iter()
+        .find(|kept| kept.is_pair(&from, &to))
+        .map(|relay| Recorded {
+            kept: Asked::Relay(relay),
+            others_dropped,
+        })
+        .ok_or_else(|| {
+            // A profile's consent was withdrawn while the person answered.
+            Changed::Failed(relay_needs_consents())
+        })
+}
+
+fn relay_needs_consents() -> BackendDispatchError {
+    BackendDispatchError::terminal("client_link_relay_needs_consents").with_message(
+        "a relay holds only while messages from both backends are on: give consent for each \
+         first",
+    )
+}
+
+/// Both ends of a relay as their profiles stand now. Each must be an SSH
+/// profile whose own consent this backend honours now.
+async fn relay_ends_now(
+    state: &ServiceState,
+    from: &str,
+    to: &str,
+) -> Result<(ClientLinkRelayEndV1, ClientLinkRelayEndV1), BackendDispatchError> {
+    let end = |profile_id: &str| {
+        profile_now(state, profile_id).map(|(destination, host_key_pin)| ClientLinkRelayEndV1 {
+            profile_id: profile_id.to_owned(),
+            destination,
+            host_key_pin,
+        })
+    };
+    let ends = (end(from)?, end(to)?);
+    if ends.0.reaches_the_backend_of(&ends.1) {
+        return Err(
+            BackendDispatchError::terminal("client_link_relay_same_backend").with_message(
+                "the two profiles reach one backend: a relay goes from one backend to another",
+            ),
+        );
+    }
+    let holding = try_holding_consents(state)
+        .await
+        .map_err(|()| key_unavailable(state.consent_keys.place()))?;
+    let holds = |profile: &str| holding.iter().any(|consent| consent.profile_id == profile);
+    if !(holds(from) && holds(to)) {
+        return Err(relay_needs_consents());
+    }
+    Ok(ends)
+}
+
+/// A relay consent at a terminal, on Linux: the host the person
+/// typed must be that of `to`, the backend written into. A Mac takes consent
+/// only at its prompt.
+async fn put_relay(
+    state: &ServiceState,
+    request: ClientLinkRelayPutV1,
+) -> Result<Value, BackendDispatchError> {
+    request
+        .validate()
+        .map_err(|error| WIRE.store_error(error))?;
+    if !matches!(state.consent_asking, ConsentAsking::Terminal) {
+        return Err(WIRE.request_invalid());
+    }
+    let (from, to) =
+        relay_ends_now(state, &request.from_profile_id, &request.to_profile_id).await?;
+    if request.typed_host.as_deref() != Some(to.destination.host.as_str()) {
+        return Err(
+            BackendDispatchError::terminal("client_link_consent_host_mismatch").with_message(
+                "the host typed is not the one the profile messages would be relayed to points at",
+            ),
+        );
+    }
+    let relay = ClientLinkRelayConsentV1 {
+        schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
+        consent_id: random_id()?,
+        from,
+        to,
+        granted_via: ClientLinkGrantedViaV1::Terminal,
+        granted_at_ms: clock()?,
+        mac: String::new(),
+    };
+    state.client_links.close_gates(None).await;
+    let recorded = record_relay(&state.store, &state.home, &state.consent_keys, relay).await;
+    state.client_links.consents_changed();
+    let recorded = recorded.map_err(|error| error.into_error(&state.consent_keys))?;
+    Ok(recorded.encode())
+}
+
 /// What a withdrawal did: whether there was a consent, and whether the
 /// others stopped holding with it.
 struct Withdrawn {
@@ -934,41 +1292,79 @@ struct Withdrawn {
     others_stopped: bool,
 }
 
-/// Withdraws the consent for `profile_id`, from anywhere. Without a usable
+/// What a withdrawal takes back: a profile's consent, with every relay to
+/// or from it, or one relay's.
+#[derive(Clone, Copy)]
+enum Withdrawal<'a> {
+    Profile(&'a str),
+    Relay { from: &'a str, to: &'a str },
+}
+
+impl Withdrawal<'_> {
+    /// Whether the store has a row for it now.
+    async fn had(self, store: &SqliteDomainStore) -> Result<bool, BackendDispatchError> {
+        Ok(match self {
+            Self::Profile(profile_id) => store
+                .client_link_consents()
+                .await
+                .map_err(|error| WIRE.store_error(error))?
+                .iter()
+                .any(|consent| consent.profile_id == profile_id),
+            Self::Relay { from, to } => store
+                .client_link_relay_consents()
+                .await
+                .map_err(|error| WIRE.store_error(error))?
+                .iter()
+                .any(|relay| relay.is_pair(from, to)),
+        })
+    }
+
+    fn take_from(self, set: &mut ConsentSet) {
+        match self {
+            Self::Profile(profile_id) => set
+                .consents
+                .retain(|consent| consent.profile_id != profile_id),
+            Self::Relay { from, to } => set.relays.retain(|relay| !relay.is_pair(from, to)),
+        }
+    }
+
+    /// Takes its row out alone, whatever the others hold.
+    async fn remove_row(self, store: &SqliteDomainStore) {
+        let _ = match self {
+            Self::Profile(profile_id) => store.remove_client_link_consent(profile_id).await,
+            Self::Relay { from, to } => store.remove_client_link_relay_consent(from, to).await,
+        };
+    }
+}
+
+/// Withdraws a consent or a relay consent, from anywhere. Without a usable
 /// key, the key is retired first, so that no consent holds until the next
 /// change replaces it and a saved copy of this one can't come back. Once it
 /// is retired the withdrawal holds, and every other consent has stopped,
 /// whatever becomes of the row, which is taken out on its own.
 async fn withdraw(
     state: &ServiceState,
-    profile_id: &str,
+    what: Withdrawal<'_>,
 ) -> Result<Withdrawn, BackendDispatchError> {
-    // Once this returns, nothing is being delivered under the consent, and
-    // nothing will be.
-    state.client_links.close_gates(Some(&[profile_id])).await;
-    let had = state
-        .store
-        .client_link_consents()
-        .await
-        .map_err(|error| WIRE.store_error(error))?
-        .iter()
-        .any(|consent| consent.profile_id == profile_id);
+    if let Withdrawal::Profile(profile_id) = what {
+        // Once this returns, nothing is being delivered under the consent,
+        // and nothing will be. Nothing is delivered under a relay consent
+        // yet.
+        state.client_links.close_gates(Some(&[profile_id])).await;
+    }
+    let had = what.had(&state.store).await?;
     let keys = &state.consent_keys;
     let stopped = Withdrawn {
         removed: had,
         others_stopped: true,
     };
-    match change_consents(&state.store, &state.home, keys, |consents| {
-        consents.retain(|consent| consent.profile_id != profile_id);
-    })
-    .await
-    {
+    match change_consents(&state.store, &state.home, keys, |set| what.take_from(set)).await {
         Ok(change) => Ok(Withdrawn {
             removed: had,
             others_stopped: change.ended_retirement,
         }),
         Err(Changed::Dropped) => {
-            let _ = state.store.remove_client_link_consent(profile_id).await;
+            what.remove_row(&state.store).await;
             Ok(stopped)
         }
         Err(Changed::KeyUnavailable) => {
@@ -980,17 +1376,45 @@ async fn withdraw(
             if !retired {
                 return Err(key_unavailable(keys.place()));
             }
-            let _ = state.store.remove_client_link_consent(profile_id).await;
+            what.remove_row(&state.store).await;
             Ok(stopped)
         }
         Err(Changed::Failed(error)) => Err(error),
     }
 }
 
-/// The MAC of `consent`'s fields under `key`, in hex.
-fn seal(key: &Key, consent: &ClientLinkConsentV1) -> String {
+/// A record the consent key seals: a profile's consent or a relay's.
+trait Sealed {
+    /// The bytes its MAC covers, with a label of the record's kind.
+    fn sealed_fields(&self) -> Vec<u8>;
+    /// Its MAC, in hex.
+    fn mac(&self) -> &str;
+}
+
+impl Sealed for ClientLinkConsentV1 {
+    fn sealed_fields(&self) -> Vec<u8> {
+        ClientLinkConsentV1::sealed_fields(self)
+    }
+
+    fn mac(&self) -> &str {
+        &self.mac
+    }
+}
+
+impl Sealed for ClientLinkRelayConsentV1 {
+    fn sealed_fields(&self) -> Vec<u8> {
+        ClientLinkRelayConsentV1::sealed_fields(self)
+    }
+
+    fn mac(&self) -> &str {
+        &self.mac
+    }
+}
+
+/// The MAC of `record`'s fields under `key`, in hex.
+fn seal(key: &Key, record: &impl Sealed) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
-    mac.update(&consent.sealed_fields());
+    mac.update(&record.sealed_fields());
     let mut sealed = String::with_capacity(64);
     for byte in mac.finalize().into_bytes() {
         let _ = write!(sealed, "{byte:02x}");
@@ -998,14 +1422,14 @@ fn seal(key: &Key, consent: &ClientLinkConsentV1) -> String {
     sealed
 }
 
-/// Whether `consent` carries the MAC of its fields under `key`, compared in
+/// Whether `record` carries the MAC of its fields under `key`, compared in
 /// constant time.
-fn sealed_under(key: &Key, consent: &ClientLinkConsentV1) -> bool {
-    let Some(given) = hex_bytes(&consent.mac) else {
+fn sealed_under(key: &Key, record: &impl Sealed) -> bool {
+    let Some(given) = hex_bytes(record.mac()) else {
         return false;
     };
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
-    mac.update(&consent.sealed_fields());
+    mac.update(&record.sealed_fields());
     mac.verify_slice(&given).is_ok()
 }
 
@@ -1040,17 +1464,26 @@ fn refused(error: PresenceError) -> BackendDispatchError {
 /// Every consent, after forgetting those of removed profiles, which takes a
 /// change, with the key to check them under: what every reader of consents
 /// reads.
-async fn consents(
-    state: &ServiceState,
-) -> Result<(Vec<ClientLinkConsentV1>, Option<Key>), BackendDispatchError> {
+async fn consents(state: &ServiceState) -> Result<(ConsentSet, Option<Key>), BackendDispatchError> {
     let key = read_key(&state.consent_keys).await.ok().flatten();
     let rows = state
         .store
         .client_link_consents()
         .await
         .map_err(|error| WIRE.store_error(error))?;
+    let relays = state
+        .store
+        .client_link_relay_consents()
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
     let Ok(catalog) = read_catalog(&state.home) else {
-        return Ok((rows, key));
+        return Ok((
+            ConsentSet {
+                consents: rows,
+                relays,
+            },
+            key,
+        ));
     };
     let removed = |consent: &ClientLinkConsentV1| {
         !catalog
@@ -1059,13 +1492,25 @@ async fn consents(
             .any(|profile| profile.id == consent.profile_id)
     };
     if key.is_none() || !rows.iter().any(removed) {
-        return Ok((rows, key));
+        return Ok((
+            ConsentSet {
+                consents: rows,
+                relays,
+            },
+            key,
+        ));
     }
     let change = change_consents(&state.store, &state.home, &state.consent_keys, |_| {})
         .await
         .map_err(|error| error.into_error(&state.consent_keys))?;
     state.client_links.consents_changed();
-    Ok((change.consents, Some(change.key)))
+    Ok((
+        ConsentSet {
+            consents: change.consents,
+            relays: change.relays,
+        },
+        Some(change.key),
+    ))
 }
 
 /// The consents that hold now, read without changing anything: what the
@@ -1243,7 +1688,23 @@ mod tests {
         for (language, copy) in &phrases {
             let mut keys: Vec<_> = copy.as_object().unwrap().keys().cloned().collect();
             keys.sort();
-            assert_eq!(keys, ["allow_any", "allow_introduced"], "{language}");
+            assert_eq!(
+                keys,
+                ["allow_any", "allow_introduced", "allow_relay"],
+                "{language}"
+            );
+            let relay = copy["allow_relay"].as_str().unwrap();
+            for place in [
+                "{from_host}",
+                "{from_port}",
+                "{from_user}",
+                "{to_host}",
+                "{to_port}",
+                "{to_user}",
+                "{code}",
+            ] {
+                assert_eq!(relay.matches(place).count(), 1, "{language} relay {place}");
+            }
             let mut shown = Vec::new();
             for (scope, key) in [
                 (ClientLinkScopeV1::Introduced, "allow_introduced"),
@@ -1275,6 +1736,65 @@ mod tests {
             }
             assert_ne!(shown[0], shown[1], "{language}");
         }
+    }
+
+    /// A relay's prompt names both servers, the way messages go, and the
+    /// code. Words that can't be shown whole, even in the computer's
+    /// language alone, aren't shown: the code comes last and would be cut.
+    #[test]
+    fn a_relays_prompt_names_both_servers_whole_or_not_at_all() {
+        let gpu = ClientLinkDestinationV1 {
+            host: "gpu.example.test".into(),
+            port: 22,
+            user: "dev".into(),
+            ..destination()
+        };
+        assert_eq!(
+            relay_prompt_words(&destination(), &gpu, "4821", &Languages::default()).as_deref(),
+            Some(
+                "allow messages from agents on the server build.example.test (port 2222, user runner) to reach agents on the server gpu.example.test (port 22, user dev) through this Mac (code 4821)"
+            )
+        );
+        let longest = ClientLinkDestinationV1 {
+            host: "h".repeat(253),
+            user: "u".repeat(64),
+            port: 65_535,
+            ..destination()
+        };
+        for language in ["en", "es", "fr", "ja", "ko", "pt", "zh"] {
+            let languages = Languages {
+                computer: Some(language.into()),
+                account: None,
+            };
+            assert_eq!(
+                relay_prompt_words(&longest, &longest, "4821", &languages),
+                None,
+                "{language}"
+            );
+            let words = relay_prompt_words(&destination(), &gpu, "4821", &languages).unwrap();
+            assert!(
+                words.ends_with("4821)") || words.ends_with("4821）"),
+                "{language}"
+            );
+        }
+        // Too long in the account's language, not in the computer's: the
+        // computer's alone.
+        let long = |host: char| ClientLinkDestinationV1 {
+            host: host.to_string().repeat(170),
+            ..gpu.clone()
+        };
+        let words = relay_prompt_words(
+            &long('h'),
+            &long('g'),
+            "4821",
+            &Languages {
+                computer: Some("en".into()),
+                account: Some("es".into()),
+            },
+        )
+        .unwrap();
+        assert!(words.starts_with("allow messages") && words.ends_with("(code 4821)"));
+        assert!(!words.contains("permitir"));
     }
 
     /// The system cuts a prompt's reason at 512 UTF-16 units: in every pair

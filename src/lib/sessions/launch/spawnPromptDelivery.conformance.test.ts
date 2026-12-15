@@ -73,6 +73,34 @@ describe("host-atomic prompt delivery", () => {
 		]);
 	});
 
+	it("journals a prompt the Host holds as delivered and never sends it again", async () => {
+		const held = { terminalEpoch: "terminal-1", recordId: "9", held: true as const };
+		const record: unknown[] = [];
+		await executePromptDelivery(
+			"ship it",
+			tools(receipt(), record),
+			async () => ({ state: "held", receipt: held }),
+		);
+		const succeeded = {
+			deliveryContract: PROMPT_DELIVERY_CONTRACT,
+			...identity,
+			receipt: held,
+		};
+		expect(record[record.length - 1]).toEqual({ succeeded });
+
+		const write = vi.fn();
+		const resumed: unknown[] = [];
+		await executePromptDelivery(
+			"ship it",
+			tools(
+				receipt({ step: "prompt_delivery", status: "ok", detail: succeeded }),
+				resumed,
+			),
+			write,
+		);
+		expect(write).not.toHaveBeenCalled();
+	});
+
 	it("does not journal a receipt for a definite Host refusal", async () => {
 		const record: unknown[] = [];
 		await expect(

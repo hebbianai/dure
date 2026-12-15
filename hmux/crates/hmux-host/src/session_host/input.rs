@@ -332,6 +332,46 @@ impl SessionHost {
         Ok(replay.agent_prompt_admission(target))
     }
 
+    /// Holds a fresh brief for the agent's start; see
+    /// `TerminalReplay::hold_fresh_prompt`.
+    pub fn hold_fresh_prompt(
+        &mut self,
+        expected_fence: &SessionFence,
+        key: crate::terminal_replay::AgentPromptKey,
+    ) -> Result<crate::terminal_replay::FreshPromptHold, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.hold_fresh_prompt(key))
+    }
+
+    /// Lets the held fresh brief go. A Host whose provider epoch ended holds
+    /// nothing any more.
+    pub fn release_fresh_prompt(&mut self) {
+        if let ProviderEpoch::Running { replay, .. } = &mut self.current {
+            replay.release_fresh_prompt();
+        }
+    }
+
+    /// Whether a fresh brief can no longer be admitted in this epoch; see
+    /// `TerminalReplay::fresh_prompt_attempt_over`. An ended or replaced
+    /// epoch ends it too.
+    #[must_use]
+    pub fn fresh_prompt_attempt_over(
+        &self,
+        expected_fence: &SessionFence,
+        target: &crate::terminal_replay::AgentPromptTarget,
+    ) -> bool {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return true;
+        };
+        expected_fence.ensure_matches(replay.fence()).is_err()
+            || replay.fresh_prompt_attempt_over(target)
+    }
+
     /// Rechecks one agent prompt under the caller's serialized PTY mutation
     /// lock without changing Host state. The written prefix commits all input
     /// effects after the writer returns.

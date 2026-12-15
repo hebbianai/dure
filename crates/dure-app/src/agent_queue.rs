@@ -20,8 +20,9 @@ pub enum AgentQueuedTurnStateV1 {
 pub struct AgentQueuedTurnRecordV1 {
     /// Admission input. Dispatch binds the same conversation's current
     /// runtime in the existing turn-effect transaction, retaining this
-    /// receipt. Only its text changes while it waits, and only for input
-    /// Dure writes itself (`revise_queued_agent_turn`).
+    /// receipt. Dure's notice says what its children's records hold: read
+    /// while it waits, and written so when a turn takes it or it is
+    /// withdrawn.
     pub intent: AgentStartTurnIntentV1,
     pub state: AgentQueuedTurnStateV1,
     pub timeline_cursor: AgentTimelineCursorV1,
@@ -33,6 +34,10 @@ pub struct AgentCancelQueuedTurnV1 {
     pub schema_version: u16,
     pub interaction_session_id: AgentInteractionSessionIdV1,
     pub client_message_id: AgentClientMessageIdV1,
+    /// For Dure's waiting notice: the revision the person saw. A notice that
+    /// changed since is not withdrawn (`agent_conversation.read.v8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,6 +46,9 @@ pub struct AgentQueuedInputV1 {
     pub client_message_id: AgentClientMessageIdV1,
     pub sequence: i64,
     pub preview: String,
+    /// Dure's notice this input is, in `agent_conversation.read.v8`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<crate::AgentNoticeV1>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -49,6 +57,18 @@ pub struct AgentQueuedInputPageV1 {
     pub interaction_session_id: AgentInteractionSessionIdV1,
     pub inputs: Vec<AgentQueuedInputV1>,
     pub next_after: Option<i64>,
+}
+
+impl AgentQueuedInputPageV1 {
+    /// The page as a reader before typed notices reads it: Dure's notice is
+    /// an input like any other, its text the preview.
+    #[must_use]
+    pub fn into_v7(mut self) -> Self {
+        for input in &mut self.inputs {
+            input.notice = None;
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,16 +111,6 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         &'a self,
         request: &'a AgentCancelQueuedTurnV1,
         canceled_at_ms: i64,
-    ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
-
-    /// Gives input that still waits in the queue new text, keeping its
-    /// place and IDs. Returns its record: revised while it waits, or as it
-    /// stands once a turn took it or it was withdrawn.
-    fn revise_queued_agent_turn<'a>(
-        &'a self,
-        session: &'a AgentInteractionSessionIdV1,
-        message: &'a AgentClientMessageIdV1,
-        input: &'a str,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
 
     fn read_queued_agent_turns<'a>(

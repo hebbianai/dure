@@ -1,0 +1,85 @@
+name: Control plane macOS artifact
+
+# A debug build of dure-control-plane for macOS from one exact commit, for
+# native QA on a Mac without room to build it (#1925). A maintainer dispatches
+# it on the branch whose head is the commit, with that commit's full SHA:
+#   gh workflow run control-plane-macos-artifact.yml --ref <branch> -f sha=<sha>
+# and downloads the binary, which is kept for one day. The commit's build
+# scripts run with this job's Actions runtime token, so the run builds only the
+# commit it was dispatched at, in its own ref's cache scope: a branch's build
+# can write only that branch's caches, never main's. It reads no secret and
+# restores and saves no cache itself (scripts/control-plane-artifact-commit.mjs).
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The full 40-character SHA of the commit at the head of the branch this run is dispatched on
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  commit:
+    name: Check the commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Accept only the full SHA this run was dispatched at
+        id: commit
+        env:
+          SHA: ${{ inputs.sha }}
+        run: node scripts/control-plane-artifact-commit.mjs
+
+  macos-turn:
+    name: Hosted macOS turn
+    needs: commit
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read # the urgent label
+    uses: ./.github/workflows/hosted-macos-turn.yml
+
+  build:
+    name: Build dure-control-plane
+    needs: [commit, macos-turn]
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.commit.outputs.sha }}
+          persist-credentials: false
+      - name: Require the checked commit
+        env:
+          SHA: ${{ needs.commit.outputs.sha }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
+            echo "::error::The checkout is not the commit that was checked."
+            exit 1
+          fi
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - name: Build dure-control-plane
+        run: cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dure-control-plane-macos-${{ needs.commit.outputs.sha }}
+          path: crates/dure-app/target/debug/dure-control-plane
+          if-no-files-found: error
+          retention-days: 1

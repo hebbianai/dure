@@ -1411,7 +1411,10 @@ const completed = applied ? [
     evidence: {
       stage: "runtime_launch",
       session,
-      ...(startupGate ? { startup_gate: { kind: startupGate, launch_prompt_carried: true } } : {})
+      // A gate met only after a typed prompt is named by the prompt delivery.
+      ...(startupGate && !process.env.DURE_AGENT_SPAWN_FIXTURE_GATE_AFTER_PROMPT
+        ? { startup_gate: { kind: startupGate, launch_prompt_carried: true } }
+        : {})
     }
   },
   ...(plan.request.promptDigest === null || promptUncertain ? [] : [{
@@ -2889,6 +2892,36 @@ describe("dure run and spawn CLI", () => {
     expect(text.stdout).toContain("state\tprompt_delivery_uncertain");
     expect(text.stdout).toContain("startup_gate\tlogin");
     expect(text.stdout).toContain("detail\tCodex is showing its sign-in screen");
+  });
+
+  it("names the login gate a typed brief met after the launch", async () => {
+    // #865: Claude takes its typed brief, then ends that turn at sign-in, so
+    // only the prompt delivery records the gate.
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const client = await installClientControlFixture(root);
+    try {
+      const result = await runCliAsync(
+        root,
+        ["run", prompt, "--project", "dure", "--provider", "codex", "--idempotency-key",
+          "run-login-after-prompt-1", "--backend", "remote-a", "--json"],
+        {
+          DURE_AGENT_SPAWN_FIXTURE_APPLY_STATE: "prompt_delivery_uncertain",
+          DURE_AGENT_SPAWN_FIXTURE_STARTUP_GATE: "login",
+          DURE_AGENT_SPAWN_FIXTURE_GATE_AFTER_PROMPT: "1",
+          DURE_AGENT_SPAWN_LOG: remote.log,
+          HMUX_SESSION_ID: "source-session",
+          HMUX_WORKSPACE_ID: "source-workspace",
+          PATH: `${remote.bin}:${process.env.PATH}`,
+        },
+      );
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
+      const report = JSON.parse(result.stdout);
+      expect(report.receipt.completed[1].evidence.startup_gate).toBeUndefined();
+      expect(report.summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "login" });
+    } finally {
+      await client.close();
+    }
   });
 
   it("reports a pane failure without replaying the succeeded Run", async () => {

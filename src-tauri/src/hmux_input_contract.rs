@@ -3,9 +3,9 @@ use std::time::Duration;
 use dure_app::{AgentProviderPromptTargetV1, ProviderIdV1};
 use dure_provider_adapter::native_provider_prompt_target;
 use hmux_client::{
-    ClientError, SessionFence, SessionSelector, TerminalAgentPromptError,
-    TerminalAgentPromptReceipt, TerminalCommandInputError, TerminalCommandInputReceipt,
-    TerminalSurfaceAttachment,
+    ClientError, FreshAgentPromptDelivery, SessionFence, SessionSelector,
+    TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
+    TerminalCommandInputReceipt, TerminalSurfaceAttachment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,9 +65,15 @@ pub(crate) struct HmuxCommandInputReceipt {
 pub(crate) struct HmuxInitialAgentPromptReceipt {
     terminal_epoch: String,
     record_id: String,
-    input_baseline_output_sequence: String,
+    /// Absent exactly when the prompt is `held`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_baseline_output_sequence: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     initial_agent_runtime_revision: Option<String>,
+    /// The agent was not ready within the wait: the Host holds the prompt
+    /// and types it once the agent can take it. It must not be sent again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -225,10 +231,26 @@ pub(crate) fn project_agent_prompt_receipt(
     HmuxInitialAgentPromptReceipt {
         terminal_epoch: receipt.terminal_epoch().to_string(),
         record_id: receipt.input().in_reply_to_record_id.to_string(),
-        input_baseline_output_sequence: receipt.input_baseline_output_sequence().to_string(),
+        input_baseline_output_sequence: Some(receipt.input_baseline_output_sequence().to_string()),
         initial_agent_runtime_revision: receipt
             .admitted_agent_runtime_revision()
             .map(|revision| revision.to_string()),
+        held: false,
+    }
+}
+
+fn project_fresh_agent_prompt_delivery(
+    delivery: &FreshAgentPromptDelivery,
+) -> HmuxInitialAgentPromptReceipt {
+    match delivery {
+        FreshAgentPromptDelivery::Written(receipt) => project_agent_prompt_receipt(receipt),
+        FreshAgentPromptDelivery::Held(held) => HmuxInitialAgentPromptReceipt {
+            terminal_epoch: held.terminal_epoch().to_string(),
+            record_id: held.record_id().to_string(),
+            input_baseline_output_sequence: None,
+            initial_agent_runtime_revision: None,
+            held: true,
+        },
     }
 }
 
@@ -239,27 +261,30 @@ fn provider_fresh_prompt_target(provider_id: &str) -> AgentProviderPromptTargetV
         .unwrap_or_default()
 }
 
+/// Types a fresh agent's first prompt. A provider that reports its own start
+/// may leave it with the Host when it is not ready within the wait (`held`):
+/// behind a dialog or before it reports itself ready. A Host that predates the
+/// hold refuses it as not written instead.
 pub(crate) fn send_fresh_agent_prompt(
     surface: &mut TerminalSurfaceAttachment,
     provider_id: &str,
     prompt: String,
     timeout: Duration,
 ) -> Result<HmuxInitialAgentPromptReceipt, HmuxInputFailure> {
-    let receipt = match provider_fresh_prompt_target(provider_id) {
+    let delivery = match provider_fresh_prompt_target(provider_id) {
         AgentProviderPromptTargetV1::ProviderEvent => {
-            surface.send_fresh_agent_prompt_confirmed(prompt, timeout)
+            surface.send_or_hold_fresh_agent_prompt_confirmed(prompt, timeout)
         }
-        AgentProviderPromptTargetV1::ProcessObserved
-        | AgentProviderPromptTargetV1::LaunchArgument => {
-            // LaunchArgument is the preferred managed-create path. This
-            // endpoint remains the explicit fallback when that create receipt
-            // says the launch did not accept the prompt (old backend, custom
-            // command, or bounded argv overflow).
-            surface.send_process_observed_fresh_agent_prompt_confirmed(prompt, timeout)
-        }
+        // LaunchArgument is the preferred managed-create path. This endpoint
+        // remains the explicit fallback when that create receipt says the
+        // launch did not accept the prompt (old backend, custom command, or
+        // bounded argv overflow).
+        AgentProviderPromptTargetV1::LaunchArgument => surface
+            .send_process_observed_fresh_agent_prompt_confirmed(prompt, timeout)
+            .map(FreshAgentPromptDelivery::Written),
     }
     .map_err(HmuxInputFailure::from_agent_prompt)?;
-    Ok(project_agent_prompt_receipt(&receipt))
+    Ok(project_fresh_agent_prompt_delivery(&delivery))
 }
 
 #[cfg(test)]
@@ -268,13 +293,11 @@ mod tests {
 
     #[test]
     fn provider_adapter_is_the_only_fresh_prompt_target_authority() {
-        for provider_id in ["codex", "claude"] {
-            assert_eq!(
-                provider_fresh_prompt_target(provider_id),
-                AgentProviderPromptTargetV1::LaunchArgument
-            );
-        }
-        for provider_id in ["kimi", "unknown"] {
+        assert_eq!(
+            provider_fresh_prompt_target("codex"),
+            AgentProviderPromptTargetV1::LaunchArgument
+        );
+        for provider_id in ["claude", "kimi", "unknown"] {
             assert_eq!(
                 provider_fresh_prompt_target(provider_id),
                 AgentProviderPromptTargetV1::ProviderEvent
@@ -360,8 +383,9 @@ mod tests {
         let receipt = HmuxInitialAgentPromptReceipt {
             terminal_epoch: "terminal-1".into(),
             record_id: "9".into(),
-            input_baseline_output_sequence: "12".into(),
+            input_baseline_output_sequence: Some("12".into()),
             initial_agent_runtime_revision: Some("3".into()),
+            held: false,
         };
         assert_eq!(
             serde_json::to_value(receipt).unwrap(),
@@ -376,8 +400,9 @@ mod tests {
         let legacy = HmuxInitialAgentPromptReceipt {
             terminal_epoch: "terminal-1".into(),
             record_id: "10".into(),
-            input_baseline_output_sequence: "12".into(),
+            input_baseline_output_sequence: Some("12".into()),
             initial_agent_runtime_revision: None,
+            held: false,
         };
         assert_eq!(
             serde_json::to_value(legacy).unwrap(),
@@ -385,6 +410,23 @@ mod tests {
                 "terminalEpoch": "terminal-1",
                 "recordId": "10",
                 "inputBaselineOutputSequence": "12"
+            })
+        );
+
+        // A prompt the Host holds for the agent's start claims no write.
+        let held = HmuxInitialAgentPromptReceipt {
+            terminal_epoch: "terminal-1".into(),
+            record_id: "11".into(),
+            input_baseline_output_sequence: None,
+            initial_agent_runtime_revision: None,
+            held: true,
+        };
+        assert_eq!(
+            serde_json::to_value(held).unwrap(),
+            serde_json::json!({
+                "terminalEpoch": "terminal-1",
+                "recordId": "11",
+                "held": true
             })
         );
     }

@@ -43,6 +43,10 @@ mod fresh_host;
 mod program_dialog;
 
 #[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/held_fresh_prompt.rs"]
+mod held_fresh_prompt;
+
+#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/provider_limit.rs"]
 mod provider_limit;
 
