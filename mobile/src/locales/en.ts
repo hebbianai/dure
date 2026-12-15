@@ -284,7 +284,7 @@ export const en: Record<string, string> = {
   "한국어": "Korean",
   "알림": "Notifications",
   "모두": "All",
-  "승인, 턴 완료, 에이전트 메시지를 알립니다": "Notify for approvals, finished turns and agents' messages",
+  "승인, 턴 완료, 에이전트 메시지를 알립니다": "Approvals, finished turns and agents' messages",
   "승인만": "Approvals only",
   "에이전트가 승인을 기다릴 때만 알립니다": "Notify only when an agent is waiting for approval",
   "끔": "Off",
