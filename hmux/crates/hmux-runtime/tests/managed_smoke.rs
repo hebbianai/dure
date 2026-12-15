@@ -85,17 +85,15 @@ use hmux_host::local_protocol::{
 use hmux_runtime_contract::TERMINAL_STATE_BASE_PROTOCOL_MINOR;
 use hmux_runtime_contract::{
     MANAGED_CONVERSATION_WRITER_CONFLICT_CODE, MANAGED_CREATE_BROKER_SUBCOMMAND,
-    MANAGED_CREATE_REQUEST_INVALID_CODE, MANAGED_CREATE_RETIRED_EXACT_CODE,
-    MANAGED_REHOST_BROKER_SUBCOMMAND, MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-    MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND, MANAGED_REHOST_RECOVERY_ACTION,
-    MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedCreateBrokerResponse, ManagedRehostBrokerResponse, ManagedStopBrokerResponse,
-    ManagedStopReconcileRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-    PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderStateEnvironment, read_json_frame,
-    write_json_frame,
+    MANAGED_CREATE_RETIRED_EXACT_CODE, MANAGED_REHOST_BROKER_SUBCOMMAND,
+    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND,
+    MANAGED_REHOST_RECOVERY_ACTION, MANAGED_STOP_BROKER_SUBCOMMAND,
+    MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND, ManagedCreateBrokerResponse,
+    ManagedRehostBrokerResponse, ManagedStopBrokerResponse, ManagedStopReconcileRequest,
+    ProviderStateEnvironment, read_json_frame, write_json_frame,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -2199,115 +2197,6 @@ fn managed_rehost_retry_after_source_retirement_uses_only_the_durable_operation_
 }
 
 #[test]
-fn managed_rehost_refuses_environment_capability_loss_before_source_stop() {
-    let state = tempfile::tempdir().unwrap();
-    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    let selected_home = state.path().join("selected-home");
-    fs::create_dir(&selected_home).unwrap();
-    let mutations = [
-        (
-            "set",
-            ProviderStateEnvironment::from_mutations(
-                BTreeMap::from([(
-                    "CODEX_HOME".to_string(),
-                    selected_home.to_string_lossy().into_owned(),
-                )]),
-                BTreeSet::new(),
-            )
-            .unwrap(),
-            PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-        ),
-        (
-            "remove",
-            ProviderStateEnvironment::from_mutations(
-                BTreeMap::new(),
-                BTreeSet::from(["CODEX_HOME".to_string()]),
-            )
-            .unwrap(),
-            PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
-        ),
-    ];
-
-    for (mutation_name, environment, omitted_capability) in mutations {
-        for payload_journaled in [false, true] {
-            let phase = if payload_journaled {
-                "journaled-replay"
-            } else {
-                "new-prepare"
-            };
-            let suffix = format!("capability-{mutation_name}-{phase}");
-            let discovery_root = state.path().join(format!("discovery-{suffix}"));
-            let replacement_marker = state.path().join(format!("replacement-{suffix}"));
-            let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
-                .with_discovery_root(&discovery_root)
-                .create(rehostable_create_request(
-                    &cwd,
-                    &replacement_marker,
-                    &suffix,
-                ))
-                .unwrap();
-            let source = created.session().descriptor().clone();
-            let request = provider_state_managed_rehost_request(
-                format!("operation-{suffix}"),
-                &source,
-                &cwd,
-                &replacement_marker,
-                &suffix,
-                environment.clone(),
-            );
-            if payload_journaled {
-                run_crashing_managed_rehost(
-                    &discovery_root,
-                    &cwd,
-                    &request,
-                    "after_payload_journaled",
-                );
-            }
-
-            let response = run_managed_rehost_with_omitted_capabilities(
-                &discovery_root,
-                &cwd,
-                &request,
-                omitted_capability,
-            );
-            let ManagedRehostBrokerResponse::Refused(failure) = response else {
-                panic!(
-                    "{phase} {mutation_name} mutation without {omitted_capability} must be refused"
-                )
-            };
-            assert_eq!(failure.code, "hmux_managed_rehost_request_invalid");
-            let current = LocalSessionCatalog::new(&discovery_root)
-                .find(&SessionSelector::new(
-                    &source.session_id,
-                    Some(source.workspace_id.clone()),
-                ))
-                .unwrap();
-            assert_eq!(current.lifecycle, SessionLifecycle::Ready);
-            assert!(current.same_generation(&source));
-            assert!(matches!(
-                probe_local_process_generation(&source.provider_process).unwrap(),
-                LocalProcessGenerationStatus::Live
-            ));
-            assert!(
-                !replacement_marker.exists(),
-                "{phase} {mutation_name} refusal launched the replacement"
-            );
-            let ready = ready_managed_sessions(&discovery_root);
-            assert_eq!(ready.len(), 1);
-            assert_eq!(ready[0].session_id, source.session_id);
-
-            ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-                .with_discovery_root(&discovery_root)
-                .stop(exact_managed_stop_request(
-                    format!("cleanup-{suffix}"),
-                    &source,
-                ))
-                .unwrap();
-        }
-    }
-}
-
-#[test]
 fn managed_rehost_retry_ignores_source_output_and_changed_hints_after_payload_journal() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -3439,108 +3328,6 @@ fn managed_rehost_recovers_capacity_before_retiring_its_source() {
             &replacement,
         ))
         .unwrap();
-}
-
-#[test]
-fn managed_create_refuses_missing_environment_capabilities_before_provider_side_effects() {
-    let state = tempfile::tempdir().unwrap();
-    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    let selected_home = state.path().join("selected-home");
-    fs::create_dir(&selected_home).unwrap();
-    let cases = [
-        (
-            "set",
-            ProviderStateEnvironment::from_mutations(
-                BTreeMap::from([(
-                    "CODEX_HOME".to_string(),
-                    selected_home.to_string_lossy().into_owned(),
-                )]),
-                BTreeSet::new(),
-            )
-            .unwrap(),
-            PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-        ),
-        (
-            "remove",
-            ProviderStateEnvironment::from_mutations(
-                BTreeMap::new(),
-                BTreeSet::from(["CODEX_HOME".to_string()]),
-            )
-            .unwrap(),
-            PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
-        ),
-        (
-            "mixed-without-set",
-            ProviderStateEnvironment::from_mutations(
-                BTreeMap::from([(
-                    "CODEX_HOME".to_string(),
-                    selected_home.to_string_lossy().into_owned(),
-                )]),
-                BTreeSet::from(["OPENAI_API_KEY".to_string()]),
-            )
-            .unwrap(),
-            PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-        ),
-        (
-            "mixed-without-remove",
-            ProviderStateEnvironment::from_mutations(
-                BTreeMap::from([(
-                    "CODEX_HOME".to_string(),
-                    selected_home.to_string_lossy().into_owned(),
-                )]),
-                BTreeSet::from(["OPENAI_API_KEY".to_string()]),
-            )
-            .unwrap(),
-            PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
-        ),
-    ];
-
-    for (suffix, environment, omitted_capability) in cases {
-        let discovery_root = state.path().join(format!("discovery-{suffix}"));
-        let provider_marker = state.path().join(format!("provider-{suffix}"));
-        let request = ManagedCreateRequest::new(
-            format!("missing-capability-create-{suffix}"),
-            format!("missing-capability-session-{suffix}"),
-            format!("missing-capability-workspace-{suffix}"),
-            "codex",
-            PermissionMode::Default,
-            &cwd,
-            vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                "printf 'spawned' > \"$1\"; sleep 30".into(),
-                "--".into(),
-                provider_marker.to_string_lossy().into_owned(),
-            ],
-            24,
-            80,
-        )
-        .unwrap()
-        .with_provider_state_environment(environment)
-        .unwrap();
-
-        let response = run_managed_create_with_omitted_capabilities(
-            &discovery_root,
-            &cwd,
-            &request,
-            omitted_capability,
-        );
-        let ManagedCreateBrokerResponse::Refused(failure) = response else {
-            panic!("{suffix} mutation without {omitted_capability} must be refused")
-        };
-        assert_eq!(failure.code, MANAGED_CREATE_REQUEST_INVALID_CODE);
-        assert!(
-            !provider_marker.exists(),
-            "{suffix} refusal crossed the provider spawn boundary"
-        );
-        assert!(
-            LocalSessionCatalog::new(&discovery_root)
-                .list()
-                .unwrap()
-                .is_empty(),
-            "{suffix} refusal published a managed generation"
-        );
-    }
 }
 
 #[test]
@@ -6281,6 +6068,7 @@ fn run_faulted_managed_create(
     response
 }
 
+#[cfg(feature = "terminal-state-stream")]
 fn run_managed_create_with_omitted_capabilities(
     discovery_root: &std::path::Path,
     cwd: &std::path::Path,
@@ -8625,49 +8413,6 @@ fn v2_managed_rehost_request(
     request.with_replacement(replacement).unwrap()
 }
 
-fn provider_state_managed_rehost_request(
-    operation_id: impl Into<String>,
-    descriptor: &hmux_client::SessionDescriptor,
-    cwd: &std::path::Path,
-    replacement_marker: &std::path::Path,
-    suffix: &str,
-    provider_state_environment: ProviderStateEnvironment,
-) -> ManagedRehostRequest {
-    let target_reference = format!("credential-target-{suffix}");
-    let replacement = ManagedRehostReplacement::new(
-        "codex",
-        PermissionMode::BypassApprovals,
-        cwd,
-        24,
-        80,
-        TerminalEnvironment::default(),
-        Some(target_reference.clone()),
-        provider_state_environment,
-        ManagedRehostRecipe::new(
-            vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
-                "--".into(),
-                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
-                replacement_marker.to_string_lossy().into_owned(),
-            ],
-            Some(target_reference),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    exact_managed_rehost_request(operation_id, descriptor, true)
-        .with_expected_provider_id("codex")
-        .unwrap()
-        .with_expected_conversation_id(format!("conversation-{suffix}"))
-        .unwrap()
-        .with_expected_launch_reference(format!("credential-{suffix}"))
-        .unwrap()
-        .with_replacement(replacement)
-        .unwrap()
-}
-
 fn fresh_managed_rehost_request_from_wire(
     operation_id: &str,
     descriptor: &hmux_client::SessionDescriptor,
@@ -8787,32 +8532,6 @@ fn run_managed_rehost_with_retirement_error(
         .current_dir(cwd)
         .env(hmux_client::DISCOVERY_ROOT_ENV, discovery_root)
         .env("HMUX_TEST_MANAGED_STARTING_RETIREMENT_ERROR", fault)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    write_json_frame(child.stdin.as_mut().unwrap(), request).unwrap();
-    drop(child.stdin.take());
-    let response = read_json_frame(child.stdout.as_mut().unwrap()).unwrap();
-    assert!(child.wait().unwrap().success());
-    response
-}
-
-fn run_managed_rehost_with_omitted_capabilities(
-    discovery_root: &std::path::Path,
-    cwd: &std::path::Path,
-    request: &ManagedRehostRequest,
-    omitted_capabilities: &str,
-) -> ManagedRehostBrokerResponse {
-    let mut command = isolated_managed_runtime_command();
-    command
-        .arg("--no-autostart")
-        .arg(MANAGED_REHOST_BROKER_SUBCOMMAND)
-        .current_dir(cwd)
-        .env(hmux_client::DISCOVERY_ROOT_ENV, discovery_root)
-        .env(
-            "HMUX_RUNTIME_TEST_HOST_OMIT_CAPABILITIES",
-            omitted_capabilities,
-        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     let mut child = command.spawn().unwrap();

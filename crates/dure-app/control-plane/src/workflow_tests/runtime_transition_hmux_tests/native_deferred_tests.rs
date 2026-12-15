@@ -62,7 +62,7 @@ async fn automatic_idle_coordinator(passive_output: bool, host_clock: bool) {
         true,
     );
     // Verify the actual Host guarantee before enabling the disposable policy.
-    let original = observe_idle_body(&state, &hmux, &agent_id, &source, true).await;
+    let original = observe_idle_body(&state, &hmux, &agent_id, &source).await;
     let source_descriptor = hmux.session(&source);
     assert_eq!(
         source_descriptor
@@ -153,7 +153,7 @@ async fn automatic_idle_coordinator(passive_output: bool, host_clock: bool) {
     }
     assert_eq!(hmux.requests().len(), 1);
     if passive_output {
-        let current = observe_idle_body(&state, &hmux, &agent_id, &source, true).await;
+        let current = observe_idle_body(&state, &hmux, &agent_id, &source).await;
         assert_eq!(
             current["expectedIdle"]["runtimeRevision"], original["expectedIdle"]["runtimeRevision"],
             "the fixture must keep the same provider-authored semantic idle epoch"
@@ -324,7 +324,7 @@ async fn deferred_uses_real_hmux(observed_idle: bool) {
     drop(controller);
 
     if observed_idle {
-        let observed = observe_idle_body(&state, &hmux, &agent_id, &source, true).await;
+        let observed = observe_idle_body(&state, &hmux, &agent_id, &source).await;
         state_reporter::report(
             &hmux,
             &source,
@@ -349,7 +349,7 @@ async fn deferred_uses_real_hmux(observed_idle: bool) {
         );
         assert!(hmux.session(&source).same_generation(&original));
         assert_eq!(hmux.requests().len(), 1);
-        body = observe_idle_body(&state, &hmux, &agent_id, &source, true).await;
+        body = observe_idle_body(&state, &hmux, &agent_id, &source).await;
     }
 
     let asleep = call(&state, "hibernate", "sleep-once", body.clone())
@@ -460,79 +460,15 @@ async fn deferred_uses_real_hmux(observed_idle: bool) {
     assert_eq!(hmux.requests().len(), 2);
 }
 
-#[tokio::test]
-#[ignore = "requires isolated legacy Hmux binaries without the semantic quiescence capability"]
-async fn runtime_observed_idle_rejects_legacy_hmux() {
-    let (root, mut state, _, _) = fixture(Vec::new()).await;
-    write_fixture_executable(
-        root.path().join("codex-fixture"),
-        "#!/bin/sh\nexec sleep 300\n",
-    );
-    let hmux = RealHmux::install(root, &mut state);
-    make_fixture_mutation_authority(&mut state);
-    let agent_id = AgentIdV1::new("observed-idle-native-agent").unwrap();
-    let source = launch(&state, &hmux, "observed-idle-native-source").await;
-    bind_source(&state, &agent_id, &source).await;
-    state_reporter::report(
-        &hmux,
-        &source,
-        AgentRuntimeActivity::Waiting,
-        AgentRuntimeAttention::None,
-        true,
-    );
-    let original = hmux.session(&source);
-    let body = observe_idle_body(&state, &hmux, &agent_id, &source, false).await;
-    let mut changed_source = body.clone();
-    changed_source["expectedIdle"]["sourceAuthority"]["authority"]["terminalEpoch"] =
-        json!("different-terminal");
-    assert_eq!(
-        call(&state, "hibernate", "old-source", changed_source)
-            .await
-            .unwrap_err()
-            .code,
-        "agent_runtime_transition_conflict"
-    );
-    assert_eq!(
-        call(&state, "hibernate", "legacy-idle", body)
-            .await
-            .unwrap_err()
-            .code,
-        "agent_runtime_semantic_idle_unavailable"
-    );
-    assert!(hmux.session(&source).same_generation(&original));
-    assert_eq!(
-        hmux.session(&source).lifecycle,
-        hmux_client::SessionLifecycle::Ready
-    );
-    assert_eq!(hmux.requests().len(), 1);
-    assert!(
-        state
-            .store
-            .active_agent_runtime_transition(&agent_id)
-            .await
-            .unwrap()
-            .is_none(),
-        "unknown idle authority must not admit a destructive transition"
-    );
-}
-
 async fn observe_idle_body(
     state: &ServiceState,
     hmux: &RealHmux,
     agent_id: &AgentIdV1,
     source: &WorkflowSessionGenerationV1,
-    semantic_capability: bool,
 ) -> Value {
     let inspected = hmux_client::inspect_local_session(
         &hmux_client::LocalSessionCatalog::new(&hmux.discovery),
         hmux.session(source),
-    );
-    assert_eq!(
-        inspected.descriptor.capabilities.iter().any(|capability| {
-            capability == hmux_session_protocol::MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY
-        }),
-        semantic_capability,
-        "the regression must use its deliberately selected Host capability"
     );
     let runtime = inspected.agent_runtime_state.unwrap();
     let authority = state

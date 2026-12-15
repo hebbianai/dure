@@ -43,7 +43,7 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
     // output before seeding a prior high-water; zero is not a changed fence.
     let fresh = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let body = observe_idle_body(&state, &hmux, &agent_id, &source, true).await;
+            let body = observe_idle_body(&state, &hmux, &agent_id, &source).await;
             if body["expectedIdle"]["observedThroughOutputSeq"]
                 .as_u64()
                 .unwrap()
@@ -269,7 +269,7 @@ async fn legacy_credential_target(credential: CredentialState) {
         AgentRuntimeAttention::None,
         true,
     );
-    let body = observe_idle_body(&state, &hmux, &agent_id, &source, true).await;
+    let body = observe_idle_body(&state, &hmux, &agent_id, &source).await;
     let original = hmux.session(&source);
     if matches!(credential, CredentialState::Replaced) {
         // Replace only this disposable directory. A matching logical reference
