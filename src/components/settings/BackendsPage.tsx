@@ -4,6 +4,7 @@ import {
 	BackendMessages,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
+import { BackendRelays } from "@/components/settings/BackendRelays";
 import { PageTitle } from "@/components/settings/PageTitle";
 import {
 	SettingRow,
@@ -41,7 +42,8 @@ import { cn } from "@/lib/utils";
  * outdated one; this page also says which have an update or can't be
  * reached. It updates one on an older release to this app's, and pins one
  * another generation replaced again (#1932). Each says whether its agents may
- * message this computer's agents, and turns that on or off (#1799). */
+ * message this computer's agents, and turns that on or off, and which other
+ * backend's agents they may message through this computer (#1799). */
 export function BackendsPage() {
 	const backends = useBackendCompatibilityStore((state) => state.backends);
 	const { read, reload } = useClientLinkConsents();
@@ -68,6 +70,12 @@ export function BackendsPage() {
 						>
 							<BackendMessages
 								backend={backend}
+								read={read}
+								onChanged={reload}
+							/>
+							<BackendRelays
+								backend={backend}
+								backends={backends}
 								read={read}
 								onChanged={reload}
 							/>
