@@ -342,6 +342,7 @@ export const settingsEnglishTranslations = {
 	"settings.notifications.event.managedAgentDone.title": "Finished turns of agents another agent manages",
 	"settings.notifications.event.managedAgentDone.desc": "Off: only agents that no other agent manages notify you when they finish a turn. Approvals, questions and exits notify you for every agent.",
 	"notifications.agentMessage.personTitle": "Message from a command",
+	"notifications.agentMessage.serverCommandTitle": "Message from a command on {server}",
 	"settings.notifications.enable.desc": "Basic system notifications for background events.",
 	"settings.nav.keyword.version": "Version",
 	"settings.appearance.scheme.bundledCredit": "{n} bundled schemes are provided by iTerm2-Color-Schemes (MIT license)",

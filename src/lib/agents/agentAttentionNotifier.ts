@@ -126,11 +126,22 @@ type StoreAgent = ReturnType<typeof useStore.getState>["agents"][number];
 
 /** The agent a notification names and its title; a command run outside any
  *  agent gets a title that names neither an agent nor the product. */
-export function agentNotificationSender(agent: StoreAgent | null): {
+export function agentNotificationSender(
+  agent: StoreAgent | null,
+  server?: string,
+): {
   sender: AgentNotificationSender | null;
   title: string;
 } {
-  if (!agent) return { sender: null, title: t("notifications.agentMessage.personTitle") };
+  if (!agent) {
+    // A command's message names the server it ran on, so one from a server
+    // never reads as this computer's.
+    const title =
+      server === undefined
+        ? t("notifications.agentMessage.personTitle")
+        : t("notifications.agentMessage.serverCommandTitle", { server });
+    return { sender: null, title };
+  }
   const project = useStore.getState().projects.find((p) => p.id === agent.projectId);
   const name = agentDisplayName(agent);
   return {
@@ -248,13 +259,17 @@ export async function notifyAgentEvent(
   agentId: string | null,
   kind: AgentNotificationKind,
   body: string,
-  options?: { eventId?: string },
+  options?: {
+    eventId?: string;
+    /** The person's name for the server a command's message came from. */
+    server?: string;
+  },
 ): Promise<AgentNotificationReceipt> {
   const policy = NOTIFICATION_POLICY[kind];
   const agent =
     agentId === null ? null : useStore.getState().agents.find((a) => a.id === agentId);
   if (agent === undefined) return skippedAgentNotification(null, "no_agent");
-  const { sender, title } = agentNotificationSender(agent);
+  const { sender, title } = agentNotificationSender(agent, options?.server);
   if (agent && !policy.dispatchedWorkers && isDispatchedAgent(agent)) {
     return skippedAgentNotification(sender, "dispatched_worker");
   }

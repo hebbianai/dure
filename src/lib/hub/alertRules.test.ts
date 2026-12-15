@@ -19,6 +19,7 @@ vi.mock("@/store", async () => {
 });
 
 import { publishHubAlertRules } from "@/lib/hub/alertRules";
+import type { HubAlertRules } from "@/lib/ipc/system";
 
 function setPrefs(prefs: Partial<NotifyPrefs>) {
 	mocks.store.setState({
@@ -27,7 +28,7 @@ function setPrefs(prefs: Partial<NotifyPrefs>) {
 }
 
 function publish() {
-	const send = vi.fn(async (_managedAgentDone: boolean) => undefined);
+	const send = vi.fn(async (_rules: HubAlertRules) => undefined);
 	const stop = publishHubAlertRules(send);
 	return { send, stop };
 }
@@ -37,51 +38,86 @@ beforeEach(() => {
 });
 
 describe("publishHubAlertRules", () => {
-	it("tells the rule at startup, off when the settings never named it", () => {
+	it("tells the rules at startup, by the defaults where the settings never named them", () => {
 		const { send, stop } = publish();
-		expect(send.mock.calls).toEqual([[false]]);
+		expect(send.mock.calls).toEqual([
+			[{ managedAgentDone: false, agentMessages: true }],
+		]);
 		stop();
 	});
 
-	it("tells the rule the person turned on before startup", () => {
-		setPrefs({ managedAgentDone: true });
+	it("tells the rules the person set before startup", () => {
+		setPrefs({ managedAgentDone: true, agentMessage: false });
 		const { send, stop } = publish();
-		expect(send.mock.calls).toEqual([[true]]);
+		expect(send.mock.calls).toEqual([
+			[{ managedAgentDone: true, agentMessages: false }],
+		]);
 		stop();
 	});
 
-	it("tells each change of the rule, and no other change, until cleanup", () => {
+	it("holds agents' messages while notifications are off, whatever their own switch says", () => {
+		setPrefs({ enabled: false, agentMessage: true });
+		const { send, stop } = publish();
+		setPrefs({ enabled: true });
+		setPrefs({ agentMessage: false });
+		setPrefs({ enabled: false });
+		setPrefs({ agentMessage: true });
+		expect(send.mock.calls.map(([rules]) => rules.agentMessages)).toEqual([
+			false,
+			true,
+			false,
+		]);
+		stop();
+	});
+
+	it("tells each change of the rules, and no other change, until cleanup", () => {
 		const { send, stop } = publish();
 		setPrefs({ managedAgentDone: true });
 		setPrefs({ sound: "Ping", agentDone: false });
+		setPrefs({ agentMessage: false });
 		setPrefs({ managedAgentDone: false });
-		expect(send.mock.calls).toEqual([[false], [true], [false]]);
+		expect(send.mock.calls).toEqual([
+			[{ managedAgentDone: false, agentMessages: true }],
+			[{ managedAgentDone: true, agentMessages: true }],
+			[{ managedAgentDone: true, agentMessages: false }],
+			[{ managedAgentDone: false, agentMessages: false }],
+		]);
 
 		stop();
 		setPrefs({ managedAgentDone: true });
-		expect(send).toHaveBeenCalledTimes(3);
+		expect(send).toHaveBeenCalledTimes(4);
 	});
 
 	it("goes on after a send that failed", async () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-		const send = vi.fn(async (_managedAgentDone: boolean) => {
+		const send = vi.fn(async (_rules: HubAlertRules) => {
 			throw new Error("no hub");
 		});
 		const stop = publishHubAlertRules(send);
 		setPrefs({ managedAgentDone: true });
 		await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
-		expect(send.mock.calls).toEqual([[false], [true]]);
+		expect(send.mock.calls.map(([rules]) => rules.managedAgentDone)).toEqual([
+			false,
+			true,
+		]);
 		stop();
 		warn.mockRestore();
 	});
 
-	it("is published by the main window for as long as it is open", () => {
+	it("is published by the window that shows the app's alerts, not by main alone", () => {
+		const services = readFileSync(
+			fileURLToPath(
+				new URL("../workspace/alertingWindowServices.ts", import.meta.url),
+			),
+			"utf8",
+		);
+		expect(services).toContain(
+			"installAlertRules: () => publishHubAlertRules(hubPublishAlertRules)",
+		);
 		const app = readFileSync(
 			fileURLToPath(new URL("../../App.tsx", import.meta.url)),
 			"utf8",
 		);
-		expect(app).toContain(
-			"isMainWindow() ? publishHubAlertRules(hubPublishAlertRules) : undefined",
-		);
+		expect(app).not.toContain("publishHubAlertRules");
 	});
 });

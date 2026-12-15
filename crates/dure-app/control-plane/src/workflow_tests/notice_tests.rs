@@ -225,11 +225,12 @@ async fn the_sender_is_the_agent_this_backend_binds() {
     assert_eq!(error_code(&refused), "phone_hub_notice_invalid");
 }
 
-/// A relayed notice is told to no app, charged to its server once, and may
-/// not name an agent of this backend.
+/// A relayed notice a phone would take is told to no app, charged to its
+/// server once, and may not name an agent of this backend.
 #[tokio::test]
 async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() {
     let (_root, state) = backend().await;
+    state.phone_hub.notices.let_a_phone_take_relays();
     seed_native_owner(&state, LEAD, LEAD_SESSION, WORKSPACE).await;
     let (_subscriber, mut events) = state.phone_hub.notices.join().unwrap();
     let first = notify(
@@ -254,16 +255,32 @@ async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() 
     for id in 2..=3 {
         let answer = notify(
             &state,
-            relayed("build box", &format!("n.remote-{id}"), None),
+            relayed("build box", &format!("n.remote-{id}"), Some("managed_r1")),
         )
         .await;
         assert_ne!(answer["result"]["status"], "rate_limited", "{id}");
     }
-    let fourth = notify(&state, relayed("build box", "n.remote-4", None)).await;
+    let fourth = notify(
+        &state,
+        relayed("build box", "n.remote-4", Some("managed_r1")),
+    )
+    .await;
     assert_eq!(fourth["result"]["status"], "rate_limited");
     // Another server has a budget of its own.
-    let other = notify(&state, relayed("other box", "n.remote-1", None)).await;
+    let other = notify(
+        &state,
+        relayed("other box", "n.remote-1", Some("managed_r1")),
+    )
+    .await;
     assert_ne!(other["result"]["status"], "rate_limited");
+    // A command's notice reaches no phone, so it charges nothing, even over
+    // a spent budget.
+    let command = notify(&state, relayed("build box", "n.remote-5", None)).await;
+    assert_eq!(
+        command["result"]["phone"],
+        json!({ "status": "not_sent", "reason": "no_agent" })
+    );
+    assert_eq!(command["result"]["status"], "not_delivered");
     assert!(
         events.try_recv().is_err(),
         "no app is told a relayed notice"
@@ -277,6 +294,38 @@ async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() 
             "{own}"
         );
     }
+}
+
+/// A relay no phone would take spends nothing of this computer's: however
+/// many a server sends, this computer's own notices still get through, and
+/// only they are counted for the day (the lead's gate on #2140).
+#[tokio::test]
+async fn relays_no_phone_would_take_cost_this_computer_nothing() {
+    let (root, state) = backend().await;
+    // More than the hub's pace and the server's budget let through at once.
+    for id in 0..12 {
+        let answer = notify(
+            &state,
+            relayed("build box", &format!("n.remote-{id}"), Some("managed_r1")),
+        )
+        .await;
+        let result = &answer["result"];
+        assert_eq!(result["status"], "not_delivered", "{answer}");
+        assert_eq!(
+            result["phone"],
+            json!({ "status": "not_sent", "reason": "no_phone" })
+        );
+        assert_eq!(
+            result["desktop"],
+            json!({ "status": "not_sent", "reason": "relayed" })
+        );
+        assert!(result.get("notice").is_none(), "nothing was minted");
+    }
+    let local = notify(&state, text("from this computer")).await;
+    assert_ne!(local["result"]["status"], "rate_limited", "{local}");
+    assert!(local["result"]["notice"].is_string(), "{local}");
+    let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    assert!(day.contains("\"count\":1"), "{day}");
 }
 
 /// Gives `agent` a runtime selection, as a Run or a managed launch does.
