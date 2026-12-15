@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import {
   createReadStream,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -520,6 +521,11 @@ describe("dure backend install", () => {
       requests,
       temporaryRoot,
       profiles: () => loadBackendProfiles({ environment }).profiles.map((profile) => profile.id),
+      // The app SSH Host each profile is the backend of, or null before any.
+      hostLinks: () => {
+        const path = join(root, "backend-hosts.json");
+        return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).links : null;
+      },
       run: () =>
         installSshBackend(
           { profileId: "vm-1", hostId: HOST.id },
@@ -543,7 +549,7 @@ describe("dure backend install", () => {
 
   it("reads the host, installs this release, pins it, then reports what is not ready yet", async () => {
     const host = linuxHost();
-    const { run, profiles, temporaryRoot } = machine(host);
+    const { run, profiles, hostLinks, temporaryRoot } = machine(host);
 
     const report = await run();
 
@@ -584,6 +590,7 @@ describe("dure backend install", () => {
         "(see dure accounts help).",
     );
     expect(profiles()).toEqual(["other", "vm-1"]);
+    expect(hostLinks()).toEqual([{ profileId: "vm-1", hostId: HOST.id }]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
   });
 
@@ -749,7 +756,7 @@ describe("dure backend install", () => {
         ),
       }),
     });
-    const { run, profiles } = machine(host);
+    const { run, profiles, hostLinks } = machine(host);
 
     const error = await refusal(run());
 
@@ -758,6 +765,7 @@ describe("dure backend install", () => {
     expect(error.message).toContain("The host's previous Dure commands were restored.");
     expect(host.calls).toEqual(["facts", "install", "rollback"]);
     expect(profiles()).toEqual(["other"]);
+    expect(hostLinks()).toBeNull();
   });
 
   it("does not roll back a failure before anything was replaced", async () => {

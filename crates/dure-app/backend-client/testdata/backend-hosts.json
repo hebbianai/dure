@@ -1,0 +1,359 @@
+{
+  "accepted": {
+    "catalog": {
+      "schemaVersion": 1,
+      "kind": "dure.backend_hosts",
+      "links": [
+        {
+          "profileId": "remote-a",
+          "hostId": "ssh-V1StGXR8_Z5jdHi6B-myT"
+        },
+        {
+          "profileId": "remote-b",
+          "hostId": "ssh-6275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f78",
+          "instanceId": "a later release's field"
+        }
+      ]
+    },
+    "links": [
+      [
+        "remote-a",
+        "ssh-V1StGXR8_Z5jdHi6B-myT"
+      ],
+      [
+        "remote-b",
+        "ssh-6275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f786275696c642d626f78"
+      ]
+    ]
+  },
+  "refused": [
+    {
+      "name": "unknown catalog field",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [],
+        "extra": true
+      }
+    },
+    {
+      "name": "another schema version",
+      "catalog": {
+        "schemaVersion": 2,
+        "kind": "dure.backend_hosts",
+        "links": []
+      }
+    },
+    {
+      "name": "another kind",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_ssh_routes",
+        "links": []
+      }
+    },
+    {
+      "name": "links not a list",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": {}
+      }
+    },
+    {
+      "name": "missing host",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid profile ID",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "Remote A",
+            "hostId": "ssh-abc"
+          }
+        ]
+      }
+    },
+    {
+      "name": "host ID with a dot",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-a",
+            "hostId": "ssh.abc"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty host ID",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-a",
+            "hostId": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "host ID that reads as an option",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-a",
+            "hostId": "--host"
+          }
+        ]
+      }
+    },
+    {
+      "name": "host ID past 2048 characters",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-a",
+            "hostId": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+          }
+        ]
+      }
+    },
+    {
+      "name": "host ID not a string",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-a",
+            "hostId": 7
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate profile",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-a",
+            "hostId": "ssh-a"
+          },
+          {
+            "profileId": "remote-a",
+            "hostId": "ssh-b"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one Host twice",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-a",
+            "hostId": "ssh-a"
+          },
+          {
+            "profileId": "remote-b",
+            "hostId": "ssh-a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "more links than profiles",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-0",
+            "hostId": "ssh-0"
+          },
+          {
+            "profileId": "remote-1",
+            "hostId": "ssh-1"
+          },
+          {
+            "profileId": "remote-2",
+            "hostId": "ssh-2"
+          },
+          {
+            "profileId": "remote-3",
+            "hostId": "ssh-3"
+          },
+          {
+            "profileId": "remote-4",
+            "hostId": "ssh-4"
+          },
+          {
+            "profileId": "remote-5",
+            "hostId": "ssh-5"
+          },
+          {
+            "profileId": "remote-6",
+            "hostId": "ssh-6"
+          },
+          {
+            "profileId": "remote-7",
+            "hostId": "ssh-7"
+          },
+          {
+            "profileId": "remote-8",
+            "hostId": "ssh-8"
+          },
+          {
+            "profileId": "remote-9",
+            "hostId": "ssh-9"
+          },
+          {
+            "profileId": "remote-10",
+            "hostId": "ssh-10"
+          },
+          {
+            "profileId": "remote-11",
+            "hostId": "ssh-11"
+          },
+          {
+            "profileId": "remote-12",
+            "hostId": "ssh-12"
+          },
+          {
+            "profileId": "remote-13",
+            "hostId": "ssh-13"
+          },
+          {
+            "profileId": "remote-14",
+            "hostId": "ssh-14"
+          },
+          {
+            "profileId": "remote-15",
+            "hostId": "ssh-15"
+          },
+          {
+            "profileId": "remote-16",
+            "hostId": "ssh-16"
+          },
+          {
+            "profileId": "remote-17",
+            "hostId": "ssh-17"
+          },
+          {
+            "profileId": "remote-18",
+            "hostId": "ssh-18"
+          },
+          {
+            "profileId": "remote-19",
+            "hostId": "ssh-19"
+          },
+          {
+            "profileId": "remote-20",
+            "hostId": "ssh-20"
+          },
+          {
+            "profileId": "remote-21",
+            "hostId": "ssh-21"
+          },
+          {
+            "profileId": "remote-22",
+            "hostId": "ssh-22"
+          },
+          {
+            "profileId": "remote-23",
+            "hostId": "ssh-23"
+          },
+          {
+            "profileId": "remote-24",
+            "hostId": "ssh-24"
+          },
+          {
+            "profileId": "remote-25",
+            "hostId": "ssh-25"
+          },
+          {
+            "profileId": "remote-26",
+            "hostId": "ssh-26"
+          },
+          {
+            "profileId": "remote-27",
+            "hostId": "ssh-27"
+          },
+          {
+            "profileId": "remote-28",
+            "hostId": "ssh-28"
+          },
+          {
+            "profileId": "remote-29",
+            "hostId": "ssh-29"
+          },
+          {
+            "profileId": "remote-30",
+            "hostId": "ssh-30"
+          },
+          {
+            "profileId": "remote-31",
+            "hostId": "ssh-31"
+          },
+          {
+            "profileId": "remote-32",
+            "hostId": "ssh-32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "links as arrays",
+      "source": "{\"schemaVersion\":1,\"kind\":\"dure.backend_hosts\",\"links\":[[\"remote-a\",\"ssh-a\"]]}"
+    },
+    {
+      "name": "catalog as an array",
+      "source": "[1,\"dure.backend_hosts\",[]]"
+    }
+  ],
+  "acceptedSources": [
+    {
+      "name": "version written as 1.0",
+      "source": "{\"schemaVersion\":1.0,\"kind\":\"dure.backend_hosts\",\"links\":[{\"profileId\":\"remote-a\",\"hostId\":\"ssh-a\"}]}",
+      "links": [
+        [
+          "remote-a",
+          "ssh-a"
+        ]
+      ]
+    },
+    {
+      "name": "a repeated key takes the last",
+      "source": "{\"schemaVersion\":1,\"kind\":\"dure.backend_hosts\",\"links\":[{\"profileId\":\"remote-a\",\"hostId\":\"ssh-x\",\"hostId\":\"ssh-a\"}]}",
+      "links": [
+        [
+          "remote-a",
+          "ssh-a"
+        ]
+      ]
+    }
+  ]
+}
