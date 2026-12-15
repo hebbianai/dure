@@ -177,7 +177,8 @@ function antigravityAccountMeter(
 			const weekly = bucket.window === "weekly";
 			const resetLabel = fmtReset(bucket.resetsAt, nowSec);
 			return {
-				limitId: bucket.id,
+				// agy's IDs need not be unique across groups.
+				limitId: `${bucket.group}/${bucket.id}`,
 				limitName: bucket.group,
 				pct: bucket.usedPercent,
 				window: weekly ? "weekly" : "5h",

@@ -403,12 +403,26 @@ pub(crate) fn observe(
         }
         // Only Dure accounts are checked: the person's own agy login is in
         // their keychain, which the app never has agy use.
-        "antigravity" if location.profile_directory.is_some() => read_json(
-            &location.application_home.join(ANTIGRAVITY_USAGE_CHECK),
-            MAX_USAGE_CACHE_BYTES,
-        )
-        .map(|cache| antigravity_check(&cache, location.reference_ids, observed_at_ms))
-        .unwrap_or_default(),
+        "antigravity" => location
+            .profile_directory
+            .map(|directory| {
+                let mut observation = read_json(
+                    &location.application_home.join(ANTIGRAVITY_USAGE_CHECK),
+                    MAX_USAGE_CACHE_BYTES,
+                )
+                .map(|cache| antigravity_check(&cache, location.reference_ids, observed_at_ms))
+                .unwrap_or_default();
+                // The check finds the account signed out when it holds no login,
+                // so a login here now is a sign-in since.
+                if dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1
+                    .holds_login(directory)
+                    .unwrap_or(false)
+                {
+                    observation.signed_in = observation.signed_in.filter(|signed_in| *signed_in);
+                }
+                observation
+            })
+            .unwrap_or_default(),
         _ => ProviderLoginObservationV1::default(),
     }
 }

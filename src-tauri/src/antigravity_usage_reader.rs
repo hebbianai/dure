@@ -8,17 +8,17 @@
 //! The schedule, the account catalog and the owner-only cache are
 //! `account_usage_collector`'s.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use dure_app::{provider_credential_environment_policy_v1, ANTIGRAVITY_ACCOUNT_INVOCATION_V1};
+use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction};
 use hmux_client::TerminalEnvironment;
 use serde_json::Value;
 
 use crate::account_usage_collector::{AccountUsageReader, UsageAccount};
-use crate::login_identity::{credential_file_stamp, StoredLoginStamp};
-use crate::provider_preflight::{run_command, CommandFailure, ResolvedLoginCommandEnvironment};
+use crate::provider_preflight::ResolvedLoginCommandEnvironment;
 use crate::usage::{AntigravityUsageBucket, AntigravityUsageReading};
 
 /// agy asks its service for the quota, so a read waits on the network.
@@ -29,6 +29,9 @@ const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_BUCKETS: usize = 32;
 const MAX_TEXT_CHARS: usize = 128;
 const UNRECOGNIZED: &str = "antigravity_usage_unrecognized";
+/// The folder in the account that agy runs in for its usage, so whatever agy
+/// keeps for the folder it starts in stays in one place per account.
+const USAGE_WORKSPACE: &str = ".dure-usage";
 
 pub(crate) struct AntigravityUsage;
 
@@ -40,8 +43,10 @@ impl AccountUsageReader for AntigravityUsage {
     const READS_DEFAULT_LOGIN: bool = false;
     type Reading = AntigravityUsageReading;
     type Context = ResolvedLoginCommandEnvironment;
-    /// The account's login files, read without their contents.
-    type Login = Vec<StoredLoginStamp>;
+    /// Which login files the account holds, by name: a sign-in or sign-out
+    /// changes them. Their times are left out, since agy may rewrite its
+    /// session as it reads the usage, which would discard every reading.
+    type Login = Option<Vec<OsString>>;
     type Renewal = ();
 
     /// Never read: see `READS_DEFAULT_LOGIN`.
@@ -64,13 +69,16 @@ impl AccountUsageReader for AntigravityUsage {
     }
 
     async fn login<'a>(_account: &'a UsageAccount, account: &'a Path) -> Self::Login {
-        match ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_files(account) {
-            Ok(files) => files
-                .iter()
-                .map(|file| credential_file_stamp(file))
-                .collect(),
-            Err(_) => vec![StoredLoginStamp::Unknown],
-        }
+        ANTIGRAVITY_ACCOUNT_INVOCATION_V1
+            .login_files(account)
+            .ok()
+            .map(|files| {
+                files
+                    .iter()
+                    .filter_map(|file| file.file_name())
+                    .map(Into::into)
+                    .collect()
+            })
     }
 
     async fn read<'a>(
@@ -110,29 +118,46 @@ fn read_account(
     {
         return Err("antigravity_usage_not_signed_in");
     }
-    // agy starts in a folder of its own, so nothing it writes lands in a
-    // person's folder.
-    let workspace = tempfile::tempdir().map_err(|_| "antigravity_usage_workspace_unavailable")?;
-    let mut command = account_usage_command(resolved, home, account);
-    command.current_dir(workspace.path());
-    let output =
-        run_command(&mut command, READ_TIMEOUT, MAX_OUTPUT_BYTES).map_err(
-            |failure| match failure {
-                CommandFailure::Timeout => "antigravity_usage_timeout",
-                CommandFailure::Failed(_) => "antigravity_usage_spawn_failed",
-            },
-        )?;
+    let workspace = usage_workspace(account)?;
+    // The run owns agy's process group: agy's exit, the deadline or too much
+    // output ends everything agy started.
+    let output = hebbian_bounded_process::run(
+        &account_usage_command(resolved, home, account, &workspace),
+        READ_TIMEOUT,
+        MAX_OUTPUT_BYTES,
+    )
+    .map_err(|failure| match failure {
+        CommandFailure::Timeout(_) => "antigravity_usage_timeout",
+        CommandFailure::OutputLimit => "antigravity_usage_output_too_large",
+        CommandFailure::Spawn | CommandFailure::ProgramNotFound => "antigravity_usage_spawn_failed",
+        _ => "antigravity_usage_read_failed",
+    })?;
     if !output.status.success() {
         return Err("antigravity_usage_unavailable");
-    }
-    if output.stdout.len() >= MAX_OUTPUT_BYTES {
-        return Err("antigravity_usage_output_too_large");
     }
     parse_usage(&output.stdout).map_err(|unrecognized| {
         // Names what was missing, never a value agy printed.
         eprintln!("antigravity usage: agy's answer had an unrecognized shape: {unrecognized}");
         UNRECOGNIZED
     })
+}
+
+/// The account's own folder that agy runs in for its usage, made private to
+/// its owner the first time. Anything else at that name is refused.
+#[cfg(unix)]
+fn usage_workspace(account: &Path) -> Result<PathBuf, &'static str> {
+    use std::os::unix::fs::DirBuilderExt;
+    let workspace = account.join(USAGE_WORKSPACE);
+    match std::fs::DirBuilder::new().mode(0o700).create(&workspace) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return Err("antigravity_usage_workspace_unavailable"),
+    }
+    std::fs::symlink_metadata(&workspace)
+        .ok()
+        .filter(std::fs::Metadata::is_dir)
+        .map(|_| workspace)
+        .ok_or("antigravity_usage_workspace_unavailable")
 }
 
 /// Antigravity accounts are POSIX-only: on Windows agy keeps the person's
@@ -154,24 +179,27 @@ fn account_usage_command(
     resolved: &ResolvedLoginCommandEnvironment,
     home: &Path,
     account: &Path,
-) -> Command {
+    workspace: &Path,
+) -> CommandSpec {
     let invocation = &ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
     let removals = provider_credential_environment_policy_v1(invocation.provider())
         .map_or(&[][..], |policy| policy.selected_environment_removals());
-    let mut command = Command::new(&resolved.executable);
+    let mut command = CommandSpec::new(&resolved.executable);
+    command.clear_env();
+    for (key, value) in &resolved.environment {
+        if !removals.contains(&key.as_str()) {
+            command.env(key, value);
+        }
+    }
+    command.env("HOME", home);
+    for (key, value) in invocation.environment() {
+        command.env(key, value);
+    }
     command
-        .env_clear()
-        .envs(
-            resolved
-                .environment
-                .iter()
-                .filter(|(key, _)| !removals.contains(&key.as_str())),
-        )
-        .env("HOME", home)
-        .envs(invocation.environment().iter().copied())
         .args(invocation.arguments(account))
         .args(invocation.usage_arguments())
-        .stdin(Stdio::null());
+        .current_dir(workspace)
+        .on_output_limit(OutputLimitAction::TerminateProcessTree);
     command
 }
 
@@ -371,10 +399,10 @@ mod tests {
         assert!(parse(&many).is_err());
     }
 
-    #[test]
-    fn agy_reads_the_account_s_folder_and_none_of_the_other_logins() {
-        let resolved = ResolvedLoginCommandEnvironment {
-            executable: PathBuf::from("/fixture/agy"),
+    fn resolved() -> ResolvedLoginCommandEnvironment {
+        ResolvedLoginCommandEnvironment {
+            // Never started: each test below stops before agy would run.
+            executable: PathBuf::from("/nonexistent/agy"),
             environment: [
                 ("PATH", "/fixture/bin"),
                 ("GEMINI_API_KEY", "ambient"),
@@ -384,14 +412,21 @@ mod tests {
             .into_iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect(),
-        };
+        }
+    }
+
+    #[test]
+    fn agy_reads_the_account_s_folder_and_none_of_the_other_logins() {
+        let account = Path::new("/home/a/.dure/accounts/antigravity-work");
         let command = account_usage_command(
-            &resolved,
+            &resolved(),
             Path::new("/home/a"),
-            Path::new("/home/a/.dure/accounts/antigravity-work"),
+            account,
+            &account.join(USAGE_WORKSPACE),
         );
         let arguments = command
-            .get_args()
+            .arguments()
+            .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         assert_eq!(
@@ -403,13 +438,21 @@ mod tests {
                 "--json"
             ]
         );
+        assert_eq!(
+            command.current_directory(),
+            Some(Path::new(
+                "/home/a/.dure/accounts/antigravity-work/.dure-usage"
+            ))
+        );
+        assert!(command.clears_environment());
         let environment = command
-            .get_envs()
-            .filter_map(|(key, value)| {
-                Some((
+            .environment()
+            .iter()
+            .map(|(key, value)| {
+                (
                     key.to_string_lossy().into_owned(),
-                    value?.to_string_lossy().into_owned(),
-                ))
+                    value.to_string_lossy().into_owned(),
+                )
             })
             .collect::<std::collections::BTreeMap<_, _>>();
         assert_eq!(
@@ -433,5 +476,39 @@ mod tests {
                 "{variable} reached agy"
             );
         }
+    }
+
+    /// agy never starts on an account whose login another user could read,
+    /// nor on one without a login: each check stops before the run, which
+    /// would have failed to start the missing program.
+    #[cfg(unix)]
+    #[test]
+    fn agy_never_runs_on_an_exposed_login_or_on_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let account = home.path().join("antigravity-work");
+        let login = account.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&login).unwrap();
+        for directory in [&account, &account.join(".gemini"), &login] {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(
+            read_account(&resolved(), home.path(), &account),
+            Err("antigravity_usage_not_signed_in")
+        );
+        let token = login.join("antigravity-oauth-token-unified");
+        std::fs::write(&token, b"fixture").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            read_account(&resolved(), home.path(), &account),
+            Err("antigravity_usage_login_exposed")
+        );
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            read_account(&resolved(), home.path(), &account),
+            Err("antigravity_usage_spawn_failed")
+        );
+        let workspace = std::fs::metadata(account.join(USAGE_WORKSPACE)).unwrap();
+        assert_eq!(workspace.permissions().mode() & 0o777, 0o700);
     }
 }

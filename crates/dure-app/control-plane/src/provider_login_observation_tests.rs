@@ -1171,6 +1171,9 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
                     bucket("Claude and GPT models", "weekly", 0.0, None)]},
             {"credentialId": "acc-out", "capturedAt": NOW_S - 900, "attemptedAt": NOW_S - 10,
                 "error": ANTIGRAVITY_NOT_SIGNED_IN, "buckets": []},
+            // Never written by the app; served for nothing all the same.
+            {"credentialId": null, "capturedAt": NOW_S - 100, "attemptedAt": NOW_S - 100,
+                "error": null, "buckets": [bucket("Gemini Models", "5h", 99.0, None)]},
         ]}),
     );
     let observe_at = |profile_directory, ids: &[&str]| {
@@ -1229,5 +1232,10 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
         observe_at(Some(&profile), &["acc-out"]).signed_in,
         Some(false)
     );
+    // A login in the account's folder now is a sign-in since that check.
+    let login = profile.join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
+    fs::create_dir_all(login.parent().unwrap()).unwrap();
+    fs::write(&login, b"fixture").unwrap();
+    assert_eq!(observe_at(Some(&profile), &["acc-out"]).signed_in, None);
     assert_eq!(observe_at(None, &[]), ProviderLoginObservationV1::default());
 }
