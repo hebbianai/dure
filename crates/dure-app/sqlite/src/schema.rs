@@ -3567,6 +3567,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            75 => {
+                // Dure's notices are rows of their own in a conversation,
+                // and a child's record keeps what a notice gave its parent
+                // (#1795), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    75,
+                    76,
+                    &[],
+                    "migrate_v75_to_v76",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",
@@ -3935,13 +3950,15 @@ pub(crate) async fn release_outside_transaction(
 }
 
 pub(crate) fn writable_connect_options(path: &Path) -> SqliteConnectOptions {
-    SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
-        .foreign_keys(true)
-        .busy_timeout(DEFAULT_BUSY_TIMEOUT)
+    crate::slow_statements::connect_options(
+        SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(DEFAULT_BUSY_TIMEOUT),
+    )
 }
 
 fn absolute_database_path(path: &Path) -> Result<PathBuf, DomainStoreErrorV1> {

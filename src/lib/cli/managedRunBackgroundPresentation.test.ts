@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { presentManagedRunInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
 import type { DureNativeAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
-import { hmuxManagedBinding } from "@/lib/terminal/terminalBinding";
-import type { Agent, Project } from "@/types";
+import {
+	hmuxManagedBinding,
+	remoteHmuxManagedBinding,
+} from "@/lib/terminal/terminalBinding";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import type { Agent, Project, SshHostConfig } from "@/types";
+
+const localRoute = testDureBackendRouteAuthority("backend-1", "1");
+const hostRoute = testDureBackendRouteAuthority("dure-local", "1", "build");
 
 const project: Project = {
 	id: "p1",
@@ -45,7 +52,7 @@ const run: DureNativeAgentRunResultV1 = {
 interface FakeState {
 	agents: Agent[];
 	projects: Project[];
-	sshHosts: never[];
+	sshHosts: SshHostConfig[];
 	spaces: never[];
 	agentActivity: Record<string, string>;
 	sessionCwd: Record<string, string>;
@@ -90,7 +97,7 @@ describe("presentManagedRunInBackground", () => {
 		const { getState, deps } = makeDeps();
 		const agent = await presentManagedRunInBackground(
 			run,
-			{ projectPath: project.path },
+			{ projectPath: project.path, route: localRoute },
 			deps as never,
 		);
 		expect(agent.id).toBe("agent-1");
@@ -125,7 +132,7 @@ describe("presentManagedRunInBackground", () => {
 					directoryName: "fix-x-2",
 				},
 			},
-			{ projectPath: project.path },
+			{ projectPath: project.path, route: localRoute },
 			deps as never,
 		);
 
@@ -151,7 +158,7 @@ describe("presentManagedRunInBackground", () => {
 
 		const agent = await presentManagedRunInBackground(
 			credentialRun,
-			{ projectPath: project.path },
+			{ projectPath: project.path, route: localRoute },
 			deps as never,
 		);
 
@@ -191,7 +198,7 @@ describe("presentManagedRunInBackground", () => {
 					rootPath: source.worktreePath,
 				},
 			},
-			{ projectPath: project.path },
+			{ projectPath: project.path, route: localRoute },
 			deps as never,
 		);
 
@@ -234,7 +241,7 @@ describe("presentManagedRunInBackground", () => {
 					rootPath: source.worktreePath,
 				},
 			},
-			{ projectPath: project.path },
+			{ projectPath: project.path, route: localRoute },
 			deps as never,
 		);
 
@@ -264,7 +271,7 @@ describe("presentManagedRunInBackground", () => {
 					rootPath: presentationWorktree.rootPath,
 				},
 			},
-			{ projectPath: project.path, presentationWorktree },
+			{ projectPath: project.path, route: localRoute, presentationWorktree },
 			deps as never,
 		);
 
@@ -288,7 +295,7 @@ describe("presentManagedRunInBackground", () => {
 		});
 		const agent = await presentManagedRunInBackground(
 			run,
-			{ projectPath: project.path },
+			{ projectPath: project.path, route: localRoute },
 			deps as never,
 		);
 		// projectManagedRunPresentationAgent's "created" patch spreads the
@@ -339,11 +346,68 @@ describe("presentManagedRunInBackground", () => {
 		await expect(
 			presentManagedRunInBackground(
 				run,
-				{ projectPath: project.path },
+				{ projectPath: project.path, route: localRoute },
 				deps as never,
 			),
 		).resolves.toBe(projected);
 		expect(deps.inspectBinding).not.toHaveBeenCalled();
 		expect(deps.setState).not.toHaveBeenCalled();
+	});
+
+	it("projects a Run of a Host's backend onto that Host, once", async () => {
+		const host: SshHostConfig = {
+			id: "host-build",
+			name: "Build box",
+			host: "backend.example.test",
+			port: 22,
+			user: "dure",
+			auth: "auto",
+		};
+		const remoteProject: Project = {
+			...project,
+			id: "ssh-project",
+			kind: "ssh",
+			sshHostId: host.id,
+		};
+		const { getState, deps } = makeDeps();
+		deps.setState(() => ({ sshHosts: [host] }));
+		deps.ensureProject.mockResolvedValue(remoteProject);
+		const binding = remoteHmuxManagedBinding(
+			run.sessionId,
+			run.workspaceId,
+			host.id,
+			"bridge_agent-1",
+			run.launchIdempotencyKey,
+			run.generation,
+			undefined,
+			undefined,
+			"build",
+		);
+		deps.inspectBinding.mockResolvedValue(binding);
+		const target = { projectPath: remoteProject.path, route: hostRoute };
+
+		const agent = await presentManagedRunInBackground(run, target, deps as never);
+
+		expect(deps.ensureProject).toHaveBeenCalledWith("/tmp/p", host.id);
+		expect(deps.inspectBinding).toHaveBeenCalledWith(
+			expect.objectContaining({
+				...hostRoute.target,
+				backendProfileId: "build",
+			}),
+			expect.anything(),
+		);
+		expect(agent).toMatchObject({
+			projectId: "ssh-project",
+			sessionKind: "ssh",
+			runtimeBinding: { source: "ssh", hostId: host.id },
+			canonicalSpawn: { backendProfileId: "build" },
+		});
+
+		// A second presentation of the same Run finds it without asking the Host.
+		deps.inspectBinding.mockRejectedValue(new Error("the Host is gone"));
+		await expect(
+			presentManagedRunInBackground(run, target, deps as never),
+		).resolves.toBe(agent);
+		expect(getState().agents).toEqual([agent]);
 	});
 });

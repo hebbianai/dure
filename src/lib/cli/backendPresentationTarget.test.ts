@@ -36,6 +36,21 @@ describe("backend presentation target", () => {
 		});
 	});
 
+	it("accepts an SSH user that starts with an underscore, as backend profiles do", () => {
+		const target = {
+			source: "ssh",
+			hostId: "remote-a",
+			remote: { host: "dev.example.test", port: 22, user: "_deploy" },
+		};
+		expect(parseBackendPresentationTarget(target, fail)).toEqual(target);
+		expect(() =>
+			parseBackendPresentationTarget(
+				{ ...target, remote: { ...target.remote, user: "-oProxyCommand" } },
+				fail,
+			),
+		).toThrow("remote.user is invalid");
+	});
+
 	it("uses an exact id only when its SSH coordinates still agree", () => {
 		const target = {
 			source: "ssh" as const,

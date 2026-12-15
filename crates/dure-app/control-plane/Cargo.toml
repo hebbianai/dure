@@ -57,6 +57,9 @@ sha2 = "0.10"
 similar = "=3.2.1"
 tempfile = "3"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+# The store reports its slow statements as `tracing` events; the backend's
+# slow-statement log is their subscriber (`slow_statement_log`).
+tracing = "0.1"
 # 0.27 bounds partial-read initialization for large provider/history frames.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 

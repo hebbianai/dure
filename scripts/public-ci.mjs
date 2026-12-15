@@ -78,6 +78,10 @@ export const RUST_JOB_SCOPES = Object.freeze({
   // tested and linted on Linux, and compiled for iOS on macOS, whose SDK only a
   // Mac has. A change that builds for the computer can still fail there (#2101).
   runMobileRustChecks: Object.freeze(["mobile-rust"]),
+  // The desktop app's Windows program, compiled on a Windows runner: the desktop
+  // checks build src-tauri for macOS only, and code that compiles there can
+  // still fail for Windows (#2163). It needs no Mac, so pull requests run it too.
+  runWindowsChecks: Object.freeze(["desktop"]),
 });
 // The jobs above that use a hosted macOS runner. Their turn is asked for only
 // when one of them is selected: a change that needs none would otherwise wait
@@ -118,6 +122,7 @@ const CODE_RESULTS = Object.freeze({
   LINUX_LINTS_RESULT: "RUN_LINUX_LINTS",
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   MOBILE_RUST_RESULT: "RUN_MOBILE_RUST_CHECKS",
+  WINDOWS_RESULT: "RUN_WINDOWS_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",

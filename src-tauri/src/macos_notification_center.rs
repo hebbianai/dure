@@ -380,7 +380,7 @@ pub fn dispatch(
     // Remembered before it goes, so a withdrawal that comes while macOS adds
     // it still finds it. One asked back already never goes.
     if let Some(event_id) = event_id {
-        if !crate::notification_withdrawal::remember_delivered(event_id, &identifier) {
+        if !crate::notification_withdrawal::remember_delivered(event_id, identifier.clone()) {
             return Ok(());
         }
     }
@@ -415,8 +415,12 @@ pub fn dispatch(
     result
 }
 
+/// How macOS names a notification this app delivered: its request
+/// identifier, which this app chooses before it goes.
+pub(crate) type Delivered = String;
+
 /// Takes these requests off the notification list, delivered or pending.
-pub fn withdraw(identifiers: &[String]) {
+pub fn withdraw(identifiers: &[Delivered]) {
     let identifiers: Vec<Retained<NSString>> = identifiers
         .iter()
         .map(|identifier| NSString::from_str(identifier))

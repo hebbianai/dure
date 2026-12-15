@@ -8,7 +8,7 @@ use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
 use dure_team::audit::{AuditEntry, AuditRecord, Denial, Window};
 use dure_team::conversation::{Conversation, Delivery, Message, Range};
 use dure_team::file::Upload;
-use dure_team::host::{Disk, HostFacts, LogEntry, SearchCursor};
+use dure_team::host::{Among, Disk, HostFacts, LogEntry, SearchCursor};
 use dure_team::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, ResourceKind, RoleName,
@@ -154,24 +154,49 @@ impl<'a> Facts<'a> {
         Ok(found.into_iter().take(limit).collect())
     }
 
-    /// The messages under `root`, or the top-level ones, in `range`,
-    /// oldest first.
+    /// The messages `among` a conversation's places in `range`, oldest
+    /// first.
     fn page(
         &self,
         conversation: &ResourceId,
-        root: Option<u64>,
+        among: Among,
         range: Range,
         limit: usize,
     ) -> Vec<Message> {
-        let (statement, from, newest_first) = match range {
-            Range::After(seq) => (sql::MESSAGES_AFTER, bound(seq), false),
-            Range::Before(seq) => (sql::MESSAGES_BEFORE, bound(seq), true),
-            Range::Latest => (sql::MESSAGES_BEFORE, i64::MAX, true),
+        let (from, newest_first) = match range {
+            Range::After(seq) => (bound(seq), false),
+            Range::Before(seq) => (bound(seq), true),
+            Range::Latest => (i64::MAX, true),
             // A range a newer client names holds nothing this build knows.
             Range::Unknown => return Vec::new(),
         };
-        let values = params![conversation.as_str(), root.map(bound), from, bound(limit)];
-        let mut messages = self.found(statement.many(self.connection, values, row::message));
+        let (conversation, limit) = (conversation.as_str(), bound(limit));
+        let found = match among {
+            Among::All => {
+                let statement = if newest_first {
+                    sql::EVERY_MESSAGE_BEFORE
+                } else {
+                    sql::EVERY_MESSAGE_AFTER
+                };
+                let values = params![conversation, from, limit];
+                statement.many(self.connection, values, row::message)
+            }
+            // Under one root, or with none, the top-level ones.
+            Among::TopLevel | Among::Replies(_) => {
+                let root = match among {
+                    Among::Replies(root) => Some(bound(root)),
+                    _ => None,
+                };
+                let statement = if newest_first {
+                    sql::MESSAGES_BEFORE
+                } else {
+                    sql::MESSAGES_AFTER
+                };
+                let values = params![conversation, root, from, limit];
+                statement.many(self.connection, values, row::message)
+            }
+        };
+        let mut messages = self.found(found);
         if newest_first {
             messages.reverse();
         }
@@ -427,18 +452,14 @@ impl HostFacts for Facts<'_> {
         self.found(sql::MESSAGE_BY_CLIENT.one(self.connection, values, row::message))
     }
 
-    fn timeline(&self, conversation: &ResourceId, range: Range, limit: usize) -> Vec<Message> {
-        self.page(conversation, None, range, limit)
-    }
-
-    fn replies(
+    fn messages(
         &self,
         conversation: &ResourceId,
-        root: u64,
+        among: Among,
         range: Range,
         limit: usize,
     ) -> Vec<Message> {
-        self.page(conversation, Some(root), range, limit)
+        self.page(conversation, among, range, limit)
     }
 
     /// There is no index to search yet, and there are messages: finding

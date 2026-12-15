@@ -166,6 +166,19 @@ describe("createBackendReleaseTracker", () => {
 		expect(fake.observe).not.toHaveBeenCalled();
 	});
 
+	it("asks anew, after the pass under way, when something made its answer doubtful", async () => {
+		const { fake } = runtime({ vm: { state: "reported", version: "0.2.63" } });
+		const check = createBackendReleaseTracker(fake);
+
+		const regular = check();
+		fake.observe.mockResolvedValueOnce({ state: "reported", version: "0.2.63" });
+		fake.observe.mockResolvedValueOnce({ state: "replaced" });
+		const anew = check(true);
+		await expect(regular.then(states)).resolves.toEqual(["reported"]);
+		await expect(anew.then(states)).resolves.toEqual(["replaced"]);
+		expect(fake.observe).toHaveBeenCalledTimes(2);
+	});
+
 	it("shares one pass between overlapping checks", async () => {
 		const { fake } = runtime({ vm: { state: "unreported" } });
 		const check = createBackendReleaseTracker(fake);

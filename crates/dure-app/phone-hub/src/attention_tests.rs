@@ -1,22 +1,28 @@
 use super::*;
-use hmux_session_protocol::AgentRuntimeStateProjection;
+use crate::row_state::tests::host_sends;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Vectors {
-    alert_episodes_version: u32,
+    host_readings_version: u32,
     cases: Vec<Case>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Case {
     name: String,
+    /// Recovery's move of a sign-out: such a case pins only what a row
+    /// shows, since the alert watch reads recovery itself.
+    #[serde(default)]
+    sign_out_move: Option<serde_json::Value>,
     steps: Vec<Step>,
 }
 
 #[derive(Deserialize)]
 struct Step {
     reading: serde_json::Value,
+    #[serde(default)]
     due: Option<Expected>,
 }
 
@@ -31,15 +37,19 @@ struct Expected {
 #[test]
 fn the_rule_tells_what_the_shared_table_says() {
     let vectors: Vectors =
-        serde_json::from_str(include_str!("../testdata/alert-episodes-v1.json")).unwrap();
-    assert_eq!(vectors.alert_episodes_version, 1);
+        serde_json::from_str(include_str!("../testdata/host-readings-v1.json")).unwrap();
+    assert_eq!(vectors.host_readings_version, 1);
     assert!(vectors.cases.len() >= 11);
-    for case in vectors.cases {
+    for case in vectors
+        .cases
+        .into_iter()
+        .filter(|case| case.sign_out_move.is_none())
+    {
         let mut heard = None;
         for (number, step) in case.steps.iter().enumerate() {
             let context = format!("{}, step {number}", case.name);
-            serde_json::from_value::<AgentRuntimeStateProjection>(step.reading.clone())
-                .unwrap_or_else(|error| panic!("{context}: not the Host's shape: {error}"));
+            host_sends(&step.reading)
+                .unwrap_or_else(|error| panic!("{context}: no Host sends it: {error}"));
             let reading: Reading = serde_json::from_value(step.reading.clone()).unwrap();
             let (episode, now_heard) = due(&reading, heard.as_ref());
             let told = episode.map(|episode| Expected {
@@ -56,10 +66,13 @@ fn waiting(id: Option<&str>) -> Reading {
     Reading {
         terminal_epoch: "e1".into(),
         lifecycle: AgentRuntimeLifecycle::Running,
+        activity: AgentRuntimeActivity::Waiting,
         attention: AgentRuntimeAttention::ApprovalRequired,
         attention_id: id.map(str::to_string),
         startup_gate: None,
         turn_completed_count: 0,
+        input_reason: None,
+        held_prompts: None,
     }
 }
 

@@ -17,6 +17,9 @@ import type { Notice, ToastModel } from "./toast";
 const ERRORS: Readonly<Record<string, string>> = {
   hub_offer_spent: "pairing.error.codeSpent",
   hub_store_too_many: "pairing.error.listFull",
+  // This phone's secure store did not keep the pairing key. The store's own
+  // sentence and status stay behind the code.
+  identity_not_kept: "pairing.error.keyNotSaved",
   pairing_not_a_code: "pairing.error.notCode",
 };
 

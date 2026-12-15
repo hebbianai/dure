@@ -45,6 +45,15 @@ export type {
 	AgentTimelineReadV1,
 } from "./agentConversationTypes";
 import { parseRecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import {
+	boundedText,
+	domainId,
+	MAX_TEXT_BYTES,
+	MAX_TOKEN_BYTES,
+	nullableDomainId,
+	token,
+} from "./agentConversationGuards";
+import { parseAgentNoticeV1 } from "./agentNoticeContract";
 import { readConversationSummary } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
 	hasOnlyKeys,
@@ -57,9 +66,6 @@ import {
 	parseTurnFailureReason,
 } from "./turnFailureReason";
 
-const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
-const MAX_TOKEN_BYTES = 512;
-const MAX_TEXT_BYTES = 256 * 1024;
 const MAX_JSON_BYTES = 128 * 1024;
 const MAX_PAGE_ROWS = 128;
 const MAX_LIVE_TEXT = 64;
@@ -202,9 +208,19 @@ export function parseAgentQueuedInputPageV1(
 	let previous = afterSequence;
 	for (const value of page.inputs) {
 		const input = record(value);
+		const notice =
+			input?.notice === undefined
+				? undefined
+				: parseAgentNoticeV1(input.notice);
 		if (
 			!input ||
-			!hasOnlyKeys(input, ["clientMessageId", "sequence", "preview"]) ||
+			!hasOnlyKeys(input, [
+				"clientMessageId",
+				"sequence",
+				"preview",
+				"notice",
+			]) ||
+			(input.notice !== undefined && !notice) ||
 			!domainId(input.clientMessageId) ||
 			seen.has(input.clientMessageId) ||
 			!nonNegativeInteger(input.sequence) ||
@@ -216,6 +232,7 @@ export function parseAgentQueuedInputPageV1(
 			clientMessageId: input.clientMessageId,
 			sequence: input.sequence,
 			preview: input.preview,
+			...(notice ? { notice } : {}),
 		});
 		seen.add(input.clientMessageId);
 		previous = input.sequence;
@@ -232,39 +249,9 @@ export function parseAgentQueuedInputPageV1(
 	};
 }
 
-function boundedText(
-	value: unknown,
-	maximum = MAX_TEXT_BYTES,
-	allowEmpty = true,
-): value is string {
-	return (
-		typeof value === "string" &&
-		(allowEmpty || value.length > 0) &&
-		encoder.encode(value).byteLength <= maximum
-	);
-}
-
-function domainId(value: unknown): value is string {
-	return typeof value === "string" && DOMAIN_ID.test(value);
-}
-
 /** Canonical durable credential identity shared by execution-profile boundaries. */
 export function isAgentCredentialReferenceV1(value: unknown): value is string {
 	return domainId(value);
-}
-
-function token(value: unknown): value is string {
-	return (
-		boundedText(value, MAX_TOKEN_BYTES, false) &&
-		!Array.from(value).some((character) => {
-			const code = character.charCodeAt(0);
-			return code < 32 || code === 127;
-		})
-	);
-}
-
-function nullableDomainId(value: unknown): value is string | null {
-	return value === null || domainId(value);
 }
 
 function boundedJson(value: unknown): boolean {
@@ -422,6 +409,14 @@ function parseTimelineBody(
 						markdown: candidate.markdown,
 					}
 				: undefined;
+		case "notice": {
+			const notice = parseAgentNoticeV1(candidate.notice);
+			return hasOnlyKeys(candidate, ["type", "notice", "markdown"]) &&
+				notice &&
+				boundedText(candidate.markdown)
+				? { type: "notice", notice, markdown: candidate.markdown }
+				: undefined;
+		}
 		case "goal_continuation":
 			return hasOnlyKeys(candidate, ["type", "objective", "goal_revision"]) &&
 				boundedText(candidate.objective) &&

@@ -140,6 +140,68 @@ fn a_threads_replies_are_shown_under_the_message_they_answer() {
 }
 
 #[test]
+fn a_conversations_messages_show_with_each_reply_checked_under_its_root() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let head = organization.head();
+    let root = signed(&organization, &general, head, 4, "a question", None);
+    let reply = signed(&organization, &general, head, 5, "an answer", Some(&root));
+    let later = signed(&organization, &general, head, 6, "later", None);
+    let lost = signed(&organization, &general, head, 2, "gone", None);
+    let orphan = signed(&organization, &general, head, 7, "to it", Some(&lost));
+    // A reply to a message the page holds: that one is its root.
+    let under_later = signed(&organization, &general, head, 8, "re", Some(&later));
+    host.then(opens(
+        3,
+        messages_page(vec![reply.clone(), later.clone(), orphan, under_later]),
+    ));
+    // Each other root, as the timeline has it, once for its replies, by
+    // number: the message at 2 is no longer there.
+    host.then(opens(4, messages_page(Vec::new())));
+    host.then(opens(5, messages_page(vec![root.clone()])));
+    let read = client
+        .all_messages(kept, &general.id, Range::Latest, 50)
+        .unwrap()
+        .document;
+    assert_eq!(numbers(&read), [5, 6, 8]);
+    assert_eq!((read.checked.dropped, read.checked.missing), (1, Some(7)));
+    assert_eq!(read.root, None);
+    assert!(read.more);
+    let documents: Vec<Value> = host.seen()[2..]
+        .iter()
+        .map(|seen| serde_json::from_slice::<Value>(&seen.frames[0]).unwrap())
+        .collect();
+    assert_eq!(
+        documents[0]["requires"],
+        json!(["messages.read.v1", "signatures.v1"])
+    );
+    assert_eq!(
+        documents[0]["document"],
+        json!({ "read": "messages", "conversation": "general", "range": "latest", "limit": 50 })
+    );
+    let roots: Vec<&Value> = documents[1..].iter().map(|each| &each["document"]["range"]).collect();
+    assert_eq!(roots, [&json!({ "after": 1 }), &json!({ "after": 3 })]);
+}
+
+#[test]
+fn a_host_that_offers_no_read_of_all_messages_says_so() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let missing = json!({ "refused": "feature_missing", "why": { "feature": "messages.read.v1" } });
+    host.then(refused(
+        3,
+        json!({ "frame": "refused", "document": missing.clone() }),
+    ));
+    let failed = client
+        .all_messages(&organization.member.kept, &general.id, Range::Latest, 50)
+        .unwrap_err();
+    assert_eq!(failed.error, ClientError::Refused(missing));
+}
+
+#[test]
 fn replies_are_shown_under_the_message_they_answer_whether_or_not_it_shows() {
     let organization = Organization::new();
     let general = conversation(ConversationKind::Channel);

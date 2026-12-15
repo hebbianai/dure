@@ -239,12 +239,18 @@ impl Locked<'_> {
             return Ok(gone);
         }
         // The profiles lose it first: where they can't, Dure still trusts
-        // it, and the person is told and tries again.
-        if let Some(root) = self.keys.dir.parent() {
-            let fingerprints = gone.iter().map(|key| key.fingerprint.clone()).collect();
-            profile_pins::take_out(root, &fingerprints)?;
+        // it, and the person is told and tries again. They are gone over
+        // again once Dure's line went, for a copy the CLI pinned meanwhile.
+        let drop_trust = || replace(&self.keys.dir, &path, kept.as_bytes());
+        match self.keys.dir.parent() {
+            Some(root) => {
+                let fingerprints = gone.iter().map(|key| key.fingerprint.clone()).collect();
+                profile_pins::take_out_around(root, &fingerprints, drop_trust, || {
+                    replace(&self.keys.dir, &path, &bytes)
+                })?;
+            }
+            None => drop_trust()?,
         }
-        replace(&self.keys.dir, &path, kept.as_bytes())?;
         changed(&self.keys.dir);
         let kept_in_record = self.record().and_then(|mut record| {
             gone.iter().try_for_each(|key| {

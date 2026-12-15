@@ -1,16 +1,95 @@
-// The `dure --help` lines for the commands that run, check and update a
-// backend. Setting one up on a new server through the app is in
-// `app-ssh-hosts.mjs`.
+// The `dure backend` commands, which run, check, install and update a backend,
+// and the `dure --help` sections that list them: those that set up a server
+// through the Dure app's SSH hosts, then the rest.
 
-export const BACKEND_COMMANDS_HELP = `  dure backend status [--json] [--timeout-ms N] [--probe-budget-ms N]
-                                      Read backend/Hmux status independently of the app
-  dure backend health [--json] [--timeout-ms N] [--probe-budget-ms N]
-                                      Status JSON; exit 0 ready, 1 degraded, 2 failure
-  dure backend reconcile [--backend ID] [--json]
-                                      Connect to a compatible owner; recover an unavailable local service
-  dure backend activate [--backend ID] [--json]
-                                      Activate this verified bundle through the managed replacement transaction
-  dure backend update <ID> [--json]  Install this release's backend on the host profile ID reaches
-  dure backend repin <ID> [--json]   Pin profile ID to the backend now running on its host
-  dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
-  dure server <status|health> ...  Compatibility alias for backend`;
+import { APP_SSH_HOST_ID_SOURCE, CLIENT_HOST_COMMANDS, providerSignInNext } from "./app-ssh-hosts.mjs";
+import { formatCommandRows } from "./command-help.mjs";
+
+/** The `dure backend` subcommands; `dure server` is the same group. */
+export const BACKEND_COMMANDS = Object.freeze({
+  command: "dure backend",
+  title: "dure backend — check, recover, install and update a Dure backend, on this computer or a server",
+  rows: [
+    {
+      name: "status",
+      usage: ["dure backend status [--json] [--timeout-ms N] [--probe-budget-ms N]"],
+      summary: ["Read backend/Hmux status independently of the app"],
+    },
+    {
+      name: "health",
+      usage: ["dure backend health [--json] [--timeout-ms N] [--probe-budget-ms N]"],
+      summary: ["Status JSON; exit 0 ready, 1 degraded, 2 failure"],
+    },
+    {
+      name: "reconcile",
+      usage: ["dure backend reconcile [--backend ID] [--json]"],
+      summary: ["Connect to a compatible owner; recover an unavailable local service"],
+    },
+    {
+      name: "activate",
+      usage: ["dure backend activate [--backend ID] [--json]"],
+      summary: ["Activate this verified bundle through the managed replacement transaction"],
+    },
+    {
+      name: "install",
+      usage: ["dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]"],
+      summary: ["Install this release's backend on that Linux host and add profile ID"],
+    },
+    {
+      name: "update",
+      usage: ["dure backend update <ID> [--json]"],
+      summary: ["Install this release's backend on the host profile ID reaches"],
+    },
+    {
+      name: "repin",
+      usage: ["dure backend repin <ID> [--json]"],
+      summary: ["Pin profile ID to the backend now running on its host"],
+    },
+    {
+      name: "prepare",
+      usage: ["dure backend prepare [--json]"],
+      summary: ["Download the Claude chat runtime this host's agents need now"],
+    },
+    // A maintainer's offer of team chat for an internal trial (#1286), left
+    // out of the listing and the docs on purpose.
+    {
+      name: "team-trial",
+      usage: ["dure backend team-trial [offer|withdraw|status] [--json]"],
+      summary: ["Offer team chat to this computer for an internal trial"],
+      unlisted: true,
+    },
+  ],
+  notes: [
+    { about: ["install"], text: APP_SSH_HOST_ID_SOURCE },
+    { about: ["install"], text: providerSignInNext() },
+  ],
+});
+
+const backendRow = (name) => BACKEND_COMMANDS.rows.find((row) => row.name === name);
+
+const SERVER_SETUP_ROWS = [
+  ...CLIENT_HOST_COMMANDS.rows,
+  backendRow("install"),
+  {
+    usage: ["dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]"],
+    summary: ["Pin a Dure backend already running on that host as profile ID"],
+  },
+  {
+    usage: ["dure profiles remove <ID> [--json]"],
+    summary: ["Remove profile ID and the host keys it pinned (needs no app)"],
+  },
+  {
+    usage: ["dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]"],
+    summary: ["Add an app project, on that host with --host; creates no pane or worktree"],
+  },
+];
+
+/** The `dure --help` section that groups the commands that set up a server. */
+export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app on this computer; it keeps the SSH host list):
+${formatCommandRows(SERVER_SETUP_ROWS)}`;
+
+/** The `dure --help` lines for the other listed backend commands. */
+export const BACKEND_COMMANDS_HELP = formatCommandRows([
+  ...BACKEND_COMMANDS.rows.filter((row) => !row.unlisted && !SERVER_SETUP_ROWS.includes(row)),
+  { usage: ["dure server <command> ..."], summary: ["Compatibility alias for dure backend"] },
+]);

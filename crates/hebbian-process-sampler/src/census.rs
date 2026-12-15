@@ -1,8 +1,13 @@
-//! The process census: one bounded `ps` run parsed into a table, shared by
-//! every caller in this process and cached for the freshness window.
+//! The process census: the machine's processes listed in this process into a
+//! table, shared by every caller in this process and cached for the freshness
+//! window. A command line is read only when a request needs it: for an agent,
+//! each level of the tree asked about down to the one that holds it; for a
+//! snapshot, every process.
 
 use crate::agents::classify_agent;
 use crate::client::PEER_RECOVERY_INTERVAL;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::os::listing;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::os::process_session_id;
 use crate::os::{process_cpu_time, process_start_time};
@@ -10,25 +15,32 @@ use crate::{
     AgentProcess, AgentProvider, ForegroundProcess, ProcessRecord, ProcessSnapshot,
     ProcessTreeUsage,
 };
-use hebbian_bounded_process::{CommandFailure, CommandSpec, run as run_bounded};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-pub(crate) const MAX_PS_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+/// Every command line one table holds, together. A table with more is not
+/// complete, as a longer `ps` output was not.
+pub(crate) const MAX_COMMAND_TEXT_BYTES: usize = 8 * 1024 * 1024;
+
+mod reader;
+use reader::READER;
 pub(crate) const MAX_PROCESS_RECORDS: usize = 131_072;
 pub(crate) const MAX_COMMAND_BYTES: usize = 64 * 1024;
-/// Budget for a fresh or complete census. Idle retirement waits on these while
-/// holding the Host's attach gate, so they stay short and fail closed.
-const PROCESS_SAMPLE_TIMEOUT: Duration = Duration::from_secs(1);
-/// Budget for a census that only feeds periodic observation.
+/// How long a census that only feeds periodic observation may take, its
+/// command lines included, and what a peer is given for it beyond the
+/// exchange itself.
 ///
-/// This is wall-clock time, which is what a loaded machine takes away: with a
-/// run queue ten times the core count, a `ps` needing a quarter of a second of
-/// CPU took up to three seconds. Killing it at one second discarded that work,
-/// left every Host without an answer, and sent each of them to run its own.
+/// This is wall-clock time, which is what a loaded machine takes away. A peer
+/// of an earlier build still runs `ps` for its census: with a run queue ten
+/// times the core count, one needing a quarter of a second of CPU took up to
+/// three seconds.
 pub(crate) const OBSERVATION_SAMPLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a fresh or complete snapshot may take over its command lines.
+/// Idle retirement waits on one while holding the Host's attach gate, so this
+/// stays short and fails closed, as the strict `ps` census did.
+const STRICT_COMMAND_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const COMPLETE_SNAPSHOT_WAIT_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub(crate) const MAX_COMPLETE_SNAPSHOT_AGE: Duration = Duration::from_millis(500);
 /// How long observers keep the last good table while censuses are failing.
@@ -55,45 +67,34 @@ pub(crate) fn complete_snapshot_max_age_ms(max_age: Duration) -> io::Result<u32>
 }
 
 pub(crate) trait ProcessSource: Send + Sync {
-    fn sample(&self, timeout: Duration) -> io::Result<ProcessTable>;
+    fn sample(&self) -> io::Result<ProcessTable>;
 }
 
-pub(crate) struct PsProcessSource;
+/// The machine's processes, listed in this process ([`listing`]).
+pub(crate) struct LiveProcessSource;
 
-impl ProcessSource for PsProcessSource {
-    fn sample(&self, timeout: Duration) -> io::Result<ProcessTable> {
-        let mut command = CommandSpec::new("/bin/ps");
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        command.args(["-axo", "pid=,ppid=,pgid=,tpgid=,command="]);
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        command.args(["-axo", "pid=,ppid=,sid=,pgid=,tpgid=,command="]);
-        let snapshot = bounded_census_output(&command, timeout)?;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        return Ok(ProcessTable::parse_with_os_session_ids(&snapshot));
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        Ok(ProcessTable::parse(&snapshot))
+impl ProcessSource for LiveProcessSource {
+    fn sample(&self) -> io::Result<ProcessTable> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let (listed, truncated) = listing::list(MAX_PROCESS_RECORDS)?;
+            Ok(ProcessTable::from_listing(listed, truncated))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "processes cannot be listed on this platform",
+        ))
     }
 }
 
-fn bounded_census_output(command: &CommandSpec, timeout: Duration) -> io::Result<String> {
-    let output = run_bounded(command, timeout, MAX_PS_OUTPUT_BYTES).map_err(|failure| {
-        let kind = if matches!(failure, CommandFailure::Timeout(_)) {
-            io::ErrorKind::TimedOut
-        } else {
-            io::ErrorKind::Other
-        };
-        io::Error::new(
-            kind,
-            format!(
-                "bounded process table sampling failed at {}",
-                failure.stage()
-            ),
-        )
-    })?;
-    if !output.status.success() || output.exceeded_limit {
-        return Err(io::Error::other("process table sampling failed"));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+/// Which processes' command lines a request needs.
+#[derive(Clone, Copy)]
+enum Needed {
+    /// Those that decide the nearest agent in a tree: each level from its root
+    /// down to the first that holds an agent.
+    NearestAgentOf(u32),
+    All,
 }
 
 struct SamplerState {
@@ -117,15 +118,6 @@ pub(crate) struct SharedSamplerState {
 enum RefreshKind {
     Cached,
     Fresh,
-}
-
-impl RefreshKind {
-    fn sample_timeout(self) -> Duration {
-        match self {
-            Self::Cached => OBSERVATION_SAMPLE_TIMEOUT,
-            Self::Fresh => PROCESS_SAMPLE_TIMEOUT,
-        }
-    }
 }
 
 impl SharedSamplerState {
@@ -170,7 +162,7 @@ impl SharedSamplerState {
             Arc::clone(&state.source)
         };
 
-        let refreshed = self.run_refresh(source, kind.sample_timeout());
+        let refreshed = self.run_refresh(source);
         // Observers keep the last good table; with none left, report why not.
         if kind == RefreshKind::Cached && refreshed.is_err() && self.lock()?.availability().is_ok()
         {
@@ -179,10 +171,9 @@ impl SharedSamplerState {
         refreshed
     }
 
-    fn run_refresh(&self, source: Arc<dyn ProcessSource>, timeout: Duration) -> io::Result<()> {
-        let sampled =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.sample(timeout)))
-                .unwrap_or_else(|_| Err(io::Error::other("process table sampler panicked")));
+    fn run_refresh(&self, source: Arc<dyn ProcessSource>) -> io::Result<()> {
+        let sampled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.sample()))
+            .unwrap_or_else(|_| Err(io::Error::other("process table sampler panicked")));
         let mut state = self.lock()?;
         state.sampled_at = Some(Instant::now());
         state.refresh_in_flight = false;
@@ -207,11 +198,25 @@ impl SharedSamplerState {
 
     pub(crate) fn agent_process(&self, root_pid: u32) -> io::Result<Option<AgentProcess>> {
         self.refresh(RefreshKind::Cached)?;
-        let candidate = self
-            .lock()?
-            .table
-            .as_ref()
-            .and_then(|table| table.nearest_agent(root_pid));
+        let candidate = self.with_command_lines(
+            Needed::NearestAgentOf(root_pid),
+            OBSERVATION_SAMPLE_TIMEOUT,
+            |state| {
+                let Some(table) = state.table.as_ref() else {
+                    return Ok(None);
+                };
+                let candidate = table.nearest_agent(root_pid);
+                if table.hides_a_nearer_agent(root_pid, candidate.map(|agent| agent.pid)) {
+                    // Not "no agent": the `ps` census answered nothing either
+                    // when it could not run.
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "a process whose command line could not be read may be the agent",
+                    ));
+                }
+                Ok(candidate)
+            },
+        )?;
         let Some(candidate) = candidate else {
             return Ok(None);
         };
@@ -297,10 +302,14 @@ impl SharedSamplerState {
             ));
         }
         complete_snapshot_max_age_ms(max_age)?;
+        // The census is as old as `max_age` at most when asked for; reading
+        // its command lines after that does not age it.
+        let not_before = Instant::now().checked_sub(max_age);
         let source = {
             let mut state = self.lock()?;
-            if let Some(snapshot) = state.recent_complete_snapshot(required_pid, max_age) {
-                return Ok(snapshot);
+            if state.has_recent_complete_table(required_pid, not_before) {
+                drop(state);
+                return self.complete_snapshot(required_pid, not_before);
             }
             if state.refresh_in_flight {
                 let observed_generation = state.refresh_generation;
@@ -318,19 +327,39 @@ impl SharedSamplerState {
                         "complete process table census wait timed out",
                     ));
                 }
-                return state.require_recent_complete_snapshot(required_pid, max_age);
+                drop(state);
+                return self.complete_snapshot(required_pid, not_before);
             }
             state.refresh_in_flight = true;
             Arc::clone(&state.source)
         };
 
-        self.run_refresh(source, PROCESS_SAMPLE_TIMEOUT)?;
-        self.lock()?
-            .require_recent_complete_snapshot(required_pid, max_age)
+        self.run_refresh(source)?;
+        self.complete_snapshot(required_pid, not_before)
+    }
+
+    fn complete_snapshot(
+        &self,
+        required_pid: u32,
+        not_before: Option<Instant>,
+    ) -> io::Result<ProcessSnapshot> {
+        self.with_command_lines(Needed::All, STRICT_COMMAND_READ_TIMEOUT, |state| {
+            state.require_recent_complete_snapshot(required_pid, not_before)
+        })
     }
 
     fn snapshot(&self, require_complete: bool) -> io::Result<ProcessSnapshot> {
-        let state = self.lock()?;
+        let timeout = if require_complete {
+            STRICT_COMMAND_READ_TIMEOUT
+        } else {
+            OBSERVATION_SAMPLE_TIMEOUT
+        };
+        self.with_command_lines(Needed::All, timeout, |state| {
+            Self::snapshot_of(state, require_complete)
+        })
+    }
+
+    fn snapshot_of(state: &SamplerState, require_complete: bool) -> io::Result<ProcessSnapshot> {
         if require_complete
             && state
                 .table
@@ -350,6 +379,49 @@ impl SharedSamplerState {
                 .map(|table| table.records.clone())
                 .unwrap_or_default(),
         })
+    }
+
+    /// `answer` from the state once the table holds every command line
+    /// `needed` names, within `timeout`. They are read without
+    /// the state lock, by this process's reader ([`reader`]), since a read may
+    /// wait on the process it reads. Each is kept only for the process
+    /// listed: one that exited or whose pid was reused meanwhile shows its
+    /// name instead. A census that replaces the table in between leaves the
+    /// newer table to read.
+    fn with_command_lines<T>(
+        &self,
+        needed: Needed,
+        timeout: Duration,
+        answer: impl Fn(&SamplerState) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let unread = {
+                let state = self.lock()?;
+                let unread = state
+                    .table
+                    .as_ref()
+                    .map(|table| table.unread(needed))
+                    .unwrap_or_default();
+                if unread.is_empty() {
+                    return answer(&state);
+                }
+                unread
+            };
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the command lines a process census needed could not be read in time",
+                ));
+            }
+            let read = READER.read(unread, deadline);
+            let mut state = self.lock()?;
+            if let Some(table) = state.table.as_mut() {
+                for read in read {
+                    table.learn(read.pid, read.start_time, read.command, read.stuck);
+                }
+            }
+        }
     }
 
     fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, SamplerState>> {
@@ -376,42 +448,34 @@ impl SamplerState {
         }
     }
 
-    fn recent_complete_snapshot(
-        &self,
-        required_pid: u32,
-        max_age: Duration,
-    ) -> Option<ProcessSnapshot> {
-        if self.last_sample_failed
-            || self
-                .sampled_at
-                .is_none_or(|sampled_at| sampled_at.elapsed() > max_age)
-        {
-            return None;
-        }
-        let table = self.table.as_ref()?;
-        if table.records_truncated || table.session_ids_incomplete {
-            return None;
-        }
-        if !table
-            .records
-            .iter()
-            .any(|process| process.pid == required_pid)
-        {
-            return None;
-        }
-        Some(ProcessSnapshot {
-            revision: self.revision,
-            processes: table.records.clone(),
-        })
+    /// Whether the table is complete, holds `required_pid` and was sampled no
+    /// earlier than `not_before`.
+    fn has_recent_complete_table(&self, required_pid: u32, not_before: Option<Instant>) -> bool {
+        !self.last_sample_failed
+            && self.sampled_at.is_some_and(|sampled_at| {
+                not_before.is_none_or(|not_before| sampled_at >= not_before)
+            })
+            && self.table.as_ref().is_some_and(|table| {
+                !table.records_truncated
+                    && !table.session_ids_incomplete
+                    && table
+                        .records
+                        .iter()
+                        .any(|process| process.pid == required_pid)
+            })
     }
 
     fn require_recent_complete_snapshot(
         &self,
         required_pid: u32,
-        max_age: Duration,
+        not_before: Option<Instant>,
     ) -> io::Result<ProcessSnapshot> {
-        if let Some(snapshot) = self.recent_complete_snapshot(required_pid, max_age) {
-            return Ok(snapshot);
+        if self.has_recent_complete_table(required_pid, not_before) {
+            let table = self.table.as_ref().expect("process table checked above");
+            return Ok(ProcessSnapshot {
+                revision: self.revision,
+                processes: table.records.clone(),
+            });
         }
         if self.last_sample_failed || self.table.is_none() {
             return Err(io::Error::new(
@@ -446,11 +510,53 @@ impl SamplerState {
 #[derive(Clone, Default)]
 pub(crate) struct ProcessTable {
     pub(crate) children: HashMap<u32, Vec<u32>>,
+    /// The agents among the processes whose command lines are read.
     pub(crate) agents: HashMap<u32, AgentProvider>,
     pub(crate) terminal_groups: HashMap<u32, TerminalProcessGroups>,
     pub(crate) records: Vec<ProcessRecord>,
     pub(crate) records_truncated: bool,
     pub(crate) session_ids_incomplete: bool,
+    /// Listed processes whose command lines are not read yet.
+    pub(crate) unread: HashMap<u32, Unread>,
+    /// Processes shown by name because the read of their command line is
+    /// stuck: any of them may be an agent.
+    pub(crate) hidden: HashSet<u32>,
+    /// Where each listed process's record is, for its command line.
+    pub(crate) record_of: HashMap<u32, usize>,
+    pub(crate) command_bytes: usize,
+}
+
+/// What a listed process's command line is read against later.
+#[derive(Clone)]
+pub(crate) struct Unread {
+    start_time: Option<u64>,
+    /// Its short name and whether it is a zombie, shown when its command line
+    /// can't be read.
+    name: String,
+    zombie: bool,
+}
+
+impl Unread {
+    /// The command line of `pid` while it is still the process listed. A pid
+    /// reused before or during the read starts later, so one check after it
+    /// tells.
+    fn read_command_line(&self, pid: u32) -> Option<String> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return listing::command_line(pid)
+            .filter(|_| self.start_time.is_some() && process_start_time(pid) == self.start_time);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    fn shown_without_command_line(&self) -> String {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return listing::shown_without_command_line(&self.name, self.zombie);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        self.name.clone()
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -460,21 +566,147 @@ pub(crate) struct TerminalProcessGroups {
 }
 
 impl ProcessTable {
-    #[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
+    /// A table of `listed` processes, none of whose command lines is read yet.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn from_listing(listed: Vec<listing::Listed>, truncated: bool) -> Self {
+        let mut table = Self {
+            records_truncated: truncated,
+            ..Self::default()
+        };
+        for process in listed {
+            let session_id = match process.session_id {
+                Some(session_id) => session_id,
+                #[cfg(target_os = "macos")]
+                None => match process_session_id(process.pid) {
+                    Ok(Some(session_id)) => session_id,
+                    // It exited after it was listed.
+                    Ok(None) => continue,
+                    Err(_) => {
+                        table.session_ids_incomplete = true;
+                        0
+                    }
+                },
+                #[cfg(not(target_os = "macos"))]
+                None => {
+                    table.session_ids_incomplete = true;
+                    0
+                }
+            };
+            table
+                .children
+                .entry(process.parent_pid)
+                .or_default()
+                .push(process.pid);
+            table.terminal_groups.insert(
+                process.pid,
+                TerminalProcessGroups {
+                    process_group: process.process_group,
+                    foreground_process_group: process.foreground_process_group,
+                },
+            );
+            table.record_of.insert(process.pid, table.records.len());
+            table.records.push(ProcessRecord {
+                pid: process.pid,
+                parent_pid: process.parent_pid,
+                session_id,
+                command: String::new(),
+            });
+            table.unread.insert(
+                process.pid,
+                Unread {
+                    start_time: process.start_time,
+                    name: process.name,
+                    zombie: process.zombie,
+                },
+            );
+        }
+        table
+    }
+
+    /// The processes `needed` names whose command lines are not read yet.
+    fn unread(&self, needed: Needed) -> Vec<(u32, Unread)> {
+        let unread = |pid: u32| self.unread.get(&pid).map(|unread| (pid, unread.clone()));
+        match needed {
+            Needed::NearestAgentOf(root_pid) => {
+                // The shallowest level still unread, unless a level above it
+                // already holds an agent: `nearest_agent` looks no deeper.
+                let mut seen = HashSet::from([root_pid]);
+                let mut level = vec![root_pid];
+                while !level.is_empty() {
+                    let unread: Vec<_> = level.iter().copied().filter_map(unread).collect();
+                    if !unread.is_empty() {
+                        return unread;
+                    }
+                    if level.iter().any(|pid| self.agents.contains_key(pid)) {
+                        return Vec::new();
+                    }
+                    level = level
+                        .iter()
+                        .filter_map(|pid| self.children.get(pid))
+                        .flatten()
+                        .copied()
+                        .filter(|pid| seen.insert(*pid))
+                        .collect();
+                }
+                Vec::new()
+            }
+            Needed::All => self.unread.keys().copied().filter_map(unread).collect(),
+        }
+    }
+
+    /// `command` read for `pid`, kept while `pid` is still the process this
+    /// table listed with `start_time`.
+    fn learn(&mut self, pid: u32, start_time: Option<u64>, command: String, stuck: bool) {
+        if self
+            .unread
+            .get(&pid)
+            .is_none_or(|unread| unread.start_time != start_time)
+        {
+            return;
+        }
+        self.unread.remove(&pid);
+        if stuck {
+            self.hidden.insert(pid);
+        }
+        if let Some(provider) = classify_agent(&command) {
+            self.agents.insert(pid, provider);
+        }
+        let command = bounded_process_command(&command);
+        let Some(record) = self
+            .record_of
+            .get(&pid)
+            .and_then(|at| self.records.get_mut(*at))
+        else {
+            return;
+        };
+        if self.command_bytes.saturating_add(command.len()) > MAX_COMMAND_TEXT_BYTES {
+            self.records_truncated = true;
+            return;
+        }
+        self.command_bytes += command.len();
+        record.command = command;
+    }
+
+    /// A table from `ps -axo pid=,ppid=,sid=,pgid=,tpgid=,command=` output,
+    /// every command line read.
+    #[cfg(test)]
     pub(crate) fn parse(snapshot: &str) -> Self {
         Self::parse_with_record_limit(snapshot, MAX_PROCESS_RECORDS)
     }
 
-    #[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
+    #[cfg(test)]
     fn parse_with_record_limit(snapshot: &str, record_limit: usize) -> Self {
         Self::parse_with_layout(snapshot, record_limit, true)
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    /// The same without the `sid` column, from `getsid` instead, as macOS's
+    /// `ps` has none.
+    #[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
     fn parse_with_os_session_ids(snapshot: &str) -> Self {
         Self::parse_with_layout(snapshot, MAX_PROCESS_RECORDS, false)
     }
 
+    #[cfg(test)]
     fn parse_with_layout(snapshot: &str, record_limit: usize, has_session_column: bool) -> Self {
         let mut table = Self::default();
         for line in snapshot.lines() {
@@ -563,6 +795,32 @@ impl ProcessTable {
         None
     }
 
+    /// Whether a process hidden by a stuck read comes before `found` as
+    /// `nearest_agent` searches, or anywhere in the tree when it found none:
+    /// then the nearest agent is not known.
+    fn hides_a_nearer_agent(&self, root_pid: u32, found: Option<u32>) -> bool {
+        if self.hidden.is_empty() {
+            return false;
+        }
+        let mut queue = VecDeque::from([root_pid]);
+        let mut seen = HashSet::new();
+        while let Some(pid) = queue.pop_front() {
+            if Some(pid) == found {
+                return false;
+            }
+            if !seen.insert(pid) {
+                continue;
+            }
+            if self.hidden.contains(&pid) {
+                return true;
+            }
+            if let Some(children) = self.children.get(&pid) {
+                queue.extend(children.iter().copied());
+            }
+        }
+        false
+    }
+
     /// `root_pid` and every process the census shows descending from it.
     fn tree_members(&self, root_pid: u32) -> Vec<u32> {
         let mut queue = VecDeque::from([root_pid]);
@@ -602,6 +860,7 @@ impl ProcessTable {
     }
 }
 
+#[cfg(test)]
 fn parse_terminal_process_groups(input: &str) -> Option<(TerminalProcessGroups, &str)> {
     let (process_group, rest) = input.split_once(char::is_whitespace)?;
     let (foreground_process_group, command) = rest.trim_start().split_once(char::is_whitespace)?;
@@ -869,6 +1128,7 @@ mod tests {
                 }],
                 records_truncated: false,
                 session_ids_incomplete: false,
+                ..ProcessTable::default()
             },
             fail_refresh: false,
             refresh_started: Mutex::new(Some(refresh_started_tx)),
@@ -1096,23 +1356,6 @@ mod tests {
     }
 
     #[test]
-    fn observation_census_outlasts_a_loaded_machine_but_strict_census_stays_tight() {
-        let mut slow = CommandSpec::new("/bin/sh");
-        slow.args(["-c", "sleep 1.5; printf census"]);
-
-        assert_eq!(
-            bounded_census_output(&slow, RefreshKind::Cached.sample_timeout()).unwrap(),
-            "census"
-        );
-        assert_eq!(
-            bounded_census_output(&slow, RefreshKind::Fresh.sample_timeout())
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::TimedOut
-        );
-    }
-
-    #[test]
     fn failed_census_keeps_the_last_table_for_observers_until_it_is_too_old() {
         let pid = std::process::id();
         let source = Arc::new(FailsAfterFirstSource {
@@ -1154,5 +1397,262 @@ mod tests {
         // its own private `ps` for the rest of the freshness window.
         assert_eq!(state.process_snapshot().unwrap().revision, 1);
         assert_eq!(source.samples.load(Ordering::SeqCst), 2);
+    }
+
+    /// Rows of `table` for `root_pid`'s tree, as `ps -o pid,ppid,sid,pgid,tpgid,command`
+    /// shows them.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn tree_rows(
+        table: &ProcessTable,
+        root_pid: u32,
+    ) -> std::collections::BTreeSet<(u32, u32, u32, i32, i32, String)> {
+        table
+            .tree_members(root_pid)
+            .into_iter()
+            .filter_map(|pid| {
+                let record = table.records.iter().find(|record| record.pid == pid)?;
+                let groups = table.terminal_groups.get(&pid)?;
+                Some((
+                    pid,
+                    record.parent_pid,
+                    record.session_id,
+                    groups.process_group,
+                    groups.foreground_process_group,
+                    record.command.clone(),
+                ))
+            })
+            .collect()
+    }
+
+    /// The processes a test started, each stopped by the pid it recorded.
+    struct Started(Vec<u32>);
+
+    impl Started {
+        fn stop(&mut self) {
+            for pid in self.0.drain(..) {
+                if let Ok(pid) = libc::pid_t::try_from(pid) {
+                    // SAFETY: a signal to a process this test started.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+        }
+    }
+
+    impl Drop for Started {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    /// The census read in this process gives what `ps` gave for a Host's own
+    /// tree: the same processes, parents, sessions, groups, commands, agent
+    /// and foreground.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_listed_census_answers_as_ps_did_for_a_hosts_tree() {
+        let scratch = tempfile::tempdir().unwrap();
+        // Read by `sh`, never run itself: an agent entrypoint by its name.
+        let agent = scratch.path().join("claude");
+        std::fs::write(&agent, "sleep 30; :\n").unwrap();
+        // Started apart from this test process, whose own tree other tests
+        // expect to hold no agent.
+        let launched = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"/bin/sh -c '/bin/sh "$1" & sleep 30 & wait' host-root "$1" >/dev/null 2>&1 &
+echo $!"#,
+                "launcher",
+            ])
+            .arg(&agent)
+            .output()
+            .unwrap();
+        let root_pid: u32 = String::from_utf8(launched.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut started = Started(vec![root_pid]);
+        let live = SharedSamplerState::new(Duration::ZERO, Arc::new(LiveProcessSource));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The tree is whole once both its `sleep`s run: the agent's own and
+        // the root's other child.
+        let (agent_pid, observed, live_rows) = loop {
+            let found = live.agent_process(root_pid).unwrap();
+            let observed = live.lock().unwrap().table.clone().unwrap();
+            let rows = live
+                .with_command_lines(Needed::All, OBSERVATION_SAMPLE_TIMEOUT, |state| {
+                    Ok(tree_rows(state.table.as_ref().unwrap(), root_pid))
+                })
+                .unwrap();
+            let sleeping = rows.iter().filter(|row| row.5 == "sleep 30").count();
+            if let Some(found) = found
+                && rows.len() == 4
+                && sleeping == 2
+            {
+                break (found, observed, rows);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the tree never formed: {rows:#?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(agent_pid.provider, AgentProvider::Claude);
+        started.0 = observed.tree_members(root_pid);
+        // The agent's level was read to find it, and nothing below it.
+        assert!(!observed.unread.contains_key(&root_pid));
+        assert!(!observed.unread.contains_key(&agent_pid.pid));
+        let below = &observed.children[&agent_pid.pid];
+        assert!(below.iter().all(|pid| observed.unread.contains_key(pid)));
+
+        #[cfg(target_os = "macos")]
+        let columns = "pid=,ppid=,pgid=,tpgid=,command=";
+        #[cfg(target_os = "linux")]
+        let columns = "pid=,ppid=,sid=,pgid=,tpgid=,command=";
+        let shown = std::process::Command::new("/bin/ps")
+            .args(["-axo", columns])
+            .output()
+            .unwrap();
+        let shown = String::from_utf8_lossy(&shown.stdout);
+        #[cfg(target_os = "macos")]
+        let ps = ProcessTable::parse_with_os_session_ids(&shown);
+        #[cfg(target_os = "linux")]
+        let ps = ProcessTable::parse(&shown);
+        started.stop();
+
+        assert_eq!(live_rows, tree_rows(&ps, root_pid));
+        let live_table = live.lock().unwrap().table.clone().unwrap();
+        assert_eq!(
+            live_table.nearest_agent(root_pid).map(|agent| agent.pid),
+            ps.nearest_agent(root_pid).map(|agent| agent.pid)
+        );
+        assert_eq!(
+            live_table.nearest_foreground(root_pid),
+            ps.nearest_foreground(root_pid)
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_snapshot_reads_every_command_line_and_a_tree_only_its_own() {
+        let state = SharedSamplerState::new(Duration::from_secs(30), Arc::new(LiveProcessSource));
+        let pid = std::process::id();
+        state.agent_process(pid).unwrap();
+        let before = state.lock().unwrap().table.clone().unwrap();
+        assert!(before.unread.len() < before.records.len());
+        assert!(!before.unread.contains_key(&pid));
+        let snapshot = state
+            .complete_process_snapshot_containing(pid, MAX_COMPLETE_SNAPSHOT_AGE)
+            .unwrap();
+        assert!(
+            state
+                .lock()
+                .unwrap()
+                .table
+                .as_ref()
+                .unwrap()
+                .unread
+                .is_empty()
+        );
+        let me = snapshot
+            .processes
+            .iter()
+            .find(|process| process.pid == pid)
+            .unwrap();
+        assert!(!me.command.is_empty());
+        assert!(
+            snapshot
+                .processes
+                .iter()
+                .all(|process| !process.command.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_command_line_is_kept_only_for_the_process_listed() {
+        let mut table = ProcessTable::default();
+        table.record_of.insert(9, 0);
+        table.records.push(ProcessRecord {
+            pid: 9,
+            parent_pid: 1,
+            session_id: 9,
+            command: String::new(),
+        });
+        table.unread.insert(
+            9,
+            Unread {
+                start_time: Some(100),
+                name: "claude".into(),
+                zombie: false,
+            },
+        );
+        // A reused pid's command line is not this process's.
+        table.learn(9, Some(200), "/usr/local/bin/claude".into(), false);
+        assert!(table.agents.is_empty());
+        assert!(table.unread.contains_key(&9));
+        table.learn(9, Some(100), "/usr/local/bin/claude".into(), false);
+        assert_eq!(table.agents.get(&9), Some(&AgentProvider::Claude));
+        assert_eq!(table.records[0].command, "/usr/local/bin/claude");
+        assert!(table.unread.is_empty());
+    }
+
+    #[test]
+    fn command_lines_past_the_tables_budget_leave_it_incomplete() {
+        let mut table = ProcessTable::default();
+        let long = "x".repeat(MAX_COMMAND_BYTES);
+        let fits = MAX_COMMAND_TEXT_BYTES / MAX_COMMAND_BYTES;
+        for pid in 1..=u32::try_from(fits + 1).unwrap() {
+            table.record_of.insert(pid, table.records.len());
+            table.records.push(ProcessRecord {
+                pid,
+                parent_pid: 0,
+                session_id: pid,
+                command: String::new(),
+            });
+            table.unread.insert(
+                pid,
+                Unread {
+                    start_time: Some(1),
+                    name: String::new(),
+                    zombie: false,
+                },
+            );
+            table.learn(pid, Some(1), long.clone(), false);
+        }
+        assert!(table.records_truncated);
+        assert_eq!(table.command_bytes, fits * MAX_COMMAND_BYTES);
+    }
+
+    /// A live snapshot crosses the wire: what the server sends every client.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_live_complete_snapshot_can_be_sent_to_a_client() {
+        let state = SharedSamplerState::new(Duration::from_secs(30), Arc::new(LiveProcessSource));
+        let snapshot = state
+            .complete_process_snapshot_containing(std::process::id(), MAX_COMPLETE_SNAPSHOT_AGE)
+            .unwrap();
+        assert!(snapshot.processes.iter().all(|process| process.pid != 0));
+        crate::wire::encode_response(crate::wire::SamplerResponse::Snapshot(snapshot)).unwrap();
+    }
+
+    #[test]
+    fn a_process_hidden_by_a_stuck_read_before_the_agent_leaves_it_unknown() {
+        let mut table = ProcessTable::default();
+        // 1 -> [2, 3], 3 -> [4]; 3 is an agent.
+        table.children.insert(1, vec![2, 3]);
+        table.children.insert(3, vec![4]);
+        table.agents.insert(3, AgentProvider::Claude);
+        assert!(!table.hides_a_nearer_agent(1, Some(3)));
+        // 2 comes before 3 as the search goes, and may be the agent.
+        table.hidden.insert(2);
+        assert_eq!(table.nearest_agent(1).map(|agent| agent.pid), Some(3));
+        assert!(table.hides_a_nearer_agent(1, Some(3)));
+        // Below the agent it can't be nearer.
+        table.hidden.clear();
+        table.hidden.insert(4);
+        assert!(!table.hides_a_nearer_agent(1, Some(3)));
+        // With no agent found, any hidden process leaves it unknown.
+        table.agents.clear();
+        assert!(table.hides_a_nearer_agent(1, None));
     }
 }

@@ -8,6 +8,7 @@ import type {
 	AgentTimelineReadV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import type { AgentNoticeV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type {
 	AgentConversationInvalidationV1,
 	DureAgentConversationClient,
@@ -86,6 +87,8 @@ function client(
 		| undefined;
 	const close = vi.fn(async () => {});
 	const queued = new Map<string, AgentQueuedTurnRecordV1>();
+	/** Dure's notices among the queued inputs, as a v8 backend marks them. */
+	const notices = new Map<string, AgentNoticeV1>();
 	let sequence = initial.page.finalCursor.sequence;
 	const queuePage = (afterSequence = 0) => {
 		const inputs = [...queued.values()]
@@ -94,11 +97,15 @@ function client(
 					receipt.state === "queued" &&
 					receipt.timelineCursor.sequence > afterSequence,
 			)
-			.map((receipt) => ({
-				clientMessageId: receipt.intent.clientMessageId,
-				sequence: receipt.timelineCursor.sequence,
-				preview: receipt.intent.input.slice(0, 512),
-			}));
+			.map((receipt) => {
+				const notice = notices.get(receipt.intent.clientMessageId);
+				return {
+					clientMessageId: receipt.intent.clientMessageId,
+					sequence: receipt.timelineCursor.sequence,
+					preview: receipt.intent.input.slice(0, 512),
+					...(notice ? { notice } : {}),
+				};
+			});
 		return {
 			interactionSessionId: initial.page.binding.interactionSessionId,
 			inputs: inputs.slice(0, 64),
@@ -223,6 +230,7 @@ function client(
 		transport,
 		queuePage,
 		queued,
+		notices,
 		project: observed,
 	};
 }
@@ -578,6 +586,53 @@ describe("AgentChatSessionController", () => {
 			controller.stop();
 		}
 		expect(stop).toHaveBeenCalledOnce();
+	});
+
+	it("withdraws Dure's queued notice only as the revision the person saw", async () => {
+		const fixture = client();
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1",
+			interactionSessionId: "interaction-1",
+			client: fixture.transport,
+		});
+		controller.start();
+		try {
+			await vi.waitFor(() =>
+				expect(controller.getSnapshot().phase).toBe("ready"),
+			);
+			await controller.queueMessage(
+				"Your child Run **work-5** finished a turn.",
+			);
+			const id = controller.getSnapshot().queuedMessages[0].clientMessageId;
+			fixture.notices.set(id, {
+				kind: "child_results",
+				parts: [{ agentId: null, name: "work-5", outcome: "turn_completed" }],
+				revision: "3f2a",
+			});
+			fixture.invalidation()?.({
+				kind: "changed",
+				interactionSessionId: "interaction-1",
+				timelineCursor: { epoch: "timeline-1", sequence: 1 },
+				kinds: ["timeline"],
+			});
+			await vi.waitFor(() =>
+				expect(
+					controller.getSnapshot().queuedMessages[0].notice?.revision,
+				).toBe("3f2a"),
+			);
+			await controller.dequeueMessage(id);
+			expect(fixture.transport.cancelQueuedTurn).toHaveBeenCalledWith(
+				{
+					schemaVersion: 1,
+					interactionSessionId: "interaction-1",
+					clientMessageId: id,
+					noticeRevision: "3f2a",
+				},
+				ROUTE_AUTHORITY,
+			);
+		} finally {
+			controller.stop();
+		}
 	});
 
 	it("discards an unfinished edit only when explicitly removed", async () => {

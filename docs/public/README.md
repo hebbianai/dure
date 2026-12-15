@@ -14,7 +14,7 @@ The four locale trees share one structure in `docs.json`:
 2. Work on tasks: independent worktrees, GitHub task starts and review.
 3. Workspace: Spaces, panes, terminals, files and everyday settings.
 4. Coding agents: providers, accounts, sessions and recovery.
-5. Connections: SSH projects, VM environments and app plugins.
+5. Connections: ways to run Dure, SSH projects, VM environments and app plugins.
 6. Automation: CLI runs, schedules, messages and decisions.
 7. Help: privacy and usage data, current limits and troubleshooting.
 

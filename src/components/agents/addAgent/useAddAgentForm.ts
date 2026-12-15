@@ -32,7 +32,9 @@ import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential"
 import { providerSupportsAccountProfiles } from "@/lib/agents/providerCredentials";
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
+import { providerLaunchFeaturesTurnedOn } from "@/lib/settings/providerLaunchFeatures";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
+import { useHostRunsBackend } from "./useHostRunsBackend";
 
 /** gh 인증이 준비되지 않았을 때 Github 탭에 띄울 안내. 번역은 여기서 건다 —
  *  gh.ts는 키만 주고 완성된 문장을 만들지 않는다(기본 언어가 영어다). */
@@ -102,16 +104,24 @@ export function useAddAgentForm(
   if (!visibleProviders.includes(provider)) {
     chooseProvider(resolveDefaultProvider(preferredProvider, availableProviders));
   }
-  const [runSetup, setRunSetup] = useState(
-    () => initialHostId !== null || !supportsStructuredChat(resolvedInitialProvider),
+  // Setup needs a terminal, so it starts off where the agent can open as Chat:
+  // a backend runs it and its provider has Chat.
+  const hostRunsBackend = useHostRunsBackend(hostId);
+  const opensAsChat = hostRunsBackend && supportsStructuredChat(provider);
+  // An SSH Host's backend can't be asked for the Code Mode this app has on:
+  // a Run has no field for it (#2263).
+  const codeModeOn = useStore((state) =>
+    providerLaunchFeaturesTurnedOn(provider, state).includes("experimental_code_mode"),
   );
+  const hostLacksCodeMode = hostId !== null && hostRunsBackend && codeModeOn;
+  const [runSetup, setRunSetup] = useState(!opensAsChat);
   const [ghState, setGhState] = useState<GhAuthState | null>(null);
   const [ghItems, setGhItems] = useState<GhWorkItem[]>([]);
   const [setupCommand, setSetupCommand] = useState<string | null>(null);
 
   useEffect(() => {
-    setRunSetup(hostId !== null || !supportsStructuredChat(provider));
-  }, [hostId, provider]);
+    setRunSetup(!opensAsChat);
+  }, [hostId, provider, opensAsChat]);
 
   const hosts = useMemo(() => hostOptions(projects, sshHosts), [projects, sshHosts]);
   const hostProjects = useMemo(() => {
@@ -143,7 +153,11 @@ export function useAddAgentForm(
   // 호스트를 바꾸면 이전 호스트의 프로젝트가 선택으로 남으면 안 된다.
   useEffect(() => {
     setProject((current) =>
-      hostProjects.find((candidate) => candidate.id === current?.id) ?? hostProjects[0] ?? null,
+      hostProjects.find((candidate) => candidate.id === current?.id) ??
+      // A folder shown before it was registered gets its ID when it is.
+      (current && projectAtPath(hostProjects, current.path, current.sshHostId)) ??
+      hostProjects[0] ??
+      null,
     );
   }, [hostProjects]);
 
@@ -271,6 +285,7 @@ export function useAddAgentForm(
     setWorktreeRoot,
     permission,
     setPermission: choosePermission,
+    hostLacksCodeMode,
     runSetup,
     setRunSetup,
     setupCommand,

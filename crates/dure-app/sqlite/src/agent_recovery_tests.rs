@@ -578,6 +578,7 @@ async fn removing_permission_or_changing_the_goal_prevents_retained_resend() {
                         status: AgentGoalStatusV1::Active,
                         detail: None,
                     },
+                    dure_app::AgentGoalWriter::Person,
                     360,
                 )
                 .await
@@ -650,6 +651,7 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
                     status: AgentGoalStatusV1::Active,
                     detail: None,
                 },
+                dure_app::AgentGoalWriter::Person,
                 210,
             )
             .await
@@ -684,6 +686,7 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
                         status: AgentGoalStatusV1::Paused,
                         detail: None,
                     },
+                    dure_app::AgentGoalWriter::Person,
                     229,
                 )
                 .await

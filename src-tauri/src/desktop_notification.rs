@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 pub(crate) const DURE_BUNDLE_IDENTIFIER: &str = "io.hebbian.ade";
-const SYSTEM_DEFAULT_SOUND_MARKER: &str = "__dure_system_default__";
+pub(crate) const SYSTEM_DEFAULT_SOUND_MARKER: &str = "__dure_system_default__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NativeNotificationSound<'a> {
@@ -461,6 +461,37 @@ pub async fn notification_request_authorization(app: tauri::AppHandle) -> Notifi
     }
 }
 
+/// Hands one notification to the system, as this app sends it there.
+#[cfg(target_os = "macos")]
+fn send(
+    sender: NotificationSender,
+    title: &str,
+    body: &str,
+    sound: Option<&str>,
+    event_id: Option<&str>,
+    target: Option<&NotificationTarget>,
+) -> Result<(), String> {
+    if sender == NotificationSender::DureApp {
+        crate::macos_notification_center::dispatch(title, body, sound, event_id, target)
+    } else {
+        crate::macos_notification_bridge::dispatch(title, body, sound, event_id, target)
+    }
+}
+
+/// Hands one notification to the system, as this app sends it there. Only
+/// macOS routes a click on it, so the target goes nowhere here.
+#[cfg(not(target_os = "macos"))]
+fn send(
+    _sender: NotificationSender,
+    title: &str,
+    body: &str,
+    sound: Option<&str>,
+    event_id: Option<&str>,
+    _target: Option<&NotificationTarget>,
+) -> Result<(), String> {
+    crate::freedesktop_notifications::dispatch(title, body, sound, event_id)
+}
+
 #[tauri::command(async)]
 pub async fn notification_dispatch(
     app: tauri::AppHandle,
@@ -505,48 +536,20 @@ pub async fn notification_dispatch(
         return rejected(settings, sender, "duplicate-event", None);
     }
 
-    #[cfg(target_os = "macos")]
     let dispatch_event_id = exact_event_id.clone();
-    #[cfg(target_os = "macos")]
     let result = tokio::task::spawn_blocking(move || {
-        if sender == NotificationSender::DureApp {
-            crate::macos_notification_center::dispatch(
-                &title,
-                &body,
-                sound.as_deref(),
-                dispatch_event_id.as_deref(),
-                target.as_ref(),
-            )
-        } else {
-            crate::macos_notification_bridge::dispatch(
-                &title,
-                &body,
-                sound.as_deref(),
-                dispatch_event_id.as_deref(),
-                target.as_ref(),
-            )
-        }
+        send(
+            sender,
+            &title,
+            &body,
+            sound.as_deref(),
+            dispatch_event_id.as_deref(),
+            target.as_ref(),
+        )
     })
     .await
     .map_err(|error| error.to_string())
     .and_then(|result| result);
-
-    #[cfg(not(target_os = "macos"))]
-    let result = {
-        let _ = target;
-        use tauri_plugin_notification::NotificationExt;
-        let mut builder = app.notification().builder().title(title).body(body);
-        match native_notification_sound(sound.as_deref()) {
-            NativeNotificationSound::Silent => {}
-            NativeNotificationSound::Default => {
-                builder = builder.sound("default");
-            }
-            NativeNotificationSound::Named(name) => {
-                builder = builder.sound(name);
-            }
-        }
-        builder.show().map_err(|error| error.to_string())
-    };
 
     match result {
         Ok(()) => NotificationDispatchReceipt {

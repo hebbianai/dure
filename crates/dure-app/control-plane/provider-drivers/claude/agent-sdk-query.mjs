@@ -1424,8 +1424,16 @@ export function createClaudeAgentSdkQueryFactory({
 					turn.interruptPromise = (async () => {
 						// Dispatch in the same JS turn as the identity check. The host
 						// owns successor admission until this control request settles.
-						const receipt = interruptReceipt(await sdkQuery.interrupt());
+						const sdkReceipt = interruptReceipt(await sdkQuery.interrupt());
 						if (closing || terminalDelivered) throw adapterError("query_closed");
+						// The prompts Claude dropped, by the ids they were sent under,
+						// so the backend can send again what Dure itself sent (#1795).
+						const receipt = Object.freeze({
+							...sdkReceipt,
+							cancelledClientMessageIds: turn.prompts.clientMessageIds(
+								sdkReceipt.cancelledMessageIds,
+							),
+						});
 						emit("provider_turn_interrupt_acknowledged", {
 							clientMessageId,
 							interruptRequestId,

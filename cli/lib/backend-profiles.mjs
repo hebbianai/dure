@@ -82,8 +82,8 @@ const MESSAGES = Object.freeze({
     "only a certificate authority vouches for that SSH host, and a backend profile " +
     "needs the host's own key",
   backend_profiles_add_host_key_changed:
-    "the keys Dure trusts for that SSH host changed while the profile was being added, " +
-    "and nothing was written",
+    "the keys Dure trusts for that SSH host changed while Dure connected to it, " +
+    "so the profile was not added or refreshed",
   backend_profiles_add_host_invalid: "that is not an SSH host ID the Dure app makes",
   backend_profiles_add_host_key_unknown: "no key is trusted for that SSH host",
   backend_profiles_add_key_unavailable:
@@ -117,8 +117,7 @@ const NEXT_STEPS = Object.freeze({
     "Dure CLI there from the source revision `dure version --json` prints on this " +
     `computer, run \`dure backend activate\`, then retry. Steps: ${BACKEND_SETUP_GUIDE}`,
   backend_profiles_add_host_key_changed:
-    "Check the host's key in Dure, then add the profile again with `dure profiles add` " +
-    "with the same ID and --host",
+    "Check the host's key in Dure, then run the same command again with the same ID and --host",
   backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
   backend_profiles_repin_other_backend:

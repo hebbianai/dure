@@ -3,20 +3,23 @@ import {
 	type AgentRunPresentationWorktree,
 	snapshotAgentRunPresentationWorktree,
 } from "@/lib/agents/agentRunWorkspacePresentation";
+import { presentationSshHostId } from "@/lib/cli/backendPresentationTarget";
 import { inspectManagedRunPresentationBinding } from "@/lib/cli/cliManagedRunPresentation";
 import {
 	type CliManagedRunPresentationState,
+	failCliManagedRunPresentation,
 	type ManagedRunSpawnProjectionInput,
 	projectManagedRunPresentationAgent,
 } from "@/lib/cli/managedRunPresentationModel";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { DureNativeAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 
 export interface BackgroundManagedRunPresentationDependencies {
 	inspectBinding: typeof inspectManagedRunPresentationBinding;
-	ensureProject(path: string): Promise<Project>;
+	ensureProject(path: string, hostId?: string): Promise<Project>;
 	readState(): CliManagedRunPresentationState;
 	setState(
 		producer: (
@@ -27,7 +30,8 @@ export interface BackgroundManagedRunPresentationDependencies {
 
 const defaultDependencies: BackgroundManagedRunPresentationDependencies = {
 	inspectBinding: inspectManagedRunPresentationBinding,
-	ensureProject: (path) => useStore.getState().ensureProjectForPath(path),
+	ensureProject: (path, hostId) =>
+		useStore.getState().ensureProjectForPath(path, hostId),
 	readState: () => useStore.getState(),
 	setState: (producer) => useStore.setState((state) => producer(state)),
 };
@@ -35,6 +39,7 @@ const defaultDependencies: BackgroundManagedRunPresentationDependencies = {
 function exactExistingProjection(
 	state: CliManagedRunPresentationState,
 	request: ManagedRunSpawnProjectionInput,
+	sshHostId: string | undefined,
 ): Agent | undefined {
 	if (!request.backendProfileId) return undefined;
 	const agent = state.agents.find(
@@ -49,8 +54,8 @@ function exactExistingProjection(
 		}) &&
 		agent.sessionId === request.sessionId &&
 		binding?.runtime === "hmux_managed_v1" &&
-		binding.source === "local" &&
-		binding.hostId === "local" &&
+		binding.source === request.source &&
+		binding.hostId === (sshHostId ?? "local") &&
 		binding.sessionId === request.sessionId &&
 		binding.workspaceId === request.workspaceId &&
 		binding.createIdempotencyKey === request.launchIdempotencyKey &&
@@ -60,20 +65,26 @@ function exactExistingProjection(
 		: undefined;
 }
 
+/** The backend a Run was started on, and the computer it runs on. */
+export type AgentRunRoute = Pick<
+	DureBackendRouteAuthorityV1,
+	"profileId" | "target"
+>;
+
 /** Single authority for the pane-independent request fields projected from a
- * `DureAgentRunResultV1`. `localAgentRunPresentationRequest` (the foreground,
+ * `DureAgentRunResultV1`. `agentRunPresentationRequest` (the foreground,
  * pane-attaching path) spreads this and adds only the window-coupled fields
  * (spaceId/windowLabel/referencePanelId) it needs on top. */
 export function projectionInput(
 	run: DureNativeAgentRunResultV1,
 	projectPath: string,
+	route: AgentRunRoute,
 ): ManagedRunSpawnProjectionInput {
 	return {
 		schemaVersion: 1,
 		runtime: "hmux_managed_v1",
-		source: "local",
-		hostId: "local",
-		backendProfileId: "local",
+		...route.target,
+		backendProfileId: route.profileId,
 		operationId: run.operationId,
 		agentId: run.agentId,
 		agentName: run.agentName,
@@ -102,13 +113,14 @@ export async function presentManagedRunInBackground(
 	run: DureNativeAgentRunResultV1,
 	target: {
 		projectPath: string;
+		route: AgentRunRoute;
 		presentationWorktree?: AgentRunPresentationWorktree;
 	},
 	dependencies: BackgroundManagedRunPresentationDependencies = defaultDependencies,
 ): Promise<Agent> {
 	return presentManagedRunProjectionInBackground(
 		{
-			...projectionInput(run, target.projectPath),
+			...projectionInput(run, target.projectPath, target.route),
 			...(target.presentationWorktree
 				? { presentationWorktree: target.presentationWorktree }
 				: {}),
@@ -121,15 +133,23 @@ export async function presentManagedRunProjectionInBackground(
 	request: ManagedRunSpawnProjectionInput,
 	dependencies: BackgroundManagedRunPresentationDependencies = defaultDependencies,
 ): Promise<Agent> {
-	if (request.source !== "local" || !request.projectPath)
+	if (!request.projectPath)
 		throw new Error(
-			"Background Run registration requires an exact local project path",
+			"Background Run registration requires an exact project path",
 		);
 	const initial = dependencies.readState();
-	const existing = exactExistingProjection(initial, request);
+	const sshHostId = presentationSshHostId(
+		request,
+		initial.sshHosts,
+		failCliManagedRunPresentation,
+	);
+	const existing = exactExistingProjection(initial, request, sshHostId);
 	if (existing) return existing;
 	const binding = await dependencies.inspectBinding(request, initial);
-	const project = await dependencies.ensureProject(request.projectPath);
+	const project = await dependencies.ensureProject(
+		request.projectPath,
+		sshHostId,
+	);
 	const presentationWorktree =
 		request.presentationWorktree ??
 		snapshotAgentRunPresentationWorktree(

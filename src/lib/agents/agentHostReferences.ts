@@ -1,4 +1,36 @@
-import type { Agent } from "@/types";
+import type { Agent, Project } from "@/types";
+
+/** The SSH Host an Agent runs on; undefined on this computer. A Chat agent has
+ * no terminal binding to say so: it runs where its project is. */
+export function agentSshHostId(
+	agent: Pick<Agent, "runtimeBinding" | "projectId">,
+	projects: readonly Pick<Project, "id" | "kind" | "sshHostId">[],
+): string | undefined {
+	const binding = agent.runtimeBinding;
+	if (binding) return binding.source === "ssh" ? binding.hostId : undefined;
+	const project = projects.find(
+		(candidate) => candidate.id === agent.projectId,
+	);
+	return project?.kind === "ssh" ? project.sshHostId : undefined;
+}
+
+/** Whether an Agent runs in the place a provider conversation is kept. One
+ * that names neither a runtime nor a known project runs nowhere we know. */
+export function agentRunsWhere(
+	agent: Parameters<typeof agentSshHostId>[0],
+	projects: Parameters<typeof agentSshHostId>[1],
+	place: { executionLocation: "local" | "ssh"; hostId?: string },
+): boolean {
+	if (
+		!agent.runtimeBinding &&
+		!projects.some((project) => project.id === agent.projectId)
+	)
+		return false;
+	const hostId = agentSshHostId(agent, projects);
+	return place.executionLocation === "local"
+		? hostId === undefined
+		: hostId !== undefined && hostId === place.hostId;
+}
 
 /** Typed SSH Host registrations required by one Agent runtime. */
 export function agentHostReferenceIds(agent: Agent): ReadonlySet<string> {

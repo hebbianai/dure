@@ -1,0 +1,151 @@
+use super::*;
+use hmux_session_protocol::{
+    AgentRuntimeStateProjection, FrameBody, FrameLimits, PROTOCOL_V1, WireFrame,
+};
+
+/// Whether a Host sends `reading`: its projection, as the Host's own frame
+/// validation takes it. The table holds only readings a Host can send.
+pub(crate) fn host_sends(reading: &serde_json::Value) -> Result<(), String> {
+    let projection: AgentRuntimeStateProjection =
+        serde_json::from_value(reading.clone()).map_err(|error| error.to_string())?;
+    WireFrame {
+        protocol_version: PROTOCOL_V1,
+        frame_id: 1,
+        body: FrameBody::AgentRuntimeState(projection),
+    }
+    .validate(&FrameLimits::default())
+    .map_err(|error| error.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Vectors {
+    host_readings_version: u32,
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Case {
+    name: String,
+    #[serde(default)]
+    sign_out_move: Option<SignOutMove>,
+    steps: Vec<Step>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Step {
+    reading: serde_json::Value,
+    #[serde(default)]
+    sign_out_age_ms: u64,
+    shows: Expected,
+}
+
+/// A step's `shows`, as the catalog spells a row.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Expected {
+    display_state: String,
+    #[serde(default)]
+    signed_out: bool,
+    #[serde(default)]
+    switching_account: bool,
+    #[serde(default)]
+    terminal_dialog: bool,
+    #[serde(default)]
+    held_prompts: Option<u64>,
+    dated: bool,
+}
+
+/// Every step of the shared table shows what it says, each read after the
+/// one before. Each reading is the Host's own projection, so what a Host
+/// sends reads.
+#[test]
+fn a_row_shows_what_the_shared_table_says() {
+    let vectors: Vectors =
+        serde_json::from_str(include_str!("../testdata/host-readings-v1.json")).unwrap();
+    assert_eq!(vectors.host_readings_version, 1);
+    assert!(vectors.cases.len() >= 23);
+    for case in vectors.cases {
+        let mut before: Option<Reading> = None;
+        for (number, step) in case.steps.iter().enumerate() {
+            let context = format!("{}, step {number}", case.name);
+            host_sends(&step.reading)
+                .unwrap_or_else(|error| panic!("{context}: no Host sends it: {error}"));
+            let reading: Reading = serde_json::from_value(step.reading.clone()).unwrap();
+            let sign_out = case
+                .sign_out_move
+                .as_ref()
+                .map(|move_| (move_, step.sign_out_age_ms));
+            let shown = shows(&reading, sign_out);
+            let told = Expected {
+                display_state: shown.display_state.as_str().to_owned(),
+                signed_out: shown.signed_out,
+                switching_account: shown.switching_account,
+                terminal_dialog: shown.terminal_dialog,
+                held_prompts: shown.held_prompts,
+                dated: turn_moved(before.as_ref(), &reading),
+            };
+            assert_eq!(told, step.shows, "{context}");
+            before = Some(reading);
+        }
+    }
+}
+
+/// Every state word the rule can write is in the table, where the desktop's
+/// test checks it is one every phone knows: an older phone indexes its status
+/// table by it, so a word it does not know would fail its whole home.
+#[test]
+fn every_state_word_the_rule_writes_is_in_the_table() {
+    let vectors: Vectors =
+        serde_json::from_str(include_str!("../testdata/host-readings-v1.json")).unwrap();
+    let words: Vec<String> = vectors
+        .cases
+        .into_iter()
+        .flat_map(|case| case.steps)
+        .map(|step| step.shows.display_state)
+        .collect();
+    // A new word fails to build here until it is listed.
+    let listed = |state: RowState| match state {
+        RowState::Working
+        | RowState::Waiting
+        | RowState::Connecting
+        | RowState::Exited
+        | RowState::Error
+        | RowState::Input
+        | RowState::Blocked => state,
+    };
+    for state in [
+        RowState::Working,
+        RowState::Waiting,
+        RowState::Connecting,
+        RowState::Exited,
+        RowState::Error,
+        RowState::Input,
+        RowState::Blocked,
+    ] {
+        let word = listed(state).as_str();
+        assert!(words.iter().any(|shown| shown == word), "{state:?}");
+    }
+}
+
+/// Held messages the rule cannot read are absent, as the desktop reads them,
+/// and the reading still reads: its agent's alerts and row do not go.
+#[test]
+fn unreadable_held_messages_cost_nothing_else() {
+    let reading: Reading = serde_json::from_value(serde_json::json!({
+        "terminal_epoch": "e1",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "input_required",
+        "attention_id": "held-1",
+        "input_reason": "held_prompts",
+        "held_prompts": { "count": 2 },
+    }))
+    .unwrap();
+    assert_eq!(reading.held_prompts, None);
+    let shown = shows(&reading, None);
+    assert_eq!(shown.display_state, RowState::Input);
+    assert_eq!(shown.held_prompts, None);
+}

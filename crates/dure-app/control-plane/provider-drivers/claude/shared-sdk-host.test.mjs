@@ -1522,6 +1522,7 @@ test("pending interactions survive detach while exact answers and interrupts sta
 		interruptRequestId: "interrupt-request-1",
 	};
 	assert.deepEqual(await second.interruptTurn(prepared.identity, interrupt), {
+		cancelledClientMessageIds: [],
 		cancelledMessageIds: [],
 		clientMessageId: "message-interrupt-1",
 		interruptRequestId: "interrupt-request-1",
@@ -1529,6 +1530,7 @@ test("pending interactions survive detach while exact answers and interrupts sta
 		stillQueuedMessageIds: [],
 	});
 	assert.deepEqual(await second.interruptTurn(prepared.identity, interrupt), {
+		cancelledClientMessageIds: [],
 		cancelledMessageIds: [],
 		clientMessageId: "message-interrupt-1",
 		interruptRequestId: "interrupt-request-1",

@@ -37,7 +37,12 @@ describe("explicit goal commands", () => {
     }));
     const output = vi.fn();
     expect(
-      await runGoalCommand(args, { resolveBackend, requestBackend, output }),
+      await runGoalCommand(args, {
+        resolveBackend,
+        requestBackend,
+        output,
+        environment: {},
+      }),
     ).toBe(true);
     expect(resolveBackend).toHaveBeenCalledWith({
       backend: "team",
@@ -55,6 +60,48 @@ describe("explicit goal commands", () => {
     expect(JSON.parse(output.mock.calls[0][0]).goal.revision).toBe(4);
   });
 
+  it.each([
+    ["an agent's own tool shell", { DURE_AGENT_ID: "agent-1" }],
+    ["a Session an agent runs in", { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" }],
+  ])("sends a change from %s the agents' route", async (_, environment) => {
+    // The backend reads it as the agent's change, as from its goal tool: it
+    // doesn't lift a pause a person caused by declining.
+    const goal = { ...body, revision: 4 };
+    const requestBackend = vi.fn(async () => ({
+      result: {
+        apiVersion: "dure.orchestration/v1",
+        method: "agent_goal.put",
+        receipt: { schemaVersion: 1, goal },
+      },
+    }));
+    const output = vi.fn();
+    expect(
+      await runGoalCommand(args, {
+        resolveBackend: async () => ({ profile: { id: "team" } }),
+        requestBackend,
+        output,
+        environment,
+      }),
+    ).toBe(true);
+    expect(requestBackend).toHaveBeenCalledExactlyOnceWith(
+      { id: "team" },
+      {
+        operation: "orchestration.invoke",
+        body: {
+          apiVersion: "dure.orchestration/v1",
+          method: "agent_goal.put",
+          body,
+        },
+        requiredCapabilities: ["orchestration.invoke", "agent_goal.v1"],
+      },
+      undefined,
+    );
+    expect(JSON.parse(output.mock.calls[0][0])).toEqual({
+      schemaVersion: 1,
+      goal,
+    });
+  });
+
   it("reads through the same backend without preparing a mutation", async () => {
     const requestBackend = vi.fn(async () => ({ result: { goal: null } }));
     const output = vi.fn();
@@ -63,6 +110,7 @@ describe("explicit goal commands", () => {
         resolveBackend: async () => ({ profile: { id: "local" } }),
         requestBackend,
         output,
+        environment: { DURE_AGENT_ID: "agent-1" },
       }),
     ).toBe(true);
     expect(requestBackend).toHaveBeenCalledExactlyOnceWith(
@@ -98,6 +146,7 @@ describe("explicit goal commands", () => {
         resolveBackend: async () => ({ profile: { id: "team" } }),
         requestBackend,
         output,
+        environment: {},
       }),
     ).toBe(false);
     expect(requestBackend).toHaveBeenCalledTimes(1);

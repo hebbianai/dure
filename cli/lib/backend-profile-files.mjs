@@ -42,8 +42,11 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 // backend-ssh/<ID>.known_hosts. `dure profiles add` writes them and
 // `dure profiles remove` takes them out. Each file is read as an owner-only
 // file and replaced by a rename only while it still holds what was read. The
-// app takes a key it stops trusting out of every pinned copy
-// (src-tauri/src/ssh/accepted/profile_pins.rs).
+// app takes a key it stops trusting out of every pinned copy, before and
+// after it drops its own line for it
+// (src-tauri/src/ssh/accepted/profile_pins.rs); `pinKnownHosts` asks the app
+// again once its copy is in place, and takes the copy away when the app no
+// longer allows it.
 
 const MAX_KNOWN_HOSTS_BYTES = 64 * 1024;
 const SSH_MATERIAL_DIRECTORY = "backend-ssh";
@@ -153,22 +156,44 @@ export function writeProfile(catalogPath, profile) {
   return { profile: written, replaced: existing !== undefined };
 }
 
-/** Trust material, the route and the Host link land before the profile, so a
- * reader never finds a profile whose references are missing. `hostId` is the
- * app SSH Host the profile was pinned for. */
-export function persistProfile(
+/**
+ * Pins `knownHosts` as the copy at `path` while `confirm` answers that the
+ * app still trusts those keys: asked before the copy is written and again
+ * once it is in place. Where the second answer was read before the app
+ * dropped its own line for a key, the app's pass after that drop reads this
+ * copy and takes the key out. Where it was read after, it refuses, and the
+ * copy is taken away here. The copy from before is not put back, since the
+ * app may have taken a key out of it that this write brought back, so the
+ * profile pins nothing until it is added again. Once this and the app's
+ * passes have finished, no copy keeps a key the app stopped trusting; until
+ * then a copy written just as the key goes holds it for milliseconds, and one
+ * this run is stopped before taking away keeps it (#2232).
+ */
+async function pinKnownHosts(path, knownHosts, confirm) {
+  await confirm();
+  replaceOwnerStateFile(path, knownHosts, readOwnerFile(path, MAX_KNOWN_HOSTS_BYTES));
+  try {
+    await confirm();
+  } catch (error) {
+    removePinnedCopy(path);
+    throw error;
+  }
+}
+
+/** Trust material, the route and the Host link land before the profile, so
+ * a reader never finds a profile whose references are missing. `hostId` is
+ * the app SSH Host the profile was pinned for. `confirm` answers whether the
+ * keys may still be pinned (`pinKnownHosts`); nothing else is written when it
+ * refuses. */
+export async function persistProfile(
   root,
   catalogPath,
   profile,
-  { knownHosts, keyPath, alias, hostId },
+  { knownHosts, keyPath, alias, hostId, confirm },
 ) {
   mkdirSync(join(root, SSH_MATERIAL_DIRECTORY), { recursive: true, mode: 0o700 });
   const knownHostsPath = pinnedKnownHostsPath(root, profile.id);
-  replaceOwnerStateFile(
-    knownHostsPath,
-    knownHosts,
-    readOwnerFile(knownHostsPath, MAX_KNOWN_HOSTS_BYTES),
-  );
+  await pinKnownHosts(knownHostsPath, knownHosts, confirm);
   changeSshReferences(root, (references) => {
     references.set(knownHostsReference(profile.id), {
       kind: "known_hosts_file",
@@ -206,11 +231,11 @@ function removeProfileEntry(catalogPath, profileId) {
   return true;
 }
 
-/** Delete Dure's own copy of the keys profile `profileId` pins. Answers
- * whether there was one. */
-function removePinnedKnownHosts(root, profileId) {
+/** Delete Dure's own copy of pinned keys at `path`. Answers whether there
+ * was one. */
+function removePinnedCopy(path) {
   try {
-    unlinkSync(pinnedKnownHostsPath(root, profileId));
+    unlinkSync(path);
     return true;
   } catch (error) {
     if (error?.code === "ENOENT") return false;
@@ -240,7 +265,7 @@ export function removeSshProfile(profileId, { environment = process.env } = {}) 
     ),
     route: writeSshRoute(root, profileId, undefined),
     hostLink: writeHostLink(root, profileId, undefined),
-    pinnedKeys: removePinnedKnownHosts(root, profileId),
+    pinnedKeys: removePinnedCopy(pinnedKnownHostsPath(root, profileId)),
   };
   if (!Object.values(removed).includes(true)) fail("backend_profiles_selection_not_found");
   return removed;

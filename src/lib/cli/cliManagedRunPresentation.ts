@@ -8,7 +8,10 @@ import {
 	type RunPresentationTurn,
 } from "@/lib/agents/runPresentationOrder";
 import { resolveRunPresentationProject } from "@/lib/agents/runPresentationProject";
-import { resolveBackendPresentationSshHost } from "@/lib/cli/backendPresentationTarget";
+import {
+	presentationSshHostId,
+	resolveBackendPresentationSshHost,
+} from "@/lib/cli/backendPresentationTarget";
 import { claimCliRequest } from "@/lib/cli/cliRequestBroker";
 import { resolveManagedRunLaunchKey } from "@/lib/cli/managedRunLaunchKey";
 import {
@@ -219,18 +222,14 @@ async function resolveProject(
 	state: CliManagedRunPresentationState,
 	dependencies: CliManagedRunPresentationDependencies,
 ) {
-	const hostId =
-		request.source === "ssh"
-			? resolveBackendPresentationSshHost(
-					request,
-					state.sshHosts,
-					failCliManagedRunPresentation,
-				).id
-			: undefined;
 	return resolveRunPresentationProject(
 		state.projects,
 		request.projectPath,
-		hostId,
+		presentationSshHostId(
+			request,
+			state.sshHosts,
+			failCliManagedRunPresentation,
+		),
 		dependencies.ensureProject,
 		failCliManagedRunPresentation,
 	);

@@ -1776,6 +1776,39 @@ test("the final streamed text block represents a multi-text assistant result", a
 	await controller.close();
 });
 
+test("an interrupt names the steers Claude dropped by the ids they were sent under", async () => {
+	const prepared = binding(10, null);
+	const observed = observations(prepared);
+	const query = interactiveQuery(observed);
+	const controller = await createController(prepared, observed, (options) => {
+		const sdkQuery = query(options);
+		return {
+			...sdkQuery,
+			async interrupt() {
+				await sdkQuery.interrupt();
+				const steer = observed.events.find(
+					({ kind, payload }) =>
+						kind === "provider_user_message" && payload.clientMessageId === "notice-steer-1",
+				);
+				return { cancelled: [steer.payload.providerMessageId], still_queued: [] };
+			},
+		};
+	});
+	const turn = controller.startTurn({ clientMessageId: "interrupt-message-1", input: "interrupt" });
+	await waitForCondition(() => observed.inputs.length === 1);
+	controller.steerTurn({ clientMessageId: "notice-steer-1", input: "Your child Run finished." });
+	const receipt = await controller.interruptTurn({
+		clientMessageId: "interrupt-message-1",
+		interruptRequestId: "interrupt-request-1",
+	});
+	assert.deepEqual(receipt.cancelledClientMessageIds, ["notice-steer-1"]);
+	assert.equal(receipt.cancelledMessageIds.length, 1);
+	// The fake never takes the dropped steer up, so the turn is closed with
+	// the Query rather than by a result.
+	turn.catch(() => {});
+	await controller.close();
+});
+
 test("one Query parks exact permission and question callbacks and interrupts only its active turn", async () => {
 	const prepared = binding(10, null);
 	const observed = observations(prepared);
@@ -1905,6 +1938,7 @@ test("one Query parks exact permission and question callbacks and interrupts onl
 			interruptRequestId: "direct-interrupt-request-1",
 		}),
 		{
+			cancelledClientMessageIds: [],
 			cancelledMessageIds: [],
 			receiptAvailable: true,
 			stillQueuedMessageIds: ["queued-user-message-1"],

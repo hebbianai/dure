@@ -95,10 +95,8 @@ describe("repositoryQuickAgentPolicy", () => {
 		expect(policy).not.toHaveProperty("account");
 	});
 
-	/** Remote repositories have no canonical run yet: the caller must fall
-	 *  back to the dialog, and `launchRepositoryQuickAgent` reports that by
-	 *  refusing this exact policy. */
-	it("is not runnable for a remote repository", () => {
+	/** Whether the Host has a backend to run it on is asked at launch. */
+	it("is a launch a Host's backend can take for a remote repository", () => {
 		const policy = repositoryQuickAgentPolicy({
 			project: REMOTE,
 			provider: "claude",
@@ -106,6 +104,6 @@ describe("repositoryQuickAgentPolicy", () => {
 			agentName: "claude-1",
 			accounts: [],
 		});
-		expect(supportsCanonicalAddAgentRun(policy)).toBe(false);
+		expect(supportsCanonicalAddAgentRun(policy)).toBe(true);
 	});
 });

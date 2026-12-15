@@ -22,6 +22,24 @@ struct LegacyAgentPromptInputIntent {
     admission_wait_ms: u32,
 }
 
+/// `AgentPromptInputIntent` as every Host from v0.2.29 through v0.2.129
+/// decodes it: fields 1-5, before `hold_until_admitted`. The target oneof is
+/// one field on the wire, so its three cases read as three optional fields.
+#[derive(Clone, PartialEq, Message)]
+#[prost(skip_debug)]
+struct PreviousAgentPromptInputIntent {
+    #[prost(bytes = "vec", tag = "1")]
+    utf8: Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    admission_wait_ms: u32,
+    #[prost(message, optional, tag = "3")]
+    fresh_agent: Option<FreshAgentPromptTarget>,
+    #[prost(message, optional, tag = "4")]
+    existing_conversation: Option<ExistingConversationPromptTarget>,
+    #[prost(message, optional, tag = "5")]
+    process_observed_fresh_agent: Option<ProcessObservedFreshAgentPromptTarget>,
+}
+
 #[derive(Clone, PartialEq, Message)]
 struct FutureInputWrittenToPty {
     #[prost(uint64, optional, tag = "1")]
@@ -302,6 +320,7 @@ fn fresh_agent_prompt_admission_wait_is_bounded_before_transport() {
         intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
             utf8: b"ship it".to_vec(),
             admission_wait_ms,
+            hold_until_admitted: false,
             target: Some(target),
         })),
     };
@@ -322,6 +341,7 @@ fn fresh_agent_prompt_is_explicit_and_legacy_remains_decodable() {
     let current = AgentPromptInputIntent {
         utf8: b"ship it".to_vec(),
         admission_wait_ms: 0,
+        hold_until_admitted: false,
         target: Some(agent_prompt_input_intent::Target::FreshAgent(
             FreshAgentPromptTarget {},
         )),
@@ -346,10 +366,83 @@ fn fresh_agent_prompt_is_explicit_and_legacy_remains_decodable() {
         intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
             utf8: b"ship it".to_vec(),
             admission_wait_ms: 0,
+            hold_until_admitted: false,
             target: None,
         })),
     })
     .expect("the legacy capability boundary owns target-less normalization");
+}
+
+#[test]
+fn a_held_fresh_prompt_decodes_on_hosts_that_predate_the_hold() {
+    for target in [
+        agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {}),
+        agent_prompt_input_intent::Target::ProcessObservedFreshAgent(
+            ProcessObservedFreshAgentPromptTarget {},
+        ),
+    ] {
+        let held = AgentPromptInputIntent {
+            utf8: b"ship it".to_vec(),
+            admission_wait_ms: 10_000,
+            hold_until_admitted: true,
+            target: Some(target.clone()),
+        };
+        let previous = PreviousAgentPromptInputIntent::decode(held.encode_to_vec().as_slice())
+            .expect("an older Host ignores the additive hold field");
+        assert_eq!(previous.utf8, held.utf8);
+        assert_eq!(previous.admission_wait_ms, held.admission_wait_ms);
+        // The older Host reads the same fresh target and waits its bounded wait.
+        let process_observed = matches!(
+            target,
+            agent_prompt_input_intent::Target::ProcessObservedFreshAgent(_)
+        );
+        assert_eq!(previous.fresh_agent.is_some(), !process_observed);
+        assert_eq!(
+            previous.process_observed_fresh_agent.is_some(),
+            process_observed
+        );
+        assert!(previous.existing_conversation.is_none());
+        // Re-encoded by that Host, nothing of the hold is left.
+        let unheld = AgentPromptInputIntent {
+            hold_until_admitted: false,
+            ..held.clone()
+        };
+        assert_eq!(previous.encode_to_vec(), unheld.encode_to_vec());
+    }
+}
+
+#[test]
+fn only_a_fresh_prompt_may_be_held_for_its_start() {
+    let prompt = |target| InputIntent {
+        intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+            utf8: b"ship it".to_vec(),
+            admission_wait_ms: 0,
+            hold_until_admitted: true,
+            target,
+        })),
+    };
+    validate_input_intent(&prompt(Some(
+        agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {}),
+    )))
+    .unwrap();
+    validate_input_intent(&prompt(Some(
+        agent_prompt_input_intent::Target::ProcessObservedFreshAgent(
+            ProcessObservedFreshAgentPromptTarget {},
+        ),
+    )))
+    .unwrap();
+    assert!(
+        validate_input_intent(&prompt(Some(
+            agent_prompt_input_intent::Target::ExistingConversation(
+                ExistingConversationPromptTarget {
+                    expected_provider_id: "claude".into(),
+                    expected_conversation_id: "conversation-1".into(),
+                    ..ExistingConversationPromptTarget::default()
+                },
+            ),
+        )))
+        .is_err()
+    );
 }
 
 #[test]
@@ -358,6 +451,7 @@ fn existing_conversation_prompt_requires_an_exact_non_waiting_target() {
         intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
             utf8: b"continue".to_vec(),
             admission_wait_ms,
+            hold_until_admitted: false,
             target: Some(agent_prompt_input_intent::Target::ExistingConversation(
                 ExistingConversationPromptTarget {
                     expected_provider_id: provider.into(),
@@ -386,6 +480,7 @@ fn held_messages_name_a_few_bounded_senders_within_their_count() {
         intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
             utf8: b"Dure inbox message".to_vec(),
             admission_wait_ms: 0,
+            hold_until_admitted: false,
             target: Some(agent_prompt_input_intent::Target::ExistingConversation(
                 ExistingConversationPromptTarget {
                     expected_provider_id: "claude".into(),

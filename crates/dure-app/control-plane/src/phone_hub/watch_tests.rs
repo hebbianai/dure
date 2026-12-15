@@ -3,6 +3,9 @@
 #[path = "watch_chat_tests.rs"]
 mod chats;
 
+#[path = "watch_live_states_tests.rs"]
+mod live_states;
+
 use super::*;
 use crate::host_pass::HostPass;
 use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING};
@@ -560,15 +563,20 @@ fn alert(kind: &str, agent: &str, episode: &str) -> (String, String, String) {
 }
 
 /// Every case of the shared table, one pass a step, through the real watch:
-/// each episode the rule tells reaches the phone once, as its push kind.
+/// each episode the rule tells reaches the phone once, as its push kind. A
+/// case of recovery's sign-out move pins only what a row shows.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_shared_table_through_the_watch() {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../phone-hub/testdata/alert-episodes-v1.json"
+        "../../../phone-hub/testdata/host-readings-v1.json"
     ))
     .unwrap();
     let mut watched = Watched::new().await;
-    for (number, case) in vectors["cases"].as_array().unwrap().iter().enumerate() {
+    let cases = vectors["cases"].as_array().unwrap().iter();
+    for (number, case) in cases
+        .filter(|case| case.get("signOutMove").is_none())
+        .enumerate()
+    {
         let name = format!("case-{number}");
         watched.hosts.add(&name, OTHER).await;
         for (step, expected) in case["steps"].as_array().unwrap().iter().enumerate() {

@@ -269,3 +269,93 @@ describe("dure profiles messages", () => {
     }
   });
 });
+
+describe("dure profiles messages <A> relay <B>", () => {
+  const twoProfiles = [...profiles, { id: "gpu-box", transport: { kind: "ssh", host: "gpu.example.test", user: "dev" } }];
+  const relay = { consentId: "1".repeat(32), grantedVia: "terminal", grantedAtMs: Date.UTC(2026, 11, 15),
+    from: { profileId: "build-box" }, to: { profileId: "gpu-box" } };
+  const relayRun = (rest, overrides = {}) => {
+    const output = [];
+    const request = overrides.request ?? vi.fn(async (_profile, { operation }) => ({
+      result: {
+        "client_link.consents": { asks: overrides.asks ?? "terminal", consents: [], relays: overrides.relays ?? [] },
+        "client_link.relay.ask": { askId: "a".repeat(32), code: "0377" },
+        "client_link.consent.wait": { relay: { ...relay, grantedVia: "presence" }, othersDropped: false },
+        "client_link.relay.put": { relay, othersDropped: false },
+      }[operation] ?? { removed: true, othersStopped: false },
+    }));
+    const result = runProfileMessages(rest, {
+      backend: backend(), profiles: twoProfiles, environment: {}, isTty: true, readLine: async () => "gpu.example.test",
+      stdout: (text) => output.push(text), platform: "linux", ...overrides, request,
+    });
+    return { result, output, request };
+  };
+
+  it("reads its words", () => {
+    expect(parseProfileMessagesArgs(["build-box", "relay", "gpu-box"])).toEqual({ profileId: "build-box", action: "show", relayTo: "gpu-box" });
+    expect(parseProfileMessagesArgs(["build-box", "relay", "gpu-box", "on"])).toEqual({ profileId: "build-box", action: "on", relayTo: "gpu-box" });
+    for (const bad of [["build-box", "relay"], ["build-box", "relay", "build-box"], ["build-box", "relay", "gpu-box", "maybe"],
+      ["build-box", "relay", "gpu-box", "on", "--scope", "any"], ["build-box", "relay", "--scope"]]) {
+      expect(() => parseProfileMessagesArgs(bad), bad.join(" ")).toThrow(/Usage/);
+    }
+  });
+
+  it("elsewhere gives it only for a person at a terminal who typed the host written into", async () => {
+    const on = relayRun(["build-box", "relay", "gpu-box", "on"], { readLine: vi.fn(async () => "gpu.example.test") });
+    await expect(on.result).resolves.toBe(0);
+    const put = on.request.mock.calls.find(([, { operation }]) => operation === "client_link.relay.put");
+    expect(put[1].body).toEqual({ schemaVersion: 1, fromProfileId: "build-box", toProfileId: "gpu-box", typedHost: "gpu.example.test" });
+    expect(on.output.join("")).toBe("Consent to messages from agents on build-box to agents on gpu-box through this computer is " +
+      "recorded. Each reaches the agent it names there as untrusted text, which answers and approves nothing.\n");
+    for (const [overrides, code] of [
+      [{ environment: { DURE_AGENT_ID: "agent-1" } }, "profile_messages_inside_agent"],
+      [{ isTty: false }, "profile_messages_not_interactive"],
+      // The host of the backend messages come from isn't the one asked for.
+      [{ readLine: async () => "build.example.test" }, "profile_messages_host_mismatch"],
+    ]) {
+      const refused = relayRun(["build-box", "relay", "gpu-box", "on"], overrides);
+      await expect(refused.result).rejects.toMatchObject({ code });
+      expect(refused.request.mock.calls.some(([, { operation }]) => operation === "client_link.relay.put")).toBe(false);
+    }
+  });
+
+  it("on a Mac asks at the prompt for the relay, and shows the backend's code", async () => {
+    const on = relayRun(["build-box", "relay", "gpu-box", "on"], { asks: "presence", platform: "darwin" });
+    await expect(on.result).resolves.toBe(0);
+    expect(sent(on.request).map((call) => call.operation)).toEqual(["client_link.consents", "client_link.relay.ask", "client_link.consent.wait"]);
+    expect(sent(on.request)[1].body).toEqual({ schemaVersion: 1, fromProfileId: "build-box", toProfileId: "gpu-box" });
+    expect(on.output[0]).toMatch(/This command's code: 0377/);
+  });
+
+  it("says whether it holds, and withdraws it from anywhere", async () => {
+    const none = relayRun(["build-box", "relay", "gpu-box"]);
+    await none.result;
+    expect(none.output.join("")).toBe("No consent to messages from agents on build-box to agents on gpu-box through this computer.\n");
+    const holding = relayRun(["build-box", "relay", "gpu-box"], { relays: [{ relay, holds: true }] });
+    await holding.result;
+    expect(holding.output.join("")).toMatch(/^Consent to messages from agents on build-box to agents on gpu-box through this computer, given at a terminal on 2026-12-15/);
+    const stale = relayRun(["build-box", "relay", "gpu-box"], { relays: [{ relay, holds: false }] });
+    await stale.result;
+    expect(stale.output.join("")).toMatch(/but no longer holds: .*Give it again with dure profiles messages build-box relay gpu-box on\./);
+    const off = relayRun(["build-box", "relay", "gpu-box", "off"], { environment: { DURE_AGENT_ID: "agent-1" }, isTty: false });
+    await expect(off.result).resolves.toBe(0);
+    expect(sent(off.request).at(-1)).toMatchObject({ operation: "client_link.relay.remove",
+      body: { schemaVersion: 1, fromProfileId: "build-box", toProfileId: "gpu-box" } });
+    expect(off.output.join("")).toBe("Withdrawn: agents on build-box no longer message agents on gpu-box through this computer.\n");
+  });
+
+  it("says why the backend gave no relay", async () => {
+    for (const [remote, code, words] of [
+      ["client_link_relay_needs_consents", "profile_messages_relay_needs_consents", /turn them on for build-box and gpu-box first/],
+      ["client_link_relay_same_backend", "profile_messages_relay_same_backend", /reach one backend/],
+      ["client_link_relay_words_too_long", "profile_messages_relay_words_too_long", /too long for this Mac's prompt/],
+    ]) {
+      const request = vi.fn(async (_profile, { operation }) => {
+        if (operation === "client_link.consents") return { result: { asks: "terminal", consents: [] } };
+        throw new BackendTransportError("backend_transport_remote_error", { details: { code: remote } });
+      });
+      const refused = relayRun(["build-box", "relay", "gpu-box", "on"], { request });
+      await expect(refused.result).rejects.toMatchObject({ code, message: expect.stringMatching(words) });
+    }
+  });
+});

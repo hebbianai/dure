@@ -1,11 +1,13 @@
-import { localAgentRunPresentationRequest } from "@/lib/agents/agentRunPresentation";
+import { agentRunPresentationRequest } from "@/lib/agents/agentRunPresentation";
 import {
 	type AgentRunPresentationWorktree,
 	agentRunPresentationWorktree,
 } from "@/lib/agents/agentRunWorkspacePresentation";
+import { createAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
+import { onHostBackend } from "@/lib/agents/hostBackendFailure";
+import { projectSshHost, resolveProjectBackend } from "@/lib/agents/projectBackend";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
-import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import {
 	presentStructuredRun,
 	presentStructuredRunInBackground,
@@ -24,6 +26,7 @@ import {
 } from "@/lib/ipc/dureAgentRun";
 import type { DureAgentRunWorktreeV1 } from "@/lib/ipc/dureAgentRunWorktree";
 import {
+	assertDureBackendRouteAuthority,
 	createDureBackendRequester,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
@@ -31,13 +34,13 @@ import {
 	type DureBackendRouteAuthorityV1,
 	sameDureBackendRouteTarget,
 } from "@/lib/ipc/dureBackendRoute";
-import {
-	registerDureProviderCredentialProfile,
-	supportsDureProviderCredentialSpawn,
-} from "@/lib/ipc/dureProviderCredentialProfile";
-import { type ExistingWorktreeRef, gitExecLocal } from "@/lib/ipc/git";
+import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
+import type { ExistingWorktreeRef } from "@/lib/ipc/git";
+import { gitExec } from "@/lib/scm/history/git";
 import type { WorktreePlan } from "@/lib/scm/worktrees/worktreePlan";
+import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
+import { useStore } from "@/store";
 import type { AccountProfile, Project, Provider } from "@/types";
 
 const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -73,9 +76,9 @@ export function supportsCanonicalAddAgentRun(
 	input: CanonicalAddAgentRunPolicy,
 ): boolean {
 	if (
-		input.project.kind !== "local" ||
 		(input.existingCheckout !== undefined &&
-			(input.useWorktree ||
+			(input.project.kind !== "local" ||
+				input.useWorktree ||
 				input.existingWorkspace !== undefined ||
 				input.setupCommand !== null)) ||
 		(input.existingWorkspace !== undefined &&
@@ -98,11 +101,11 @@ export function supportsCanonicalAddAgentRun(
 }
 
 async function resolveBaseCommit(
-	projectPath: string,
+	project: Project,
 	baseRef: string | undefined,
 ): Promise<string> {
 	const revision = `${baseRef ?? "HEAD"}^{commit}`;
-	const result = await gitExecLocal(projectPath, [
+	const result = await gitExec(project, [
 		"rev-parse",
 		"--verify",
 		revision,
@@ -168,7 +171,7 @@ async function resolveCanonicalWorktree(
 			? { checkoutPath: plan.worktreePath }
 			: {}),
 		baseCommitSha: await resolveBaseCommit(
-			input.project.path,
+			input.project,
 			plan?.action === "checkout-existing-branch"
 				? `refs/heads/${plan.branch}`
 				: plan?.baseRef,
@@ -176,27 +179,56 @@ async function resolveCanonicalWorktree(
 	};
 }
 
+/** The login a Run starts with. A chosen account is put on the project's SSH
+ * Host, as an account switch there does, and recorded by the backend. */
+function prepareRunCredential(
+	input: CanonicalAddAgentRunPolicy,
+	routeAuthority: DureBackendRouteAuthorityV1,
+): Promise<AgentExecutionProfileV1> | AgentExecutionProfileV1 {
+	if (!input.account) {
+		return input.existingWorkspace?.executionProfile ?? { kind: "provider_default" };
+	}
+	const host = projectSshHost(input.project);
+	const prepare = createAgentRuntimeCredentialPreparation({
+		provider: input.provider,
+		backendProfileId: routeAuthority.profileId,
+		account: input.account,
+		...(host
+			? { remote: { host, workingDirectory: input.project.path } }
+			: {}),
+	});
+	return prepare({
+		routeAuthority,
+		checkpoint: () => {},
+		assertRouteAuthority: async () => {
+			await assertDureBackendRouteAuthority(routeAuthority);
+		},
+	});
+}
+
+/** This computer's backend holds this app's permission setting, so a Run there
+ * may leave it out. A Host's backend holds its own: the setting goes along. */
+async function runPermissionOverride(
+	input: CanonicalAddAgentRunPolicy,
+	routeAuthority: DureBackendRouteAuthorityV1,
+): Promise<DureAgentRunPermissionOverrideV1 | undefined> {
+	if (input.permissionOverride || routeAuthority.target.source === "local") {
+		return input.permissionOverride;
+	}
+	await ensureProviderLaunchDefaultsProjection();
+	return useStore.getState().skipPermissions[input.provider]
+		? "bypass_approvals"
+		: "require_approvals";
+}
+
 /** Single authority for the transport wire request shared by the pane and
  * background presentations of a canonical Run. */
 async function buildCanonicalRunRequest(
 	input: CanonicalAddAgentRunPolicy,
 	routeAuthority: DureBackendRouteAuthorityV1,
+	permissionOverride: DureAgentRunPermissionOverrideV1 | undefined,
 ) {
-	const executionProfile = input.account
-		? await registerDureProviderCredentialProfile(
-				{
-					providerId: input.account.provider,
-					referenceId: input.account.id,
-					profileDirectoryName: providerAccountDirectoryName(input.account),
-				},
-				{
-					profileId: routeAuthority.profileId,
-					routeAuthority,
-				},
-			)
-		: (input.existingWorkspace?.executionProfile ?? {
-				kind: "provider_default" as const,
-			});
+	const executionProfile = await prepareRunCredential(input, routeAuthority);
 	const worktree = await resolveCanonicalWorktree(input);
 	return {
 		projectPath: input.project.path,
@@ -210,9 +242,7 @@ async function buildCanonicalRunRequest(
 						input.existingWorkspace.providerConversationRef,
 				}
 			: {}),
-		...(input.permissionOverride
-			? { permissionOverride: input.permissionOverride }
-			: {}),
+		...(permissionOverride ? { permissionOverride } : {}),
 		...(input.setupCommand ? { setupCommand: input.setupCommand } : {}),
 		...(input.prompt ? { prompt: input.prompt } : {}),
 		...(input.model ? { model: input.model } : {}),
@@ -236,18 +266,30 @@ export interface PreparedCanonicalAddAgentRun {
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
 }
 
+/** Prepares a new agent's Run on the backend that runs its project's agents.
+ * Null when the app starts this agent itself: its SSH Host has no backend, or
+ * the launch is one no backend takes. A Host whose backend can't be used
+ * rejects either way. */
 export async function prepareCanonicalAddAgentRun(
 	input: CanonicalAddAgentRunPolicy,
-): Promise<PreparedCanonicalAddAgentRun> {
+): Promise<PreparedCanonicalAddAgentRun | null> {
+	const supported = supportsCanonicalAddAgentRun(input);
+	if (!supported && input.project.kind === "local") return null;
 	// Own the submitted values before route or credential resolution can yield.
 	input = structuredClone(input);
+	const host = projectSshHost(input.project);
 	const routeAuthority =
 		input.existingWorkspace?.routeAuthority ??
-		(await resolveSelectedDureBackendRouteAuthority("local"));
+		(await onHostBackend(host, () => resolveProjectBackend(input.project)));
+	if (!routeAuthority || !supported) return null;
+	// Asks this computer's backend, whose failure is not the Host's.
+	const permission = await runPermissionOverride(input, routeAuthority);
 	return {
 		input,
 		routeAuthority,
-		request: await buildCanonicalRunRequest(input, routeAuthority),
+		request: await onHostBackend(host, () =>
+			buildCanonicalRunRequest(input, routeAuthority, permission),
+		),
 	};
 }
 
@@ -397,14 +439,15 @@ class CanonicalAddAgentProjectionError extends Error {
  * attachment wait). Any presentation failure (window changed, space gone,
  * attachment timeout) falls back to that pane-less projection so a pane
  * problem can never fail an already-successful spawn — the agent then appears
- * in the Spaces navigator's unopened list instead. */
+ * in the Spaces navigator's unopened list instead. Null, with nothing started,
+ * when the app starts this agent itself (`prepareCanonicalAddAgentRun`). */
 export async function runCanonicalAddAgentPresenting(
 	input: CanonicalAddAgentRunPolicy,
 	paneTarget: CanonicalRunPaneTarget | null,
-): Promise<CanonicalAddAgentPresentationResult> {
-	return runPreparedCanonicalAddAgentPresenting(
-		await prepareCanonicalAddAgentRun(input),
-		paneTarget,
+): Promise<CanonicalAddAgentPresentationResult | null> {
+	const prepared = await prepareCanonicalAddAgentRun(input);
+	return (
+		prepared && runPreparedCanonicalAddAgentPresenting(prepared, paneTarget)
 	);
 }
 
@@ -412,14 +455,16 @@ export async function runPreparedCanonicalAddAgentPresenting(
 	prepared: PreparedCanonicalAddAgentRun,
 	paneTarget: CanonicalRunPaneTarget | null,
 ): Promise<CanonicalAddAgentPresentationResult> {
-	const { input } = prepared;
-	const { run, presentationWorktree } =
-		await executePreparedCanonicalAddAgentRun(prepared);
+	const { input, routeAuthority: route } = prepared;
+	const { run, presentationWorktree } = await onHostBackend(
+		projectSshHost(input.project),
+		() => executePreparedCanonicalAddAgentRun(prepared),
+	);
+	const shown = { projectPath: input.project.path, presentationWorktree };
 	if (paneTarget) {
 		try {
 			const target = {
-				projectPath: input.project.path,
-				presentationWorktree,
+				...shown,
 				spaceId: paneTarget.spaceId,
 				windowLabel: paneTarget.windowLabel,
 				...(paneTarget.position ? { position: paneTarget.position } : {}),
@@ -428,9 +473,14 @@ export async function runPreparedCanonicalAddAgentPresenting(
 					: {}),
 			};
 			if (run.interactionProfile === "structured_protocol") {
-				await presentStructuredRun(run, target);
+				await presentStructuredRun(run, {
+					...target,
+					executionTarget: route.target,
+				});
 			} else {
-				await presentManagedRun(localAgentRunPresentationRequest(run, target));
+				await presentManagedRun(
+					agentRunPresentationRequest(run, { ...target, route }),
+				);
 			}
 			return { run, disposition: "pane" };
 		} catch (cause) {
@@ -450,14 +500,11 @@ export async function runPreparedCanonicalAddAgentPresenting(
 	try {
 		if (run.interactionProfile === "structured_protocol") {
 			await presentStructuredRunInBackground(run, {
-				projectPath: input.project.path,
-				presentationWorktree,
+				...shown,
+				executionTarget: route.target,
 			});
 		} else {
-			await presentManagedRunInBackground(run, {
-				projectPath: input.project.path,
-				presentationWorktree,
-			});
+			await presentManagedRunInBackground(run, { ...shown, route });
 		}
 	} catch (cause) {
 		throw new CanonicalAddAgentProjectionError(run, cause);

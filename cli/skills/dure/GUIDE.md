@@ -327,12 +327,13 @@ The CLI previews and then applies one durable backend plan, so retries reuse
 the same operation instead of creating a second agent.
 
 A Claude Run into a folder the selected account has not trusted stops at Claude
-Code's folder-trust prompt before it reads anything, including the prompt the
-launch command carried. The receipt ends `prompt_delivery_uncertain` with
+Code's folder-trust prompt before it reads anything; Dure holds the brief in
+the session's Host. The receipt ends `prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust` and `dure ls` shows
-`input_required`. Answer the prompt in the session; a trusted folder submits
-the carried prompt itself, so never send it again. Dure never answers trust
-prompts. A Codex Run whose account's login is missing or expired stops the
+`input_required`. Answer the prompt in the session; once the folder is trusted
+Dure types the held brief, so never send it again. Dure never answers trust
+prompts. On a Host that cannot hold the brief (Windows, or a remote Host older
+than the hold) the receipt ends `retry_required` instead: retry once trusted. A Codex Run whose account's login is missing or expired stops the
 same way at Codex's sign-in screen, with `agent_spawn_prompt_behind_login`
 and a `login` startup gate. A Claude Run on such an account gets the same
 error and gate after Claude fails the prompt's turn at sign-in; Claude does not
@@ -409,6 +410,11 @@ agent started it, and the message arrives as untrusted text. If you run
 there, `dure send --to-client --parent TEXT` reaches the agent that started
 you. Put what it needs in your answer too: a child result quotes its first
 paragraph, and `dure runs response` prints the rest.
+`dure send --to-client --via PROFILE AGENT_ID TEXT` asks that computer to
+relay the message to the agent with that Agent ID on another of its backends,
+PROFILE being the computer's name for it. The computer passes it on only while
+its person allows relays from this backend to that one; otherwise it reports
+the message not delivered, or unsupported.
 
 ## Choose a Run account
 
@@ -1404,10 +1410,11 @@ warning; restarting that session enables the guard. `dure enter` waits for the
 same guard before its Enter, and text sent with `--no-enter` counts as a draft
 there that no wait clears: once `dure read` shows only that text at the prompt,
 submit it with `dure enter --ignore-draft`. `dure send-keys` waits for the same guard before each Enter
-and writes it with the keys before it as one guarded write; keys after the last Enter, such as `C-c`,
-`Escape` or arrows, go as typed. Send `Escape` on its own (`dure send-keys worker Escape`, then
-`dure send-keys worker Up Enter`), and `--ignore-draft` writes everything as typed, where Enter answers
-what is open.
+and writes it with the keys before it as one guarded write. A digit picks a dialog's option without
+Enter, so after the last Enter the keys through the last digit are one more guarded write; keys after
+those, such as `C-c`, `Escape` or arrows, go as typed. Send `Escape` on its own
+(`dure send-keys worker Escape`, then `dure send-keys worker Up Enter`), and `--ignore-draft` writes
+everything as typed, where Enter or a digit answers what is open.
 
 ## Tell the person something
 

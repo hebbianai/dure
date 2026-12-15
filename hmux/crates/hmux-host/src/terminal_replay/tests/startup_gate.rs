@@ -947,6 +947,42 @@ fn a_stray_key_at_the_sign_in_confirmation_stays_the_persons_draft() {
     );
 }
 
+/// A startup gate stops the start, not the brief: a fresh agent's brief
+/// waits behind a reported sign-in, through the confirmation the provider
+/// shows after it, and is admitted once the person's answer settles. A prompt
+/// to a running conversation is still refused at the gate, as before.
+#[test]
+fn a_fresh_brief_waits_behind_a_startup_gate_until_the_person_passes_it() {
+    let fresh = fresh_agent_prompt_target();
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(sequenced(sign_in_report(), 1, None), now)
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending
+    );
+    assert_eq!(
+        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+        AgentPromptAdmission::Refused
+    );
+    replay
+        .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending,
+        "the confirmation's keys are the person's"
+    );
+    answer(&mut replay, Answer::Enter);
+    settle_answer(&mut replay).expect("the settled answer ends the wait");
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Eligible
+    );
+}
+
 /// What a launcher reports when provider state predicts a first-run prompt
 /// that the provider shows before it reports anything, such as Claude Code's
 /// Code Mode question.

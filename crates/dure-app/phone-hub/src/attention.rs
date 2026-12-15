@@ -1,15 +1,19 @@
 //! Which agent states alert the person, of which kind and under which id
 //! (#1246 S3): the episode rule a hub's own watch runs, the same rule the
 //! desktop runs (`src/lib/agents/agentAttentionWatch.ts`), over one table of
-//! vectors (`testdata/alert-episodes-v1.json`).
+//! vectors (`testdata/host-readings-v1.json`) that also pins what a row shows
+//! (`row_state`).
 //!
 //! The rule reads one agent's state as its Host reports it, with what was
 //! already heard of that agent. It keys on the Host's ids, not on a change it
 //! saw: a watch that reads every few seconds would miss an approval whose
 //! "working" moment fell between two readings.
 
-use hmux_session_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle, AgentStartupGate};
-use serde::Deserialize;
+use hmux_session_protocol::{
+    AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    AgentStartupGate,
+};
+use serde::{Deserialize, Deserializer};
 
 /// How many waits of one epoch are remembered as heard, the newest.
 pub const HEARD_WAITS: usize = 8;
@@ -24,6 +28,7 @@ pub struct Reading {
     /// counts start again.
     pub terminal_epoch: String,
     pub lifecycle: AgentRuntimeLifecycle,
+    pub activity: AgentRuntimeActivity,
     pub attention: AgentRuntimeAttention,
     /// The Host's id of the request the agent waits on. A new request is a
     /// new id.
@@ -35,6 +40,28 @@ pub struct Reading {
     /// How many turns the agent finished in this epoch.
     #[serde(default, with = "hmux_session_protocol::json_u64")]
     pub turn_completed_count: u64,
+    /// Why the Host itself waits on the person, beside `input_required`.
+    #[serde(default)]
+    pub input_reason: Option<AgentInputReason>,
+    /// The messages the person's unsent text holds back, while it holds any.
+    /// One the rule cannot read is absent, as the desktop reads it
+    /// (`parseHeldPrompts`), so it never costs the reading.
+    #[serde(default, deserialize_with = "readable")]
+    pub held_prompts: Option<HeldPrompts>,
+}
+
+/// `held_prompts` when it reads, otherwise absent.
+fn readable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<HeldPrompts>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(deserializer)?
+        .and_then(|value| serde_json::from_value(value).ok()))
+}
+
+/// How many messages the person's unsent text holds back: what a row reads
+/// of the Host's `HeldAgentPromptsProjection`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HeldPrompts {
+    #[serde(with = "hmux_session_protocol::json_u64")]
+    pub count: u64,
 }
 
 /// What was already heard of one agent in one epoch.

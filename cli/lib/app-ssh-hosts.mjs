@@ -1,14 +1,15 @@
-// What the CLI says about setting up a server through the Dure app's SSH host
-// list, and the `dure client host` commands. The desktop app owns that list:
-// `dure client host add` adds to it, and every `--host` that takes an app SSH
-// host ID reads from it through the running app. `dure client host ports`
-// lists a host's ports and forwards them through the app as its Ports do.
+// What the CLI says about the Dure app's SSH host list, and the `dure client
+// host` commands. The desktop app owns that list: `dure client host add` adds
+// to it, and every `--host` that takes an app SSH host ID reads from it
+// through the running app. `dure client host ports` lists a host's ports and
+// forwards them through the app as its Ports do.
 
 import { AppControlClientError, appCapabilityFeature } from "./app-control-client.mjs";
 import {
   boundedIdentity, boundedPath, humanReceiptIdentity, invalidRequest, readCommandTail,
 } from "./client-command-tail.mjs";
 import { formatKeyWait, keyWaitExitCode, keyWaitTimeoutMs } from "./app-ssh-host-key-wait.mjs";
+import { commandGroupHelp, unknownCommand } from "./command-help.mjs";
 
 const ADD_COMMAND =
   "dure client host add <SSH_CONFIG_ALIAS> (or --hostname HOST --user USER)";
@@ -25,49 +26,84 @@ export function providerSignInNext(backendId = "ID") {
     "(see dure accounts help).";
 }
 
-/** The `dure --help` section that groups the commands that set up a server. */
-export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app on this computer; it keeps the SSH host list):
-  dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--json]
-  dure client host add --hostname HOST --user USER [--port PORT] [--identity-file PATH]
-                                      Add an SSH host to the app; prints the host.id that --host takes
-                                      and whether the server's host key is trusted
-  dure client host key <APP_SSH_HOST_ID> [--fingerprint SHA256:...] [--json]
-                                      Check that host's key again; --fingerprint as for host add
-  dure client host key <APP_SSH_HOST_ID> --wait [--timeout SECONDS] [--json]
-                                      Wait for the person's answer on the app's card about its key
-  dure client host ports <APP_SSH_HOST_ID> [--forward PORT | --stop PORT] [--json]
-                                      List the ports your processes listen on there; forward one here
-  dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
-                                      Install this release's backend on that Linux host and add profile ID
-  dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
-                                      Pin a Dure backend already running on that host as profile ID
-  dure profiles remove <ID> [--json]  Remove profile ID and the host keys it pinned (needs no app)
-  dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]
-                                      Add an app project, on that host with --host; creates no pane or worktree`;
-
-/** What `dure client --help` says about `host add`, `host key` and `host ports`. */
-export const CLIENT_HOST_ADD_HELP = `Host add uses the app's durable SSH registration, so it needs the app running on this computer.
-The returned host.id works with --host here and with dure profiles add and dure backend install.
-An alias imports ~/.ssh/config. Explicit destinations use a key file or normal SSH authentication.
-registration.trust says whether the server's host key is trusted: known, unknown, changed or
+/** The `dure client host` commands, each one request to the app. */
+export const CLIENT_HOST_COMMANDS = Object.freeze({
+  command: "dure client host",
+  title: "dure client host — add a server to the Dure app's SSH hosts, check its key and reach its ports",
+  rows: [
+    {
+      name: "add",
+      usage: [
+        "dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--fingerprint SHA256:...] [--json]",
+        "dure client host add --hostname HOST --user USER [--port PORT]",
+        "                     [--identity-file PATH] [--name NAME] [--fingerprint SHA256:...] [--json]",
+      ],
+      summary: [
+        "Add an SSH host to the app; prints the host.id that --host takes",
+        "and whether the server's host key is trusted",
+      ],
+    },
+    {
+      name: "key",
+      usage: ["dure client host key <APP_SSH_HOST_ID> [--fingerprint SHA256:...] [--json]"],
+      summary: ["Check that host's key again; --fingerprint as for host add"],
+    },
+    {
+      name: "key",
+      usage: ["dure client host key <APP_SSH_HOST_ID> --wait [--timeout SECONDS] [--json]"],
+      summary: ["Wait for the person's answer on the app's card about its key"],
+    },
+    {
+      name: "ports",
+      usage: ["dure client host ports <APP_SSH_HOST_ID> [--forward PORT | --stop PORT] [--json]"],
+      summary: ["List the ports your processes listen on there; forward one here"],
+    },
+  ],
+  notes: [
+    { text: "Host add, key and ports use the app's durable SSH registration, so they need the app running on this computer." },
+    { about: ["key", "ports"], text: APP_SSH_HOST_ID_SOURCE },
+    {
+      about: ["add"],
+      text: `The returned host.id works with --host here and with dure profiles add and dure backend install.
+An alias imports ~/.ssh/config. Explicit destinations use a key file or normal SSH authentication.`,
+    },
+    {
+      about: ["add", "key"],
+      text: `registration.trust says whether the server's host key is trusted: known, unknown, changed or
 unchecked, with the fingerprint it showed to a handshake that logs in to nothing. Its advice is
 for the person, with their one-time command for an unknown key. An unknown key also waits on a
 card in the app, where the person accepts or declines it; trust.ask says whether it is waiting or
-declined. The card names the Agent in the Session this CLI runs in as the one that asked. Host key checks a registered host the same way and prints trust.
+declined. The card names the Agent in the Session this CLI runs in as the one that asked.`,
+    },
+    {
+      about: ["key"],
+      text: `Host key checks a registered host the same way and prints trust.
 Host key --wait waits for the person's answer on that card, up to --timeout SECONDS (default 600;
 0 reads it once). It reads the card from the app and never connects to the server. It exits 0
 when Dure holds a key it accepted for the host, 1 when the person declined it or the card closed
-without one, and 124 when the card still waits.
---fingerprint SHA256:... trusts the server's key if it is exactly that one, nothing is on file
+without one, and 124 when the card still waits.`,
+    },
+    {
+      about: ["add", "key"],
+      text: `--fingerprint SHA256:... trusts the server's key if it is exactly that one, nothing is on file
 for it, and Dure has never checked, connected to or shown that host on this computer. Pass one
 the person or the server's provider gave, on the first host add: afterwards, and for a
 fingerprint Dure printed, a person accepts the key. trust.given says what became of it; any
 outcome but accepted or alreadyTrusted exits 1. The key is kept in Dure's own known_hosts,
-never in ~/.ssh.
-Registration creates no session. The first terminal open installs Hmux if it is missing.
-Host ports lists the TCP ports the host user's own processes listen on, and this computer's
+never in ~/.ssh.`,
+    },
+    {
+      about: ["add"],
+      text: "Registration creates no session. The first terminal open installs Hmux if it is missing.",
+    },
+    {
+      about: ["ports"],
+      text: `Host ports lists the TCP ports the host user's own processes listen on, and this computer's
 forwards to them. --forward PORT forwards one to a loopback port here, the same number when it
-is free, and the app opens it again at every launch until --stop PORT.`;
+is free, and the app opens it again at every launch until --stop PORT.`,
+    },
+  ],
+});
 
 const KEY_CHECK_STATES = new Set(["known", "unknown", "changed", "unchecked"]);
 const GIVEN_OUTCOMES = new Set([
@@ -102,8 +138,8 @@ function hostKeyCheck(trust, fingerprint) {
   };
 }
 
-/** The `dure client host` actions; each is one request to the app. */
-export const HOST_ACTIONS = new Set(["add", "key", "ports"]);
+/** The `dure client host` actions. */
+export const HOST_ACTIONS = new Set(CLIENT_HOST_COMMANDS.rows.map((row) => row.name));
 
 function tcpPort(value, flag) {
   if (value === undefined) return undefined;
@@ -130,8 +166,17 @@ function parseHostPortsCommand(tail) {
   return { domain: "host", action: "ports", path: "/ssh/hosts/ports", body, advice: APP_SSH_HOST_ADVICE };
 }
 
-/** `dure client host add`, `key` or `ports`, as a request to the app. */
-export function parseHostCommand(action, tail) {
+/** `dure client host` and the words after it, as the help they ask for or
+ * a request to the app for `add`, `key` or `ports`. */
+export function parseHostCommand(args) {
+  const help = commandGroupHelp(CLIENT_HOST_COMMANDS, args);
+  if (help !== undefined) return { help: true, text: help };
+  const [action, ...tail] = args;
+  if (!HOST_ACTIONS.has(action)) throw invalidRequest(unknownCommand(CLIENT_HOST_COMMANDS, action));
+  return { help: false, ...parseHostAction(action, tail) };
+}
+
+function parseHostAction(action, tail) {
   if (action === "ports") return parseHostPortsCommand(tail);
   const fingerprint = (value) => {
     if (value === undefined) return {};
@@ -156,6 +201,7 @@ export function parseHostCommand(action, tail) {
     const body = { hostId, ...fingerprint(options.fingerprint) };
     return { domain: "host", action, path: "/ssh/hosts/key", body, advice: APP_SSH_HOST_ADVICE };
   }
+  if (action !== "add") throw invalidRequest(unknownCommand(CLIENT_HOST_COMMANDS, action));
   for (const [flag, key] of [["--hostname", "host"], ["--user", "user"], ["--port", "port"],
     ["--identity-file", "keyPath"], ["--name", "name"]]) values.set(flag, key);
   const { options, target } = readCommandTail(tail, { values, flags, optionLabel: "client host add" });

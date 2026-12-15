@@ -24,6 +24,7 @@
 
 import { agentRanAccountIds } from "@/lib/agents/accountAgentRuns";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
+import { agentSshHostId } from "@/lib/agents/agentHostReferences";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	supportsAccounts,
@@ -46,6 +47,7 @@ import type { AccountProfile, Agent } from "@/types";
 type AccountAgent = Pick<
 	Agent,
 	| "provider"
+	| "projectId"
 	| "runtimeBinding"
 	| "executionProfile"
 	| "credentialId"
@@ -70,8 +72,11 @@ export function sessionAccountSwitchable(agent: AccountAgent): boolean {
 
 /** Usage is observed on this computer only; an SSH session's account limits
  * are the other host's, and the selector shows none for it either. */
-export function sessionAccountUsageObservable(agent: AccountAgent): boolean {
-	return agent.runtimeBinding?.source !== "ssh";
+export function sessionAccountUsageObservable(
+	agent: AccountAgent,
+	projects: Parameters<typeof agentSshHostId>[1],
+): boolean {
+	return agentSshHostId(agent, projects) === undefined;
 }
 
 /** The queued switch the selector draws, if any. A launch-settings change that

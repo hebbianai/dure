@@ -14,7 +14,7 @@ use super::page::{Filling, page_limit};
 use super::read::Listed;
 use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Watched, watch};
-use super::{Caller, Host, Refusal};
+use super::{Among, Caller, Host, Refusal};
 use crate::conversation::{Message, Range};
 use crate::file::Attachment;
 use crate::frame::Cursor;
@@ -76,6 +76,13 @@ pub enum Query {
     Thread {
         conversation: ResourceId,
         root: u64,
+        range: Range,
+        limit: usize,
+    },
+    /// A conversation's messages, top-level ones and replies alike, in
+    /// sequence order: what came anywhere in it, threads too.
+    Messages {
+        conversation: ResourceId,
         range: Range,
         limit: usize,
     },
@@ -289,13 +296,9 @@ pub(super) fn answer_framed(
             range,
             limit,
         } => {
-            read(host, &actor, caller, conversation)?;
-            if *range == Range::Unknown {
-                return Err(Refusal::Unsupported);
-            }
-            let limit = page_limit(*limit);
-            let found = host.facts.timeline(conversation, *range, limit + 1);
-            page(found, *range, limit).map(Answer::Messages)
+            let among = Among::TopLevel;
+            messages(host, &actor, caller, conversation, among, *range, *limit)
+                .map(Answer::Messages)
         }
         Query::Thread {
             conversation,
@@ -303,20 +306,25 @@ pub(super) fn answer_framed(
             range,
             limit,
         } => {
-            read(host, &actor, caller, conversation)?;
-            if *range == Range::Unknown {
-                return Err(Refusal::Unsupported);
-            }
-            let limit = page_limit(*limit);
+            let among = Among::Replies(*root);
+            let page = messages(host, &actor, caller, conversation, among, *range, *limit)?;
             let follows = || {
                 let thread = host.thread_of(conversation, *root);
                 thread.is_ok_and(|root| host.following(&actor.principal, &root))
             };
-            let found = host.facts.replies(conversation, *root, *range, limit + 1);
             Ok(Answer::Messages(MessagePage {
                 following: caller.acting.is_none().then(follows),
-                ..page(found, *range, limit)?
+                ..page
             }))
+        }
+        Query::Messages {
+            conversation,
+            range,
+            limit,
+        } => {
+            let among = Among::All;
+            messages(host, &actor, caller, conversation, among, *range, *limit)
+                .map(Answer::Messages)
         }
         Query::Attachment {
             conversation,
@@ -390,6 +398,26 @@ fn read(
         &caller.context,
     )
     .map(|_| ())
+}
+
+/// A page of the messages `among` a conversation's places in `range`, for
+/// whoever may read the conversation.
+fn messages(
+    host: &Host<'_>,
+    actor: &Actor,
+    caller: &Caller,
+    conversation: &ResourceId,
+    among: Among,
+    range: Range,
+    limit: usize,
+) -> Result<MessagePage, Refusal> {
+    read(host, actor, caller, conversation)?;
+    if range == Range::Unknown {
+        return Err(Refusal::Unsupported);
+    }
+    let limit = page_limit(limit);
+    let found = host.facts.messages(conversation, among, range, limit + 1);
+    page(found, range, limit)
 }
 
 /// One page out of `limit + 1` messages read in sequence order: the extra

@@ -9,7 +9,9 @@ const fixture = vi.hoisted(() => ({
 		worktreePath: string;
 		branch: string;
 		sessionId: string;
+		projectId?: string;
 	}[],
+	projects: [] as { id: string; kind: string; sshHostId?: string }[],
 	status: vi.fn(),
 	diff: vi.fn(),
 	setStatus: vi.fn(),
@@ -21,8 +23,13 @@ const fixture = vi.hoisted(() => ({
 vi.mock("@/store", () => ({
 	useStore: {
 		getState: () => ({
-			agents: fixture.agents,
-			projects: [],
+			agents: fixture.agents.map((agent) => ({
+				...agent,
+				...(fixture.remoteHostId
+					? { runtimeBinding: { source: "ssh", hostId: fixture.remoteHostId } }
+					: {}),
+			})),
+			projects: fixture.projects,
 			sshHosts: [{ id: "host-1", host: "example.invalid" }],
 			gitStatuses: {},
 			activeSpaceId: "desktop",
@@ -54,12 +61,6 @@ vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
 vi.mock("@/lib/workspace/layout/layoutLifecycle", () => ({
 	panelsFromLayout: () => [],
 }));
-vi.mock("@/lib/terminal/terminalBinding", () => ({
-	bindingForAgent: () =>
-		fixture.remoteHostId
-			? { source: "ssh", hostId: fixture.remoteHostId }
-			: null,
-}));
 vi.mock("@/lib/agents/agentAttentionStore", () => ({
 	useAgentAttention: { getState: () => ({ prune: vi.fn() }) },
 }));
@@ -70,6 +71,7 @@ beforeEach(() => {
 	vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 	fixture.background = false;
 	fixture.remoteHostId = null;
+	fixture.projects = [];
 	fixture.status.mockResolvedValue({
 		isRepo: true,
 		branch: "feature",
@@ -193,6 +195,25 @@ it("publishes SSH worktree diff badges on the same cadence as local ones", async
 	expect(fixture.sshExec).toHaveBeenCalledTimes(3);
 	await vi.advanceTimersByTimeAsync(45_000);
 	expect(fixture.sshExec).toHaveBeenCalledTimes(7);
+});
+
+it("reads a Chat agent's worktree on its project's SSH Host, not on this computer", async () => {
+	// A Chat agent has no terminal binding to say where it runs.
+	agents(1, true);
+	fixture.agents = [{ ...fixture.agents[0]!, projectId: "remote" }];
+	fixture.projects = [{ id: "remote", kind: "ssh", sshHostId: "host-1" }];
+	fixture.sshExec.mockImplementation(async (_opts, command: string) =>
+		command.startsWith("git ")
+			? { code: 0, stdout: REMOTE_STATUS, stderr: "" }
+			: { code: 0, stdout: REMOTE_DIFF, stderr: "" },
+	);
+	stop = startGitStatusPoller();
+	await vi.advanceTimersByTimeAsync(10_000);
+	expect(fixture.status).not.toHaveBeenCalled();
+	expect(fixture.sshExec.mock.calls[0]?.[0]).toEqual({ hostId: "host-1" });
+	expect(useDiffBadges.getState().badges["agent-0"]).toMatchObject({
+		committed: { files: 1 },
+	});
 });
 
 it("skips the remote diff exec when the status exec already failed", async () => {

@@ -6,6 +6,8 @@ mod broker;
 mod connection_accept;
 mod connection_shutdown;
 mod discovery_root_lifetime;
+#[cfg(feature = "terminal-state-stream")]
+mod held_fresh_prompt;
 mod host;
 mod host_resource_budget;
 mod idle_retirement;
@@ -25,6 +27,7 @@ mod managed_stop_fence;
 mod managed_stop_intent;
 mod managed_stop_reconcile;
 mod presentation_checkpoint_writer;
+mod inspection_pace;
 mod process_load;
 mod process_session;
 mod provider_exit_diagnostic;
@@ -2523,7 +2526,11 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     session_host.observe_execution_location(&fence, ExecutionLocationObservation::local())?;
     session_host.observe_agent_identity(
         &fence,
-        runtime_identity::identity_observation(None, Instant::now()),
+        runtime_identity::identity_observation(
+            None,
+            Instant::now(),
+            inspection_pace::INTERVALS[0] + inspection_pace::INTERVALS[1],
+        ),
     )?;
     if direct_launch::direct_launch_agent(&packet.provider_id, &provider_identity_program).is_some()
     {
@@ -2590,6 +2597,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         discovery_root_retired: AtomicBool::new(false),
         attach_gate: Mutex::new(()),
         stopped: Mutex::new(false),
+        inspection_pace: inspection_pace::InspectionPace::default(),
     });
     if packet.session_class == SessionClass::Standalone {
         let retirement_state = Arc::downgrade(&state);
@@ -2829,6 +2837,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         }
     }
     *lock(&state.stopped)? = true;
+    state.inspection_pace.stop();
     #[cfg(feature = "terminal-state-stream")]
     state.viewport_publication.close();
     #[cfg(feature = "terminal-state-stream")]
@@ -3052,6 +3061,7 @@ struct ServerState {
     discovery_root_retired: AtomicBool,
     attach_gate: Mutex<()>,
     stopped: Mutex<bool>,
+    inspection_pace: inspection_pace::InspectionPace,
 }
 
 struct RetirementHandling {
@@ -5858,12 +5868,24 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
     // 드러난다 — 이번에 main을 빨갛게 만든 것이 정확히 그 침묵이었다. 한 번은 남긴다.
     let mut announced_sampler_failure = false;
     let mut load_meter = process_load::ProcessLoadMeter::default();
+    // The provider tree's CPU share in the latest load reading, and until
+    // when that reading is current.
+    let mut cpu_reading: Option<(u32, Instant)> = None;
     loop {
-        thread::sleep(runtime_identity::INSPECTION_INTERVAL);
+        let wait = state.inspection_pace.next_wait(Instant::now());
+        if !state.inspection_pace.wait(wait) {
+            return;
+        }
         if state.stopped.lock().is_ok_and(|stopped| *stopped) {
             return;
         }
-        if sampler.is_none() {
+        // The sampler is asked only when the inspection is due
+        // (`inspection_pace`); the Host's own time-based steps below run on
+        // every tick.
+        let inspecting = state.inspection_pace.is_due(Instant::now());
+        let interval = state.inspection_pace.current_interval();
+        let waits = state.inspection_pace.waits_through_next();
+        if inspecting && sampler.is_none() {
             match SharedProcessSampler::host_default() {
                 Ok(ready) => {
                     announced_sampler_failure = false;
@@ -5880,11 +5902,16 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
         }
         let identity = sampler
             .as_ref()
+            .filter(|_| inspecting)
             .and_then(|sampler| runtime_identity::inspect(provider_pid, sampler));
-        let process_load = sampler
-            .as_ref()
-            .and_then(|sampler| load_meter.measure(provider_pid, sampler, Instant::now()));
-        {
+        let process_load = sampler.as_ref().filter(|_| inspecting).and_then(|sampler| {
+            load_meter.measure(provider_pid, sampler, Instant::now(), interval)
+        });
+        if let Some(observation) = &process_load {
+            cpu_reading = Some((observation.load.cpu_percent, observation.current_until));
+        }
+        let inspection_failed = inspecting && identity.is_none();
+        let changed = {
             let Ok(mut host) = state.host.lock() else {
                 return;
             };
@@ -5904,7 +5931,11 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 agent_changed = host
                     .observe_agent_identity(
                         &state.fence,
-                        runtime_identity::identity_observation(identity.agent, Instant::now()),
+                        runtime_identity::identity_observation(
+                            identity.agent,
+                            Instant::now(),
+                            waits,
+                        ),
                     )
                     .unwrap_or(false);
                 metadata_changed = agent_changed;
@@ -5947,6 +5978,7 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                     runtime_state = process_state;
                 }
             }
+            let changed = inspection_failed || metadata_changed || runtime_state.is_some();
             let mut broadcasts = Vec::with_capacity(2);
             #[cfg(feature = "terminal-state-stream")]
             let agent_prompt_readiness_changed = runtime_state.is_some() || agent_changed;
@@ -5977,6 +6009,22 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             if agent_prompt_readiness_changed {
                 state.agent_prompt_admission.notify();
             }
+            changed
+        };
+        if inspecting {
+            let now = Instant::now();
+            let cpu_percent = cpu_reading
+                .filter(|(_, current_until)| now < *current_until)
+                .map(|(percent, _)| percent);
+            state.inspection_pace.after(
+                inspection_pace::Inspection {
+                    changed,
+                    cpu_percent,
+                },
+                now,
+            );
+        } else if changed {
+            state.inspection_pace.saw_change();
         }
     }
 }

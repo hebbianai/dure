@@ -237,15 +237,34 @@ function parseRemoteDescriptor(stdout) {
   return value;
 }
 
-/** Run one command on the host. The pinned key material lives only for the call. */
-function runOnHost(profile, references, sshExchange, command, input, options) {
-  return exchangeOverSshProfile(
-    profile,
-    references,
-    (material, argvOptions) => buildSshCommandArgv(profile, material, command, argvOptions),
-    input,
-    { ...options, sshExchange },
-  );
+/**
+ * How an opened host is dialled over `profile` and the key material
+ * `references`: `run(command, input, options)` runs one command there, and
+ * `request(candidate, requestOptions, options)` asks its backend. Each waits
+ * for `beforeDial` first, which refuses by throwing, and pins the material
+ * only for its call.
+ */
+function hostDials(profile, references, sshExchange, beforeDial = async () => {}) {
+  return {
+    run: async (command, input, options) => {
+      await beforeDial();
+      return exchangeOverSshProfile(
+        profile,
+        references,
+        (material, argvOptions) => buildSshCommandArgv(profile, material, command, argvOptions),
+        input,
+        { ...options, sshExchange },
+      );
+    },
+    request: async (candidate, requestOptions, options) => {
+      await beforeDial();
+      return performBackendProfileRequest(candidate, requestOptions, {
+        ...options,
+        resolveSshReferences: () => references,
+        sshExchange,
+      });
+    },
+  };
 }
 
 async function readRemoteDescriptor(run) {
@@ -263,9 +282,9 @@ async function readRemoteDescriptor(run) {
   return parseRemoteDescriptor(exchange.stdout);
 }
 
-/** One pass over the host: read what backend it claims to run, then have that
- * exact backend answer. Nothing retries and nothing is installed. */
-async function probeBackendIdentity(draft, material, run, sshExchange) {
+/** One pass over the host's `dials`: read what backend it claims to run, then
+ * have that exact backend answer. Nothing retries and nothing is installed. */
+async function probeBackendIdentity(draft, { run, request }) {
   const descriptor = await readRemoteDescriptor(run);
   const candidate = {
     ...draft,
@@ -282,16 +301,15 @@ async function probeBackendIdentity(draft, material, run, sshExchange) {
   };
   let response;
   try {
-    response = await performBackendProfileRequest(
+    response = await request(
       candidate,
       { body: { schemaVersion: 1 }, operation: "backend.ping" },
-      {
-        deadlineMs: PROBE_DEADLINE_MS,
-        resolveSshReferences: () => material,
-        sshExchange,
-      },
+      { deadlineMs: PROBE_DEADLINE_MS },
     );
   } catch (error) {
+    // Refused before it dialled, as when the app's keys changed: not a
+    // backend that failed to answer.
+    if (!(error instanceof BackendTransportError)) throw error;
     fail("backend_profiles_add_no_backend", {
       cause: error,
       detail: typeof error?.code === "string" ? error.code : "request failed",
@@ -315,8 +333,11 @@ async function probeBackendIdentity(draft, material, run, sshExchange) {
  * Open one registered app host for `step` under the profile `profileId` will
  * become. Every refusal that needs no connection happens first, and nothing is
  * written until the step calls `host.pin()`, which verifies the backend now
- * running there and persists its profile, linked to that Host. `host.run(command, input, options)`
- * runs one SSH command with the host's checked trust and credentials.
+ * running there and persists its profile, linked to that Host.
+ * `host.run(command, input, options)` runs one SSH command with the host's
+ * checked trust and credentials. The app is asked for the Host's keys again
+ * before every connection and on each side of the pin's write: once they
+ * change, nothing more is dialled or written.
  */
 export async function withRegisteredSshHost(
   { profileId, hostId },
@@ -349,6 +370,13 @@ export async function withRegisteredSshHost(
   assertDestinationAvailable(await loadCatalog(), draft);
   const knownHosts = pinnedKnownHosts(host);
   const alias = followedAlias(host);
+  // A key the person stops trusting meanwhile is never pinned, and no new
+  // connection uses it.
+  const stillTrusted = async () => {
+    if (pinnedKnownHosts(await lookupHost(hostId)) !== knownHosts) {
+      fail("backend_profiles_add_host_key_changed");
+    }
+  };
 
   const catalogPath = resolveBackendProfilesPath({ environment });
   const root = dirname(catalogPath);
@@ -358,22 +386,17 @@ export async function withRegisteredSshHost(
     const candidateKnownHosts = join(probeDirectory, "known_hosts");
     writeFileSync(candidateKnownHosts, knownHosts, { mode: 0o600, flag: "wx" });
     const material = selectProbeMaterial(candidateKnownHosts, keyPath, alias);
-    const run = (command, input, options) =>
-      runOnHost(draft, material, sshExchange, command, input, options);
+    const dials = hostDials(draft, material, sshExchange, stillTrusted);
     return await step({
-      run,
+      run: dials.run,
       pin: async () => {
-        const verified = await probeBackendIdentity(draft, material, run, sshExchange);
-        // A key the person stopped trusting meanwhile is never pinned: the
-        // app is asked again just before anything is written.
-        if (pinnedKnownHosts(await lookupHost(hostId)) !== knownHosts) {
-          fail("backend_profiles_add_host_key_changed");
-        }
-        const { profile, replaced } = persistProfile(root, catalogPath, verified, {
+        const verified = await probeBackendIdentity(draft, dials);
+        const { profile, replaced } = await persistProfile(root, catalogPath, verified, {
           knownHosts,
           keyPath,
           alias,
           hostId,
+          confirm: stillTrusted,
         });
         return {
           schemaVersion: 1,
@@ -419,14 +442,13 @@ export async function withPinnedProfileHost(
     { auth: profile.auth, profileId, trust: profile.trust },
     environment,
   );
-  const run = (command, input, options) =>
-    runOnHost(profile, material, sshExchange, command, input, options);
+  const dials = hostDials(profile, material, sshExchange);
   return step({
-    run,
+    run: dials.run,
     destination: describeSshDestination(profile.transport),
     pinned: { backendId: profile.expected.backendId, generation: profile.expected.generation },
     pin: async ({ backendId } = {}) => {
-      const verified = await probeBackendIdentity(profile, material, run, sshExchange);
+      const verified = await probeBackendIdentity(profile, dials);
       if (backendId !== undefined && verified.expected.backendId !== backendId) {
         fail("backend_profiles_repin_other_backend", {
           detail: `it runs ${verified.expected.backendId}, not ${backendId}, and nothing was written`,

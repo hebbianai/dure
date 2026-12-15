@@ -112,16 +112,22 @@ names the backend and its `capabilityCount`; pass `--verbose` when you need the
 full `capabilities` list (also on `dure projects … --json`).
 
 A Claude Run into a folder the selected account has not trusted stops at Claude
-Code's folder-trust prompt before it reads anything, including the prompt the
-launch command carried. The receipt ends `prompt_delivery_uncertain` with
+Code's folder-trust prompt before it reads anything. Dure holds the brief in
+the session's Host instead of typing it into that prompt. The receipt ends
+`prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust`, its `runtime_launch` evidence
 carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `input_required`. Someone has to answer the prompt in the
 session: the person, or you with `dure send-keys … Enter --ignore-draft` once
 the user asks you to (`dure read` shows the choice; a guarded Enter waits while
-the prompt is open). Once the folder is trusted Claude submits the carried
-prompt itself, so never send it again. Dure does not answer trust prompts for
-you.
+the prompt is open). Once the folder is trusted Dure types the held brief, so
+never send it again. Dure does not answer trust prompts for you. A Host that
+cannot hold the brief (a Windows Host, or a remote Host older than the hold)
+writes nothing instead: the receipt ends `retry_required` with the same error,
+so retry the Run once the folder is trusted. A Claude Run
+that is not ready within the delivery's wait for another reason, such as a
+dialog open in its terminal, ends the same way with `agent_spawn_prompt_held`:
+Dure types the brief once Claude is ready.
 
 A Codex Run whose selected account has no usable login, missing or expired,
 stops the same way at Codex's sign-in screen. The receipt ends
@@ -361,7 +367,7 @@ dure read worker -n 80 --json     # one snapshot with lines[] and sequenceThroug
 dure send worker "run the tests"  # text plus Enter
 dure send worker --from ci-bot "build is green"  # arrives as "[dure send · from <you> · label ci-bot] build is green"
 dure send worker --stdin --no-enter
-dure send-keys worker Escape      # Escape on its own: never before Enter in one call
+dure send-keys worker Escape      # Escape on its own: never before Enter or a digit in one call
 dure send-keys worker Up Enter    # recall and resubmit, as one guarded write
 dure send-keys SESSION Down Enter --workspace WORKSPACE --json  # headless, no pane required
 ```
@@ -445,14 +451,16 @@ the same `--draft-wait` and `--ignore-draft`, and writes it together with the
 keys before it as one guarded write, so `Down Enter` never moves or confirms a
 choice in a prompt or dialog that is the person's. Each Enter makes its own
 write (`y Enter n Enter` is two); if the guard refuses one, the earlier writes
-are done and the error names the `keyIndex` to resend from. Keys after the last
-Enter, and batches without one (`C-c`, `Escape`, arrows), are written as typed.
-`Escape` cannot go before Enter in one call, because a program reads it together
-with the next key (Escape then Enter as Alt+Enter): send it on its own first.
-Anything sent with `--ignore-draft` is not guarded at all: an Enter it writes
-answers an open question, approval prompt or dialog with whatever it has
-selected. A session whose Host predates guarded keys gets them as typed, with
-a stderr warning.
+are done and the error names the `keyIndex` to resend from. A digit picks an
+option in a dialog without Enter, so it is guarded too: after the last Enter,
+the keys through the last digit are one more guarded write (`Down 2` is one).
+Keys after those, and batches with neither (`C-c`, `Escape`, arrows), are
+written as typed. `Escape` cannot go before Enter or a digit in one call,
+because a program reads it together with the next key (Escape then Enter as
+Alt+Enter): send it on its own first. Anything sent with `--ignore-draft` is
+not guarded at all: an Enter or a digit it writes answers an open question,
+approval prompt or dialog. A session whose Host predates guarded keys gets them
+as typed, with a stderr warning.
 
 ## Wait rather than poll `read`
 
