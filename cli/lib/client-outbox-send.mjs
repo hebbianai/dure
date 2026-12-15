@@ -43,6 +43,9 @@ export function extractToClient(args) {
       remaining.push(...args.slice(index));
       break;
     }
+    // `--parent` names the recipient, so it goes nowhere but first: elsewhere
+    // the shared parser would take the next word of the message as its value.
+    if (argument === "--parent") throw new Error("--parent goes right after --to-client, in place of the agent");
     if (argument !== "--client") {
       remaining.push(argument);
       continue;
@@ -50,6 +53,9 @@ export function extractToClient(args) {
     if (clientId !== undefined) throw new Error("Choose --client once");
     clientId = args[++index];
     if (!clientId || clientId.startsWith("-")) throw new Error("--client requires a computer ID");
+  }
+  if (toClient.parent && clientId !== undefined) {
+    throw new Error("--to-client --parent goes to the computer whose agent started this one, so it takes no --client");
   }
   return { toClient, clientId, remaining };
 }
@@ -130,9 +136,15 @@ export async function sendToClient({
         throw refusal(`Several computers take messages from this backend${listed ? `: ${listed}` : ""}. Name one with --client ID.`, "client_outbox_client_ambiguous");
       }
       case "client_outbox_client_unknown":
-        throw refusal(clientId === undefined
-          ? "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages."
-          : "No computer with that ID takes messages from this backend.", "client_outbox_client_unknown");
+        throw refusal(clientId !== undefined
+          ? "No computer with that ID takes messages from this backend."
+          : "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages" +
+            (to.parent ? "." : ", or --client ID names another computer."), "client_outbox_client_unknown");
+      // Only a backend from before --parent refuses a message for the parent
+      // as invalid: the CLI sends nothing else it would refuse.
+      case "client_outbox_request_invalid":
+        if (!to.parent) throw error;
+        throw refusal("This host's backend can't send to the agent that started this one yet. Update Dure on this host.", "dure_send_to_client_unsupported");
       case "client_outbox_no_parent_client":
         throw refusal("--parent sends to the agent of a computer that started this one, and no computer's agent started it.", "client_outbox_no_parent_client");
       case "client_outbox_full":

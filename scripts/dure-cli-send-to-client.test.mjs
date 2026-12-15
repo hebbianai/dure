@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { CLIENT_OUTBOX_CAPABILITY, extractToClient, sendToClient } from "../cli/lib/client-outbox-send.mjs";
+import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 
 afterEach(() => vi.restoreAllMocks());
@@ -30,6 +31,11 @@ describe("dure send --to-client flags", () => {
     }
     expect(() => extractToClient(["--to-client"])).toThrow(/requires an agent/);
     expect(() => extractToClient(["--to-client", "--client", "x", "hi"])).toThrow(/requires an agent name or Agent ID, or --parent/);
+    // --parent names the recipient: anywhere else it would eat a word of the message.
+    expect(() => extractToClient(["--to-client", "claude-1", "--parent", "PR", "opened"])).toThrow(/goes right after --to-client/);
+    expect(() => extractToClient(["--to-client", "--parent", "--client", "computer-0123456789", "hi"]))
+      .toThrow(/takes no --client/);
+    expect(extractToClient(["--to-client", "claude-1", "say", "--", "--parent"]).remaining).toEqual(["say", "--", "--parent"]);
     expect(() => extractToClient(["--to-client", "claude-1", "--client"])).toThrow(/requires a computer ID/);
   });
 });
@@ -102,6 +108,10 @@ describe("sendToClient", () => {
       environment: insideChatAgent, request: refusedWith("client_outbox_client_unknown") })).rejects.toThrow(/No computer with that ID/);
     await expect(sendToClient({ to: { parent: true }, text: "hi", backend: backend(), environment: insideChatAgent,
       request: refusedWith("client_outbox_no_parent_client") })).rejects.toMatchObject({ code: "client_outbox_no_parent_client" });
+    // A backend from before --parent refuses it as invalid: update it.
+    await expect(sendToClient({ to: { parent: true }, text: "hi", backend: backend(), environment: insideChatAgent,
+      request: refusedWith("client_outbox_request_invalid") })).rejects.toMatchObject({ code: "dure_send_to_client_unsupported" });
+    await expect(send(refusedWith("client_outbox_request_invalid"))).rejects.toBeInstanceOf(BackendTransportError);
     await expect(send(refusedWith("client_outbox_sender_unknown"))).rejects.toMatchObject({ code: "client_outbox_sender_unknown" });
   });
 });
@@ -142,6 +152,18 @@ describe("dure send --to-client", () => {
     expect(c.loadRegistry).not.toHaveBeenCalled();
     expect(c.send).not.toHaveBeenCalled();
     expect(JSON.parse(output.mock.calls[0][0])).toEqual({ schemaVersion: 1, kind: "dure.send.to_client", agent: "claude-1", receipt });
+  });
+
+  it("reports a failed --parent send as JSON when --json follows it", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    // The CLI's own parser, which takes a value after `--parent` for dure run.
+    const c = { ...collaborators(), parseOptions: parseOpts };
+    c.sendToClient = vi.fn(async () => {
+      throw Object.assign(new Error("no parent"), { code: "client_outbox_no_parent_client" });
+    });
+    await runSendCommand(["--to-client", "--parent", "--json", "done"], c);
+    const report = JSON.parse(output.mock.calls[0][0]);
+    expect(report).toMatchObject({ apiVersion: "dure.send/v1", ok: false });
   });
 
   it("leaves it for the agent that started this one with --parent", async () => {

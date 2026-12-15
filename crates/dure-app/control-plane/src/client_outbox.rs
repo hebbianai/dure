@@ -221,7 +221,12 @@ async fn send(state: &ServiceState, body: SendBodyV1) -> Result<Value, BackendDi
         return Err(WIRE.request_invalid());
     }
     let sender = sender(state, body.sender).await?;
-    let started_by = parent_client(state, &sender.agent_id).await?;
+    // The sender's Run is read only when it decides something.
+    let started_by = if body.parent || body.client_id.is_none() {
+        parent_client(state, &sender.agent_id).await?
+    } else {
+        None
+    };
     let named = body.client_id.is_some();
     let (client_id, recipient) = match (body.recipient, started_by) {
         // A sender a computer's agent started leaves it for that computer,

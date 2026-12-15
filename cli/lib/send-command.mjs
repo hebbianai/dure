@@ -505,9 +505,20 @@ export async function runSendCommand(args, dependencies) {
     return await sendCommand(args, dependencies);
   } catch (error) {
     // The option parser says whether JSON was asked for, as it does for a
-    // receipt, also when the send failed before its own options were read.
-    const json = Boolean(dependencies.parseOptions(args).json);
+    // receipt, also when the send failed before its own options were read:
+    // for a message to a computer, from what follows its own flags, which
+    // the shared parser would read otherwise (`--parent` takes a value there).
+    const json = Boolean(dependencies.parseOptions(ownOptions(args)).json);
     return reportSendFailure(error, { json, fail: dependencies.fail });
+  }
+}
+
+/** `args` without a message to a computer's own flags, when it is one. */
+function ownOptions(args) {
+  try {
+    return extractToClient(args).remaining;
+  } catch {
+    return args;
   }
 }
 
