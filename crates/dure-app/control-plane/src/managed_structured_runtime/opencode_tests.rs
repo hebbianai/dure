@@ -140,7 +140,10 @@ async fn exercise(
                 &format!("permission-{index}"),
                 "DURE_QA_PERMISSION",
             );
-            service.start_turn(bridge.as_ref(), &intent).await.unwrap();
+            service
+                .start_turn(bridge.as_ref(), &intent, None)
+                .await
+                .unwrap();
             let pending = timeout(Duration::from_secs(20), async {
                 loop {
                     let page = page(&service, &binding).await;
@@ -247,7 +250,10 @@ async fn exercise(
         }
         let bridge = bridge(&manager, &binding).await;
         let intent = turn_intent(&binding, "automatic-permission", "DURE_QA_PERMISSION");
-        service.start_turn(bridge.as_ref(), &intent).await.unwrap();
+        service
+            .start_turn(bridge.as_ref(), &intent, None)
+            .await
+            .unwrap();
         let selection = store
             .agent_runtime_selection(&agent_id)
             .await
@@ -263,7 +269,10 @@ async fn exercise(
             "after-reconnect",
             "Continue the same Dure fixture conversation.",
         );
-        service.start_turn(bridge.as_ref(), &intent).await.unwrap();
+        service
+            .start_turn(bridge.as_ref(), &intent, None)
+            .await
+            .unwrap();
         wait_completed(&service, &binding, &intent.turn_id).await;
         let page = page(&service, &binding).await;
         let users = page
@@ -398,7 +407,10 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
             "after-terminal",
             "Continue after the Terminal history.",
         );
-        service.start_turn(bridge.as_ref(), &intent).await.unwrap();
+        service
+            .start_turn(bridge.as_ref(), &intent, None)
+            .await
+            .unwrap();
         wait_completed(&service, &binding, &intent.turn_id).await;
         assert_eq!(
             conversation(&service, &binding)
@@ -577,7 +589,7 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
         let commands = bridge(&manager, &binding).await;
         let intent = turn_intent(&binding, "large-read", "DURE_QA_LARGE_READ in Chat");
         service
-            .start_turn(commands.as_ref(), &intent)
+            .start_turn(commands.as_ref(), &intent, None)
             .await
             .unwrap();
         wait_completed(&service, &binding, &intent.turn_id).await;

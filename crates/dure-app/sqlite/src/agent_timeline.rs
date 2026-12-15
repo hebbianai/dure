@@ -2546,6 +2546,7 @@ async fn mark_prepared_pending_answers_uncertain_on(
 pub(crate) async fn record_turn_intent(
     pool: &SqlitePool,
     intent: &AgentStartTurnIntentV1,
+    origin: Option<dure_app::AgentInputOriginV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     intent.validate()?;
     let mut connection = pool
@@ -2553,6 +2554,9 @@ pub(crate) async fn record_turn_intent(
         .await
         .map_err(|error| map_sqlx("record_agent_turn_intent", error))?;
     let result = record_turn_intent_on(&mut connection, intent).await?;
+    if result.newly_prepared {
+        crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
+    }
     connection
         .commit()
         .await
@@ -2642,6 +2646,7 @@ pub(crate) async fn automatic_turn_ready_on(
 pub(crate) async fn record_steer_intent(
     pool: &SqlitePool,
     intent: &AgentStartTurnIntentV1,
+    origin: Option<dure_app::AgentInputOriginV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     intent.validate()?;
     let mut connection = pool
@@ -2649,6 +2654,9 @@ pub(crate) async fn record_steer_intent(
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
     let result = record_steer_intent_on(&mut connection, intent).await?;
+    if result.newly_prepared {
+        crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
+    }
     connection
         .commit()
         .await

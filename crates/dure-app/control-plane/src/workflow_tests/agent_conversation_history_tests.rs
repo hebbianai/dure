@@ -117,6 +117,7 @@ fn history_request(state: &ServiceState, body: Value) -> BackendRequest {
         },
         body,
         connection: None,
+        input_origin: None,
     }
 }
 

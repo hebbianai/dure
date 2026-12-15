@@ -420,7 +420,7 @@ export function StructuredAgentPanel({
 		!session.retryTurnAvailable
 			? {
 					failureId: turnFailure.itemId,
-					run: () => session.send(retainedInput),
+					run: () => session.resend(retainedInput),
 				}
 			: undefined;
 	useChatPaneActions(

@@ -399,11 +399,12 @@ and `complete` only after verifying the whole outcome, not the last step of it.
 
 A pause the person caused, their own Pause or a request they declined
 (`permission_declined`, `question_declined`), stays until the person resumes
-the goal: your `agent_goal_put` (or `dure goal put` from your shell) is
-recorded, but the goal stays paused. Ask the person instead. A pause you made
-yourself, you can lift. Dure tells your route from a person's by the route, not
-an authenticated identity, so any process of the same user can still act as
-the person.
+the goal or writes to you again in the app's chat. Until then your
+`agent_goal_put` (or `dure goal put` from your shell) is recorded, but the goal
+stays paused. Ask the person instead. A message from another agent, a linked
+computer or Dure itself doesn't lift it. A pause you made yourself, you can
+lift. Dure tells your route from a person's by the route, not an authenticated
+identity, so any process of the same user can still act as the person.
 
 ## If a tool named here is missing
 

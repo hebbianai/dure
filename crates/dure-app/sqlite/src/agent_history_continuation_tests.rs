@@ -434,7 +434,10 @@ async fn continued_history_appends_nothing_it_cannot_place() {
     // A turn in flight owns the tail of the timeline.
     let store = provision(&root.path().join("in-flight.sqlite")).await;
     live(&store, 1, vec![assistant("chat-answer", "msg_1")]).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     let history = snapshot(
         &store,
         vec![
@@ -502,7 +505,7 @@ async fn a_replacement_onto_another_conversation_opens_an_empty_timeline_for_it(
         input: "written for the cleared conversation".into(),
         ..start_turn()
     };
-    store.enqueue_agent_turn(&queued).await.unwrap();
+    store.enqueue_agent_turn(&queued, None).await.unwrap();
     let cleared = tail(&store).await;
     assert_eq!(cleared.queued_inputs.inputs.len(), 1);
 
