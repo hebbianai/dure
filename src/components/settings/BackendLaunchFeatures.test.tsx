@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import { setLang, t } from "@/lib/i18n";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -25,6 +26,8 @@ const line = () =>
  * predates launch features, or that it can't be read now. */
 let answer: { features: string[] } | "predates" | "unreadable";
 let puts: Array<Record<string, unknown>>;
+/** A write fails with this code until it is cleared. */
+let refuseWrite: string | undefined;
 
 function serve(profileId: string) {
 	mocks.invoke.mockImplementation(
@@ -47,6 +50,7 @@ function serve(profileId: string) {
 				};
 			}
 			if (args.operation === "provider_launch_defaults.put") {
+				if (refuseWrite) throw { code: refuseWrite };
 				puts.push(args.body);
 				const written = args.body.defaults as {
 					claude: { features?: string[] };
@@ -107,10 +111,14 @@ beforeEach(() => {
 	setLang("en");
 	answer = { features: [] };
 	puts = [];
+	refuseWrite = undefined;
+	// This computer's backend stores launch features, so the app offers them.
+	useStore.setState({ providerLaunchDefaultsReaderVersion: 2 });
 });
 afterEach(() => {
 	cleanup();
 	mocks.invoke.mockReset();
+	useStore.setState({ providerLaunchDefaultsReaderVersion: null });
 });
 
 describe("a backend's own launch features in Settings → Backends", () => {
@@ -169,6 +177,37 @@ describe("a backend's own launch features in Settings → Backends", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 		const control = await screen.findByRole("switch", { name: title() });
 		expect(control.getAttribute("aria-checked")).toBe("true");
+	});
+
+	it("puts the switch back when the backend refuses, says why, and tries the same change again", async () => {
+		const profileId = show();
+		const control = await screen.findByRole("switch", { name: title() });
+		refuseWrite = "provider_launch_defaults_revision_conflict";
+
+		fireEvent.click(control);
+		const failure = await screen.findByRole("status");
+		expect(failure.textContent).toContain(
+			t("settings.backends.launchFeature.failed", { backend: profileId }),
+		);
+		expect(failure.textContent).toContain(
+			t("settings.backends.launchFeature.refusal.conflict"),
+		);
+		expect(control.getAttribute("aria-checked")).toBe("false");
+
+		refuseWrite = undefined;
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		await waitFor(() =>
+			expect(control.getAttribute("aria-checked")).toBe("true"),
+		);
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(puts).toHaveLength(1);
+	});
+
+	it("shows nothing while this app offers no Code Mode, as Settings → General", () => {
+		useStore.setState({ providerLaunchDefaultsReaderVersion: 1 });
+		show();
+		expect(line()).toBeNull();
+		expect(mocks.invoke).not.toHaveBeenCalled();
 	});
 
 	it("says nothing of a backend that can't be reached, which its row names", () => {

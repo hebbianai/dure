@@ -6,6 +6,7 @@ import {
 	backendLaunchFeatureState,
 	hostLaunchFeatureLine,
 	useBackendLaunchFeature,
+	writeRefusal,
 } from "@/lib/settings/backendLaunchFeatures";
 import type { ProviderLaunchDefaultsDocumentV1 } from "@/lib/settings/providerLaunchDefaultsContract";
 import { CODE_MODE_FEATURE } from "@/lib/settings/providerLaunchFeatures";
@@ -200,6 +201,26 @@ describe("where a launch feature stands on a backend", () => {
 	});
 });
 
+describe("why a backend didn't take a change", () => {
+	it("names what the person can act on", () => {
+		const cases: [unknown, ReturnType<typeof writeRefusal>][] = [
+			[{ code: "provider_launch_defaults_transport_failed" }, "unreachable"],
+			[{ code: "backend_transport_ssh_failed" }, "unreachable"],
+			[{ code: "provider_launch_defaults_backend_changed" }, "changed"],
+			[{ code: "backend_transport_authority_changed" }, "changed"],
+			[{ code: "provider_launch_defaults_revision_conflict" }, "conflict"],
+			[{ code: "provider_launch_features_unsupported" }, "unsupported"],
+			[{ code: "provider_launch_defaults_feature_unsupported" }, "unsupported"],
+			[{ code: "provider_launch_defaults_request_invalid" }, "other"],
+			[new Error("no code"), "other"],
+			[null, "other"],
+		];
+		for (const [error, why] of cases) {
+			expect(writeRefusal(error), JSON.stringify(error)).toBe(why);
+		}
+	});
+});
+
 describe("the New agent dialog's line for a Host's backend", () => {
 	it("names the Host's setting when it is on there, or when it is on here", () => {
 		const cases: [
@@ -235,7 +256,8 @@ describe("a backend's launch feature, read and changed there", () => {
 
 		await act(() => result.current.set(true));
 
-		expect(result.current).toMatchObject({ state: "on", writeFailed: false });
+		expect(result.current).toMatchObject({ state: "on" });
+		expect(result.current.writeFailure).toBeUndefined();
 		const put = fake.requests.find(
 			({ operation }) => operation === "provider_launch_defaults.put",
 		);
@@ -318,7 +340,10 @@ describe("a backend's launch feature, read and changed there", () => {
 
 		await act(() => result.current.set(true));
 
-		expect(result.current).toMatchObject({ state: "off", writeFailed: true });
+		expect(result.current).toMatchObject({
+			state: "off",
+			writeFailure: "unreachable",
+		});
 		expect(reads()).toBeGreaterThan(readsBefore + 1);
 	});
 
@@ -354,10 +379,8 @@ describe("a backend's launch feature, read and changed there", () => {
 		expect(fake.document().defaults.claude?.features).toEqual([
 			CODE_MODE_FEATURE,
 		]);
-		expect(second.result.current).toMatchObject({
-			state: "on",
-			writeFailed: false,
-		});
+		expect(second.result.current.state).toBe("on");
+		expect(second.result.current.writeFailure).toBeUndefined();
 		expect(first.result.current.state).toBe("on");
 	});
 
@@ -381,10 +404,8 @@ describe("a backend's launch feature, read and changed there", () => {
 
 		// The view moves to another backend while the change is out.
 		rerender({ profileId: "other-box" });
-		expect(result.current).toMatchObject({
-			writing: false,
-			writeFailed: false,
-		});
+		expect(result.current.writing).toBe(false);
+		expect(result.current.writeFailure).toBeUndefined();
 
 		rerender({ profileId: "held-box" });
 		expect(result.current.writing).toBe(true);

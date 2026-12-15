@@ -1,6 +1,5 @@
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { Button } from "@/components/ui/button";
-import { ErrorText } from "@/components/ui/error-text";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/lib/i18n";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
@@ -8,19 +7,21 @@ import {
 	type BackendLaunchFeatureState,
 	useBackendLaunchFeature,
 } from "@/lib/settings/backendLaunchFeatures";
-import { offeredLaunchFeatures } from "@/lib/settings/providerLaunchFeatures";
+import { useOfferedLaunchFeatures } from "@/lib/settings/useOfferedLaunchFeatures";
 import type { Provider } from "@/types";
 
 /** A backend's own launch features (#2263), such as Claude Code's Code Mode.
  * The backend applies them to the agents it starts, from this app or on its
  * host, whatever this computer's setting; they are read and changed in that
- * backend's launch defaults, as `dure provider-defaults --backend` does. A
+ * backend's launch defaults, as `dure provider-defaults --backend` does.
+ * Only the features this app offers show, as in Settings → General. A
  * backend that can't be reached or must be pinned again has nothing to read
  * here: its row says so. */
 export function BackendLaunchFeatures({ backend }: { backend: BackendStatus }) {
+	const offered = useOfferedLaunchFeatures();
 	if (backend.kind === "unreachable" || backend.kind === "replaced")
 		return null;
-	return offeredLaunchFeatures().map(({ provider, feature }) => (
+	return offered.map(({ provider, feature }) => (
 		<BackendLaunchFeatureLine
 			key={`${provider}:${feature}`}
 			profileId={backend.profileId}
@@ -46,7 +47,7 @@ function BackendLaunchFeatureLine({
 	provider: Provider;
 	feature: string;
 }) {
-	const { state, writing, writeFailed, set, retry } = useBackendLaunchFeature(
+	const { state, writing, writeFailure, set, retry } = useBackendLaunchFeature(
 		profileId,
 		provider,
 		feature,
@@ -81,10 +82,30 @@ function BackendLaunchFeatureLine({
 					</Button>
 				)}
 			</div>
-			{writeFailed && (
-				<ErrorText>
-					{t("settings.backends.launchFeature.writeFailed")}
-				</ErrorText>
+			{/* The switch shows what the backend holds; a change it didn't take
+			    says why, and asks for the same change again. */}
+			{writeFailure && (
+				<div
+					role="status"
+					className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground"
+				>
+					<span className="break-words">
+						{t("settings.backends.launchFeature.failed", {
+							backend: profileId,
+						})}{" "}
+						<span className="text-destructive">
+							{t(`settings.backends.launchFeature.refusal.${writeFailure}`)}
+						</span>
+					</span>
+					<Button
+						size="xs"
+						variant="ghost"
+						disabled={writing}
+						onClick={() => void set(state === "off")}
+					>
+						{t("common.retry")}
+					</Button>
+				</div>
 			)}
 		</div>
 	);

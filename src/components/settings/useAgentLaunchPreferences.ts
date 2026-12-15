@@ -6,6 +6,7 @@ import {
 	updateProviderLaunchPermissionDefault,
 } from "@/lib/settings/providerLaunchDefaults";
 import { providerLaunchFeatureRows } from "@/lib/settings/providerLaunchFeatures";
+import { useOfferedLaunchFeatures } from "@/lib/settings/useOfferedLaunchFeatures";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
@@ -46,17 +47,14 @@ export function useAgentLaunchPreferences() {
 	};
 }
 
-/** The installed providers' launch features, once the backend answered in a
- * version that stores them. */
+/** The launch features this app offers, as this computer's backend has
+ * them. */
 export function useProviderLaunchFeatures() {
-	const availableProviders = useAvailableProviders();
+	const offered = useOfferedLaunchFeatures();
 	const document = useStore((state) => state.providerLaunchDefaults);
-	const stored = useStore(
-		(state) => state.providerLaunchDefaultsReaderVersion === 2,
-	);
 	const { updating, runUpdate } = useLaunchDefaultsWrite();
 	return {
-		rows: stored ? providerLaunchFeatureRows(availableProviders, document) : [],
+		rows: providerLaunchFeatureRows(offered, document),
 		updating,
 		updateFeature: (provider: Provider, feature: string, enabled: boolean) =>
 			runUpdate(updateProviderLaunchFeature(provider, feature, enabled)),

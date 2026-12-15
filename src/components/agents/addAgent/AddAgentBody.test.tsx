@@ -1022,6 +1022,7 @@ describe("an SSH Host with a Dure backend", () => {
 				useStore.setState({
 					uiPrefs: { ...previous.uiPrefs, defaultAgentPane },
 					providerLaunchDefaultsProfileId: "local",
+					providerLaunchDefaultsReaderVersion: 2,
 					providerLaunchDefaults: {
 						defaults: { claude: { features: codeMode ? ["experimental_code_mode"] : [] } },
 					} as never,
@@ -1035,6 +1036,7 @@ describe("an SSH Host with a Dure backend", () => {
 				useStore.setState({
 					uiPrefs: previous.uiPrefs,
 					providerLaunchDefaultsProfileId: previous.providerLaunchDefaultsProfileId,
+					providerLaunchDefaultsReaderVersion: previous.providerLaunchDefaultsReaderVersion,
 					providerLaunchDefaults: previous.providerLaunchDefaults,
 				});
 			});
@@ -1083,6 +1085,25 @@ describe("an SSH Host with a Dure backend", () => {
 			renderBody({ initialHostId: host.id, initialProvider: "claude" });
 			await findLine("on");
 			expect(screen.queryByRole("button", { name: line("turnOn") })).toBeNull();
+		});
+
+		it("says nothing where this app offers no Code Mode, as Settings → General", async () => {
+			hostDefaults = { features: ["experimental_code_mode"] };
+			chooseHere("terminal", false);
+			act(() => {
+				useStore.setState({ providerLaunchDefaultsReaderVersion: 1 });
+			});
+			renderBody({ initialHostId: host.id, initialProvider: "claude" });
+			await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("dure_backend_profiles"));
+			await waitForSubmitEnabled();
+			expect(shownLine()).toBeNull();
+			expect(
+				invokeMock.mock.calls.some(
+					([command, args]) =>
+						command === "dure_backend_request" &&
+						(args as { operation?: string }).operation === "provider_launch_defaults.get",
+				),
+			).toBe(false);
 		});
 
 		it("says nothing when it is off on both", async () => {

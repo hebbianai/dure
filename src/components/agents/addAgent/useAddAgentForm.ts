@@ -46,8 +46,8 @@ import {
 import {
   CODE_MODE_FEATURE,
   providerLaunchFeaturesTurnedOn,
-  providerOffersLaunchFeature,
 } from "@/lib/settings/providerLaunchFeatures";
+import { useOfferedLaunchFeatures } from "@/lib/settings/useOfferedLaunchFeatures";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
 import { useHostBackend } from "./useHostBackend";
 
@@ -133,19 +133,21 @@ export function useAddAgentForm(
   const opensAsChat = hostRunsBackend && supportsStructuredChat(provider);
   // A Host's backend starts its agents by its own Code Mode setting, not
   // this computer's (#2263): the dialog says which applies, and offers to
-  // turn it on there when it is on here.
+  // turn it on there when it is on here. Only where the app offers Code Mode
+  // at all, as Settings does.
   const codeModeHere = useStore((state) =>
     providerLaunchFeaturesTurnedOn(provider, state).includes(CODE_MODE_FEATURE),
   );
-  const onHostsBackend = hostId !== null && hostRunsBackend;
+  const codeModeOffered = useOfferedLaunchFeatures().some(
+    (offered) => offered.provider === provider && offered.feature === CODE_MODE_FEATURE,
+  );
+  const hostCodeModeShown = hostId !== null && hostRunsBackend && codeModeOffered;
   const hostCodeMode = useBackendLaunchFeature(
-    onHostsBackend && providerOffersLaunchFeature(provider, CODE_MODE_FEATURE)
-      ? hostBackend.profileId
-      : undefined,
+    hostCodeModeShown ? hostBackend.profileId : undefined,
     provider,
     CODE_MODE_FEATURE,
   );
-  const hostCodeModeLine = onHostsBackend
+  const hostCodeModeLine = hostCodeModeShown
     ? hostLaunchFeatureLine(
         codeModeHere,
         // A Host whose backend can't be used has no setting to read.
@@ -378,7 +380,7 @@ export function useAddAgentForm(
     hostCodeMode: hostCodeModeLine && {
       line: hostCodeModeLine,
       writing: hostCodeMode.writing,
-      writeFailed: hostCodeMode.writeFailed,
+      writeFailed: hostCodeMode.writeFailure !== undefined,
       turnOn: () => hostCodeMode.set(true),
     },
     /** The chosen Host has said whether a backend runs its agents. */

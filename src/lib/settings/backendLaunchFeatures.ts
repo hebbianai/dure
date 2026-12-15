@@ -23,9 +23,11 @@ interface Entry {
 	readonly failed: boolean;
 	/** Changes sent to the backend that have not answered yet. */
 	readonly writes: number;
-	/** What the last failed change of each `provider/feature` asked for,
-	 * until another change of it starts. */
-	readonly unwritten: Readonly<Record<string, boolean>>;
+	/** The last failed change of each `provider/feature`, until another
+	 * change of it starts: what it asked for, and why it failed. */
+	readonly unwritten: Readonly<
+		Record<string, { readonly enabled: boolean; readonly why: WriteRefusal }>
+	>;
 }
 
 const EMPTY: Entry = {
@@ -117,15 +119,43 @@ async function write(
 				project: (projection) => project(profileId, projection),
 			},
 		);
-	} catch {
+	} catch (error) {
 		// A lost answer may hide a change: show what the backend holds.
 		await read(profileId).catch(() => undefined);
 		patch(profileId, ({ unwritten }) => ({
-			unwritten: { ...unwritten, [key]: enabled },
+			unwritten: { ...unwritten, [key]: { enabled, why: writeRefusal(error) } },
 		}));
 	} finally {
 		patch(profileId, ({ writes }) => ({ writes: writes - 1 }));
 	}
+}
+
+/** Why a backend didn't take a change, in the words a person can act on. */
+export type WriteRefusal =
+	| "unreachable"
+	| "changed"
+	| "conflict"
+	| "unsupported"
+	| "other";
+
+const REFUSALS: Readonly<Record<string, WriteRefusal>> = {
+	provider_launch_defaults_transport_failed: "unreachable",
+	provider_launch_defaults_unavailable: "unreachable",
+	provider_launch_defaults_backend_changed: "changed",
+	backend_transport_authority_changed: "changed",
+	provider_launch_defaults_revision_conflict: "conflict",
+	provider_launch_features_unsupported: "unsupported",
+	provider_launch_defaults_feature_unsupported: "unsupported",
+	backend_transport_capability_missing: "unsupported",
+};
+
+export function writeRefusal(error: unknown): WriteRefusal {
+	const code = (error as { code?: unknown } | null)?.code;
+	if (typeof code !== "string") return "other";
+	return (
+		REFUSALS[code] ??
+		(code.startsWith("backend_transport_") ? "unreachable" : "other")
+	);
 }
 
 /** Where one launch feature stands on a backend. */
@@ -156,9 +186,9 @@ export interface BackendLaunchFeature {
 	readonly state: BackendLaunchFeatureState;
 	/** A change sent to this backend is out, from here or another view. */
 	readonly writing: boolean;
-	/** The last change of this feature failed, and the backend holds
+	/** Why the last change of this feature failed, while the backend holds
 	 * something else than it asked for. */
-	readonly writeFailed: boolean;
+	readonly writeFailure?: WriteRefusal;
 	set(enabled: boolean): Promise<void>;
 	retry(): void;
 }
@@ -195,7 +225,8 @@ export function useBackendLaunchFeature(
 	return {
 		state,
 		writing: (entry?.writes ?? 0) > 0,
-		writeFailed: asked !== undefined && state !== (asked ? "on" : "off"),
+		writeFailure:
+			asked && state !== (asked.enabled ? "on" : "off") ? asked.why : undefined,
 		set,
 		retry,
 	};

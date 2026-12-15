@@ -16,14 +16,6 @@ export function providerLaunchFeatureNames(): string[] {
 	return [...new Set(Object.values(OFFERED).flat())];
 }
 
-/** Whether `provider`'s adapter offers the launch feature `feature`. */
-export function providerOffersLaunchFeature(
-	provider: Provider,
-	feature: string,
-): boolean {
-	return (OFFERED[provider] ?? []).includes(feature);
-}
-
 interface OfferedLaunchFeature {
 	provider: Provider;
 	/** The feature's name, which also keys its settings copy. */
@@ -90,13 +82,13 @@ interface ProviderLaunchFeatureRow extends OfferedLaunchFeature {
 	enabled: boolean;
 }
 
-/** One row per launch feature the given providers offer, and whether the
- * backend's launch defaults turn it on. */
+/** One row per offered launch feature, and whether the backend's launch
+ * defaults turn it on. */
 export function providerLaunchFeatureRows(
-	providers: readonly Provider[],
+	offered: readonly OfferedLaunchFeature[],
 	document: ProviderLaunchDefaultsDocumentV1 | null,
 ): ProviderLaunchFeatureRow[] {
-	return offeredLaunchFeatures(providers).map(({ provider, feature }) => ({
+	return offered.map(({ provider, feature }) => ({
 		provider,
 		feature,
 		enabled: document?.defaults[provider]?.features?.includes(feature) ?? false,
