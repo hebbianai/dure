@@ -8,10 +8,11 @@
 // cache is stale while main has no copy whose key ends in that hash: a revert,
 // or a change that leaves the hash as it was, needs no refill.
 //
-// The shared protocol's Rust cache computes its key itself, also from the
-// toolchains on the runner image. A push refills it when the commits since
-// main's last checked run change its key's files or its step's settings, when
-// main has no copy for one of its systems, or when main's copy is old.
+// The Rust caches of the shared protocol and the phone crate compute their keys
+// themselves, also from the toolchains on the runner image. A push refills one
+// when the commits since main's last checked run change its key's files or its
+// step's settings, when main has no copy for one of its systems, or when main's
+// copy is old.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -69,6 +70,7 @@ export const MAIN_CACHES = Object.freeze([
       ),
   },
   { name: "hub-protocol", job: "runSharedProtocolChecks", rustCache: "hub-protocol" },
+  { name: "mobile-rust", job: "runMobileRustChecks", rustCache: "mobile-rust" },
 ]);
 
 /** The hash each hashed cache's key ends in, for the commit `rev`. */

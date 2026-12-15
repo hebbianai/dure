@@ -9,6 +9,9 @@
 //!   waits up to `waitMs` for a first one, on its own persistent connection.
 //! - `client_outbox.settle`: that computer reports what became of them.
 //!
+//! This backend also leaves entries of its own: what became of a Run an
+//! agent of a computer started here ([`leave_child_result`]).
+//!
 //! This backend never connects to a computer and runs nothing a computer
 //! sends: a read and a settlement change only this outbox.
 
@@ -21,10 +24,10 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
 
 use dure_app::{
-    CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
-    ClientOutboxContentV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
-    ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
-    ClientOutboxSettleRequestV1, DomainStore,
+    AgentSpawnParentClientV1, CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1,
+    CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxContentV1, ClientOutboxReadRequestV1,
+    ClientOutboxRecipientV1, ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1,
+    ClientOutboxSenderV1, ClientOutboxSettleRequestV1, DomainStore,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -226,6 +229,35 @@ async fn send(state: &ServiceState, body: SendBodyV1) -> Result<Value, BackendDi
             WIRE.encode(&status)
         }
         Err(refusal) => Err(refused(refusal)),
+    }
+}
+
+/// Leaves the latest result of a Run an agent of `parent`'s computer started
+/// here, from its child `sender`, for that agent (#1799, slice 4), under
+/// `entry_id`, which names the outcome: one already left isn't left again.
+/// While that computer isn't linked nothing reads for it, so the result is
+/// left out and the child's next outcome is left once it is. `Err` when as
+/// many entries wait as may: the caller tries again.
+pub(crate) async fn leave_child_result(
+    state: &ServiceState,
+    entry_id: &str,
+    parent: &AgentSpawnParentClientV1,
+    sender: &ClientOutboxSenderV1,
+    content: &ClientOutboxContentV1,
+) -> Result<(), BackendDispatchError> {
+    let left = state
+        .store
+        .client_outbox_put_child_result(entry_id, &random_id()?, parent, sender, content, clock()?)
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
+    match left {
+        Ok(_) => {
+            // The computer's read waiting for its first entry looks again.
+            state.client_outbox.changes.notify_waiters();
+            Ok(())
+        }
+        Err(ClientOutboxSendRefusalV1::Full) => Err(refused(ClientOutboxSendRefusalV1::Full)),
+        Err(_) => Ok(()),
     }
 }
 

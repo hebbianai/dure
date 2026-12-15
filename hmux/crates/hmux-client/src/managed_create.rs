@@ -330,11 +330,7 @@ impl ManagedSessionCreator {
         }
         if require_current_policy {
             for required in request.required_host_capabilities() {
-                if !descriptor
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == required)
-                {
+                if !descriptor.lists_capability(required) {
                     return Err(ManagedCreateError::retryable(protocol_error(
                         "managed create Host omitted a required request capability",
                     )));

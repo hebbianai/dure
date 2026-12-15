@@ -197,8 +197,9 @@ pub(crate) async fn list_receipts(
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await
 }
 
-/// Succeeded Runs that recorded the agent Session that started them, in
-/// operation order. The parent link is part of the Run's immutable request.
+/// Succeeded Runs that recorded who started them, in operation order: the
+/// agent Session or Agent here, or an agent of a computer that uses this
+/// backend. The parent link is part of the Run's immutable request.
 pub(crate) async fn parent_linked_operations(
     pool: &SqlitePool,
     after: Option<&OperationIdV1>,
@@ -208,7 +209,8 @@ pub(crate) async fn parent_linked_operations(
         r#"SELECT operation_id FROM agent_spawn_receipts
            WHERE state = 'succeeded'
              AND (json_extract(receipt_json, '$.plan.request.parent') IS NOT NULL
-               OR json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL)
+               OR json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
+               OR json_extract(receipt_json, '$.plan.request.parentClient') IS NOT NULL)
              AND (?1 IS NULL OR operation_id > ?1)
            ORDER BY operation_id LIMIT ?2"#,
     )

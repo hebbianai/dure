@@ -9,7 +9,7 @@ use dure_app::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::child_result_delivery::ChildParent;
+use crate::run_links::LinkedParent;
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 pub(crate) const GET_OPERATION: &str = "agent_spawn.child_result_policy.get";
@@ -61,7 +61,7 @@ pub(crate) async fn invoke(
         .map_err(|_| BackendDispatchError::from("child_result_policy_unavailable"))?
         .ok_or_else(|| BackendDispatchError::terminal("child_result_policy_run_not_found"))?;
     // Only a Run with a parent reports to anyone.
-    if ChildParent::of(&receipt.plan.request).is_none() {
+    if LinkedParent::of(&receipt.plan.request).is_none() {
         return Err(BackendDispatchError::terminal(
             "child_result_policy_parent_missing",
         ));

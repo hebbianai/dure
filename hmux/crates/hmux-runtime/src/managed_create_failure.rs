@@ -2,6 +2,8 @@ use hmux_client::recovery_journal::managed_create_ledger::{
     ManagedCreateAdmissionError, ManagedCreateCompletedGenerationEvidence,
 };
 use hmux_client::recovery_journal::request_fingerprint;
+use hmux_host::local_discovery::SessionClass;
+use hmux_host::local_protocol::lists_capability;
 use hmux_runtime_contract::{
     ManagedCreateReceipt, ManagedCreateRequest, ManagedStopConversationFence, ManagedStopRequest,
 };
@@ -72,10 +74,7 @@ pub(crate) fn ensure_required_capabilities(
     host_capabilities: &[String],
 ) -> Result<(), UnsupportedManagedCreateContract> {
     for required_capability in request.required_host_capabilities() {
-        if !host_capabilities
-            .iter()
-            .any(|capability| capability == required_capability)
-        {
+        if !lists_capability(SessionClass::Managed, host_capabilities, required_capability) {
             return Err(UnsupportedManagedCreateContract {
                 required_capability,
             });
@@ -90,7 +89,7 @@ pub(crate) fn ready_satisfies_required_capabilities(
 ) -> bool {
     request
         .required_host_capabilities()
-        .all(|required| host_capabilities.iter().any(|capability| capability == required))
+        .all(|required| lists_capability(SessionClass::Managed, host_capabilities, required))
 }
 
 /// Applies the isolated old-Host fixture seam to the exact capability manifest
@@ -262,8 +261,10 @@ mod tests {
         );
     }
 
+    /// The managed class implies both provider-state names, so a managed Host
+    /// that lists neither still takes a mutation that sets and removes.
     #[test]
-    fn mixed_provider_state_mutation_requires_both_capabilities_before_launch() {
+    fn a_managed_host_takes_provider_state_mutations_without_listing_them() {
         let request = ManagedCreateRequest::new(
             "create-removal",
             "session-removal",
@@ -288,24 +289,14 @@ mod tests {
         )
         .unwrap();
 
-        let error = ensure_required_capabilities(&request, &[]).unwrap_err();
         assert_eq!(
-            admission_code(&error),
-            Some(hmux_runtime_contract::MANAGED_CREATE_REQUEST_INVALID_CODE)
-        );
-        for incomplete in [
-            vec![hmux_runtime_contract::PROVIDER_STATE_ENVIRONMENT_CAPABILITY.into()],
-            vec![hmux_runtime_contract::PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY.into()],
-        ] {
-            assert!(ensure_required_capabilities(&request, &incomplete).is_err());
-        }
-        assert!(ensure_required_capabilities(
-            &request,
-            &[
-                hmux_runtime_contract::PROVIDER_STATE_ENVIRONMENT_CAPABILITY.into(),
-                hmux_runtime_contract::PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY.into(),
+            request.required_host_capabilities().collect::<Vec<_>>(),
+            [
+                hmux_runtime_contract::PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
+                hmux_runtime_contract::PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
             ]
-        )
-        .is_ok());
+        );
+        assert!(ensure_required_capabilities(&request, &[]).is_ok());
+        assert!(ready_satisfies_required_capabilities(&request, &[]));
     }
 }

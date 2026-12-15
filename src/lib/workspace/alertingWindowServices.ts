@@ -6,13 +6,19 @@ import { installAgentAttentionNotifier } from "@/lib/agents/agentAttentionNotifi
 import { installAgentNoticeFeed } from "@/lib/agents/agentNoticeFeed";
 import { installAppIconBadge } from "@/lib/agents/appIconBadge";
 import { installManagedAgentSemanticObserverRuntime } from "@/lib/agents/managedAgentSemanticObserverRuntime";
+import { publishHubAlertRules } from "@/lib/hub/alertRules";
+import { hubPublishAlertRules } from "@/lib/ipc/system";
 import type { AlertingWindowRole } from "@/lib/workspace/window/alertingWindow";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 
 interface AlertingWindowServices {
 	installAttentionNotifier(): () => void;
-	/** Shows the notices this computer's backend admits. */
+	/** Shows the notices of this computer's backend and of each server the
+	 * agents run on. */
 	installNoticeFeed(): () => void;
+	/** Tells the backend's hub the alert rules it follows while the app is
+	 * closed. */
+	installAlertRules(): () => void;
 	installAppIconBadge(): () => void;
 	/** Observes each managed agent's Host for this window. */
 	installHostObservation(): () => void;
@@ -21,12 +27,14 @@ interface AlertingWindowServices {
 const alertingWindowServices: AlertingWindowServices = {
 	installAttentionNotifier: installAgentAttentionNotifier,
 	installNoticeFeed: () => installAgentNoticeFeed(),
+	installAlertRules: () => publishHubAlertRules(hubPublishAlertRules),
 	installAppIconBadge: () => installAppIconBadge(),
 	installHostObservation: () => installManagedAgentSemanticObserverRuntime(),
 };
 
-/** The app's alerts: each agent's attention episodes as notifications and
- * the app icon's Needs you badge. */
+/** The app's alerts: each agent's attention episodes and agents' notices as
+ * notifications, the rules the backend's hub follows for its own, and the app
+ * icon's Needs you badge. */
 export function startAlertingWindowServices(
 	role: AlertingWindowRole,
 	services: AlertingWindowServices = alertingWindowServices,
@@ -35,6 +43,9 @@ export function startAlertingWindowServices(
 		own(services.installAttentionNotifier());
 		// One window shows them, so a notice is shown once.
 		own(services.installNoticeFeed());
+		// The window the person changes them in may be the last one open, so
+		// the rules go from here, not from main alone.
+		own(services.installAlertRules());
 		own(services.installAppIconBadge());
 		// What the alerts read: main observes each managed agent's Host among
 		// its global services, where it also feeds main's runtime projection.

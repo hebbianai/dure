@@ -4026,6 +4026,7 @@ async fn dispatch_authorized(
         | client_link::CONSENT_REMOVE
         | client_link::CONSENTS
         | client_link::INTRODUCE
+        | client_link::RECORD_RUN
         | client_link::CLIENT => {
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
