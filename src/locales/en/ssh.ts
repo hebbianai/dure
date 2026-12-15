@@ -133,7 +133,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.removeHost.keepsRemoteData": "Remote folders and worktrees are not deleted.",
 	"ssh.ports.menu": "Ports…",
 	"ssh.ports.title": "Ports on {name}",
-	"ssh.ports.description": "What your processes listen on there. Forward a port to open it on this computer.",
+	"ssh.ports.description": "What your processes listen on there. Forward a port to open it on this computer; Dure reopens it at launch until you stop it.",
 	"ssh.ports.loading": "Reading ports…",
 	"ssh.ports.empty": "Nothing of yours listens on a port there right now.",
 	"ssh.ports.listFailed": "Dure couldn’t read the ports: {message}",

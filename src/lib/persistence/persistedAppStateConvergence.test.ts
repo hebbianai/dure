@@ -324,6 +324,29 @@ describe("persisted app field convergence policies", () => {
 		).toEqual({ local: 2, remote: 2 });
 	});
 
+	it("keeps a forward one window kept and another forgot, on the same Host", () => {
+		const forward = (remotePort: number) => ({
+			hostId: "dev",
+			remotePort,
+			remoteAddress: "127.0.0.1",
+		});
+		const base = appState({ savedPortForwards: { "dev:3000": forward(3000) } });
+
+		const merged = convergePersistedAppState(
+			base,
+			{
+				...base,
+				savedPortForwards: {
+					"dev:3000": forward(3000),
+					"dev:8000": forward(8000),
+				},
+			},
+			{ ...base, savedPortForwards: {} },
+		);
+
+		expect(merged.savedPortForwards).toEqual({ "dev:8000": forward(8000) });
+	});
+
 	it("preserves independent fields on the same id entity", () => {
 		expect(
 			convergeDurableIdEntities(
