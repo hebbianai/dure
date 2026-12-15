@@ -85,12 +85,9 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         .find(|row| row.session.session_id == session.as_str())?;
     if kind == PushKind::Message {
         let deadline = started + ANSWER_BUDGET;
-        let (subtitle, body) = context
-            .notice
-            .as_ref()
-            .and_then(|notice| ask_notice(&entry, notice.as_str(), deadline))
-            .and_then(|answer| shown_notice(answer, actions.via()))
-            .unwrap_or((None, generic));
+        let (subtitle, body) = message_said(&context, generic, actions.via(), |notice| {
+            ask_notice(&entry, notice, deadline)
+        });
         return alert_saying(&probe, row, None, subtitle, body);
     }
     let detail = match kind {
@@ -126,14 +123,39 @@ fn ask_notice(
     .ok()
 }
 
-/// What an alert says for a notice the computer found: its words, and for one
-/// relayed from a server, the line `via` names that server in, by the name
-/// the computer cleaned. None keeps the relay's sentence: the notice is gone,
-/// has no words left to show, or names a server the mirror cannot say.
-fn shown_notice(answer: HubNoticeAnswer, via: &str) -> Option<(Option<String>, String)> {
-    let NoticeStatus::Found { text, server } = answer.status else {
+/// The subtitle and body of a message alert: the words of the notice it
+/// names, as `ask` gets them by that exact id, or the relay's sentence.
+fn message_said(
+    context: &PushAlertContext,
+    generic: String,
+    via: &str,
+    ask: impl FnOnce(&str) -> Option<HubNoticeAnswer>,
+) -> (Option<String>, String) {
+    context
+        .notice
+        .as_ref()
+        .zip(context.session.as_ref())
+        .and_then(|(notice, session)| shown_notice(ask(notice.as_str())?, via, session.as_str()))
+        .unwrap_or((None, generic))
+}
+
+/// What an alert about the agent `session` says for a notice the computer
+/// found: its words, and for one relayed from a server, the line `via` names
+/// that server in, by the name the computer cleaned. None keeps the relay's
+/// sentence: the notice is gone, is another agent's, has no words left to
+/// show, or names a server the mirror cannot say.
+fn shown_notice(
+    answer: HubNoticeAnswer,
+    via: &str,
+    session: &str,
+) -> Option<(Option<String>, String)> {
+    let NoticeStatus::Found { text, server, key } = answer.status else {
         return None;
     };
+    // An alert cannot put one agent's words under another's name.
+    if key.as_deref() != Some(session) {
+        return None;
+    }
     let body = notice_body(&text)?;
     let subtitle = match server {
         None => None,
@@ -586,7 +608,7 @@ mod tests {
     }
 
     fn found(text: &str, server: Option<&str>) -> HubNoticeAnswer {
-        HubNoticeAnswer::found(text.into(), server.map(str::to_string))
+        HubNoticeAnswer::found(text.into(), server.map(str::to_string), "managed_1".into())
     }
 
     /// A notice the computer found says its words under the agent's name, and
@@ -595,26 +617,41 @@ mod tests {
     #[test]
     fn a_notice_says_its_words_and_a_relayed_one_names_its_server_beneath() {
         let via = "via {server}";
+        let shown = |answer, via| shown_notice(answer, via, "managed_1");
         assert_eq!(
-            shown_notice(found("Tests pass.\n\nShip it?", None), via),
+            shown(found("Tests pass.\n\nShip it?", None), via),
             Some((None, "Tests pass.\n\nShip it?".into()))
         );
         assert_eq!(
-            shown_notice(found("Tests pass.", Some("Build box")), via),
+            shown(found("Tests pass.", Some("Build box")), via),
             Some((Some("via Build box".into()), "Tests pass.".into()))
         );
         assert_eq!(
-            shown_notice(found("Tests pass.", Some("빌드 서버")), "{server}에서"),
+            shown(found("Tests pass.", Some("빌드 서버")), "{server}에서"),
             Some((Some("빌드 서버에서".into()), "Tests pass.".into()))
         );
-        // Gone, nothing left to show, or a relayed one under a mirror that
-        // cannot name its server: the relay's sentence.
+        // Gone, nothing left to show, a relayed one under a mirror that
+        // cannot name its server, another agent's, or a computer that does
+        // not say whose it is: the relay's sentence.
+        let unnamed = HubNoticeAnswer {
+            hub_notice_version: dure_hub_protocol::notice::HUB_NOTICE_VERSION,
+            status: NoticeStatus::Found {
+                text: "Tests pass.".into(),
+                server: None,
+                key: None,
+            },
+        };
         for (answer, via) in [
             (HubNoticeAnswer::gone(), via),
             (found("\u{200B}", None), via),
             (found("Tests pass.", Some("Build box")), ""),
+            (
+                HubNoticeAnswer::found("Tests pass.".into(), None, "managed_2".into()),
+                via,
+            ),
+            (unnamed, via),
         ] {
-            assert_eq!(shown_notice(answer, via), None);
+            assert_eq!(shown(answer, via), None);
         }
 
         let presentation = SessionPresentation {
@@ -626,7 +663,7 @@ mod tests {
             Some("Fix the login"),
             presentation,
         )]);
-        let (subtitle, body) = shown_notice(found("Tests pass.", Some("Build box")), via).unwrap();
+        let (subtitle, body) = shown(found("Tests pass.", Some("Build box")), via).unwrap();
         assert_eq!(
             alert_saying(&probe, &probe.sessions[0], None, subtitle, body),
             Some(AlertText {
@@ -635,6 +672,52 @@ mod tests {
                 body: "Tests pass.".into(),
                 category: None,
             })
+        );
+    }
+
+    /// A message alert asks for exactly the notice it names, and keeps the
+    /// relay's sentence when it names none or the computer does not answer.
+    #[test]
+    fn a_message_alert_asks_for_the_notice_it_names() {
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub certificate");
+        let context = |notice: &str| {
+            PushAlertContext::from_payload(
+                format!(
+                    r#"{{"aps":{{}},"dure":{{"session":"managed_1","kind":"message","hub":"{hub}"{notice}}}}}"#
+                )
+                .as_bytes(),
+            )
+        };
+        let generic = || "An agent sent you a message.".to_string();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ask = |id: &str| {
+            asked.borrow_mut().push(id.to_string());
+            Some(found("Tests pass.", None))
+        };
+        assert_eq!(
+            message_said(
+                &context(r#","notice":"n.7f3a""#),
+                generic(),
+                "via {server}",
+                ask
+            ),
+            (None, "Tests pass.".into())
+        );
+        assert_eq!(asked.borrow().as_slice(), ["n.7f3a".to_string()]);
+        assert_eq!(
+            message_said(&context(""), generic(), "via {server}", |_| {
+                panic!("no notice to ask for")
+            }),
+            (None, generic())
+        );
+        assert_eq!(
+            message_said(
+                &context(r#","notice":"n.7f3a""#),
+                generic(),
+                "via {server}",
+                |_| None
+            ),
+            (None, generic())
         );
     }
 

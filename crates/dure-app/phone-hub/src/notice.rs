@@ -207,6 +207,8 @@ struct Kept {
     id: String,
     text: String,
     server: Option<String>,
+    /// The key the phones list its sender under.
+    key: String,
     at: Instant,
 }
 
@@ -238,12 +240,13 @@ impl NoticeStore {
 
     /// Keep the notice `id` for its phones from `now`, dropping the oldest
     /// past [`MAX_KEPT`].
-    pub fn keep(&self, id: &str, text: &str, server: Option<&str>, now: Instant) {
+    pub fn keep(&self, id: &str, text: &str, server: Option<&str>, key: &str, now: Instant) {
         let mut kept = self.kept();
         kept.push_back(Kept {
             id: id.to_string(),
             text: text.to_string(),
             server: server.map(str::to_string),
+            key: key.to_string(),
             at: now,
         });
         while kept.len() > MAX_KEPT {
@@ -264,7 +267,11 @@ impl NoticeStore {
         kept.iter()
             .find(|notice| notice.id == id)
             .map_or_else(HubNoticeAnswer::gone, |notice| {
-                HubNoticeAnswer::found(notice.text.clone(), notice.server.clone())
+                HubNoticeAnswer::found(
+                    notice.text.clone(),
+                    notice.server.clone(),
+                    notice.key.clone(),
+                )
             })
     }
 
@@ -282,10 +289,14 @@ mod tests {
     fn a_kept_notice_is_read_for_ten_minutes_and_among_the_newest_sixty_four() {
         let store = NoticeStore::default();
         let start = Instant::now();
-        store.keep("n.1", "canary-1", Some("build box"), start);
+        store.keep("n.1", "canary-1", Some("build box"), "managed_1", start);
         assert_eq!(
             store.answer("n.1", start + KEPT_FOR - Duration::from_millis(1)),
-            HubNoticeAnswer::found("canary-1".into(), Some("build box".into()))
+            HubNoticeAnswer::found(
+                "canary-1".into(),
+                Some("build box".into()),
+                "managed_1".into()
+            )
         );
         assert_eq!(
             store.answer("n.1", start + KEPT_FOR),
@@ -294,7 +305,13 @@ mod tests {
         assert_eq!(store.answer("n.unknown", start), HubNoticeAnswer::gone());
 
         for id in 0..=MAX_KEPT {
-            store.keep(&format!("n.{id}"), "text", None, start + KEPT_FOR);
+            store.keep(
+                &format!("n.{id}"),
+                "text",
+                None,
+                "agent-1",
+                start + KEPT_FOR,
+            );
         }
         assert_eq!(
             store.answer("n.0", start + KEPT_FOR),
@@ -302,7 +319,7 @@ mod tests {
         );
         assert_eq!(
             store.answer(&format!("n.{MAX_KEPT}"), start + KEPT_FOR),
-            HubNoticeAnswer::found("text".into(), None)
+            HubNoticeAnswer::found("text".into(), None, "agent-1".into())
         );
         assert!(!format!("{store:?}").contains("text"));
         store.clear();

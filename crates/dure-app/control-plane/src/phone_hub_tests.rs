@@ -2144,7 +2144,11 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
             .notices
             .store
             .answer("n.2", std::time::Instant::now()),
-        dure_hub_protocol::notice::HubNoticeAnswer::found("canary-phone-7d2e".into(), None)
+        dure_hub_protocol::notice::HubNoticeAnswer::found(
+            "canary-phone-7d2e".into(),
+            None,
+            "managed_1".into()
+        )
     );
     for file in files_under(home.path()) {
         let bytes = std::fs::read(&file).unwrap_or_default();

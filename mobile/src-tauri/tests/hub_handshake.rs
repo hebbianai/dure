@@ -173,20 +173,33 @@ fn a_single_altered_character_in_the_pin_is_enough_to_stop_it() {
 /// What a fake computer does with a phone's `NoticeV1`.
 enum NoticeServe {
     Answer(dure_hub_protocol::notice::HubNoticeAnswer),
-    /// A computer that predates notices: it reads the request and closes.
-    Close,
+    /// A computer that predates notices: it greets the phone, reads the
+    /// request as one it does not know and closes.
+    AckThenClose,
     /// One that says nothing for this long.
     Silent(std::time::Duration),
 }
 
-/// A computer that takes one `NoticeV1`. Its thread returns the notice id
-/// the phone asked for.
+/// How the phone reaches the fake computer.
+enum Path {
+    /// Straight to it.
+    Direct,
+    /// Through a relay that pairs at once, or one that sends its answer a
+    /// byte at a time, this far apart.
+    Relay(Option<std::time::Duration>),
+}
+
 struct NoticeHub {
     endpoint: String,
     fingerprint: String,
 }
 
-fn start_notice_hub(serve: NoticeServe) -> (NoticeHub, thread::JoinHandle<Option<String>>) {
+/// A computer that takes one `NoticeV1`. Its thread returns the notice id
+/// the phone asked for.
+fn start_notice_hub(
+    serve: NoticeServe,
+    path: Path,
+) -> (NoticeHub, thread::JoinHandle<Option<String>>) {
     let certified =
         rcgen::generate_simple_self_signed(vec!["hub.invalid".to_string()]).expect("certificate");
     let certificate_der = CertificateDer::from(certified.cert.der().to_vec());
@@ -205,7 +218,25 @@ fn start_notice_hub(serve: NoticeServe) -> (NoticeHub, thread::JoinHandle<Option
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
     let endpoint = listener.local_addr().expect("address").to_string();
     let served = thread::spawn(move || {
-        let (stream, _) = listener.accept().ok()?;
+        let (mut stream, _) = listener.accept().ok()?;
+        if let Path::Relay(drip) = path {
+            use dure_hub_protocol::{frame, relay};
+            let _hello: relay::RelayHello =
+                frame::read(&mut stream, relay::MAX_RELAY_FRAME_BYTES).ok()?;
+            let paired =
+                frame::encode(&relay::RelayAnswer::Paired, relay::MAX_RELAY_FRAME_BYTES).ok()?;
+            match drip {
+                None => stream.write_all(&paired).ok()?,
+                Some(apart) => {
+                    for byte in paired {
+                        thread::sleep(apart);
+                        if stream.write_all(&[byte]).is_err() {
+                            return Some(String::new());
+                        }
+                    }
+                }
+            }
+        }
         let connection = rustls::ServerConnection::new(Arc::new(config)).ok()?;
         let mut tls = rustls::StreamOwned::new(connection, stream);
         let received = hello::read_hello(&mut tls).ok()?;
@@ -213,10 +244,12 @@ fn start_notice_hub(serve: NoticeServe) -> (NoticeHub, thread::JoinHandle<Option
             return None;
         };
         match serve {
-            NoticeServe::Close => return Some(notice),
-            NoticeServe::Silent(for_how_long) => {
-                thread::sleep(for_how_long);
-                return Some(notice);
+            NoticeServe::Silent(for_how_long) => thread::sleep(for_how_long),
+            NoticeServe::AckThenClose => {
+                tls.write_all(&hello::encode_ack("device-1", "phone").ok()?)
+                    .ok()?;
+                tls.conn.send_close_notify();
+                tls.flush().ok()?;
             }
             NoticeServe::Answer(answer) => {
                 tls.write_all(&hello::encode_ack("device-1", "phone").ok()?)
@@ -237,7 +270,13 @@ fn start_notice_hub(serve: NoticeServe) -> (NoticeHub, thread::JoinHandle<Option
     )
 }
 
-fn ask_notice(
+/// One way of asking a fake computer for `n.7f3a` within some time.
+type Ask = fn(
+    &NoticeHub,
+    std::time::Duration,
+) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError>;
+
+fn ask_directly(
     hub: &NoticeHub,
     within: std::time::Duration,
 ) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
@@ -252,37 +291,78 @@ fn ask_notice(
     )
 }
 
-/// The phone asks the pinned computer for the notice by its exact id and
-/// reads the words it answers, or that the notice is gone.
+fn ask_through_relay(
+    hub: &NoticeHub,
+    within: std::time::Duration,
+) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
+    hub_client::read_notice(
+        "127.0.0.1:1",
+        Some((&hub.endpoint, "server-1")),
+        &hub.fingerprint,
+        "device-token",
+        "n.7f3a",
+        std::time::Instant::now() + within,
+    )
+}
+
+/// The phone asks the pinned computer for the notice by its exact id, over
+/// the relay as an alert does, and reads the words it answers or that the
+/// notice is gone.
 #[test]
 fn a_phone_reads_a_notice_by_its_exact_id() {
     use dure_hub_protocol::notice::HubNoticeAnswer;
     for answer in [
-        HubNoticeAnswer::found("Tests pass.".into(), Some("Build box".into())),
+        HubNoticeAnswer::found(
+            "Tests pass.".into(),
+            Some("Build box".into()),
+            "managed_1".into(),
+        ),
         HubNoticeAnswer::gone(),
     ] {
-        let (hub, served) = start_notice_hub(NoticeServe::Answer(answer.clone()));
-        let read = ask_notice(&hub, std::time::Duration::from_secs(10)).expect("answer");
-        assert!(read == answer);
-        assert_eq!(served.join().unwrap().as_deref(), Some("n.7f3a"));
+        for (path, ask) in [
+            (Path::Direct, ask_directly as Ask),
+            (Path::Relay(None), ask_through_relay),
+        ] {
+            let (hub, served) = start_notice_hub(NoticeServe::Answer(answer.clone()), path);
+            let read = ask(&hub, std::time::Duration::from_secs(10)).expect("answer");
+            assert!(read == answer);
+            assert_eq!(served.join().unwrap().as_deref(), Some("n.7f3a"));
+        }
     }
 }
 
-/// An older computer, or one that says nothing before the alert's time runs
-/// out, gives the phone no words: the alert keeps its sentence.
+/// An older computer, one that says nothing, or a relay that drips its answer
+/// past the alert's deadline gives the phone no words, and the ask ends by the
+/// deadline: the alert keeps its sentence and still lands in time.
 #[test]
 fn a_notice_that_is_not_answered_in_time_is_not_read() {
-    let (older, served) = start_notice_hub(NoticeServe::Close);
-    assert!(ask_notice(&older, std::time::Duration::from_secs(10)).is_err());
+    let (older, served) = start_notice_hub(NoticeServe::AckThenClose, Path::Direct);
+    assert!(ask_directly(&older, std::time::Duration::from_secs(10)).is_err());
     served.join().unwrap();
 
-    let (silent, served) = start_notice_hub(NoticeServe::Silent(std::time::Duration::from_secs(3)));
-    let started = std::time::Instant::now();
-    assert!(ask_notice(&silent, std::time::Duration::from_millis(500)).is_err());
-    let waited = started.elapsed();
-    assert!(
-        waited < std::time::Duration::from_secs(2),
-        "the ask waited {waited:?} past its deadline"
+    let ends_by_its_deadline = |serve: NoticeServe, path: Path, ask: Ask| {
+        let (hub, served) = start_notice_hub(serve, path);
+        let started = std::time::Instant::now();
+        let answer: Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> =
+            ask(&hub, std::time::Duration::from_millis(600));
+        assert!(answer.is_err());
+        let waited = started.elapsed();
+        assert!(
+            waited < std::time::Duration::from_millis(1_500),
+            "the ask waited {waited:?} past its deadline"
+        );
+        served.join().unwrap();
+    };
+    ends_by_its_deadline(
+        NoticeServe::Silent(std::time::Duration::from_secs(3)),
+        Path::Direct,
+        ask_directly,
     );
-    served.join().unwrap();
+    // Each byte would restart a plain socket timeout; the whole answer takes
+    // seconds to arrive.
+    ends_by_its_deadline(
+        NoticeServe::Silent(std::time::Duration::ZERO),
+        Path::Relay(Some(std::time::Duration::from_millis(150))),
+        ask_through_relay,
+    );
 }

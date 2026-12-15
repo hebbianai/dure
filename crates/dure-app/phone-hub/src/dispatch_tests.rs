@@ -395,6 +395,7 @@ fn a_phone_reads_a_kept_notice_and_a_hub_without_notices_answers_nothing() {
         "n.1",
         "Build is green",
         Some("build box"),
+        "managed_1",
         std::time::Instant::now(),
     );
     let hub = TestHub::start({
@@ -404,7 +405,11 @@ fn a_phone_reads_a_kept_notice_and_a_hub_without_notices_answers_nothing() {
     let read = |id: &str| notice::read(&mut ask(&hub, id).as_slice()).unwrap();
     assert_eq!(
         read("n.1"),
-        HubNoticeAnswer::found("Build is green".into(), Some("build box".into()))
+        HubNoticeAnswer::found(
+            "Build is green".into(),
+            Some("build box".into()),
+            "managed_1".into()
+        )
     );
     assert_eq!(read("n.unknown"), HubNoticeAnswer::gone());
 }

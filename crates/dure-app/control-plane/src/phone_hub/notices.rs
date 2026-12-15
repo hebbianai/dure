@@ -966,7 +966,7 @@ impl PhoneHubService {
         };
         self.notices
             .store
-            .keep(notice.id, notice.text, notice.server, Instant::now());
+            .keep(notice.id, notice.text, notice.server, key, Instant::now());
         let alert = Alert {
             event_id: format!("notify:{}", notice.id),
             about: Some(Subject {
