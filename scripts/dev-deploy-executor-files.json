@@ -69,6 +69,7 @@
   "scripts/lib/background-cpu-priority.mjs",
   "scripts/lib/atomic-directory-move.mjs",
   "scripts/native/atomic-directory-move.py",
+  "cli/lib/agent-registry-file.mjs",
   "cli/lib/fd-verified-read.mjs",
   "crates/hebbian-bounded-process/Cargo.toml",
   "crates/hebbian-bounded-process/Cargo.lock",

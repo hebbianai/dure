@@ -5,6 +5,7 @@ import { normalizeAgentInteractionProfileV1 } from "@/lib/agents/chat/agentInter
 import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import type { HmuxSessionSummary } from "@/lib/ipc";
 import { readPublishedAgentRegistry } from "@/lib/ipc/persistence";
+import { serializeAgentRegistry } from "@/lib/persistence/agentRegistryLayout";
 import {
   buildDureClientPresentation,
   dureClientPaneBinding,
@@ -235,7 +236,7 @@ export function startRegistrySync() {
     writeInFlight = true;
     try {
       await invoke("write_agent_registry", {
-        json: JSON.stringify(next, null, 2),
+        json: serializeAgentRegistry(next),
       });
       if (stopped) return;
       last = sig;
