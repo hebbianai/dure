@@ -1711,6 +1711,13 @@ fn shown_server_name(name: &str) -> Option<String> {
         .then(|| cut.to_string())
 }
 
+/// The person's name for a server as the desktop and the phones show it: the
+/// one cleaning, so a desktop title and the phone's "via …" read the same.
+#[tauri::command]
+pub fn hub_shown_server_name(name: String) -> Option<String> {
+    shown_server_name(&name)
+}
+
 impl HubRelayedNotice {
     /// The request's body, when something is left of the server's name, the
     /// ids are short push ids and the text is within the size the backend

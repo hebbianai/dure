@@ -160,6 +160,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "hub_push_agent_notification",
     "hub_notice_receipt",
     "hub_relay_notice",
+    "hub_shown_server_name",
     // Plugins: their settings, permissions and the issue tracker.
     "dure_plugin_settings_update",
     "dure_plugin_permission_decide",

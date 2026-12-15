@@ -157,31 +157,34 @@ describe("noticeServerName", () => {
 			] as unknown as StoreState["sshHosts"],
 		});
 
-	it("is the person's name for the server, on one line the hub takes", async () => {
-		withHostName("  build box  ");
-		await expect(noticeServerName(SERVER, route("ssh"))).resolves.toBe(
-			"build box",
+	it("is the person's name for the server, as the hub's one cleaning leaves it", async () => {
+		withHostName("build\u202Ebox\tQA\nsecond line");
+		const clean = vi.fn(async (name: string) =>
+			name === "build\u202Ebox\tQA\nsecond line" ? "buildboxQA" : null,
 		);
-		withHostName("build box\nsecond line");
-		await expect(noticeServerName(SERVER, route("ssh"))).resolves.toBe(
-			"build box",
+		// The whole name goes to the cleaning, so the desktop's title and the
+		// phone's "via …" read the same.
+		await expect(noticeServerName(SERVER, route("ssh"), clean)).resolves.toBe(
+			"buildboxQA",
 		);
-		// Cut at 64 code points, not 64 UTF-16 units.
-		withHostName(`${"서".repeat(60)}${"😀".repeat(10)}`);
-		const cut = await noticeServerName(SERVER, route("ssh"));
-		expect(Array.from(cut ?? "")).toHaveLength(64);
-		expect(cut).toBe(`${"서".repeat(60)}${"😀".repeat(4)}`);
-		withHostName("   \nbuild box");
-		await expect(noticeServerName(SERVER, route("ssh"))).resolves.toBeNull();
+		expect(clean).toHaveBeenCalledWith("build\u202Ebox\tQA\nsecond line");
+		const nothing = vi.fn(async () => null);
+		await expect(
+			noticeServerName(SERVER, route("ssh"), nothing),
+		).resolves.toBeNull();
 	});
 
 	it("is none for a backend on this computer, and fails for a server no host names", async () => {
 		withHostName("build box");
-		await expect(noticeServerName(SERVER, route("local"))).resolves.toBeNull();
+		const clean = vi.fn(async (name: string) => name);
+		await expect(
+			noticeServerName(SERVER, route("local"), clean),
+		).resolves.toBeNull();
 		useStore.setState({ sshHosts: [] });
-		await expect(noticeServerName(SERVER, route("ssh"))).rejects.toThrow(
+		await expect(noticeServerName(SERVER, route("ssh"), clean)).rejects.toThrow(
 			"client_backend_host_unmapped",
 		);
+		expect(clean).not.toHaveBeenCalled();
 	});
 });
 
@@ -388,6 +391,43 @@ describe("showBackendNotice", () => {
 		});
 		await showBackendNotice(SERVER, notice(from), stopped);
 		expect(stopped.relay).toHaveBeenCalledTimes(1);
+	});
+
+	it("reads the agent, its key and its mute again before each try", async () => {
+		const from = { agentId: "agent-there", key: "x", name: "x" };
+		const again = (change: (agents: TestAgent[]) => TestAgent[]) => {
+			const agents: TestAgent[] = [
+				{ id: "agent-there", sessionId: "session-there", server: SERVER },
+			];
+			withAgents(agents);
+			const sent = dependencies("build box");
+			sent.relay.mockResolvedValue(20_000);
+			sent.wait.mockImplementation(async () => withAgents(change(agents)));
+			return sent;
+		};
+		const muted = again((agents) =>
+			agents.map((agent) => ({ ...agent, notificationsMuted: true })),
+		);
+		await showBackendNotice(SERVER, notice(from), muted);
+		const removed = again(() => []);
+		await showBackendNotice(SERVER, notice(from), removed);
+		const moved = again((agents) =>
+			agents.map((agent) => ({ ...agent, server: "ssh-other" })),
+		);
+		await showBackendNotice(SERVER, notice(from), moved);
+		for (const stopped of [muted, removed, moved]) {
+			expect(stopped.relay).toHaveBeenCalledTimes(1);
+		}
+		// A new seat goes under its new key.
+		const rekeyed = again((agents) =>
+			agents.map((agent) => ({ ...agent, sessionId: "session-new" })),
+		);
+		rekeyed.relay.mockResolvedValueOnce(20_000).mockResolvedValueOnce(null);
+		await showBackendNotice(SERVER, notice(from), rekeyed);
+		expect(rekeyed.relay.mock.calls.map(([relayed]) => relayed.key)).toEqual([
+			"hmux-session-there",
+			"hmux-session-new",
+		]);
 	});
 
 	it("answers the server without waiting for its relay", async () => {

@@ -58,6 +58,12 @@ export interface RelayedAgentNotice {
 	readonly text: string;
 }
 
+/** The person's name for a server as the hub takes it: its first line,
+ * without controls or characters nobody sees, cut to 64 code points. Null
+ * when nothing is left. The desktop and the relay show the same name. */
+export const shownServerName = (name: string) =>
+	invoke<string | null>("hub_shown_server_name", { name });
+
 /** Hands a server's notice to this computer's backend, whose hub serves the
  * phones. It checks the notice again and tells no app of it. Resolves to how
  * many milliseconds to wait before trying again when the backend
