@@ -13,15 +13,9 @@
  * version (`appStore.ts`), so it never points at an update that isn't there.
  */
 
-import type { PhoneUpdateSource } from "./appStore";
+import { type PhoneUpdateSource, waitsForStore } from "./appStore";
 
 const STORAGE_KEY = "dure.phoneUpdate.v1";
-
-/** What a computer's answer carries for this (Rust `HubProbe::newer_phone_feature`). */
-export interface PhoneUpdateWire {
-	/** The newest phone feature the computer serves, sent only while this phone shows less. */
-	readonly newer_phone_feature?: number;
-}
 
 /** A paired computer as far as this reads it: its `HubSessions`. */
 interface AnsweredComputer {
@@ -69,7 +63,7 @@ export function phoneUpdateNotice(
 	source: PhoneUpdateSource,
 	storage: Pick<Storage, "getItem"> = localStorage,
 ): PhoneUpdateNotice | undefined {
-	if (source.page && !source.newer) return undefined;
+	if (waitsForStore(source)) return undefined;
 	const dismissed = loadDismissed(storage);
 	const computers = hubs
 		.flatMap((hub) => {

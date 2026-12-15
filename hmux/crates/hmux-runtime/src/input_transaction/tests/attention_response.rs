@@ -67,10 +67,12 @@ fn awaiting_approval() -> (SessionHost, String) {
                             first_option: "1. Yes".into(),
                             hint: "esc to cancel".into(),
                             keys: vec!["1".into(), "Escape".into()],
+                            always: None,
                         })),
                         terminal_only: false,
                     }),
                     dialog_name: None,
+                    always: None,
                 }),
                 causality: Some(AgentStateReportCausality {
                     sequence: 2,
@@ -433,6 +435,7 @@ fn an_answer_to_a_dialog_drawn_a_moment_ago_waits_for_it() {
     let response = hmux_host::terminal_replay::AttentionResponse {
         expected_attention_id: attention_id,
         key: Some("1".into()),
+        arrived_at: before,
     };
     assert!(
         host.attention_response_waits(&fence(), &response, before)

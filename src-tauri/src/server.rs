@@ -134,8 +134,11 @@ const SERVER_CAPABILITY_FEATURES: CapabilityFeatures = CapabilityFeatures(&[
         // of it. With `key_v1`, `/ssh/hosts/key` checks a registered Host's
         // key again and takes a fingerprint the same way. With `key_wait_v1`,
         // `/ssh/hosts/key/ask` reads the card's ask for a Host's key without
-        // a window or a dial, for `dure client host key --wait`.
-        &["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1"],
+        // a window or a dial, for `dure client host key --wait`. With
+        // `asked_by_v1`, `add` and `key` may carry `askerSessionId`: the
+        // Session the CLI ran in, whose Agent the card names as the one that
+        // asked, as the CLI's word only.
+        &["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1"],
     ),
 ]);
 
@@ -2344,7 +2347,7 @@ mod tests {
             serde_json::json!({
                 "agent.run_background_v1": ["worker_column_floor_v1"],
                 "ssh_hosts.get_v1": ["trusted_keys_v1"],
-                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1"],
+                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1"],
             })
         );
     }
@@ -2953,7 +2956,7 @@ mod tests {
             serde_json::json!({
                 "agent.run_background_v1": ["worker_column_floor_v1"],
                 "ssh_hosts.get_v1": ["trusted_keys_v1"],
-                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1"],
+                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1"],
             })
         );
         std::fs::remove_dir_all(directory).unwrap();

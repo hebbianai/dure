@@ -317,6 +317,10 @@ export function NativeAgentChatComposer({
 				},
 				attentionId,
 				choice,
+				// "Always allow" names the rule its card showed.
+				...(choice === "approve_always"
+					? [{ alwaysRule: approval.request.alwaysRule }]
+					: []),
 			);
 			setApprovalAnswer({ attentionId, state: "sent" });
 		} catch (cause) {
@@ -340,6 +344,7 @@ export function NativeAgentChatComposer({
 								permissionDecisions={nativeAgentApprovalDecisions(
 									approval.request,
 								)}
+								alwaysRule={approval.request.alwaysRule}
 								busy={approvalAnswerHere?.state === "sending"}
 								onAnswer={(value) => void answer(value)}
 								aside={

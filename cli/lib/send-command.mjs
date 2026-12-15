@@ -7,13 +7,15 @@ import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
-import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { exitedTargetFailure, isSessionExited } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { callerRunName } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { backendProfileQueryContext } from "./backend-query-context.mjs";
+import { callerAsClient, identifyCaller, introduceCaller } from "./client-introduction.mjs";
+import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
 import { findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
 
@@ -23,6 +25,7 @@ Usage: dure send <name> <text...> [options]
        dure send <name> --file PATH [options]
        dure send <name> --stdin [options]
        dure send <session-id> --workspace <workspace-id> <text...> [options]
+       dure send --backend <profile> <name> <text...> [options]
        dure send --to-client <agent> <text...> [--client ID] [--json]
 
 Options:
@@ -39,6 +42,7 @@ Options:
   --from NAME            Add a self-chosen label to the dure send header (up to 64 characters)
   --replaces KEY         Let this tracked message replace your older unread one with the same
                          KEY (up to 64 characters), such as a status you keep updating
+  --backend PROFILE      Send a tracked message to an Agent on that backend, found in its records
   --json                 Print the delivery receipt, or the failure, as JSON without prompt text
   --to-client AGENT      Leave the message for AGENT on a computer that uses this backend
   --client ID            The computer, when several take messages from this backend
@@ -69,7 +73,7 @@ does not wake it, nothing is sent and the error names why and what to do next. A
 Agent is refused. A repeated send with the same --idempotency-key is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
-Use --workspace to disambiguate. Remote input requires a registered Agent.
+Use --workspace to disambiguate. Remote input requires a registered Agent or --backend.
 When a local Agent's registered Session has exited after a restart or account switch,
 send asks the backend for the Agent's current Session and delivers there once; a note on
 stderr names both Sessions and --json reports the Session used in target.
@@ -132,9 +136,10 @@ through its durable inbox: every send to it is a tracked message, as with --trac
 terminal-only options and provider commands such as /compact are refused for it, a target
 without an inbox refuses, a Chat agent also with --track, and nothing falls back to terminal
 input. Before each send without --track, and each tracked send to a Chat agent, the CLI
-reads the target's Run records from its backend; if it cannot, nothing is sent. The choice
-belongs to the Run and nothing changes it later. dure send-keys still
-writes keys to a terminal.
+reads the target's Run records from its backend. A backend that refuses the read because it
+is busy or switching to a new generation is asked again for about four seconds; if the read
+still fails, nothing is sent. The choice belongs to the Run and nothing changes it later.
+dure send-keys still writes keys to a terminal.
 When the target's wake is held (unsubmitted input or a turn in progress), the output says
 why; --json reports it as diagnostic. The message stays in the inbox; do not resend.
 When the backend refuses a tracked message or does not answer in time, the send reads it
@@ -144,13 +149,19 @@ code and keeps no tracking file, and can be sent again. Any other outcome stays 
 since a backend that did not answer may still store the message; read its state with
 'dure wait --message <receiptPath> --timeout 0' and do not resend.
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
+--backend PROFILE sends to an Agent on the backend that profile reaches, found in that
+backend's own records as above and never in the app's list, and the message is tracked,
+as with --track. From an agent of this computer to a remote backend whose agents may
+message this computer's agents, the header names the sender as dure send --to-client
+reaches it there, '<Agent ID> on client <computer ID>'. Once that backend took the message,
+this computer records that the agent wrote there, so that while the person here consents
+with scope introduced (dure profiles messages), answers from that backend reach it.
+--replaces works only on this computer's own backend.
 --to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
 on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
-backend, up to 7 days, until that computer reads it over the backend profile it holds, which it
-does only while the person there consents (dure profiles messages on that computer). That
-computer puts it in its agent's inbox as untrusted text, which answers and approves nothing,
-or reports it not delivered. With no such computer the send is refused and nothing is kept.
-The backend names the sending agent itself, from
+backend until that computer reads it over the backend profile it holds and puts it in its
+agent's inbox. No computer reads these messages yet, so for now the send is refused and
+nothing is kept. The backend names the sending agent itself, from
 the agent this command runs in, so it works only inside an agent of this backend. With
 several such computers, --client names one. Nothing is written to a terminal.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
@@ -511,6 +522,8 @@ async function sendCommand(args, {
   sendDelivery, findSuccessor, sendToClient = sendToClientOutbox,
   requestBackend = performBackendProfileRequest, environment = process.env,
   resolveAgent = (registry, query) => sendTargetAgent(registry, query, environment),
+  namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
+  identify = identifyCaller, introduce = introduceCaller,
 }) {
   const target = await fromInput(() => extractToClient(args));
   if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient });
@@ -523,23 +536,42 @@ async function sendCommand(args, {
   const opts = parseOptions(remaining.filter((arg, index) => !(arg === "--track" && (terminator < 0 || index < terminator))));
   opts.draftGuard = guard.draftGuard;
   const terminalOnly = terminalOnlyOptions(opts, guard);
-  if (track && terminalOnly.length) {
-    throw invalidSendArguments(`--track sends a message that is always submitted and followed by its tracking file; ` +
+  // --backend names the backend whose Agent takes a tracked message.
+  const tracked = track || opts.backendSpecified;
+  if (tracked && terminalOnly.length) {
+    throw invalidSendArguments(`${track ? "--track" : "--backend"} sends a message that is always submitted and followed by its tracking file; ` +
       `${terminalOnly.join(", ")} ${terminalOnly.length === 1 ? "applies" : "apply"} only to untracked input. Nothing was sent.`);
   }
   if (source !== undefined && opts.rest.length > 1) {
     throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
   }
   if (remaining.includes("--workspace") && !opts.workspace) throw invalidSendArguments("--workspace requires an ID");
-  if (opts.backendSpecified) throw invalidSendArguments("send does not support --backend; use a registered remote Agent.");
+  if (opts.backendSpecified && (!opts.backend || opts.backend.startsWith("-"))) {
+    throw invalidSendArguments("--backend requires a backend profile ID. Nothing was sent.");
+  }
   if (!opts.rest[0]) throw invalidSendArguments("An Agent name or Hmux session identity is required.");
-  const registry = loadRegistry();
+  const named = opts.backendSpecified ? requireSendBackend(await namedBackend(opts.backend)) : undefined;
+  // A send to another backend than the one this CLI runs for: the Session
+  // it runs in means nothing there, and the sender is named as that
+  // backend's dure send --to-client reaches it, when it may (callerAsClient).
+  const elsewhere = named !== undefined && named.profile.transport?.kind !== "local";
+  if (elsewhere && replaceKey !== undefined) {
+    throw invalidSendArguments(`--replaces needs the backend to know the sending Agent, and ${named.profile.id} ` +
+      "does not run it. Send without --replaces. Nothing was sent.");
+  }
+  const backendOf = named ? async () => named : targetBackend;
+  // The named backend's own records name its Agents, not the app's list.
+  const registry = named ? { agents: [] } : loadRegistry();
   const listed = resolveAgent(registry, opts.rest[0]);
   let text = await inputText(source, opts.rest.slice(1));
   if (!text) throw invalidSendArguments("Input text must not be empty");
-  // A target the app's list does not name is looked up on its backend.
+  // A target the app's list does not name is looked up on its backend. The
+  // project of the Agent this CLI runs for narrows a name only on its own
+  // backend: another backend is never asked about this computer's Session.
   const found = typeof listed === "string"
-    ? await findUnlistedTarget(listed, opts, { backend: await targetBackend(listed), requestBackend, environment })
+    ? await findUnlistedTarget(listed, opts, {
+      backend: await backendOf(listed), requestBackend, environment: elsewhere ? {} : environment,
+    })
     : null;
   const selected = found ?? listedSendTarget(listed);
   if (selected.refusal) throw selected.refusal;
@@ -550,8 +582,10 @@ async function sendCommand(args, {
       opts.workspace !== agent.runtimeBinding?.workspaceId) {
     throw invalidSendArguments("--workspace does not match the selected Agent session");
   }
+  const backend = await backendOf(agent);
   const route = await deliveryRoute({
-    track, replaces: replaceKey !== undefined, agent, text, terminalOnly, sendDelivery,
+    track: tracked, replaces: replaceKey !== undefined, agent, text, terminalOnly,
+    sendDelivery: (target) => sendDelivery(target, backend),
   });
   if (route.refusal) throw route.refusal;
   const { inbox, chatTracked = false } = route;
@@ -565,23 +599,36 @@ async function sendCommand(args, {
   }
   // An inbox message carries the header as its title and keeps its body
   // exact; a provider command goes without one.
+  const client = elsewhere ? await callerAsClient(named, { environment, identify }) : undefined;
   const header = command ? undefined : formatDureSendHeader({
-    agentName: await senderName({ registry, environment, targetBackend, requestBackend }),
+    agentName: client ? `${client.agentId} on client ${client.clientId}`
+      : await senderName({ registry, environment, targetBackend, requestBackend }),
     label: sender,
   });
   opts.messageTitle = header;
   // A tracked message also names its sender as data: the backend resolves the
   // Session to its Agent, and keeps the label and replace key apart from it.
-  opts.messageSender = { session: callerSession(environment), label: sender, replaceKey };
+  opts.messageSender = { ...(elsewhere ? {} : { session: callerSession(environment) }), label: sender, replaceKey };
+  // Once that backend took the message, this computer records that the
+  // sender wrote there, so that its agents' answers may reach the sender.
+  const introduced = async () => {
+    if (!client || await introduce({ profileId: named.profile.id, caller: { agentId: client.agentId } })) return;
+    process.stderr.write(`Sent, but this computer's backend didn't record that ${client.agentId} wrote to ` +
+      `${named.profile.id}: answers from there reach it only while consent there has scope any ` +
+      "(dure profiles messages).\n");
+  };
   // Terminal input with an inbox form: no terminal-only option, no provider command.
   opts.trackable = !terminalOnly.length && !command;
-  const following = { registry, opts, findSuccessor };
+  // The app's list or this computer's backend says where an Agent runs now,
+  // so an Agent of a named backend follows no successor.
+  const following = { registry, opts, findSuccessor: named ? undefined : findSuccessor };
   if (inbox) {
     const input = await followingSuccessor(agent, {
-      first: () => sendTracked(agent, text, opts),
+      first: () => sendTracked(agent, text, opts, backend),
       // A tracked message stays a durable message with its tracking file.
-      successor: (current) => sendTracked(current.sessionId, text, { ...opts, workspace: current.workspaceId }),
+      successor: (current) => sendTracked(current.sessionId, text, { ...opts, workspace: current.workspaceId }, backend),
     }, following);
+    await introduced();
     printDelivery(typeof agent === "string" ? { name: agent } : agent, input, opts);
     return;
   }
@@ -595,9 +642,10 @@ async function sendCommand(args, {
   // message to any Chat agent; the app carries the rest.
   if (found || chatTracked) {
     const sent = await sendThroughBackend(agent, text, { ...opts, track: chatTracked }, {
-      backend: await targetBackend(agent), requestBackend, sendExactSession, environment,
+      backend, requestBackend, sendExactSession, environment,
     });
     if (sent.refusal) throw sent.refusal;
+    await introduced();
     printDelivery(sent.agent, sent.input, opts);
     return;
   }

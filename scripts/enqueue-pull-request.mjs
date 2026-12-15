@@ -9,6 +9,7 @@
 // see EXIT_CODES for what each exit code means.
 import { setTimeout as delay } from "node:timers/promises";
 import { gitHubApi, gitHubGraphql } from "./lib/github-api.mjs";
+import { lastQueueRemoval, readQueueState } from "./lib/main-merge-queue.mjs";
 import { RELEASE_REPOSITORY } from "./lib/public-release-contract.mjs";
 
 export const POLL_MS = 60_000;
@@ -27,25 +28,12 @@ const EXIT_CODES = Object.freeze({
   "no merge queue": 3,
 });
 
-const PULL_REQUEST = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      id state headRefOid isMergeQueueEnabled
-      mergeCommit { oid }
-      mergeQueueEntry { state position }
-      timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
-        nodes { ... on RemovedFromMergeQueueEvent { id reason beforeCommit { oid } } }
-      }
-    }
-  }
-}`;
 // The expected head refuses a pull request that was pushed to since it was read.
 const ENQUEUE = `mutation($id: ID!, $head: GitObjectID!) {
   enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { position } }
 }`;
 
 const messageOf = (error) => (error instanceof Error ? error.message : String(error));
-const lastRemoval = (pull) => pull.timelineItems.nodes.at(-1) ?? null;
 
 /** How a pull request that left the open state ended, or null while it is open. */
 function ended(pull) {
@@ -76,7 +64,7 @@ export async function mergeThroughQueue({ read, enqueue, describeRemoval, sleep 
       }
     }
   }
-  let knownRemoval = lastRemoval(first)?.id;
+  let knownRemoval = lastQueueRemoval(first)?.id;
   let shown = null;
   let problem = null;
   for (let unseen = 0; unseen < MAX_UNSEEN_READS; ) {
@@ -92,7 +80,7 @@ export async function mergeThroughQueue({ read, enqueue, describeRemoval, sleep 
     }
     const end = ended(pull);
     if (end) return end;
-    const removal = lastRemoval(pull);
+    const removal = lastQueueRemoval(pull);
     const entry = pull.mergeQueueEntry;
     if (entry) {
       unseen = 0;
@@ -136,13 +124,8 @@ async function main([number, ...rest]) {
   if (!/^[1-9]\d*$/.test(number ?? "") || rest.length > 0) {
     throw new Error("Usage: node scripts/enqueue-pull-request.mjs <pull request number>");
   }
-  const [owner, name] = RELEASE_REPOSITORY.split("/");
   const { outcome, detail } = await mergeThroughQueue({
-    read: () => {
-      const pull = gitHubGraphql(PULL_REQUEST, { owner, name, number: Number(number) }).repository?.pullRequest;
-      if (!pull) throw new Error(`pull request #${number} is unreadable`);
-      return pull;
-    },
+    read: () => readQueueState({ graphql: gitHubGraphql, repository: RELEASE_REPOSITORY, number }),
     enqueue: ({ id, headRefOid }) => gitHubGraphql(ENQUEUE, { id, head: headRefOid }),
     describeRemoval: (removal) => removalReason(gitHubApi, RELEASE_REPOSITORY, removal),
   });

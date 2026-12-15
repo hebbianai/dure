@@ -384,14 +384,47 @@ pub fn account_login_identity(
             claude_identity_at(identity_root, status)
         }
         "codex" => codex_identity_at(&root.unwrap_or_else(|| PathBuf::from(&home).join(".codex"))),
-        // kimi 등은 아직 credential 파일 규약이 없다 — 빈 정체성
-        _ => identity(LoginStatus::Unknown),
+        // An account whose login stays in its folder says only whether its
+        // login files are there; nothing is read. The person's own login is
+        // in the keychain and stays unknown.
+        provider => match (dure_app::provider_account_invocation_v1(provider), root) {
+            (Some(invocation), Some(account)) => match invocation.holds_login(&account) {
+                Ok(true) => identity(LoginStatus::Authenticated),
+                Ok(false) => identity(LoginStatus::Unauthenticated),
+                Err(_) => identity(LoginStatus::Unknown),
+            },
+            // kimi 등은 아직 credential 파일 규약이 없다 — 빈 정체성
+            _ => identity(LoginStatus::Unknown),
+        },
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_antigravity_account_is_signed_in_while_its_login_files_are_there() {
+        let account = tempfile::tempdir().unwrap();
+        let dir = account.path().to_str().unwrap().to_string();
+        let status = || {
+            account_login_identity("antigravity".into(), Some(dir.clone()))
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(), LoginStatus::Unauthenticated);
+        let login = account.path().join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&login).unwrap();
+        std::fs::write(login.join("antigravity-oauth-token-unified"), b"token").unwrap();
+        assert_eq!(status(), LoginStatus::Authenticated);
+        // The person's own login is in the keychain and stays unknown.
+        assert_eq!(
+            account_login_identity("antigravity".into(), None)
+                .unwrap()
+                .status,
+            LoginStatus::Unknown
+        );
+    }
 
     fn encode_payload(json: &serde_json::Value) -> String {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json.to_string())

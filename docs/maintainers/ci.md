@@ -97,15 +97,14 @@ The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) bu
 the installer and starts the packaged app. It is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
-request only when that changes [what is particular to
-Windows](../../scripts/lib/windows-installer-paths.mjs), when its changes or its
-labels can't be read, or when a label on it or on the repository asks for its
-macOS checks ([above](#macos-checks-on-a-pull-request)), because its inputs take
-a hosted macOS runner for 17 minutes. For a risky
-change from a fork, ask for it in a comment: a maintainer sets the label
-`ci: macos`, then reruns all jobs of the pull request's
-`Windows desktop installer` run. On a branch of this repository, start it with
-`gh workflow run windows-desktop.yml --ref <branch>`.
+request, except Dependabot's ([below](#dependabot-pull-requests)), only when a
+label on it or on the repository asks for its macOS checks
+([above](#macos-checks-on-a-pull-request)) or its labels can't be read, because
+its inputs take a hosted macOS runner for 17 minutes that the merge queue would
+otherwise wait for. For a change to Windows code, set the label before the push or start it on
+the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
+ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
+all jobs of the pull request's `Windows desktop installer` run.
 
 ## Dependency advisories
 

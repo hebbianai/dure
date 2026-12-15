@@ -282,10 +282,13 @@ impl AgentProviderImplementation for BundledAgentProvider {
 
 impl NativeAgentProviders {
     /// The channel integration a native launch carries. A provider that
-    /// needs its integration (`managed_hook_integration_required_v1`) stops
-    /// without it, as in the app; the others' only report activity, so their
-    /// launches proceed without one that is missing or no longer matches its
-    /// publication.
+    /// needs its launcher (`managed_hook_launcher_required_v1`) stops
+    /// without it; the others' only report activity, so their launches
+    /// proceed without one that is missing or no longer matches its
+    /// publication. The plan does not know the launch's account, so an
+    /// Antigravity launch needs its launcher here even on the person's own
+    /// login, which the app starts without one; a backend publishes its own
+    /// integration when no app did (#1804).
     fn native_integration(
         &self,
         provider_id: &ProviderIdV1,
@@ -295,7 +298,7 @@ impl NativeAgentProviders {
             return Ok(None);
         }
         let integration = self.integrations.integration(provider_id);
-        if dure_app::managed_hook_integration_required_v1(provider) {
+        if dure_app::managed_hook_launcher_required_v1(provider) {
             integration.map(Some)
         } else {
             Ok(integration.ok())

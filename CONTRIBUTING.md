@@ -300,8 +300,9 @@ to this repository. From a fork, ask for them in a comment on the pull request.
   request.** A new advisory hit a dependency of `main`. Maintainers fix it there;
   push again once `main` passes.
 - **The merge queue gave the pull request back.** The queue checks your change
-  on top of the latest `main`. A maintainer comments with what failed; fix it, or
-  merge `main` into your branch for a conflict, and they queue it again.
+  on top of the latest `main`. When those checks fail, a comment on the pull
+  request names the failed jobs and links the run. Fix what failed, or merge
+  `main` into your branch for a conflict, and a maintainer queues it again.
 
 Maintainers follow [the steps for pull requests from
 forks](docs/maintainers/fork-pull-requests.md).
@@ -759,7 +760,9 @@ principles apply to both human contributors and coding agents.
   sends or compares is test data and stays.
   [hangul-output.test.mjs](scripts/lib/hangul-output.test.mjs) refuses Korean
   strings in the source of `scripts/` and `cli/`, and Korean output, thrown
-  errors, test titles and assertion messages in their tests and QA clients.
+  errors, test titles and assertion messages in their tests and QA clients. In
+  `src/` and `mobile/src/`, the [architecture fitness](#architecture-fitness)
+  check refuses a new Korean test title.
 
 ### Backend capabilities
 
@@ -992,6 +995,12 @@ accepting a change.
 committed [baseline](scripts/architecture-fitness-baseline.json), which only
 shrinks. When a change removes debt the baseline lists, run
 `pnpm architecture:ratchet` to drop the allowance it no longer needs.
+
+Test titles in `src` and `mobile/src` are English. The baseline lists the test
+files that still have Korean titles, with how many. A listed file may not gain
+one, and any other test file may not have one. When you translate titles in a
+listed file, run `pnpm architecture:ratchet`. When you move or split a listed
+file, move its entry, or divide its count, to the new paths in the baseline.
 
 A hand-written source file over 900 lines (`.ts`, `.tsx` or `.mjs` under `src`,
 `mobile/src`, `scripts` or `cli`, tests excluded) is debt the baseline lists,

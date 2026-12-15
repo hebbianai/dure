@@ -15,7 +15,7 @@ import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
-import { introduceCaller } from "./run-parent.mjs";
+import { introduceCaller } from "./client-introduction.mjs";
 
 export function defaultAgentRunName(providerId, idempotencyKey) {
   const suffix = createHash("sha256")

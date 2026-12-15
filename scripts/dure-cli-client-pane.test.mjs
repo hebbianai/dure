@@ -619,6 +619,24 @@ describe("Dure connected-client SSH host registration", () => {
       .toEqual({ outcome: "accepted", key: { ...line, fingerprint: FINGERPRINT } });
   });
 
+  it("names the Session it runs in as the one that asked, to an app that takes it", async () => {
+    const ASKED_FEATURES = { "ssh_hosts.add_v1": [...WAIT_FEATURES["ssh_hosts.add_v1"], "asked_by_v1"] };
+    const fixture = await fixtureClient((request) => request.url === "/ssh/hosts/add"
+      ? { status: 200, body: { ok: true, registration } }
+      : request.url === "/ssh/hosts/key/ask"
+        ? { status: 200, body: { ok: true, hostId: "host-ec2", ask: null, accepted: [] } }
+        : { status: 200, body: { ok: true, host, trust: known } }, ["ssh_hosts.add_v1"], ASKED_FEATURES);
+    const environment = { ...fixture.environment, HMUX_SESSION_ID: "session-asker" };
+    await runCli(["client", "host", "add", "ec2-106", "--json"], environment);
+    await runCli(["client", "host", "key", "host-ec2", "--json"], environment);
+    await runCli(["client", "host", "key", "host-ec2", "--wait", "--json"], environment);
+    expect(fixture.requests.map(({ body }) => body.askerSessionId)).toEqual(["session-asker", "session-asker", undefined]);
+    // An app without the feature would refuse a field it doesn't know.
+    const old = await fixtureClient(() => ({ status: 200, body: { ok: true, host, trust: known } }), ["ssh_hosts.add_v1"], WAIT_FEATURES);
+    await runCli(["client", "host", "key", "host-ec2", "--json"], { ...old.environment, HMUX_SESSION_ID: "session-asker" });
+    expect(old.requests[0].body).toEqual({ hostId: "host-ec2" });
+  });
+
   it("says the key is unchecked when the app sent no key check", async () => {
     const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, registration } }), ["ssh_hosts.add_v1"]);
     const result = await runCli(["client", "host", "add", "ec2-106", "--json"], fixture.environment);

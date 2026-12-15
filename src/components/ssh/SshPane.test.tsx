@@ -324,8 +324,8 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
 
     const row = (address: string) =>
       document.querySelector<HTMLElement>(`[data-ssh-host="${address}"]`)!;
-    // A waiting key is answered on the corner's card, not from the row.
-    await within(row("me@db.example.com:2222")).findByRole("img", { name: "응답을 기다리는 키" });
+    // A waiting key is answered on the corner's card; its mark brings the card forward.
+    await within(row("me@db.example.com:2222")).findByRole("button", { name: "응답을 기다리는 키" });
     expect(within(row("me@db.example.com:2222")).queryByRole("button", { name: "거절한 키" })).toBeNull();
 
     fireEvent.click(within(row("me@web.example.com:2222")).getByRole("button", { name: "거절한 키" }));

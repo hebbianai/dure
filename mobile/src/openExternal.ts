@@ -25,6 +25,13 @@ export const FEEDBACK_ISSUES_URL = "https://github.com/hebbianai/hebbian-release
 export const APP_STORE_URL = "https://apps.apple.com/app/id6813029287";
 
 /**
+ * Dure's page in TestFlight, by the same App Store id. iOS opens it in the
+ * TestFlight app: `beta.itunes.apple.com` hands `/v1/*` to TestFlight in its
+ * app-site association.
+ */
+export const TESTFLIGHT_URL = "https://beta.itunes.apple.com/v1/app/6813029287";
+
+/**
  * The issue form, prefilled with what a maintainer asks for first. Nothing
  * from the stores — device id, hub fingerprint, host labels — goes in.
  */

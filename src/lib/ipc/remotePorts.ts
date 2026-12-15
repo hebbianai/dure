@@ -1,5 +1,6 @@
 // ipc/remotePorts — a Host's own listening ports, and this computer's
-// forwards to them (#1944). The app keeps the forwards while it runs.
+// forwards to them (#1944). The app keeps them open while it runs;
+// `remotePortForwardLifecycle.ts` keeps them across launches.
 import { invoke } from "@tauri-apps/api/core";
 import { BACKEND_FEATURES, backendSupports } from "@/lib/ipc/core";
 import {

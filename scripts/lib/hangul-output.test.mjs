@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   HANGUL_OUTPUT_ROOTS,
   hangulOutputFindings,
+  koreanTestTitles,
   scanHangulOutput,
 } from "./hangul-output.mjs";
 
@@ -190,6 +191,13 @@ describe("hangulOutputFindings in tests and QA clients", () => {
 });
 
 describe("hangulOutputFindings", () => {
+  it("reads Korean written as escapes", () => {
+    expect(sinks('export const label = "\\uD55C\\uAE00";', "scripts/x.mjs")).toEqual([
+      "1 string in tooling source",
+    ]);
+    expect(sinks('it("\\u{D55C} title", () => {});', "scripts/x.test.mjs")).toEqual(["1 test title"]);
+  });
+
   it("ignores files it does not read", () => {
     expect(sinks('console.log("완료");', "scripts/notes.md")).toEqual([]);
   });
@@ -198,6 +206,21 @@ describe("hangulOutputFindings", () => {
     expect(hangulOutputFindings("console.log(`범위 ${scope} 끝`);", "a.test.mjs")).toEqual([
       { file: "a.test.mjs", line: 1, sink: "console output", text: "범위  …  끝" },
     ]);
+  });
+});
+
+describe("koreanTestTitles", () => {
+  it("reads only the titles of a TypeScript or JSX test, not its other output", () => {
+    const source = [
+      'describe("화면", () => {',
+      '  it("renders an English title", () => render(<Label text="한국어" />));',
+      '  it("라벨", () => { console.log("출력"); expect(label(), "메시지").toBe("값"); });',
+      "});",
+    ].join("\n");
+    for (const file of ["src/view.test.tsx", "src/view.test.jsx"]) {
+      expect(koreanTestTitles(source, file).map(({ line }) => line)).toEqual([1, 3]);
+    }
+    expect(koreanTestTitles(source, "src/view.tsx")).toEqual([]);
   });
 });
 

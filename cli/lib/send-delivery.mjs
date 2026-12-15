@@ -7,6 +7,8 @@
  * inbox: only the durable inbox. `dure send` opens a tracked message, refuses
  * options that exist only for terminal input and never falls back to it.
  */
+import { readPastAdmission } from "./backend-admission.mjs";
+import { backendRefusalCode } from "./backend-transport-error.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, AGENT_SPAWN_SEND_DELIVERY_CAPABILITY } from "./agent-spawn-query.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -49,19 +51,25 @@ export async function recordedSendDelivery({ agentIds, backend, requestBackend }
  * backend names, or an exact Session, mapped to the Agents bound to it. A
  * backend that cannot record the choice (it does not advertise the
  * capability) has none; one that cannot be used refuses the send
- * (send-backend-refusal.mjs). */
-export async function sendTargetDelivery({ target, backend, requestBackend = performBackendProfileRequest }) {
+ * (send-backend-refusal.mjs). The read changes nothing, so it is asked again
+ * while the backend is busy or switching generations (backend-admission.mjs).
+ * `pause` waits between those tries. */
+export async function sendTargetDelivery({ target, backend, requestBackend = performBackendProfileRequest, pause }) {
   // No Run on a backend this machine does not have recorded a choice.
   if (hasNoSendBackend(backend)) return null;
   requireSendBackend(backend);
   if (!backend.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;
   try {
-    const agentIds = (typeof target === "string"
-      ? await sessionAgentIds({ sessionId: target, backend, requestBackend }) ?? []
-      : [target.id]).filter(isDureDomainIdV1);
-    return await recordedSendDelivery({ agentIds, backend, requestBackend });
+    return await readPastAdmission(async () => {
+      const agentIds = (typeof target === "string"
+        ? await sessionAgentIds({ sessionId: target, backend, requestBackend }) ?? []
+        : [target.id]).filter(isDureDomainIdV1);
+      return await recordedSendDelivery({ agentIds, backend, requestBackend });
+    }, { pause });
   } catch (error) {
     if (error?.code === "dure_send_delivery_unreadable") throw error;
-    throw unreadable(`its backend did not answer (${error?.code ?? error?.message ?? "request_failed"})`, error);
+    const refused = backendRefusalCode(error);
+    throw unreadable(refused ? `its backend refused the read (${refused})`
+      : `its backend did not answer (${error?.code ?? error?.message ?? "request_failed"})`, error);
   }
 }

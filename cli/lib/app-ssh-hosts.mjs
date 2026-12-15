@@ -49,7 +49,7 @@ registration.trust says whether the server's host key is trusted: known, unknown
 unchecked, with the fingerprint it showed to a handshake that logs in to nothing. Its advice is
 for the person, with their one-time command for an unknown key. An unknown key also waits on a
 card in the app, where the person accepts or declines it; trust.ask says whether it is waiting or
-declined. Host key checks a registered host the same way and prints trust.
+declined. The card names the Agent in the Session this CLI runs in as the one that asked. Host key checks a registered host the same way and prints trust.
 Host key --wait waits for the person's answer on that card, up to --timeout SECONDS (default 600;
 0 reads it once). It reads the card from the app and never connects to the server. It exits 0
 when Dure holds a key it accepted for the host, 1 when the person declined it or the card closed
@@ -142,6 +142,14 @@ export function parseHostCommand(action, tail) {
   }
   if (options.name !== undefined) body.name = boundedIdentity(options.name, "name");
   return { domain: "host", action, path: "/ssh/hosts/add", body: { ...body, ...fingerprint(options.fingerprint) }, advice: APP_SSH_HOST_ADVICE };
+}
+
+/** Names the Session the CLI runs in, `sessionId`, as the one that asked, on
+ * a host add or key check the app can take it with: the card then names the
+ * Agent in it. It is the CLI's word, never an identity the app checks. */
+export function addHostAsker(command, descriptor, sessionId) {
+  if (command.wait || !sessionId || !appCapabilityFeature(descriptor, "ssh_hosts.add_v1", "asked_by_v1")) return;
+  command.body.askerSessionId = sessionId;
 }
 
 /** Refuses a host command the running app can't do, before asking it: an
