@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { scrubTauriEnvironment } from "./ios-device-dev.mjs";
+import { refuseSigningOverride, scrubTauriEnvironment } from "./ios-device-dev.mjs";
 
 const repositoryRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -32,6 +32,7 @@ export function iosAppStoreBuildArguments(extraArguments = []) {
  * otherwise retarget or reconfigure the iOS build, exactly as for device dev.
  */
 export function runIosAppStoreBuild(extraArguments = process.argv.slice(2)) {
+  refuseSigningOverride();
   execFileSync(
     process.execPath,
     [

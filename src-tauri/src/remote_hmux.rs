@@ -1986,7 +1986,7 @@ fn remote_departure_preserve_reason(error: &str) -> &'static str {
     }
 }
 
-fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, String> {
+pub(crate) fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, String> {
     build_config_from(request, &SshLocal::of_user())
 }
 
