@@ -8,6 +8,8 @@ interface AgentRunFixtureOptions {
 	projectId?: string;
 	providerId?: string;
 	backendGeneration?: string;
+	/** The profile that reaches the backend: this computer's by default. */
+	profileId?: string;
 	planBackendGeneration?: string;
 	interactionProfile?: "native_cli" | "structured_protocol";
 	/** Canonical backend result, independent of the requested checkout path. */
@@ -29,6 +31,7 @@ export function createAgentRunBackendFixture(
 	const routeAuthority = testDureBackendRouteAuthority(
 		"dure-local",
 		backendGeneration,
+		options.profileId,
 	);
 	const planBackendGeneration =
 		options.planBackendGeneration ?? backendGeneration;

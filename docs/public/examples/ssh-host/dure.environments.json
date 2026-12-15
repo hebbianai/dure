@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "environments": [
+    {
+      "id": "ssh-host",
+      "name": "Directory on an SSH host",
+      "create": ".dure/ssh-host.sh",
+      "destroy": ".dure/ssh-host.sh"
+    }
+  ]
+}

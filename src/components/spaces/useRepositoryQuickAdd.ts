@@ -160,18 +160,22 @@ export function useRepositoryQuickAdd(
 						return;
 					}
 					action = {
-						preparation:
-							project.kind === "ssh"
-								? ensureProviderLaunchDefaultsProjection().then(async () => ({
-										remoteAgent: await addAgent({
-											projectId: project.id,
-											name: policy.agentName,
-											provider,
-											accountId: policy.accountId,
-											useWorktree: false,
-										}),
-									}))
-								: prepareCanonicalAddAgentRun(policy),
+						preparation: prepareCanonicalAddAgentRun(policy).then(
+							async (prepared) => {
+								if (prepared) return prepared;
+								// The Host has no backend: the app starts the agent itself.
+								await ensureProviderLaunchDefaultsProjection();
+								return {
+									remoteAgent: await addAgent({
+										projectId: project.id,
+										name: policy.agentName,
+										provider,
+										accountId: policy.accountId,
+										useWorktree: false,
+									}),
+								};
+							},
+						),
 						attempt: null,
 					};
 					pendingAgentActions.current.set(actionKey, action);

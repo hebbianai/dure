@@ -198,17 +198,22 @@ const BACKEND_MARGIN_KIB = 64 * 1024;
 /** Room to install: the staged payload beside its installed copy, with a
  * margin. `payloadKiB` is the payload's unpacked size. The Claude chat runtime
  * the readiness step fetches afterwards is not counted: a host without room
- * for it still gets its backend, and the readiness report names the runtime. */
-export function spaceRefusal(freeKiB, payloadKiB) {
+ * for it still gets its backend, and the readiness report names the runtime.
+ * Answers `neededKiB`, and a `refusal` when the host's home has less free, or
+ * did not say how much. The install refuses with it; `--check` reports both. */
+export function installSpace(freeKiB, payloadKiB) {
   const neededKiB = 2 * payloadKiB + BACKEND_MARGIN_KIB;
-  if (freeKiB !== null && freeKiB >= neededKiB) return null;
+  if (freeKiB !== null && freeKiB >= neededKiB) return { neededKiB, refusal: null };
   const megabytes = (kibibytes) => Math.ceil(kibibytes / 1024);
   return {
-    code: "backend_install_disk_insufficient",
-    detail:
-      freeKiB === null
-        ? "the host did not report the free space in its home"
-        : `the host's home has ${megabytes(freeKiB)} MB free; installing needs ${megabytes(neededKiB)} MB`,
+    neededKiB,
+    refusal: {
+      code: "backend_install_disk_insufficient",
+      detail:
+        freeKiB === null
+          ? "the host did not report the free space in its home"
+          : `the host's home has ${megabytes(freeKiB)} MB free; installing needs ${megabytes(neededKiB)} MB`,
+    },
   };
 }
 

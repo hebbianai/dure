@@ -105,7 +105,10 @@ describe("repository quick Add Agent action", () => {
 		mocks.openAgentPanel.mockReturnValue(true);
 		mocks.ensureDefaults.mockResolvedValue(undefined);
 		mocks.message.mockResolvedValue(undefined);
-		mocks.prepare.mockImplementation(async (policy) => ({ policy }));
+		// SSH Hosts have no backend unless a test gives one.
+		mocks.prepare.mockImplementation(async (policy) =>
+			policy.project.kind === "ssh" ? null : { policy },
+		);
 		mocks.runPrepared.mockResolvedValue({
 			run: { agentId: "agent-1" },
 			disposition: "pane",
@@ -148,7 +151,30 @@ describe("repository quick Add Agent action", () => {
 		);
 		expect(mocks.ensureRuntime).toHaveBeenCalledOnce();
 		expect(openDialog).not.toHaveBeenCalled();
-		expect(mocks.prepare).not.toHaveBeenCalled();
+		expect(mocks.runPrepared).not.toHaveBeenCalled();
+	});
+
+	it("starts an SSH agent through the Host's backend when it has one", async () => {
+		mocks.ensureProjectForPath.mockResolvedValue({
+			...project,
+			kind: "ssh",
+			sshHostId: "host-1",
+		});
+		const prepared = { routeAuthority: { profileId: "build" } };
+		mocks.prepare.mockResolvedValue(prepared);
+		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn()));
+		await act(() =>
+			result.current.onAddRepositoryAgent(
+				"space-1",
+				{ ...target, hostId: "host-1" },
+				"claude",
+			),
+		);
+		expect(mocks.runPrepared).toHaveBeenCalledExactlyOnceWith(
+			prepared,
+			expect.objectContaining({ spaceId: "space-1" }),
+		);
+		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("waits for remote creation before presenting the returned Agent", async () => {

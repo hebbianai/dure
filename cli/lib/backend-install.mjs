@@ -13,9 +13,9 @@ import {
   hostReadinessScript,
   hostRollbackScript,
   hostSteps,
+  installSpace,
   installedBuild,
   parseHostFacts,
-  spaceRefusal,
   stepOutput,
   stepRefusal,
   stepRollsBack,
@@ -31,6 +31,7 @@ import { linuxBackendPayload } from "./release-assets.mjs";
 import {
   ReleaseDownloadError,
   downloadVerifiedReleaseAsset,
+  readReleaseAssetRange,
 } from "./release-download.mjs";
 
 // `dure backend install`: set up the Dure backend of this CLI's release on a
@@ -52,6 +53,11 @@ import {
 //
 // One computer at a time: the host holds a lock while it installs. A release
 // older than the one installed or running there is refused.
+//
+// `dure backend install --check` makes the same refusals without changing the
+// host or downloading the payload: it reads the host and the payload's last
+// four bytes, and says how much room the install needs there and how much is
+// free.
 
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
@@ -60,6 +66,8 @@ const ROLLBACK_DEADLINE_MS = 60_000;
 const READINESS_DEADLINE_MS = 20 * 60_000;
 const MAX_FACTS_BYTES = 16 * 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+// The smallest gzip file: a 10-byte header and an 8-byte trailer.
+const GZIP_MIN_BYTES = 18;
 const SOURCE_BUILD_GUIDE = "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
 const SOURCE_BUILD_FALLBACK =
   `To set this host up anyway, build the Dure CLI from source there and run dure backend activate: ${SOURCE_BUILD_GUIDE}`;
@@ -118,8 +126,18 @@ async function readHostFacts(run) {
   return parseHostFacts(exchange.stdout);
 }
 
-/** A gzip file's unpacked size in KiB, from the size its one member records
- * last (RFC 1952: ISIZE, modulo 4 GiB, far above any payload). */
+/** What a gzip payload of `size` bytes whose last four bytes are `trailer`
+ * unpacks to, in KiB: the size its one member records last (RFC 1952 ISIZE,
+ * modulo 4 GiB, far above any payload). The install and `--check` both size
+ * the payload here. */
+function unpackedSizeKiB(size, trailer) {
+  if (size < GZIP_MIN_BYTES || trailer.length !== 4) {
+    fail("backend_install_package_unreadable", { detail: "not a gzip archive" });
+  }
+  return Math.ceil(trailer.readUInt32LE(0) / 1024);
+}
+
+/** The downloaded payload `file`'s unpacked size in KiB. */
 function payloadSizeKiB(file) {
   const fd = openSync(file, "r");
   try {
@@ -127,18 +145,34 @@ function payloadSizeKiB(file) {
     const magic = Buffer.alloc(2);
     const trailer = Buffer.alloc(4);
     if (
-      size < 18 ||
+      size < GZIP_MIN_BYTES ||
       readSync(fd, magic, 0, 2, 0) !== 2 ||
       magic[0] !== 0x1f ||
-      magic[1] !== 0x8b ||
-      readSync(fd, trailer, 0, 4, size - 4) !== 4
+      magic[1] !== 0x8b
     ) {
       fail("backend_install_package_unreadable", { detail: "not a gzip archive" });
     }
-    return Math.ceil(trailer.readUInt32LE(0) / 1024);
+    return unpackedSizeKiB(size, trailer.subarray(0, readSync(fd, trailer, 0, 4, size - 4)));
   } finally {
     closeSync(fd);
   }
+}
+
+/** Release payload `name`'s unpacked size in KiB, as `payloadSizeKiB` reads it
+ * from the downloaded payload, read here from the payload's last four bytes
+ * alone. */
+async function releasePayloadSizeKiB({ packageVersion, fetchImpl }, name) {
+  let size;
+  const trailer = await readReleaseAssetRange({
+    version: packageVersion,
+    name,
+    range: (recorded) => {
+      size = recorded;
+      return [recorded - 4, recorded - 1];
+    },
+    ...(fetchImpl === undefined ? {} : { fetchImpl }),
+  });
+  return unpackedSizeKiB(size, trailer);
 }
 
 /** Put back the global commands install `token` replaced; says what
@@ -249,7 +283,7 @@ async function installRelease(
       ...(fetchImpl === undefined ? {} : { fetchImpl }),
       ...(publicKey === undefined ? {} : { publicKey }),
     });
-    const noRoom = spaceRefusal(assessed.freeKiB, payloadSizeKiB(asset.file));
+    const { refusal: noRoom } = installSpace(assessed.freeKiB, payloadSizeKiB(asset.file));
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
     onProgress({ stage: "install", name: asset.name });
     // Names this run on the host, so its rollback and checks act on its own
@@ -308,6 +342,62 @@ export function installSshBackend(request, given) {
   return withRegisteredSshHost(request, hostDependencies, async (host) =>
     reportInstall("dure.backend.install", host, await installRelease(host, options), options),
   );
+}
+
+/**
+ * Whether `installSshBackend` would install this CLI's release on the host:
+ * the same refusals before the download, and the room it needs there,
+ * without changing the host or downloading the package. Resolves a report
+ * with `refusal` null when it would, and the refusal otherwise.
+ */
+export function checkSshBackendInstall(request, given) {
+  const [options, hostDependencies] = releaseOptions(given);
+  return withRegisteredSshHost(request, hostDependencies, async (host) => {
+    const assessed = assessHost(await readHostFacts(host.run), options);
+    const report = {
+      schemaVersion: 1,
+      apiVersion: API_VERSION,
+      kind: "dure.backend.install.check",
+      hostId: request.hostId,
+      release: { version: options.packageVersion },
+      space: null,
+      refusal: null,
+    };
+    const refused = (refusal) => {
+      const error = new BackendInstallError(refusal.code, { detail: refusal.detail });
+      return { code: error.code, message: error.message };
+    };
+    if (assessed.refusal) return { ...report, refusal: refused(assessed.refusal) };
+    const name = linuxBackendPayload(assessed.arch, options.packageVersion);
+    const space = installSpace(assessed.freeKiB, await releasePayloadSizeKiB(options, name));
+    return {
+      ...report,
+      release: { version: options.packageVersion, package: name },
+      space: {
+        neededBytes: space.neededKiB * 1024,
+        freeBytes: assessed.freeKiB === null ? null : assessed.freeKiB * 1024,
+      },
+      refusal: space.refusal ? refused(space.refusal) : null,
+    };
+  });
+}
+
+export function formatBackendInstallCheckReport({ hostId, release, space, refusal }) {
+  const megabytes = (bytes) => `${Math.ceil(bytes / (1024 * 1024))} MB`;
+  const room =
+    space === null
+      ? []
+      : [
+          `  needs ${megabytes(space.neededBytes)} there; ${
+            space.freeBytes === null ? "its free space is unknown" : `${megabytes(space.freeBytes)} free`
+          }`,
+        ];
+  return [
+    refusal === null
+      ? `Dure ${release.version} can be installed on SSH host ${hostId}`
+      : `Dure ${release.version} can't be installed on SSH host ${hostId}: ${refusal.message}`,
+    ...room,
+  ].join("\n");
 }
 
 /**

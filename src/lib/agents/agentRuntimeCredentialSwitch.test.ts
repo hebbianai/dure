@@ -84,7 +84,7 @@ type PreparedCredentialTransition = (
 ) => Promise<void>;
 
 async function exerciseCredentialPreparation(
-	input: AgentRuntimeCredentialPreparationInput,
+	input: AgentRuntimeCredentialPreparationInput & { agentId: string },
 	transition: PreparedCredentialTransition,
 	dependencies: CredentialPreparationDependencies,
 ) {
@@ -121,7 +121,6 @@ describe("agent runtime credential switch", () => {
 			);
 			const prepare = createAgentRuntimeCredentialPreparation(
 				{
-					agentId: "agent-1",
 					provider,
 					backendProfileId: "local",
 					account: { ...account, provider, dir: `/profiles/${provider}-work` },
@@ -172,7 +171,6 @@ describe("agent runtime credential switch", () => {
 		const runtimeTransition = vi.fn();
 		const prepare = createAgentRuntimeCredentialPreparation(
 			{
-				agentId: "agent-1",
 				provider: "claude",
 				backendProfileId: "local",
 				account,

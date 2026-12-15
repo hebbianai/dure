@@ -212,11 +212,29 @@ export function dureBackendUnreachable(error: unknown): boolean {
 	);
 }
 
+const REPLACED_CODE = "backend_transport_generation_mismatch";
+
 /** The backend the profile pins was replaced on its host by another
  * generation (#1932): the host's gateway said so, or the same backend
  * answered at another generation. Pinning the profile again reaches it. */
 export function dureBackendReplaced(error: unknown): boolean {
-	return dureBackendRefused(error, "backend_transport_generation_mismatch");
+	return dureBackendRefused(error, REPLACED_CODE);
+}
+
+/** Why a failed request never got to run on its backend. */
+export type DureBackendReachFailure = "unreachable" | "replaced" | "outdated";
+
+/** Reads `error`'s transport code, which a request made of several calls (a
+ * Run) keeps on an error of its own. Undefined for every other failure: the
+ * backend was reached. */
+export function dureBackendReachFailure(
+	error: unknown,
+): DureBackendReachFailure | undefined {
+	const code = record(error)?.code;
+	if (typeof code !== "string") return undefined;
+	if (UNREACHABLE_CODES.includes(code)) return "unreachable";
+	if (code === REPLACED_CODE) return "replaced";
+	return CAPABILITY_MISSING_CODES.includes(code) ? "outdated" : undefined;
 }
 
 function token(value: unknown): value is string {

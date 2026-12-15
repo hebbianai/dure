@@ -55,6 +55,7 @@ const codeResults = {
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   MOBILE_RUST_RESULT: "RUN_MOBILE_RUST_CHECKS",
   WINDOWS_RESULT: "RUN_WINDOWS_CHECKS",
+  SAMPLER_RESULT: "RUN_SAMPLER_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
@@ -128,6 +129,7 @@ function results(
     sharedProtocol = runCodeChecks,
     mobileRust = runCodeChecks,
     windows = desktop,
+    sampler = runCodeChecks,
     macosInQueue = false,
     linuxLints = runCodeChecks,
   } = {},
@@ -140,6 +142,7 @@ function results(
     RUN_SHARED_PROTOCOL_CHECKS: sharedProtocol,
     RUN_MOBILE_RUST_CHECKS: mobileRust,
     RUN_WINDOWS_CHECKS: windows,
+    RUN_SAMPLER_CHECKS: sampler,
     RUN_HMUX_CHECKS: hmux,
     RUN_APP_CHECKS: app,
     RUN_DESKTOP_CHECKS: desktop,
@@ -769,10 +772,13 @@ describe("public CI workflow wiring", () => {
     const macosTurn = job["runs-on"].startsWith("macos-") ? ["macos-turn"] : [];
     expect([job.needs].flat()).toEqual(["plan", ...macosTurn]);
     expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true' }}`);
-    // The desktop job checks its stand-in and keeps a cache after the gate; the others end with it.
+    // The desktop job checks its stand-in, keeps a cache and tests the process
+    // sampler on macOS after the gate; the others end with it.
     const gateAt = job.steps.findIndex((step) => step.run === `pnpm ${gate}`);
     expect(job.steps.slice(gateAt + 1).map((step) => step.name)).toEqual(
-      name === "desktop" ? ["Check that no check ran the stand-in", "Keep the Hmux runtime build's dependencies"] : [],
+      name === "desktop"
+        ? ["Check that no check ran the stand-in", "Keep the Hmux runtime build's dependencies", "Test and lint the process sampler on macOS"]
+        : [],
     );
     expect(packageScripts[gate]).toBeTypeOf("string");
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
@@ -905,6 +911,37 @@ describe("public CI workflow wiring", () => {
     for (const folder of Object.keys(windowsBundle.resources)) {
       expect(tracked.split("\n").some((file) => file.startsWith(`src-tauri/${folder}`)), folder).toBe(true);
     }
+  });
+
+  it("checks the process sampler on Linux with its gate's commands, and tests it on macOS in the desktop checks", () => {
+    const job = workflow.jobs.sampler;
+    expect([job.needs].flat()).toEqual(["plan"]);
+    expect(job.if).toBe("${{ needs.plan.outputs.run_sampler_checks == 'true' }}");
+    expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04"]);
+    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(job.steps.map((step) => step.run).filter(Boolean)).toEqual([
+      "rustup show active-toolchain",
+      "node scripts/ci-prepare-pnpm.mjs",
+      "pnpm sampler:verify",
+    ]);
+    // The gate a contributor runs: formatting, tests, then lints.
+    expect(packageScripts["verify:push:sampler"]).toBe("pnpm sampler:verify");
+    expect(packageScripts["sampler:verify"]).toBe("pnpm sampler:fmt && pnpm sampler:test && pnpm sampler:clippy");
+    // It keeps no Rust cache, so no push to main has to refill one.
+    expect(job.steps.some((step) => step.uses?.startsWith("Swatinem/rust-cache@"))).toBe(false);
+    // It takes no Mac. Its macOS tests are a step of the desktop checks, which
+    // the plan selects for every change that selects the sampler.
+    expect(HOSTED_MACOS_JOBS).not.toContain("runSamplerChecks");
+    expect(RUST_JOB_SCOPES.runDesktopChecks).toEqual(expect.arrayContaining(RUST_JOB_SCOPES.runSamplerChecks));
+    const desktop = workflow.jobs.desktop;
+    expect(desktop["runs-on"]).toBe("macos-15");
+    const macos = desktop.steps.filter((step) => step.run === "pnpm sampler:test && pnpm sampler:clippy");
+    expect(macos).toHaveLength(1);
+    for (const [selected, runs] of [["true", true], ["false", false], ["", false]]) {
+      const context = { needs: { plan: { outputs: { run_sampler_checks: selected } } } };
+      expect(evaluateExpression(macos[0].if, context), selected).toBe(runs);
+    }
+    expect(workflow.jobs.plan.outputs.run_sampler_checks).toBe("${{ steps.plan.outputs.run_sampler_checks }}");
   });
 
   const LINUX_LINTS = "sh scripts/ci-rust-linux-lints.sh";
@@ -1308,12 +1345,14 @@ describe("public CI required result", () => {
   });
 
   it("accepts a pull request that leaves its macOS checks to the merge queue, and nothing less", () => {
-    // The Windows compile check takes no Mac, so it stays on the pull request.
-    const left = { hmux: false, desktop: false, windows: true, macosInQueue: true };
+    // The Windows compile check and the sampler checks take no Mac, so they
+    // stay on the pull request.
+    const left = { hmux: false, desktop: false, windows: true, sampler: true, macosInQueue: true };
     expect(runRequiredCheck(results(true, left)).status).toBe(0);
     expect(runRequiredCheck({ ...results(true, left), SHARED_PROTOCOL_RESULT: "skipped" }).status).toBe(1);
     expect(runRequiredCheck({ ...results(true, left), MOBILE_RUST_RESULT: "skipped" }).status).toBe(1);
     expect(runRequiredCheck({ ...results(true, left), WINDOWS_RESULT: "skipped" }).status).toBe(1);
+    expect(runRequiredCheck({ ...results(true, left), SAMPLER_RESULT: "skipped" }).status).toBe(1);
     expect(runRequiredCheck({ ...results(true, left), MACOS_IN_QUEUE_RESULT: "failure" }).status).toBe(1);
   });
 
@@ -1326,6 +1365,7 @@ describe("public CI required result", () => {
       sharedProtocol: false,
       mobileRust: false,
       windows: false,
+      sampler: false,
     };
     for (const selected of [null, ...Object.keys(none)]) {
       const plan = selected ? { ...none, [selected]: true } : none;
@@ -1340,6 +1380,7 @@ describe("public CI required result", () => {
         "SHARED_PROTOCOL_RESULT",
         "MOBILE_RUST_RESULT",
         "WINDOWS_RESULT",
+        "SAMPLER_RESULT",
         "MACOS_TURN_RESULT",
         "LINUX_LINTS_RESULT",
       ]) {
@@ -1521,10 +1562,20 @@ describe("public CI change planning", () => {
           "runSharedProtocolChecks",
           "runMobileRustChecks",
           "runWindowsChecks",
+          "runSamplerChecks",
         ]) {
           expect(here[key], `${path}: ${key}`).toBe(queue[key]);
         }
       }
+      // The sampler checks take no Mac and stay on the pull request; the desktop
+      // checks, which also test the sampler on macOS, wait for the queue.
+      const sampler = "crates/hebbian-process-sampler/src/client.rs";
+      expect(plan([sampler])).toMatchObject({
+        runSamplerChecks: true, runDesktopChecks: false, runMacosTurn: false, macosInQueue: true,
+      });
+      expect(plan([sampler], { eventName: "merge_group" })).toMatchObject({
+        runSamplerChecks: true, runDesktopChecks: true, runMacosTurn: true, macosInQueue: false,
+      });
       // The Windows compile check takes no Mac: a change to the desktop's code
       // runs it on the pull request, where the desktop checks wait for the queue.
       expect(plan(["src-tauri/src/windows.rs"])).toMatchObject({
@@ -1658,6 +1709,37 @@ describe("public CI change planning", () => {
       const plan = planPublicCi({ ...fixture, head, eventName });
       expect(plan, eventName).toMatchObject({ runCodeChecks: true, runMobileRustChecks: mobileRust });
       if (mobileRust) expect(plan.runMacosTurn, eventName).toBe(true);
+    }
+  });
+
+  it.each([
+    // The sampler's workspace and the executable vector its tests read.
+    ["crates/hebbian-process-sampler/src/client.rs", true],
+    ["crates/hebbian-process-sampler/Cargo.lock", true],
+    ["crates/hebbian-process-sampler/agent-provider/src/lib.rs", true],
+    // The one sampler path that no build of the desktop app reads.
+    ["crates/hebbian-process-sampler/testdata/agent-executables-v1.json", true],
+    // A crate it links no more.
+    ["crates/hebbian-bounded-process/src/lib.rs", false],
+    // The shared inputs that select every job.
+    ["rust-toolchain.toml", true],
+    [".cargo/config.toml", true],
+    [".github/workflows/public-repository.yml", true],
+    ["unrecognized/input.bin", true],
+    // Code that links the sampler, which its tests don't build.
+    ["hmux/crates/hmux-host/src/lib.rs", false],
+    ["crates/dure-app/src/lib.rs", false],
+    ["src-tauri/src/lib.rs", false],
+    ["mobile/src-tauri/src/lib.rs", false],
+    ["src/app.ts", false],
+  ])("for %s selects the sampler checks, and the desktop checks that test it on macOS: %s", (path, sampler) => {
+    const fixture = repositoryFixture();
+    fixture.write(path);
+    const head = fixture.commit();
+    for (const eventName of ["merge_group", "push"]) {
+      const plan = planPublicCi({ ...fixture, head, eventName });
+      expect(plan, eventName).toMatchObject({ runCodeChecks: true, runSamplerChecks: sampler });
+      if (sampler) expect(plan, eventName).toMatchObject({ runDesktopChecks: true, runMacosTurn: true });
     }
   });
 
@@ -1814,8 +1896,8 @@ describe("public CI change planning", () => {
     expect(JSON.parse(stdout).runCodeChecks).toBe(false);
     expect(readFileSync(output, "utf8")).toBe(
       "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_desktop_checks=false\nrun_relay_checks=false\n" +
-        "run_shared_protocol_checks=false\nrun_mobile_rust_checks=false\nrun_windows_checks=false\nrun_macos_turn=false\n" +
-        "macos_in_queue=false\n" +
+        "run_shared_protocol_checks=false\nrun_mobile_rust_checks=false\nrun_windows_checks=false\nrun_sampler_checks=false\n" +
+        "run_macos_turn=false\nmacos_in_queue=false\n" +
         "run_linux_lints=false\n" +
         `comparison_base=${fixture.base}\n`,
     );
@@ -2114,6 +2196,12 @@ describe("Rust job inputs", () => {
     expect(crates.runAppChecks).toContain("hmux/crates/hmux-local-platform");
     expect(crates.runDesktopChecks).toContain("crates/dure-hub-client");
     expect(crates.runRelayChecks).toContain("crates/dure-hub-protocol");
+    expect(crates.runSamplerChecks).toContain("crates/hebbian-process-sampler/agent-provider");
+    expect(crates.runSamplerChecks).not.toContain("crates/hebbian-bounded-process");
+    // The desktop job's macOS step builds the sampler's workspace with its tests.
+    expect(rustJobs.find(({ key }) => key === "runDesktopChecks").manifests).toContain(
+      "crates/hebbian-process-sampler/Cargo.toml",
+    );
   });
 
   it("runs the shared protocol job for every file its crates open while they run, too", () => {

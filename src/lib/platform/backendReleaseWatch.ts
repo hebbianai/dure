@@ -61,11 +61,17 @@ const ANSWERED_RECHECK_MS = 5 * 60_000;
 const answered = ({ state }: DureBackendReleaseObservation) =>
 	state === "reported" || state === "unreported";
 
-/** Returns the check: every configured backend, in catalog order, with what
- * it answered. Overlapping calls share one pass. */
+/** Every configured backend, in catalog order, with what it answered. With
+ * `anew`, each is asked whatever it answered before. */
+export type BackendReleaseCheck = (
+	anew?: boolean,
+) => Promise<readonly ObservedBackend[]>;
+
+/** Returns the check. Overlapping calls share one pass; one that asks anew
+ * makes its own after the pass under way, which may hold the old answer. */
 export function createBackendReleaseTracker(
 	runtime: BackendReleaseRuntime = nativeRuntime,
-): () => Promise<readonly ObservedBackend[]> {
+): BackendReleaseCheck {
 	const observed = new Map<string, Observed>();
 	let pass: Promise<readonly ObservedBackend[]> | undefined;
 
@@ -117,10 +123,21 @@ export function createBackendReleaseTracker(
 		return Promise.all(profiles.map(observe));
 	}
 
-	return () => {
-		pass ??= check().finally(() => {
-			pass = undefined;
+	function begin(work: () => Promise<readonly ObservedBackend[]>) {
+		const begun = work().finally(() => {
+			if (pass === begun) pass = undefined;
 		});
-		return pass;
+		pass = begun;
+		return begun;
+	}
+
+	return (anew = false) => {
+		const underWay = pass;
+		if (!anew) return underWay ?? begin(check);
+		return begin(async () => {
+			await underWay;
+			observed.clear();
+			return check();
+		});
 	};
 }
