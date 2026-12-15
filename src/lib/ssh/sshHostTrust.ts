@@ -14,6 +14,7 @@ import {
 	sshHostTrustedKeys,
 } from "@/lib/ipc";
 import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
+import { bringSshKeyCardForward } from "@/lib/ssh/sshKeyCardState";
 import type { SshHostConfig } from "@/types";
 
 /** A question about `host`'s key: where it is and how it is reached. Nothing
@@ -126,4 +127,23 @@ export async function sshHostKeyCheckOf(
 					},
 				};
 	}
+}
+
+/** What checking a refused Host's key for a card came to: its card waits in
+ *  front, the key is trusted already, the person declined it, or something
+ *  on file now says otherwise, or the key couldn't be read. */
+export type SshKeyCardOffer = "waiting" | "trusted" | "declined" | "otherwise" | "unread";
+
+/** Checks `host`'s key, which a connection refused as unknown, so that it
+ *  waits for the person on the corner's card, and brings that card to the
+ *  front. Nothing logs in to the Host. */
+export async function askOnSshKeyCard(host: SshHostConfig): Promise<SshKeyCardOffer> {
+	const check = await sshHostKeyCheckOf(host);
+	if (check?.state === "known") return "trusted";
+	if (check?.state !== "unknown") return check?.state === "changed" ? "otherwise" : "unread";
+	if (check.ask?.state === "waiting" && check.fingerprint) {
+		bringSshKeyCardForward({ hostId: host.id, fingerprint: check.fingerprint });
+		return "waiting";
+	}
+	return check.ask?.state === "declined" ? "declined" : "otherwise";
 }

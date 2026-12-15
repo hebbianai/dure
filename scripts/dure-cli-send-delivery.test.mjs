@@ -3,6 +3,7 @@ import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { recordedSendDelivery, sendTargetDelivery } from "../cli/lib/send-delivery.mjs";
 import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport-error.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { requireSendBackend } from "../cli/lib/send-backend-refusal.mjs";
 
@@ -268,5 +269,73 @@ describe("reading a target's send delivery from its Run records", () => {
       backend: { profile: { id: "local" }, transportOptions: {} } }))
       .rejects.toMatchObject({ code: "dure_send_delivery_unreadable", message: expect.stringContaining("pages") });
     expect(page).toBe(4);
+  });
+});
+
+/** The backend's own refusal of a request, as the transport reports it. */
+const refusal = (code) => new BackendTransportError("backend_transport_remote_error",
+  { details: { code, disposition: "retry_same" } });
+
+/** A backend that refuses the first `refused` requests with `code`, then
+ * answers as backend() does, and records the pauses between tries. */
+function refusingBackend(code, refused, options) {
+  const f = backend(options);
+  let calls = 0;
+  const pauses = [];
+  return {
+    ...f, pauses, pause: async (ms) => { pauses.push(ms); },
+    requestBackend: async (profile, request) => {
+      calls += 1;
+      if (calls <= refused) {
+        f.requests.push(request);
+        throw refusal(code);
+      }
+      return f.requestBackend(profile, request);
+    },
+  };
+}
+
+describe("reading a target's send delivery while its backend is busy", () => {
+  it.each(["recovering", "backend_busy"])("asks again after the backend refused the read (%s)", async (code) => {
+    const f = refusingBackend(code, 2, { runs: [run({ sendDelivery: "inbox" })] });
+    expect(await sendTargetDelivery({ target: agent, ...f })).toBe("inbox");
+    expect(f.requests.map((request) => request.operation)).toEqual(Array(3).fill("agent_spawn.list"));
+    expect(f.pauses).toEqual([250, 1_000]);
+  });
+
+  it("reads an exact Session's Agents again with its Runs", async () => {
+    const f = refusingBackend("backend_busy", 1, { runs: [run({ sendDelivery: "inbox" })] });
+    expect(await sendTargetDelivery({ target: "session-9", ...f })).toBe("inbox");
+    expect(f.requests.map((request) => request.operation)).toEqual([
+      "agent_runtime.native_session.resolve.v1", "agent_runtime.native_session.resolve.v1", "agent_spawn.list"]);
+  });
+
+  it("names the backend's refusal once its tries run out", async () => {
+    const f = refusingBackend("recovering", Infinity);
+    await expect(sendTargetDelivery({ target: agent, ...f })).rejects.toMatchObject({
+      code: "dure_send_delivery_unreadable", message: "its backend refused the read (recovering)",
+      cause: { details: { code: "recovering", disposition: "retry_same" } },
+    });
+    expect(f.requests).toHaveLength(4);
+    expect(f.pauses).toEqual([250, 1_000, 3_000]);
+  });
+
+  it("does not ask again after a refusal that waiting does not change", async () => {
+    const f = refusingBackend("agent_spawn_list_request_invalid", Infinity);
+    await expect(sendTargetDelivery({ target: agent, ...f })).rejects.toMatchObject({
+      message: "its backend refused the read (agent_spawn_list_request_invalid)" });
+    expect(f.requests).toHaveLength(1);
+    expect(f.pauses).toEqual([]);
+  });
+
+  it("sends terminal input once after a refused read, without a tracked copy", async () => {
+    quiet();
+    const f = refusingBackend("backend_busy", 1);
+    const c = collaborators({ sendDelivery: (target) => sendTargetDelivery({ target, ...f }) });
+    await runSendCommand(["worker", "--json", "report ready"], c);
+    expect(c.failures).toEqual([]);
+    expect(c.send).toHaveBeenCalledTimes(1);
+    expect(c.send.mock.calls[0][2]).toBe("[dure send · unregistered] report ready");
+    expect(c.sendTracked).not.toHaveBeenCalled();
   });
 });

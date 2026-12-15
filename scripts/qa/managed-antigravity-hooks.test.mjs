@@ -54,6 +54,21 @@ test("the plugin agy loads stays inert outside a launch Dure made and is never s
   assert.equal(fs.readFileSync(path.join(plugin, "hooks.json"), "utf8"), "user modified");
 });
 
+test("on a Dure account the plugin goes into the account's agy folder, never the person's own", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-agy-account-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const home = path.join(root, "home");
+  fs.mkdirSync(home, { mode: 0o700 });
+  const control = path.join(root, "control");
+  fs.mkdirSync(control, { mode: 0o700 });
+  const folder = path.join(root, "accounts/antigravity-work/.gemini");
+  prepareAntigravityPlugin(control, { HOME: home }, folder);
+  assert.deepEqual(fs.readdirSync(path.join(folder, "config/plugins/dure-lifecycle-v1")).sort(),
+    ["hooks.json", "plugin.json"]);
+  assert.equal(fs.existsSync(path.join(home, ".gemini")), false);
+  assert.throws(() => prepareAntigravityPlugin(control, { HOME: home }, "accounts/relative"), /absolute/u);
+});
+
 test("a turn works from its first model call and ends at a fully idle stop", () => {
   for (const name of ["PreInvocation", "PostToolUse"]) {
     const { report } = normalizeAntigravityReport(event(name), fence);

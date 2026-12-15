@@ -1,0 +1,13 @@
+// The Apple team and App ID the phone app is signed for; Dure's own unless
+// Signing.local.xcconfig beside this file names others. Git ignores that file:
+//
+//     DURE_DEVELOPMENT_TEAM = <your team ID>
+//     DURE_BUNDLE_IDENTIFIER = <an App ID of yours, such as com.example.dure>
+//
+// The notification service extension and the App Group follow these values.
+// Tauri signs the app itself, so run `pnpm --dir mobile ios:own-team` instead
+// of `tauri ios` to give it the same ones.
+DURE_DEVELOPMENT_TEAM = 8L5WFHS4F9
+DURE_BUNDLE_IDENTIFIER = dev.hebbian.ide.mobile
+#include? "Signing.local.xcconfig"
+DURE_APP_GROUP = group.$(DURE_BUNDLE_IDENTIFIER)

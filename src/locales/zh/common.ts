@@ -69,6 +69,7 @@ export const common: Record<string, string> = {
 	"common.location": "位置",
 	"common.login": "登录",
 	"common.loginWithName": "登录 · {name}",
+	"common.removeWithName": "移除 · {name}",
 	"common.name": "名称",
 	"common.newConversation": "新对话",
 	"common.newDesktop": "新建桌面",

@@ -74,6 +74,68 @@ describe("the card that asks about a server's key", () => {
 		expect(described?.textContent).toBe(t("ssh.keyAsk.effect"));
 	});
 
+	it("names the Agent that asked, once the CLI said so and the app lists it", async () => {
+		const { useStore } = await import("@/store");
+		const { forgetSshKeyCardState, noteSshKeyAsker } = await import("@/lib/ssh/sshKeyCardState");
+		const agents = useStore.getState().agents;
+		const asker = { ...(agents[0] ?? {}), id: "agent-asker", name: "builder", sessionId: "session-asker" };
+		useStore.setState({ agents: [...agents, asker as (typeof agents)[number]] });
+		render(<SshKeyAskCard ask={ask()} host={host} more={0} />);
+		const said = t("ssh.keyAsk.askedBy", { name: "builder" });
+		expect(screen.queryByText(said)).toBeNull();
+		// The asker can come after the card: the check answers after it asks.
+		act(() => noteSshKeyAsker(ask(), "agent-asker"));
+		expect(screen.getByText(said)).toBeTruthy();
+		// After the Host and its key, as context.
+		const text = screen.getByRole("region").textContent ?? "";
+		expect(text.indexOf(said)).toBeGreaterThan(text.indexOf(ask().fingerprint));
+		cleanup();
+		// The same key asked again later is a card of its own, which names
+		// nobody.
+		render(<SshKeyAskCard ask={ask({ since: "2026-12-15T05:00:00Z" })} host={host} more={0} />);
+		expect(screen.queryByText(said)).toBeNull();
+		cleanup();
+		// Another key of the Host names nobody; nor does an Agent the app no
+		// longer lists.
+		act(() => noteSshKeyAsker(ask({ fingerprint: `SHA256:${"b".repeat(43)}` }), "agent-asker"));
+		render(<SshKeyAskCard ask={ask()} host={host} more={0} />);
+		expect(screen.getByText(said)).toBeTruthy();
+		act(() => useStore.setState({ agents }));
+		expect(screen.queryByText(said)).toBeNull();
+		act(() => forgetSshKeyCardState());
+	});
+
+	it("answers the same whoever asked: the asker changes no button, default or hold", async () => {
+		const { useStore } = await import("@/store");
+		const { forgetSshKeyCardState, noteSshKeyAsker } = await import("@/lib/ssh/sshKeyCardState");
+		const agents = useStore.getState().agents;
+		const asker = { ...(agents[0] ?? {}), id: "agent-asker", name: "builder", sessionId: "session-asker" };
+		const buttons = () =>
+			screen.getAllByRole("button").map((button) => ({
+				name: button.textContent,
+				variant: button.getAttribute("data-variant"),
+				disabled: (button as HTMLButtonElement).disabled,
+				focused: button === document.activeElement,
+			}));
+		for (const shown of [ask(), ask({ replaces: [`SHA256:${"r".repeat(43)}`] })]) {
+			render(<SshKeyAskCard ask={shown} host={host} more={1} />);
+			const unnamed = buttons();
+			cleanup();
+			useStore.setState({ agents: [...agents, asker as (typeof agents)[number]] });
+			noteSshKeyAsker(shown, "agent-asker");
+			render(<SshKeyAskCard ask={shown} host={host} more={1} />);
+			expect(screen.getByText(t("ssh.keyAsk.askedBy", { name: "builder" }))).toBeTruthy();
+			expect(buttons()).toEqual(unnamed);
+			// The hold stands as for any card: an early press answers nothing.
+			press(accept());
+			press(decline());
+			expect(answers.answer).not.toHaveBeenCalled();
+			cleanup();
+			useStore.setState({ agents });
+			forgetSshKeyCardState();
+		}
+	});
+
 	it("answers nothing for a press that began in its first moments", async () => {
 		render(<SshKeyAskCard ask={ask()} host={host} more={0} />);
 		press(accept());

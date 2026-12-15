@@ -3,7 +3,9 @@
  * person's consent that agents on the backend a profile reaches may leave
  * messages for agents on this computer. This computer's backend keeps the
  * consent (`client_link.v1`), and while it holds keeps a link to that
- * backend that reads the messages left there. Nothing delivers them yet.
+ * backend that reads the messages left there and delivers each into the
+ * inbox of the agent it names, as untrusted text that answers and approves
+ * nothing.
  *
  * The backend asks the person itself. On macOS it always shows the system's
  * prompt (Touch ID or the account password), naming the server, the agents
@@ -32,11 +34,17 @@ dure profiles messages <ID> off                 Withdraw it
 
 Records your consent that agents on the backend profile <ID> reaches may leave
 messages for agents on this computer: by default only for the agents this
-computer introduced to that backend, with --scope any for any of yours. This
-computer's backend keeps the consent, and it holds only while the profile
-points at the same host, port and user and pins the same host key. While it
-holds, this computer's backend reads the messages left for it there, but
-nothing delivers them yet, so no message arrives because of it.
+computer introduced to that backend (one that started a Run there with dure
+run), with --scope any for any of yours. This computer's backend keeps the
+consent, and it holds only while the profile points at the same host, port and
+user and pins the same host key. While it holds, this computer's backend reads
+the messages left for it there and puts each in the inbox of the agent it
+names, as untrusted text from that backend's agent: it answers and approves
+nothing. A Chat agent gets one only in a turn of its own, once no question or
+approval waits for an answer. That backend may deliver 20 messages at once,
+then one every 5 seconds and 500 a day; each of your agents gets at most 6 a
+minute and 30 an hour from it. Withdrawing consent takes back the messages that
+still wait to start a Chat agent's turn.
 On a Mac, this computer's backend asks you itself, at the system's prompt
 (Touch ID or your password), naming the server's host, port and user, which of
 your agents it opens up, and a code this command shows you once the prompt is
@@ -163,7 +171,7 @@ function reachOf(scope) {
   return scope === "any" ? "any of your agents" : "the agents this computer introduced to it";
 }
 
-const NOTHING_DELIVERS = "Nothing delivers that backend's messages yet.";
+const DELIVERED_AS = "Its messages reach the agents they name as untrusted text, which answers and approves nothing.";
 
 /** What a consent's link is doing, in this computer's words. */
 const LINK_FAILURES = {
@@ -188,8 +196,14 @@ function describeLink(link) {
   if (link.phase !== "reading" || link.lastReadAtMs === null || link.lastReadAtMs === undefined) {
     return "Linking to that backend.";
   }
-  return `Linked: last read ${new Date(link.lastReadAtMs).toISOString()}; ${link.readUndelivered} ` +
-    `message${link.readUndelivered === 1 ? "" : "s"} read there since the link began.`;
+  return `Linked: last read ${new Date(link.lastReadAtMs).toISOString()}; since the link began, ` +
+    `${count(link.delivered, "message")} delivered, ${count(link.notDelivered, "message")} not ` +
+    `(no agent it names here that this consent opens up), ${count(link.held, "waiting")}.`;
+}
+
+function count(n, noun) {
+  const number = Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  return noun === "waiting" ? `${number} waiting` : `${number} ${noun}${number === 1 ? "" : "s"}`;
 }
 
 function describe(profileId, entry, keyUsable) {
@@ -202,7 +216,7 @@ function describe(profileId, entry, keyUsable) {
       "consent only at its prompt, or it wasn't sealed by this computer's backend";
   return holds
     ? `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)}, given at ${given}. ` +
-      `${describeLink(entry.link)} ${NOTHING_DELIVERS}\n`
+      `${describeLink(entry.link)} ${DELIVERED_AS}\n`
     : `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)} was given at ${given}, but no ` +
       `longer holds: ${why}. Give it again with dure profiles messages ${profileId} on.\n`;
 }
@@ -273,7 +287,7 @@ export async function runProfileMessages(rest, {
     body.typedHost = await typedHost(profileId, reach, { profiles, environment, isTty, readLine });
     recorded = await call(backend, request, "client_link.consent.put", body);
   }
-  stdout(`Consent to messages from agents on ${profileId} for ${reach} is recorded. ${NOTHING_DELIVERS}\n` +
+  stdout(`Consent to messages from agents on ${profileId} for ${reach} is recorded. ${DELIVERED_AS}\n` +
     (recorded?.othersDropped ? "Your other consents were dropped; give them again.\n" : ""));
   return 0;
 }

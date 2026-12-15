@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   sshSecretSet: vi.fn(),
   openTerminalPanel: vi.fn(),
   routeCheck: vi.fn(),
+  remotePortsSupported: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -44,6 +45,11 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   sshSecretSet: mocks.sshSecretSet,
 }));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({ openTerminalPanel: mocks.openTerminalPanel }));
+vi.mock("@/lib/ipc/remotePorts", async (original) => ({
+  ...(await original<typeof import("@/lib/ipc/remotePorts")>()),
+  remotePortsSupported: mocks.remotePortsSupported,
+  remotePortForwards: async () => [],
+}));
 vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
   ...(await original<typeof import("@/lib/ssh/sshConfigAliasRoute")>()),
   resolveSshConfigAlias: mocks.routeCheck,
@@ -153,6 +159,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     mocks.sshCredentialClaimStage.mockResolvedValue(undefined);
     mocks.sshSecretSet.mockResolvedValue(undefined);
     mocks.routeCheck.mockResolvedValue(undefined);
+    mocks.remotePortsSupported.mockResolvedValue(false);
     await durableAppStorage.flush();
     localStorage.clear();
     useStore.setState({
@@ -317,8 +324,8 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
 
     const row = (address: string) =>
       document.querySelector<HTMLElement>(`[data-ssh-host="${address}"]`)!;
-    // A waiting key is answered on the corner's card, not from the row.
-    await within(row("me@db.example.com:2222")).findByRole("img", { name: "응답을 기다리는 키" });
+    // A waiting key is answered on the corner's card; its mark brings the card forward.
+    await within(row("me@db.example.com:2222")).findByRole("button", { name: "응답을 기다리는 키" });
     expect(within(row("me@db.example.com:2222")).queryByRole("button", { name: "거절한 키" })).toBeNull();
 
     fireEvent.click(within(row("me@web.example.com:2222")).getByRole("button", { name: "거절한 키" }));
@@ -935,6 +942,35 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     fireEvent.drop(screen.getByText("등록된 호스트"), { dataTransfer });
 
     expect(useStore.getState().sshHosts).toEqual([]);
+  });
+
+  it("a registered Host's menu opens its Ports where the app forwards ports", async () => {
+    const host: SshHostConfig = {
+      id: "saved-host",
+      name: "Saved server",
+      host: "saved.example.com",
+      port: 22,
+      user: "me",
+      auth: "auto",
+    };
+    useStore.setState({ sshHosts: [host] });
+    const row = () =>
+      document.querySelector<HTMLElement>('[data-ssh-host="me@saved.example.com:22"]')!;
+
+    const { unmount } = render(<SshPane />);
+    await screen.findByText("~/.ssh/config");
+    fireEvent.contextMenu(row());
+    await screen.findByText("SSH 터미널 열기");
+    expect(screen.queryByText("포트…")).toBeNull();
+    unmount();
+
+    mocks.remotePortsSupported.mockResolvedValue(true);
+    render(<SshPane />);
+    await waitFor(() => expect(mocks.remotePortsSupported).toHaveBeenCalled());
+    fireEvent.contextMenu(row());
+    fireEvent.click(await screen.findByText("포트…"));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(screen.getByText("Saved server의 포트")).toBeTruthy();
   });
 
   it("우클릭 메뉴에서 터미널을 열지 않고 등록만 할 수 있다", async () => {

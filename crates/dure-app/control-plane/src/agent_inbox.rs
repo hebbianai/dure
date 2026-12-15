@@ -1,9 +1,11 @@
 //! Where a Message the backend writes reaches the Agent or Session that
 //! started a Run. A terminal Session receives one durable Message through the
 //! same path as `dure send --track` and is woken to read it. A Chat Agent
-//! receives the text as input in its conversation: a running turn takes it at
-//! the provider's next step, and otherwise it starts the next turn. A running
-//! turn is never interrupted.
+//! receives the text as input in its conversation. What Dure writes itself
+//! reaches a running turn at the provider's next step, and otherwise starts
+//! the next turn; text Dure didn't write, such as a remote backend's message
+//! (#1799), only starts a turn of its own once no turn runs and no question
+//! or approval waits. A running turn is never interrupted.
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
@@ -29,6 +31,29 @@ use crate::{
 /// Session exited while the Agent lives on. It may receive again, so the
 /// sender backs off and tries again.
 const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
+
+/// One Message the backend sends to an inbox.
+pub(crate) struct InboxMessage {
+    pub(crate) ids: InboxMessageIds,
+    pub(crate) title: String,
+    pub(crate) markdown: String,
+    /// Who it is from, as a Session inbox shows it, when not Dure itself:
+    /// words this backend chose, never the sender's own.
+    pub(crate) from: Option<String>,
+    pub(crate) hearing: Hearing,
+}
+
+/// When a conversation's agent hears a Message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Hearing {
+    /// At its next step: in the running turn, which the provider takes up at
+    /// its next tool step, or in the next turn. For what Dure writes itself.
+    NextStep,
+    /// Only in a turn of its own, once no turn runs and no question or
+    /// approval waits for an answer. For text Dure didn't write, which must
+    /// never answer one.
+    OwnTurn,
+}
 
 /// The IDs one Message takes in each kind of inbox.
 pub(crate) struct InboxMessageIds {
@@ -98,21 +123,27 @@ impl AgentInbox {
         }
     }
 
-    /// Sends one Message: `title` and `markdown` to a Session's inbox, or
-    /// `markdown` alone as a conversation's input.
+    /// Sends one Message: its title, body and sender to a Session's inbox,
+    /// or its body alone as a conversation's input, heard as it says. A
+    /// Session's Message is only ever in its inbox: the Session is woken
+    /// with Dure's own words, which its Host holds back while a question,
+    /// approval, dialog or unsent text is open.
     pub(crate) async fn deliver(
         self,
         state: &ServiceState,
-        ids: InboxMessageIds,
-        title: String,
-        markdown: String,
+        message: InboxMessage,
     ) -> Result<(), BackendDispatchError> {
         match self {
-            Self::Session(session) => {
-                open_message(state, session, ids.interaction_id, title, markdown).await
-            }
+            Self::Session(session) => open_message(state, session, message).await,
             Self::Conversation(binding) => {
-                deliver_input(state, &binding, ids.input_id, markdown).await
+                give_input(
+                    state,
+                    &binding,
+                    message.ids.input_id,
+                    message.markdown,
+                    message.hearing,
+                )
+                .await
             }
         }
     }
@@ -173,10 +204,17 @@ async fn current_session(
 async fn open_message(
     state: &ServiceState,
     session: WorkflowSessionGenerationV1,
-    interaction_id: String,
-    title: String,
-    description_markdown: String,
+    message: InboxMessage,
 ) -> Result<(), BackendDispatchError> {
+    let InboxMessage {
+        ids,
+        title,
+        markdown,
+        from,
+        ..
+    } = message;
+    let interaction_id = ids.interaction_id;
+    let sender = from.map(crate::message_sender::MessageSenderClaimV1::labelled);
     let context = exact_orchestration_context(state, &session).await?;
     let opened = open_exact_session_message(
         state,
@@ -187,10 +225,10 @@ async fn open_message(
             idempotency_key: interaction_id.clone(),
             interaction_id,
             title,
-            description_markdown,
+            description_markdown: markdown,
             opened_at_ms: now_ms()
                 .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-            sender: None,
+            sender,
         },
     )
     .await;
@@ -202,13 +240,16 @@ async fn open_message(
     }
 }
 
-/// Gives the conversation's agent one Message, which it hears at its next
-/// step ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`]).
-async fn deliver_input(
+/// Gives the conversation's agent one Message, heard at its next step
+/// ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`])
+/// or only in a turn of its own
+/// ([`crate::agent_conversation_api::AgentConversationApi::queue_input`]).
+async fn give_input(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     id: String,
     input: String,
+    hearing: Hearing,
 ) -> Result<(), BackendDispatchError> {
     let invalid = |_| BackendDispatchError::from("agent_inbox_input_invalid");
     let intent = AgentStartTurnIntentV1 {
@@ -221,11 +262,11 @@ async fn deliver_input(
         requested_at_ms: now_ms()
             .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
     };
-    state
-        .agent_conversations
-        .deliver_input(&intent)
-        .await
-        .map_err(|error| error.code().into())
+    let given = match hearing {
+        Hearing::NextStep => state.agent_conversations.deliver_input(&intent).await,
+        Hearing::OwnTurn => state.agent_conversations.queue_input(&intent).await,
+    };
+    given.map_err(|error| error.code().into())
 }
 
 /// A replay carries a new open time, so the same key is a conflict rather

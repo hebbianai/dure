@@ -1,0 +1,41 @@
+name: Dependency advisories of main
+
+# A new advisory against a shipped dependency fails the Dependency advisories
+# check of every code pull request, also of those that don't touch the
+# dependency. This audits main every night and keeps one issue open while that
+# fails, so it is fixed on main and not in each pull request.
+on:
+  schedule:
+    # 06:41 in Seoul, off the hour.
+    - cron: "41 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit main
+    if: github.event_name != 'schedule' || github.repository == 'hebbianai/dure'
+    uses: ./.github/workflows/dependency-advisories.yml
+
+  report:
+    name: Report a failed night
+    needs: audit
+    if: >-
+      ${{ always() && github.event_name == 'schedule' &&
+      github.repository == 'hebbianai/dure' && needs.audit.result != 'success' }}
+    # What the called workflow asks for, also at its top: GitHub refuses to start
+    # a run whose caller grants less.
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-failed-night.yml
+    with:
+      title: The nightly dependency audit of main failed
+      body: >-
+        The [nightly audit](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        of the shipped lockfiles on ${{ github.sha }} failed. Until main passes it, the Dependency advisories
+        check fails on every code pull request, also on those that don't touch the dependency. Update the
+        dependency on main, or record an exception with its reason in
+        .github/workflows/dependency-advisories.yml.

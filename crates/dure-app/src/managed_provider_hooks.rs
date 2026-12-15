@@ -37,6 +37,17 @@ pub fn managed_hook_integration_required_v1(provider: &str) -> bool {
     matches!(provider, "pi" | "gemini" | "qwen-code")
 }
 
+/// Whether a launch of `provider` must go through its managed launcher:
+/// one that needs its integration does, and so does one whose Dure accounts
+/// reach it only through the launcher (`provider_account_invocation_v1`). A
+/// launch of that one without the launcher would run on the person's own
+/// login, so it is refused, while its launcher still starts the provider
+/// when the extension it installs can't be.
+pub fn managed_hook_launcher_required_v1(provider: &str) -> bool {
+    managed_hook_integration_required_v1(provider)
+        || crate::provider_account_invocation_v1(provider).is_some()
+}
+
 /// The hooks' placeholder for the `hmux-runtime` they report through.
 const RUNTIME_PLACEHOLDER: &str = "\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"";
 
@@ -195,17 +206,26 @@ pub fn managed_hook_integration_v1(
     let (mut files, launcher, script) = match (provider, extension_launch) {
         (_, Some(launch)) => {
             let install = quote(&path(launch.extension.0));
+            // A launch on a Dure account moves onto the account's folder
+            // first, and the extension installs there.
+            let (account, install) = match crate::provider_account_invocation_v1(provider) {
+                Some(invocation) => (
+                    invocation.launcher_lines(),
+                    format!("{install} ${{provider_folder+\"$provider_folder\"}}"),
+                ),
+                None => (String::new(), install),
+            };
             // A provider that needs its integration stops when the extension
             // can't be installed; one whose integration only reports activity
             // starts without it, and the installer's refusal stays on screen.
             let script = if managed_hook_integration_required_v1(provider) {
                 format!(
-                    "#!/bin/sh\nset -eu\nhook=$(node {install})\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
+                    "#!/bin/sh\nset -eu\n{account}hook=$(node {install})\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
                     variable = launch.variable,
                 )
             } else {
                 format!(
-                    "#!/bin/sh\nset -u\nif hook=$(node {install}); then\n  export {variable}=\"$hook\"\nfi\nexec \"$@\"\n",
+                    "#!/bin/sh\nset -u\n{account}if hook=$(node {install}); then\n  export {variable}=\"$hook\"\nfi\nexec \"$@\"\n",
                     variable = launch.variable,
                 )
             };
@@ -376,6 +396,51 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn an_antigravity_account_launch_runs_on_its_folder_and_installs_the_plugin_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = crate::provider_account_invocation::ScratchDir::new();
+        let launcher = rendered("antigravity").files.pop().unwrap();
+        let script = directory.path().join(launcher.name);
+        std::fs::write(&script, &launcher.contents).unwrap();
+        let provider = directory.path().join("agy");
+        std::fs::write(
+            &provider,
+            "#!/bin/sh\nprintf '%s|' \"$@\" \"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-unset}\" \"${DURE_ANTIGRAVITY_HOOK_PATH:-none}\"\n",
+        )
+        .unwrap();
+        // The installer answers with the folder it was given.
+        let node = directory.path().join("bin");
+        std::fs::create_dir(&node).unwrap();
+        std::fs::write(node.join("node"), "#!/bin/sh\nprintf '%s' \"${2:-home}\"\n").unwrap();
+        for file in [&provider, &node.join("node")] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let run = |path: &Path, account: Option<&str>| {
+            let mut command = std::process::Command::new("/bin/sh");
+            command
+                .arg(&script)
+                .arg(&provider)
+                .args(["--model", "gemini-4-neon"])
+                .env_clear()
+                .env("PATH", path);
+            if let Some(account) = account {
+                command.env("DURE_ANTIGRAVITY_CONFIG_DIR", account);
+            }
+            String::from_utf8(command.output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(run(&node, None), "--model|gemini-4-neon|unset|home|");
+        assert_eq!(
+            run(&node, Some("/a b/antigravity-work")),
+            "--gemini_dir|/a b/antigravity-work/.gemini|--model|gemini-4-neon|1|/a b/antigravity-work/.gemini|"
+        );
+        // Without the plugin the account launch still runs on its folder.
+        assert_eq!(
+            run(directory.path(), Some("/a b/antigravity-work")),
+            "--gemini_dir|/a b/antigravity-work/.gemini|--model|gemini-4-neon|1|none|"
+        );
     }
 
     #[test]

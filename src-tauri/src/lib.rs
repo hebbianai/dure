@@ -116,6 +116,7 @@ mod remote_path;
 mod remote_provider_runtime;
 mod remote_github;
 mod remote_platform;
+mod remote_ports;
 mod secrets;
 mod ssh_credential_registry;
 mod session_credentials;
@@ -207,6 +208,8 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-key-asks-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
+    // A Host's own listening ports, and loopback forwards to them (#1944).
+    "ssh.port-forward-v1",
 ];
 
 #[derive(Clone, Serialize)]
@@ -661,6 +664,15 @@ fn prepare_local_managed_create_launch(
     let (credential_id, credential_generation, provider_state_environment) =
         match selected_provider_state_environment {
             Ok(environment) => (credential_id, credential_generation, environment),
+            // A provider that keeps an account's login in the account's folder
+            // would run on the person's own login instead: say why it can't
+            // start rather than resume there.
+            Err(error)
+                if (credential_id.is_some() || credential_directory.is_some())
+                    && dure_app::provider_account_invocation_v1(&provider_id).is_some() =>
+            {
+                return Err(error);
+            }
             Err(_error) if replace_current => {
                 eprintln!("managed exact Resume credential fallback: invalid_profile");
                 (
@@ -1852,6 +1864,39 @@ mod tests {
         assert!(launch.provider_state_environment.values().is_empty());
     }
 
+    /// An Antigravity account that can't be prepared never resumes on the
+    /// person's own login, which a launch without the account would use.
+    #[test]
+    fn an_antigravity_exact_resume_never_falls_back_to_the_person_s_own_login() {
+        for (credential_id, credential_directory) in [
+            (Some("acc-agy"), None),
+            (Some("acc-agy"), Some("/nonexistent/.dure/accounts/antigravity-work")),
+        ] {
+            let refused = prepare_local_managed_create_launch(
+                super::managed_create_resolution::ManagedCreateCommandPayload {
+                    replace_current: true,
+                    idempotency_key: "resume-agy-create".into(),
+                    session_id: "resume-agy-session".into(),
+                    workspace_id: "resume-workspace".into(),
+                    provider_id: "antigravity".into(),
+                    conversation_id: Some("549a466f-1b1a-4923-93fb-2d0ab52d9a51".into()),
+                    permission_mode: hmux_client::PermissionMode::Default,
+                    credential_id: credential_id.map(String::from),
+                    credential_directory: credential_directory.map(String::from),
+                    credential_generation: Some(9),
+                    cwd: "/tmp".into(),
+                    command: "agy".into(),
+                    initial_prompt: None,
+                    rows: 24,
+                    columns: 80,
+                    terminal_env: None,
+                    terminal_default_colors: Default::default(),
+                },
+            );
+            assert!(refused.is_err(), "{credential_directory:?}");
+        }
+    }
+
     #[test]
     fn initial_prompt_stays_separate_from_managed_command_preparation() {
         let payload = |command: &str| {
@@ -2140,6 +2185,7 @@ pub fn run() {
         .manage(mobile_pairing::PairingProcess::default())
         .manage(hub::commands::HubState::default())
         .manage(agent_notice::AgentNoticeLimiter::default())
+        .manage(remote_ports::RemotePortForwards::default())
         .manage(cli_request_broker.clone());
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -2339,6 +2385,10 @@ pub fn run() {
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,
             remote_hmux::remote_hmux_pane_depart_gracefully,
+            remote_ports::remote_ports_list,
+            remote_ports::remote_port_forwards,
+            remote_ports::remote_port_forward_open,
+            remote_ports::remote_port_forward_close,
             ssh_secret_set,
             ssh_secret_copy,
             ssh_credential_claim_stage,
