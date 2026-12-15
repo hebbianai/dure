@@ -86,7 +86,7 @@ import { CLIENT_COMMANDS_HELP } from "./lib/client-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./lib/profiles-commands-help.mjs";
 import { BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/server-help-sections.mjs";
 import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCommand } from "./lib/command-help.mjs";
-import { ORCH_COMMANDS, retiredMailboxCommand } from "./lib/orchestration-commands-help.mjs";
+import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
@@ -2957,8 +2957,8 @@ function nowMs() {
 /** `dure orchestration` (or `dure orch`) with the words after it. */
 async function cmdOrch(args) {
   const opts = parseOpts(args);
-  const retired = retiredMailboxCommand(opts.rest[0]);
-  if (retired !== undefined) fail(retired);
+  const mailbox = fileMailboxRefusal(opts.rest[0]);
+  if (mailbox !== undefined) fail(mailbox);
   const subcommand = groupSubcommand(ORCH_COMMANDS, opts.rest, ["events-canary", "invoke", "tool", "status", "health"]);
   if (subcommand === undefined) return;
   if (subcommand === "events-canary") {

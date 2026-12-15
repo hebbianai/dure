@@ -82,7 +82,7 @@ const RETIRED_MAILBOX_COMMANDS = new Set(["send", "inbox", "check", "ask", "task
 
 /** Why `dure orchestration <name>` is refused when `name` was a subcommand of
  * the file mailbox, retired with it; undefined for any other name. */
-export function retiredMailboxCommand(name) {
+export function fileMailboxRefusal(name) {
   if (!RETIRED_MAILBOX_COMMANDS.has(name)) return undefined;
   return (
     `orchestration subcommand '${name}' was retired with the file mailbox; it never reads or writes ~/.dure/orchestration.json.\n` +
