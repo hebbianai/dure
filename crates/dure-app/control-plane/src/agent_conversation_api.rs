@@ -304,7 +304,17 @@ pub(crate) enum InputState {
     SteerRefused,
 }
 
-/// Where input [`AgentConversationApi::deliver_input`] delivered is now:
+impl InputState {
+    fn of_queued(state: dure_app::AgentQueuedTurnStateV1) -> Self {
+        match state {
+            dure_app::AgentQueuedTurnStateV1::Queued => Self::Queued,
+            dure_app::AgentQueuedTurnStateV1::Dispatched => Self::Taken,
+            dure_app::AgentQueuedTurnStateV1::Canceled => Self::Canceled,
+        }
+    }
+}
+
+/// Where input [`AgentConversationApi::queue_unsteered`] queued is now:
 /// under its own ID, or under the second one it was queued under after its
 /// provider refused the steer.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -688,11 +698,7 @@ where
             .service
             .revise_queued_turn(interaction_session_id, client_message_id, input)
             .await?;
-        Ok(match receipt.state {
-            dure_app::AgentQueuedTurnStateV1::Queued => InputState::Queued,
-            dure_app::AgentQueuedTurnStateV1::Dispatched => InputState::Taken,
-            dure_app::AgentQueuedTurnStateV1::Canceled => InputState::Canceled,
-        })
+        Ok(InputState::of_queued(receipt.state))
     }
 
     async fn intent_state(
@@ -731,11 +737,9 @@ where
                 InputState::SteerRefused
             }
             Some(dure_app::AgentInputReceiptV1::Turn { .. }) => InputState::Taken,
-            Some(dure_app::AgentInputReceiptV1::Queued { receipt }) => match receipt.state {
-                dure_app::AgentQueuedTurnStateV1::Queued => InputState::Queued,
-                dure_app::AgentQueuedTurnStateV1::Dispatched => InputState::Taken,
-                dure_app::AgentQueuedTurnStateV1::Canceled => InputState::Canceled,
-            },
+            Some(dure_app::AgentInputReceiptV1::Queued { receipt }) => {
+                InputState::of_queued(receipt.state)
+            }
         })
     }
 

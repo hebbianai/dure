@@ -543,8 +543,10 @@ where
             .store
             .revise_queued_agent_turn(interaction_session_id, client_message_id, input)
             .await?;
+        // The revision is committed; a reader that misses the announcement
+        // reads the queue when anything else changes.
         if receipt.state == dure_app::AgentQueuedTurnStateV1::Queued
-            && let AgentTimelineReadV1::Page { page } = self
+            && let Ok(AgentTimelineReadV1::Page { page }) = self
                 .read(&AgentTimelineReadRequestV1 {
                     schema_version: 1,
                     interaction_session_id: interaction_session_id.clone(),
@@ -552,7 +554,7 @@ where
                     cursor: None,
                     limit: 1,
                 })
-                .await?
+                .await
         {
             self.publish_after_commit(
                 interaction_session_id.clone(),

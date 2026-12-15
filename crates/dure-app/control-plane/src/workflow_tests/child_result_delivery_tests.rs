@@ -1756,7 +1756,7 @@ async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queu
 }
 
 #[tokio::test]
-async fn a_waiting_notice_reaches_the_running_turn_at_its_next_step_once_the_lead_can_take_it() {
+async fn a_new_result_reaches_the_running_turn_while_the_ones_that_waited_keep_their_place() {
     let (_root, state, _launcher, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed; 3], Vec::new()).await;
     let lead = BusyLead::start(&state, &["work-5", "work-6", "work-7"]).await;
@@ -1781,8 +1781,11 @@ async fn a_waiting_notice_reaches_the_running_turn_at_its_next_step_once_the_lea
             .starts_with("2 runs need a look: work-5, work-6 finished a turn\n")
     );
 
-    // Its runtime is back while the turn still runs: the next change reaches
-    // that turn with every child's part, and nothing waits.
+    let notice = queue[0].clone();
+
+    // Its runtime is back while the turn still runs: the next result reaches
+    // that turn at its next step. The results that waited stay queued as
+    // they were, where stopping the turn can't drop them.
     state
         .agent_conversation_runtimes
         .register(binding, lead.provider.clone())
@@ -1793,8 +1796,32 @@ async fn a_waiting_notice_reaches_the_running_turn_at_its_next_step_once_the_lea
         .unwrap();
     let steered = lead.provider.steered();
     assert_eq!(steered.len(), 1);
-    assert!(steered[0].starts_with("3 runs need a look: work-5, work-6, work-7 finished a turn\n"));
-    assert!(lead.queue(&state).await.is_empty());
+    assert!(steered[0].starts_with("Your child Run **work-7** finished a turn"));
+    assert_eq!(lead.queue(&state).await, std::slice::from_ref(&notice));
+
+    // A newer outcome of a child that waits reaches the turn too, and leaves
+    // the notice that waits.
+    lead.report(
+        &state,
+        0,
+        "working",
+        ("approval_required", Some("approval-1")),
+        "1",
+    );
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let steered = lead.provider.steered();
+    assert_eq!(steered.len(), 2);
+    assert!(steered[1].starts_with("Your child Run **work-5** is waiting for an approval."));
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert_eq!(queue[0].0, notice.0);
+    assert!(
+        queue[0]
+            .1
+            .starts_with("Your child Run **work-6** finished a turn")
+    );
 
     child_result_delivery::tick(&state, &mut deliveries)
         .await
@@ -1802,8 +1829,9 @@ async fn a_waiting_notice_reaches_the_running_turn_at_its_next_step_once_the_lea
     child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
         .await
         .unwrap();
-    assert_eq!(lead.provider.steered().len(), 1);
+    assert_eq!(lead.provider.steered().len(), 2);
     assert!(lead.provider.inputs().is_empty());
+    assert_eq!(lead.queue(&state).await.len(), 1);
 }
 
 #[tokio::test]
@@ -2080,4 +2108,42 @@ async fn a_wait_that_ends_on_the_turn_its_parent_heard_leaves_the_notice() {
         .unwrap();
     assert!(lead.queue(&state).await.is_empty());
     assert_eq!(lead.provider.inputs().len(), 1);
+}
+
+#[tokio::test]
+async fn a_heard_dialog_that_closes_on_the_heard_turn_repeats_nothing_nor_after_a_restart() {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5"]).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    lead.open_dialog(&state, 0);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let steered = lead.provider.steered();
+    assert_eq!(steered.len(), 2, "{steered:#?}");
+    assert!(steered[1].starts_with("Your child Run **work-5** has a dialog open"));
+
+    // A restarted control plane, with the dialog still open, repeats nothing.
+    let mut restarted = ChildResultDeliveries::new(&state);
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut restarted)
+            .await
+            .unwrap();
+    }
+    assert_eq!(lead.provider.steered().len(), 2);
+
+    // The dialog closes on the turn the lead heard: nothing to tell.
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    for deliveries in [&mut deliveries, &mut restarted] {
+        child_result_delivery::tick(&state, deliveries)
+            .await
+            .unwrap();
+    }
+    assert_eq!(lead.provider.steered().len(), 2);
+    assert!(lead.queue(&state).await.is_empty());
 }

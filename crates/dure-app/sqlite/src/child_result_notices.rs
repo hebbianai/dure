@@ -60,8 +60,8 @@ impl SqliteDomainStore {
     }
 
     /// Replaces each child's part, together: a notice that changes changes
-    /// every part in it at once. A child's part moves with it to the
-    /// conversation its parent has now.
+    /// every part in it at once. A part written for another conversation
+    /// replaces the child's part in the one before.
     pub async fn put_child_result_notices(
         &self,
         notices: &[ChildResultNoticeV1],

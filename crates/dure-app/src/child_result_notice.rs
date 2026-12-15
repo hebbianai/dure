@@ -59,9 +59,7 @@ impl ChildResultNoticeV1 {
         }
         self.heard = Some(pending.marker);
     }
-}
 
-impl ChildResultNoticeV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         let invalid = |field, reason: &str| {
             Err(DomainStoreErrorV1::InvalidRecord {

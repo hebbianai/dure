@@ -33,7 +33,9 @@ impl ChildResultNotifyV1 {
     }
 }
 
-/// What a child did that its parent is told about.
+/// What a child did that its parent is told about. A Chat parent's notice
+/// records it ([`crate::ChildResultNoticeV1`]), so a new outcome needs a
+/// store schema that older backends don't open.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChildOutcomeV1 {
