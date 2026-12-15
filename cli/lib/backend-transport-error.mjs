@@ -56,6 +56,14 @@ export class BackendTransportError extends Error {
   }
 }
 
+/** The code of the backend's own refusal, when `error` is the backend
+ * answering a request with one; undefined for every other failure. */
+export function backendRefusalCode(error) {
+  return error instanceof BackendTransportError && error.code === "backend_transport_remote_error"
+    ? error.details?.code
+    : undefined;
+}
+
 /** A refusal over one capability names it, so text output says what JSON
  * output does. Besides a capability token, only what the CLI itself dialled
  * and how ssh ended are named, never ssh's own output. A next step the CLI
