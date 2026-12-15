@@ -6,12 +6,13 @@
 //! one filesystem operation; deleting each store in turn would expose a
 //! half-reset device when a later delete fails.
 //!
-//! The push key ([`crate::push_key`]) lives in a folder of its own, outside
-//! the configuration directory that may move into the App Group. The reset
-//! takes that folder the same way, right after, so "device keys will be
-//! deleted" stays true for it too. The tokens and keys the platform's
-//! credential store keeps ([`crate::credential_store`]) go once the
-//! configuration folder that named them has left its path.
+//! The push key's folder ([`crate::push_key`]) is a folder of its own,
+//! outside the configuration directory that may move into the App Group. The
+//! reset takes that folder the same way, right after, so "device keys will be
+//! deleted" stays true for the push key too. The tokens and keys the
+//! platform's credential store keeps ([`crate::credential_store`]), the push
+//! key among them, go once the configuration folder that named them has left
+//! its path; a push key whose folder went without it is never used again.
 
 use std::ffi::OsString;
 use std::fs;
@@ -304,7 +305,11 @@ mod tests {
             let _store = testing::use_store(credentials);
             reset(std::slice::from_ref(&root)).unwrap();
             assert!(!root.join("identities").exists());
-            assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+            // A clear marked for every kind.
+            assert_eq!(
+                fs::read_dir(&root).unwrap().count(),
+                CredentialKind::ALL.len()
+            );
 
             // The next run with a store clears it before anything is read.
             drop(_store);
