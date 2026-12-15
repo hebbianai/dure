@@ -45,8 +45,9 @@ mod tests {
     fn a_copy_holds_the_bytes_the_shared_vectors_name() {
         for case in shared()["copies"].as_array().unwrap() {
             let keys = case["keys"].as_array().unwrap();
+            let port = u16::try_from(case["port"].as_u64().unwrap()).unwrap();
             let copy = pinned_copy(
-                case["name"].as_str().unwrap(),
+                &crate::ssh_route::profile_known_hosts_name(case["host"].as_str().unwrap(), port),
                 keys.iter().map(|key| {
                     (
                         key["keyType"].as_str().unwrap(),

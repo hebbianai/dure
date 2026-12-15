@@ -10,9 +10,10 @@
 //!
 //! A key leaves the list once Dure trusts it again: a person accepts it, or
 //! a pin finds it trusted. Any copy that holds it then got it while Dure did
-//! not trust it, so the sweep before goes first. A key an older app accepted
-//! again leaves at the start sweep without one: copies an older CLI pinned
-//! since then hold it rightly.
+//! not trust it, so the sweep before goes first, and the key leaves the list
+//! only once that trust stands. A key an older app accepted again leaves at
+//! the start sweep without one: copies an older CLI pinned since then hold
+//! it rightly.
 //!
 //! Changed only under Dure's lock. It can't live in `key-record.json`, which
 //! older apps refuse with a field they don't know; this file's own reader
@@ -159,26 +160,40 @@ impl Locked<'_> {
         }
     }
 
-    /// Dure trusts the keys `fingerprints` again. Each listed one is swept
-    /// out of every copy first, since a copy holding it got it while Dure
-    /// did not trust it, then leaves the list.
-    pub(super) fn trust_again(&self, fingerprints: &BTreeSet<String>) -> Result<(), String> {
-        let Some(root) = self.keys.dir.parent() else {
-            return Ok(());
-        };
-        let Some(mut listed) = self.withdrawn() else {
-            return Ok(());
+    /// Before Dure trusts the keys `fingerprints` again: each listed one is
+    /// swept out of every copy, since a copy holding it got it while Dure did
+    /// not trust it. Answers the listed ones, which leave the list with
+    /// [`Self::unlist`] once that trust stands.
+    pub(super) fn sweep_before_trusting(
+        &self,
+        fingerprints: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, String> {
+        let (Some(root), Some(listed)) = (self.keys.dir.parent(), self.withdrawn()) else {
+            return Ok(BTreeSet::new());
         };
         let again: BTreeSet<String> = listed
             .fingerprints()
             .intersection(fingerprints)
             .cloned()
             .collect();
-        if again.is_empty() {
+        if !again.is_empty() {
+            profile_pins::take_out(root, &again)?;
+        }
+        Ok(again)
+    }
+
+    /// Takes the keys `fingerprints` off the list, now that Dure trusts them
+    /// again.
+    pub(super) fn unlist(&self, fingerprints: &BTreeSet<String>) -> Result<(), String> {
+        if fingerprints.is_empty() {
             return Ok(());
         }
-        profile_pins::take_out(root, &again)?;
-        listed.keys.retain(|key| !again.contains(&key.fingerprint));
+        let Some(mut listed) = self.withdrawn() else {
+            return Ok(());
+        };
+        listed
+            .keys
+            .retain(|key| !fingerprints.contains(&key.fingerprint));
         self.write_withdrawn(&listed)
     }
 }
@@ -196,8 +211,9 @@ impl DureKeys {
 
     /// Takes every listed key out of every copy, once the app starts. A key
     /// Dure's own known_hosts trusts again, which an older app accepted,
-    /// leaves the list instead.
-    pub(crate) fn sweep_withdrawn(&self) -> Result<(), String> {
+    /// leaves the list instead; where that file can't be read, every listed
+    /// key is swept and none leaves the list.
+    pub(super) fn sweep_withdrawn(&self) -> Result<(), String> {
         let Some(root) = self.dir.parent() else {
             return Ok(());
         };
@@ -208,17 +224,21 @@ impl DureKeys {
         let Some(mut listed) = locked.withdrawn() else {
             return Ok(());
         };
-        let trusted: BTreeSet<String> = self
-            .accepted_lines()?
-            .into_iter()
-            .map(|key| key.fingerprint)
-            .collect();
-        let before = listed.keys.len();
-        listed
-            .keys
-            .retain(|key| !trusted.contains(&key.fingerprint));
-        if listed.keys.len() != before {
-            locked.write_withdrawn(&listed)?;
+        match self.accepted_lines() {
+            Ok(lines) => {
+                let trusted: BTreeSet<String> =
+                    lines.into_iter().map(|key| key.fingerprint).collect();
+                let before = listed.keys.len();
+                listed
+                    .keys
+                    .retain(|key| !trusted.contains(&key.fingerprint));
+                if listed.keys.len() != before {
+                    locked.write_withdrawn(&listed)?;
+                }
+            }
+            Err(failure) => eprintln!(
+                "[ssh] Dure's known_hosts was not read, so every withdrawn key is swept: {failure}"
+            ),
         }
         profile_pins::take_out(root, &listed.fingerprints()).map(drop)
     }
@@ -268,6 +288,58 @@ mod tests {
         assert_eq!(listed(&keys), BTreeSet::from([taken_fingerprint]));
     }
 
+    /// The app's start sweeps before it seeds the record, which waits on
+    /// `ssh -G` for each Host; even where Dure's own known_hosts can't be
+    /// read, every listed key leaves every copy.
+    #[cfg(unix)]
+    #[test]
+    fn the_apps_start_sweeps_every_listed_key_out_of_every_copy() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let (taken, taken_fingerprint) = key(b"swept-at-start");
+        keys.lock()
+            .unwrap()
+            .list_withdrawn([(taken_fingerprint.as_str(), "ssh-ed25519")])
+            .unwrap();
+        write_copy(
+            root.path(),
+            "vm-1",
+            &format!("vm.example ssh-ed25519 {taken}\n"),
+        );
+
+        keys.make_record_at_start(None).unwrap();
+
+        assert_eq!(
+            profile_pins::pinned(root.path()),
+            vec![("vm-1".to_string(), BTreeSet::new())]
+        );
+
+        // Dure's own known_hosts can't be read: the key is swept all the
+        // same, and stays listed.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        write_copy(
+            root.path(),
+            "vm-2",
+            &format!("vm.example ssh-ed25519 {taken}\n"),
+        );
+        std::fs::write(keys.known_hosts(), "").unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(keys.known_hosts(), std::fs::Permissions::from_mode(mode))
+                .unwrap()
+        };
+        mode(0o000);
+        let swept = keys.sweep_withdrawn();
+        mode(0o600);
+        swept.unwrap();
+        assert!(profile_pins::pinned(root.path())
+            .iter()
+            .all(|(_, pinned)| pinned.is_empty()));
+        assert_eq!(listed(&keys), BTreeSet::from([taken_fingerprint]));
+    }
+
     #[test]
     fn a_key_leaves_the_list_once_trusted_again_after_a_sweep() {
         let root = tempfile::tempdir().unwrap();
@@ -284,9 +356,17 @@ mod tests {
             &format!("db.example ssh-ed25519 {taken}\n"),
         );
 
-        locked
-            .trust_again(&BTreeSet::from([taken_fingerprint.clone()]))
+        let again = locked
+            .sweep_before_trusting(&BTreeSet::from([taken_fingerprint.clone()]))
             .unwrap();
+        assert_eq!(again, BTreeSet::from([taken_fingerprint.clone()]));
+        // Still listed until Dure's trust in it stands.
+        assert!(locked
+            .withdrawn()
+            .unwrap()
+            .fingerprints()
+            .contains(&taken_fingerprint));
+        locked.unlist(&again).unwrap();
 
         assert_eq!(
             profile_pins::pinned(root.path()),
@@ -364,8 +444,12 @@ mod tests {
             assert!(locked
                 .list_withdrawn([("SHA256:x", "ssh-ed25519")])
                 .is_none());
+            assert!(locked
+                .sweep_before_trusting(&BTreeSet::from(["SHA256:x".to_string()]))
+                .unwrap()
+                .is_empty());
             locked
-                .trust_again(&BTreeSet::from(["SHA256:x".to_string()]))
+                .unlist(&BTreeSet::from(["SHA256:x".to_string()]))
                 .unwrap();
             drop(locked);
             keys.sweep_withdrawn().unwrap();

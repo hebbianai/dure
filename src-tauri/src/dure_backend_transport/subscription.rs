@@ -611,19 +611,28 @@ impl SubscriptionWorker {
     /// opened under it, whoever changed it (an older CLI, or
     /// `dure profiles remove`): the subscription connects again with the copy
     /// as it is, or says why it can't. An idle one hears of a withdrawal in
-    /// Dure from [`connect_again_without_withdrawn_keys`].
-    fn pinned_copy_changed(&mut self) -> bool {
+    /// Dure from [`connect_again_without_withdrawn_keys`]. The files are
+    /// read off the async workers.
+    async fn pinned_copy_changed(&mut self) -> bool {
         if self.authority.selected.ssh_references.is_none()
             || self.copy_read.elapsed() < COPY_RECHECK
         {
             return false;
         }
         self.copy_read = Instant::now();
-        let opened = &self.authority.selected;
-        pinned_copy_changed(
-            opened,
-            super::selected_profile(&self.root, &self.config, Some(&opened.profile.id)),
-        )
+        let (root, config) = (self.root.clone(), self.config.clone());
+        let profile_id = self.authority.selected.profile.id.clone();
+        let now = tauri::async_runtime::spawn_blocking(move || {
+            super::selected_profile(&root, &config, Some(&profile_id))
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(DureBackendTransportError::new(
+                "backend_transport_state_unavailable",
+                "the backend profile could not be read again",
+            ))
+        });
+        pinned_copy_changed(&self.authority.selected, now)
     }
 
     async fn run(mut self) {
@@ -638,12 +647,6 @@ impl SubscriptionWorker {
                 frame = self.connection.read_frame() => Ok(frame),
             };
             let frame = match next {
-                Ok(_) if self.pinned_copy_changed() => {
-                    if self.connect_again().await {
-                        continue;
-                    }
-                    break;
-                }
                 Ok(frame) => frame,
                 Err(Err(broadcast::error::RecvError::Closed)) => break,
                 Err(notice) => {
@@ -656,6 +659,12 @@ impl SubscriptionWorker {
                     break;
                 }
             };
+            if self.pinned_copy_changed().await {
+                if self.connect_again().await {
+                    continue;
+                }
+                break;
+            }
             let message = match frame.and_then(|source| {
                 subscription_event(
                     &source,

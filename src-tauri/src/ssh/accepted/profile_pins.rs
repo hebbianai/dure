@@ -223,7 +223,8 @@ fn tell(root: &Path, profiles: &[String]) {
 impl super::Locked<'_> {
     /// Pins `copy`, which holds the keys `fingerprints` that Dure trusts
     /// now, as profile `profile`'s copy. A listed withdrawn key among them is
-    /// swept out of every copy before it leaves the list. Answers whether the
+    /// swept out of every copy and leaves the list before the copy is
+    /// written, so no copy gets it while it is listed. Answers whether the
     /// copy changed; the windows then read again which profiles pin a key.
     pub(in crate::ssh) fn pin_profile(
         &self,
@@ -236,7 +237,8 @@ impl super::Locked<'_> {
             .dir
             .parent()
             .ok_or("Dure's SSH trust folder has no app root")?;
-        self.trust_again(fingerprints)?;
+        let again = self.sweep_before_trusting(fingerprints)?;
+        self.unlist(&again)?;
         let changed = pin(root, profile, copy)?;
         if changed {
             super::listing::changed(&self.keys.dir);

@@ -980,6 +980,79 @@ describe("dure profiles add, where the app pins the keys (#2232)", () => {
     );
   });
 
+  it("asks through the app's control route, with its token, and the app's refusal there reaches the add", async () => {
+    const root = seededHome();
+    const requests = [];
+    let refuse = false;
+    // The app's control server: `/ssh/hosts/pin` answers only its token, and
+    // the app writes the copy as src-tauri/src/ssh/trust/profile_pin.rs does.
+    const server = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        requests.push({ method: request.method, url: request.url, authorization: request.headers.authorization, body: JSON.parse(body) });
+        response.setHeader("content-type", "application/json");
+        if (request.headers.authorization !== "Bearer control-token" || request.url !== "/ssh/hosts/pin") {
+          response.statusCode = 401;
+          response.end(JSON.stringify({ ok: false, error: { code: "unauthorized", message: "no" } }));
+          return;
+        }
+        if (refuse) {
+          response.end(JSON.stringify({
+            ok: false,
+            error: { code: "ssh_host_keys_changed", message: "The keys Dure trusts for vm.example.test changed since they were read, so nothing was pinned." },
+          }));
+          return;
+        }
+        mkdirSync(join(root, "backend-ssh"), { recursive: true, mode: 0o700 });
+        writeFileSync(copyOf(root), `${KNOWN_HOST}\n`, { mode: 0o600 });
+        response.end(JSON.stringify({ ok: true, pin: { changed: true, keys: [PINNED] } }));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const descriptor = {
+      port: server.address().port,
+      token: "control-token",
+      capabilities: ["ssh_hosts.get_v1"],
+      capabilityFeatures: { "ssh_hosts.get_v1": ["trusted_keys_v1", "profile_pins_v1"] },
+    };
+    const add = () =>
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remoteHost(), {
+          pinHostKeys: (request) => pinAppSshHostKeys(request, { descriptor }),
+        }),
+      );
+    try {
+      const report = await add();
+      expect(report).toMatchObject({ kind: "dure.backend_profiles.add", replaced: false });
+      expect(requests).toEqual([
+        {
+          method: "POST",
+          url: "/ssh/hosts/pin",
+          authorization: "Bearer control-token",
+          body: {
+            hostId: HOST.id,
+            profileId: "vm-1",
+            name: "vm.example.test",
+            fingerprints: [TRUSTED_KEY.fingerprint],
+          },
+        },
+      ]);
+      expect(readFileSync(copyOf(root), "utf8")).toBe(`${KNOWN_HOST}\n`);
+
+      refuse = true;
+      const refused = await refusal(add());
+      expect(refused.code).toBe("backend_profiles_add_host_key_changed");
+      expect(refused.message).toContain("profile vm-1 still pins 1 host key");
+      expect(readFileSync(copyOf(root), "utf8")).toBe(`${KNOWN_HOST}\n`);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
   it("refuses an app that pinned other keys than the ones asked for", async () => {
     const root = seededHome();
     const other = { keyType: "ssh-ed25519", fingerprint: `SHA256:${"o".repeat(43)}` };

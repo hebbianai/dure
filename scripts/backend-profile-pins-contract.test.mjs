@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { pinnedCopy, pinsAKey } from "../cli/lib/backend-ssh-options.mjs";
+import { pinnedCopy, pinsAKey, profileKnownHostsName } from "../cli/lib/backend-ssh-options.mjs";
 
 // The bytes of a backend profile's pinned copy of host keys, which the app
 // (crates/dure-app/backend-client/src/pinned_keys.rs) is held to as well.
@@ -18,9 +18,9 @@ const shared = JSON.parse(
 
 describe("a backend profile's pinned copy of host keys", () => {
   it.each(shared.copies.map((entry) => [entry.name, entry]))(
-    "holds the bytes the app writes, filed under %s",
-    (_name, { name, keys, copy }) => {
-      expect(pinnedCopy(name, keys)).toBe(copy);
+    "holds the bytes the app writes: %s",
+    (_name, { host, port, keys, copy }) => {
+      expect(pinnedCopy(profileKnownHostsName(host, port), keys)).toBe(copy);
     },
   );
 
