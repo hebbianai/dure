@@ -7,11 +7,13 @@
 //! generation and is younger than [`AGENT_HOST_ABSENCE_HOLDS_MS`], the
 //! listings that only want live runtimes leave the Agent out. After that the
 //! pass lists it and reads its Host once more: a Host still gone renews the
-//! absence, and an older absence hides nothing. Nothing else reads it: the
-//! Agent stays open, and a person sees and resumes it as before.
+//! absence. A healthy reading of the generation, which only a wrong verdict
+//! allows, drops it. Nothing else reads it: the Agent stays open, and a person
+//! sees and resumes it as before.
 
 use dure_app::{AgentCheckpointBindingAuthorityV1, DomainStoreErrorV1};
-use sqlx::{AssertSqlSafe, SqliteConnection};
+use sqlx::sqlite::SqliteArguments;
+use sqlx::{AssertSqlSafe, Sqlite, SqliteConnection};
 
 use crate::SqliteDomainStore;
 use crate::agent_runtime_close::EFFECTIVE_CLOSE;
@@ -57,16 +59,61 @@ impl AgentHostVerdictV1 {
     }
 }
 
-/// The Host generation `absences` names is the one `authority` names, as a
-/// SQL condition over the columns both share.
-const SAME_GENERATION: &str = "absences.session_id = authority.session_id \
-    AND absences.binding_generation = authority.binding_generation \
-    AND absences.runtime_workspace_id = authority.runtime_workspace_id \
-    AND absences.runner_principal = authority.runner_principal \
-    AND absences.runner_instance = authority.runner_instance \
-    AND absences.channel_epoch = authority.channel_epoch \
-    AND absences.host_instance_id = authority.host_instance_id \
-    AND absences.terminal_epoch = authority.terminal_epoch";
+/// The Host generation columns an absence shares with the checkpoint
+/// authority it was read for.
+const GENERATION: [&str; 8] = [
+    "session_id",
+    "binding_generation",
+    "runtime_workspace_id",
+    "runner_principal",
+    "runner_instance",
+    "channel_epoch",
+    "host_instance_id",
+    "terminal_epoch",
+];
+
+/// SQL: the row `alias` names the Host generation of the row `other` names.
+fn same_generation(alias: &str, other: &str) -> String {
+    GENERATION
+        .iter()
+        .map(|column| format!("{alias}.{column} = {other}.{column}"))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// SQL: the row `alias` belongs to the Agent bound as `?1`, and names the Host
+/// generation bound as `?2` to `?9` ([`bind_generation`]).
+fn is_generation(alias: &str) -> String {
+    std::iter::once(format!("{alias}.agent_id = ?1"))
+        .chain(
+            GENERATION
+                .iter()
+                .zip(2..)
+                .map(|(column, at)| format!("{alias}.{column} = ?{at}")),
+        )
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+type Statement<'q> = sqlx::query::Query<'q, Sqlite, SqliteArguments>;
+
+/// Binds `authority`'s Agent and Host generation as `?1` to `?9`, in the order
+/// of [`GENERATION`].
+fn bind_generation<'q>(
+    statement: Statement<'q>,
+    authority: &'q AgentCheckpointBindingAuthorityV1,
+) -> Statement<'q> {
+    statement
+        .bind(authority.binding.agent_id.as_str())
+        .bind(&authority.binding.session_id)
+        .bind(authority.binding.binding_generation)
+        .bind(&authority.runtime_workspace_id)
+        .bind(&authority.runner_principal)
+        .bind(&authority.runner_instance)
+        .bind(&authority.channel_epoch)
+        .bind(&authority.host_instance_id)
+        .bind(&authority.terminal_epoch)
+}
 
 /// A SQL condition on `selections`, for the listings that only want live
 /// runtimes: the Agent's runtime may still run. No close is in effect for its
@@ -77,17 +124,11 @@ const SAME_GENERATION: &str = "absences.session_id = authority.session_id \
 pub(crate) fn live(since: &str) -> String {
     format!(
         "NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
-         AND NOT {}",
-        archived(since)
-    )
-}
-
-fn archived(since: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM {AUTHORITY_TABLES} \
+         AND NOT EXISTS (SELECT 1 FROM {AUTHORITY_TABLES} \
          JOIN agent_runtime_host_absences AS absences ON absences.agent_id = sb.agent_id \
-         WHERE sb.agent_id = selections.agent_id AND {SAME_GENERATION} \
-         AND absences.observed_at_ms >= {since})"
+         WHERE sb.agent_id = selections.agent_id AND {} \
+         AND absences.observed_at_ms >= {since})",
+        same_generation("absences", "authority")
     )
 }
 
@@ -107,68 +148,104 @@ impl SqliteDomainStore {
         absences: &[(&AgentCheckpointBindingAuthorityV1, AgentHostVerdictV1)],
         observed_at_ms: i64,
     ) -> Result<(), DomainStoreErrorV1> {
+        const OPERATION: &str = "record_agent_host_absences";
         if absences.is_empty() {
+            return Ok(());
+        }
+        let statement = format!(
+            "INSERT INTO agent_runtime_host_absences (agent_id, {columns}, verdict, \
+             observed_at_ms) SELECT authority.agent_id, {selected}, ?10, ?11 \
+             FROM {AUTHORITY_TABLES} WHERE {current} \
+             ON CONFLICT (agent_id) DO UPDATE SET {updated}, verdict = excluded.verdict, \
+             observed_at_ms = excluded.observed_at_ms",
+            columns = GENERATION.join(", "),
+            selected = GENERATION
+                .map(|column| format!("authority.{column}"))
+                .join(", "),
+            current = is_generation("authority"),
+            updated = GENERATION
+                .map(|column| format!("{column} = excluded.{column}"))
+                .join(", "),
+        );
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx(OPERATION, error))?;
+        begin_immediate(&mut connection, OPERATION).await?;
+        let result = async {
+            for (authority, verdict) in absences {
+                bind_generation(sqlx::query(AssertSqlSafe(statement.clone())), authority)
+                    .bind(verdict.as_str())
+                    .bind(observed_at_ms)
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|error| map_sqlx(OPERATION, error))?;
+            }
+            Ok(())
+        }
+        .await;
+        finish_transaction(&mut connection, OPERATION, result).await
+    }
+
+    /// Drops the absences that name a Host generation the Host pass just read
+    /// healthy: their verdict was wrong. It reads first and writes only when
+    /// one does, so a pass of healthy Hosts writes nothing.
+    pub async fn clear_agent_host_absences(
+        &self,
+        healthy: &[&AgentCheckpointBindingAuthorityV1],
+    ) -> Result<(), DomainStoreErrorV1> {
+        const OPERATION: &str = "clear_agent_host_absences";
+        if healthy.is_empty() {
             return Ok(());
         }
         let mut connection = self
             .pool
             .acquire()
             .await
-            .map_err(|error| map_sqlx("record_agent_host_absences", error))?;
-        begin_immediate(&mut connection, "record_agent_host_absences").await?;
+            .map_err(|error| map_sqlx(OPERATION, error))?;
+        let mut wrong = Vec::new();
+        for authority in healthy {
+            if names_on(&mut connection, authority).await? {
+                wrong.push(*authority);
+            }
+        }
+        if wrong.is_empty() {
+            return Ok(());
+        }
+        let statement = format!(
+            "DELETE FROM agent_runtime_host_absences WHERE {}",
+            is_generation("agent_runtime_host_absences")
+        );
+        begin_immediate(&mut connection, OPERATION).await?;
         let result = async {
-            for (authority, verdict) in absences {
-                record_on(&mut connection, authority, *verdict, observed_at_ms).await?;
+            for authority in wrong {
+                bind_generation(sqlx::query(AssertSqlSafe(statement.clone())), authority)
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|error| map_sqlx(OPERATION, error))?;
             }
             Ok(())
         }
         .await;
-        finish_transaction(&mut connection, "record_agent_host_absences", result).await
+        finish_transaction(&mut connection, OPERATION, result).await
     }
 }
 
-async fn record_on(
+/// Whether an absence names `authority`'s exact Host generation.
+async fn names_on(
     connection: &mut SqliteConnection,
     authority: &AgentCheckpointBindingAuthorityV1,
-    verdict: AgentHostVerdictV1,
-    observed_at_ms: i64,
-) -> Result<(), DomainStoreErrorV1> {
-    sqlx::query(AssertSqlSafe(format!(
-        "INSERT INTO agent_runtime_host_absences (agent_id, session_id, binding_generation, \
-         runtime_workspace_id, runner_principal, runner_instance, channel_epoch, \
-         host_instance_id, terminal_epoch, verdict, observed_at_ms) \
-         SELECT sb.agent_id, authority.session_id, authority.binding_generation, \
-         authority.runtime_workspace_id, authority.runner_principal, authority.runner_instance, \
-         authority.channel_epoch, authority.host_instance_id, authority.terminal_epoch, ?10, ?11 \
-         FROM {AUTHORITY_TABLES} \
-         WHERE sb.agent_id = ?1 AND authority.session_id = ?2 \
-         AND authority.binding_generation = ?3 AND authority.runtime_workspace_id = ?4 \
-         AND authority.runner_principal = ?5 AND authority.runner_instance = ?6 \
-         AND authority.channel_epoch = ?7 AND authority.host_instance_id = ?8 \
-         AND authority.terminal_epoch = ?9 \
-         ON CONFLICT (agent_id) DO UPDATE SET session_id = excluded.session_id, \
-         binding_generation = excluded.binding_generation, \
-         runtime_workspace_id = excluded.runtime_workspace_id, \
-         runner_principal = excluded.runner_principal, \
-         runner_instance = excluded.runner_instance, channel_epoch = excluded.channel_epoch, \
-         host_instance_id = excluded.host_instance_id, terminal_epoch = excluded.terminal_epoch, \
-         verdict = excluded.verdict, observed_at_ms = excluded.observed_at_ms"
-    )))
-    .bind(authority.binding.agent_id.as_str())
-    .bind(&authority.binding.session_id)
-    .bind(authority.binding.binding_generation)
-    .bind(&authority.runtime_workspace_id)
-    .bind(&authority.runner_principal)
-    .bind(&authority.runner_instance)
-    .bind(&authority.channel_epoch)
-    .bind(&authority.host_instance_id)
-    .bind(&authority.terminal_epoch)
-    .bind(verdict.as_str())
-    .bind(observed_at_ms)
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("record_agent_host_absences", error))?;
-    Ok(())
+) -> Result<bool, DomainStoreErrorV1> {
+    let statement = format!(
+        "SELECT EXISTS (SELECT 1 FROM agent_runtime_host_absences AS absences WHERE {})",
+        is_generation("absences")
+    );
+    bind_generation(sqlx::query(AssertSqlSafe(statement)), authority)
+        .fetch_one(&mut *connection)
+        .await
+        .and_then(|row| sqlx::Row::try_get::<bool, _>(&row, 0))
+        .map_err(|error| map_sqlx("read_agent_host_absence", error))
 }
 
 #[cfg(test)]

@@ -3,8 +3,8 @@
 //! This adapter persists domain identity and operation history. It deliberately
 //! does not persist PTY bytes, terminal sequences, controller leases, process
 //! liveness, or any other live Hmux runtime fact. The one Host fact it keeps is
-//! that an exact Host generation is gone, which never reverses
-//! (`agent_runtime_host_absence`).
+//! the Host pass's reading that an exact Host generation is gone, which it
+//! reads again after a day (`agent_runtime_host_absence`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

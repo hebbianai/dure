@@ -940,3 +940,96 @@ async fn a_stale_transport_host_writes_no_absence() {
     }
     assert_eq!(hosts.absences().await, Vec::<String>::new());
 }
+
+/// A managed rehost that names a session as its source runs the successor
+/// elsewhere and retires the source, so the source probes as gone while the
+/// idle scan still has the successor to publish. The pass archives no such
+/// Agent, and probes it again.
+#[tokio::test]
+async fn a_source_a_managed_rehost_names_is_not_archived() {
+    use hmux_client::recovery_journal::{
+        PreparedRecoveryIdentity, RecoveryReservationState, reserve_prepared,
+    };
+    use hmux_client::{MANAGED_REHOST_RECOVERY_ACTION, MANAGED_REHOST_RECOVERY_ID_PREFIX};
+
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b"] {
+        hosts.add(name, OTHER).await;
+        hosts.answer(name, probed(name, "not_found"));
+    }
+    let operation = "recovery4_0123456789abcdef_0000000000000000000000000000000000000000000000000000000000000000";
+    let RecoveryReservationState::Pending(_) = reserve_prepared(
+        &hosts.state.hmux_identity.discovery_root,
+        PreparedRecoveryIdentity {
+            recovery_id: format!("{MANAGED_REHOST_RECOVERY_ID_PREFIX}{operation}"),
+            source_session_id: "b-session".into(),
+            source_workspace_id: "b-workspace".into(),
+            action: MANAGED_REHOST_RECOVERY_ACTION,
+            legacy_request_fingerprint: None,
+        },
+        Some(
+            json!({
+                "request": {
+                    "schema": "managed-session-replacement-v5",
+                    "operationId": operation,
+                    "confirmed": true,
+                },
+                "conversationId": "00000000-0000-4000-8000-000000000000",
+                "launchReference": "fixture-launch",
+            })
+            .to_string(),
+        ),
+    )
+    .unwrap() else {
+        panic!("a fresh rehost fixture must be pending")
+    };
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(probed_in_order(&hosts), vec![names(&["a", "b"])]);
+    assert_eq!(hosts.absences().await, names(&["a"]));
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["b"])]);
+}
+
+/// A healthy reading proves an absence wrong, as when a backend read the
+/// wrong discovery root: a nudged read of the archived Agent's session, which
+/// lists nothing, drops the absence, and the next pass lists the Agent again.
+#[tokio::test]
+async fn a_healthy_reading_drops_an_absence() {
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.answer("a", probed("a", "not_found"));
+    let mut recorder = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(hosts.absences().await, names(&["a"]));
+
+    hosts.show("a", resting(1));
+    nudges.nudge("a-session");
+    pass.read_nudged(
+        &hosts.state,
+        &mut [&mut recorder as &mut dyn HostReader],
+        &nudges,
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(hosts.absences().await, Vec::<String>::new());
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+}

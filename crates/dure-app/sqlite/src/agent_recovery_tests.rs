@@ -1885,6 +1885,11 @@ mod native {
         ] {
             host_gone(&store, &older, AgentHostVerdictV1::NotFound, NOW_MS).await;
             assert_eq!(live(&store, NOW_MS).await, everyone());
+            assert_eq!(
+                absences(&store).await,
+                0,
+                "no row for a generation moved on from"
+            );
         }
 
         host_gone(&store, &authority(), AgentHostVerdictV1::NotFound, NOW_MS).await;
@@ -1907,6 +1912,47 @@ mod native {
             .await
             .unwrap();
         assert_eq!(live(&store, NOW_MS).await, everyone());
+    }
+
+    /// How many absences the store holds.
+    async fn absences(store: &SqliteDomainStore) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent_runtime_host_absences")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap()
+    }
+
+    /// A healthy reading of the generation an absence names drops it, and
+    /// only that one: a healthy reading of another generation leaves it.
+    #[tokio::test]
+    async fn a_healthy_reading_drops_the_absence_of_its_generation() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("host-healthy.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        host_gone(&store, &authority(), AgentHostVerdictV1::NotFound, NOW_MS).await;
+        let other = AgentCheckpointBindingAuthorityV1 {
+            terminal_epoch: "terminal-epoch-0".into(),
+            ..authority()
+        };
+        store.clear_agent_host_absences(&[&other]).await.unwrap();
+        assert_eq!(
+            live(&store, NOW_MS).await,
+            [Vec::new(), Vec::new(), Vec::new()]
+        );
+        store
+            .clear_agent_host_absences(&[&authority()])
+            .await
+            .unwrap();
+        assert_eq!(absences(&store).await, 0);
+        assert_eq!(
+            live(&store, NOW_MS).await,
+            [vec![agent()], vec![agent()], vec![agent()]]
+        );
+        store.clear_agent_host_absences(&[]).await.unwrap();
     }
 
     /// Recovery still owns an unfinished attempt of an Agent whose Host is
