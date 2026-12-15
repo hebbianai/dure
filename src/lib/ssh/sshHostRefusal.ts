@@ -21,6 +21,9 @@ export interface SshRefusalView {
 	readonly steps: readonly SshRefusalStep[];
 	/** What to know beside the steps. */
 	readonly notes?: readonly string[];
+	/** The known_hosts name of an unknown key of the Host itself, not of a
+	 *  jump host: Dure can ask the person about it on a card. */
+	readonly askName?: string;
 }
 
 /** How the backend's text for a refused host key starts. A caller may have put
@@ -116,6 +119,9 @@ export function sshRefusalView(
 			return {
 				message: t(`ssh.refusal.${refusal.reason}`, { name }),
 				steps: [accept(refusal.connect)],
+				...(refusal.reason === "unknown" && !refusal.jumpHost
+					? { askName: refusal.name }
+					: {}),
 			};
 		case "notKept":
 			return {

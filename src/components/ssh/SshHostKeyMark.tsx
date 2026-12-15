@@ -13,6 +13,8 @@ import {
 } from "@/lib/ipc";
 import { errorMessage } from "@/lib/payloadGuards";
 import { acceptedOn, acceptedViaKey } from "@/lib/ssh/dureAcceptedKeys";
+import { bringSshKeyCardForward } from "@/lib/ssh/sshKeyCardState";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { SshHostKeyState } from "@/lib/ssh/sshKeyAsks";
 import { MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -22,10 +24,11 @@ const MARK =
 
 /** The one key mark on a Host's row, in the state its key is in: accepted in
  *  Dure (it opens the key and Stop trusting), waiting for the person (amber;
- *  the corner's card answers it), or declined (crossed out; it opens the key
- *  and Ask again, the only way a card comes back for it). */
+ *  in the main window, whose corner holds the card that answers it, it
+ *  brings that card to the front), or declined (crossed out; it opens the
+ *  key and Ask again, the only way a card comes back for it). */
 export function SshHostKeyMark({ state }: { state: SshHostKeyState }) {
-	if (state.kind === "waiting") {
+	if (state.kind === "waiting" && !isMainWindow()) {
 		const title = t("ssh.keyAsk.waitingMark");
 		return (
 			<Titled title={title}>
@@ -38,6 +41,34 @@ export function SshHostKeyMark({ state }: { state: SshHostKeyState }) {
 				>
 					<KeyRound className="size-3" aria-hidden />
 				</span>
+			</Titled>
+		);
+	}
+	if (state.kind === "waiting") {
+		const { hostId, fingerprint } = state.ask;
+		return (
+			<Titled title={t("ssh.keyAsk.checkKey")}>
+				<button
+					type="button"
+					data-slot="ssh-key-mark"
+					data-key-state="waiting"
+					aria-label={t("ssh.keyAsk.waitingMark")}
+					className={cn(MARK, "text-status-warn")}
+					// The row opens a terminal on click and Enter.
+					onClick={(event) => {
+						event.stopPropagation();
+						bringSshKeyCardForward({ hostId, fingerprint });
+					}}
+					onKeyDown={(event) => {
+						event.stopPropagation();
+						if (event.key !== "Enter" && event.key !== " ") return;
+						// In place of the click the key would make: one card forward.
+						event.preventDefault();
+						bringSshKeyCardForward({ hostId, fingerprint });
+					}}
+				>
+					<KeyRound className="size-3" aria-hidden />
+				</button>
 			</Titled>
 		);
 	}
