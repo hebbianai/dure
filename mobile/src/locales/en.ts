@@ -639,6 +639,7 @@ export const en: Record<string, string> = {
   "home.phoneUpdate.two": "{first} and {second} have features this version of Dure can't show.",
   "home.phoneUpdate.many": "{computer} and {others} other computers have features this version of Dure can't show.",
   "home.phoneUpdate.update": "Update",
+  "settings.update.available": "Update available",
   "home.needsYou.title": "Needs you",
   "home.needsYou.approval": "Waiting for your approval",
   "home.needsYou.input": "Waiting for your answer",

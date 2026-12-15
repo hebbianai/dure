@@ -9,7 +9,7 @@ const WINDOWS_PATTERNS = Object.freeze([
   // Rust files that are, or contain, a module which exists only in a Windows
   // build (a test holds this to the module declarations), the Windows app's crate
   // root, and the installer's own configuration.
-  /^src-tauri\/src\/(?:main|native_title_bar)\.rs$/,
+  /^src-tauri\/src\/(?:main|native_title_bar|ssh\/liveness)\.rs$/,
   /^crates\/hebbian-bounded-process\/src\/bin\/process_job\.rs$/,
   /(?:^|\/)(?:[^/]+_)?windows(?:_[^/]+)?\.rs$/,
   /\/windows\/.+\.rs$/,

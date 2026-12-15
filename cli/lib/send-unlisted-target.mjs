@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { ChatInputError, sendChatInput } from "./chat-input.mjs";
+import { sendChatInput } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
 import { listedChatConversation, qualifiedAgentName } from "./client-registry.mjs";
 import {
@@ -15,7 +15,8 @@ import {
   resolveRunAgent, runtimeStateLabel,
 } from "./run-agent-selection.mjs";
 import { refusalLabel } from "./runtime-source-busy.mjs";
-import { hasNoSendBackend, isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
+import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
+import { SendFailure, invalidSendArguments, sendTargetUnavailable } from "./send-failure.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 
 // `dure send` to a target the app's Agent list does not name: any target on a
@@ -37,13 +38,10 @@ import { collectSessionQuery } from "./session-query.mjs";
 // A tracked message to a Chat agent the app lists goes the same way, through
 // the backend the list places it on (sendThroughBackend).
 
-/** Why nothing was sent to a target, found before any write. */
-class TargetRefusal extends Error {}
-
 const CAPABILITY_MISSING = new Set(["backend_transport_capability_missing", "backend_transport_profile_capability_missing"]);
 
-const unreadable = (target, error) =>
-  new TargetRefusal(`Could not ask the backend what ${target} is (${error?.code ?? "request_failed"}). Nothing was sent.`);
+const unreadable = (target, error) => new SendFailure("dure_send_target_unreadable",
+  `Could not ask the backend what ${target} is (${error?.code ?? "request_failed"}). Nothing was sent.`, { cause: error });
 
 /** The Agent a Run name, project/name, Agent ID or Run operation ID names,
  * with its runtime observation and the name of its project, or null when the
@@ -62,10 +60,12 @@ async function namedAgent(target, scope, environment, retry) {
   const { run, agent, error } = resolved;
   if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) {
     if (isDureDomainIdV1(target)) return null;
-    throw new TargetRefusal(`${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
+    throw new SendFailure("dure_send_target_not_found",
+      `${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
   }
   if (error?.code === "run_selector_ambiguous") {
-    throw new TargetRefusal([error.message, ...formatRunCandidates(error.candidates), "Nothing was sent."].join("\n"));
+    throw new SendFailure("dure_send_target_ambiguous",
+      [error.message, ...formatRunCandidates(error.candidates), "Nothing was sent."].join("\n"));
   }
   if (error) throw unreadable(target, error);
   const selected = run ?? agent;
@@ -115,7 +115,7 @@ function inputTarget({ agentId, observation, ...named }, backend) {
   if (dormant && observation.targetInteractionProfile === "structured_protocol") {
     return { ...agent, chat: true, dormant };
   }
-  throw new TargetRefusal(
+  throw sendTargetUnavailable(
     `${qualifiedAgentName(agent)} has no running chat or terminal on this backend ` +
     `(${runtimeStateLabel(observation)}). Nothing was sent. ${nextStep(agentId, observation, backend)}`);
 }
@@ -148,7 +148,7 @@ export async function findUnlistedTarget(target, { workspace, backendSpecified }
     const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
     return { agent: chatAgentId ? { id: chatAgentId, name: chatAgentId, chat: true } : target };
   } catch (error) {
-    if (error instanceof TargetRefusal || isSendBackendUnavailable(error)) return { refusal: error.message };
+    if (error instanceof SendFailure) return { refusal: error };
     throw error;
   }
 }
@@ -173,12 +173,13 @@ async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) 
   // still finish.
   const incomplete = failure instanceof ManagedRuntimeRecoveryIncompleteError;
   if (!incomplete && failure?.code !== "backend_transport_remote_error") {
-    return { refusal: `Dure could not confirm whether the backend woke ${name} (${failure?.code ?? "request_failed"}). ` +
-      `Nothing was sent. Check it with ${commandOn(["runtime", "get", id], backend)}, then send again.` };
+    return { refusal: sendTargetUnavailable(`Dure could not confirm whether the backend woke ${name} ` +
+      `(${failure?.code ?? "request_failed"}). Nothing was sent. Check it with ` +
+      `${commandOn(["runtime", "get", id], backend)}, then send again.`) };
   }
   const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure);
-  return { refusal: `${name} was dormant, and its backend did not wake it (${why}). Nothing was sent. ` +
-    nextStep(id, observation, backend) };
+  return { refusal: sendTargetUnavailable(`${name} was dormant, and its backend did not wake it (${why}). ` +
+    `Nothing was sent. ${nextStep(id, observation, backend)}`) };
 }
 
 /** A Chat agent's receipt, or the refusal that sent nothing or left the
@@ -192,8 +193,8 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
     [opts.windowLabel !== undefined, "--window-label", "selects an app window"],
   ]) {
     if (used) {
-      return { refusal: `${flag} ${reason}; ${agent.name} takes this message through its conversation on the ` +
-        "backend. Nothing was sent." };
+      return { refusal: invalidSendArguments(`${flag} ${reason}; ${agent.name} takes this message through its ` +
+        "conversation on the backend. Nothing was sent.") };
     }
   }
   const conversation = { agentId: agent.id, text,
@@ -207,7 +208,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
       : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey ?? randomUUID() });
     return { agent, input: wake.woke ? { ...input, receipt: { ...input.receipt, woke: true } } : input };
   } catch (error) {
-    if (error instanceof ChatInputError || isSendBackendUnavailable(error)) return { refusal: error.message };
+    if (error instanceof SendFailure) return { refusal: error };
     throw error;
   }
 }

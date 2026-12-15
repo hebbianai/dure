@@ -237,4 +237,41 @@ describe("agentRegistryStoreSlice", () => {
 		expect(fresh.started).toBe(false);
 		expect(host.state.stats.agentsStarted).toBe(2);
 	});
+
+	it("an SSH Agent keeps the launch features turned on when it is registered", async () => {
+		const host = harness();
+		host.state.projects = [
+			{ ...project("p1"), kind: "ssh", sshHostId: "host-1" },
+			project("p2"),
+		];
+		// The host store also holds this computer's launch defaults.
+		Object.assign(host.state, {
+			providerLaunchDefaults: {
+				schemaVersion: 2,
+				revision: 2,
+				defaults: {
+					claude: {
+						permissionMode: "require_approvals",
+						features: ["experimental_code_mode"],
+					},
+				},
+				fingerprint: `sha256:${"a".repeat(64)}`,
+			},
+			providerLaunchDefaultsProfileId: "local",
+		});
+		const remote = await host.state.adoptAgent({
+			projectId: "p1",
+			provider: "claude",
+			worktreePath: "/repo/p1",
+			branch: "main",
+		});
+		expect(remote.launchFeatures).toEqual(["experimental_code_mode"]);
+		const local = await host.state.adoptAgent({
+			projectId: "p2",
+			provider: "claude",
+			worktreePath: "/repo/p2",
+			branch: "main",
+		});
+		expect("launchFeatures" in local).toBe(false);
+	});
 });

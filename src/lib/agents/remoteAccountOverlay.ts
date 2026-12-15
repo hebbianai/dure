@@ -15,8 +15,23 @@ import {
 	sshExecOnce,
 	sshPrepareAccountOverlay,
 } from "@/lib/ipc";
+import { t } from "@/lib/i18n";
 import { shellQuote } from "@/lib/platform/shell";
-import type { AccountProfile, Provider, SshHostConfig } from "@/types";
+import {
+	type AccountProfile,
+	PROVIDERS,
+	type Provider,
+	type SshHostConfig,
+} from "@/types";
+
+/** Whole stdout lines the Host check prints for the failures it can name. No
+ *  shell or CLI prints these, so login-shell noise cannot pass for them. */
+const PREFLIGHT_FAILURE_LINES = {
+	cwd_unavailable: "dure.remote-preflight.v1:cwd_unavailable",
+	executable_not_found: "dure.remote-preflight.v1:executable_not_found",
+} as const;
+
+type RemoteProviderPreflightReason = keyof typeof PREFLIGHT_FAILURE_LINES;
 
 class RemoteProviderPreflightError extends Error {
 	readonly code = "remote_provider_preflight_failed";
@@ -25,10 +40,38 @@ class RemoteProviderPreflightError extends Error {
 		readonly provider: Provider,
 		readonly status: number,
 		message: string,
+		readonly reason?: RemoteProviderPreflightReason,
 	) {
 		super(message);
 		this.name = "RemoteProviderPreflightError";
 	}
+}
+
+/** Run `step`; when it fails, print the reason's line and stop with `status`. */
+function namedFailure(
+	step: string,
+	reason: RemoteProviderPreflightReason,
+	status: number,
+): string {
+	return `{ ${step} || { printf '%s\\n' ${shellQuote(PREFLIGHT_FAILURE_LINES[reason])}; exit ${status}; }; }`;
+}
+
+function failureReason(
+	stdout: string,
+): RemoteProviderPreflightReason | undefined {
+	const lines = new Set(stdout.split("\n").map((line) => line.trim()));
+	return (
+		Object.keys(PREFLIGHT_FAILURE_LINES) as RemoteProviderPreflightReason[]
+	).find((reason) => lines.has(PREFLIGHT_FAILURE_LINES[reason]));
+}
+
+function withoutFailureLines(text: string): string {
+	const marks = new Set<string>(Object.values(PREFLIGHT_FAILURE_LINES));
+	return text
+		.split("\n")
+		.filter((line) => !marks.has(line.trim()))
+		.join("\n")
+		.trim();
 }
 
 export interface RemoteAccountLaunchPreflight {
@@ -84,10 +127,16 @@ export async function preflightRemoteAccountLaunch(
 		profileDirectory && credentialOverlayMinimumVersion(provider);
 	const executable = providerExecutable(provider);
 	const inner = [
-		`cd ${shellQuote(cwd)}`,
+		namedFailure(`cd ${shellQuote(cwd)}`, "cwd_unavailable", 1),
 		`export PATH="\${PATH:+$PATH:}$HOME/.local/bin"`,
-		`if ! command -v ${shellQuote(executable)} >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then NVM_DIR="$HOME/.nvm"; export NVM_DIR; . "$NVM_DIR/nvm.sh"; nvm use --silent node >/dev/null; fi`,
-		`command -v ${shellQuote(executable)} >/dev/null`,
+		// As in the launch, a failed nvm fallback does not end the check: the
+		// lookup below names what is missing.
+		`{ if ! command -v ${shellQuote(executable)} >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then NVM_DIR="$HOME/.nvm"; export NVM_DIR; . "$NVM_DIR/nvm.sh"; nvm use --silent node >/dev/null; fi || :; }`,
+		namedFailure(
+			`command -v ${shellQuote(executable)} >/dev/null`,
+			"executable_not_found",
+			127,
+		),
 		...(needsVersion ? [`${shellQuote(executable)} --version`] : []),
 	].join(" && ");
 	// Match the managed launch's non-interactive shell and user-local installs.
@@ -96,10 +145,19 @@ export async function preflightRemoteAccountLaunch(
 	const result = await sshExecOnce(hostToOpts(host), command);
 	const diagnostic = `${result.stdout}\n${result.stderr}`.trim();
 	if (result.code !== 0) {
+		const reason = failureReason(result.stdout);
 		throw new RemoteProviderPreflightError(
 			provider,
 			result.code,
-			diagnostic || `${provider} is unavailable on the remote host`,
+			reason === "executable_not_found"
+				? t("agents.remote.cliNotFound", {
+						provider: PROVIDERS[provider].label,
+						host: host.name,
+						command: executable,
+					})
+				: withoutFailureLines(diagnostic) ||
+						`${provider} is unavailable on the remote host`,
+			reason,
 		);
 	}
 

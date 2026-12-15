@@ -116,6 +116,7 @@ mod remote_path;
 mod remote_provider_runtime;
 mod remote_github;
 mod remote_platform;
+mod remote_ports;
 mod secrets;
 mod ssh_credential_registry;
 mod session_credentials;
@@ -207,6 +208,8 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-key-asks-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
+    // A Host's own listening ports, and loopback forwards to them (#1944).
+    "ssh.port-forward-v1",
 ];
 
 #[derive(Clone, Serialize)]
@@ -2140,6 +2143,7 @@ pub fn run() {
         .manage(mobile_pairing::PairingProcess::default())
         .manage(hub::commands::HubState::default())
         .manage(agent_notice::AgentNoticeLimiter::default())
+        .manage(remote_ports::RemotePortForwards::default())
         .manage(cli_request_broker.clone());
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -2244,6 +2248,7 @@ pub fn run() {
             hub::commands::hub_device_revoke,
             hub::commands::hub_code_withdraw,
             hub::commands::hub_push_agent_notification,
+            hub::commands::hub_push_service,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
             hub::host_state::hub_host_act,
@@ -2338,6 +2343,10 @@ pub fn run() {
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,
             remote_hmux::remote_hmux_pane_depart_gracefully,
+            remote_ports::remote_ports_list,
+            remote_ports::remote_port_forwards,
+            remote_ports::remote_port_forward_open,
+            remote_ports::remote_port_forward_close,
             ssh_secret_set,
             ssh_secret_copy,
             ssh_credential_claim_stage,

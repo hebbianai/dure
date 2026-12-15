@@ -21,7 +21,8 @@
 //!   into a terminal, and the files a person attaches in a composer or Quick
 //!   dispatch (`chat-attachments/`, `quick-dispatch/`).
 //! - The phone hubs, for the pictures a person attaches on the phone
-//!   (`dure-phone-hub`'s `prompt_images`, #1749).
+//!   (`dure-phone-hub`'s `prompt_images`, #1749), and to read the file that
+//!   names another push service ([`read_owned_file`], #660).
 //!
 //! All keep the same limits per message ([`MAX_FILES`], [`MAX_BYTES`]), and
 //! [`PrivateFiles::add`] enforces them, so no caller writes a message past
@@ -33,6 +34,8 @@ mod account_folder;
 pub mod names;
 #[cfg(unix)]
 mod open_under;
+#[cfg(unix)]
+mod owned_read;
 #[cfg(unix)]
 mod tighten;
 
@@ -50,6 +53,8 @@ pub use names::{
 };
 #[cfg(unix)]
 pub use open_under::open_owned_file_under;
+#[cfg(unix)]
+pub use owned_read::read_owned_file;
 #[cfg(unix)]
 pub use tighten::{Tightened, tighten};
 

@@ -426,6 +426,10 @@ async function requestRemoteManagedRehost(
 							targetCredentialProfileDirectory,
 						}
 					: {}),
+				// The Agent's frozen launch features start its successor too.
+				...(currentAgent.launchFeatures?.length
+					? { launchFeatures: currentAgent.launchFeatures }
+					: {}),
 			});
 		} catch (error) {
 			try {
