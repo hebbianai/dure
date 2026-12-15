@@ -39,5 +39,5 @@ pub use presentation_checkpoint::{
     PresentationCheckpointSource,
 };
 pub use registration_capacity::DiscoveryRegistrationCapacity;
-pub use session_lookup::{DiscoveredSession, ExitedSessionCensus};
+pub use session_lookup::{DiscoveredSession, ExitedSessionCensus, SessionRecord};
 pub use workspace_identity::workspace_id_for_path;

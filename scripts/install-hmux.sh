@@ -467,6 +467,10 @@ EOF
   mv "$hmux_staging_directory" "$hmux_version_directory"
   hmux_staging_directory=
 fi
+# The folder's date says when an install last needed this build. The prune
+# below keeps a build an install placed or verified within the hour, because
+# that computer starts its sessions from it right after the lock is released.
+touch "$hmux_version_directory"
 
 atomic_symlink() {
   hmux_link_target=$1
@@ -585,6 +589,23 @@ atomic_symlink \
   "$hmux_install_root/current/bin/hmux-runtime${hmux_suffix}" \
   "$hmux_command_directory/hmux-runtime${hmux_suffix}"
 
+# Builds nothing uses any more are removed by `current`'s CLI, while this
+# script still holds the lock: the newest build on the store decides, the same
+# one `pnpm hmux:prune` runs, so an older computer's install never applies
+# older rules. Hmux decides what is in use from its own session listing, and a
+# CLI that does not list the prune removes nothing. A failed prune never fails
+# the install: `current` has moved already.
+hmux_current_cli="$hmux_install_root/current/bin/hmux${hmux_suffix}"
+hmux_pruned=
+if "$hmux_current_cli" capabilities 2>/dev/null |
+  grep -Fx installed_build_prune_v1 >/dev/null; then
+  if ! hmux_pruned=$("$hmux_current_cli" builds prune --apply --lock-held \
+    --install-root "$hmux_install_root" 2>&1); then
+    echo "warning: pruning unused Hmux builds failed: ${hmux_pruned#hmux: error: }" >&2
+    hmux_pruned=
+  fi
+fi
+
 echo "Installed immutable Hmux build $hmux_build_id"
 echo "  version: $hmux_version_directory"
 if [ "$hmux_current_kept" = 1 ]; then
@@ -593,5 +614,8 @@ else
   echo "  current: $hmux_install_root/current"
 fi
 echo "  command: $hmux_command_directory/hmux${hmux_suffix}"
+if [ -n "$hmux_pruned" ]; then
+  echo "  pruned: $hmux_pruned"
+fi
 cleanup_hmux_install
 trap - EXIT HUP INT TERM

@@ -14,7 +14,7 @@ import { assertOwnerOnlyDirectory } from "./lib/dev-launch-storage.mjs";
 import { writeAtomicFile } from "./lib/durable-file.mjs";
 import { superviseDevLaunch } from "./lib/dev-launch-supervisor.mjs";
 import { parseMetadata } from "../cli/lib/dure-cli-channel-launcher.mjs";
-import { defaultDiscoveryRoots } from "./lib/hmux-version-gc.mjs";
+import { defaultDiscoveryRoots } from "./lib/hmux-discovery-roots.mjs";
 import { qaWindowPlan } from "./qa/lib/tauri-window-config.mjs";
 import {
   prepareWorktreePresentation, readWorktreeReleaseReceipt, stageWorktreeReleaseBundle, worktreeReleasePlan,

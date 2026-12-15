@@ -326,6 +326,24 @@ impl DiscoveryRoot {
         super::session_lookup::visit_sessions(self, observe)
     }
 
+    /// Visit every session folder under this root, Starting sessions and
+    /// misplaced manifests included, and report each place the census cannot
+    /// read instead of skipping it.
+    ///
+    /// The ordinary census skips all of these, because none is attachable. A
+    /// caller that removes what sessions still use needs them: a Starting Host
+    /// already runs from its build, a misplaced manifest still names one, and
+    /// an unreadable record can be a newer build's session. Folders without a
+    /// manifest (retired or never published), records that disappear while
+    /// the census runs, and entries that are not session folders are not
+    /// records.
+    pub fn visit_session_records(
+        &self,
+        observe: impl FnMut(super::SessionRecord),
+    ) -> Result<(), DiscoveryError> {
+        super::session_lookup::visit_session_records(self, observe)
+    }
+
     /// Return only exact human-facing name matches without materializing the
     /// complete catalog.
     pub fn list_sessions_named(
