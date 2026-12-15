@@ -1684,39 +1684,23 @@ async function cmdProjects(sub, opts) {
 }
 
 async function cmdProviderLaunchDefaults(sub, opts) {
-  const action = sub;
-  const providerId = opts.rest[1];
-  const permissionMode = opts.rest[2];
-  if (
-    !["get", "set"].includes(action) ||
-    (action === "get" && opts.rest.length !== 1) ||
-    (action === "set" &&
-      (opts.rest.length !== 3 ||
-        !providerId ||
-        !["require_approvals", "bypass_approvals"].includes(
-          permissionMode,
-        )))
-  ) {
-    fail(
-      "Usage: dure provider-defaults get [--backend ID] [--json]\n" +
-        "        dure provider-defaults set <provider-id> require_approvals|bypass_approvals [--idempotency-key KEY] [--backend ID] [--json]",
-    );
-  }
   const {
     collectProviderLaunchDefaults,
     formatProviderLaunchDefaults,
+    providerLaunchDefaultsCommand,
     providerLaunchDefaultsExitCode,
+    PROVIDER_LAUNCH_DEFAULTS_USAGE,
   } = await import("./lib/provider-launch-defaults.mjs");
+  const command = providerLaunchDefaultsCommand(sub, opts.rest);
+  if (!command) fail(PROVIDER_LAUNCH_DEFAULTS_USAGE);
   const backend = await backendProfileQueryContext(opts);
   const report = await collectProviderLaunchDefaults({
-    action,
-    providerId,
-    permissionMode,
+    ...command,
     idempotencyKey:
-      action === "set"
-        ? opts.idempotencyKey ||
-          `provider-defaults:${randomUUID().replaceAll("-", "")}`
-        : undefined,
+      command.action === "get"
+        ? undefined
+        : opts.idempotencyKey ||
+          `provider-defaults:${randomUUID().replaceAll("-", "")}`,
     backend,
   });
   process.stdout.write(
@@ -3973,8 +3957,8 @@ Usage:
                                       Discover registered accounts or configure automatic account recovery
   dure accounts <add|list|register> [provider] [--name NAME] [--dir NAME] [--backend ID] [--json]
                                       Sign a provider in on a backend's host, list its logins with sign-in and usage, or register one
-  dure provider-defaults <get|set> [provider mode] [--backend ID] [--json]
-                                      Read or change provider permission defaults on the selected backend
+  dure provider-defaults <get|set|feature> [provider mode|provider feature on|off] [--backend ID] [--json]
+                                      Read or change provider permission defaults and launch features on the selected backend
   dure providers capabilities [--json]
                                       Read-only bundled provider declarations; no runtime probe
   dure runtime get <agent-id> [--backend ID] [--json]
