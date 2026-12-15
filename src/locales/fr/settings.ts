@@ -297,7 +297,7 @@ export const settings: Record<string, string> = {
 	"settings.general.providerSkipPermissions": "Exécuter {label} sans demandes de permission",
 	"settings.general.providerDefaults.failed": "Impossible de charger ou d’enregistrer ces paramètres d’agent. Réessayez pour les recharger, puis appliquez à nouveau les modifications non enregistrées.",
 	"settings.general.launchFeature.experimental_code_mode.title": "Code Mode (expérimental)",
-	"settings.general.launchFeature.experimental_code_mode.desc": "Le Code Mode expérimental de Claude Code, non proposé via une passerelle ou un proxy. Les agents Claude l’utilisent dès leur prochain démarrage ou leur reprise ; ceux en cours d’exécution gardent la configuration avec laquelle ils ont démarré.",
+	"settings.general.launchFeature.experimental_code_mode.desc": "Le Code Mode expérimental de Claude Code, non proposé via une passerelle ou un proxy. Les agents Claude dans un terminal l’utilisent dès leur prochain démarrage ou leur reprise, et Claude demande une fois par compte avant de l’activer. Les agents Chat fonctionnent sans lui ; ceux en cours d’exécution gardent la configuration avec laquelle ils ont démarré.",
 	"settings.appearance.fontFamily.notInstalled": "{name} (non installée)",
 	"settings.stats.providers.scanning": "Analyse de {name}",
 	"settings.stats.providers.enable": "Activer {name}",

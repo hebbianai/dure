@@ -20,11 +20,13 @@
 //! ## This key is a software key and the UI says so
 //!
 //! The private half is kept by [`crate::identity_store`]: on iOS in the
-//! Keychain, kept to this device; elsewhere in app storage, left out of
-//! device backups ([`crate::device_backup`]). Anything running as this app
-//! can read it. `Limitation::SoftwareKey` states that it is a
-//! software key on the session screen and the pairing screen, and
-//! `device_identity` still reports `NotProvisioned`.
+//! Keychain, kept to this device; on Android in a file sealed with a Keystore
+//! key; on a desktop build, which has no such store, in a plain file in app
+//! storage, left out of device backups ([`crate::device_backup`]).
+//! Anything running as this app can read it. The pairing and SSH key screens
+//! say where it is kept and that it is a software key, as
+//! `Limitation::SoftwareKey` does, and `device_identity` still reports
+//! `NotProvisioned`.
 //!
 //! ## One keypair, because the wire carries one
 //!

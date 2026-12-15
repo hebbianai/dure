@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EMPTY_HOST_KEYS_DRAFT } from "./hostKeys";
 import { type HostKeysActions, type HostKeysModel, renderHostKeysScreen } from "./hostKeysView";
 import { t } from "./i18n";
+import { sshKeyStorageNotice } from "./sshKeyNotice";
 
 const PUBLIC_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGxvbmcgZW5vdWdoIHRvIHdyYXAgb24gYSBwaG9uZQ dure-mobile";
@@ -62,11 +63,9 @@ describe("renderHostKeysScreen", () => {
     expect(screen.querySelector<HTMLButtonElement>(".host-keys__copy")?.disabled).toBe(true);
   });
 
-  it("평문 저장 경고와 두 개인키 슬롯이 있다", () => {
+  it("says where the private key is kept, beside both key slots", () => {
     const screen = renderHostKeysScreen(model(), noActions);
-    expect(screen.querySelector(".banner--warn")?.textContent).toBe(
-      t("개인키는 앱 저장소에 평문 파일로 저장됩니다. Secure Enclave/Keystore가 아닙니다."),
-    );
+    expect(screen.querySelector(".banner--warn")?.textContent).toBe(sshKeyStorageNotice());
     expect(textareas(screen)).toHaveLength(2);
     const status = [...screen.querySelectorAll(".host-keys__stored")].map(
       (node) => node.textContent,

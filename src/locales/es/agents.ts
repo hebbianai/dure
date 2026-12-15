@@ -66,6 +66,8 @@ export const agents: Record<string, string> = {
 	"agents.row.terminalWait.authUnnamed": "Espera que inicies sesión en su terminal",
 	"agents.row.programQuote": "«{message}»",
 	"agents.row.manages": "Gestiona {n}",
+	"agents.row.runsOn": "en {location}",
+	"agents.row.runsOnUnreachable": "en {location} · no se puede conectar",
 	"agents.row.managedNeedYou.one": "1 requiere atención",
 	"agents.row.managedNeedYou.other": "{n} requieren atención",
 	"agents.row.managedWorking": "{n} trabajando",

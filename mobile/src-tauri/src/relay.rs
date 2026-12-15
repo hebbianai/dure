@@ -33,9 +33,11 @@
 //! ## The private key is not hardware-backed
 //!
 //! [`crate::identity_store`] keeps the key in the Keychain on iOS, kept to
-//! this device, and as a file in app storage elsewhere, left out of device
-//! backups ([`crate::device_backup`]). Anything running as this app can read
-//! it, which is the reason `device_identity` still reports `NotProvisioned`.
+//! this device, and in a file sealed with a Keystore key on Android; on a
+//! desktop build, which has no such store, it is a plain file in app storage,
+//! left out of device backups ([`crate::device_backup`]). Anything running as
+//! this app can read it, which is the reason `device_identity` still reports
+//! `NotProvisioned`.
 
 use crate::catalog::{self, read_catalog, CatalogError, RemoteSession};
 use crate::source_control;
@@ -310,9 +312,9 @@ const UNMATCHABLE_KEY_BODY: &str = "none";
 ///
 /// A password is here for one job and one only — installing this phone's key
 /// on a host that has never seen it ([`crate::install_authorized_key`]). It is
-/// never stored: the app's storage is plaintext, an account password opens far
-/// more than one box, and a key that *is* stored does the same job afterwards
-/// without ever leaving the phone again.
+/// never stored: an account password opens far more than one box, and a key
+/// that *is* stored does the same job afterwards without ever leaving the
+/// phone again.
 pub enum RelayCredential {
     PrivateKey {
         openssh_pem: String,

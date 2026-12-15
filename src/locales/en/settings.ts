@@ -299,7 +299,7 @@ export const settingsEnglishTranslations = {
 	"settings.general.providerSkipPermissions": "Run {label} without permission prompts",
 	"settings.general.providerDefaults.failed": "Could not load or save these agent settings. Try again to reload them, then reapply any unsaved changes.",
 	"settings.general.launchFeature.experimental_code_mode.title": "Code Mode (experimental)",
-	"settings.general.launchFeature.experimental_code_mode.desc": "Claude Code's experimental Code Mode, not offered through a gateway or proxy. Claude agents use it from their next start or resume; running agents keep what they started with.",
+	"settings.general.launchFeature.experimental_code_mode.desc": "Claude Code's experimental Code Mode, not offered through a gateway or proxy. Claude agents in a terminal use it from their next start or resume, and Claude asks once per account before turning it on. Chat agents run without it, and running agents keep what they started with.",
 	"settings.appearance.fontFamily.notInstalled": "{name} (not installed)",
 	"settings.stats.providers.scanning": "Scanning {name}",
 	"settings.stats.providers.enable": "Enable {name}",

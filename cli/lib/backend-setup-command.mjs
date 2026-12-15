@@ -8,6 +8,7 @@ import {
   parseBackendProfileAddArguments,
   repinSshBackendProfile,
 } from "./backend-profile-add.mjs";
+import { removeSshProfile } from "./backend-profile-files.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 
 // Commands that set up a backend. `profiles add` pins the backend already
@@ -17,10 +18,12 @@ import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 // profile reaches, through that profile alone; `backend repin` pins that
 // profile to the backend now running there, after it was replaced from
 // another computer. `backend prepare` runs on the backend's own host.
+// `profiles remove` takes a profile out again, with the host keys it pinned.
 
 export const PROFILES_ADD_USAGE = "dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
 export const BACKEND_INSTALL_USAGE =
   "dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]";
+const PROFILES_REMOVE_USAGE = "dure profiles remove <ID> [--json]";
 const BACKEND_UPDATE_USAGE = "dure backend update <ID> [--json]";
 const BACKEND_REPIN_USAGE = "dure backend repin <ID> [--json]";
 const BACKEND_PREPARE_USAGE = "dure backend prepare [--json]";
@@ -137,6 +140,29 @@ function profileIdArgument(opts, context, usage) {
     context.fail(`Usage: ${usage}`);
   }
   return args[0];
+}
+
+/** `dure profiles remove <ID>`: take SSH profile `<ID>` out, with the host
+ * keys it pinned. It needs no app and connects to nothing. */
+export async function runProfilesRemoveCommand(opts, context) {
+  const profileId = profileIdArgument(opts, context, PROFILES_REMOVE_USAGE);
+  await reportOutcome(
+    opts,
+    async () => ({
+      schemaVersion: 1,
+      apiVersion: "dure.backend-profiles/v1",
+      kind: "dure.backend_profiles.remove",
+      profileId,
+      removed: removeSshProfile(profileId),
+    }),
+    { format: formatProfileRemoveReport, errorReport: backendProfileAddErrorReport },
+  );
+}
+
+function formatProfileRemoveReport({ profileId, removed }) {
+  return removed.profile
+    ? `Removed backend profile ${profileId}${removed.pinnedKeys ? " and the host keys it pinned" : ""}`
+    : `Removed what was left of backend profile ${profileId}`;
 }
 
 /** `dure backend update <ID>`: install this release on the host profile `<ID>`

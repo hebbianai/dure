@@ -22,6 +22,8 @@ use tempfile::TempDir;
 use super::SqliteDomainStore;
 use super::schema::{downgrade_workflow_launch_fixture_to_v31, writable_connect_options};
 
+#[path = "child_result_notice_tests.rs"]
+mod child_result_notices;
 #[path = "agent_continuation_tests.rs"]
 mod continuation;
 #[path = "agent_failure_tests.rs"]

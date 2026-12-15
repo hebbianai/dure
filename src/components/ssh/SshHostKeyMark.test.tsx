@@ -77,3 +77,37 @@ describe("a Host's waiting key mark", () => {
 		expect(screen.getByRole("status").textContent).toBe("none");
 	});
 });
+
+describe("a Host's accepted key mark", () => {
+	const accepted = (pinnedByProfiles: string[]) => ({
+		name: "db.example.com",
+		keyType: "ssh-ed25519",
+		fingerprint: `SHA256:${"d".repeat(43)}`,
+		via: "app",
+		at: "2026-12-14T10:00:00Z",
+		hostId: "host-db",
+		pinnedByProfiles,
+	});
+
+	it.each([
+		[[], null],
+		[["db-backend"], t("ssh.acceptedKey.profiles.one", { profile: "db-backend" })],
+		[
+			["db-backend", "db-staging"],
+			t("ssh.acceptedKey.profiles.other", { profiles: "db-backend, db-staging" }),
+		],
+	])("names the profiles %j that lose it when it is taken back", (profiles, line) => {
+		render(<SshHostKeyMark state={{ kind: "accepted", keys: [accepted(profiles)] }} />);
+		fireEvent.click(screen.getByRole("button", { name: t("ssh.acceptedKey.title") }));
+		const facts = screen.getByRole("dialog", { name: t("ssh.acceptedKey.title") });
+		if (line !== null) expect(facts.textContent).toContain(line);
+		// With none, neither sentence starts.
+		for (const [key, name] of [
+			["ssh.acceptedKey.profiles.one", "profile"],
+			["ssh.acceptedKey.profiles.other", "profiles"],
+		]) {
+			const opening = t(key, { [name]: "|" }).split("|")[0];
+			if (line === null) expect(facts.textContent).not.toContain(opening);
+		}
+	});
+});

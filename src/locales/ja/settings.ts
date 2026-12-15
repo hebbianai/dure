@@ -296,7 +296,7 @@ export const settings: Record<string, string> = {
 	"settings.general.providerSkipPermissions": "{label} を権限確認なしで実行",
 	"settings.general.providerDefaults.failed": "エージェント設定の読み込みまたは保存に失敗しました。再試行して設定を読み込み直し、未保存の変更をもう一度適用してください。",
 	"settings.general.launchFeature.experimental_code_mode.title": "Code Mode（実験的）",
-	"settings.general.launchFeature.experimental_code_mode.desc": "Claude Code の実験的な Code Mode で、ゲートウェイやプロキシ経由では提供されません。Claude エージェントは次の開始または再開から使い、実行中のエージェントは開始時の設定を保ちます。",
+	"settings.general.launchFeature.experimental_code_mode.desc": "Claude Code の実験的な Code Mode で、ゲートウェイやプロキシ経由では提供されません。ターミナルの Claude エージェントは次の開始または再開から使い、Claude はオンにする前にアカウントごとに一度確認します。Chat エージェントは使わず、実行中のエージェントは開始時の設定を保ちます。",
 	"settings.appearance.fontFamily.notInstalled": "{name}（一覧にありません）",
 	"settings.stats.providers.scanning": "{name} をスキャン中",
 	"settings.stats.providers.enable": "{name} を有効化",

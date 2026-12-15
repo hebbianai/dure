@@ -16,6 +16,7 @@
  */
 
 import packageMetadata from "../package.json";
+import { onAndroid } from "./devicePlatform";
 import { type InstallSource, ipc } from "./ipc";
 import { APP_STORE_URL, TESTFLIGHT_URL } from "./openExternal";
 
@@ -83,11 +84,6 @@ function isLater(candidate: string, installed: string): boolean {
 	return false;
 }
 
-/** Android has no store listing, and nowhere for Update to go. */
-function onAndroid(userAgent: string): boolean {
-	return /Android/i.test(userAgent);
-}
-
 /** Where this phone's Dure updates from, and what the store has that it doesn't. */
 export interface PhoneUpdateSource {
 	/** The page Update opens: the App Store's, or TestFlight's for a build from there. None on Android. */
@@ -110,6 +106,7 @@ export function phoneUpdateSource({
 	readonly installed?: string;
 	readonly storage?: Pick<Storage, "getItem">;
 } = {}): PhoneUpdateSource {
+	// Android has no store listing, and nowhere for Update to go.
 	if (onAndroid(userAgent)) return {};
 	const { version, installedFrom } = load(storage);
 	if (installedFrom === "testflight") return { page: TESTFLIGHT_URL };

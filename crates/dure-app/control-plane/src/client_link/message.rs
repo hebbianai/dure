@@ -14,6 +14,7 @@ use dure_app::{
     AgentIdV1, CLIENT_OUTBOX_MAX_TEXT_BYTES_V1, ClientOutboxChildOutcomeV1, ClientOutboxContentV1,
     OperationIdV1,
 };
+use dure_provider_hooks::native_approval::draws_as_nothing;
 use sha2::{Digest, Sha256};
 
 use crate::agent_inbox::InboxMessageIds;
@@ -150,11 +151,12 @@ pub(crate) fn sender_label(profile_id: &str) -> String {
 
 /// `text` without what could steer a terminal or hide text: control
 /// characters other than tab and newline (which takes out every escape
-/// sequence's ESC), line and paragraph separators, the marks, embeddings,
-/// overrides and isolates that reorder text, and the characters that show
-/// nothing: zero-width ones, the soft hyphen, variation selectors and tags,
-/// which a model reads although a person doesn't see them. At most the
-/// bytes a message may hold, cut at a character.
+/// sequence's ESC), line and paragraph separators, and every character drawn
+/// as nothing, as an approval's text is checked (`draws_as_nothing`): format
+/// characters, the bidirectional controls among them, and the other
+/// characters that show nothing, which a model reads although a person
+/// doesn't see them. At most the bytes a message may hold, cut at a
+/// character.
 fn plain(text: &str) -> String {
     let mut plain = String::with_capacity(text.len().min(CLIENT_OUTBOX_MAX_TEXT_BYTES_V1));
     for character in text.chars().filter(|character| kept(*character)) {
@@ -169,29 +171,8 @@ fn plain(text: &str) -> String {
 fn kept(character: char) -> bool {
     match character {
         '\n' | '\t' => true,
-        // Bidirectional marks, embeddings, overrides and isolates; the line
-        // and paragraph separators; characters that show nothing (the soft
-        // hyphen, the combining grapheme joiner, fillers, zero-width spaces
-        // and joiners, word joiners and invisible operators, the byte-order
-        // mark, interlinear annotations); variation selectors; and tags.
-        '\u{061c}'
-        | '\u{00ad}'
-        | '\u{034f}'
-        | '\u{115f}'
-        | '\u{1160}'
-        | '\u{17b4}'
-        | '\u{17b5}'
-        | '\u{180b}'..='\u{180f}'
-        | '\u{200b}'..='\u{200f}'
-        | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}'
-        | '\u{3164}'
-        | '\u{fe00}'..='\u{fe0f}'
-        | '\u{feff}'
-        | '\u{ffa0}'
-        | '\u{fff9}'..='\u{fffb}'
-        | '\u{e0000}'..='\u{e0fff}' => false,
-        character => !character.is_control(),
+        '\u{2028}' | '\u{2029}' => false,
+        character => !character.is_control() && !draws_as_nothing(character),
     }
 }
 
@@ -359,6 +340,51 @@ mod tests {
             "a\u{200b}b\u{200d}c\u{2060}d\u{feff}e\u{00ad}f\u{fe0f}g\u{e0041}\u{e0070}\u{e007f}h";
         let (_, body) = frame("build-box", &sender(), hidden);
         assert!(body.ends_with("> abcdefgh\n"), "{body:?}");
+    }
+
+    /// Every character an approval's text is refused for drawing as nothing
+    /// is left out of a remote's text, the rare script format characters
+    /// among them. Letters of right-to-left scripts and wide spaces, which
+    /// people write, stay.
+    #[test]
+    fn every_character_drawn_as_nothing_is_left_out() {
+        let hidden: String = (0..=0x10_FFFF_u32)
+            .filter_map(char::from_u32)
+            .filter(|character| draws_as_nothing(*character))
+            .collect();
+        assert!(hidden.chars().count() > 4_000);
+        assert_eq!(plain(&format!("a{hidden}b")), "ab");
+        for rare in [
+            '\u{0600}',
+            '\u{06DD}',
+            '\u{070F}',
+            '\u{0890}',
+            '\u{08E2}',
+            '\u{110BD}',
+            '\u{13430}',
+            '\u{1BCA0}',
+            '\u{1D173}',
+            '\u{2800}',
+        ] {
+            assert_eq!(
+                plain(&format!("x{rare}y")),
+                "xy",
+                "U+{:04X}",
+                u32::from(rare)
+            );
+        }
+        for written in [
+            "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}",
+            "\u{05E9}\u{05DC}\u{05D5}\u{05DD}",
+            "\u{5168}\u{89D2}\u{3000}\u{30B9}\u{30DA}\u{30FC}\u{30B9}",
+            "non\u{00A0}breaking",
+            "\u{1F44D}\u{1F3FD}",
+            "caf\u{0065}\u{0301}",
+            "\u{0643}\u{064E}\u{062A}\u{064E}\u{0628}\u{064E}",
+            "\u{D55C}\u{AD6D}\u{C5B4}",
+        ] {
+            assert_eq!(plain(written), written);
+        }
     }
 
     #[test]

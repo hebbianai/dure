@@ -32,6 +32,7 @@ import { element, glyph, loader } from "./dom";
 import { placeLine } from "./hubs";
 import { t } from "./i18n";
 import { dureWordmark } from "./logo";
+import { sshKeyStorageNotice } from "./sshKeyNotice";
 import type { Notice } from "./toast";
 
 /** A 20px glyph inside a 32px tap target — every top-bar icon in the mockups. */
@@ -278,17 +279,10 @@ export function renderPaste(model: PasteModel, actions: PasteActions): HTMLEleme
 
   if (model.notice) form.append(element("p", "banner banner--warn paste__notice", t(model.notice)));
 
-  // Not pretending to be hardware-backed storage is part of the point of this
-  // screen, and the mockup gives the sentence its own box.
-  form.append(
-    element(
-      "p",
-      "pair-warning",
-      t(
-        "개인키는 이 기기를 떠나지 않지만, 앱 저장소에 평문 파일로 저장됩니다. Secure Enclave/Keystore가 아닙니다.",
-      ),
-    ),
-  );
+  // Not passing a software key off as hardware-backed is part of the point of
+  // this screen, and the mockup gives the sentence its own box. The SSH key
+  // screen says the same (`sshKeyNotice.ts`).
+  form.append(element("p", "pair-warning", sshKeyStorageNotice()));
   body.append(form);
 
   const submit = solidButton(

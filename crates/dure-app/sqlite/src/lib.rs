@@ -51,6 +51,7 @@ mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;
 mod checkpoints;
+mod child_result_notices;
 mod child_result_policies;
 mod client_link_consents;
 mod client_link_delivery;

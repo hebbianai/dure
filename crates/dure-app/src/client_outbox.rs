@@ -207,6 +207,24 @@ pub enum ClientOutboxChildOutcomeV1 {
     Stopped,
 }
 
+impl From<crate::ChildOutcomeV1> for ClientOutboxChildOutcomeV1 {
+    /// A computer's agent hears an ended chat session as an exit, as clients
+    /// read it here.
+    fn from(outcome: crate::ChildOutcomeV1) -> Self {
+        use crate::ChildOutcomeV1 as Outcome;
+        match outcome {
+            Outcome::TurnCompleted => Self::TurnCompleted,
+            Outcome::InputRequired => Self::InputRequired,
+            Outcome::DialogOpen => Self::DialogOpen,
+            Outcome::HeldPrompts => Self::HeldPrompts,
+            Outcome::ApprovalRequired => Self::ApprovalRequired,
+            Outcome::Error => Self::Error,
+            Outcome::Exited | Outcome::SessionEnded => Self::Exited,
+            Outcome::Stopped => Self::Stopped,
+        }
+    }
+}
+
 /// Where an entry stands. Only `queued` entries are read; the rest are
 /// settled, by the computer (`delivered`, `not_delivered`, `unsupported`) or
 /// by this backend (`unsupported` for a reader that doesn't accept the kind,

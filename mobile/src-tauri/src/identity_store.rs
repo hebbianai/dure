@@ -1,21 +1,26 @@
 //! The SSH private keys this device authenticates with.
 //!
-//! # This is not secure storage, and the UI says so
+//! # A software key, and the screens say so
 //!
 //! On iOS the key is a Keychain item kept to this device, in the app's own
 //! access group; on Android it is a file sealed under a key that cannot
 //! leave this device's Keystore ([`crate::credential_store`]). Either way a
-//! backup cannot carry it to another device. Elsewhere, and where the store
-//! did not give it back, it is an ordinary file in the app's config
-//! directory, left out of device backups ([`crate::device_backup`]). Other
-//! apps cannot read it — but anything running as this app can, and it is a
-//! software key.
+//! backup cannot carry it to another device. A phone writes a key nowhere
+//! else: one its store does not keep is an error that says to reset the
+//! device. Elsewhere (a desktop build) it is an ordinary file in the app's
+//! config directory, left out of device backups ([`crate::device_backup`]),
+//! as is a key an older phone build left until the next start moves it in.
+//! Other apps cannot read it — but anything running as this app can,
+//! because in every case it is a software key, not one held in the Secure
+//! Enclave or the Keystore.
 //!
 //! That is a deliberate, temporary trade and it is written into the product,
 //! not just into this comment: [`crate::device_identity`] still reports
-//! `NotProvisioned`, and the key screen carries a warning string. A demo that
-//! quietly stored a private key in app storage and called itself secure is the
-//! specific outcome this module refuses to produce.
+//! `NotProvisioned`, and the pairing and SSH key screens say both where the
+//! key is kept and that it is a software key (`mobile/src/sshKeyNotice.ts`).
+//! They name the phone's own store, the only place a phone writes the key. A
+//! screen that passed a software key off as hardware-backed is the specific
+//! outcome this module refuses to produce.
 //!
 //! The real answer — a Secure Enclave / Keystore-bound `ecdsa-sha2-nistp256`
 //! key that russh signs through, behind a Tauri mobile plugin that does not
@@ -38,7 +43,7 @@
 //! own line. When no list key is stored the attach key is reused, which is now
 //! the normal path rather than a fallback with a caveat.
 
-use crate::credential_store::{self, CredentialError, CredentialKind};
+use crate::credential_store::{self, CredentialError, CredentialKind, Holder};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -328,21 +333,20 @@ fn read_key(path: &Path) -> Result<Option<String>, IdentityStoreError> {
 
 // # Key slots
 //
-// A key is kept under its file's name: as a credential where the platform
-// has a store for them ([`crate::credential_store`]), and in the file at
-// `path` otherwise. A file is what an older build left, or what a write the
-// store did not give back the same fell back to, so a file wins over the
-// store: a stale copy in the store never stands in for the key just written.
-// Whether there is a store is decided at start ([`credential_store::platform`]);
-// once there is, every error it answers is an error, so a key is "not there"
-// only when the store says so, and only then is a pairing identity minted.
+// A key is kept under its file's name: where the platform has a credential
+// store ([`crate::credential_store`]), as a credential there and nowhere
+// else; where it has none, in the file at `path`. A file beside a store is
+// what an older build left, and wins over the store until the move at start
+// takes it in ([`move_keys`]) or a write replaces it. Every error the store
+// answers is an error, so a key is "not there" only when the store says so,
+// and only then is a pairing identity minted.
 
 /// The credential name for the key at `path`: its file name.
 fn slot_name(path: &Path) -> Option<&str> {
     path.file_name()?.to_str()
 }
 
-fn store_error(operation: &'static str, error: CredentialError) -> IdentityStoreError {
+fn store_error(operation: &'static str, error: impl std::fmt::Display) -> IdentityStoreError {
     IdentityStoreError::Io {
         operation,
         source: io::Error::other(error.to_string()),
@@ -372,26 +376,21 @@ fn read_slot(path: &Path) -> Result<Option<String>, IdentityStoreError> {
         .map_err(|_| store_error("read the SSH key", CredentialError::NotReadBack))
 }
 
-/// Keep `contents` as the key at `path`. In the store, the file goes once
-/// the store gives the key back the same; otherwise, or without a store,
-/// the file holds it, and wins over whatever the store still has.
+/// Keep `contents` as the key at `path`: in the store where there is one,
+/// and nowhere else, so a key the store does not keep is the store's error
+/// with what to do, and no file holds it; a file an older build left goes
+/// once the store gives the key back the same. Without a store, the file
+/// holds it.
 fn write_slot(path: &Path, contents: &[u8]) -> Result<(), IdentityStoreError> {
-    if let (Some(store), Some(name)) = (key_store(), slot_name(path)) {
-        match credential_store::keep(store, CredentialKind::SshKey, name, contents) {
-            Ok(()) => return remove_files(path),
-            // A store that takes no plain file beside its own: the error,
-            // which for a lost key says to reset the device.
-            Err(error) if !store.may_keep_in_files() => {
-                return Err(store_error("keep the SSH key", error));
-            }
-            Err(_) => {}
-        }
-        write_private_file(path, contents)?;
-        // Tidy only: the file wins over a copy the store kept.
-        let _ = store.remove(CredentialKind::SshKey, name);
-        return Ok(());
+    let name = slot_name(path).ok_or_else(|| IdentityStoreError::Io {
+        operation: "keep the SSH key",
+        source: io::Error::from(io::ErrorKind::InvalidInput),
+    })?;
+    match credential_store::store_credential(key_store(), CredentialKind::SshKey, name, contents) {
+        Ok(Holder::Store) => remove_files(path),
+        Ok(Holder::Caller) => write_private_file(path, contents),
+        Err(error) => Err(store_error("keep the SSH key", error)),
     }
-    write_private_file(path, contents)
 }
 
 fn remove_slot(path: &Path) -> Result<(), IdentityStoreError> {
@@ -574,18 +573,6 @@ pub fn pairing_identity(
         // rather than inside a handshake that will name the network instead.
         validate_private_key(&stored)?;
         return Ok(stored);
-    }
-    // Without a store this run, a key is minted into a file only while the
-    // store still says it is not there: one that answers again may hold the
-    // key this phone pairs with.
-    if key_store().is_none() && !credential_store::none_now(CredentialKind::SshKey) {
-        return Err(IdentityStoreError::Io {
-            operation: "read the SSH key",
-            source: io::Error::other(format!(
-                "the {} answers again; try once more after a restart",
-                credential_store::STORE_NAME
-            )),
-        });
     }
     let minted = generate()?;
     validate_private_key(&minted)?;
@@ -946,7 +933,7 @@ mod tests {
     mod with_a_credential_store {
         use super::*;
         use crate::credential_store::memory::MemoryStore;
-        use crate::credential_store::{testing, CredentialStore};
+        use crate::credential_store::{testing, CredentialStore, RESET_ADVICE};
 
         fn store() -> &'static MemoryStore {
             Box::leak(Box::new(MemoryStore::default()))
@@ -996,49 +983,61 @@ mod tests {
                 .is_empty());
         }
 
+        /// A phone's store is the only place a key goes. A server's key or
+        /// the pairing identity it does not keep is the store's error, which
+        /// says to reset the device, and nothing holds the key: no file, and
+        /// no copy in the store.
         #[test]
-        fn keeps_a_key_on_disk_when_the_store_does_not_give_it_back() {
-            for fault in ["refused", "corrupted"] {
+        fn keeps_no_key_anywhere_when_the_store_does_not_keep_it() {
+            for fault in ["refused", "corrupted", "unavailable"] {
                 let directory = tempfile::tempdir().unwrap();
                 let root = directory.path();
                 let credentials = store();
-                // An older copy in the store must never stand in for the new key.
-                credentials
-                    .write(
-                        CredentialKind::SshKey,
-                        &slot_file(root, "server-1"),
-                        b"stale",
-                    )
-                    .unwrap();
                 match fault {
                     "refused" => *credentials.refuse_writes.lock().unwrap() = true,
-                    _ => *credentials.corrupt_writes.lock().unwrap() = true,
+                    "corrupted" => *credentials.corrupt_writes.lock().unwrap() = true,
+                    _ => *credentials.unavailable.lock().unwrap() = true,
                 }
                 let _platform = testing::use_store(credentials);
-                store_key(root, "server-1", KeyRole::Attach, KEY);
-                assert_eq!(files(root).len(), 1, "{fault}");
-                assert_eq!(
-                    load(root, "server-1", KeyRole::Attach).unwrap(),
-                    KEY,
-                    "{fault}"
-                );
+
+                let refusals = [
+                    super::store(root, "server-1", KeyRole::Attach, KEY).map(|()| String::new()),
+                    pairing_identity(root, || Ok(KEY.to_string())),
+                ];
+                for refusal in refusals {
+                    let message = refusal.unwrap_err().to_string();
+                    // One that cannot be read either says so first.
+                    if fault != "unavailable" {
+                        assert!(message.ends_with(RESET_ADVICE), "{fault}: {message}");
+                    }
+                }
+                assert_eq!(files(root), Vec::<String>::new(), "{fault}");
+                assert!(credentials.items.lock().unwrap().is_empty(), "{fault}");
+                assert!(!has_key(root, "server-1", KeyRole::Attach), "{fault}");
             }
         }
 
+        /// A key an older build staged is not lost to a store that does not
+        /// keep it, nor put in a key file: it stays staged until one does.
         #[test]
-        fn works_from_files_where_the_store_is_not_usable() {
+        fn a_staged_key_waits_for_a_store_that_keeps_it() {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path();
             let credentials = store();
-            *credentials.unavailable.lock().unwrap() = true;
+            *credentials.refuse_writes.lock().unwrap() = true;
             let _platform = testing::use_store(credentials);
-            store_key(root, "server-1", KeyRole::Attach, KEY);
-            assert_eq!(load(root, "server-1", KeyRole::Attach).unwrap(), KEY);
-            assert!(has_key(root, "server-1", KeyRole::Attach));
-            assert_eq!(pairing_identity(root, || Ok(KEY.to_string())).unwrap(), KEY);
-            forget(root, "server-1").unwrap();
-            forget_pairing_identity(root).unwrap();
+            fs::write(root.join("b.key.new"), OTHER).unwrap();
+            let refusal = move_keys(root).unwrap_err().to_string();
+            assert!(refusal.ends_with(RESET_ADVICE), "{refusal}");
+            assert_eq!(files(root), ["b.key.new"]);
+
+            *credentials.refuse_writes.lock().unwrap() = false;
+            move_keys(root).unwrap();
             assert_eq!(files(root), Vec::<String>::new());
+            assert_eq!(
+                read_slot(&root.join("b.key")).unwrap().as_deref(),
+                Some(OTHER)
+            );
         }
 
         #[test]
@@ -1088,24 +1087,6 @@ mod tests {
             assert_eq!(kept(), Some(KEY.as_bytes().to_vec()));
         }
 
-        #[test]
-        fn mints_no_key_while_the_store_answers_again() {
-            let directory = tempfile::tempdir().unwrap();
-            let root = directory.path();
-            let credentials = store();
-            *credentials.unavailable.lock().unwrap() = true;
-            let _platform = testing::use_store(credentials);
-            // Files only this run, decided at start.
-            assert!(!has_key(root, "server-1", KeyRole::Attach));
-            *credentials.unavailable.lock().unwrap() = false;
-            assert!(pairing_identity(root, || panic!("minted beside the store")).is_err());
-            assert_eq!(files(root), Vec::<String>::new());
-            // Still not there: files are all there is, and the key is minted.
-            *credentials.unavailable.lock().unwrap() = true;
-            assert_eq!(pairing_identity(root, || Ok(KEY.to_string())).unwrap(), KEY);
-            assert_eq!(files(root), [PAIRING_IDENTITY_FILE]);
-        }
-
         const OTHER: &str =
             "-----BEGIN OPENSSH PRIVATE KEY-----\nother\n-----END OPENSSH PRIVATE KEY-----";
 
@@ -1114,9 +1095,8 @@ mod tests {
             for with_store in [true, false] {
                 let directory = tempfile::tempdir().unwrap();
                 let root = directory.path();
-                let credentials = store();
-                *credentials.unavailable.lock().unwrap() = !with_store;
-                let _platform = testing::use_store(credentials);
+                // Without a store: a platform that has none keeps keys in files.
+                let _platform = with_store.then(|| testing::use_store(store()));
                 // Kept beside its staged copy: the staged copy goes.
                 fs::write(root.join("a.key"), KEY).unwrap();
                 fs::write(root.join("a.key.new"), OTHER).unwrap();
@@ -1161,12 +1141,6 @@ mod tests {
                 pairing_identity(root, || panic!("minted again")).unwrap(),
                 KEY
             );
-        }
-
-        fn slot_file(root: &Path, server_id: &str) -> String {
-            slot_name(&key_path(root, server_id, KeyRole::Attach))
-                .unwrap()
-                .to_string()
         }
 
         #[test]
@@ -1251,6 +1225,33 @@ mod tests {
                 assert!(message.contains("Reset device"), "{message}");
             }
             assert_eq!(files(&root), Vec::<String>::new());
+        }
+
+        /// Before anything is sealed, a keystore that cannot be reached
+        /// leaves nothing to plain files either: a server's key and the
+        /// pairing identity are refused, with what to do, and nothing holds
+        /// either.
+        #[test]
+        fn keeps_no_key_in_a_file_when_the_keystore_cannot_be_reached() {
+            use crate::credential_store::sealed_files::{gcm::GcmSealer, SealedFiles};
+            use crate::credential_store::SEALED_FOLDER;
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("identities");
+            let sealed = directory.path().join(SEALED_FOLDER);
+            let credentials: &'static SealedFiles<GcmSealer> = Box::leak(Box::new(
+                SealedFiles::new(sealed.clone(), GcmSealer::default()),
+            ));
+            *credentials.sealer().unreachable.lock().unwrap() = true;
+            let _platform = testing::use_store(credentials);
+            for refusal in [
+                super::store(&root, "server-1", KeyRole::Attach, KEY).map(|_| ()),
+                pairing_identity(&root, || Ok(KEY.to_string())).map(|_| ()),
+            ] {
+                let message = refusal.unwrap_err().to_string();
+                assert!(message.ends_with(RESET_ADVICE), "{message}");
+            }
+            assert_eq!(files(&root), Vec::<String>::new());
+            assert!(!sealed.exists());
         }
 
         #[test]

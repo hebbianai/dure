@@ -23,8 +23,8 @@ export const DEFAULT_SSH_PORT = 22;
  * - `imported` uses a key the person already has, which the host already
  *   trusts — the only one that proves the whole way in on the first save.
  * - `password` is used once, to put this phone's key on the host, and is then
- *   dropped. It is never stored: this app's storage is plaintext and an
- *   account password opens far more than one box.
+ *   dropped. It is never stored: an account password opens far more than
+ *   one box, and once the key is in place nothing needs it again.
  */
 export type SshHostAuth =
   | { readonly kind: "device" }

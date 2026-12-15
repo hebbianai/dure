@@ -405,6 +405,14 @@ describe("agent spawn query contract", () => {
     const unknownGate = trustGatedNativeReceipt();
     unknownGate.completed[1].evidence.startup_gate.kind = "something_else";
     expect((await status(unknownGate)).kind).toBe("dure.agent_spawn.error");
+
+    // Claude's one-time Code Mode question is a gate of its own (#2158).
+    const codeMode = trustGatedNativeReceipt();
+    codeMode.completed[1].evidence.startup_gate.kind = "code_mode";
+    codeMode.recovery.error_code = "agent_spawn_prompt_behind_code_mode";
+    const codeModeText = formatAgentSpawnQuery(await status(codeMode));
+    expect(codeModeText).toContain("startup_gate\tcode_mode");
+    expect(codeModeText).toContain("error\tagent_spawn_prompt_behind_code_mode");
   });
 
   it("keeps a prompt queued behind Codex's sign-in screen out of the accepted evidence", async () => {
