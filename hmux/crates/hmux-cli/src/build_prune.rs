@@ -275,7 +275,7 @@ fn session_keeps(catalog: &LocalSessionCatalog) -> Result<SessionKeeps, Box<dyn 
     }
     if let Some(first) = unreadable.first() {
         return Err(PruneError::new(format!(
-            "nothing was removed: {} session record(s) cannot be read, so the builds they use are unknown (first: {})",
+            "{} session record(s) cannot be read, so the builds they use are unknown and nothing was removed (first: {})",
             unreadable.len(),
             first.display()
         ))

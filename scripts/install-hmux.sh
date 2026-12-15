@@ -600,7 +600,7 @@ if "$hmux_installed_cli" capabilities 2>/dev/null |
   grep -Fx installed_build_prune_v1 >/dev/null; then
   if ! hmux_pruned=$("$hmux_installed_cli" builds prune --apply --lock-held \
     --install-root "$hmux_install_root" 2>&1); then
-    echo "warning: unused Hmux builds were not removed: $hmux_pruned" >&2
+    echo "warning: unused Hmux builds were not removed: ${hmux_pruned#hmux: error: }" >&2
     hmux_pruned=
   fi
 fi
