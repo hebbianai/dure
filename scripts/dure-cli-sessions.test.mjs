@@ -140,6 +140,38 @@ describe("dure sessions list/show/read", () => {
     expect(result.stderr).toBe("");
   });
 
+  // What each help says, in the words of the notes it must carry and must not.
+  it.each([
+    [["ls", "--help"], ["--alive", "Not with --backend or --cursor", "CPU and PROCS", "pagination.nextCursor"], ["inspect accepts a Session ID", "Recent lists"]],
+    [["inspect", "--help"], ["inspect accepts a Session ID", "CPU and PROCS", "FAILURE names"], ["Filtering options", "Recent lists"]],
+    [["sessions", "recent", "--help"], ["Recent lists provider history"], ["CPU and PROCS", "Filtering options"]],
+  ])("%j says what that subcommand needs and leaves the others' notes out", (args, says, omits) => {
+    const root = temporaryRoot();
+    const { stdout } = runCli(root, join(root, "absent-hmux"), args);
+    for (const text of says) expect(stdout).toContain(text);
+    for (const text of omits) expect(stdout).not.toContain(text);
+  });
+
+  it.each([["inspect", "--", "--help"], ["sessions", "show", "--", "-h"]])(
+    "reads %j's --help after -- as a session ID, not a request for help",
+    (...args) => {
+      const root = temporaryRoot();
+      const result = runCli(root, join(root, "absent-hmux"), args);
+      expect(result.stdout).not.toContain("Usage:");
+      expect(result.status).not.toBe(0);
+    },
+  );
+
+  it.each([["sessions", "--all-backends"], ["sessions", "--all-backends", "no-such-command"]])(
+    "refuses --all-backends on %j before reading the subcommand",
+    (...args) => {
+      const root = temporaryRoot();
+      const result = runCli(root, join(root, "absent-hmux"), args);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("--all-backends is only supported by dure ls.");
+    },
+  );
+
   it("reads fenced runtime facts without app server.json and separates client projection", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [hmuxSession()], {

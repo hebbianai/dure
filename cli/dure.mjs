@@ -1565,9 +1565,11 @@ async function cmdLs(opts) {
 }
 
 async function cmdSessions(opts) {
-  const action = groupSubcommand(SESSIONS_COMMANDS, opts.rest, ["list", "show", "recent"]);
-  if (action === undefined) return;
   if (opts.allBackends) fail("--all-backends is only supported by dure ls.");
+  // main() answered the help asked for before any `--`; only the subcommand
+  // is routed here, so a --help after `--` stays an argument.
+  const action = groupSubcommand(SESSIONS_COMMANDS, opts.rest.slice(0, 1), ["list", "show", "recent"]);
+  if (action === undefined) return;
   const usage = `Usage: ${commandUsage(SESSIONS_COMMANDS, action)}`;
   if (action === "recent") {
     if (opts.rest.length !== 1) fail(usage);
