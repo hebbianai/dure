@@ -262,6 +262,10 @@ const HMUX_DESKTOP_AND_MOBILE_PREFIXES = [
   "hmux/crates/hmux-ssh-transport/",
 ];
 
+// The phone's pairing tests start the real `hmux pair start`, built from this
+// workspace, and hold the bytes it exchanges to the phone's own.
+const HMUX_PAIRING_HOST_PREFIX = "hmux/crates/hmux-cli/src/pairing/";
+
 const HMUX_LOCAL_RUNTIME_ONLY_PATHS = new Set([
   "hmux/crates/hmux-client/src/legacy_terminate.rs",
   "hmux/crates/hmux-client/src/managed_attach.rs",
@@ -547,6 +551,7 @@ function scopesForKnownPath(path) {
     if (DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
       scopes.push("app-core");
     }
+    if (path.startsWith(HMUX_PAIRING_HOST_PREFIX)) scopes.push("mobile-rust");
     if (isHmuxLocalRuntimeOnlyPath(path)) {
       scopes.push("desktop");
     } else if (HMUX_DESKTOP_AND_MOBILE_PREFIXES.some((prefix) => path.startsWith(prefix))) {

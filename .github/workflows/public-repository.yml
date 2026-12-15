@@ -478,33 +478,33 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # The crate, and the Hmux CLI its pairing tests build and start.
           workspaces: |
             mobile/src-tauri
-            hmux
           shared-key: mobile-rust-${{ matrix.os }}
           # Only main's runs save it, as the shared protocol's: a push refills
           # it when main's copy no longer fits (main-caches.mjs).
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: runner.os == 'Linux'
         with:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        if: runner.os == 'Linux'
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Install the libraries Tauri is built against
         if: runner.os == 'Linux'
         run: sh scripts/ci-install-tauri-libraries.sh
       - name: Format, test and lint the phone crate
         if: runner.os == 'Linux'
+        env:
+          # The pairing tests build the Hmux CLI they start into the same
+          # folder, so the one cache above holds both.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/mobile/src-tauri/target
         # The gate `pnpm verify:push:mobile-rust` runs, without the local build
         # storage admission a shared computer needs.
         run: pnpm verify:push:mobile-rust:implementation
       - name: Compile the phone crate for iOS
         if: runner.os == 'macOS'
-        run: cargo check --locked --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios
+        run: pnpm mobile-rust:ios
 
   hmux:
     name: Hmux checks

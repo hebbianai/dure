@@ -31,6 +31,8 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Mobile web | `pnpm verify:push:mobile-web` | Yes | Untested | CI | Untested |
 | App core and relay | `pnpm app:verify`, `pnpm relay:verify` | Yes | Untested | CI | Untested |
 | Shared protocol | `pnpm hub-protocol:verify`, `pnpm hub-client:verify`, `pnpm team-qa:verify` | CI | Untested | CI | CI |
+| Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
+| Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
 | Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | No | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
@@ -686,8 +688,7 @@ project and signing changes before committing them.
 For mobile Rust changes, use `pnpm verify:push:mobile-rust` on a suitably
 provisioned host and run the relevant device/simulator smoke. CI runs the same
 checks on Linux, and the merge queue also compiles the crate for iOS; on a Mac
-with Xcode, `cargo check --locked --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios`
-does the same. Include the device,
+with Xcode, `pnpm mobile-rust:ios` does the same. Include the device,
 OS/SDK versions, source commit and observed behavior in the pull request. An
 iOS or Android release requires device acceptance and platform distribution
 credentials; neither is supplied by the public CI jobs.

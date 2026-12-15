@@ -21,9 +21,10 @@ a crate it links or tests against is affected, the relay job only when the
 relay or the shared protocol it routes is affected, the shared-protocol job
 only when that protocol, the hub client, the team scenarios or a crate they
 build is affected, and the phone Rust job only when the phone's native crate
-(`mobile/src-tauri`), its lockfile or a crate or file it compiles in is affected.
-A crate's modules that the phone's build leaves out with its features, such as
-the Hmux local runtime, do not select it. Shared inputs, CI changes, uncertain
+(`mobile/src-tauri`), its lockfile, a crate or file it compiles in, or the
+`hmux pair start` code its pairing tests run is affected. The Hmux local
+runtime modules the classifier lists, which the phone's build leaves out with
+its features, do not select it. Shared inputs, CI changes, uncertain
 comparisons and manual dispatches select all six. A change that selects no job on a hosted macOS
 runner, such as a frontend change, waits for none. The existing
 [scope classifier](../../scripts/lib/push-gate-scope.mjs) owns path classification, and
@@ -62,8 +63,9 @@ cancelled. Mobile web, app core and relay
 checks run on Linux, and the shared desktop/mobile protocol and the hub client
 that speaks it are formatted, tested and linted on Linux, Windows and macOS. The
 phone's native crate is formatted, tested and linted on Linux with the commands
-of `pnpm verify:push:mobile-rust`, and compiled for iOS (`aarch64-apple-ios`) on
-macOS, the only host with the iOS SDK its build scripts need. Each merge queue
+of `pnpm verify:push:mobile-rust`, and compiled for iOS (`aarch64-apple-ios`)
+with `pnpm mobile-rust:ios` on macOS, the only host with the iOS SDK its build
+scripts need. Each merge queue
 entry runs both on the tree it puts on `main`, so two pull requests that pass on
 their own can't combine into a phone that doesn't build. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the

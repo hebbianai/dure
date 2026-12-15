@@ -454,6 +454,16 @@ describe("push-gate-scope", () => {
     ]);
   });
 
+  it("gates the pairing host the phone's pairing tests start through the phone", () => {
+    expect(classifyChangedPaths(["hmux/crates/hmux-cli/src/pairing/connection.rs"])).toEqual([
+      "hmux-core",
+      "mobile-rust",
+    ]);
+    // Its own tests stay on the Hmux core gate.
+    expect(classifyChangedPaths(["hmux/crates/hmux-cli/src/pairing/tests.rs"])).toEqual(["hmux-core"]);
+    expect(classifyChangedPaths(["hmux/crates/hmux-cli/src/session_list.rs"])).toEqual(["hmux-core"]);
+  });
+
   it("keeps local-runtime-only Hmux implementation changes off mobile gates", () => {
     for (const path of [
       "hmux/crates/hmux-host/src/session_host.rs",

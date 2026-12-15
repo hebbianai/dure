@@ -838,15 +838,22 @@ describe("public CI workflow wiring", () => {
     ]);
     expect(commands("macOS")).toEqual([
       "rustup show active-toolchain",
-      "cargo check --locked --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios",
+      "node scripts/ci-prepare-pnpm.mjs",
+      "pnpm mobile-rust:ios",
     ]);
+    expect(packageScripts["mobile-rust:ios"]).toBe(
+      "cargo check --locked --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios",
+    );
     // rustup installs the iOS standard library with the pinned toolchain.
     const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
     expect(toolchain.targets).toContain("aarch64-apple-ios");
     for (const step of job.steps.filter((step) => step.if)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'"]).toContain(step.if);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    // The crate, and the Hmux CLI its pairing tests build in the Hmux workspace.
-    expect(cache.with.workspaces.trim().split("\n")).toEqual(["mobile/src-tauri", "hmux"]);
+    // The pairing tests build the Hmux CLI into the crate's own target, which is
+    // the one folder the cache keeps.
+    expect(cache.with.workspaces.trim().split("\n")).toEqual(["mobile/src-tauri"]);
+    const gate = job.steps.find((step) => step.run === "pnpm verify:push:mobile-rust:implementation");
+    expect(gate.env).toEqual({ CARGO_TARGET_DIR: "${{ github.workspace }}/mobile/src-tauri/target" });
     expect(cache.with["shared-key"]).toBe("mobile-rust-${{ matrix.os }}");
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
   });
@@ -1538,6 +1545,9 @@ describe("public CI change planning", () => {
     ["hmux/Cargo.lock", true],
     ["crates/hebbian-process-sampler/agent-provider/src/lib.rs", true],
     ["hmux/crates/terminal-state-protocol/fixtures/terminal-viewport-frame-part-0-v1.bin", true],
+    // The `hmux pair start` its pairing tests run.
+    ["hmux/crates/hmux-cli/src/pairing/connection.rs", true],
+    ["hmux/crates/hmux-cli/src/session_list.rs", false],
     ["rust-toolchain.toml", true],
     [".github/workflows/public-repository.yml", true],
     // Modules the phone's build of these crates leaves out with their features.
@@ -1768,8 +1778,10 @@ describe("Rust job inputs", () => {
   const COMPILED = /(?:\binclude(?:_str|_bytes)?!\s*\(|#\[\s*(?:cfg_attr\([^\]]*?,\s*)?path\s*=)\s*r?#*"([^"]+)"/g;
   const COMPILED_FROM_CRATE =
     /\binclude(?:_str|_bytes)?!\s*\(\s*concat!\s*\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"]+)"/g;
-  // A file module, with the attributes right above its declaration.
-  const MODULE = /((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;/g;
+  // A file module declared at the top of its file, with the attributes right
+  // above it. rustfmt indents what an inline `mod name { … }` declares, whose
+  // files would sit one folder further down.
+  const MODULE = /^((?:#\[[^\]\n]*\][ \t]*\n?)+)(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(\w+)[ \t]*;/gm;
 
   // Whether a cfg predicate holds in a build with `features` turned on: true,
   // false, or null when that depends on something else, such as the target.
@@ -2066,7 +2078,10 @@ describe("Rust job inputs", () => {
         '#[cfg_attr(unix, path = "../../elsewhere/unix.rs")]\nmod os;\n' +
         // Modules behind features: only those the build turns on count.
         '#[cfg(feature = "local")]\nmod local;\n#[cfg(all(unix, feature = "wire"))]\n#[allow(dead_code)]\npub(crate) mod wire;\n' +
-        '#[cfg(not(feature = "wire"))] mod legacy;\n',
+        '#[cfg(not(feature = "wire"))] mod legacy;\n' +
+        // An inline module's own modules sit in its folder, which this test
+        // leaves to the files themselves.
+        'mod inline {\n    #[cfg(feature = "local")]\n    mod wire;\n}\n',
     );
     write("crates/new/src/local.rs", 'mod platform;\ninclude!("../../elsewhere/local.rs");\n');
     for (const path of ["crates/new/src/local/platform.rs", "crates/new/src/wire.rs", "crates/new/src/legacy.rs", "crates/elsewhere/local.rs"]) {
