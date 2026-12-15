@@ -717,10 +717,10 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
                 fixture.launch(None),
                 "{mode}"
             );
-            // The probe gives up 5 s after its request, and the timeout
-            // fixture would hold it for 30 s. Well under 30 s shows it gave
-            // up instead of waiting; a loaded runner stretches the 5 s, so the
-            // bound is not 5 s plus a little (#1844).
+            // The timeout fixture would hold the probe for 30 s; finishing
+            // under 25 s shows the probe gave up instead of waiting. How soon
+            // it gives up is held to its deadline's value below, not to the
+            // clock: a loaded runner stretches the 5 s (#1844).
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(25),
                 "{mode}"
@@ -745,6 +745,8 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         let integration = fixture.ensure(true);
         assert!(integration.is_none());
         assert_eq!(fixture.launch(integration.as_ref()), fixture.launch(None));
+        // The probe's own deadline, which the elapsed bound above can't pin.
+        assert!(CODEX_NOTIFY_PUBLICATION_SCRIPT.contains("deadline = time.monotonic() + 5\n"));
     }
 
     #[test]
