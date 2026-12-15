@@ -12,10 +12,10 @@
 //!
 //! The pass reads without waiting and raising waits for the push service, so
 //! the reader hands what it is given, in order, to a task of its own. While
-//! that task is still on one pass, the watch sits the next out: what it is
-//! handed never piles up behind a slow push service, and is never older than
-//! a pass. So it does with each read between two passes, where a nudge waits
-//! for it.
+//! that task is still on one pass, it sits the next out: what it is handed
+//! never piles up behind a slow push service, and is never older than a
+//! pass. So it does with each read between two passes, where a nudge waits
+//! for it. The pass is still read for the hub's rows meanwhile.
 //!
 //! Between two passes it reads the agents last read working every 5 s, while
 //! no screen is attached, and an agent it is nudged to read at once: one the
@@ -235,13 +235,15 @@ impl AlertWatch {
 
 impl HostReader for AlertWatch {
     /// It runs while the hub hosts a home of its own that a paired phone
-    /// takes alerts from, and then reads every open terminal agent. It sits
-    /// the pass out while its task is still on the last one: what it wrote
-    /// of the rows stands meanwhile.
+    /// takes alerts from, and then reads every open terminal agent. While
+    /// its task is still on the last pass, the task sits this one out, and
+    /// the pass is read for the hub's rows alone: an approval a phone may
+    /// answer from an alert it already has stays served.
     fn widens(&mut self, state: &ServiceState) -> bool {
         if self.behind.load(Ordering::Acquire) {
             self.runs = false;
-            return false;
+            self.rows.again();
+            return self.rows.writes();
         }
         let alerting = self
             .on
@@ -262,20 +264,22 @@ impl HostReader for AlertWatch {
         agent: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
-        let Some(authority) = authority.filter(|_| self.runs) else {
+        let Some(authority) = authority.filter(|_| self.rows.writes()) else {
             return false;
         };
         self.rows.listed(&authority.binding.session_id);
-        let _ = self.told.send(Told::Listed {
-            key: authority.binding.session_id.clone(),
-            agent: agent.agent_id.clone(),
-        });
+        if self.runs {
+            let _ = self.told.send(Told::Listed {
+                key: authority.binding.session_id.clone(),
+                agent: agent.agent_id.clone(),
+            });
+        }
         true
     }
 
     fn unread(&mut self, _: &ServiceState, agent: &NativeTerminalAgentV1) {
+        self.rows.unread();
         if self.runs {
-            self.rows.unread();
             let _ = self.told.send(Told::Unread(agent.agent_id.clone()));
         }
     }
@@ -284,14 +288,14 @@ impl HostReader for AlertWatch {
     /// reads what an approval asks as its alert arrives.
     fn read(&mut self, _: &ServiceState, reading: &HostReading) {
         self.rows.read(reading);
-        if let Some(shown) = Shown::of(reading) {
+        if let Some(shown) = Shown::of(reading).filter(|_| self.runs) {
             let _ = self.told.send(Told::Read(Box::new(shown)));
         }
     }
 
     fn finish(&mut self, complete: bool) {
+        self.rows.finish(complete);
         if self.runs {
-            self.rows.finish(complete);
             let _ = self.told.send(Told::End { complete });
         }
     }

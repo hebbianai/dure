@@ -6,11 +6,12 @@
 //! design 5.5). In a build that lists `live_states.v1` it serves the row's
 //! state and its last activity time too, by the same rule the desktop runs
 //! (`row_state`). A row the attached screen's published layout seats is the
-//! screen's, whole: nothing here is merged into it. Only a reading of the
-//! row's own Host generation, read in the last two passes, is served; without
-//! one the row has neither, and a silent Host is never read as exited. It is
-//! held in memory alone, so neither the kept layout nor the alert record ever
-//! holds it.
+//! screen's, whole: nothing here is merged into it. Only a reading read in
+//! the last two passes, of the Host generation the agent's binding names and
+//! the row's census lists, is served; a state, only when the reading says it
+//! is of that generation too. Without one the row has neither, and a silent
+//! Host is never read as exited. It is held in memory alone, so neither the
+//! kept layout nor the alert record ever holds it.
 //!
 //! Two readers write it: the alert watch, of every reading it is handed, and
 //! the rows' own reader while it runs. A reading is the Host's, whoever read
@@ -63,8 +64,8 @@ struct Row {
     /// over a newer one.
     revision: u64,
     read_at_ms: u64,
-    /// When a turn started or ended between two of its readings, as this
-    /// reader saw it. Never one the screen dated.
+    /// When a turn started or ended between two of its readings, as the
+    /// readers saw it. Never one the screen dated.
     activity_at_ms: Option<u64>,
     /// The request Allow once and Deny answer, as that reading holds it.
     approval: Option<SessionApproval>,
@@ -111,8 +112,8 @@ impl Writer {
     }
 }
 
-/// The readings, by the agent's phone key. The reader writes it and the
-/// catalog reads it (`LocalSessions`).
+/// The readings, by the agent's phone key. The pass's readers write it and
+/// the catalog reads it (`LocalSessions`).
 pub struct WatchedRows {
     /// Which rows the attached screen holds.
     layout: Arc<LayoutState>,
@@ -257,9 +258,10 @@ impl WatchedRows {
     /// Gives each of this box's `rows` that `screen` does not hold what its
     /// Host showed, from a fresh reading of the row's own Host generation:
     /// the approval it waits on, and with `states` its state, the flags
-    /// beside it and its last activity time. Without `states`, a row whose
-    /// reading holds no approval is left as it is. `screen` is read with the
-    /// layout the rows were presented by.
+    /// beside it and its last activity time, when the reading is of that
+    /// generation by its own word too. Without them, a row whose reading
+    /// holds no approval is left as it is. `screen` is read with the layout
+    /// the rows were presented by.
     pub fn serve(
         &self,
         rows: &mut [HubCatalogEntry],
@@ -276,10 +278,13 @@ impl WatchedRows {
                 watched.workspace_id == row.workspace_id
                     && watched.terminal_epoch == row.terminal_epoch
                     && now_ms.saturating_sub(watched.read_at_ms) <= FRESH_MS
-                    && (states || watched.approval.is_some())
             }) else {
                 continue;
             };
+            let states = states && watched.reading.terminal_epoch == row.terminal_epoch;
+            if !states && watched.approval.is_none() {
+                continue;
+            }
             let presentation = row
                 .presentation
                 .get_or_insert_with(SessionPresentation::default);

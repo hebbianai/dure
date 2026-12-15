@@ -12,9 +12,10 @@
 //! reads to the alert watch.
 //!
 //! The alert watch writes the same rows, of every reading it is handed
-//! (`RowsWriter`): the approvals a phone answers from its alerts come from
-//! there in every build, and a nudged read after a phone answered takes the
-//! request away at once.
+//! (`RowsWriter`), and reads the pass for them while its own task is behind:
+//! the approvals a phone answers from its alerts come from there in every
+//! build. While the watch keeps up, a nudged read after a phone answered
+//! takes the request away at once; otherwise the next pass does.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -85,8 +86,7 @@ impl RowsWriter {
     /// A pass starts, in which its reader writes `rows`, or, with none, no
     /// longer writes.
     pub(super) fn begin(&mut self, rows: Option<&Arc<WatchedRows>>) {
-        self.listed.clear();
-        self.unread = false;
+        self.again();
         if let (Some(before), Some(now)) = (&self.rows, rows)
             && Arc::ptr_eq(before, now)
         {
@@ -99,6 +99,13 @@ impl RowsWriter {
             now.joins(self.by);
             self.rows = Some(Arc::clone(now));
         }
+    }
+
+    /// A pass starts, in which its reader writes the same rows as in the
+    /// last.
+    pub(super) fn again(&mut self) {
+        self.listed.clear();
+        self.unread = false;
     }
 
     pub(super) fn writes(&self) -> bool {

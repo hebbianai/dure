@@ -364,6 +364,8 @@ async fn the_watch_stopping_costs_the_rows_nothing() {
     let dated = watched.rows(&["a"]).await;
     assert!(dated[0].2.is_some(), "{dated:?}");
 
+    // Caught up, so the next pass is its own and it stops there.
+    watch.settled().await;
     watch.on = false;
     watched
         .pass_of(&mut [&mut watch as &mut dyn HostReader, &mut live])

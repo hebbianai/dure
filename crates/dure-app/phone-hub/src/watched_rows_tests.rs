@@ -258,6 +258,18 @@ fn nothing_is_invented_for_a_row_the_reader_cannot_vouch_for() {
     });
     assert_eq!(rows.served("elsewhere", T0), None);
 
+    // A Host whose state names another generation than its binding does.
+    rows.rows.read(Read {
+        key: "misnamed",
+        workspace_id: WORKSPACE,
+        terminal_epoch: EPOCH,
+        revision: 1,
+        reading: reading("terminal-0", "working", "none", 0),
+        approval: None,
+        now_ms: T0,
+    });
+    assert_eq!(rows.served("misnamed", T0), None);
+
     assert_eq!(rows.served("never-read", T0), None);
 
     rows.read("forgotten", 1, working(0), T0);
@@ -461,6 +473,30 @@ fn without_live_states_a_row_gets_its_approval_alone() {
     let served = rows.served("asking", T0).unwrap();
     assert_eq!(served.display_state.as_deref(), Some("blocked"));
     assert_eq!(served.approval, Some(asks("attention-1")));
+}
+
+/// An approval is the binding's generation's, as the alert that names it
+/// is: a reading whose state names another generation still serves it, and
+/// no state.
+#[test]
+fn an_approval_follows_the_generation_its_binding_names() {
+    let rows = Rows::new();
+    rows.rows.read(Read {
+        key: "a",
+        workspace_id: WORKSPACE,
+        terminal_epoch: EPOCH,
+        revision: 1,
+        reading: reading("e1", "waiting", "approval_required", 0),
+        approval: Some(asks("attention-1")),
+        now_ms: T0,
+    });
+    assert_eq!(
+        rows.served("a", T0),
+        Some(SessionPresentation {
+            approval: Some(asks("attention-1")),
+            ..SessionPresentation::default()
+        })
+    );
 }
 
 /// A reading after the request was answered takes it away.

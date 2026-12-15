@@ -930,8 +930,9 @@ async fn a_silent_agent_keeps_its_first_look_when_the_watch_starts_again() {
     );
 }
 
-/// While its task still raises what one pass read, the watch sits the next
+/// While its task still raises what one pass read, the task sits the next
 /// pass out: what it is handed never piles up behind a slow push service.
+/// The pass is still read, for the hub's rows alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_watch_sits_a_pass_out_while_it_still_raises_the_last() {
     let mut watched = Watched::new().await;
@@ -941,8 +942,10 @@ async fn the_watch_sits_a_pass_out_while_it_still_raises_the_last() {
     let (open, _held) = watched.pushes.hold();
     watched.read_on().await;
     assert_eq!(watched.hosts.probes(), [["a"]]);
+    watched.hosts.show("a", approval("e1", 0, "attention-2"));
     watched.read_on().await;
-    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+    assert_eq!(watched.hosts.probes(), [["a"]], "read for the rows");
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
 
     open.send(()).unwrap();
     watched.watch.settled().await;
@@ -2355,9 +2358,51 @@ async fn the_screens_layout_takes_an_approval_with_its_row() {
 }
 
 /// What an approval asks is in the hub's rows before its alert reaches the
-/// push service: a phone reads it as the alert arrives (S4 design 7).
+/// push service: a phone reads it as the alert arrives (S4 design 7). It is
+/// written as the pass reads it, so an agent whose alert waits behind
+/// another's is served too.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_is_in_the_rows_before_its_alert_goes() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    watched
+        .hosts
+        .show("b", asking("e1", "attention-2", "Bash", &BOTH));
+    let (open, mut held) = watched.pushes.hold();
+    watched.read_on().await;
+    held.recv().await.unwrap();
+    assert_eq!(
+        watched.approvals(&["a", "b"]).await,
+        [
+            ("a-session".to_owned(), asks("attention-1", "Bash", &BOTH)),
+            ("b-session".to_owned(), asks("attention-2", "Bash", &BOTH)),
+        ],
+        "the first alert is still at the push service"
+    );
+    open.send(()).unwrap();
+    held.recv().await.unwrap();
+    open.send(()).unwrap();
+    watched.watch.settled().await;
+    *watched.pushes.gate.lock().unwrap() = None;
+    assert_eq!(
+        watched.pushes.take(),
+        [
+            alert("approval", "a", "e1:attention:attention-1"),
+            alert("approval", "b", "e1:attention:attention-2")
+        ]
+    );
+}
+
+/// While the watch's task is behind a slow push service, the approvals it
+/// serves still follow the Hosts: a phone that presses an alert it already
+/// has finds the request it answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn approvals_follow_the_hosts_while_the_watch_is_behind() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
     watched
@@ -2366,17 +2411,22 @@ async fn an_approval_is_in_the_rows_before_its_alert_goes() {
     let (open, mut held) = watched.pushes.hold();
     watched.read_on().await;
     held.recv().await.unwrap();
+
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-2", "Read", &BOTH));
+    watched.read_on().await;
     assert_eq!(
         watched.approvals(&["a"]).await,
-        [("a-session".to_owned(), asks("attention-1", "Bash", &BOTH))],
-        "the alert is still at the push service"
+        [("a-session".to_owned(), asks("attention-2", "Read", &BOTH))]
     );
     open.send(()).unwrap();
     watched.watch.settled().await;
     *watched.pushes.gate.lock().unwrap() = None;
     assert_eq!(
         watched.pushes.take(),
-        [alert("approval", "a", "e1:attention:attention-1")]
+        [alert("approval", "a", "e1:attention:attention-1")],
+        "the task sat the second pass out"
     );
 }
 
