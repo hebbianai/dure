@@ -9,9 +9,14 @@ use dure_phone_hub::layout::SessionPlacement;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 
-/// The reader, on the wall clock the catalog serves by.
-fn reader() -> LiveStates {
-    LiveStates::start(true, Arc::new(crate::phone_hub::alerts::now_ms))
+impl Watched {
+    /// The reader of a build that lists `live_states.v1`, on the wall clock
+    /// the catalog serves by.
+    async fn reader(&self) -> LiveStates {
+        let mut hosting = self.hosts.state.phone_hub.hosting.lock().await;
+        hosting.as_mut().expect("the hub hosts").live_states_on = true;
+        LiveStates::start(true, Arc::new(crate::phone_hub::alerts::now_ms))
+    }
 }
 
 /// The Agent `name`'s state in its own Host generation, at the Host's
@@ -64,32 +69,6 @@ impl Watched {
     }
 }
 
-impl Watched {
-    /// Each listed row's whole presentation, as a phone reads it.
-    async fn presentations(&self, names: &[&str]) -> Vec<Option<Value>> {
-        let sessions = {
-            let hosting = self.hosts.state.phone_hub.hosting.lock().await;
-            let hosting = hosting.as_ref().expect("the hub hosts");
-            hosting.local_sessions(
-                Arc::new(Census(names.iter().map(|name| listed(name)).collect())),
-                hosting.kept.layout(),
-                Arc::new(NoUnplacedAgents),
-            )
-        };
-        let catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
-            .await
-            .unwrap();
-        catalog
-            .sessions
-            .into_iter()
-            .map(|row| {
-                row.presentation
-                    .map(|presentation| serde_json::to_value(presentation).unwrap())
-            })
-            .collect()
-    }
-}
-
 fn row(name: &str, state: Option<&str>) -> (String, Option<String>, Option<u64>) {
     (format!("{name}-session"), state.map(str::to_owned), None)
 }
@@ -101,7 +80,7 @@ async fn with_no_phone_the_reader_reads_nothing() {
     let mut watched = Watched::hosting().await;
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", shows("a", 1, "working", 0));
-    let mut live = reader();
+    let mut live = watched.reader().await;
     watched.pass_of(&mut [&mut live]).await;
     assert!(watched.hosts.probes().is_empty());
     assert_eq!(watched.rows(&["a"]).await, [row("a", None)]);
@@ -118,7 +97,7 @@ async fn a_phone_that_takes_alerts_gets_its_rows() {
     watched
         .hosts
         .show("b", approval("b-terminal", 0, "attention-1"));
-    let mut live = reader();
+    let mut live = watched.reader().await;
     watched.pass_of(&mut [&mut live]).await;
     assert_eq!(
         watched.rows(&["a", "b"]).await,
@@ -134,7 +113,7 @@ async fn a_phone_that_asked_in_the_last_day_gets_its_rows() {
     watched.quiet_phone();
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", shows("a", 1, "working", 0));
-    let mut live = reader();
+    let mut live = watched.reader().await;
     watched.pass_of(&mut [&mut live]).await;
     assert!(watched.hosts.probes().is_empty(), "nobody asked yet");
 
@@ -184,7 +163,7 @@ async fn a_row_is_dated_by_its_turns_and_a_silent_pass_costs_it_nothing() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", shows("a", 1, "waiting", 0));
-    let mut live = reader();
+    let mut live = watched.reader().await;
     watched.pass_of(&mut [&mut live]).await;
     assert_eq!(watched.rows(&["a"]).await, [row("a", Some("waiting"))]);
 
@@ -210,7 +189,7 @@ async fn what_the_reader_cannot_vouch_for_is_not_served() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", shows("a", 1, "working", 0));
-    let mut live = reader();
+    let mut live = watched.reader().await;
     watched.pass_of(&mut [&mut live]).await;
     assert_eq!(watched.rows(&["a"]).await, [row("a", Some("working"))]);
 
@@ -232,7 +211,7 @@ async fn a_screens_layout_takes_its_rows_and_gives_them_back() {
     watched.hosts.add("b", OTHER).await;
     watched.hosts.show("a", shows("a", 1, "working", 0));
     watched.hosts.show("b", shows("b", 1, "working", 0));
-    let mut live = reader();
+    let mut live = watched.reader().await;
     watched.pass_of(&mut [&mut live]).await;
     let _screen = watched.attach_screen().await;
     assert_eq!(
@@ -282,7 +261,7 @@ async fn rows_follow_the_hosts_while_the_watch_is_behind() {
         .hosts
         .show("a", approval("a-terminal", 0, "attention-1"));
     let (open, mut held) = watched.pushes.hold();
-    let mut live = reader();
+    let mut live = watched.reader().await;
     let mut watch = AlertWatch::start(&watched.hosts.state, true, {
         let clock = Arc::clone(&watched.clock);
         Arc::new(move || clock.load(Ordering::SeqCst))
@@ -323,7 +302,7 @@ async fn the_quick_pace_needs_no_screen_and_a_phone_that_looks() {
     let mut watched = Watched::hosting().await;
     watched.quiet_phone();
     watched.hosts.add("a", OTHER).await;
-    let mut live = reader();
+    let mut live = watched.reader().await;
     let _ = watched.rows(&[]).await;
     watched.pass_of(&mut [&mut live]).await;
     let state = &watched.hosts.state;
@@ -340,4 +319,55 @@ async fn the_quick_pace_needs_no_screen_and_a_phone_that_looks() {
     let _ = watched.rows(&[]).await;
     let _screen = watched.attach_screen().await;
     assert!(!live.reads_between(&watched.hosts.state, Between::Quick));
+}
+
+/// The rows' reader serves a phone that takes no alerts what an approval
+/// asks, beside the row's `blocked` (S4 design 5).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_takes_no_alerts_reads_what_an_approval_asks() {
+    let mut watched = Watched::hosting().await;
+    watched.quiet_phone();
+    watched.hosts.add("a", OTHER).await;
+    watched
+        .hosts
+        .show("a", asking("a-terminal", "attention-1", "Bash", &BOTH));
+    let mut live = watched.reader().await;
+    let _ = watched.rows(&[]).await;
+    watched.pass_of(&mut [&mut live]).await;
+    let [Some(presentation)] = &watched.presentations(&["a"]).await[..] else {
+        panic!("the row has no presentation");
+    };
+    assert_eq!(presentation["displayState"], "blocked");
+    assert_eq!(presentation["approval"], asks("attention-1", "Bash", &BOTH));
+}
+
+/// The watch and the rows' reader write one store. The watch stopping, as
+/// when the phone turns its alerts off, costs the rows nothing: not their
+/// state and not their times.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watch_stopping_costs_the_rows_nothing() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", shows("a", 1, "waiting", 0));
+    let mut live = watched.reader().await;
+    let mut watch = AlertWatch::start(&watched.hosts.state, true, {
+        let clock = Arc::clone(&watched.clock);
+        Arc::new(move || clock.load(Ordering::SeqCst))
+    });
+    watched
+        .pass_of(&mut [&mut watch as &mut dyn HostReader, &mut live])
+        .await;
+    watched.hosts.show("a", shows("a", 2, "working", 0));
+    watched
+        .pass_of(&mut [&mut watch as &mut dyn HostReader, &mut live])
+        .await;
+    let dated = watched.rows(&["a"]).await;
+    assert!(dated[0].2.is_some(), "{dated:?}");
+
+    watch.on = false;
+    watched
+        .pass_of(&mut [&mut watch as &mut dyn HostReader, &mut live])
+        .await;
+    assert_eq!(watched.rows(&["a"]).await, dated);
+    watch.settled().await;
 }

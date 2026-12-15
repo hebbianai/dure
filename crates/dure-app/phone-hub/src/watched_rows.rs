@@ -1,19 +1,34 @@
-//! What this computer's terminal agents show, as the hub's own reader of the
-//! Host pass last read them (#1246 S4, #1993).
+//! What this computer's terminal agents show, as the hub's own readers of
+//! the Host pass last read them (#1246 S4, #1993).
 //!
-//! While no screen holds a row, the catalog serves the row's state and its
-//! last activity time from here, by the same rule the desktop runs
+//! While no screen holds a row, the catalog serves from here the approval
+//! the agent waits on, which Allow once and Deny on its alert answer (S3
+//! design 5.5). In a build that lists `live_states.v1` it serves the row's
+//! state and its last activity time too, by the same rule the desktop runs
 //! (`row_state`). A row the attached screen's published layout seats is the
 //! screen's, whole: nothing here is merged into it. Only a reading of the
 //! row's own Host generation, read in the last two passes, is served; without
-//! one the row has no state, and a silent Host is never read as exited. It is
+//! one the row has neither, and a silent Host is never read as exited. It is
 //! held in memory alone, so neither the kept layout nor the alert record ever
 //! holds it.
+//!
+//! Two readers write it: the alert watch, of every reading it is handed, and
+//! the rows' own reader while it runs. A reading is the Host's, whoever read
+//! it, so both write the same row, and the store lets go of what it holds
+//! once neither writes it.
 
 use crate::attention::Reading;
 use crate::layout::{LayoutState, ScreenRows};
 use crate::row_state;
-use dure_hub_protocol::catalog::{HubCatalogEntry, SessionPresentation};
+use dure_hub_protocol::catalog::{
+    HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
+};
+use dure_hub_protocol::push::PushId;
+use hmux_session_protocol::{
+    AgentApprovalRequest, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    is_program_status_format_char,
+};
+use serde::Deserialize as _;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -38,8 +53,11 @@ pub fn now_ms() -> u64 {
 /// One agent's last reading.
 #[derive(Clone, Debug)]
 struct Row {
-    /// The runtime workspace its Host is in, as its catalog row names it.
+    /// The runtime workspace its Host is in, and the Host generation the
+    /// pass read, as its catalog row names them: an attention id holds only
+    /// in its terminal epoch.
     workspace_id: String,
+    terminal_epoch: String,
     reading: Reading,
     /// The Host's revision of the reading, so an older one is never read
     /// over a newer one.
@@ -48,6 +66,8 @@ struct Row {
     /// When a turn started or ended between two of its readings, as this
     /// reader saw it. Never one the screen dated.
     activity_at_ms: Option<u64>,
+    /// The request Allow once and Deny answer, as that reading holds it.
+    approval: Option<SessionApproval>,
     /// The attached screen held the row at that reading.
     screen_held: bool,
     /// How many layouts a screen had published by that reading: if it moved
@@ -63,9 +83,32 @@ pub struct Read<'a> {
     /// which is its catalog row's `session_id`.
     pub key: &'a str,
     pub workspace_id: &'a str,
+    /// The Host generation the pass read, as the agent's binding names it.
+    pub terminal_epoch: &'a str,
     pub revision: u64,
     pub reading: Reading,
+    /// The request it holds that Allow once and Deny answer ([`pending`],
+    /// [`approval`]).
+    pub approval: Option<SessionApproval>,
     pub now_ms: u64,
+}
+
+/// Who writes the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    /// The alert watch, of every reading it is handed.
+    Alerts,
+    /// The rows' own reader.
+    Rows,
+}
+
+impl Writer {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Alerts => 1,
+            Self::Rows => 2,
+        }
+    }
 }
 
 /// The readings, by the agent's phone key. The reader writes it and the
@@ -80,6 +123,8 @@ pub struct WatchedRows {
 struct Held {
     by_key: HashMap<String, Row>,
     reads: u64,
+    /// The writers that write it now ([`Writer::bit`]).
+    writers: u8,
     /// When a phone last asked for the catalog, in Unix milliseconds.
     asked_at_ms: Option<u64>,
 }
@@ -113,6 +158,7 @@ impl WatchedRows {
         let order = held.reads;
         let before = held.by_key.get(read.key).filter(|before| {
             before.workspace_id == read.workspace_id
+                && before.terminal_epoch == read.terminal_epoch
                 && before.reading.terminal_epoch == read.reading.terminal_epoch
         });
         if let Some(before) = before.filter(|before| read.revision <= before.revision) {
@@ -121,6 +167,7 @@ impl WatchedRows {
             if read.revision == before.revision {
                 let row = held.by_key.get_mut(read.key).expect("just read");
                 row.read_at_ms = read.now_ms;
+                row.approval = read.approval;
                 row.screen_held = screen_held;
                 row.publishes = screen.publishes;
                 row.order = order;
@@ -143,10 +190,12 @@ impl WatchedRows {
             read.key.to_owned(),
             Row {
                 workspace_id: read.workspace_id.to_owned(),
+                terminal_epoch: read.terminal_epoch.to_owned(),
                 reading: read.reading,
                 revision: read.revision,
                 read_at_ms: read.now_ms,
                 activity_at_ms,
+                approval: read.approval,
                 screen_held,
                 publishes: screen.publishes,
                 order,
@@ -175,9 +224,20 @@ impl WatchedRows {
         self.held().by_key.retain(|key, _| keys.contains(key));
     }
 
-    /// The reader stopped.
-    pub fn clear(&self) {
-        self.held().by_key.clear();
+    /// `writer` writes the rows from now on.
+    pub fn joins(&self, writer: Writer) {
+        self.held().writers |= writer.bit();
+    }
+
+    /// `writer` stopped writing the rows. Once no writer is left, nothing is
+    /// held: what was read before would only go stale. While another writes,
+    /// its rows and their times stand.
+    pub fn leaves(&self, writer: Writer) {
+        let mut held = self.held();
+        held.writers &= !writer.bit();
+        if held.writers == 0 {
+            held.by_key.clear();
+        }
     }
 
     /// A phone asked for the catalog at `now_ms`.
@@ -195,10 +255,18 @@ impl WatchedRows {
     }
 
     /// Gives each of this box's `rows` that `screen` does not hold what its
-    /// Host showed: its state, the flags beside it and its last activity
-    /// time, from a fresh reading of the row's own Host generation. `screen`
-    /// is read with the layout the rows were presented by.
-    pub fn serve(&self, rows: &mut [HubCatalogEntry], screen: &ScreenRows, now_ms: u64) {
+    /// Host showed, from a fresh reading of the row's own Host generation:
+    /// the approval it waits on, and with `states` its state, the flags
+    /// beside it and its last activity time. Without `states`, a row whose
+    /// reading holds no approval is left as it is. `screen` is read with the
+    /// layout the rows were presented by.
+    pub fn serve(
+        &self,
+        rows: &mut [HubCatalogEntry],
+        screen: &ScreenRows,
+        now_ms: u64,
+        states: bool,
+    ) {
         let held = self.held();
         for row in rows {
             if screen.holds(&row.session_id) {
@@ -206,15 +274,20 @@ impl WatchedRows {
             }
             let Some(watched) = held.by_key.get(&row.session_id).filter(|watched| {
                 watched.workspace_id == row.workspace_id
-                    && watched.reading.terminal_epoch == row.terminal_epoch
+                    && watched.terminal_epoch == row.terminal_epoch
                     && now_ms.saturating_sub(watched.read_at_ms) <= FRESH_MS
+                    && (states || watched.approval.is_some())
             }) else {
                 continue;
             };
-            let shows = row_state::shows(&watched.reading, None);
             let presentation = row
                 .presentation
                 .get_or_insert_with(SessionPresentation::default);
+            presentation.approval.clone_from(&watched.approval);
+            if !states {
+                continue;
+            }
+            let shows = row_state::shows(&watched.reading, None);
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
             presentation.signed_out = shows.signed_out.then_some(true);
             presentation.switching_account = shows.switching_account.then_some(true);
@@ -222,6 +295,62 @@ impl WatchedRows {
             presentation.held_prompts = shows.held_prompts;
             presentation.activity_at = watched.activity_at_ms;
         }
+    }
+}
+
+/// The request `reading` holds that a person can answer now, under its
+/// attention id: the agent runs and waits on an approval, and its Host
+/// reported a valid request beside it (`reported`, the whole state). Only
+/// under an attention id and a generation an alert can name.
+#[must_use]
+pub fn pending<'a>(
+    reading: &'a Reading,
+    reported: &serde_json::Value,
+) -> Option<(&'a str, AgentApprovalRequest)> {
+    if reading.lifecycle != AgentRuntimeLifecycle::Running
+        || reading.attention != AgentRuntimeAttention::ApprovalRequired
+    {
+        return None;
+    }
+    let attention_id = reading.attention_id.as_deref()?;
+    let named = |id: &str| PushId::try_from(id.to_owned()).is_ok();
+    if !named(attention_id) || !named(&reading.terminal_epoch) {
+        return None;
+    }
+    let request = AgentApprovalRequest::deserialize(reported.get("approval_request")?).ok()?;
+    request.is_valid().then_some((attention_id, request))
+}
+
+/// What the desktop publishes of the valid `request` the Host holds as
+/// `attention_id` (`pendingApproval` in `src/lib/agents/approvalRequest.ts`):
+/// the tool, the summary, the choices that can be given now and the dialog
+/// they answer, without the characters that only format text (Unicode Cf), and
+/// with no summary when none is left. It is the whole request when the Host
+/// says so and there were none of those.
+/// `AgentApprovalRequest::is_valid` holds the desktop's bounds.
+#[must_use]
+pub fn approval(attention_id: &str, request: &AgentApprovalRequest) -> SessionApproval {
+    let shown = |text: &str| -> String {
+        text.chars()
+            .filter(|&character| !is_program_status_format_char(character))
+            .collect()
+    };
+    let tool_name = shown(&request.tool_name);
+    let summary = shown(&request.summary);
+    let whole = request.whole && tool_name == request.tool_name && summary == request.summary;
+    SessionApproval {
+        attention_id: attention_id.to_owned(),
+        request: SessionApprovalRequest {
+            tool_name,
+            summary: (!summary.is_empty()).then_some(summary),
+            choices: request
+                .offered_choices()
+                .iter()
+                .map(|choice| choice.as_str().to_owned())
+                .collect(),
+            whole,
+            dialog_name: request.dialog_name.as_deref().map(shown),
+        },
     }
 }
 
