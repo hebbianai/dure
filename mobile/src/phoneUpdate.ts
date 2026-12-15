@@ -8,10 +8,12 @@
  * it in one quiet line however many computers are ahead, naming them. The
  * person may put the line away; it comes back when one of them serves
  * something newer again, naming only those. A computer that predates the
- * number says nothing, so the phone stays quiet there too.
+ * number says nothing, so the phone stays quiet there too. Where the phone
+ * updates from a store, the line also waits until the store lists a newer
+ * version (`appStore.ts`), so it never points at an update that isn't there.
  */
 
-import { APP_STORE_URL } from "./openExternal";
+import type { PhoneUpdateSource } from "./appStore";
 
 const STORAGE_KEY = "dure.phoneUpdate.v1";
 
@@ -59,12 +61,15 @@ function loadDismissed(storage: Pick<Storage, "getItem">): Dismissed {
 /**
  * The line, if it stands: the computers that serve a phone feature newer than
  * this version shows and newer than the one the person put away for each, by
- * name. The order stays put while their answers come in one by one.
+ * name, once `source` has a newer version or has no store to wait for. The
+ * order stays put while their answers come in one by one.
  */
 export function phoneUpdateNotice(
 	hubs: readonly AnsweredComputer[],
+	source: PhoneUpdateSource,
 	storage: Pick<Storage, "getItem"> = localStorage,
 ): PhoneUpdateNotice | undefined {
+	if (source.page && !source.newer) return undefined;
 	const dismissed = loadDismissed(storage);
 	const computers = hubs
 		.flatMap((hub) => {
@@ -115,12 +120,4 @@ export function savePhoneUpdateDismissal(
 	} catch {
 		// The line comes back on the next draw; nothing else depends on it.
 	}
-}
-
-/**
- * Where this phone's Dure updates from: its App Store page, which iOS opens
- * in the App Store. None on Android, where Dure has no store listing.
- */
-export function phoneStoreUrl(userAgent: string = navigator.userAgent): string | undefined {
-	return /Android/i.test(userAgent) ? undefined : APP_STORE_URL;
 }

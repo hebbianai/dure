@@ -124,7 +124,7 @@ describe("runner-disk-maintenance", () => {
     expect(existsSync(leased)).toBe(true);
   });
 
-  it("scheduled GC는 오래된 lease도 건드리지 않는다", () => {
+  it("scheduled GC leaves even an old lease alone", () => {
     // 나이 기반 liveness 추정은 긴 정상 job을 지울 수 있다. 다음 serial
     // prepare만 stale lease를 판정하고 maintenance는 존재 자체를 보호한다.
     make("_hebbian-ci-targets-v1/verify/.lease", 30 * DAY);
@@ -138,7 +138,7 @@ describe("runner-disk-maintenance", () => {
     expect(existsSync(older)).toBe(true);
   });
 
-  it("최신 세대는 남기고 오래된 세대만 회수한다", () => {
+  it("keeps the newest generation and reclaims only older ones", () => {
     const newest = make("_hebbian-ci-targets-v1/verify/aaa", 60);
     const older = make("_hebbian-ci-targets-v1/verify/bbb", 30 * DAY);
 
@@ -160,7 +160,7 @@ describe("runner-disk-maintenance", () => {
     expect(existsSync(older)).toBe(false);
   });
 
-  it("워크플로가 사라진 프로파일은 최신 세대까지 회수한다", () => {
+  it("reclaims a profile whose workflow is gone, the newest generation too", () => {
     const orphan = make("_hebbian-ci-targets-v1/removed-workflow/aaa", 60);
 
     run("--apply", "--all");
@@ -168,7 +168,7 @@ describe("runner-disk-maintenance", () => {
     expect(existsSync(orphan)).toBe(false);
   });
 
-  it("오래 조용한 저장소 작업 폴더는 회수하고, 최근 것은 남긴다", () => {
+  it("reclaims a repository work folder quiet for long and keeps recent ones", () => {
     const stale = make("OldRepoName/OldRepoName", 30 * DAY);
     const fresh = make("dure-internal/dure-internal", 60);
 
@@ -178,7 +178,7 @@ describe("runner-disk-maintenance", () => {
     expect(existsSync(fresh)).toBe(true);
   });
 
-  it("툴체인 캐시와 러너 내부 상태는 후보에 올리지 않는다", () => {
+  it("never lists the toolchain caches or the runner's own state", () => {
     // 지워도 다음 job이 다시 받으므로 이득이 없고, 그동안 러너만 느려진다.
     const tool = make("_tool/node/24.13.0", 90 * DAY);
     const mapping = make("_PipelineMapping/x", 90 * DAY);
@@ -189,29 +189,29 @@ describe("runner-disk-maintenance", () => {
     expect(existsSync(mapping)).toBe(true);
   });
 
-  it("기본은 dry-run — 아무것도 지우지 않는다", () => {
+  it("is a dry-run by default and removes nothing", () => {
     const orphan = make("_hebbian-ci-targets-v1/removed-workflow/aaa", 60);
 
     const output = run("--all");
 
-    expect(output).toContain("회수 예정");
+    expect(output).toContain("would remove");
     expect(existsSync(orphan)).toBe(true);
   });
 
-  it("여유가 목표 위면 회수하지 않는다", () => {
+  it("reclaims nothing when free space is above the goal", () => {
     // 하한/목표를 0에 가깝게 두면 필요량이 0이라 계획이 비어야 한다.
     const orphan = make("_hebbian-ci-targets-v1/removed-workflow/aaa", 60);
 
     const output = run("--apply", "--floor=0.001", "--goal=0.001");
 
     expect(existsSync(orphan)).toBe(true);
-    expect(output).toContain("회수 완료         0개");
+    expect(output).toContain("Reclaimed         0 entries");
   });
 
-  it("--require-floor는 정리 후에도 부족하면 실패로 알린다", () => {
+  it("--require-floor fails when space is still short after the cleanup", () => {
     // 하한을 디스크보다 크게 잡아 '아직 부족한' 상태를 만든다.
     expect(() =>
       run("--apply", "--require-floor", "--floor=999999", "--goal=999999"),
-    ).toThrow(/하한 아래/);
+    ).toThrow(/still below the floor/);
   });
 });

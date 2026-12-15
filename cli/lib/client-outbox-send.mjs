@@ -11,6 +11,7 @@
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
+import { SendFailure } from "./send-failure.mjs";
 
 export const CLIENT_OUTBOX_CAPABILITY = "client_outbox.v1";
 const MAX_TEXT_BYTES = 16 * 1024;
@@ -47,7 +48,7 @@ export function extractToClient(args) {
 }
 
 function refusal(message, code) {
-  return Object.assign(new Error(`${message} Nothing was sent.`), { code });
+  return new SendFailure(code, `${message} Nothing was sent.`);
 }
 
 function remoteCode(error) {
