@@ -349,9 +349,7 @@ impl ControlPlaneError {
     pub fn exit_status(&self) -> i32 {
         match self {
             Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
-            Self::GenerationRunning => {
-                dure_app_protocol::SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1
-            }
+            Self::GenerationRunning => dure_app_protocol::SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1,
             Self::Io(_) | Self::Invalid(_) | Self::Message(_) => 1,
         }
     }
