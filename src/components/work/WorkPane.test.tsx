@@ -9,35 +9,36 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IDLE_AFTER_MS } from "@/lib/agents/agentIdle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { IDLE_AFTER_MS } from "@/lib/agents/agentIdle";
 import {
 	installAgentRestWatch,
 	useAgentRests,
 } from "@/lib/agents/agentRestWatch";
 import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
+import { shellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
-import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import {
-	resetWindowBootForTest,
-	WINDOW_CONTENT_PAINTED_EVENT,
-} from "@/lib/workspace/boot/windowBootState";
+import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
 import {
 	RESULTS_TODAY_FOLD_KEY,
 	workFoldKey,
 	workGroupKey,
 } from "@/lib/work/workViewList";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
-import { shellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import {
+	resetWindowBootForTest,
+	WINDOW_CONTENT_PAINTED_EVENT,
+} from "@/lib/workspace/boot/windowBootState";
 import { useStore } from "@/store";
 import {
 	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
-import { PROVIDERS, type Project, type Space } from "@/types";
+import { type Agent, PROVIDERS, type Project, type Space } from "@/types";
 
 const navigation = vi.hoisted(() => ({ revealAgent: vi.fn() }));
 vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
@@ -151,6 +152,7 @@ beforeEach(() => {
 afterEach(() => {
 	stopRestWatch();
 	cleanup();
+	useBackendCompatibilityStore.setState({ backends: [] });
 	useWindowSidebarStore.getState().setTab("spaces");
 });
 
@@ -168,7 +170,9 @@ describe("Work list", () => {
 		expect(within(app).getByText("Agent coordinator")).toBeTruthy();
 		expect(within(app).queryByText("Agent worker")).toBeNull();
 		expect(
-			within(screen.getByRole("region", { name: "api" })).getByText("Agent solo"),
+			within(screen.getByRole("region", { name: "api" })).getByText(
+				"Agent solo",
+			),
 		).toBeTruthy();
 	});
 
@@ -209,10 +213,57 @@ describe("Work list", () => {
 			screen.getByRole("button", { name: t("work.list.byProject") }).click(),
 		);
 		expect(useWorkViewStore.getState().grouping).toBe("none");
-		const list = document.querySelector('[data-slot="work-list"]') as HTMLElement;
+		const list = document.querySelector(
+			'[data-slot="work-list"]',
+		) as HTMLElement;
 		expect(rowWords("coordinator", list)).toContain("app");
 		expect(rowWords("worker", list)).not.toContain("app");
 		expect(rowWords("outsider", list)).toContain("api");
+	});
+
+	it("says where a worker runs when its manager runs elsewhere, and when that can't be reached", () => {
+		// A Run the coordinator started on the remote backend build-box (#1799).
+		const remote = {
+			...managedAgentFixture({
+				id: "remote-worker",
+				name: "remote-worker",
+				displayName: "Agent remote-worker",
+				projectId: "p-app",
+				sessionId: "s-remote-worker",
+			}),
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "build-box",
+			},
+			runParent: { agentId: "coordinator" },
+		} as Agent;
+		useStore.setState({ agents: [...agents, remote] });
+		render(<WorkPane />);
+		act(() =>
+			screen.getByRole("radio", { name: t("work.list.expandAll") }).click(),
+		);
+		const app = screen.getByRole("region", { name: "app" });
+		const runsOn = t("agents.row.runsOn", { location: "build-box" });
+		expect(rowWords("remote-worker", app)).toContain(runsOn);
+		// A worker that runs where its manager runs says nothing new.
+		expect(rowWords("worker", app)).not.toContain(runsOn);
+		expect(rowWords("worker", app).join(" ")).not.toContain("build-box");
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				backends: [
+					{ profileId: "build-box", remote: null, kind: "unreachable" },
+				],
+			}),
+		);
+		expect(rowWords("remote-worker", app)).toEqual(
+			expect.arrayContaining(
+				t("agents.row.runsOnUnreachable", { location: "build-box" }).split(
+					" · ",
+				),
+			),
+		);
 	});
 
 	it("moves the selection with the arrow keys and selects only", () => {
@@ -227,9 +278,9 @@ describe("Work list", () => {
 		expect(first?.dataset.agentRowKey).toBe("helper");
 		press("ArrowDown");
 		expect(useWorkViewStore.getState().selected).toBe("coordinator");
-		expect(
-			(document.activeElement as HTMLElement).dataset.agentRowKey,
-		).toBe("coordinator");
+		expect((document.activeElement as HTMLElement).dataset.agentRowKey).toBe(
+			"coordinator",
+		);
 		press("ArrowUp");
 		expect(useWorkViewStore.getState().selected).toBe("helper");
 		press("End");
@@ -564,7 +615,9 @@ describe("ended and idle agents", () => {
 		).toBeTruthy();
 		// Status unavailable is not an exit: it never folds.
 		const api = screen.getByRole("region", { name: "api" });
-		expect(within(api).queryByText(new RegExp(t("work.list.ended")))).toBeNull();
+		expect(
+			within(api).queryByText(new RegExp(t("work.list.ended"))),
+		).toBeNull();
 		expect(within(api).getByText("Agent solo")).toBeTruthy();
 	});
 
@@ -584,7 +637,9 @@ describe("ended and idle agents", () => {
 			}),
 		);
 		// The dot already reads the exit; the row stays where it was.
-		expect(within(app()).queryByText(new RegExp(t("work.list.ended")))).toBeNull();
+		expect(
+			within(app()).queryByText(new RegExp(t("work.list.ended"))),
+		).toBeNull();
 		act(() => {
 			fireEvent.pointerLeave(list);
 		});
@@ -603,7 +658,9 @@ describe("ended and idle agents", () => {
 		});
 		render(<WorkPane />);
 		const app = screen.getByRole("region", { name: "app" });
-		expect(within(app).queryByText(new RegExp(t("work.list.ended")))).toBeNull();
+		expect(
+			within(app).queryByText(new RegExp(t("work.list.ended"))),
+		).toBeNull();
 		expect(within(app).getByText("Agent coordinator")).toBeTruthy();
 	});
 
@@ -810,7 +867,9 @@ describe("ended and idle agents", () => {
 		const idleRows = () =>
 			Array.from(app.querySelectorAll("details"))
 				.filter((fold) =>
-					fold.querySelector("summary")?.textContent?.startsWith(t("work.list.idle")),
+					fold
+						.querySelector("summary")
+						?.textContent?.startsWith(t("work.list.idle")),
 				)
 				.flatMap((fold) =>
 					Array.from(
@@ -840,9 +899,9 @@ describe("ended and idle agents", () => {
 			["app", "api"].map(
 				(name) =>
 					(
-						within(screen.getByRole("region", { name })).getByText(
-							new RegExp(t("work.list.ended")),
-						).closest("details") as HTMLDetailsElement
+						within(screen.getByRole("region", { name }))
+							.getByText(new RegExp(t("work.list.ended")))
+							.closest("details") as HTMLDetailsElement
 					).open,
 			);
 		expect(folds()).toEqual([false, false]);
@@ -872,9 +931,9 @@ const shellKeyOf = (sessionId: string) =>
 	shellNodeKey({ sessionId, workspaceId: "workspace-1" });
 /** A row by its key, which a shell's quotes keep out of a plain selector. */
 const rowOf = (key: string) =>
-	Array.from(document.querySelectorAll<HTMLElement>("[data-agent-row-key]")).find(
-		(row) => row.dataset.agentRowKey === key,
-	);
+	Array.from(
+		document.querySelectorAll<HTMLElement>("[data-agent-row-key]"),
+	).find((row) => row.dataset.agentRowKey === key);
 
 describe("providers in plain shell panes", () => {
 	it("lists a provider found in a shell pane in its project and leaves plain shells to Spaces", () => {
@@ -913,11 +972,15 @@ describe("providers in plain shell panes", () => {
 		expect(rowTitles()).not.toContain(shellKeyOf("hmux-plain"));
 
 		act(() => (shell.closest("button") as HTMLButtonElement).click());
-		expect(useWorkViewStore.getState().selected).toBe(shellKeyOf("hmux-claude"));
+		expect(useWorkViewStore.getState().selected).toBe(
+			shellKeyOf("hmux-claude"),
+		);
 		cleanup();
 		render(<WorkMain />);
 		act(() =>
-			screen.getByRole("button", { name: t("work.detail.showInSpace") }).click(),
+			screen
+				.getByRole("button", { name: t("work.detail.showInSpace") })
+				.click(),
 		);
 		// Going to its pane brings the Spaces deck forward.
 		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
@@ -964,7 +1027,9 @@ describe("idle providers in plain shell panes", () => {
 		});
 		render(<WorkPane />);
 		expect(foldOfRow(shellKeyOf("hmux-recent"))).toBeUndefined();
-		expect(foldOfRow(shellKeyOf("hmux-old"))).toBe(`${t("work.list.idle")} · 1`);
+		expect(foldOfRow(shellKeyOf("hmux-old"))).toBe(
+			`${t("work.list.idle")} · 1`,
+		);
 	});
 
 	it("keeps a shell in view for an hour after a long turn ends", () => {
@@ -1137,9 +1202,7 @@ describe("a lead in a plain shell pane", () => {
 		act(() => within(crumbs).getByRole("button", { name: "app" }).click());
 		expect(useWorkViewStore.getState().selected).toBe(shellKey);
 		const detail = screen.getByRole("region", { name: t("work.detail.label") });
-		expect(
-			detail.querySelector('[data-agent-row-key="started"]'),
-		).toBeTruthy();
+		expect(detail.querySelector('[data-agent-row-key="started"]')).toBeTruthy();
 	});
 
 	// The shell's row and its card draw a mark from the status table, as
@@ -1283,7 +1346,9 @@ describe("Work main area", () => {
 		useWindowSidebarStore.setState({ open: false });
 		try {
 			render(<WorkMain />);
-			expect(screen.getByRole("heading", { name: t("work.title") })).toBeTruthy();
+			expect(
+				screen.getByRole("heading", { name: t("work.title") }),
+			).toBeTruthy();
 		} finally {
 			useWindowSidebarStore.setState({ open: true });
 		}

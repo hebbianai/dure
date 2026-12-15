@@ -66,6 +66,8 @@ export const agents: Record<string, string> = {
 	"agents.row.terminalWait.authUnnamed": "代理终端中正在等待登录",
 	"agents.row.programQuote": "“{message}”",
 	"agents.row.manages": "管理 {n} 个",
+	"agents.row.runsOn": "在 {location}",
+	"agents.row.runsOnUnreachable": "在 {location} · 无法连接",
 	"agents.row.managedNeedYou.one": "1 个待处理",
 	"agents.row.managedNeedYou.other": "{n} 个待处理",
 	"agents.row.managedWorking": "{n} 个工作中",
