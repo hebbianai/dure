@@ -835,7 +835,8 @@ export function startApp(root: HTMLElement): () => void {
     changed: () => !disposed && setState({}),
     approvalGate: () => (homeApprovalGate ??= newApprovalGate()),
     acceptGate: () => ownerGate({ enabled: () => true, bridge: biometricBridge, say,
-      reason: "home.keyAsk.ownerReason", unavailable: "home.keyAsk.noOwnerCheck" }),
+      reason: "home.keyAsk.ownerReason", unavailable: "home.keyAsk.noOwnerCheck",
+      cancelled: "home.keyAsk.ownerCancelled", failed: "home.keyAsk.ownerFailed" }),
     readAgain: () => void (!disposed && readHubs({ fresh: true })),
   });
   /**

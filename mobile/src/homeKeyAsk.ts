@@ -62,7 +62,7 @@ export type KeyAskPresses = ReturnType<typeof createRequestPresses>;
 
 /** The answers after which the computer is where the key is accepted. */
 const REFUSED: ReadonlySet<string> = new Set([
-	"home.keyAsk.checkOnComputer",
+	"home.keyAsk.onComputer",
 	"home.keyAsk.notTrusted",
 ]);
 

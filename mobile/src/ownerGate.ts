@@ -17,6 +17,10 @@ export interface OwnerGatePort {
 	readonly reason?: string;
 	/** What to say where the phone can't check its owner, as a locale key. */
 	readonly unavailable?: string;
+	/** What to say when the owner cancelled the sheet, as a locale key. */
+	readonly cancelled?: string;
+	/** What to say when the sheet didn't pass, as a locale key. */
+	readonly failed?: string;
 }
 
 /**
@@ -32,10 +36,10 @@ export function ownerGate(port: OwnerGatePort): ApprovalGate {
 		refused: (check) =>
 			port.say(
 				check === "cancelled"
-					? t("approval.biometricCancelled")
+					? t(port.cancelled ?? "approval.biometricCancelled")
 					: check === "unavailable"
 						? t(port.unavailable ?? "approval.biometricUnavailable")
-						: t("approval.biometricFailedToSend"),
+						: t(port.failed ?? "approval.biometricFailedToSend"),
 			),
 	});
 }

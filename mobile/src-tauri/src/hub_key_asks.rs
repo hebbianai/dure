@@ -4,8 +4,10 @@
 //! takes an answer where it says `ssh_key_answer`. The screen checks the
 //! owner before it accepts; this only carries the answer and its result.
 
+use crate::hub_client::HubClientError;
 use crate::hub_conversation::{client_error, with_stream};
 use crate::CommandError;
+use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::ssh_key_ask::{
     self, HubSshKeyAnswerResult, SshKeyAnswer, SshKeyAnswerOutcome,
@@ -75,9 +77,12 @@ fn unheard() -> HubSshKeyAnswerResult {
     HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Unknown)
 }
 
-/// One answer on an open stream. `Err` only while the greeting is not yet
-/// fully written: the computer can't act on part of a frame. After that every
-/// failure is `unknown`, since the computer acks before it acts.
+/// One answer on an open stream. `Err` while the greeting is not yet fully
+/// written, since the computer can't act on part of a frame, and for a clean
+/// close before the ack, which a computer sends only to a phone it removed:
+/// it acted on nothing. After the greeting any other failure is `unknown`:
+/// the computer acks before it acts, so a lost ack or a lost answer may come
+/// after it acted.
 fn key_answer_on_stream<S: Read + Write>(
     stream: &mut S,
     token: &str,
@@ -90,13 +95,13 @@ fn key_answer_on_stream<S: Read + Write>(
     stream
         .write_all(&framed)
         .and_then(|()| stream.flush())
-        .map_err(|error| {
-            client_error(&crate::hub_client::HubClientError::Unreachable(
-                error.to_string(),
-            ))
-        })?;
-    if hello::read_ack(stream).is_err() {
-        return Ok(unheard());
+        .map_err(|error| client_error(&HubClientError::Unreachable(error.to_string())))?;
+    match hello::read_ack(stream) {
+        Ok(_) => {}
+        Err(removed @ hello::HelloError::Frame(FrameError::Closed)) => {
+            return Err(client_error(&HubClientError::from(removed)));
+        }
+        Err(_) => return Ok(unheard()),
     }
     Ok(ssh_key_ask::read(stream).unwrap_or_else(|_| unheard()))
 }
@@ -119,7 +124,6 @@ pub async fn hub_ssh_key_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dure_hub_protocol::frame;
     use serde_json::{json, Value};
     use std::io::Cursor;
 
@@ -191,7 +195,29 @@ mod tests {
         };
         let lost = key_answer_on_stream(&mut stream, &"A".repeat(43), request).unwrap();
         assert_eq!(lost.outcome, SshKeyAnswerOutcome::Unknown);
-        let _ = frame::MAX_HELLO_BYTES;
+    }
+
+    /// A clean close before the ack is a computer that removed this phone:
+    /// it acted on nothing, and the phone hears so. A stream that just ends
+    /// may have come after it acted.
+    #[test]
+    fn a_removed_phone_hears_so_and_a_lost_ack_is_unknown() {
+        let request = key_answer_request(serde_json::from_value(json!({
+            "hostId": "host-1", "name": "db", "fingerprint": "SHA256:x", "since": "t", "accept": true,
+        })).unwrap());
+        let mut closed = Scripted {
+            answer: Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        let removed =
+            key_answer_on_stream(&mut closed, &"A".repeat(43), request.clone()).unwrap_err();
+        assert_eq!(removed.code, client_error(&HubClientError::Refused).code);
+        let mut cut = Scripted {
+            answer: Cursor::new(vec![0, 0]),
+            written: Vec::new(),
+        };
+        let lost = key_answer_on_stream(&mut cut, &"A".repeat(43), request).unwrap();
+        assert_eq!(lost.outcome, SshKeyAnswerOutcome::Unknown);
     }
 
     /// The catalog's asks reach the screen field for field.

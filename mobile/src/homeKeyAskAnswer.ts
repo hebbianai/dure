@@ -19,21 +19,27 @@ export interface HomeKeyAskPort {
 	send: typeof keyAskCommands.hubSshKeyAnswer;
 }
 
-/** Why an answer did not land, as a locale key; none when it did, or when
- * the computer's next list says what became of it. */
-function keyAnswerProblem(outcome: HubKeyAnswerOutcome): string | undefined {
+/** What an outcome leaves on the card: `sent` takes it away, a problem says
+ * why it stays, and none leaves the card as it was. */
+function keyAnswerAfter(outcome: HubKeyAnswerOutcome, accept: boolean): KeyAskAnswer | undefined {
 	switch (outcome) {
 		case "accepted":
 		case "already_trusted":
 		case "declined":
+			return { state: "sent" };
+		// The ask may still wait, or may have moved on: the computer's next
+		// list says which, and the card follows it.
 		case "stale":
 		case "unknown":
 			return undefined;
 		case "check_on_computer":
-			return "home.keyAsk.checkOnComputer";
+			return { state: "failed", problem: "home.keyAsk.onComputer" };
 		case "not_unknown":
 		case "refused":
-			return "home.keyAsk.notTrusted";
+			return {
+				state: "failed",
+				problem: accept ? "home.keyAsk.notTrusted" : "home.keyAsk.notKept",
+			};
 	}
 }
 
@@ -63,9 +69,8 @@ export async function answerHomeKeyAsk(
 			port.send(card.hubId, card.ask, accept),
 		);
 		if (result) {
-			const problem = keyAnswerProblem(result.outcome);
-			next = problem ? { state: "failed", problem } : { state: "sent" };
-			readAgain = !problem || result.outcome === "check_on_computer";
+			next = keyAnswerAfter(result.outcome, accept);
+			readAgain = next?.state !== "failed" || result.outcome === "check_on_computer";
 		}
 	} catch {
 		next = { state: "failed", problem: "home.keyAsk.failed" };

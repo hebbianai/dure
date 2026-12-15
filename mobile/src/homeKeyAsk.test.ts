@@ -137,7 +137,7 @@ describe("the key card", () => {
 
 	it("offers Decline alone once the computer refused the key or wants a closer look", () => {
 		const card = keyAskCards([hub("a", [ask()])])[0]!;
-		for (const problem of ["home.keyAsk.notTrusted", "home.keyAsk.checkOnComputer"]) {
+		for (const problem of ["home.keyAsk.notTrusted", "home.keyAsk.onComputer"]) {
 			draw([ask()], { [keyAskKey(card)]: { state: "failed", problem } });
 			expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline")]);
 			expect(document.querySelector(".key-ask__effect")).toBeNull();
@@ -195,19 +195,30 @@ describe("answerHomeKeyAsk", () => {
 	});
 
 	it.each([
-		["check_on_computer", "home.keyAsk.checkOnComputer", true],
-		["refused", "home.keyAsk.notTrusted", false],
-		["not_unknown", "home.keyAsk.notTrusted", false],
-	])("words %s itself", async (outcome, problem, readAgain) => {
+		["check_on_computer", true, "home.keyAsk.onComputer", true],
+		["refused", true, "home.keyAsk.notTrusted", false],
+		["not_unknown", true, "home.keyAsk.notTrusted", false],
+		["refused", false, "home.keyAsk.notKept", false],
+	])("words %s itself (accept %s)", async (outcome, accept, problem, readAgain) => {
 		const answering = port(vi.fn(result(outcome)));
-		expect(await answerHomeKeyAsk(card, true, answering)).toBe(readAgain);
+		expect(await answerHomeKeyAsk(card, accept, answering)).toBe(readAgain);
 		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "failed", problem });
 	});
 
-	it("reads the computer again when the answer may have landed", async () => {
-		for (const outcome of ["stale", "unknown", "declined", "already_trusted"]) {
+	it("takes the card away once the answer landed, and reads the computer again", async () => {
+		for (const outcome of ["accepted", "declined", "already_trusted"]) {
+			const answering = port(vi.fn(result(outcome)));
+			expect(await answerHomeKeyAsk(card, outcome !== "declined", answering)).toBe(true);
+			expect(answering.now()[keyAskKey(card)]).toEqual({ state: "sent" });
+		}
+	});
+
+	it("leaves the card as it was when the answer may not have landed, and reads the computer again", async () => {
+		for (const outcome of ["stale", "unknown"]) {
 			const answering = port(vi.fn(result(outcome)));
 			expect(await answerHomeKeyAsk(card, false, answering)).toBe(true);
+			// Still waiting under the same name and time, it is shown again.
+			expect(answering.now()[keyAskKey(card)]).toBeUndefined();
 		}
 	});
 
@@ -307,6 +318,34 @@ describe("answering a key from home", () => {
 		await settle();
 		expect(native.hubSshKeyAnswer).not.toHaveBeenCalled();
 		expect(root.querySelector(".toast--destructive")?.textContent).toBe(t("home.keyAsk.noOwnerCheck"));
+	});
+
+	it("names a cancelled or failed check as the key's, and sends nothing", async () => {
+		for (const [rejection, said] of [
+			["userCancel", "home.keyAsk.ownerCancelled"],
+			[{ code: "authenticationFailed", message: "Face not recognized" }, "home.keyAsk.ownerFailed"],
+		] as const) {
+			dispose?.();
+			biometric.authenticate.mockRejectedValueOnce(rejection);
+			dispose = startApp(root);
+			await settle();
+			press(t("home.keyAsk.accept"));
+			await settle();
+			expect(native.hubSshKeyAnswer).not.toHaveBeenCalled();
+			expect(root.querySelector(".toast--destructive")?.textContent).toBe(t(said));
+		}
+	});
+
+	it("declines past the approval sheet while the approval setting is on", async () => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: true });
+		native.hubSshKeyAnswer.mockResolvedValue({ hub_ssh_key_answer_version: 1, outcome: "declined" });
+		dispose = startApp(root);
+		await settle();
+		press(t("home.keyAsk.decline"));
+		await settle();
+		expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+		expect(biometric.authenticate.mock.calls[0]?.[0]).toBe(t("approval.biometricRequired"));
+		expect(native.hubSshKeyAnswer).toHaveBeenCalledWith("qa-hub", ask(), false);
 	});
 
 	it("declines without a sheet while the approval setting is off", async () => {

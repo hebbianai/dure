@@ -3443,9 +3443,6 @@ mod tests {
         }
     }
 
-    /// Home's relations and needs-person cards read what the computer said:
-    /// the row's Agent and manager ids in its presentation, and the Host's
-    /// exit record beside it. A chat-owned agent has no Host exit to carry.
     /// The server keys that wait on the person reach the screen as the
     /// catalog carries them, and say nothing from an older computer.
     #[test]
@@ -3479,6 +3476,9 @@ mod tests {
         assert!(value.get("ssh_key_asks").is_none() && value.get("ssh_key_answer").is_none());
     }
 
+    /// Home's relations and needs-person cards read what the computer said:
+    /// the row's Agent and manager ids in its presentation, and the Host's
+    /// exit record beside it. A chat-owned agent has no Host exit to carry.
     #[test]
     fn a_row_carries_its_agent_ids_and_the_hosts_exit_record() {
         use dure_hub_protocol::catalog::{
