@@ -123,6 +123,16 @@ describe("rememberListings", () => {
     expect(mergeSessions([SILENT], second).map((row) => row.session.session_id)).toEqual(["s2"]);
   });
 
+  /**
+   * A server the census did not ask (a paired computer lists it) keeps no
+   * memory, so its old sessions cannot come back later as rows.
+   */
+  it("forgets a server this census did not ask", () => {
+    const remembered = rememberListings(rememberListings({}, [LISTED]), []);
+    expect(remembered).toEqual({});
+    expect(mergeSessions([SILENT], remembered)).toEqual([]);
+  });
+
   /** A silent server's rows sort with the ones nobody can attach to. */
   it("sorts unreachable rows behind the live ones", () => {
     const rows = mergeSessions(

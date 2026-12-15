@@ -17,6 +17,7 @@ use base64::Engine;
 pub(crate) mod accepted;
 mod exec;
 pub(crate) mod known_hosts;
+mod liveness;
 // It reaches the hub, which the Windows build has none of.
 #[cfg(unix)]
 pub(crate) mod phone;
@@ -249,7 +250,7 @@ fn connect_from(opts: &SshOptions, local: &route::Local) -> Result<Session, Stri
     if !sess.authenticated() {
         return Err("authentication failed".into());
     }
-    sess.set_keepalive(true, 15);
+    liveness::configure(&sess);
     Ok(sess)
 }
 
@@ -567,7 +568,8 @@ pub(crate) enum Attempt {
     Started(String),
 }
 
-struct SshExecChannel {
+struct SshExecChannel<'a> {
+    session: &'a Session,
     channel: ssh2::Channel,
 }
 
@@ -598,7 +600,7 @@ fn ssh_step<T>(result: Result<T, ssh2::Error>) -> Result<exec::Step<T>, String> 
     io_step(result.map_err(io::Error::from))
 }
 
-impl exec::Channel for SshExecChannel {
+impl exec::Channel for SshExecChannel<'_> {
     fn write_stdin(&mut self, bytes: &[u8]) -> Result<exec::Step<usize>, String> {
         io_step(self.channel.write(bytes))
     }
@@ -621,6 +623,10 @@ impl exec::Channel for SshExecChannel {
 
     fn wait_close(&mut self) -> Result<exec::Step<()>, String> {
         ssh_step(self.channel.wait_close())
+    }
+
+    fn keep_alive(&mut self) -> Result<(), String> {
+        liveness::keep_alive(self.session)
     }
 
     fn exit_status(&self) -> i32 {
@@ -653,7 +659,10 @@ fn drive_exec_channel(
 ) -> Result<ExecResult, String> {
     let output = {
         let _blocking = SessionBlockingGuard::nonblocking(sess);
-        let mut channel = SshExecChannel { channel };
+        let mut channel = SshExecChannel {
+            session: sess,
+            channel,
+        };
         exec::execute(
             &mut channel,
             stdin.unwrap_or_default(),

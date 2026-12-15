@@ -58,6 +58,8 @@ An Agent that the app's list does not name, such as one on a backend without the
 found in its backend's own records by Run name, project/name (the project's name as dure
 projects list shows it), Agent ID or Run operation ID. Of the Runs that share a name, only
 Agents that exist now count, and the rule above for a name several projects share applies.
+When more than 8 Runs share a name, only the 8 started last are read. Unless that leaves
+one candidate, nothing is sent and the candidates are listed, the ones that run now first.
 A terminal Agent takes the text in the Session its backend runs it in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
 conversation through its backend, never in that runtime's terminal, and the receipt reports
 sent, steered or queued only when the backend confirms it; --no-enter and --window-label
