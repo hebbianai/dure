@@ -15,9 +15,11 @@ import { fileURLToPath } from "node:url";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
 import {
   durationStats,
+  launchFailure,
   SEED_PLAN_FILE,
   SEED_STARTED_FILE,
   seedCountFailures,
+  seedingStop,
 } from "./lib/heavy-agent-seed-plan.mjs";
 import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 import { until } from "./lib/until.mjs";
@@ -63,12 +65,20 @@ const result = {
   timing: { smokeStartedAtMs: Number(process.env.DURE_QA_SEED_SMOKE_STARTED_AT_MS) || null, clientStartedAtMs },
   failures: [],
 };
+const writeAtomically = (file, text) => {
+  fs.writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+};
+/** The whole record goes to the artifacts. The runner's failure bundle
+ * takes the evidence folder's last-status.json, which it caps at 256 KiB,
+ * so that copy lists only the launches that failed. */
 const save = () => {
-  const text = `${JSON.stringify(result, null, 2)}\n`;
-  for (const directory of [evidence, artifacts]) {
-    fs.writeFileSync(path.join(directory, "heavy-agent-seed.json.tmp"), text, { mode: 0o600 });
-    fs.renameSync(path.join(directory, "heavy-agent-seed.json.tmp"), path.join(directory, "heavy-agent-seed.json"));
-  }
+  writeAtomically(path.join(artifacts, "heavy-agent-seed.json"), `${JSON.stringify(result, null, 2)}\n`);
+  const { launches, ...status } = result;
+  writeAtomically(path.join(evidence, "last-status.json"), `${JSON.stringify({
+    ...status, launched: launches?.length ?? 0,
+    failedLaunches: launches?.filter((entry) => entry.failure).slice(0, 50) ?? [],
+  })}\n`);
 };
 
 /** One `dure` command; the child is ours and stops at its deadline. */
@@ -118,8 +128,19 @@ const hostSessions = () => {
 };
 
 try {
-  // A cold worktree spends minutes in Vite dependency reloads first.
-  await receipt("ready", 900_000);
+  // A cold worktree spends minutes in Vite dependency reloads before the
+  // probe runs, and a reload can follow the first ready report: wait until
+  // the same page load has reported ready for 15 s.
+  let ready = await receipt("ready", 900_000);
+  for (let since = Date.now(); Date.now() - since < 15_000;) {
+    await delay(1_000);
+    const latest = await receipt("ready", 900_000);
+    if (latest.load !== ready.load) {
+      ready = latest;
+      since = Date.now();
+    }
+  }
+  result.pageLoad = ready.load;
   result.timing.appReadyAtMs = Date.now();
   // The runner builds Hmux and the debug app, then starts it, before this
   // client runs; the smoke records when it began.
@@ -153,6 +174,9 @@ try {
 
   const launches = [];
   result.launches = launches;
+  // Seeding stops at the first reason seedingStop gives, and says what is in.
+  let failed = 0;
+  let stop = null;
   const launch = async (agent) => {
     const args = ["run", "--name", agent.name, "--provider", "claude", "--runtime", "terminal",
       "--path", projectDirectory(agent.project), ...(agent.space ? ["--space", spaceIds[agent.space]] : []),
@@ -174,10 +198,17 @@ try {
       name: agent.name, role: agent.role, space: agent.space, project: agent.project,
       status: ran.status, attempts, ms: Math.round(ms),
       agentId: summary.agentId ?? null, sessionId: summary.sessionId ?? null, workspaceId: summary.workspaceId ?? null,
-      state: summary.state ?? null, presentation: summary.presentation ?? null,
+      state: summary.state ?? null,
+      presentation: summary.presentation?.state ?? summary.presentation ?? null,
       startupGate: summary.startupGate ?? null, error: summary.error ?? (ran.json ? null : ran.stderr.slice(-600)),
     };
+    entry.failure = launchFailure(agent, entry);
     launches.push(entry);
+    if (entry.failure) {
+      failed += 1;
+      note("launch failed", { failure: entry.failure });
+    }
+    stop ??= seedingStop({ failed, startedAtMs: result.timing.seedStartedAtMs, nowMs: Date.now(), config });
     if (launches.length % 25 === 0 || launches.length === plan.agents.length) {
       note("seeding", { started: launches.length, of: plan.agents.length, elapsedMs: Date.now() - result.timing.seedStartedAtMs });
       save();
@@ -199,11 +230,14 @@ try {
   await until(() => fs.existsSync(path.join(captureRoot, "provider-sessions", `${first.sessionId}.json`)),
     "the first agent's session did not run the QA stand-in", { timeoutMs: 60_000, intervalMs: 250 });
   // Panes open one at a time, as the app opens a lead's workers.
-  for (const agent of paned.slice(plan.agents[0].space ? 1 : 0)) await launch(agent);
+  for (const agent of paned.slice(plan.agents[0].space ? 1 : 0)) {
+    if (stop) break;
+    await launch(agent);
+  }
   result.timing.panedMs = Date.now() - result.timing.seedStartedAtMs;
   let next = plan.agents[0].space ? 0 : 1;
   await Promise.all(Array.from({ length: Math.min(config.concurrency, headless.length) }, async () => {
-    while (next < headless.length) {
+    while (!stop && next < headless.length) {
       const agent = headless[next];
       next += 1;
       await launch(agent);
@@ -212,14 +246,26 @@ try {
   result.timing.seedMs = Date.now() - result.timing.seedStartedAtMs;
   result.timing.runs = durationStats(launches.map((entry) => entry.ms));
   result.launchStatuses = launches.reduce((tally, entry) => ({ ...tally, [entry.status]: (tally[entry.status] ?? 0) + 1 }), {});
-  const unstarted = launches.filter((entry) => !entry.agentId || !entry.sessionId);
-  for (const entry of unstarted) result.failures.push(`${entry.name} did not start: ${entry.status} ${JSON.stringify(entry.error)}`);
-  note("seeded", { agents: launches.length, ms: result.timing.seedMs, statuses: result.launchStatuses });
+  // What is in: launched and registered agents by role, and every launch
+  // that failed by name. A stopped agent's stand-in ends as its prompt
+  // arrives, which the first native run has to prove registers its agent.
+  const tallyRoles = (entries) => entries.reduce((tally, entry) => ({ ...tally, [entry.role]: (tally[entry.role] ?? 0) + 1 }), {});
+  const registeredLaunches = launches.filter((entry) => entry.agentId && entry.sessionId);
+  result.seeding = {
+    stoppedEarly: stop,
+    launched: tallyRoles(launches),
+    registered: tallyRoles(registeredLaunches),
+    unregistered: launches.filter((entry) => !entry.agentId || !entry.sessionId).map((entry) => entry.name),
+    panesNotOpened: launches.filter((entry) => entry.agentId && entry.sessionId && entry.failure).map((entry) => entry.name),
+  };
+  for (const entry of launches.filter((candidate) => candidate.failure)) result.failures.push(entry.failure);
+  note("seeded", { ms: result.timing.seedMs, statuses: result.launchStatuses, ...result.seeding });
   save();
+  if (stop) throw new Error(`seeding stopped early: ${stop}; ${registeredLaunches.length} of ${plan.agents.length} agents registered`);
 
   // The Host's own account: stopped agents' sessions have exited (or their
   // tombstones are already gone) and the live ones still run.
-  const sessionOf = new Map(launches.filter((entry) => entry.sessionId).map((entry) => [entry.sessionId, entry]));
+  const sessionOf = new Map(registeredLaunches.map((entry) => [entry.sessionId, entry]));
   const hostTally = () => {
     const sessions = hostSessions();
     if (!Array.isArray(sessions)) return undefined;
@@ -240,7 +286,7 @@ try {
     result.host = await until(() => {
       const tally = hostTally();
       return tally && tally.stopped.running === 0 && tally.stopped.other === 0 &&
-        tally.live.running === plan.expected.working + plan.expected.waiting ? tally : undefined;
+        tally.live.running === registeredLaunches.filter((entry) => entry.role !== "stopped").length ? tally : undefined;
     }, "the Host did not settle", { timeoutMs: 300_000, intervalMs: 2_000 });
   } catch (error) {
     result.host = hostTally() ?? null;
@@ -253,7 +299,7 @@ try {
     idleView: config.idleView,
     activeSpaceId: spaceIds[plan.spaces[0].key],
     spaces: result.spaces.map(({ key, spaceId }) => ({ key, spaceId })),
-    agents: launches.filter((entry) => entry.agentId).map(({ agentId, role }) => ({ agentId, role })),
+    agents: registeredLaunches.map(({ agentId, role }) => ({ agentId, role })),
   };
   fs.writeFileSync(path.join(home, `${SEED_STARTED_FILE}.tmp`), JSON.stringify(started), { mode: 0o600 });
   fs.renameSync(path.join(home, `${SEED_STARTED_FILE}.tmp`), path.join(home, SEED_STARTED_FILE));
@@ -261,7 +307,14 @@ try {
   result.timing.countedAtMs = Date.now();
   result.timing.appCountMs = result.timing.countedAtMs - settleStartedAt - result.timing.hostSettleMs;
   result.app = counted;
-  result.failures.push(...seedCountFailures(plan, counted.observed));
+  // Against what registered: an unregistered agent is already reported by
+  // name, and one whose pane did not open works on headless.
+  const planned = new Map(plan.agents.map((agent) => [agent.name, agent]));
+  result.failures.push(...seedCountFailures(plan, counted.observed, registeredLaunches.map((entry) =>
+    ({ ...planned.get(entry.name), space: entry.failure ? null : entry.space }))));
+  if (counted.measuredView !== config.idleView) {
+    result.failures.push(`the idle windows measure the ${counted.measuredView} view, not ${config.idleView}`);
+  }
   const registry = path.join(path.dirname(descriptorPath), "agents.json");
   result.app.agentsJsonBytes = fs.existsSync(registry) ? fs.statSync(registry).size : null;
   const observed = await dure(["client", "observe", "--json"]);
@@ -296,11 +349,18 @@ try {
   }
   result.idle = {
     family: family.map(({ role, label }) => ({ role, label })),
+    view: counted.measuredView,
     windows,
     mean: meanOf(windows),
-    caveat: "Debug app and Vite frontend in an off-screen, unfocusable window under the native QA runner. " +
-      "cpuPercent 100 = one core. Compare runs on one machine, not across machines.",
+    caveat: "The app's cost with its live agents at work: every working stand-in redraws its status line " +
+      `8 times a second and reports a tool call every ${config.toolSeconds} s throughout. Debug app and Vite ` +
+      "frontend in an off-screen, unfocusable window under the native QA runner. cpuPercent 100 = one core. " +
+      "Compare runs on one machine, not across machines.",
   };
+  // A page that loaded again since the hold ran its probe again, which
+  // switches views: the windows did not measure an idle app.
+  const lastReady = await receipt("ready", 5_000);
+  if (lastReady.load !== result.pageLoad) result.failures.push("the page reloaded after the seed began; the idle windows are not idle");
   save();
 
   const perf = await dure(["perf", "report", "--json"], { timeoutMs: 120_000 });

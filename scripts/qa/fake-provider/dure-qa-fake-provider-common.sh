@@ -115,10 +115,10 @@ dure_qa_provider_activity() {
   ' "${DURE_QA_SPIN_TICKS:-0}"
 }
 
-# One tool call of a turn that keeps working: the call and its result join
-# the transcript, then the status line redraws for $1 seconds with the turn's
-# elapsed time counting on from $2. $3 names the file the call reads. One
-# process draws the whole step, as above.
+# One tool call of a turn that keeps working: the call and its result print
+# in the terminal, then the status line redraws for $1 seconds with the
+# turn's elapsed time counting on from $2. $3 names the file the call reads.
+# One process draws the whole step, as above.
 dure_qa_provider_work_step() {
   perl -CO -MTime::HiRes=sleep -e '
     $| = 1;

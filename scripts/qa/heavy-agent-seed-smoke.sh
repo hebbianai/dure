@@ -14,7 +14,10 @@
 #   DURE_QA_SEED_STOPPED_PANES (12), DURE_QA_SEED_PROJECTS (4), DURE_QA_SEED_SPACES (6),
 #   DURE_QA_SEED_CONCURRENCY (4), DURE_QA_SEED_TOOL_SECONDS (20),
 #   DURE_QA_SEED_IDLE_WINDOWS (3), DURE_QA_SEED_IDLE_SECONDS (30),
-#   DURE_QA_SEED_IDLE_VIEW (spaces|work), DURE_QA_SEED_HOLD_SECONDS (0)
+#   DURE_QA_SEED_IDLE_VIEW (spaces|work), DURE_QA_SEED_HOLD_SECONDS (0),
+#   DURE_QA_SEED_MAX_FAILED_LAUNCHES (10), DURE_QA_SEED_DEADLINE_MINUTES (60)
+# Seeding stops at that many failed launches or at the deadline and reports
+# what it seeded and which agents did not register.
 set -eu
 repo_root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 cd "$repo_root"

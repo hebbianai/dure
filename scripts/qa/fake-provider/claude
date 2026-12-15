@@ -117,9 +117,11 @@ show_waiting() {
 
 # `work <seconds>`: a turn that does not end, the way an agent on a long task
 # stays at work. Every <seconds> (20 unless given) it runs a tool: PreToolUse
-# reports it through the managed hooks and the tool's lines join the
-# transcript, while the status line redraws in between. It never reports
-# Stop, so the Host shows it working until its session ends.
+# reports it through the managed hooks and the tool's lines print in the
+# terminal (no transcript records them), while the status line redraws in
+# between. It never reports Stop, so the Host shows it working until its
+# session ends. Each step starts its hook's processes and one perl; the
+# heavy-agent seed bounds how many steps a second its agents take.
 work_forever() {
   interval=${1:-20}
   case "$interval" in
@@ -129,7 +131,7 @@ work_forever() {
   step=0
   while :; do
     step=$((step + 1))
-    file=$(printf 'src/module-%02d.ts' $((step % 100)))
+    printf -v file 'src/module-%02d.ts' $((step % 100))
     run_managed_hook PreToolUse "$file"
     dure_qa_provider_work_step "$interval" $(((step - 1) * interval)) "$file" || return 0
   done

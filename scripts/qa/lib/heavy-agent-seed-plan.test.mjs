@@ -1,10 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
   durationStats,
+  launchFailure,
   ROLE_DISPLAY_STATE,
   SEED_DEFAULTS,
   seedConfig,
   seedCountFailures,
+  seedingStop,
   seedPlan,
 } from "./heavy-agent-seed-plan.mjs";
 
@@ -32,7 +34,9 @@ describe("heavy agent seed settings", () => {
     ["DURE_QA_SEED_AGENTS", "3000"],
     ["DURE_QA_SEED_WORKING", "-1"],
     ["DURE_QA_SEED_WORKING", "2.5"],
-    ["DURE_QA_SEED_SPACES", "65"],
+    ["DURE_QA_SEED_SPACES", "64"],
+    ["DURE_QA_SEED_MAX_FAILED_LAUNCHES", "0"],
+    ["DURE_QA_SEED_DEADLINE_MINUTES", "0"],
     ["DURE_QA_SEED_IDLE_SECONDS", "1"],
     ["DURE_QA_SEED_IDLE_VIEW", "files"],
   ])("refuse %s=%s", (variable, value) => {
@@ -46,14 +50,26 @@ describe("heavy agent seed settings", () => {
       .toThrow("exceed DURE_QA_SEED_AGENTS");
   });
 
+  test("leave the app's own Space room in the Space list the CLI reads", () => {
+    expect(seedConfig({ DURE_QA_SEED_SPACES: "63" }).spaces).toBe(63);
+    expect(() => seedConfig({ DURE_QA_SEED_SPACES: "64" })).toThrow("from 1 to 63");
+  });
+
+  test("bound the working stand-ins' tool calls a second", () => {
+    expect(seedConfig({ DURE_QA_SEED_WORKING: "100", DURE_QA_SEED_TOOL_SECONDS: "20" }).working).toBe(100);
+    expect(() => seedConfig({ DURE_QA_SEED_AGENTS: "300", DURE_QA_SEED_WORKING: "200", DURE_QA_SEED_WAITING: "0",
+      DURE_QA_SEED_STOPPED_PANES: "0", DURE_QA_SEED_SPACES: "10", DURE_QA_SEED_TOOL_SECONDS: "1" }))
+      .toThrow("200 calls a second; at most 5");
+  });
+
   test("refuse a layout the app's Space list cannot hold", () => {
     expect(() => seedConfig({
       DURE_QA_SEED_AGENTS: "600", DURE_QA_SEED_WORKING: "200", DURE_QA_SEED_WAITING: "200",
-      DURE_QA_SEED_STOPPED_PANES: "150", DURE_QA_SEED_SPACES: "64",
-    })).toThrow("512 in all");
+      DURE_QA_SEED_STOPPED_PANES: "112", DURE_QA_SEED_SPACES: "63", DURE_QA_SEED_TOOL_SECONDS: "60",
+    })).toThrow("512 panes; the app holds 128 in a Space and 511 in all");
     expect(() => seedConfig({
       DURE_QA_SEED_AGENTS: "300", DURE_QA_SEED_WORKING: "100", DURE_QA_SEED_WAITING: "40",
-      DURE_QA_SEED_SPACES: "1",
+      DURE_QA_SEED_SPACES: "1", DURE_QA_SEED_TOOL_SECONDS: "20",
     })).toThrow("128 in a Space");
   });
 });
@@ -137,10 +153,20 @@ describe("heavy agent seed count check", () => {
     observed.roles.working = { working: 1, connecting: 1 };
     observed.roles.stopped = { exited: 6, waiting: 1 };
     expect(seedCountFailures(plan, observed)).toEqual([
-      "the app lists 9 of the 10 seeded agents",
+      "the app lists 9 of the 10 registered agents",
       "1 of 2 working agents read working (1 connecting)",
       "6 of 7 stopped agents read exited (1 waiting)",
     ]);
+  });
+
+  test("counts against the agents that registered, so an unregistered one is not reported twice", () => {
+    const registered = plan.agents.slice(0, -1);
+    expect(plan.agents.at(-1).role).toBe("stopped");
+    const observed = shown();
+    observed.listed = 9;
+    observed.roles.stopped = { exited: 6 };
+    expect(seedCountFailures(plan, observed, registered)).toEqual([]);
+    expect(seedCountFailures(plan, observed)).toHaveLength(2);
   });
 
   test("says which Space is missing panes", () => {
@@ -162,4 +188,36 @@ test("duration stats give the median, 95th percentile and maximum", () => {
   expect(durationStats([])).toEqual({ count: 0, medianMs: null, p95Ms: null, maxMs: null });
   expect(durationStats(Array.from({ length: 20 }, (_, index) => (index + 1) * 100)))
     .toEqual({ count: 20, medianMs: 1000, p95Ms: 1900, maxMs: 2000 });
+});
+
+describe("heavy agent seed launches", () => {
+  const working = { name: "work-001", role: "working", space: "space-1" };
+  const stopped = { name: "done-120", role: "stopped", space: null };
+  const registered = { status: 0, agentId: "agent-1", sessionId: "session-1", state: "succeeded", error: null };
+
+  test("a Run that registered its agent and opened its pane is no failure", () => {
+    expect(launchFailure(working, registered)).toBeNull();
+    // A stopped stand-in may end before its Run reports success.
+    expect(launchFailure(stopped, { ...registered, status: 1, state: "failed" })).toBeNull();
+  });
+
+  test("names an agent that did not register, with what its Run said", () => {
+    expect(launchFailure(stopped, { status: 1, agentId: null, sessionId: null, state: "failed", error: { code: "provider_exited" } }))
+      .toBe('done-120 (stopped) did not register: exit 1, failed, {"code":"provider_exited"}');
+    expect(launchFailure(working, { status: 2, agentId: "agent-1", sessionId: null, state: null, error: null }))
+      .toBe("work-001 (working) did not register: exit 2");
+  });
+
+  test("names an agent whose planned pane did not open", () => {
+    expect(launchFailure(working, { ...registered, status: 3 })).toBe("work-001 (working) registered but its pane did not open");
+    expect(launchFailure(stopped, { ...registered, status: 3 })).toBeNull();
+  });
+
+  test("seeding stops after too many failed launches or at its deadline", () => {
+    const config = seedConfig({ DURE_QA_SEED_MAX_FAILED_LAUNCHES: "3", DURE_QA_SEED_DEADLINE_MINUTES: "2" });
+    const at = (failed, minutes) => seedingStop({ failed, startedAtMs: 1_000, nowMs: 1_000 + minutes * 60_000, config });
+    expect(at(2, 1.9)).toBeNull();
+    expect(at(3, 0)).toBe("3 launches failed (DURE_QA_SEED_MAX_FAILED_LAUNCHES=3)");
+    expect(at(0, 2)).toBe("seeding passed its 2 min deadline (DURE_QA_SEED_DEADLINE_MINUTES)");
+  });
 });

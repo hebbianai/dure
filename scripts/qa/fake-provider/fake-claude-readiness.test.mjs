@@ -34,8 +34,9 @@ function managedSettings(root) {
     { mode: 0o755 });
   const settings = path.join(root, "settings.json");
   fs.writeFileSync(settings, fs.readFileSync(settingsVector, "utf8").replaceAll(VECTOR_HOOK, hook));
+  // Complete lines only: a hook may still be writing the last one.
   const events = () => (fs.existsSync(record) ? fs.readFileSync(record, "utf8") : "")
-    .split("\n").filter(Boolean).map((line) => {
+    .split("\n").slice(0, -1).filter(Boolean).map((line) => {
       const [args, event] = line.split("\t");
       return { args, ...JSON.parse(event) };
     });

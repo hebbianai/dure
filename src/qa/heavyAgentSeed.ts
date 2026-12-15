@@ -7,11 +7,13 @@ import { durableAppStorage, useStore } from "@/store";
 import { check, dismissNotices, waitFor } from "./probeSteps";
 
 /** Inside the real App in WKWebView: the client seeds hundreds of agents
- * with `dure run` (scripts/qa/heavy-agent-seed-smoke.sh). This probe only
- * reads. Once the client says the seed is in, it waits for the app to list
- * every seeded agent in the state its role ends in, reports what the Work
- * and Spaces views draw, leaves the view the idle window measures in front
- * and stops, so nothing of the probe runs while the client measures. */
+ * with `dure run` (scripts/qa/heavy-agent-seed-smoke.sh). The probe turns
+ * off notifications and the Dock badge and dismisses the getting-started
+ * guide, as a person who knows Dure has. Once the client says the seed is
+ * in, it waits for the app to list every seeded agent in the state its role
+ * ends in, reports what the Work and Spaces views draw, brings the first
+ * seeded Space and the view the idle windows measure to the front and
+ * stops, so nothing of the probe runs while the client measures. */
 
 /** SEED_STARTED_FILE in scripts/qa/lib/heavy-agent-seed-plan.mjs. */
 const STARTED_FILE = "heavy-agent-seed-started.json";
@@ -165,7 +167,9 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useStore.getState().setUiPrefs({ onboardingDismissed: true });
 	await durableAppStorage.flush();
 	useWindowSidebarStore.setState({ open: true });
-	report("ready");
+	// A cold dev server reloads the page while it optimizes dependencies; the
+	// client waits until the same page load keeps reporting ready.
+	report("ready", { load: crypto.randomUUID() });
 
 	const started = await startedSeed(home);
 	useStore.getState().setActiveSpace(started.activeSpaceId, "reveal");
@@ -181,13 +185,18 @@ async function run(report: (phase: string, facts?: object) => void) {
 		work: await viewFacts("work"),
 		spaces: await viewFacts("spaces"),
 	};
-	useWindowSidebarStore.getState().setTab(started.idleView);
+	// Revealing a Space brings the Spaces deck forward, so the view the idle
+	// windows measure is chosen after it.
 	useStore.getState().setActiveSpace(started.activeSpaceId, "reveal");
+	useWindowSidebarStore.getState().setTab(started.idleView);
+	await new Promise((done) => setTimeout(done, 1_000));
 	report("counted", {
 		settled: settled(started, facts),
 		observed: facts,
 		views,
 		idleView: started.idleView,
+		measuredView: useWindowSidebarStore.getState().tab,
+		activeSpaceId: useStore.getState().activeSpaceId,
 		page: {
 			visibility: document.visibilityState,
 			focused: document.hasFocus(),

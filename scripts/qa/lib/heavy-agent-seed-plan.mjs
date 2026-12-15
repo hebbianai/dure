@@ -22,13 +22,23 @@ export const SEED_DEFAULTS = Object.freeze({
   idleSeconds: 30,
   idleView: "spaces",
   holdSeconds: 0,
+  maxFailedLaunches: 10,
+  seedMinutes: 60,
 });
 
 /** What the app can hold: the CLI reads at most 64 Spaces, 128 panes in one
- * Space and 512 panes in all from the app's saved projection. */
-const MAX_SPACES = 64;
+ * Space and 512 panes in all from the app's saved projection. A fresh app
+ * already has its own Space, which comes first there, so the seed leaves it
+ * one Space and one pane of those. */
+const MAX_SPACES = 64 - 1;
 const MAX_PANES_PER_SPACE = 128;
-const MAX_PANES = 512;
+const MAX_PANES = 512 - 1;
+
+/** Each tool call of a working stand-in starts a few processes (its hook's
+ * python3 and hook command, and the perl that draws the step). Bounding the
+ * calls a second bounds that churn, which would otherwise recycle process
+ * IDs under the QA runner's ownership ledger. */
+const MAX_TOOL_CALLS_PER_SECOND = 5;
 
 const SETTINGS = Object.freeze({
   agents: { variable: "DURE_QA_SEED_AGENTS", minimum: 1, maximum: 2_000 },
@@ -42,6 +52,8 @@ const SETTINGS = Object.freeze({
   idleWindows: { variable: "DURE_QA_SEED_IDLE_WINDOWS", minimum: 1, maximum: 20 },
   idleSeconds: { variable: "DURE_QA_SEED_IDLE_SECONDS", minimum: 5, maximum: 600 },
   holdSeconds: { variable: "DURE_QA_SEED_HOLD_SECONDS", minimum: 0, maximum: 3_600 },
+  maxFailedLaunches: { variable: "DURE_QA_SEED_MAX_FAILED_LAUNCHES", minimum: 1, maximum: 2_000 },
+  seedMinutes: { variable: "DURE_QA_SEED_DEADLINE_MINUTES", minimum: 1, maximum: 480 },
 });
 const IDLE_VIEWS = new Set(["spaces", "work"]);
 
@@ -75,6 +87,10 @@ export function seedConfig(environment = process.env) {
   }
   if (panes > MAX_PANES || Math.ceil(panes / config.spaces) > MAX_PANES_PER_SPACE) {
     throw new Error(`the seed asks for ${panes} panes; the app holds ${MAX_PANES_PER_SPACE} in a Space and ${MAX_PANES} in all`);
+  }
+  if (config.working / config.toolSeconds > MAX_TOOL_CALLS_PER_SECOND) {
+    throw new Error(`DURE_QA_SEED_WORKING agents with a tool call every DURE_QA_SEED_TOOL_SECONDS make ` +
+      `${config.working / config.toolSeconds} calls a second; at most ${MAX_TOOL_CALLS_PER_SECOND} keeps process churn bounded`);
   }
   return Object.freeze(config);
 }
@@ -165,31 +181,55 @@ export const ROLE_DISPLAY_STATE = Object.freeze({
   stopped: "exited",
 });
 
-/** Where the app falls short of the plan, from the probe's `counted`
- * report: one line per mismatch, none when the app shows the whole seed.
- * `observed.roles[role]` tallies the display states of the seeded agents
- * with that role; `observed.spaces[key]` counts the panes the app holds in
- * that planned Space. */
-export function seedCountFailures(plan, observed) {
+/** Why a launch failed the seed, or null: the Run did not register an agent
+ * with a session, or the pane an agent was planned with did not open (exit
+ * 3: the agent works on headless). */
+export function launchFailure(agent, launch) {
+  if (!launch.agentId || !launch.sessionId) {
+    return `${agent.name} (${agent.role}) did not register: exit ${launch.status}` +
+      `${launch.state ? `, ${launch.state}` : ""}${launch.error ? `, ${JSON.stringify(launch.error)}` : ""}`;
+  }
+  if (agent.space && launch.status === 3) return `${agent.name} (${agent.role}) registered but its pane did not open`;
+  return null;
+}
+
+/** Why seeding stops before the plan is in, or null to go on: too many
+ * failed launches, or the seed's deadline has passed. */
+export function seedingStop({ failed, startedAtMs, nowMs, config }) {
+  if (failed >= config.maxFailedLaunches) return `${failed} launches failed (DURE_QA_SEED_MAX_FAILED_LAUNCHES=${config.maxFailedLaunches})`;
+  if (nowMs - startedAtMs >= config.seedMinutes * 60_000) {
+    return `seeding passed its ${config.seedMinutes} min deadline (DURE_QA_SEED_DEADLINE_MINUTES)`;
+  }
+  return null;
+}
+
+/** Where the app falls short of what registered, from the probe's `counted`
+ * report: one line per mismatch, none when the app shows every registered
+ * agent. `registered` holds the planned agents whose Runs registered (all of
+ * them by default), so an agent that never registered is reported once, by
+ * the client, and not again here. `observed.roles[role]` tallies the display
+ * states of the seeded agents with that role; `observed.spaces[key]` counts
+ * the panes the app holds in that planned Space. */
+export function seedCountFailures(plan, observed, registered = plan.agents) {
   const failures = [];
-  const { expected } = plan;
-  if (observed?.listed !== expected.agents) {
-    failures.push(`the app lists ${observed?.listed ?? 0} of the ${expected.agents} seeded agents`);
+  const want = (predicate) => registered.filter(predicate).length;
+  if (observed?.listed !== registered.length) {
+    failures.push(`the app lists ${observed?.listed ?? 0} of the ${registered.length} registered agents`);
   }
   for (const [role, state] of Object.entries(ROLE_DISPLAY_STATE)) {
-    const want = expected[role];
+    const wanted = want((agent) => agent.role === role);
     const tally = observed?.roles?.[role] ?? {};
     const got = tally[state] ?? 0;
-    if (got !== want) {
+    if (got !== wanted) {
       const others = Object.entries(tally).filter(([name]) => name !== state)
         .map(([name, count]) => `${count} ${name}`).join(", ");
-      failures.push(`${got} of ${want} ${role} agents read ${state}${others ? ` (${others})` : ""}`);
+      failures.push(`${got} of ${wanted} ${role} agents read ${state}${others ? ` (${others})` : ""}`);
     }
   }
   for (const space of plan.spaces) {
-    const want = expected.panesPerSpace[space.key];
+    const wanted = want((agent) => agent.space === space.key);
     const got = observed?.spaces?.[space.key];
-    if (got !== want) failures.push(`Space ${space.name} holds ${got ?? "no"} panes, not ${want}`);
+    if (got !== wanted) failures.push(`Space ${space.name} holds ${got ?? "no"} panes, not ${wanted}`);
   }
   return failures;
 }
