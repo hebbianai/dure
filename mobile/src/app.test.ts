@@ -29,6 +29,7 @@ const offlineCalls: { scanned: string; code: string }[] = [];
 /** 이 상자의 키가 생성까지 허용되지 않은 경우를 켠다. */
 let createRefusal = false;
 let pairFromScanError: unknown;
+let pairOfflineError: unknown;
 let rejectNextHubStart = false;
 /** Loses the next account switch's answer, as a dropped relay would. */
 let rejectNextAccountSwitch = false;
@@ -384,6 +385,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       }
       case "pair_offline":
         offlineCalls.push(args as { scanned: string; code: string });
+        if (pairOfflineError !== undefined) return Promise.reject(pairOfflineError);
         return Promise.resolve({
           device_id: "",
           adopted: [serverRow()],
@@ -1780,6 +1782,23 @@ describe("페어링", () => {
 
     expect(root.querySelector(".toast__title")?.textContent).toBe("This is not an hmux pairing code");
     expect(root.querySelector(".toast__detail")?.textContent).toBe("pairing_not_a_code");
+  });
+
+  it("says to reset the device when this phone could not save the pairing key", async () => {
+    pairFromScanError = {
+      code: "identity_io",
+      message: "keep the SSH key failed: the keychain refused (-26276); Reset device in Settings, then pair again",
+    };
+    const root = await openPairing();
+    const area = root.querySelector("textarea");
+    if (!area) throw new Error("no paste field");
+    area.value = "hmux-pair:1?a=192.168.0.12&p=47821&t=dG9rZW4&k=ssh-ed25519&f=Zg&e=1800000000000";
+
+    pick(root, ".paste__submit").click();
+    await settle();
+
+    expect(root.querySelector(".toast__title")?.textContent).toBe(t("pairing.error.keyNotSaved"));
+    expect(root.querySelector(".toast__detail")?.textContent).toBe("identity_io");
   });
 
   it.each(["not-a-pairing-code", ""])("keeps live pairing edits when dismissing an error (initial=%s)", async (initial) => {
@@ -4825,6 +4844,7 @@ describe("v2 페어링 — QR과 코드가 둘 다 있어야", () => {
   beforeEach(() => {
     invocations.length = 0;
     offlineCalls.length = 0;
+    pairOfflineError = undefined;
   });
 
   const V2 = "hmux-pair:2?s=AAAAAAAAAAAAAAAAAAAAAA&c=BBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -4910,6 +4930,34 @@ describe("v2 페어링 — QR과 코드가 둘 다 있어야", () => {
     // 여전히 코드 화면이고, 이유가 적혀 있다.
     expect(root.querySelector(".form__input--code")).not.toBeNull();
     expect(root.textContent ?? "").toMatch(/6|six/);
+  });
+
+  /**
+   * A key this phone's secure store does not keep: the code screen says what
+   * to do in the phone's own sentence, as online pairing does, and keeps the
+   * payload so a retry after the reset needs no rescan.
+   */
+  it("says to reset the device when this phone could not save the pairing key", async () => {
+    pairOfflineError = {
+      code: "identity_io",
+      message: "keep the SSH key failed: the keychain refused (-26276); Reset device in Settings, then pair again",
+    };
+    const root = await openPairing();
+    const area = root.querySelector("textarea");
+    if (!area) throw new Error("no textarea");
+    area.value = V2;
+    pick(root, ".paste__submit").click();
+    await settle();
+    const code = root.querySelector<HTMLInputElement>(".form__input--code");
+    if (!code) throw new Error("no code input");
+    code.value = "K7F2QX";
+    pick(root, ".pair__code").click();
+    await settle();
+
+    expect(root.querySelector(".form__input--code")).not.toBeNull();
+    expect(pick(root, ".paste__form .banner--warn").textContent).toBe(
+      `${t("pairing.error.keyNotSaved")} (identity_io)`,
+    );
   });
 
   /** v1 QR 은 예전 경로 그대로여야 한다. */

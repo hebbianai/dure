@@ -74,7 +74,7 @@ import {
   type FolderBrowserScreen,
   type LaunchScreen,
 } from "./folderBrowserFlow";
-import { describePairingError, pairedNotice } from "./pairingCopy";
+import { describePairingError, describePairingErrorLine, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
   renderCodeEntry,
@@ -3271,7 +3271,7 @@ export function startApp(root: HTMLElement): () => void {
       // person rescan the QR when one character was wrong sends them back to
       // the laptop.
       setState({
-        screen: pairScreen({ ...stage, notice: describeError(error) }),
+        screen: pairScreen({ ...stage, notice: describePairingErrorLine(error) }),
       });
     }
   }

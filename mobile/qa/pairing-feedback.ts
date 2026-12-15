@@ -4,9 +4,9 @@
  * `?lang=en|ko|auto` picks the language (`auto` follows the device's). `?code=spent|unlisted|outdated`
  * pastes a one-time computer code and presses Connect on its confirm screen: the computer no
  * longer takes the code, or it pairs and then cannot be reached for its session list, or it
- * pairs and lists its sessions in a newer format than this version reads. `?code=offline` pastes
- * an offline pairing QR and pairs with its code, and the phone's secure store does not keep the
- * key (the error Rust gives, `offline_pairing::CompleteError::Key`).
+ * pairs and lists its sessions in a newer format than this version reads. `?code=online|offline`
+ * pastes an online pairing QR, or an offline one and pairs with its code, and the phone's secure
+ * store does not keep the key (the `identity_io` error Rust gives for both).
  */
 import "../src/styles.css";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -51,7 +51,8 @@ mockIPC((command, args) => {
       return pairingFlowFor(String((args as { scanned?: string }).scanned));
     case "pairing_code_normalize": return String((args as { typed?: string }).typed).toUpperCase();
     case "pair_offline": throw keyNotKept;
-    case "pair_from_scan": throw { code: "pairing_not_a_code", message: "Invalid pairing code" };
+    case "pair_from_scan":
+      throw code === "online" ? keyNotKept : { code: "pairing_not_a_code", message: "Invalid pairing code" };
     case "hub_preview": return { ...computer, fingerprint: computer.id };
     case "hub_probe":
       if (code !== "unlisted" && code !== "outdated") throw { code: "hub_offer_spent", message: "Spent pairing code" };
@@ -82,15 +83,17 @@ async function drawn<T extends HTMLElement>(selector: string): Promise<T> {
   }
 }
 
+/** What each scripted case pastes; the rest paste a one-time computer code. */
+const PASTED: Readonly<Record<string, string>> = { online: "hmux-pair:1?a=qa", offline: "hmux-pair:2?s=qa" };
+
 if (code) {
-  const offline = code === "offline";
   (await drawn(".first-run__paste")).click();
-  (await drawn<HTMLTextAreaElement>(".paste__payload")).value = offline ? "hmux-pair:2?s=qa" : "dure-hub:4?o=qa";
+  (await drawn<HTMLTextAreaElement>(".paste__payload")).value = PASTED[code] ?? "dure-hub:4?o=qa";
   (await drawn(".paste__submit")).click();
-  if (offline) {
+  if (code === "offline") {
     (await drawn<HTMLInputElement>(".form__input--code")).value = "K7F2QX";
     (await drawn(".pair__code")).click();
-  } else {
+  } else if (code !== "online") {
     (await drawn(".confirm__connect")).click();
   }
 }
