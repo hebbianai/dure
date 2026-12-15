@@ -81,6 +81,7 @@ mod inbox_digest_tests;
 mod managed_create_reconcile_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
+mod native_group_limit_tests;
 mod native_session_lookup_tests;
 mod notice_tests;
 mod orchestration_completion_tests;
@@ -1492,6 +1493,7 @@ async fn fixture_with_source_launch_authority(
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),
+        native_limits: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -1785,6 +1787,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),
+        native_limits: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),

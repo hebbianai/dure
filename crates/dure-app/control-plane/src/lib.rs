@@ -787,6 +787,9 @@ struct ServiceState {
     agent_runtime_recovery_wake: Notify,
     /// The runtimes an account switch started that recovery waits on.
     native_recovery_watches: agent_recovery::TargetWatches,
+    /// What usage readings decided about native error episodes with no
+    /// reason, which the Host pass keeps to the open ones.
+    native_limits: agent_recovery::LimitEpisodes,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,

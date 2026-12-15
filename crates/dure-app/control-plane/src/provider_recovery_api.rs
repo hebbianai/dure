@@ -315,11 +315,10 @@ pub(crate) async fn invoke(
                 .agent_recovery_waits()
                 .await
                 .map_err(store_error)?;
+            let observed_at_ms = now_ms().map_err(|_| "provider_recovery_clock_unavailable")?;
             let signed_out_switches = state
                 .store
-                .agent_signed_out_switches(
-                    now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
-                )
+                .agent_signed_out_switches(observed_at_ms)
                 .await
                 .map_err(store_error)?;
             // Why a waiting Agent stays on its own account, when it does. A
@@ -350,6 +349,11 @@ pub(crate) async fn invoke(
                 .agent_recovery_kept_agents()
                 .await
                 .map_err(store_error)?;
+            // Every terminal Agent a quota group's limit stopped that nothing
+            // continues by itself, until the group runs again: shown, never
+            // acted on. A list of its own, since clients read each wait's
+            // keys exactly; an older client ignores it.
+            let limits_reached = state.native_limits.reached(observed_at_ms);
             Ok(json!({
                 "schemaVersion": 1,
                 "waits": waits,
@@ -357,6 +361,7 @@ pub(crate) async fn invoke(
                 "held": held,
                 "pinned": pinned,
                 "kept": kept,
+                "limitsReached": limits_reached,
             }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),

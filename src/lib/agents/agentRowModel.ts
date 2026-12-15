@@ -79,8 +79,9 @@ const WAIT_REASON: Readonly<
 
 /** What the agent's backend recovery does for it by itself, as its row says
  * it: it continues the agent once its usage limit resets, or it is moving the
- * agent's expired sign-in to another account. Flat, as rows compare by field;
- * a row says at most one. */
+ * agent's expired sign-in to another account; or, when nothing continues it,
+ * that its quota group's limit stopped it and when the group runs again.
+ * Flat, as rows compare by field; a row says at most one. */
 export interface AgentRecoveryNote {
 	/** When the same account continues it after its usage limit resets. */
 	readonly continuesAtMs?: number;
@@ -93,6 +94,9 @@ export interface AgentRecoveryNote {
 	/** Recovery is moving its expired sign-in to another account, so it reads
 	 * connecting. */
 	readonly switchingAccount?: true;
+	/** Its quota group's limit stopped it and nothing continues it by itself:
+	 * when the group runs again. Only while the agent shows the error. */
+	readonly limitResetsAtMs?: number;
 }
 
 export interface AgentRowFacts extends AgentRecoveryNote {
@@ -188,15 +192,19 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 	};
 }
 
-/** What a row says its agent's recovery does by itself: nothing when the row
- * already says why it is listed; a sign-out recovery is moving; otherwise
- * its backend's usage-limit wait, unless the agent is working again (a
- * person answered before the reset). */
+/** What a row says its agent's recovery does by itself: a limit nothing
+ * continues, which says why the agent stopped on its error, listed or not;
+ * otherwise nothing when the row already says why it is listed; a sign-out
+ * recovery is moving; otherwise its backend's usage-limit wait, unless the
+ * agent is working again (a person answered before the reset). */
 export function agentRecoveryNote(
 	recovery: AgentRecoveryNote,
 	state: AgentDisplayState | undefined,
 	listed: boolean,
 ): AgentRecoveryNote {
+	if (recovery.limitResetsAtMs !== undefined && state === "error") {
+		return { limitResetsAtMs: recovery.limitResetsAtMs };
+	}
 	if (listed) return {};
 	if (recovery.switchingAccount) return { switchingAccount: true };
 	if (recovery.continuesAtMs === undefined || state === "working") return {};

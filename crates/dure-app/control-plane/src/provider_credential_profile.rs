@@ -172,6 +172,16 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         ProviderLoginObservationV1::default()
     }
 
+    /// When the app last wrote the file `observe_login` reads the provider's
+    /// usage from, for a provider whose readings all come from one file.
+    /// `None` when that cannot be told.
+    fn usage_check_stamp(
+        &self,
+        _provider_id: &ProviderIdV1,
+    ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
+        None
+    }
+
     /// The provider's own answer to whether a launch with this environment
     /// finds a usable login. `None` when it gives none.
     fn login_signed_in<'a>(
@@ -355,6 +365,16 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
                 reference_ids,
             },
             observed_at_ms,
+        )
+    }
+
+    fn usage_check_stamp(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
+        crate::provider_login_observation::UsageCheckStampV1::of(
+            &self.dure_home,
+            provider_id.as_str(),
         )
     }
 
@@ -1445,8 +1465,18 @@ where
             .organization
     }
 
+    /// When the app last wrote the provider's usage readings; see
+    /// `ProviderCredentialProfileLaunchPreparer::usage_check_stamp`. Taken
+    /// before a reading, it tells whether a newer one may have come since.
+    pub(crate) fn usage_check_stamp(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
+        self.launch_preparer.usage_check_stamp(provider_id)
+    }
+
     /// The host's latest record of the login one execution profile runs.
-    async fn observe_profile_login(
+    pub(crate) async fn observe_profile_login(
         &self,
         provider_id: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,

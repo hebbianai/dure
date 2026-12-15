@@ -375,8 +375,9 @@ impl HostPass {
                 .await
             {
                 Ok(authority) => authority,
-                // An Agent only the widening lists costs only its own reading,
-                // so recovery's candidates are read as without the widening.
+                // An Agent only the widening, or its provider's quota groups,
+                // lists costs only its own reading, so recovery's candidates
+                // are read as without them.
                 Err(error) if !agent.recovery_candidate => {
                     eprintln!(
                         "Dure Host pass skipped Agent {}: its checkpoint authority is unreadable: \

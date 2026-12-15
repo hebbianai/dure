@@ -41,6 +41,9 @@ export interface AgentRecoveryFacts {
    *  limit (a person's pin, or an account not on the recovery list), for
    *  each Agent whose backend lists it. Absent for the rest: not known. */
   readonly kept?: Record<string, boolean>;
+  /** agentId → when the quota group whose limit stopped the terminal Agent
+   *  runs again (Unix ms), while nothing continues it by itself. */
+  readonly limitsReached?: Record<string, number>;
 }
 
 interface AgentAttentionStore {
@@ -80,6 +83,9 @@ interface AgentAttentionStore {
   /** agentId → whether recovery keeps the Agent on its account, as its
    *  backend last listed; absent while that is not known. */
   recoveryKept: Record<string, boolean>;
+  /** agentId → when the quota group whose limit stopped the Agent runs
+   *  again, as its backend last listed, while nothing continues it. */
+  recoveryLimits: Record<string, number>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -147,7 +153,15 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   recoveryUnknown: {},
   recoveryHeld: {},
   recoveryKept: {},
-  setRecoveryFacts: ({ waits, signedOutSwitches, unknown, held = {}, kept = {} }) =>
+  recoveryLimits: {},
+  setRecoveryFacts: ({
+    waits,
+    signedOutSwitches,
+    unknown,
+    held = {},
+    kept = {},
+    limitsReached = {},
+  }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = {};
       if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
@@ -157,6 +171,9 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
       if (!sameRecord(s.recoveryHeld, held)) next.recoveryHeld = held;
       if (!sameRecord(s.recoveryKept, kept)) next.recoveryKept = kept;
+      if (!sameRecord(s.recoveryLimits, limitsReached)) {
+        next.recoveryLimits = limitsReached;
+      }
       return Object.keys(next).length === 0 ? s : next;
     }),
   applyAttentionResolution: ({
@@ -225,6 +242,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         recoveryUnknown: filterKeys(s.recoveryUnknown, aliveAgentIds),
         recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),
         recoveryKept: filterKeys(s.recoveryKept, aliveAgentIds),
+        recoveryLimits: filterKeys(s.recoveryLimits, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,

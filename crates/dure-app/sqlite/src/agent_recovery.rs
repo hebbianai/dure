@@ -408,7 +408,8 @@ async fn kept_on(
 
 /// The accounts an attempt may first move an Agent on `source` to, by usage
 /// alone, and why the Agent stays on its account whatever is free, when it
-/// does. A kept Agent, or a policy that does not switch accounts, gets none.
+/// does. A kept Agent, a policy that does not switch accounts, or a provider
+/// whose conversation stays on its account gets none.
 async fn first_targets_on<'a>(
     connection: &mut SqliteConnection,
     pools: &'a mut RecoveryPools,
@@ -417,7 +418,7 @@ async fn first_targets_on<'a>(
     pin: Option<&AgentRecoveryPinV1>,
 ) -> Result<(UsableAccounts<'a>, Option<AgentRecoveryHoldV1>), DomainStoreErrorV1> {
     let kept = AgentRecoveryHoldV1::kept(pin, Some(policy), source.profile());
-    let targets = if policy.enabled && kept.is_none() {
+    let targets = if policy.enabled && kept.is_none() && moves_conversations(&policy.provider_id) {
         pools
             .open_accounts_on(connection, policy)
             .await?
@@ -426,6 +427,14 @@ async fn first_targets_on<'a>(
         UsableAccounts::default()
     };
     Ok((targets, kept))
+}
+
+/// Whether recovery may move a conversation of `provider_id` to another
+/// account. A provider that keeps each conversation on the account it started
+/// on (agy, #1925) is never given a target: its recovery waits for the reset
+/// on the same account, or stops.
+fn moves_conversations(provider_id: &ProviderIdV1) -> bool {
+    !dure_app::provider_keeps_conversations_on_account_v1(provider_id.as_str())
 }
 
 /// The provider's policy `policies` switches accounts or continues after a
@@ -875,7 +884,7 @@ async fn reselect_on(
         }
     }
     *target = match &policy {
-        Some(policy) if !stays => {
+        Some(policy) if !stays && moves_conversations(&provider_id) => {
             let skipped = [
                 unusable_targets.as_slice(),
                 other_organization_targets.as_slice(),
@@ -1506,6 +1515,11 @@ pub struct NativeRecoveryCandidateV1 {
     pub agent_id: AgentIdV1,
     /// The Agent has a native attempt that still owns work.
     pub unfinished_attempt: bool,
+    /// See `NativeTerminalAgentV1::recovery_candidate`: `false` for an Agent
+    /// listed only because its provider reports quotas per group of models.
+    pub recovers: bool,
+    /// See `NativeTerminalAgentV1::reads_quota_groups`.
+    pub reads_quota_groups: bool,
 }
 
 /// Every Agent a person pinned, and every open Agent on a registered account
@@ -1548,33 +1562,47 @@ async fn kept_agents_on(
     Ok(kept)
 }
 
+/// The selection's provider reports its quotas per group of models; `?3` is
+/// those providers as a JSON array.
+const READS_QUOTA_GROUPS: &str = "(selections.provider_id IN (SELECT value FROM json_each(?3)))";
+
 /// One Agent whose Host the backend's Host pass may read: an open native
 /// terminal Agent, or one with an unfinished native attempt.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeTerminalAgentV1 {
     pub agent_id: AgentIdV1,
     /// Native account recovery lists the Agent too, as
-    /// `agent_native_recovery_candidates` does.
+    /// `agent_native_recovery_candidates` does, for its provider's switching
+    /// or continuing policy or its unfinished attempt. Not for an Agent that
+    /// list holds only because its provider reports quotas per group of
+    /// models: the Host pass skips that one alone when it cannot read it.
     pub recovery_candidate: bool,
     /// The Agent has a native attempt that still owns work.
     pub unfinished_attempt: bool,
+    /// Its provider reports its quotas per group of models (agy, #1925), so
+    /// recovery also reads a turn its Host saw end on an error with no typed
+    /// reason, which the agent's group may have run out of.
+    /// `agent_native_recovery_candidates` lists such an Agent whatever its
+    /// provider's policy.
+    pub reads_quota_groups: bool,
 }
 
 impl From<NativeRecoveryCandidateV1> for NativeTerminalAgentV1 {
     fn from(candidate: NativeRecoveryCandidateV1) -> Self {
         Self {
             agent_id: candidate.agent_id,
-            recovery_candidate: true,
+            recovery_candidate: candidate.recovers,
             unfinished_attempt: candidate.unfinished_attempt,
+            reads_quota_groups: candidate.reads_quota_groups,
         }
     }
 }
 
-/// Open native terminal Agents whose provider switches accounts or continues
-/// after a reset, and Agents with an unfinished native attempt, in Agent order
-/// after `after`. Recovery starts nothing for a closed Agent; its owner only
-/// settles what the close interrupted. Selection proves nothing about a
-/// failure.
+/// Open native terminal Agents whose provider switches accounts, continues
+/// after a reset or reports its quotas per group of models, and Agents with
+/// an unfinished native attempt, in Agent order after `after`. Recovery
+/// starts nothing for a closed Agent; its owner only settles what the close
+/// interrupted. Selection proves nothing about a failure.
 async fn native_recovery_candidates_on(
     connection: &mut SqliteConnection,
     after: Option<&AgentIdV1>,
@@ -1586,6 +1614,8 @@ async fn native_recovery_candidates_on(
         .map(|agent| NativeRecoveryCandidateV1 {
             agent_id: agent.agent_id,
             unfinished_attempt: agent.unfinished_attempt,
+            recovers: agent.recovery_candidate,
+            reads_quota_groups: agent.reads_quota_groups,
         })
         .collect())
 }
@@ -1599,11 +1629,15 @@ async fn native_terminal_agents_on(
     limit: u32,
     every_provider: bool,
 ) -> Result<Vec<NativeTerminalAgentV1>, DomainStoreErrorV1> {
+    // Recovery also lists the Agents of a provider that reports quotas per
+    // group of models whatever its policy: with recovery off it still says
+    // when such an Agent's group runs again.
     let (open, operation) = if every_provider {
         (
             format!(
                 "SELECT selections.agent_id AS agent_id, COALESCE({RECOVERS}, 0) AS candidate, \
-                 0 AS unfinished FROM agent_runtime_selections AS selections \
+                 0 AS unfinished, {READS_QUOTA_GROUPS} AS quota_groups \
+                 FROM agent_runtime_selections AS selections \
                  LEFT JOIN provider_recovery_policies AS policies \
                  ON selections.provider_id = policies.provider_id \
                  WHERE selections.interaction_profile = 'native_cli'"
@@ -1613,43 +1647,53 @@ async fn native_terminal_agents_on(
     } else {
         (
             format!(
-                "SELECT selections.agent_id AS agent_id, 1 AS candidate, 0 AS unfinished \
+                "SELECT selections.agent_id AS agent_id, COALESCE({RECOVERS}, 0) AS candidate, \
+                 0 AS unfinished, {READS_QUOTA_GROUPS} AS quota_groups \
                  FROM agent_runtime_selections AS selections \
-                 JOIN provider_recovery_policies AS policies \
+                 LEFT JOIN provider_recovery_policies AS policies \
                  ON selections.provider_id = policies.provider_id \
-                 WHERE selections.interaction_profile = 'native_cli' AND {RECOVERS}"
+                 WHERE selections.interaction_profile = 'native_cli' \
+                 AND (COALESCE({RECOVERS}, 0) OR {READS_QUOTA_GROUPS})"
             ),
             "read_native_recovery_candidates",
         )
     };
-    let rows = sqlx::query_as::<_, (String, bool, bool)>(AssertSqlSafe(format!(
-        "SELECT agent_id, MAX(candidate), MAX(unfinished) FROM ({open} \
+    let quota_group_providers =
+        serde_json::to_string(&dure_app::quota_group_providers_v1().collect::<Vec<_>>())
+            .map_err(|error| serialization("quota group providers", error))?;
+    let rows = sqlx::query_as::<_, (String, bool, bool, bool)>(AssertSqlSafe(format!(
+        "SELECT agent_id, MAX(candidate), MAX(unfinished), MAX(quota_groups) FROM ({open} \
          AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
-         UNION ALL SELECT agent_id, 1, 1 FROM agent_recoveries \
+         UNION ALL SELECT agent_id, 1, 1, 0 FROM agent_recoveries \
          WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED}) \
          WHERE ?1 IS NULL OR agent_id > ?1 GROUP BY agent_id ORDER BY agent_id LIMIT ?2"
     )))
     .bind(after.map(AgentIdV1::as_str))
     .bind(limit)
+    .bind(quota_group_providers)
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| map_sqlx(operation, error))?;
     rows.into_iter()
-        .map(|(agent_id, recovery_candidate, unfinished_attempt)| {
-            Ok(NativeTerminalAgentV1 {
-                agent_id: AgentIdV1::new(agent_id)
-                    .map_err(|error| corrupt_identifier("native recovery candidate", error))?,
-                recovery_candidate,
-                unfinished_attempt,
-            })
-        })
+        .map(
+            |(agent_id, recovery_candidate, unfinished_attempt, reads_quota_groups)| {
+                Ok(NativeTerminalAgentV1 {
+                    agent_id: AgentIdV1::new(agent_id)
+                        .map_err(|error| corrupt_identifier("native recovery candidate", error))?,
+                    recovery_candidate,
+                    unfinished_attempt,
+                    reads_quota_groups,
+                })
+            },
+        )
         .collect()
 }
 
 impl SqliteDomainStore {
     /// Candidate enumeration for native account recovery, in pages: open
-    /// native terminal Agents whose provider switches accounts or continues
-    /// after a reset, and Agents with an unfinished native attempt. Selection
+    /// native terminal Agents whose provider switches accounts, continues
+    /// after a reset or reports its quotas per group of models, and Agents
+    /// with an unfinished native attempt. Selection
     /// proves nothing about a failure; the Host observation and the owner
     /// decide.
     pub async fn agent_native_recovery_candidates(

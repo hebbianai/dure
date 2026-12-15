@@ -275,7 +275,10 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
     let pass = tokio::spawn(host_pass::run(
         Arc::clone(&state),
         vec![
-            Box::new(agent_recovery::NativeFailures::new(native_wake)),
+            Box::new(agent_recovery::NativeFailures::new(
+                native_wake,
+                state.native_limits.clone(),
+            )),
             Box::new(phone_hub::AlertWatch::new(&state)),
         ],
         state.phone_hub.nudges(),

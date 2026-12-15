@@ -151,6 +151,24 @@ describe("agentRowModel", () => {
 		});
 		expect(working).not.toHaveProperty("heldReason");
 	});
+
+	it("says when a limit nothing continues resets, on the error it is listed for", () => {
+		// Recovery is off: the agent still needs its person, and its row
+		// says why it stopped and when its group runs again.
+		const stopped = agentRowModel({
+			agentId: "a",
+			title: "t",
+			state: "error",
+			needsPerson: { reason: "error" },
+			limitResetsAtMs: 9_000,
+		});
+		expect(stopped.status).toEqual({ kind: "error" });
+		expect(stopped.limitResetsAtMs).toBe(9_000);
+		// Only while it shows the error: a person resumed it.
+		expect(
+			agentRowModel({ agentId: "a", title: "t", state: "working", limitResetsAtMs: 9_000 }),
+		).not.toHaveProperty("limitResetsAtMs");
+	});
 });
 
 describe("agentRowManagedState", () => {
