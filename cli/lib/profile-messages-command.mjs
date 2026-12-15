@@ -69,9 +69,11 @@ computer passes it to that agent through B's own delivery, as untrusted text
 that names the agent on A, which answers and approves nothing. A relay from A
 to B may pass 20 messages at once, then one every 5 seconds and 500 a day; each
 agent on B gets at most 6 a minute and 30 an hour through relays. While B can't
-take one, this computer holds it for at most an hour and holds at most 16 for B
-at once; past either, it is reported to A as not delivered, as is what is held
-when A, B or the relay is withdrawn. A relay reaches an agent at most twice:
+take one, this computer holds it for at most an hour from each time it reads
+it, and at most 16 relays from A at once; past either, it is reported to A as
+not delivered, as is what is held when B or the relay is withdrawn. Withdrawing
+A stops reading A: what A holds waits there until it expires, or until A is
+turned on again, when it is reported not delivered. A relay reaches an agent at most twice:
 this computer keeps what became of it as soon as B answers, and B finds one it
 was given before.`;
 

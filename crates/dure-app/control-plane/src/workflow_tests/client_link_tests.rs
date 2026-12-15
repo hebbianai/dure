@@ -2325,3 +2325,30 @@ async fn held_relays_are_bounded_in_number_and_age() {
     eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 20).await;
     keeper.abort();
 }
+
+/// A withdrawal keeps its gate closed until the store changed: no delivery
+/// begins under it meanwhile, and none after.
+#[tokio::test]
+async fn a_gate_stays_closed_while_its_change_runs() {
+    let links = Arc::new(crate::client_link::Links::new(
+        FAST,
+        crate::client_link::Rates::STANDARD,
+    ));
+    let (done, finish) = tokio::sync::oneshot::channel::<()>();
+    let closing = {
+        let links = Arc::clone(&links);
+        tokio::spawn(async move {
+            links
+                .close_gates_while(&["remote-b", "remote-a>remote-b"], async {
+                    finish.await.unwrap();
+                })
+                .await;
+        })
+    };
+    let gate = links.gate("remote-b");
+    eventually(|| gate.try_read().is_err()).await;
+    assert!(links.relay_gate("remote-a", "remote-b").try_read().is_err());
+    done.send(()).unwrap();
+    closing.await.unwrap();
+    assert_eq!(*gate.try_read().unwrap(), 1);
+}

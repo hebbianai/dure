@@ -1326,18 +1326,24 @@ async fn withdraw(
     state: &ServiceState,
     what: Withdrawal<'_>,
 ) -> Result<Withdrawn, BackendDispatchError> {
-    // Once this returns, nothing is being delivered or relayed under the
-    // consent, and nothing will be: a relay holds both profiles' gates and
-    // its own.
-    match what {
-        Withdrawal::Profile(profile_id) => {
-            state.client_links.close_gates(Some(&[profile_id])).await;
-        }
-        Withdrawal::Relay { from, to } => {
-            let gate = link::relay_gate_key(from, to);
-            state.client_links.close_gates(Some(&[&gate])).await;
-        }
-    }
+    // Its gate stays closed until the store has changed: once this returns,
+    // nothing is being delivered or relayed under the consent, and nothing
+    // will be. A relay holds both profiles' gates and its own.
+    let gate = match what {
+        Withdrawal::Profile(profile_id) => profile_id.to_owned(),
+        Withdrawal::Relay { from, to } => link::relay_gate_key(from, to),
+    };
+    state
+        .client_links
+        .close_gates_while(&[&gate], withdraw_closed(state, what))
+        .await
+}
+
+/// [`withdraw`], once its gate is closed.
+async fn withdraw_closed(
+    state: &ServiceState,
+    what: Withdrawal<'_>,
+) -> Result<Withdrawn, BackendDispatchError> {
     let had = what.had(&state.store).await?;
     let keys = &state.consent_keys;
     let stopped = Withdrawn {

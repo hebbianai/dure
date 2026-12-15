@@ -44,7 +44,7 @@ use super::deliver::{
     Decision, Held, Lane, MAX_QUEUED_PER_RECIPIENT, MAX_UNREAD_PER_RECIPIENT, RECHECK, RETRY,
     UNREAD_COUNTS_FOR_MS, keep, lock,
 };
-use super::link::{Boxed, Gate, LinkFailure, ProfileLink, this_client};
+use super::link::{Boxed, Gate, LinkFailure, ProfileLink, relay_gate_key, this_client};
 use super::message::{
     EntryKey, Kind, frame_relay, relay_sender_label, relay_source, waiting_patterns,
 };
@@ -249,15 +249,9 @@ pub(crate) async fn decide(
     if let Some(until) = waiting.get(&lane) {
         return wait(*until);
     }
-    let ready =
-        lock(budgets)
-            .relay_ready_at(to, now)
-            .max(
-                state
-                    .client_links
-                    .relay_recipients()
-                    .ready_at(to, &relay.agent_id, now),
-            );
+    // The relay's budget is spent on every attempt, delivered or not: it
+    // bounds how often this computer reaches B for A.
+    let ready = lock(budgets).relay_ready_at(to, now);
     if ready > now {
         return wait(ready);
     }
@@ -276,22 +270,46 @@ pub(crate) async fn decide(
     let Ok(client) = this_client(state).await else {
         return wait(now + RETRY);
     };
-    // The barrier: A's, B's and the relay's gates are held from the check of
-    // the relay consent to the delivery's end, so a withdrawal of any of
-    // them waits for it, and nothing is relayed under a consent withdrawn.
-    let open = gate.read().await;
-    if *open != generation {
+    // The barrier: A's, B's and the relay's gates are held, taken in their
+    // sorted order as every holder of more than one takes them, from the
+    // check of the relay consent to the delivery's end. A withdrawal of any
+    // of them keeps its gate closed until the store changed, so nothing is
+    // relayed under a consent withdrawn.
+    let mut gates = vec![
+        (from.to_owned(), Gate::clone(gate)),
+        (to.to_owned(), state.client_links.gate(to)),
+        (
+            relay_gate_key(from, to),
+            state.client_links.relay_gate(from, to),
+        ),
+    ];
+    gates.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut open = Vec::with_capacity(gates.len());
+    for (name, gate) in gates {
+        open.push((name, gate.read_owned().await));
+    }
+    if !open
+        .iter()
+        .any(|(name, guard)| name == from && **guard == generation)
+    {
         return Decision::Stop;
     }
-    let to_gate = state.client_links.gate(to);
-    let relay_gate = state.client_links.relay_gate(from, to);
-    let to_open = to_gate.read().await;
-    let relay_open = relay_gate.read().await;
     let relayed = match super::holding_relay(state, from, to).await {
         Ok(Some(relayed)) => relayed,
         Ok(None) => return not_delivered().await,
         Err(()) => return wait(now + RETRY),
     };
+    // Each agent on B, as the backend it runs on names it, whichever
+    // profile reaches that backend and whoever relays to it.
+    let backend = relayed.to.destination.backend_id.clone();
+    let ready = state
+        .client_links
+        .relay_recipients()
+        .ready_at(&backend, &relay.agent_id, now);
+    if ready > now {
+        return wait(ready);
+    }
+    lock(budgets).spend_relay(to, now);
     let request = ClientLinkRelayDeliverV1 {
         schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
         client,
@@ -307,19 +325,16 @@ pub(crate) async fn decide(
         .await
     {
         Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered) => {
-            lock(budgets).spend_relay(to, now);
             state
                 .client_links
                 .relay_recipients()
-                .spend(to, &relay.agent_id, now);
+                .spend(&backend, &relay.agent_id, now);
             keep(state, consent, key, ClientLinkDeliveryOutcomeV1::Delivered).await
         }
         Relayed::Outcome(ClientLinkRelayOutcomeV1::NotHere) => not_delivered().await,
         Relayed::Unsupported => Decision::Settle(ClientOutboxOutcomeV1::Unsupported),
         Relayed::Outcome(ClientLinkRelayOutcomeV1::Later) | Relayed::Failed => wait(now + RECHECK),
     };
-    drop(relay_open);
-    drop(to_open);
     drop(open);
     decided
 }

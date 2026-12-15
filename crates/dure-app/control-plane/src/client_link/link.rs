@@ -279,6 +279,29 @@ impl Links {
         }
     }
 
+    /// Closes the gates named `keys`, in their sorted order, and keeps them
+    /// closed while `change` runs: nothing is delivered or relayed under
+    /// them meanwhile, and once it returns, nothing is under what it
+    /// changed. Every holder of more than one gate takes them in this order.
+    pub(crate) async fn close_gates_while<T>(
+        &self,
+        keys: &[&str],
+        change: impl std::future::Future<Output = T>,
+    ) -> T {
+        let mut keys = keys.to_vec();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut closed = Vec::with_capacity(keys.len());
+        for key in keys {
+            let mut guard = self.gate(key).write_owned().await;
+            *guard += 1;
+            closed.push(guard);
+        }
+        let changed = change.await;
+        drop(closed);
+        changed
+    }
+
     /// `profile_id`'s budgets.
     fn budgets(&self, profile_id: &str) -> Arc<Mutex<Budgets>> {
         let rates = self.rates;
@@ -824,9 +847,11 @@ fn reportable(entry_id: &str) -> bool {
 /// parent only the latest held is tried: an older one is reported as not
 /// delivered. An entry the remote no longer hands out, or
 /// held as long as a remote keeps one, is let go.
-/// The most relays one link holds for one backend at once, whatever holds
-/// them: past it, one more settles not delivered at once.
-pub(crate) const MAX_HELD_RELAYS_PER_BACKEND: usize = 16;
+/// The most relays one link holds at once, for whichever backends: past
+/// it, one more settles not delivered at once. Relays never take more than
+/// this of what a link holds, so messages for this computer's agents keep
+/// the rest.
+pub(crate) const MAX_HELD_RELAYS: usize = 16;
 
 async fn drain(
     state: &ServiceState,
@@ -842,7 +867,7 @@ async fn drain(
     let mut next: Option<Instant> = None;
     let mut waiting: HashMap<Lane, Instant> = HashMap::new();
     let mut held_for: HashMap<Lane, usize> = HashMap::new();
-    let mut relays_held: HashMap<String, usize> = HashMap::new();
+    let mut relays_held = 0_usize;
     let (mut delivered, mut not_delivered) = (0_u64, 0_u64);
     let mut kept = VecDeque::with_capacity(slot.held.len());
     let mut changed = false;
@@ -879,8 +904,8 @@ async fn drain(
         {
             decision = refuse(state, consent, &held).await;
         }
-        if let (Decision::Wait { .. }, Some(to)) = (&decision, &relayed_to)
-            && relays_held.get(to).copied().unwrap_or(0) >= MAX_HELD_RELAYS_PER_BACKEND
+        if let (Decision::Wait { .. }, Some(_)) = (&decision, &relayed_to)
+            && relays_held >= MAX_HELD_RELAYS
         {
             decision = refuse(state, consent, &held).await;
         }
@@ -897,8 +922,8 @@ async fn drain(
             }
             Decision::Wait { recipient, until } => {
                 next = Some(next.map_or(until, |next| next.min(until)));
-                if let Some(to) = relayed_to {
-                    *relays_held.entry(to).or_default() += 1;
+                if relayed_to.is_some() {
+                    relays_held += 1;
                 }
                 if let Some(recipient) = recipient {
                     *held_for.entry(recipient.clone()).or_default() += 1;

@@ -101,6 +101,16 @@ impl Held {
             .map_or(Kind::Message, |entry| Kind::of(entry))
     }
 
+    /// Its key, read over `profile_id`. A relay's is the same over every
+    /// profile that reads its outbox, so it goes to the backend it names once.
+    pub(crate) fn key(&self, profile_id: &str) -> EntryKey {
+        if self.relayed_to().is_some() {
+            EntryKey::of_relay(&self.epoch, &self.entry_id)
+        } else {
+            EntryKey::of(profile_id, &self.epoch, &self.entry_id)
+        }
+    }
+
     /// The profile of the backend a relay is for.
     pub(crate) fn relayed_to(&self) -> Option<&str> {
         match &self.entry.as_deref()?.recipient {
@@ -192,7 +202,7 @@ pub(crate) async fn decide(
             until: *until,
         };
     }
-    let key = EntryKey::of(&consent.profile_id, &held.epoch, &held.entry_id);
+    let key = held.key(&consent.profile_id);
     // Read again, after a restart or a report that didn't arrive: what was
     // decided stands.
     match state.store.client_link_delivery(key.digest()).await {
@@ -363,7 +373,7 @@ pub(crate) async fn refuse(
     consent: &ClientLinkConsentV1,
     held: &Held,
 ) -> Decision {
-    let key = EntryKey::of(&consent.profile_id, &held.epoch, &held.entry_id);
+    let key = held.key(&consent.profile_id);
     keep(
         state,
         consent,
