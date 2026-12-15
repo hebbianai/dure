@@ -1,6 +1,9 @@
 use crate::{managed_hook_rendering, remote_path::RemotePosixPath};
 use dure_app::{AgentProviderLaunchPlanV1, ProviderIdV1, ProviderRuntimeIntegrationV1};
+use dure_provider_adapter::claude_permission_mode;
 use sha2::{Digest, Sha256};
+
+mod claude_settings_layers;
 
 const REMOTE_INTEGRATION_ROOT: &str = ".local/share/dure/provider-integrations";
 
@@ -148,10 +151,12 @@ fn exact_file(
 
 /// The remote hook and the one settings document a remote Claude launch
 /// passes: the managed hooks with the launch selection's `settings` set over
-/// them, because Claude reads one `--settings` per launch.
+/// them, because Claude reads one `--settings` per launch, and the account's
+/// stored permission `mode` the launch declares.
 fn claude_publication_plan(
     runtime: &crate::remote_hmux_install::RemoteHmuxRuntimeLocation,
     settings: serde_json::Map<String, serde_json::Value>,
+    mode: Option<&str>,
 ) -> Result<ClaudePublicationPlan, String> {
     let hook = exact_file(
         runtime.home(),
@@ -169,6 +174,7 @@ fn claude_publication_plan(
         );
     };
     dure_provider_adapter::merge_native_provider_launch_settings(managed, settings);
+    claude_permission_mode::declare(managed, mode);
     let mut settings = serde_json::to_vec_pretty(&document)
         .map_err(|error| format!("remote_provider_integration_invalid: {error}"))?;
     settings.push(b'\n');
@@ -256,7 +262,14 @@ fn ensure_with(
     if provider_id != "claude" {
         return Ok(None);
     }
-    let plan = claude_publication_plan(runtime, settings)?;
+    let mode = claude_settings_layers::stored_mode(cwd, environment, exec)
+        .unwrap_or_else(|code| {
+            eprintln!(
+                "remote_claude_permission_mode_unknown: settings layers {code}; declaring no permission mode"
+            );
+            None
+        });
+    let plan = claude_publication_plan(runtime, settings, mode.as_deref())?;
     publish_exact_file(&plan.hook, exec)?;
     publish_exact_file(&plan.settings, exec)?;
     let integration = ProviderRuntimeIntegrationV1::SettingsFile {
@@ -785,11 +798,13 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         let first = claude_publication_plan(
             &runtime("/home/developer/.local/share/hmux/versions/build-1/bin/hmux-runtime"),
             serde_json::Map::new(),
+            None,
         )
         .unwrap();
         let second = claude_publication_plan(
             &runtime("/home/developer/.local/share/hmux/versions/build-2/bin/hmux-runtime"),
             serde_json::Map::new(),
+            None,
         )
         .unwrap();
 
@@ -816,8 +831,8 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         let ultracode = dure_app::AgentSpawnEffortSelectionV1::parse("ultracode").unwrap();
         let settings =
             dure_provider_adapter::native_provider_launch_settings(&claude, Some(&ultracode));
-        let base = claude_publication_plan(&runtime, serde_json::Map::new()).unwrap();
-        let composed = claude_publication_plan(&runtime, settings).unwrap();
+        let base = claude_publication_plan(&runtime, serde_json::Map::new(), None).unwrap();
+        let composed = claude_publication_plan(&runtime, settings, None).unwrap();
 
         assert_eq!(composed.hook, base.hook);
         assert_ne!(composed.settings.exact_path, base.settings.exact_path);
@@ -860,7 +875,7 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
                 hmux_client::gateway_invocation::RUNTIME_HOME_PATH
             ),
         );
-        let plan = claude_publication_plan(&runtime, serde_json::Map::new()).unwrap();
+        let plan = claude_publication_plan(&runtime, serde_json::Map::new(), None).unwrap();
         // Materialize the remote plan in a disposable direct-exec fixture.
         let hook_path = std::path::PathBuf::from(plan.hook.exact_path.to_string());
         std::fs::create_dir_all(hook_path.parent().unwrap()).unwrap();

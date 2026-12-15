@@ -11,6 +11,9 @@
 //! argv and durable command recipes.
 
 use super::{create_or_require_owned_directory, lock_profile, typed_error};
+use dure_provider_adapter::claude_permission_mode::{
+    MAX_LAYER_BYTES, PROJECT_SETTINGS_FILES, SettingsLayer,
+};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -28,7 +31,9 @@ pub(crate) fn error(detail: &str) -> String {
 
 /// Where a launch sits in its repository. Claude reads project settings in
 /// the working directory and local settings at the canonical git root: the
-/// main checkout of a linked worktree, or the repository's top level.
+/// main checkout of a linked worktree, or the repository's top level. A launch
+/// on an SSH Host has the same directories resolved there
+/// (`remote_provider_runtime` in the desktop app).
 pub(crate) struct ProjectRoots {
     pub(crate) directory: PathBuf,
     pub(crate) toplevel: PathBuf,
@@ -80,8 +85,8 @@ impl ProjectRoots {
     pub(crate) fn settings_layers(&self) -> Vec<PathBuf> {
         let mut layers = Vec::new();
         for root in [&self.directory, &self.toplevel, &self.canonical_root] {
-            for name in ["settings.json", "settings.local.json"] {
-                let layer = root.join(".claude").join(name);
+            for file in PROJECT_SETTINGS_FILES {
+                let layer = root.join(file);
                 if !layers.contains(&layer) {
                     layers.push(layer);
                 }
@@ -91,38 +96,32 @@ impl ProjectRoots {
     }
 }
 
-/// Read a settings layer through links, as Claude does: `None` when it does
-/// not exist. A FIFO, device or oversized file is refused, never waited on or
-/// read.
-pub(crate) fn read_layer(path: &Path) -> Result<Option<Map<String, Value>>, String> {
+/// Read a settings layer through links, as Claude does. A FIFO, device or
+/// oversized file is refused, never waited on or read.
+pub(crate) fn read_layer(path: &Path) -> SettingsLayer {
     let mut file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(path)
     {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(error("cannot open Claude settings layer")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SettingsLayer::Absent,
+        Err(_) => return SettingsLayer::Unreadable,
     };
-    let metadata = file
+    let bounded = file
         .metadata()
-        .map_err(|_| error("cannot inspect Claude settings layer"))?;
-    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
-        return Err(error(
-            "a Claude settings layer must be a bounded regular file",
-        ));
-    }
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_LAYER_BYTES);
     let mut bytes = Vec::new();
-    (&mut file)
-        .take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| error("cannot read Claude settings layer"))?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(error(
-            "a Claude settings layer must be a bounded regular file",
-        ));
+    if !bounded
+        || (&mut file)
+            .take(MAX_LAYER_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+        || bytes.len() as u64 > MAX_LAYER_BYTES
+    {
+        return SettingsLayer::Unreadable;
     }
-    object(&bytes).map(Some)
+    SettingsLayer::parse(&bytes)
 }
 
 /// Read a bounded, owned, single-link regular file that does not change while
