@@ -417,6 +417,7 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
                     written_at_ms: environment.values().get(CODEX_HOME).and_then(|root| {
                         file_written_at_ms(&Path::new(root).join(CODEX_CREDENTIAL_FILE))
                     }),
+                    covers_every_store: false,
                 },
                 _ => StoredLoginV1::default(),
             }
@@ -443,6 +444,13 @@ impl NativeProviderCredentialProfileLaunchPreparer {
         };
         let path = credential_root.join(claude_login::CLAUDE_CREDENTIAL_FILE);
         let file = claude_login::credential_file(&path);
+        // On macOS Claude Code reads the Keychain before the file, so the
+        // file's write time says nothing of a Keychain login beside it.
+        let covers_every_store = match file {
+            StoredCredential::Present => !cfg!(target_os = "macos"),
+            StoredCredential::Absent => true,
+            StoredCredential::Unknown => false,
+        };
         let (keychain, written_at_ms) = match file {
             StoredCredential::Present => (None, file_written_at_ms(&path)),
             _ if cfg!(target_os = "macos") => {
@@ -454,6 +462,7 @@ impl NativeProviderCredentialProfileLaunchPreparer {
         StoredLoginV1 {
             present: claude_login::stored_login(file, keychain),
             written_at_ms,
+            covers_every_store,
         }
     }
 }
@@ -2999,7 +3008,7 @@ mod tests {
             Box::pin(async move {
                 StoredLoginV1 {
                     present: self.stored,
-                    written_at_ms: None,
+                    ..StoredLoginV1::default()
                 }
             })
         }
@@ -3383,6 +3392,7 @@ mod tests {
             StoredLoginV1 {
                 present: Some(true),
                 written_at_ms: Some(1_000_000),
+                covers_every_store: !cfg!(target_os = "macos"),
             }
         );
         // Without CLAUDE_CONFIG_DIR, Claude Code uses ~/.claude.
@@ -3401,6 +3411,7 @@ mod tests {
                 StoredLoginV1 {
                     present: Some(false),
                     written_at_ms: None,
+                    covers_every_store: true,
                 }
             );
         }

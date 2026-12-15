@@ -7,8 +7,11 @@
 //! for a moment. After that moment only the stored credential is read, which
 //! is cheap. While it is the one the provider confirmed, still stored and
 //! written at the same time, the confirmation stands for a while longer: a
-//! sign-in, a sign-out and a renewed token all write it. Recovery and a Run
-//! about to start decide on a fresh answer of their own and never read these.
+//! sign-in, a sign-out and a renewed token all write it. A login whose
+//! refresh token ends without a write is listed as signed in until then too,
+//! at most [`UNCHANGED_FOR_MS`] after its provider confirmed it. Recovery and
+//! a Run about to start decide on a fresh answer of their own and never read
+//! these.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -69,9 +72,11 @@ fn within(at_ms: i64, since_ms: i64, for_ms: i64) -> bool {
     (0..for_ms).contains(&(at_ms - since_ms))
 }
 
-/// Whether `stored` is still the credential `sign_in` was confirmed with.
+/// Whether `stored` is still the credential `sign_in` was confirmed with, by
+/// a write time that covers every store the provider reads it from.
 fn unchanged(sign_in: &ListedSignIn, stored: &StoredLoginV1) -> bool {
     stored.present == Some(true)
+        && stored.covers_every_store
         && stored.written_at_ms.is_some()
         && stored.written_at_ms == sign_in.written_at_ms
 }
@@ -120,15 +125,12 @@ impl ListedSignIns {
             return sign_in;
         }
         let stored = stored.await;
-        if let Some((sign_in, asked_at_ms, _)) = confirmed
+        if let Some((sign_in, _, _)) = confirmed
             && unchanged(&sign_in, &stored)
+            && let Some(answer) = last.as_mut()
         {
-            *last = Some(Answer {
-                sign_in,
-                asked_at_ms,
-                looked_at_ms: observed_at_ms,
-                answered_at: Instant::now(),
-            });
+            // Not a new answer: those who wait still weigh it themselves.
+            answer.looked_at_ms = observed_at_ms;
             return sign_in;
         }
         let sign_in = ask(stored).await;
@@ -162,6 +164,7 @@ mod tests {
         StoredLoginV1 {
             present: Some(true),
             written_at_ms: None,
+            covers_every_store: true,
         }
     }
 
@@ -178,6 +181,7 @@ mod tests {
                 stored: Mutex::new(StoredLoginV1 {
                     present: Some(true),
                     written_at_ms: CONFIRMED.written_at_ms,
+                    covers_every_store: true,
                 }),
                 read: AtomicUsize::new(0),
             }
@@ -346,17 +350,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_credential_written_again_or_removed_is_asked_about() {
+    async fn a_credential_written_again_removed_or_only_partly_seen_is_asked_about() {
         for changed in [
             // Signed in again, or a token renewed.
             StoredLoginV1 {
                 present: Some(true),
                 written_at_ms: Some(5),
+                covers_every_store: true,
             },
             // Signed out.
             StoredLoginV1 {
                 present: Some(false),
                 written_at_ms: None,
+                covers_every_store: true,
+            },
+            // A credential file beside a Keychain login Claude Code reads
+            // first: its write time says nothing of the Keychain's.
+            StoredLoginV1 {
+                present: Some(true),
+                written_at_ms: CONFIRMED.written_at_ms,
+                covers_every_store: false,
             },
         ] {
             let (listed, provider, store) = (
@@ -370,5 +383,33 @@ mod tests {
             at(60_000).await;
             assert_eq!(provider.asked(), 2, "{changed:?}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caller_waiting_on_an_unchanged_credential_still_weighs_the_confirmation() {
+        let (listed, provider, store) = (
+            ListedSignIns::default(),
+            Provider::new(CONFIRMED),
+            Store::confirmed(),
+        );
+        listed
+            .sign_in("a", 0, |_| true, store.read(), |_| provider.ask())
+            .await;
+        let slow_read = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            store.read().await
+        };
+        let reuses = listed.sign_in("a", 60_000, |_| true, slow_read, |_| provider.ask());
+        // It comes while the stored credential is read, with a report that
+        // refuses the earlier confirmation.
+        let refuses = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            listed
+                .sign_in("a", 60_000, |_| false, store.read(), |_| provider.ask())
+                .await
+        };
+        let (reused, _) = tokio::join!(reuses, refuses);
+        assert_eq!(reused, CONFIRMED);
+        assert_eq!(provider.asked(), 2, "the one who refuses asks");
     }
 }
