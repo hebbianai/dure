@@ -149,7 +149,7 @@ describe("the rows of Settings → Backends", () => {
 		]);
 	});
 
-	it("says where another Host has the backend's address, and offers no Set up there", () => {
+	it("says where another Host has the backend's address, on the backend's own row, and offers no Set up there", () => {
 		const twin = host("ssh-build-2", "Build box 2", "build.example.test");
 		const rows = backendHostRows(
 			[status("build")],
@@ -157,8 +157,25 @@ describe("the rows of Settings → Backends", () => {
 			[BUILD, twin],
 			[],
 		);
+		// One row for a Host with a backend: the backend's, which names the
+		// other Host; the other Host keeps its own.
 		expect(summary(rows)).toEqual([
-			["build", undefined],
+			["build", "ssh-build"],
+			["ssh-build-2", { kind: "blocked", reason: "shared", twin: "Build box" }],
+		]);
+		expect(rows[0]).toMatchObject({ sharedWith: "Build box 2" });
+
+		// Until the watch lists it, the Host's own row says it.
+		expect(
+			summary(
+				backendHostRows(
+					[],
+					read(profile("build", "build.example.test", "ssh-build")),
+					[BUILD, twin],
+					[],
+				),
+			),
+		).toEqual([
 			["ssh-build", { kind: "blocked", reason: "shared", twin: "Build box 2" }],
 			["ssh-build-2", { kind: "blocked", reason: "shared", twin: "Build box" }],
 		]);

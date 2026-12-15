@@ -61,6 +61,9 @@ export type BackendHostRow =
 			readonly backend: BackendStatus;
 			/** The registered Host it is the backend of, if any. */
 			readonly host: SshHostConfig | undefined;
+			/** The other registered Host at its address, whose name the row
+			 * gives: its agents can't be shown on one Host. */
+			readonly sharedWith?: string;
 	  }
 	| {
 			readonly kind: "host";
@@ -81,14 +84,26 @@ export function backendHostRows(
 	const profiles = catalog.kind === "read" ? catalog.profiles : [];
 	const backendOf = (host: SshHostConfig) =>
 		hostBackend(host.id, profiles, hosts);
+	const nameOf = (hostId: string) =>
+		hosts.find(({ id }) => id === hostId)?.name ?? hostId;
 	const backendRows = backendsByAttention(backends).map(
 		(backend): BackendHostRow => {
 			const profile = profiles.find(({ id }) => id === backend.profileId);
 			const host = profile && sshHostOfProfile(profile, profiles, hosts);
+			const answer = host && backendOf(host);
+			// A Host with a backend has one row: the backend's, also where
+			// another Host has its address.
+			if (answer?.kind === "shared" && answer.pinned)
+				return {
+					kind: "backend",
+					backend,
+					host,
+					sharedWith: nameOf(answer.twinHostId),
+				};
 			return {
 				kind: "backend",
 				backend,
-				host: host && backendOf(host).kind === "one" ? host : undefined,
+				host: answer?.kind === "one" ? host : undefined,
 			};
 		},
 	);
@@ -110,16 +125,16 @@ export function backendHostRows(
 			if (catalog.kind === "unreadable")
 				return [row(host, { kind: "blocked", reason: "unreadable" })];
 			const backend = backendOf(host);
-			if (backend.kind === "shared") {
-				const twin = hosts.find(({ id }) => id === backend.twinHostId);
-				return [
-					row(host, {
-						kind: "blocked",
-						reason: "shared",
-						twin: twin?.name ?? backend.twinHostId,
-					}),
-				];
-			}
+			if (backend.kind === "shared")
+				return backend.pinned && listed.has(backend.profileId)
+					? []
+					: [
+							row(host, {
+								kind: "blocked",
+								reason: "shared",
+								twin: nameOf(backend.twinHostId),
+							}),
+						];
 			if (backend.kind === "one")
 				return listed.has(backend.profileId)
 					? []

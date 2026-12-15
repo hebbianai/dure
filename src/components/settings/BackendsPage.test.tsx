@@ -6,6 +6,7 @@ import {
 	fireEvent,
 	render,
 	screen,
+	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
@@ -425,14 +426,32 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
 	});
 
-	it("says where another Host has the backend's address, without a Set up", async () => {
+	it("says where another Host has the backend's address on the backend's one row, without messages or a Set up", async () => {
 		const twin = sshHost("ssh-build-2", "Build 2", { host: build.host });
-		await showRead([pinned()], [], [build, twin]);
-		expect(hostRow("ssh-build")?.textContent).toContain(
+		await showRead([pinned()], [linked], [build, twin]);
+
+		// build-box has one row, its backend's, with its release line.
+		expect(hostRow("ssh-build")).toBeNull();
+		const backendRow = row("build");
+		expect(backendRow?.textContent).toContain("Build box");
+		expect(backendRow?.textContent).toContain("0.2.117");
+		expect(backendRow?.textContent).toContain(
 			"Build 2 has the same address, so this app can't tell which of the two its agents run on.",
 		);
-		expect(hostRow("ssh-build")?.textContent).toContain("Address shared");
-		expect(hostRow("ssh-build")?.textContent).not.toContain("No backend");
+		expect(backendRow?.textContent).toContain("Address shared");
+		expect(backendRow?.querySelector("[data-backend-messages]")).toBeNull();
+		expect(within(backendRow!).queryByRole("button", { name: "Turn on…" })).toBeNull();
+		// Without a second Host there, the same row lets its agents message.
+		cleanup();
+		await showRead([pinned()], [linked], [build]);
+		expect(row("build")?.querySelector("[data-backend-messages]")).not.toBeNull();
+		cleanup();
+		await showRead([pinned()], [linked], [build, twin]);
+
+		expect(hostRow("ssh-build-2")?.textContent).toContain(
+			"Build box has the same address",
+		);
+		expect(hostRow("ssh-build-2")?.textContent).not.toContain("No backend");
 		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
 	});
 

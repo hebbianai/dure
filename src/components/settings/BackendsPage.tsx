@@ -89,18 +89,25 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								title={row.host?.name ?? row.backend.profileId}
 								backend={row.backend}
 								appVersion={appVersion}
+								sharedWith={row.sharedWith}
 							>
-								<BackendMessages
-									backend={row.backend}
-									read={read}
-									onChanged={reload}
-								/>
-								<BackendRelays
-									backend={row.backend}
-									backends={backends}
-									read={read}
-									onChanged={reload}
-								/>
+								{/* Its agents can't be shown while another Host has
+								    its address: nothing to let them message. */}
+								{row.sharedWith === undefined && (
+									<>
+										<BackendMessages
+											backend={row.backend}
+											read={read}
+											onChanged={reload}
+										/>
+										<BackendRelays
+											backend={row.backend}
+											backends={backends}
+											read={read}
+											onChanged={reload}
+										/>
+									</>
+								)}
 							</BackendRow>
 						) : (
 							<HostRow
@@ -352,12 +359,15 @@ function BackendRow({
 	title,
 	backend,
 	appVersion,
+	sharedWith,
 	children,
 }: {
 	/** The Host it is the backend of, or its profile when it serves none. */
 	title: string;
 	backend: BackendStatus;
 	appVersion: string | undefined;
+	/** The other Host at its address, when there is one. */
+	sharedWith?: string;
 	/** What the row says below its status, such as its messages line. */
 	children?: ReactNode;
 }) {
@@ -370,7 +380,11 @@ function BackendRow({
 	// A backend being checked anew has no release to show yet.
 	const version =
 		kind !== "checking" && "version" in backend ? backend.version : null;
-	const step = actionLine(run) ?? nextStep(backend, appVersion);
+	const step =
+		actionLine(run) ??
+		(sharedWith === undefined
+			? nextStep(backend, appVersion)
+			: { text: t("settings.backends.host.shared", { twin: sharedWith }) });
 	// The row that warns is the call to action: the backend lacks what this
 	// app needs, or can't be used here until it is pinned again.
 	const warns = kind === "outdated" || kind === "replaced";
@@ -404,7 +418,11 @@ function BackendRow({
 				}
 			>
 				<RowControls
-					status={t(`settings.backends.status.${kind}`)}
+					status={t(
+						sharedWith !== undefined && !warns
+							? "settings.backends.status.shared"
+							: `settings.backends.status.${kind}`,
+					)}
 					warns={warns}
 					action={offeredBackendAction(backend, run)}
 					running={run?.phase === "running"}
