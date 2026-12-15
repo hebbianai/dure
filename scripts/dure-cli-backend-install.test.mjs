@@ -57,6 +57,8 @@ import {
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
 const VERSION = "0.2.88";
+/** The backend's instance: its data scope, as `backend.scope` answers it. */
+const INSTANCE = `backend-scope-${"a1".repeat(24)}`;
 const DEB = `Dure_${VERSION}_amd64.deb`;
 const GENERATION = "local-v1-0123456789abcdef0123456789abcdef";
 const SOCKET_PATH = "/home/dure/.dure/backend/control-plane.sock";
@@ -433,13 +435,16 @@ function linuxHost({
   readiness = () => success(readinessOutput()),
   lingering = () => success("Linger=yes\n"),
   backendId = "dure-local",
+  instanceId = INSTANCE,
+  release = VERSION,
 } = {}) {
   const calls = [];
   const streamed = [];
   const knownHosts = [];
   const tokens = [];
   const downgrades = [];
-  const sshExchange = async (argv, input) => {
+  const deadlines = {};
+  const sshExchange = async (argv, input, options) => {
     const command = argv.at(-1);
     const file = argv.find((arg) => arg.startsWith("UserKnownHostsFile="))?.slice(19);
     knownHosts.push(file === undefined ? null : readFileSync(file, "utf8"));
@@ -472,8 +477,14 @@ function linuxHost({
       calls.push("descriptor");
       return success(json({ backendId, generation: GENERATION, socketPath: SOCKET_PATH }));
     }
-    calls.push("ping");
     const request = JSON.parse(input.toString("utf8"));
+    calls.push(request.operation === "backend.ping" ? "ping" : request.operation);
+    deadlines[request.operation] = options?.deadlineMs;
+    // A pin asks the backend it pinned for its instance and its release.
+    const results = {
+      "backend.scope": { schemaVersion: 1, scopeId: instanceId },
+      "backend.release": { schemaVersion: 1, version: release },
+    };
     return success(
       json({
         schemaVersion: 1,
@@ -487,11 +498,11 @@ function linuxHost({
           capabilities: CAPABILITIES,
           observedAtMs: Date.now(),
         },
-        result: { schemaVersion: 1, status: "ready" },
+        result: results[request.operation] ?? { schemaVersion: 1, status: "ready" },
       }),
     );
   };
-  return { calls, streamed, knownHosts, downgrades, sshExchange };
+  return { calls, streamed, knownHosts, downgrades, deadlines, sshExchange };
 }
 
 describe("dure backend install", () => {
@@ -553,7 +564,7 @@ describe("dure backend install", () => {
 
     const report = await run();
 
-    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "backend.scope", "backend.release", "readiness"]);
     expect(host.streamed).toEqual([data]);
     expect(report).toMatchObject({
       kind: "dure.backend.install",
@@ -590,7 +601,8 @@ describe("dure backend install", () => {
         "(see dure accounts help).",
     );
     expect(profiles()).toEqual(["other", "vm-1"]);
-    expect(hostLinks()).toEqual([{ profileId: "vm-1", hostId: HOST.id }]);
+    // With the instance and release it pinned, for an automatic re-pin.
+    expect(hostLinks()).toEqual([{ profileId: "vm-1", hostId: HOST.id, generation: GENERATION, instanceId: INSTANCE, release: VERSION }]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
   });
 
@@ -691,7 +703,16 @@ describe("dure backend install", () => {
 
     const report = await run();
 
-    expect(host.calls).toEqual(["facts", "lingering", "install", "descriptor", "ping", "readiness"]);
+    expect(host.calls).toEqual([
+      "facts",
+      "lingering",
+      "install",
+      "descriptor",
+      "ping",
+      "backend.scope",
+      "backend.release",
+      "readiness",
+    ]);
     expect(host.streamed).toEqual([data]);
     expect(report.profile.expected.generation).toBe(GENERATION);
     expect(profiles()).toEqual(["other", "vm-1"]);
@@ -703,7 +724,7 @@ describe("dure backend install", () => {
 
     await machine(host).run();
 
-    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "backend.scope", "backend.release", "readiness"]);
   });
 
   it("installs nothing on a host that ends the user's processes at logout and won't let the user linger", async () => {
@@ -850,7 +871,7 @@ describe("dure backend install", () => {
 
     const report = await run();
 
-    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping"]);
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "backend.scope", "backend.release"]);
     expect(report.readiness).toEqual({
       checked: false,
       missing: [],
@@ -887,9 +908,10 @@ describe("progress with --json", () => {
 const OLD_GENERATION = "local-v1-ffffffffffffffffffffffffffffffff";
 const PINNED_KEY = "[vm.example.test]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n";
 
-/** A computer with profile vm-1, pinned to the backend the host ran before,
- * with its own known_hosts file. */
-function computer({ profile = {} } = {}) {
+/** A computer whose profile vm-1 pins, with its own known_hosts file, the
+ * backend the host ran before; with `link`, the profile is that Host's
+ * backend, and its link holds `link`. */
+function computer({ profile = {}, link } = {}) {
   const root = scratch("dure-backend-update-");
   const material = join(root, "backend-ssh");
   mkdirSync(material, { mode: 0o700 });
@@ -923,10 +945,18 @@ function computer({ profile = {} } = {}) {
     })}\n`,
     { mode: 0o600 },
   );
+  if (link !== undefined) {
+    writeFileSync(
+      join(root, "backend-hosts.json"),
+      `${json({ schemaVersion: 1, kind: "dure.backend_hosts", links: [{ profileId: "vm-1", hostId: "vm-host", ...link }] })}\n`,
+      { mode: 0o600 },
+    );
+  }
   const environment = { DURE_HOME: root };
   return {
     environment,
     knownHostsPath,
+    link: () => JSON.parse(readFileSync(join(root, "backend-hosts.json"), "utf8")).links[0],
     profile: (id = "vm-1") =>
       loadBackendProfiles({ environment }).profiles.find((candidate) => candidate.id === id),
   };
@@ -1166,7 +1196,7 @@ describe("dure backend update", () => {
 
     const report = await run();
 
-    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "backend.scope", "backend.release", "readiness"]);
     expect(host.streamed).toEqual([data]);
     // Every connection checked the host key against that file's copy alone.
     expect(host.knownHosts).toEqual(host.calls.map(() => PINNED_KEY));
@@ -1268,7 +1298,7 @@ describe("dure backend update", () => {
     const error = await refusal(run());
 
     expect(error.code).toBe("backend_install_backend_mismatch");
-    expect(host.calls).toEqual(["facts", "install", "rollback", "descriptor", "ping"]);
+    expect(host.calls).toEqual(["facts", "install", "rollback", "descriptor", "ping", "backend.scope", "backend.release"]);
     expect(profile().expected.generation).toBe(GENERATION);
   });
 
@@ -1296,11 +1326,108 @@ describe("dure backend update", () => {
 });
 
 describe("dure backend repin", () => {
-  const repin = (host, machine, profileId = "vm-1") =>
+  const repin = (host, machine, profileId = "vm-1", options = {}) =>
     repinSshBackendProfile(
-      { profileId },
+      { profileId, ...options },
       { environment: machine.environment, sshExchange: host.sshExchange },
     );
+  const OTHER_INSTANCE = `backend-scope-${"b2".repeat(24)}`;
+
+  it("records on the profile's Host link which instance and release it pinned, and clears an earlier update", async () => {
+    const machine = computer({
+      link: { lastAutomaticRepin: { fromRelease: "0.2.80", toRelease: "0.2.81", atMs: 1 }, laterField: true },
+    });
+
+    await repin(linuxHost(), machine);
+
+    expect(machine.link()).toEqual({
+      profileId: "vm-1", hostId: "vm-host", laterField: true, generation: GENERATION, instanceId: INSTANCE, release: VERSION,
+    });
+  });
+
+  it.each([
+    ["a newer release", "0.2.87", `updated from Dure 0.2.87 to ${VERSION}`],
+    ["the same release", VERSION, `the same install on Dure ${VERSION}`],
+  ])("pins the same instance on %s by itself with --if-updated, and records that update", async (_, pinned, said) => {
+    const machine = computer({ link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: pinned } });
+
+    const report = await repin(linuxHost(), machine, "vm-1", { ifUpdated: true });
+
+    expect(report.update).toEqual({ fromRelease: pinned, toRelease: VERSION, atMs: expect.any(Number) });
+    expect(machine.profile().expected.generation).toBe(GENERATION);
+    expect(machine.link()).toEqual({
+      profileId: "vm-1", hostId: "vm-host", generation: GENERATION, instanceId: INSTANCE, release: VERSION,
+      lastAutomaticRepin: report.update,
+    });
+    expect(formatBackendProfileRepinReport(report).split("\n")[0]).toBe(
+      `Pinned backend profile vm-1 to the backend now running on dure@vm.example.test:22, ${said}`,
+    );
+  });
+
+  it.each([
+    ["another install", { instanceId: OTHER_INSTANCE, release: "0.2.87" }, {}, "backend_profiles_repin_other_install"],
+    ["an older release", { instanceId: INSTANCE, release: "0.2.89" }, {}, "backend_profiles_repin_older_release"],
+    ["a pin with no record", { generation: undefined }, {}, "backend_profiles_repin_unrecorded"],
+    // A pin since, by an older Dure or one whose record failed, left it stale.
+    ["a record of an earlier pin", { generation: "local-v1-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", instanceId: INSTANCE, release: "0.2.87" }, {}, "backend_profiles_repin_unrecorded"],
+    ["an instance that can't be read", { instanceId: INSTANCE, release: "0.2.87" }, { instanceId: "not-a-scope" }, "backend_profiles_repin_unchecked"],
+  ])("refuses %s with --if-updated, and writes nothing", async (_, link, backend, code) => {
+    const machine = computer({ link: { generation: OLD_GENERATION, ...link } });
+    const before = machine.link();
+
+    const error = await refusal(repin(linuxHost(backend), machine, "vm-1", { ifUpdated: true }));
+
+    expect(error.code).toBe(code);
+    expect(error.message).toContain("Nothing was written.");
+    expect(machine.profile().expected.generation).toBe(OLD_GENERATION);
+    expect(machine.link()).toEqual(before);
+  });
+
+  it("names both releases when the backend there is older than the one pinned", async () => {
+    const machine = computer({ link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.89" } });
+
+    const error = await refusal(repin(linuxHost(), machine, "vm-1", { ifUpdated: true }));
+
+    expect(error.message).toContain(`: it runs Dure ${VERSION}, and this profile pinned 0.2.89.`);
+  });
+
+  it("follows no update for a profile that already pins the backend there, and keeps the one it followed", async () => {
+    const followed = { fromRelease: "0.2.87", toRelease: VERSION, atMs: 1 };
+    const machine = computer({
+      profile: { expected: { ...computer().profile().expected, generation: GENERATION } },
+      link: { generation: GENERATION, instanceId: INSTANCE, release: VERSION, lastAutomaticRepin: followed },
+    });
+
+    const report = await repin(linuxHost(), machine, "vm-1", { ifUpdated: true });
+
+    expect(report.update).toBeUndefined();
+    expect(machine.link().lastAutomaticRepin).toEqual(followed);
+  });
+
+  it("gives the instance and release reads the probe's own deadline", async () => {
+    const host = linuxHost();
+
+    // A profile's own deadline is long: `profiles add` writes 185 s.
+    const machine = computer({
+      profile: { deadlineMs: 185_000 },
+      link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.87" },
+    });
+
+    await repin(host, machine, "vm-1", { ifUpdated: true });
+
+    // Bounded as the ping is, not by the profile's longer request deadline.
+    expect(host.deadlines["backend.scope"]).toBe(host.deadlines["backend.ping"]);
+    expect(host.deadlines["backend.release"]).toBe(host.deadlines["backend.ping"]);
+  });
+
+  it("refuses with --if-updated a profile that is no Host's backend", async () => {
+    const machine = computer();
+
+    const error = await refusal(repin(linuxHost(), machine, "vm-1", { ifUpdated: true }));
+
+    expect(error.code).toBe("backend_profiles_repin_unrecorded");
+    expect(machine.profile().expected.generation).toBe(OLD_GENERATION);
+  });
 
   it("pins the backend now running there with only the profile's own known_hosts file, and installs nothing", async () => {
     const host = linuxHost();
@@ -1308,8 +1435,9 @@ describe("dure backend repin", () => {
 
     const report = await repin(host, machine);
 
-    expect(host.calls).toEqual(["descriptor", "ping"]);
-    expect(host.knownHosts).toEqual([PINNED_KEY, PINNED_KEY]);
+    expect(host.calls).toEqual(["descriptor", "ping", "backend.scope", "backend.release"]);
+    // Every connection, the instance and release reads too, trusts only the profile's own key.
+    expect(host.knownHosts).toEqual(host.calls.map(() => PINNED_KEY));
     expect(readFileSync(machine.knownHostsPath, "utf8")).toBe(PINNED_KEY);
     expect(report).toMatchObject({
       kind: "dure.backend_profiles.repin",

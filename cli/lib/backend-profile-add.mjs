@@ -7,6 +7,13 @@ import {
   requestAppSshHost,
 } from "./app-control-client.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
+import {
+  AUTOMATIC_REPIN_REFUSALS,
+  automaticRepinRefusal,
+  observeBackendInstance,
+  pinnedInstance,
+  recordPinnedInstance,
+} from "./backend-instance.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import { isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
 import {
@@ -391,12 +398,18 @@ export async function withRegisteredSshHost(
       run: dials.run,
       pin: async () => {
         const verified = await probeBackendIdentity(draft, dials);
+        const running = await observeBackendInstance({
+          profile: verified, request: dials.request, environment, deadlineMs: PROBE_DEADLINE_MS,
+        });
         const { profile, replaced, hostLinked } = await persistProfile(root, catalogPath, verified, {
           knownHosts,
           keyPath,
           alias,
           hostId,
           confirm: stillTrusted,
+        });
+        recordPinnedInstance(root, profile.id, {
+          generation: verified.expected.generation, ...running, update: null,
         });
         return {
           schemaVersion: 1,
@@ -421,9 +434,12 @@ export async function withRegisteredSshHost(
  * is read, and of the SSH config only the HostName and Port of the alias the
  * profile may follow. No trust material is written:
  * `host.pin()` verifies the backend now running there and rewrites only that
- * profile's backend identity. `host.pinned` is the identity it pins until
- * then; `host.pin({ backendId })` refuses a backend with another ID before
- * writing anything.
+ * profile's backend identity, then records on the profile's Host link which
+ * instance and release it reached. `host.pinned` is the identity it pins
+ * until then, with the instance its last pin recorded;
+ * `host.pin({ backendId, admit })` refuses a backend with another ID, or one
+ * `admit(running)` refuses by throwing, before writing anything. What `admit`
+ * answers is recorded as the update that pin followed.
  */
 export async function withPinnedProfileHost(
   { profileId },
@@ -444,18 +460,32 @@ export async function withPinnedProfileHost(
     environment,
   );
   const dials = hostDials(profile, material, sshExchange);
+  const root = dirname(catalogPath);
   return step({
     run: dials.run,
     destination: describeSshDestination(profile.transport),
-    pinned: { backendId: profile.expected.backendId, generation: profile.expected.generation },
-    pin: async ({ backendId } = {}) => {
+    pinned: {
+      backendId: profile.expected.backendId,
+      generation: profile.expected.generation,
+      instance: pinnedInstance(root, profileId, profile.expected.generation),
+    },
+    pin: async ({ backendId, admit = () => null } = {}) => {
       const verified = await probeBackendIdentity(profile, dials);
       if (backendId !== undefined && verified.expected.backendId !== backendId) {
         fail("backend_profiles_repin_other_backend", {
           detail: `it runs ${verified.expected.backendId}, not ${backendId}, and nothing was written`,
         });
       }
+      const running = await observeBackendInstance({
+        profile: verified, request: dials.request, environment, deadlineMs: PROBE_DEADLINE_MS,
+      });
+      // A profile that already pins the backend running there follows no
+      // update, and keeps the one it followed last.
+      const update = verified.expected.generation === profile.expected.generation
+        ? undefined
+        : admit(running);
       const { profile: written, replaced } = writeProfile(catalogPath, verified);
+      recordPinnedInstance(root, profileId, { generation: verified.expected.generation, ...running, update });
       return {
         schemaVersion: 1,
         apiVersion: API_VERSION,
@@ -463,6 +493,7 @@ export async function withPinnedProfileHost(
         hostId: null,
         replaced,
         profile: projectBackendProfile(written),
+        ...(update ? { update } : {}),
       };
     },
   });
@@ -483,9 +514,12 @@ export function addSshBackendProfile(request, dependencies) {
  * reports the same one, so a Dure reinstalled there is pinned like an updated
  * one: what the profile trusts is that host key and credential.
  */
-export function repinSshBackendProfile(request, dependencies) {
+export function repinSshBackendProfile({ ifUpdated = false, ...request }, dependencies) {
   return withPinnedProfileHost(request, dependencies, async (host) => {
-    const { profile } = await host.pin({ backendId: host.pinned.backendId });
+    const { profile, update } = await host.pin({
+      backendId: host.pinned.backendId,
+      ...(ifUpdated ? { admit: (running) => admitUpdate(host.pinned.instance, running) } : {}),
+    });
     return {
       schemaVersion: 1,
       apiVersion: API_VERSION,
@@ -493,8 +527,35 @@ export function repinSshBackendProfile(request, dependencies) {
       destination: host.destination,
       previousGeneration: host.pinned.generation,
       profile,
+      ...(update === undefined ? {} : { update }),
     };
   });
+}
+
+/**
+ * `dure backend repin --if-updated`: the backend now `running` may be pinned
+ * by itself only as the instance the last pin recorded, on the same or a
+ * newer release, which is how another computer's update leaves it. Answers
+ * that update; refuses anything else, naming the check that failed.
+ */
+function admitUpdate(pinned, running) {
+  const refusal = automaticRepinRefusal(pinned, running);
+  if (refusal !== null) {
+    fail(refusal, {
+      detail: refusal === AUTOMATIC_REPIN_REFUSALS.olderRelease
+        ? `it runs Dure ${running.release}, and this profile pinned ${pinned.release}`
+        : undefined,
+    });
+  }
+  return { fromRelease: pinned.release, toRelease: running.release, atMs: Date.now() };
+}
+
+/** What an automatic re-pin followed: an update, or the same release begun again. */
+function updateNote(update) {
+  if (!update) return "";
+  return update.fromRelease === update.toRelease
+    ? `, the same install on Dure ${update.toRelease}`
+    : `, updated from Dure ${update.fromRelease} to ${update.toRelease}`;
 }
 
 /** A refusal from the app or from the SSH transport keeps its own code, such
@@ -517,7 +578,7 @@ export function formatBackendProfileRepinReport(report) {
   return [
     report.previousGeneration === expected.generation
       ? `Backend profile ${id} already pins the backend running on ${report.destination}`
-      : `Pinned backend profile ${id} to the backend now running on ${report.destination}`,
+      : `Pinned backend profile ${id} to the backend now running on ${report.destination}${updateNote(report.update)}`,
     `  backend: ${expected.backendId}@${expected.generation}`,
     `  capabilities: ${expected.capabilities.length}`,
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,

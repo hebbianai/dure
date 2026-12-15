@@ -100,12 +100,24 @@ const MESSAGES = Object.freeze({
     "this computer's own backend keeps its profile",
   backend_profiles_repin_other_backend:
     "that host now runs another backend than the one this profile pins",
+  backend_profiles_repin_other_install:
+    "that host now runs another install of Dure than the one this profile pinned",
+  backend_profiles_repin_older_release:
+    "the backend that host runs now is an older Dure release than the one this profile pinned",
+  backend_profiles_repin_unrecorded:
+    "this computer has no record of which backend this profile pinned",
+  backend_profiles_repin_unchecked:
+    "could not read which install and release that host runs now",
   backend_profiles_update_not_ssh:
     "dure backend update and dure backend repin work on a backend that a profile reaches over SSH with its own known_hosts file",
 });
 
 export const BACKEND_SETUP_GUIDE =
   "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
+
+/** An automatic re-pin refused: the person decides. */
+const PIN_IF_TRUSTED = "if you trust it, pin it with `dure backend repin` and the same ID";
+const REPIN_BY_PERSON = `Nothing was written. ${PIN_IF_TRUSTED[0].toUpperCase()}${PIN_IF_TRUSTED.slice(1)}`;
 
 /** What to do about a refusal. It follows the message and its detail, so the
  * reason is read first and the remedy last. */
@@ -122,6 +134,12 @@ const NEXT_STEPS = Object.freeze({
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
   backend_profiles_repin_other_backend:
     "If you trust it, add this profile again with `dure profiles add` with the same ID and --host",
+  backend_profiles_repin_other_install: REPIN_BY_PERSON,
+  backend_profiles_repin_older_release: REPIN_BY_PERSON,
+  backend_profiles_repin_unrecorded:
+    `${REPIN_BY_PERSON}. A profile that is no Host's backend yet gets a record only from ` +
+    "`dure profiles add` with the same ID and --host",
+  backend_profiles_repin_unchecked: `Nothing was written. Try again, or ${PIN_IF_TRUSTED}`,
 });
 
 export class BackendProfileError extends Error {
