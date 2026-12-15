@@ -102,8 +102,8 @@ impl Limitation {
     /// now; one that does adds the English of a Korean one to
     /// `mobile/src/locales/en.ts`, keyed by the Korean text.
     /// [`Self::SoftwareKey`] is the message the pairing and SSH key screens
-    /// show on this platform (`mobile/src/sshKeyNotice.ts`), so the three
-    /// cannot disagree about where the key is kept.
+    /// show on this platform: the IDs `mobile/src/sshKeyNotice.ts` picks
+    /// from, which the phone's catalog coverage test holds to both catalogs.
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
@@ -219,19 +219,6 @@ mod tests {
             assert!(limitation_reports(writable)
                 .iter()
                 .all(|entry| !entry.message.is_empty()));
-        }
-    }
-
-    /// The software-key message is the one the key screens show, so it must
-    /// be an ID both phone catalogs carry.
-    #[test]
-    fn the_software_key_message_is_in_both_phone_catalogs() {
-        let id = format!("\"{}\":", Limitation::SoftwareKey.message());
-        for catalog in [
-            include_str!("../../src/locales/en.ts"),
-            include_str!("../../src/locales/ko.ts"),
-        ] {
-            assert!(catalog.contains(&id), "{id} is not in a phone catalog");
         }
     }
 }
