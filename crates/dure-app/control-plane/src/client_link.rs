@@ -726,9 +726,17 @@ pub(crate) async fn invoke(
                 .consents
                 .into_iter()
                 .map(|consent| {
-                    let holds = honours(state, key.as_ref(), &consent);
+                    let lapsed = lapse(state, key.as_ref(), &consent);
                     let link = state.client_links.state(&consent.profile_id);
-                    json!({ "consent": consent, "holds": holds, "link": link })
+                    let mut entry = json!({
+                        "consent": consent,
+                        "holds": lapsed.is_none(),
+                        "link": link,
+                    });
+                    if let Some(lapsed) = lapsed {
+                        entry["lapsed"] = json!(lapsed);
+                    }
+                    entry
                 })
                 .collect::<Vec<_>>();
             Ok(json!({
@@ -836,14 +844,30 @@ pub(crate) fn honours(
     key: Option<&Key>,
     consent: &ClientLinkConsentV1,
 ) -> bool {
-    let taken = match state.consent_asking {
-        ConsentAsking::Presence(_) => consent.granted_via == ClientLinkGrantedViaV1::Presence,
-        ConsentAsking::Terminal => true,
-    };
-    key.is_some_and(|key| sealed_under(key, consent))
-        && taken
-        && profile_now(state, &consent.profile_id)
-            .is_ok_and(|(destination, pin)| consent.holds_for(&destination, &pin))
+    lapse(state, key, consent).is_none()
+}
+
+/// Why this backend doesn't honour `consent` now, or `None` when it does:
+/// - `unconfirmed`: it isn't sealed under the key now, or there is none;
+/// - `terminal`: a terminal gave it, and this backend asks at the prompt;
+/// - `moved`: the profile points elsewhere, pins another host key, or is
+///   gone.
+pub(crate) fn lapse(
+    state: &ServiceState,
+    key: Option<&Key>,
+    consent: &ClientLinkConsentV1,
+) -> Option<&'static str> {
+    if !key.is_some_and(|key| sealed_under(key, consent)) {
+        return Some("unconfirmed");
+    }
+    if matches!(state.consent_asking, ConsentAsking::Presence(_))
+        && consent.granted_via != ClientLinkGrantedViaV1::Presence
+    {
+        return Some("terminal");
+    }
+    let pointed = profile_now(state, &consent.profile_id)
+        .is_ok_and(|(destination, pin)| consent.holds_for(&destination, &pin));
+    (!pointed).then_some("moved")
 }
 
 /// Whether this backend honours `relay` now: sealed under `key`, given in a
