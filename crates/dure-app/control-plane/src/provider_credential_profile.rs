@@ -184,6 +184,16 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         ProviderLoginObservationV1::default()
     }
 
+    /// When the app last wrote the file `observe_login` reads the provider's
+    /// usage from, for a provider whose readings all come from one file.
+    /// `None` when that cannot be told.
+    fn usage_check_stamp(
+        &self,
+        _provider_id: &ProviderIdV1,
+    ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
+        None
+    }
+
     /// The provider's own answer to whether a launch with this environment
     /// finds a usable login. `None` when it gives none.
     fn login_signed_in<'a>(
@@ -388,6 +398,16 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         )
     }
 
+    fn usage_check_stamp(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
+        crate::provider_login_observation::UsageCheckStampV1::of(
+            &self.dure_home,
+            provider_id.as_str(),
+        )
+    }
+
     fn login_signed_in<'a>(
         &'a self,
         provider_id: &'a ProviderIdV1,
@@ -417,6 +437,7 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
                     written_at_ms: environment.values().get(CODEX_HOME).and_then(|root| {
                         file_written_at_ms(&Path::new(root).join(CODEX_CREDENTIAL_FILE))
                     }),
+                    covers_every_store: false,
                 },
                 _ => StoredLoginV1::default(),
             }
@@ -443,6 +464,13 @@ impl NativeProviderCredentialProfileLaunchPreparer {
         };
         let path = credential_root.join(claude_login::CLAUDE_CREDENTIAL_FILE);
         let file = claude_login::credential_file(&path);
+        // On macOS Claude Code reads the Keychain before the file, so the
+        // file's write time says nothing of a Keychain login beside it.
+        let covers_every_store = match file {
+            StoredCredential::Present => !cfg!(target_os = "macos"),
+            StoredCredential::Absent => true,
+            StoredCredential::Unknown => false,
+        };
         let (keychain, written_at_ms) = match file {
             StoredCredential::Present => (None, file_written_at_ms(&path)),
             _ if cfg!(target_os = "macos") => {
@@ -454,6 +482,7 @@ impl NativeProviderCredentialProfileLaunchPreparer {
         StoredLoginV1 {
             present: claude_login::stored_login(file, keychain),
             written_at_ms,
+            covers_every_store,
         }
     }
 }
@@ -1504,8 +1533,18 @@ where
             .organization
     }
 
+    /// When the app last wrote the provider's usage readings; see
+    /// `ProviderCredentialProfileLaunchPreparer::usage_check_stamp`. Taken
+    /// before a reading, it tells whether a newer one may have come since.
+    pub(crate) fn usage_check_stamp(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
+        self.launch_preparer.usage_check_stamp(provider_id)
+    }
+
     /// The host's latest record of the login one execution profile runs.
-    async fn observe_profile_login(
+    pub(crate) async fn observe_profile_login(
         &self,
         provider_id: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
@@ -1655,7 +1694,8 @@ where
         else {
             return Some(observation(&ListedSignIn::default()));
         };
-        let ask = self.listed_sign_in(provider_id, &environment, observed_at_ms);
+        let stored = self.launch_preparer.stored_login(provider_id, &environment);
+        let ask = |stored| self.listed_sign_in(provider_id, &environment, stored, observed_at_ms);
         let sign_in = match listed_with {
             Some(reports) => {
                 let earlier_counts = |earlier: &ListedSignIn| {
@@ -1666,28 +1706,25 @@ where
                         .all(|report| earlier.supersedes(report))
                 };
                 self.listed_sign_ins
-                    .sign_in(generation, observed_at_ms, earlier_counts, ask)
+                    .sign_in(generation, observed_at_ms, earlier_counts, stored, ask)
                     .await
             }
-            None => ask.await,
+            None => ask(stored.await).await,
         };
         Some(observation(&sign_in))
     }
 
     /// Whether the account listing shows a login launched with this
-    /// environment signed in, and when its credential was last written; see
-    /// `provider_login_observation::listed_sign_in`. A confirmed-missing
-    /// credential needs no question.
+    /// environment and `stored` credential signed in, and when that credential
+    /// was last written; see `provider_login_observation::listed_sign_in`. A
+    /// confirmed-missing credential needs no question.
     async fn listed_sign_in(
         &self,
         provider_id: &ProviderIdV1,
         environment: &ProviderStateEnvironment,
+        stored: StoredLoginV1,
         observed_at_ms: i64,
     ) -> ListedSignIn {
-        let stored = self
-            .launch_preparer
-            .stored_login(provider_id, environment)
-            .await;
         if stored.present == Some(false) {
             return ListedSignIn::SIGNED_OUT;
         }
@@ -3001,7 +3038,7 @@ mod tests {
             Box::pin(async move {
                 StoredLoginV1 {
                     present: self.stored,
-                    written_at_ms: None,
+                    ..StoredLoginV1::default()
                 }
             })
         }
@@ -3385,6 +3422,7 @@ mod tests {
             StoredLoginV1 {
                 present: Some(true),
                 written_at_ms: Some(1_000_000),
+                covers_every_store: !cfg!(target_os = "macos"),
             }
         );
         // Without CLAUDE_CONFIG_DIR, Claude Code uses ~/.claude.
@@ -3403,6 +3441,7 @@ mod tests {
                 StoredLoginV1 {
                     present: Some(false),
                     written_at_ms: None,
+                    covers_every_store: true,
                 }
             );
         }

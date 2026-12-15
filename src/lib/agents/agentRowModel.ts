@@ -57,15 +57,27 @@ export type TerminalWaitReason = "dialog" | "permission" | "question" | "auth";
  * text. `app` is the name the program's report reads by. A question is its
  * first one, on one line, and how many more it asks. */
 export type AgentRowActivity =
-	| { readonly kind: "approval"; readonly toolName: string; readonly summary?: string }
-	| { readonly kind: "question"; readonly question: string; readonly more: number }
+	| {
+			readonly kind: "approval";
+			readonly toolName: string;
+			readonly summary?: string;
+	  }
+	| {
+			readonly kind: "question";
+			readonly question: string;
+			readonly more: number;
+	  }
 	| {
 			readonly kind: "terminal_wait";
 			readonly reason: TerminalWaitReason;
 			readonly app?: string;
 			readonly message?: string;
 	  }
-	| { readonly kind: "program_failure"; readonly app?: string; readonly message: string }
+	| {
+			readonly kind: "program_failure";
+			readonly app?: string;
+			readonly message: string;
+	  }
 	| { readonly kind: "asked"; readonly text: string };
 
 const WAIT_REASON: Readonly<
@@ -79,8 +91,9 @@ const WAIT_REASON: Readonly<
 
 /** What the agent's backend recovery does for it by itself, as its row says
  * it: it continues the agent once its usage limit resets, or it is moving the
- * agent's expired sign-in to another account. Flat, as rows compare by field;
- * a row says at most one. */
+ * agent's expired sign-in to another account; or, when nothing continues it,
+ * that its quota group's limit stopped it and when the group runs again.
+ * Flat, as rows compare by field; a row says at most one. */
 export interface AgentRecoveryNote {
 	/** When the same account continues it after its usage limit resets. */
 	readonly continuesAtMs?: number;
@@ -93,6 +106,9 @@ export interface AgentRecoveryNote {
 	/** Recovery is moving its expired sign-in to another account, so it reads
 	 * connecting. */
 	readonly switchingAccount?: true;
+	/** Its quota group's limit stopped it and nothing continues it by itself:
+	 * when the group runs again. Only while the agent shows the error. */
+	readonly limitResetsAtMs?: number;
 }
 
 export interface AgentRowFacts extends AgentRecoveryNote {
@@ -117,6 +133,10 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 	 * not say which checkout the agent works in (a Space's status card). */
 	readonly branch?: string;
 	readonly spaceName?: string;
+	/** Where the agent runs, in words, when that is another backend than the
+	 * one the agent it is listed under runs on ("on build-box", and whether
+	 * that backend can be reached). */
+	readonly location?: string;
 	/** Titles of the agents above this one, outermost first. */
 	readonly path?: readonly string[];
 	readonly managed?: AgentRowManagedSummary;
@@ -146,10 +166,14 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 export interface AgentRowModel extends AgentRecoveryNote {
 	readonly agentId: string;
 	readonly title: string;
-	readonly dot: { readonly state?: AgentDisplayState; readonly unread: boolean };
+	readonly dot: {
+		readonly state?: AgentDisplayState;
+		readonly unread: boolean;
+	};
 	readonly status?: AgentRowStatus;
 	readonly sinceMs?: number;
-	/** Where the agent is, in reading order: project, branch, then Space. */
+	/** Where the agent is, in reading order: the backend it runs on when its
+	 * manager runs elsewhere, project, branch, then Space. */
 	readonly context: readonly string[];
 	readonly path?: readonly string[];
 	readonly managed?: AgentRowManagedSummary;
@@ -165,10 +189,15 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		facts.needsPerson ? facts.hostWait : undefined,
 	);
 	const project =
-		facts.projectName === facts.projectNamedAbove ? undefined : facts.projectName;
-	const context = [project, facts.branch, facts.spaceName].filter(
-		(value): value is string => Boolean(value),
-	);
+		facts.projectName === facts.projectNamedAbove
+			? undefined
+			: facts.projectName;
+	const context = [
+		facts.location,
+		project,
+		facts.branch,
+		facts.spaceName,
+	].filter((value): value is string => Boolean(value));
 	const activity = agentRowActivity(facts, status);
 	return {
 		agentId: facts.agentId,
@@ -182,21 +211,27 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		...(facts.sinceMs === undefined ? {} : { sinceMs: facts.sinceMs }),
 		context,
 		...(facts.path && facts.path.length > 0 ? { path: facts.path } : {}),
-		...(facts.managed && facts.managed.count > 0 ? { managed: facts.managed } : {}),
+		...(facts.managed && facts.managed.count > 0
+			? { managed: facts.managed }
+			: {}),
 		...(activity ? { activity } : {}),
 		...agentRecoveryNote(facts, facts.state, status !== undefined),
 	};
 }
 
-/** What a row says its agent's recovery does by itself: nothing when the row
- * already says why it is listed; a sign-out recovery is moving; otherwise
- * its backend's usage-limit wait, unless the agent is working again (a
- * person answered before the reset). */
+/** What a row says its agent's recovery does by itself: a limit nothing
+ * continues, which says why the agent stopped on its error, listed or not;
+ * otherwise nothing when the row already says why it is listed; a sign-out
+ * recovery is moving; otherwise its backend's usage-limit wait, unless the
+ * agent is working again (a person answered before the reset). */
 export function agentRecoveryNote(
 	recovery: AgentRecoveryNote,
 	state: AgentDisplayState | undefined,
 	listed: boolean,
 ): AgentRecoveryNote {
+	if (recovery.limitResetsAtMs !== undefined && state === "error") {
+		return { limitResetsAtMs: recovery.limitResetsAtMs };
+	}
 	if (listed) return {};
 	if (recovery.switchingAccount) return { switchingAccount: true };
 	if (recovery.continuesAtMs === undefined || state === "working") return {};

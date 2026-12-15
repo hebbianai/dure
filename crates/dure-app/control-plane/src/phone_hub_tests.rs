@@ -1837,12 +1837,16 @@ async fn turning_team_chat_off_takes_only_the_team_link_from_the_relay() {
             tokio::task::spawn_blocking(dial).await.unwrap().unwrap()
         }
     };
-    let cut_off = |mut line: std::net::TcpStream| async move {
+    // Whether the line ends within `wait`.
+    let cut_off = |mut line: std::net::TcpStream, wait: Duration| async move {
         tokio::task::spawn_blocking(move || {
-            use std::io::Read as _;
-            line.set_read_timeout(Some(Duration::from_millis(500)))
-                .unwrap();
-            let waiting = [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut];
+            use std::io::{ErrorKind, Read as _};
+            // macOS refuses a timeout on a socket whose connection is over.
+            match line.set_read_timeout(Some(wait)) {
+                Err(error) if error.kind() == ErrorKind::InvalidInput => return true,
+                set => set.unwrap(),
+            }
+            let waiting = [ErrorKind::WouldBlock, ErrorKind::TimedOut];
             let read = line.read(&mut [0; 1]);
             !matches!(read, Err(error) if waiting.contains(&error.kind()))
         })
@@ -1863,10 +1867,21 @@ async fn turning_team_chat_off_takes_only_the_team_link_from_the_relay() {
     switch(&service, false).await;
     // So an idle watch ends now, and not once its wait is up.
     assert!(gate.has_ended());
+    // A dial that comes before the relay has noticed the link go hears the
+    // same, once the relay does.
     let offline = reached(teams.clone()).await.unwrap_err();
     assert!(offline.contains("Offline"), "{offline}");
-    assert!(cut_off(member).await, "a member stayed on the line");
-    assert!(!cut_off(phone).await, "a phone was cut off");
+    // The relay passes the hub's close on to a member in its own time, which a
+    // loaded runner can stretch. A phone cut off by mistake would end with the
+    // members, so once a member's line has ended, half a second says enough.
+    assert!(
+        cut_off(member, Duration::from_secs(10)).await,
+        "a member stayed on the line"
+    );
+    assert!(
+        !cut_off(phone, Duration::from_millis(500)).await,
+        "a phone was cut off"
+    );
     reached(phones).await.expect("the phones' link stays");
 
     switch(&service, true).await;
@@ -2066,7 +2081,31 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert_eq!(to_phones(&service, "n.1", None), NotSent("no_agent"));
+    // A command's notice goes out as the service's own sentence: no agent, and
+    // nothing kept for a phone to read.
+    push.take();
+    assert_eq!(to_phones(&service, "n.0", None), Queued);
+    let command = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(sent) = push.take().into_iter().find(|sent| sent.event.is_some()) {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the command's message went out");
+    assert_eq!(
+        command.event,
+        Some(json!({ "kind": "message", "eventId": "notify:n.0" }))
+    );
+    assert_eq!(
+        service
+            .notices
+            .store
+            .answer("n.0", &phone, std::time::Instant::now()),
+        dure_hub_protocol::notice::HubNoticeAnswer::gone()
+    );
     // The person muted the agent, by its seat.
     alerting.layout.set(SidebarLayout {
         placements: [(

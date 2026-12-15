@@ -2710,10 +2710,7 @@ async fn record_steer_intent_on(
         turn_id: Some(intent.turn_id.clone()),
         client_message_id: Some(intent.client_message_id.clone()),
         provider_message_id: None,
-        body: AgentTimelineItemBodyV1::Message {
-            role: AgentTimelineMessageRoleV1::User,
-            markdown: intent.input.clone(),
-        },
+        body: crate::child_result_notices::input_body_on(connection, intent).await?,
         created_at_ms: intent.requested_at_ms,
     };
     append_item_on(connection, &binding, &user).await?;
@@ -2780,7 +2777,7 @@ pub(crate) async fn record_goal_turn_intent_on(
     .await
 }
 
-async fn record_turn_intent_with_body_on(
+pub(crate) async fn record_turn_intent_with_body_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
     body: AgentTimelineItemBodyV1,

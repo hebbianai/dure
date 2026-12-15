@@ -35,6 +35,8 @@ describe("presentTurnFailure", () => {
 		expect(recoveries("context_window_exceeded")).toEqual([]);
 	});
 
+	// A transient cause may pass by itself, so it offers to send the message
+	// again; the others would fail the same way.
 	it("words a provider error by the provider's own cause, as Claude reports each shape", () => {
 		const tooNew =
 			"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
@@ -69,19 +71,19 @@ describe("presentTurnFailure", () => {
 				),
 				"agents.chat.turnFailure.connectionLost",
 				"API Error: Connection dropped (ECONNRESET)",
-				[],
+				["retry"],
 			],
 			[
 				cause("server_error", 529, "API Error: 529 Overloaded."),
 				"agents.chat.turnFailure.providerUnavailable",
 				"API Error: 529 Overloaded.",
-				[],
+				["retry"],
 			],
 			[
 				cause(null, 502, null),
 				"agents.chat.turnFailure.providerUnavailable",
 				"HTTP 502",
-				[],
+				["retry"],
 			],
 			// Claude's class alone says nothing more: Dure's generic sentence
 			// leads and the raw words stay.

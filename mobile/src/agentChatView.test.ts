@@ -6,8 +6,11 @@ import {
   renderAgentChatScreen,
 } from "./agentChatView";
 import { t } from "./i18n";
+import { ko } from "./locales/ko";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
-import type { AgentChatActionAnswer, AgentChatTimeline, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
+import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import type { AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -480,7 +483,89 @@ describe("the chat of a chat-owned agent", () => {
     });
   });
 
-  /** Acceptance: an older computer reads as a clear "update the desktop" state. */
+  /** A turn that failed on an overloaded provider, as a computer since #2010 sends it. */
+  const overloaded = (overrides: Partial<AgentChatTimeline> = {}) =>
+    timeline({
+      items: [
+        { kind: "message", sequence: 1, role: "user", text: "Fix the build", client_message_id: "prompt-a" },
+        { kind: "turn_failure_cause", sequence: 2, client_message_id: "prompt-a", error: "server_error", status: 529 },
+        {
+          kind: "error",
+          sequence: 3,
+          message: "API Error: 529 Overloaded.",
+          code: "provider_assistant_error",
+          client_message_id: "prompt-a",
+        },
+        { kind: "status", sequence: 4, state: "turn_failed", reason: "provider_error", client_message_id: "prompt-a" },
+      ],
+      latest_failure: { sequence: 4, user_input: "Fix the build" },
+      ...overrides,
+    });
+
+  it("leads a failed turn with Dure's sentence, the provider's words beneath, and sends it again", async () => {
+    const { container, options } = open({ fetch: vi.fn(async () => answer(overloaded())) });
+    await flush();
+    const failure = container.querySelector(".agent-chat__failure");
+    expect(failure?.querySelector(".agent-chat__failure-sentence")?.textContent).toBe(
+      t("agents.chat.turnFailure.providerUnavailable"),
+    );
+    expect(failure?.querySelector(".agent-chat__failure-detail")?.textContent).toBe("API Error: 529 Overloaded.");
+    // Said once: neither the bare status line nor the words as an error row.
+    expect(container.querySelector(".agent-chat__status-row")).toBeNull();
+    expect(container.querySelector(".agent-chat__error-row")).toBeNull();
+    const retry = failure?.querySelector<HTMLButtonElement>(".agent-chat__failure-actions button");
+    expect(retry?.textContent).toBe(t("chat.retry"));
+    retry?.click();
+    // While it is on its way, the failure offers nothing more.
+    expect(container.querySelector(".agent-chat__failure-actions")).toBeNull();
+    await flush();
+    expect(options.act).toHaveBeenCalledWith({ kind: "send", actionId: "press-1", text: "Fix the build" });
+    expect(options.fetch).toHaveBeenCalledTimes(2);
+    // A read answered before the message arrived still names this failure:
+    // it offers nothing, so the message is not sent twice.
+    expect(container.querySelector(".agent-chat__failure-actions")).toBeNull();
+    expect(options.act).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers nothing on a failure the computer no longer names as the latest", async () => {
+    const { container } = open({ fetch: vi.fn(async () => answer(overloaded({ latest_failure: null }))) });
+    await flush();
+    expect(container.querySelector(".agent-chat__failure-sentence")).not.toBeNull();
+    expect(container.querySelector(".agent-chat__failure-actions")).toBeNull();
+  });
+
+  it("says a failure in the phone's language", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+    try {
+      const { container } = open({ fetch: vi.fn(async () => answer(overloaded())) });
+      await flush();
+      expect(container.querySelector(".agent-chat__failure-sentence")?.textContent).toBe(
+        ko["agents.chat.turnFailure.providerUnavailable"],
+      );
+      expect(container.querySelector(".agent-chat__failure-actions button")?.textContent).toBe(ko["chat.retry"]);
+    } finally {
+      saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+    }
+  });
+
+  it("leads with the turn failed, and the words beneath, from a computer that does not say why", async () => {
+    const older = timeline({
+      items: [
+        { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
+        { kind: "error", sequence: 3, message: "API Error: 529 Overloaded." },
+        { kind: "status", sequence: 4, state: "turn_failed" },
+      ],
+    });
+    const { container } = open({ fetch: vi.fn(async () => answer(older)) });
+    await flush();
+    const failure = container.querySelector(".agent-chat__failure");
+    expect(failure?.querySelector(".agent-chat__failure-sentence")?.textContent).toBe(t("agentChat.status.turnFailed"));
+    expect(failure?.querySelector(".agent-chat__failure-detail")?.textContent).toBe("API Error: 529 Overloaded.");
+    expect(failure?.querySelector(".agent-chat__failure-actions")).toBeNull();
+    expect(container.querySelector(".agent-chat__status-row")).toBeNull();
+    expect(container.querySelector(".agent-chat__error-row")).toBeNull();
+  });
+
   it("says to update the computer when it does not speak this chat", async () => {
     const { container } = open({
       fetch: vi.fn(async () => {

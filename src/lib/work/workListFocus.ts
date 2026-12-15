@@ -1,9 +1,15 @@
-// Keyboard focus in the Work list, by entry key. Every row is an AgentRow,
-// which carries its entry's key (data-agent-row-key); the list itself is the
-// element marked data-slot="work-list". Detail columns render rows too, so
-// lookups stay inside the list. The module imports no store or React.
+// Keyboard focus in the Work list, by entry key, and where its rows stand.
+// Every row is an AgentRow, which carries its entry's key
+// (data-agent-row-key); each line of the list, a row or a fold, says its
+// level (data-work-list-level); the list itself is the element marked
+// data-slot="work-list". Detail columns render rows too, so lookups stay
+// inside the list. The module imports no store or React.
 
 const ROW_KEY_ATTRIBUTE = "data-agent-row-key";
+
+/** The attribute each line of the list (a row or a fold) carries its level
+ * in: how many steps it is indented below its group's top level. */
+export const WORK_LIST_LEVEL_ATTRIBUTE = "data-work-list-level";
 
 /** The Work list in `document`, or null while this window does not show it. */
 export function workListIn(document: Document): Element | null {
@@ -46,11 +52,45 @@ function closedFoldSummary(row: Element, list: ParentNode): HTMLElement | null {
 	return summary;
 }
 
-/** The key of the row an event came from, when it came from a row. */
-export function workListRowKey(target: EventTarget | null): string | undefined {
-	if (!(target instanceof Element)) return undefined;
+/** The chevron beside a row that opens to what it manages (AgentRow). */
+const MANAGED_TOGGLE = '[data-slot="agent-row-managed-toggle"]';
+
+/** The row an event came from: the row itself, or the row whose chevron it
+ * came from, which stands beside it in the row's frame. */
+function workListRowOf(target: EventTarget | null): Element | null {
+	if (!(target instanceof Element)) return null;
 	return (
-		target.closest(`[${ROW_KEY_ATTRIBUTE}]`)?.getAttribute(ROW_KEY_ATTRIBUTE) ??
-		undefined
+		target.closest(`[${ROW_KEY_ATTRIBUTE}]`) ??
+		target
+			.closest(MANAGED_TOGGLE)
+			?.parentElement?.querySelector(`:scope > [${ROW_KEY_ATTRIBUTE}]`) ??
+		null
 	);
+}
+
+/** The key of the row an event came from, when it came from a row or its
+ * chevron. */
+export function workListRowKey(target: EventTarget | null): string | undefined {
+	return workListRowOf(target)?.getAttribute(ROW_KEY_ATTRIBUTE) ?? undefined;
+}
+
+/** The key of the row an event came from when that row opens to what it
+ * manages, so a chevron stands beside it. A copy of the row that does not
+ * (under Needs you) gives none. */
+export function workListManagerRowKey(
+	target: EventTarget | null,
+): string | undefined {
+	const row = workListRowOf(target);
+	return row?.parentElement?.querySelector(`:scope > ${MANAGED_TOGGLE}`)
+		? (row.getAttribute(ROW_KEY_ATTRIBUTE) ?? undefined)
+		: undefined;
+}
+
+/** The level of the list line that holds `element`: 0 at its group's top
+ * level, or outside any line. */
+export function workListLevel(element: Element): number {
+	const level = element
+		.closest(`[${WORK_LIST_LEVEL_ATTRIBUTE}]`)
+		?.getAttribute(WORK_LIST_LEVEL_ATTRIBUTE);
+	return level ? Number(level) : 0;
 }

@@ -25,7 +25,7 @@ export function TeamExternalLink({
 			title={href}
 			data-team-link=""
 			className={cn(
-				"h-auto gap-0.5 p-0 align-baseline font-[inherit] text-[length:inherit] whitespace-normal text-link underline decoration-link/40 underline-offset-2 hover:decoration-link",
+				"h-auto max-w-full gap-0.5 p-0 text-left align-baseline font-[inherit] text-[length:inherit] whitespace-normal [overflow-wrap:anywhere] text-link underline decoration-link/40 underline-offset-2 hover:decoration-link",
 				className,
 			)}
 			onClick={() => void openExternalUrl(href)}

@@ -66,6 +66,8 @@ interface AgentConversationCancelQueuedTurnV1 {
 	schemaVersion: 1;
 	interactionSessionId: string;
 	clientMessageId: string;
+	/** For Dure's notice: the revision the person saw. */
+	noticeRevision?: string;
 }
 
 export interface AgentConversationAnswerPendingV1 {

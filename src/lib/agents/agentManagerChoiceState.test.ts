@@ -182,6 +182,7 @@ describe("chooseAgentManagers", () => {
 				unread: new Set(),
 				choices: true,
 			}),
+			readRecordedRuns: async () => [],
 			record: (reported) =>
 				useStore.setState((state) => {
 					const agents = withReportedAgentManagerLinks(state.agents, reported);

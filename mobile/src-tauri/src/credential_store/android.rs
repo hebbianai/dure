@@ -58,8 +58,8 @@ enum Step {
 }
 
 impl Step {
-    /// The error for this step. Without a key there is no store to use;
-    /// whether that leaves the run to files is the sealed files' call.
+    /// The error for this step. Without a key the store cannot be used, and
+    /// keeps nothing until it can.
     fn error(self) -> CredentialError {
         match self {
             Self::Attach | Self::Key => CredentialError::Unavailable(self as i32),

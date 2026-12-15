@@ -7,10 +7,20 @@
 //! moves the same conversation to the next account in the terminal, or with
 //! no account waits for a limit's reported reset, and sends it one fixed
 //! prompt to continue.
+//!
+//! A provider that reports its quotas per group of models (agy, #1925) ends
+//! a turn its group ran out on with an error that names no reason. The
+//! account's usage reading decides whether it was that limit, and when the
+//! group runs again: then the agent waits on its own account, since its
+//! conversation cannot move, or with recovery off its limit is shown until
+//! the group runs again.
 
+mod limit_episodes;
 mod native_scan;
 mod target_wait;
 
+use limit_episodes::LimitDecisionV1;
+pub(crate) use limit_episodes::LimitEpisodes;
 pub(crate) use native_scan::NativeFailures;
 #[cfg(test)]
 pub(crate) use native_scan::scan;
@@ -24,9 +34,9 @@ use dure_app::{
     AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
     AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
     AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, OperationIdV1, ProviderIdV1,
-    ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
-    WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
+    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
+    OperationIdV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
+    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
@@ -434,9 +444,7 @@ async fn may_start(
                 Err(_) => return Ok(false),
             };
             return Ok(selection.revision == record.source_selection_revision
-                && inspection.terminal_epoch == record.native_failure.terminal_epoch
-                && inspection.attention_id() == Some(record.native_failure.attention_id.as_str())
-                && inspection.settled_turn_failure() == Some(record.native_failure.reason));
+                && shows_failure(&inspection, &record.provider_id, &record.native_failure));
         }
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
@@ -504,13 +512,28 @@ async fn advance_locked(
     agent_id: &AgentIdV1,
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-    let native = observe_native_failure(state, agent_id, observed_at_ms).await?;
-    let Some(mut record) = state
+    let (native, group_limit) =
+        match observe_native_failure(state, agent_id, observed_at_ms).await? {
+            NativeObservationV1::Failure { failure, group } => (Some(failure), group),
+            NativeObservationV1::Nothing => (None, None),
+            // Nothing new decides the Agent's episode: unless an earlier attempt
+            // still owns work, there is nothing to write.
+            NativeObservationV1::Unchanged => {
+                if !owns_unfinished_attempt(state, agent_id).await? {
+                    return Ok(AgentRecoveryHoldV1::Released);
+                }
+                (None, None)
+            }
+        };
+    let prepared = state
         .store
         .prepare_agent_recovery(agent_id, observed_at_ms, native.as_ref())
         .await
-        .map_err(|_| "agent_recovery_store_failed")?
-    else {
+        .map_err(|_| "agent_recovery_store_failed")?;
+    if let (Some(failure), Some(group)) = (&native, group_limit) {
+        note_group_limit(state, agent_id, failure, group, prepared.as_ref());
+    }
+    let Some(mut record) = prepared else {
         return Ok(AgentRecoveryHoldV1::Released);
     };
     // Each pass returns or sets one more login aside, so the pool bounds it.
@@ -731,15 +754,71 @@ async fn stable_native(
     Ok(Some((*selection, authority, inspection)))
 }
 
+/// What the owner observes of a native terminal Agent's Host now.
+enum NativeObservationV1 {
+    /// No failure the owner acts on, or a Host that could not answer.
+    Nothing,
+    /// The episode a usage reading decided stands as no newer reading of the
+    /// account changes it: the Host was not looked at.
+    Unchanged,
+    /// A failure another account, or the reset, can continue. `group` is set
+    /// when a usage reading made an error with no reason a group's limit.
+    Failure {
+        failure: AgentNativeTurnFailureV1,
+        group: Option<GroupLimitReadV1>,
+    },
+}
+
+/// The reading that made an error a group's limit.
+struct GroupLimitReadV1 {
+    read_at_ms: i64,
+    stamp: Option<crate::provider_login_observation::UsageCheckStampV1>,
+}
+
+/// Whether the provider reports its quotas per group of models, so an error
+/// its Host gives no reason for may be a group's limit (#1925).
+fn reads_quota_groups(provider_id: &ProviderIdV1) -> bool {
+    dure_app::quota_group_providers_v1().any(|provider| provider == provider_id.as_str())
+}
+
+/// Whether one of the Agent's attempts still owns work, read without a
+/// write: unstopped, before its turn is admitted or its prompt delivered.
+async fn owns_unfinished_attempt(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<bool, &'static str> {
+    Ok(state
+        .store
+        .agent_recovery_attempts(agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+        .iter()
+        .any(|attempt| match attempt {
+            AgentRecoveryAttemptV1::Conversation(record) => {
+                record.stopped.is_none() && record.continuation.is_none()
+            }
+            AgentRecoveryAttemptV1::Native(record) => {
+                record.stopped.is_none()
+                    && !matches!(
+                        record.continuation,
+                        AgentNativeRecoveryContinuationV1::Delivered { .. }
+                    )
+            }
+        }))
+}
+
 /// The settled failure another account can continue that a native terminal
 /// Agent's Host shows now, when its provider has recovery on: a limit, or a
 /// sign-in that expired. Only the Host's typed facts count; terminal output
-/// never does.
+/// never does. An error the Host gives no reason for, from a provider that
+/// reports its quotas per group of models, counts as a limit when the
+/// account's latest usage reading finds the agent's group used up with a
+/// reset ahead; with recovery off, that limit is only noted for display.
 async fn observe_native_failure(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
-) -> Result<Option<AgentNativeTurnFailureV1>, &'static str> {
+) -> Result<NativeObservationV1, &'static str> {
     let Some(selection) = state
         .store
         .agent_runtime_selection(agent_id)
@@ -747,38 +826,29 @@ async fn observe_native_failure(
         .map_err(|_| "agent_recovery_store_failed")?
         .filter(|selection| selection.interaction_profile == AgentInteractionProfileV1::NativeCli)
     else {
-        return Ok(None);
+        return Ok(NativeObservationV1::Nothing);
     };
-    let Some(policy) = state
+    let policy = state
         .store
         .provider_recovery_policy(&selection.provider_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?
-        .filter(|policy| policy.active_at(observed_at_ms))
-    else {
-        return Ok(None);
-    };
-    // A Host that cannot answer shows no failure; the next wake looks again.
-    let Some((_, _, Ok(inspection))) = stable_native(state, agent_id).await? else {
-        return Ok(None);
-    };
-    let (Some(reason), Some(attention_id)) =
-        (inspection.settled_turn_failure(), inspection.attention_id())
-    else {
-        return Ok(None);
-    };
-    // Only a continuation after a limit's reset needs the Host's completed
-    // turns and the login's reset, which the Host does not report but the
-    // login's recorded limit windows do; other observations keep their
-    // stored shape. A signed-out login has no reset to wait for.
-    let (turn_completed_count, limit_resets_at_ms) = if policy.continue_after_reset
-        && reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit)
-    {
+        .filter(|policy| policy.active_at(observed_at_ms));
+    let reads_quota_groups = reads_quota_groups(&selection.provider_id);
+    if policy.is_none() && !reads_quota_groups {
+        return Ok(NativeObservationV1::Nothing);
+    }
+    let model = selection.model.as_ref().map(|model| model.as_str());
+    // The stamp is taken before the reading, so a reading written in between
+    // reads as newer at the next pass.
+    let (stamp, reading) = if reads_quota_groups {
         (
-            inspection.turn_completed_count(),
             state
                 .credential_profiles
-                .observe_limit_reset(
+                .usage_check_stamp(&selection.provider_id),
+            state
+                .credential_profiles
+                .observe_profile_login(
                     &selection.provider_id,
                     &selection.execution_profile,
                     observed_at_ms,
@@ -788,6 +858,87 @@ async fn observe_native_failure(
     } else {
         (None, None)
     };
+    // An episode a reading decided for good, or on the account's latest
+    // reading, needs no look at its Host: the pass forgets the decision as
+    // soon as it sees the episode end.
+    if reads_quota_groups
+        && state.native_limits.unchanged(
+            agent_id,
+            reading
+                .as_ref()
+                .and_then(|reading| reading.usage.captured_at_ms),
+            stamp.clone(),
+        )
+    {
+        return Ok(NativeObservationV1::Unchanged);
+    }
+    // A Host that cannot answer shows no failure; the next wake looks again.
+    let Some((_, _, Ok(inspection))) = stable_native(state, agent_id).await? else {
+        return Ok(NativeObservationV1::Nothing);
+    };
+    let Some(attention_id) = inspection.attention_id() else {
+        return Ok(NativeObservationV1::Nothing);
+    };
+    let (reason, group) = match inspection.settled_turn_failure() {
+        Some(reason) => (reason, None),
+        None if reads_quota_groups && inspection.settled_untyped_error() => {
+            match group_limit(reading.as_ref(), model, observed_at_ms) {
+                Ok(used_up) => (AgentTurnFailureReasonV1::UsageLimit, Some(used_up)),
+                Err(decision) => {
+                    state.native_limits.decide(
+                        agent_id,
+                        &inspection.terminal_epoch,
+                        attention_id,
+                        decision,
+                        stamp,
+                    );
+                    return Ok(NativeObservationV1::Nothing);
+                }
+            }
+        }
+        None => return Ok(NativeObservationV1::Nothing),
+    };
+    let Some(policy) = policy else {
+        // Recovery is off: nothing continues the agent, so its limit is
+        // shown until the group runs again, or a newer reading says when.
+        if let Some(used_up) = group {
+            state.native_limits.decide(
+                agent_id,
+                &inspection.terminal_epoch,
+                attention_id,
+                LimitDecisionV1::Reached {
+                    resets_at_ms: used_up.resets_at_ms,
+                    read_at_ms: used_up.captured_at_ms,
+                },
+                stamp,
+            );
+        }
+        return Ok(NativeObservationV1::Nothing);
+    };
+    // Only a continuation after a limit's reset needs the Host's completed
+    // turns and the login's reset, which the Host does not report but the
+    // login's recorded limit windows do; other observations keep their
+    // stored shape. A signed-out login has no reset to wait for. A group's
+    // limit always keeps the reset that made it one.
+    let continues_after_reset = policy.continue_after_reset
+        && reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit);
+    let turn_completed_count = continues_after_reset
+        .then(|| inspection.turn_completed_count())
+        .flatten();
+    let limit_resets_at_ms = match &group {
+        Some(used_up) => Some(used_up.resets_at_ms),
+        None if continues_after_reset => {
+            state
+                .credential_profiles
+                .observe_limit_reset(
+                    &selection.provider_id,
+                    &selection.execution_profile,
+                    observed_at_ms,
+                )
+                .await
+        }
+        None => None,
+    };
     let source_credential_generation = state
         .credential_profiles
         .generation_at_start(
@@ -796,15 +947,115 @@ async fn observe_native_failure(
             inspection.created_unix_ms(),
         )
         .await;
-    Ok(Some(AgentNativeTurnFailureV1 {
-        terminal_epoch: inspection.terminal_epoch.clone(),
-        attention_id: attention_id.to_owned(),
-        reason,
-        observed_at_ms,
-        turn_completed_count,
-        limit_resets_at_ms,
-        source_credential_generation,
-    }))
+    // The record keeps the shape a typed limit writes, so a backend that
+    // predates group limits reads it: the gates tell its error apart by the
+    // provider (`shows_failure`).
+    Ok(NativeObservationV1::Failure {
+        failure: AgentNativeTurnFailureV1 {
+            terminal_epoch: inspection.terminal_epoch.clone(),
+            attention_id: attention_id.to_owned(),
+            reason,
+            observed_at_ms,
+            turn_completed_count,
+            limit_resets_at_ms,
+            source_credential_generation,
+        },
+        group: group.map(|used_up| GroupLimitReadV1 {
+            read_at_ms: used_up.captured_at_ms,
+            stamp,
+        }),
+    })
+}
+
+/// What the account's latest usage reading says of an error with no reason
+/// (#1925): the agent's group used up, with when it runs again, or else how
+/// the episode stays decided. A reading taken before the error counts while
+/// its reset is ahead. Only a model with no family word is never a limit;
+/// a group with room, or one the reading does not name, waits for a newer
+/// reading.
+fn group_limit(
+    reading: Option<&crate::provider_login_observation::ProviderLoginObservationV1>,
+    model: Option<&str>,
+    observed_at_ms: i64,
+) -> Result<crate::provider_login_observation::UsedUpGroupV1, LimitDecisionV1> {
+    if model.and_then(dure_app::quota_family_word).is_none() {
+        return Err(LimitDecisionV1::NoGroup);
+    }
+    let Some(reading) = reading else {
+        return Err(LimitDecisionV1::Undecided { read_at_ms: None });
+    };
+    reading
+        .used_up_group(model, observed_at_ms)
+        .ok_or(LimitDecisionV1::Undecided {
+            read_at_ms: reading.usage.captured_at_ms,
+        })
+}
+
+/// Keeps what became of a group's limit the owner took to recovery: an
+/// attempt of this episode that has not stopped owns it, and waits for the
+/// reset on the same account; one that stopped, or none, leaves the limit
+/// to show until the group runs again or a newer reading says otherwise. An
+/// attempt of an earlier episode settles first, and the next look decides
+/// this one.
+fn note_group_limit(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    failure: &AgentNativeTurnFailureV1,
+    group: GroupLimitReadV1,
+    prepared: Option<&AgentRecoveryAttemptV1>,
+) {
+    let limits = &state.native_limits;
+    let shown = match prepared {
+        Some(AgentRecoveryAttemptV1::Native(record))
+            if record.native_failure.terminal_epoch == failure.terminal_epoch
+                && record.native_failure.attention_id == failure.attention_id =>
+        {
+            record.stopped.is_some()
+        }
+        Some(_) => false,
+        None => true,
+    };
+    match failure.limit_resets_at_ms.filter(|_| shown) {
+        Some(resets_at_ms) => limits.decide(
+            agent_id,
+            &failure.terminal_epoch,
+            &failure.attention_id,
+            LimitDecisionV1::Reached {
+                resets_at_ms,
+                read_at_ms: group.read_at_ms,
+            },
+            group.stamp,
+        ),
+        None => limits.forget(agent_id),
+    }
+}
+
+/// Whether the Host still shows the exact failure an attempt recorded: the
+/// same episode, settled on the same typed reason. A provider that reports
+/// its quotas per group of models settles a group's limit on an error with
+/// no reason, which a usage reading made a usage limit, so for its usage
+/// limit the same episode's error with no reason counts too.
+fn shows_failure(
+    inspection: &HmuxSessionInspection,
+    provider_id: &ProviderIdV1,
+    failure: &AgentNativeTurnFailureV1,
+) -> bool {
+    inspection.terminal_epoch == failure.terminal_epoch
+        && inspection.attention_id() == Some(failure.attention_id.as_str())
+        && (inspection.settled_turn_failure() == Some(failure.reason)
+            || settles_group_limit(inspection, provider_id, failure))
+}
+
+/// The Host shows the error with no reason a group's limit ends a turn on,
+/// for a usage limit of a provider that reports quotas per group of models.
+fn settles_group_limit(
+    inspection: &HmuxSessionInspection,
+    provider_id: &ProviderIdV1,
+    failure: &AgentNativeTurnFailureV1,
+) -> bool {
+    failure.reason == AgentTurnFailureReasonV1::UsageLimit
+        && reads_quota_groups(provider_id)
+        && inspection.settled_untyped_error()
 }
 
 /// Sends the conversation its one continuation prompt: on the runtime the
@@ -899,7 +1150,8 @@ async fn continue_native(
         }
     } else if !inspection.as_ref().is_some_and(|inspection| {
         inspection.attention_id() == Some(record.native_failure.attention_id.as_str())
-            && inspection.settled_turn_failure().is_some()
+            && (inspection.settled_turn_failure().is_some()
+                || settles_group_limit(inspection, &record.provider_id, &record.native_failure))
     }) {
         // The source answered `may_start` in this pass, so after a reset the
         // next wake decides again.
@@ -983,5 +1235,99 @@ async fn continue_native(
             )
             .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Host that settled on `turn_failure` (none: an error with no reason)
+    /// as episode `attention`.
+    fn settled(attention: &str, turn_failure: Option<&str>) -> HmuxSessionInspection {
+        let mut state = serde_json::json!({
+            "terminal_epoch": "terminal-1",
+            "revision": "3",
+            "observed_through_output_seq": "9",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "attention_id": attention,
+            "turn_completed_count": "1",
+        });
+        if let Some(reason) = turn_failure {
+            state["turn_failure"] = reason.into();
+        }
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "session_id": "session-1",
+            "workspace_id": "workspace-1",
+            "session_class": "managed",
+            "lifecycle": "ready",
+            "provider_id": "antigravity",
+            "runner_principal": "runner-1",
+            "runner_instance": "instance-1",
+            "channel_epoch": "1",
+            "host_instance_id": "host-1",
+            "terminal_epoch": "terminal-1",
+            "output_seq": "9",
+            "health": "healthy",
+            "capabilities": [hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY],
+            "controllerInputPending": false,
+            "agentRuntimeState": state,
+        }))
+        .unwrap()
+    }
+
+    fn recorded(reason: AgentTurnFailureReasonV1) -> AgentNativeTurnFailureV1 {
+        AgentNativeTurnFailureV1 {
+            terminal_epoch: "terminal-1".into(),
+            attention_id: "attention-3".into(),
+            reason,
+            observed_at_ms: 200,
+            turn_completed_count: Some(1),
+            limit_resets_at_ms: Some(10_000),
+            source_credential_generation: None,
+        }
+    }
+
+    /// A typed failure needs the Host's own reason. A usage limit of a
+    /// provider that reports quotas per group of models also stands while
+    /// the same episode shows an error with no reason, from the record a
+    /// typed limit writes too, so an older backend reads every such record.
+    #[test]
+    fn the_host_still_shows_the_recorded_failure_only_in_its_own_episode() {
+        let codex = ProviderIdV1::new("codex").unwrap();
+        let agy = ProviderIdV1::new("antigravity").unwrap();
+        let limit = recorded(AgentTurnFailureReasonV1::UsageLimit);
+        let limited = settled("attention-3", Some("usage_limit"));
+        let untyped = settled("attention-3", None);
+        for provider in [&codex, &agy] {
+            assert!(shows_failure(&limited, provider, &limit));
+            assert!(!shows_failure(
+                &settled("attention-3", Some("rate_limit")),
+                provider,
+                &limit
+            ));
+            // Another episode is another failure.
+            assert!(!shows_failure(
+                &settled("attention-4", None),
+                provider,
+                &limit
+            ));
+            assert!(!shows_failure(
+                &settled("attention-4", Some("usage_limit")),
+                provider,
+                &limit
+            ));
+        }
+        assert!(!shows_failure(&untyped, &codex, &limit));
+        assert!(shows_failure(&untyped, &agy, &limit));
+        // Only a usage limit is a group's limit.
+        let signed_out = recorded(AgentTurnFailureReasonV1::AuthenticationFailed);
+        assert!(!shows_failure(&untyped, &agy, &signed_out));
+        // The record names no group: its stored shape is the typed limit's.
+        let stored = serde_json::to_value(&limit).unwrap();
+        assert!(stored.get("limitGroup").is_none(), "{stored}");
     }
 }

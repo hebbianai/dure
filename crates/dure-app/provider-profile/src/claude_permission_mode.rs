@@ -1,95 +1,29 @@
-//! The account's stored permission mode, declared again in Dure's flag settings.
-//!
-//! Claude Code 2.1.332 offers once, when a session is idle, to make auto mode
-//! the account's default permission mode. It makes the offer when the account's
-//! user settings store a `permissions.defaultMode` other than `auto` and no
-//! project, local, flag or policy settings set one. Yes has focus, so a lone
-//! Enter written by automation rewrites the account's settings for every later
-//! session. Repeating the stored mode in the launch's flag settings closes the
-//! offer and changes nothing else: without a project or local mode the merged
-//! settings already resolve to the stored one, and launch flags such as
-//! `--permission-mode` outrank every settings layer. The launch's own mode
-//! would not be neutral: with no stored mode an unflagged launch starts in auto
-//! when auto is available, and `default` in the flag settings turns that off.
+//! The stored permission mode of a launch on this machine: its settings
+//! layers read from local files, for the rule every launch applies
+//! ([`dure_provider_adapter::claude_permission_mode`]).
 
 use crate::claude_settings::{self, ProjectRoots};
-use serde_json::{Map, Value};
+use dure_provider_adapter::claude_permission_mode::{self as rule, USER_SETTINGS_FILE};
 use std::path::Path;
-
-/// The stored modes Claude 2.1.332 accepts (`manual` is its alias for
-/// `default`), less `auto`, which makes no offer. Other values are never
-/// copied: an invalid flag-settings document would also lose Dure's hooks.
-const OFFERED_MODES: &[&str] = &[
-    "acceptEdits",
-    "bypassPermissions",
-    "default",
-    "dontAsk",
-    "manual",
-    "plan",
-];
-
-fn default_mode(document: &Map<String, Value>) -> Option<&str> {
-    document
-        .get("permissions")?
-        .get("defaultMode")?
-        .as_str()
-        .filter(|mode| !mode.is_empty())
-}
 
 /// The mode a launch in `cwd` declares for the account whose Claude config
 /// directory is `config`, or `None` when Claude would make no offer or Dure
-/// cannot tell. A project or local mode already closes the offer, and the flag
-/// layer would override it, so a launch that has one, or a settings layer Dure
-/// cannot read, declares none.
+/// cannot tell.
 pub(crate) fn offered(config: &Path, cwd: &Path) -> Option<String> {
-    for layer in ProjectRoots::locate(cwd).ok()?.settings_layers() {
-        if claude_settings::read_layer(&layer)
-            .ok()?
-            .is_some_and(|document| declares(&document))
-        {
-            return None;
-        }
-    }
-    let user = claude_settings::read_layer(&config.join("settings.json")).ok()??;
-    default_mode(&user)
-        .filter(|mode| OFFERED_MODES.contains(mode))
-        .map(str::to_owned)
-}
-
-pub(crate) fn declares(document: &Map<String, Value>) -> bool {
-    default_mode(document).is_some()
-}
-
-/// Declare `mode` in `document`, or remove the declaration, keeping every
-/// other permission setting.
-pub(crate) fn declare(document: &mut Map<String, Value>, mode: Option<&str>) {
-    match mode {
-        Some(mode) => {
-            let permissions = document
-                .entry("permissions")
-                .or_insert_with(|| Value::Object(Map::new()));
-            if !permissions.is_object() {
-                *permissions = Value::Object(Map::new());
-            }
-            if let Value::Object(permissions) = permissions {
-                permissions.insert("defaultMode".into(), mode.into());
-            }
-        }
-        None => {
-            if let Some(Value::Object(permissions)) = document.get_mut("permissions") {
-                permissions.remove("defaultMode");
-                if permissions.is_empty() {
-                    document.remove("permissions");
-                }
-            }
-        }
-    }
+    let roots = ProjectRoots::locate(cwd).ok()?;
+    rule::offered(
+        claude_settings::read_layer(&config.join(USER_SETTINGS_FILE)),
+        roots
+            .settings_layers()
+            .iter()
+            .map(|layer| claude_settings::read_layer(layer)),
+    )
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::fs;
     use std::path::PathBuf;
     use std::process::Command;
@@ -168,11 +102,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_stored_mode_that_prompts_the_offer_is_declared() {
-        for stored in OFFERED_MODES {
+    fn the_stored_mode_is_read_from_the_account() {
+        for stored in ["acceptEdits", "plan"] {
             assert_eq!(
                 Fixture::new().user(mode(stored)).offered().as_deref(),
-                Some(*stored)
+                Some(stored)
             );
         }
     }
@@ -181,16 +115,7 @@ pub(crate) mod tests {
     fn no_offer_or_an_unreadable_account_means_no_declaration() {
         let f = Fixture::new();
         assert_eq!(f.offered(), None, "no user settings");
-        for settings in [
-            json!({}),
-            json!({ "permissions": { "allow": [] } }),
-            mode("auto"),
-            mode(""),
-            mode("a-future-mode"),
-            json!({ "permissions": { "defaultMode": 1 } }),
-        ] {
-            assert_eq!(f.user(settings.clone()).offered(), None, "{settings}");
-        }
+        assert_eq!(f.user(mode("auto")).offered(), None);
         fs::write(f.config.join("settings.json"), "{ not json").unwrap();
         assert_eq!(f.offered(), None, "invalid user settings");
     }
@@ -261,36 +186,5 @@ pub(crate) mod tests {
         fs::write(&shared, mode("plan").to_string()).unwrap();
         std::os::unix::fs::symlink(&shared, f.config.join("settings.json")).unwrap();
         assert_eq!(f.offered().as_deref(), Some("plan"));
-    }
-
-    #[test]
-    fn declaring_keeps_every_other_permission_setting() {
-        let mut document = json!({
-            "hooks": { "Stop": [] },
-            "permissions": { "allow": ["Bash(ls)"] },
-        })
-        .as_object()
-        .cloned()
-        .unwrap();
-        assert!(!declares(&document));
-        declare(&mut document, Some("acceptEdits"));
-        assert!(declares(&document));
-        assert_eq!(
-            Value::Object(document.clone()),
-            json!({
-                "hooks": { "Stop": [] },
-                "permissions": { "allow": ["Bash(ls)"], "defaultMode": "acceptEdits" },
-            })
-        );
-        declare(&mut document, None);
-        assert_eq!(
-            Value::Object(document.clone()),
-            json!({ "hooks": { "Stop": [] }, "permissions": { "allow": ["Bash(ls)"] } })
-        );
-
-        let mut hooks_only = json!({ "hooks": {} }).as_object().cloned().unwrap();
-        declare(&mut hooks_only, Some("default"));
-        declare(&mut hooks_only, None);
-        assert_eq!(Value::Object(hooks_only), json!({ "hooks": {} }));
     }
 }

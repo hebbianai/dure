@@ -1,9 +1,10 @@
 //! The consents a person gave for remote backends to reach this computer's
-//! agents (#1799): one row per backend profile, and the pause between the
-//! prompts that ask for them.
+//! agents (#1799): one row per backend profile, one per relay from one
+//! profile to another, and the pause between the prompts that ask for them.
 
 use dure_app::{
-    ClientLinkConsentV1, ClientLinkPromptPauseV1, ClientOutboxClientV1, DomainStoreErrorV1,
+    ClientLinkConsentV1, ClientLinkPromptPauseV1, ClientLinkRelayConsentV1, ClientOutboxClientV1,
+    DomainStoreErrorV1,
 };
 
 use crate::SqliteDomainStore;
@@ -14,6 +15,15 @@ pub(crate) const CREATE_CONSENTS: &str = r#"
 CREATE TABLE IF NOT EXISTS client_link_consents (
     profile_id TEXT PRIMARY KEY NOT NULL,
     record_json TEXT NOT NULL
+)
+"#;
+
+pub(crate) const CREATE_RELAY_CONSENTS: &str = r#"
+CREATE TABLE IF NOT EXISTS client_link_relay_consents (
+    from_profile_id TEXT NOT NULL,
+    to_profile_id TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (from_profile_id, to_profile_id)
 )
 "#;
 
@@ -34,13 +44,15 @@ CREATE TABLE IF NOT EXISTS client_link_prompt_pause (
 "#;
 
 impl SqliteDomainStore {
-    /// Makes `consents` the whole set, in one transaction: the backend seals
-    /// them all again under a new key whenever one changes. The Runs
-    /// recorded for each profile in `withdrawn` are forgotten in the same
-    /// transaction, so a consent given again doesn't bring them back.
+    /// Makes `consents` and `relays` the whole set, in one transaction: the
+    /// backend seals them all again under a new key whenever one changes.
+    /// The Runs recorded for each profile in `withdrawn` are forgotten in
+    /// the same transaction, so a consent given again doesn't bring them
+    /// back.
     pub async fn replace_client_link_consents(
         &self,
         consents: &[ClientLinkConsentV1],
+        relays: &[ClientLinkRelayConsentV1],
         withdrawn: &[String],
     ) -> Result<(), DomainStoreErrorV1> {
         let mut records = Vec::with_capacity(consents.len());
@@ -50,6 +62,16 @@ impl SqliteDomainStore {
                 consent.profile_id.as_str(),
                 serde_json::to_string(consent)
                     .map_err(|error| serialization("client link consent", error))?,
+            ));
+        }
+        let mut relay_records = Vec::with_capacity(relays.len());
+        for relay in relays {
+            relay.validate()?;
+            relay_records.push((
+                relay.from.profile_id.as_str(),
+                relay.to.profile_id.as_str(),
+                serde_json::to_string(relay)
+                    .map_err(|error| serialization("client link relay consent", error))?,
             ));
         }
         let mut transaction = self
@@ -71,6 +93,22 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("replace_client_link_consents", error))?;
         }
+        sqlx::query("DELETE FROM client_link_relay_consents")
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx("replace_client_link_consents", error))?;
+        for (from, to, record) in relay_records {
+            sqlx::query(
+                "INSERT INTO client_link_relay_consents (from_profile_id, to_profile_id, \
+                 record_json) VALUES (?1, ?2, ?3)",
+            )
+            .bind(from)
+            .bind(to)
+            .bind(record)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx("replace_client_link_consents", error))?;
+        }
         for profile_id in withdrawn {
             forget_client_link_runs(&mut transaction, profile_id).await?;
         }
@@ -80,9 +118,9 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("replace_client_link_consents", error))
     }
 
-    /// Takes out `profile_id`'s row alone, whatever the others hold, and
-    /// forgets its recorded Runs in the same transaction: a withdrawal once
-    /// the key is retired.
+    /// Takes out `profile_id`'s row alone, whatever the others hold, with
+    /// every relay to or from it, and forgets its recorded Runs in the same
+    /// transaction: a withdrawal once the key is retired.
     pub async fn remove_client_link_consent(
         &self,
         profile_id: &str,
@@ -97,11 +135,38 @@ impl SqliteDomainStore {
             .execute(&mut *transaction)
             .await
             .map_err(|error| map_sqlx("remove_client_link_consent", error))?;
+        sqlx::query(
+            "DELETE FROM client_link_relay_consents WHERE from_profile_id = ?1 OR to_profile_id \
+             = ?1",
+        )
+        .bind(profile_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| map_sqlx("remove_client_link_consent", error))?;
         forget_client_link_runs(&mut transaction, profile_id).await?;
         transaction
             .commit()
             .await
             .map_err(|error| map_sqlx("remove_client_link_consent", error))
+    }
+
+    /// Takes out the relay row for `from` to `to` alone, whatever the others
+    /// hold: a relay's withdrawal once the key is retired.
+    pub async fn remove_client_link_relay_consent(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query(
+            "DELETE FROM client_link_relay_consents WHERE from_profile_id = ?1 AND \
+             to_profile_id = ?2",
+        )
+        .bind(from)
+        .bind(to)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(|error| map_sqlx("remove_client_link_relay_consent", error))
     }
 
     /// This computer as the remote backends it links to know it: kept the
@@ -204,6 +269,32 @@ impl SqliteDomainStore {
         }
         Ok(consents)
     }
+
+    /// Every relay consent, by pair, read as [`Self::client_link_consents`]
+    /// reads consents: a row whose record doesn't read or names another
+    /// pair than the one it is kept under is left out. The limit is every
+    /// pair, one way, of the 64 profiles whose consents are read.
+    pub async fn client_link_relay_consents(
+        &self,
+    ) -> Result<Vec<ClientLinkRelayConsentV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT from_profile_id, to_profile_id, record_json FROM client_link_relay_consents \
+             ORDER BY from_profile_id, to_profile_id LIMIT 4032",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_relay_consents", error))?;
+        let mut relays = Vec::with_capacity(rows.len());
+        for (from, to, record) in rows {
+            let Ok(relay) = serde_json::from_str::<ClientLinkRelayConsentV1>(&record) else {
+                continue;
+            };
+            if relay.is_pair(&from, &to) {
+                relays.push(relay);
+            }
+        }
+        Ok(relays)
+    }
 }
 
 #[cfg(test)]
@@ -249,6 +340,7 @@ mod tests {
                     consent("gpu-box", ClientLinkScopeV1::Introduced),
                 ],
                 &[],
+                &[],
             )
             .await
             .unwrap();
@@ -284,6 +376,7 @@ mod tests {
         store
             .replace_client_link_consents(
                 &[consent("gpu-box", ClientLinkScopeV1::Any)],
+                &[],
                 &["build-box".to_owned()],
             )
             .await
@@ -297,7 +390,7 @@ mod tests {
         store.remove_client_link_consent("gpu-box").await.unwrap();
         assert_eq!(recorded("gpu-box").await, None);
         store
-            .replace_client_link_consents(&[consent("gpu-box", ClientLinkScopeV1::Any)], &[])
+            .replace_client_link_consents(&[consent("gpu-box", ClientLinkScopeV1::Any)], &[], &[])
             .await
             .unwrap();
         // A row copied under another profile's key is left out.
@@ -318,7 +411,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
-        store.replace_client_link_consents(&[], &[]).await.unwrap();
+        store
+            .replace_client_link_consents(&[], &[], &[])
+            .await
+            .unwrap();
         assert!(store.client_link_consents().await.unwrap().is_empty());
     }
 
@@ -411,7 +507,7 @@ mod tests {
             CURRENT_STORE_SCHEMA_VERSION
         );
         migrated
-            .replace_client_link_consents(&[consent("build-box", ClientLinkScopeV1::Any)], &[])
+            .replace_client_link_consents(&[consent("build-box", ClientLinkScopeV1::Any)], &[], &[])
             .await
             .unwrap();
         assert!(
@@ -426,5 +522,113 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    fn relay(from: &str, to: &str) -> ClientLinkRelayConsentV1 {
+        let end = |profile: &str| dure_app::ClientLinkRelayEndV1 {
+            profile_id: profile.into(),
+            destination: consent(profile, ClientLinkScopeV1::Any).destination,
+            host_key_pin: "a".repeat(64),
+        };
+        ClientLinkRelayConsentV1 {
+            schema_version: 1,
+            consent_id: "1".repeat(32),
+            from: end(from),
+            to: end(to),
+            granted_via: ClientLinkGrantedViaV1::Terminal,
+            granted_at_ms: 1,
+            mac: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn relays_are_replaced_with_the_consents_and_go_with_either_profile() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let profiles = [
+            consent("build-box", ClientLinkScopeV1::Any),
+            consent("gpu-box", ClientLinkScopeV1::Any),
+            consent("ci-box", ClientLinkScopeV1::Any),
+        ];
+        let relays = [
+            relay("build-box", "gpu-box"),
+            relay("gpu-box", "build-box"),
+            relay("ci-box", "gpu-box"),
+        ];
+        store
+            .replace_client_link_consents(&profiles, &relays, &[])
+            .await
+            .unwrap();
+        assert_eq!(store.client_link_relay_consents().await.unwrap().len(), 3);
+        // One way and the other are two pairs.
+        store
+            .replace_client_link_consents(&profiles, &relays[..1], &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.client_link_relay_consents().await.unwrap(),
+            relays[..1]
+        );
+        store
+            .replace_client_link_consents(&profiles, &relays, &[])
+            .await
+            .unwrap();
+        store.remove_client_link_consent("build-box").await.unwrap();
+        assert_eq!(
+            store.client_link_relay_consents().await.unwrap(),
+            [relay("ci-box", "gpu-box")]
+        );
+        // A relay to its own profile is no pair.
+        assert!(
+            store
+                .replace_client_link_consents(&profiles, &[relay("ci-box", "ci-box")], &[])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relay_row_kept_under_another_pair_is_left_out() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let copied = serde_json::to_string(&relay("build-box", "gpu-box")).unwrap();
+        sqlx::query(
+            "INSERT INTO client_link_relay_consents (from_profile_id, to_profile_id, \
+             record_json) VALUES ('ci-box', 'gpu-box', ?1), ('gpu-box', 'ci-box', 'not json')",
+        )
+        .bind(copied)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert!(store.client_link_relay_consents().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn schema_seventy_four_gains_relay_consents() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        for statement in [
+            "DROP TABLE client_link_relay_consents",
+            "UPDATE store_metadata SET schema_version = 74",
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        store.close().await;
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(
+            migrated.schema_info().schema_version,
+            CURRENT_STORE_SCHEMA_VERSION
+        );
+        let relays = [relay("build-box", "gpu-box")];
+        migrated
+            .replace_client_link_consents(&[], &relays, &[])
+            .await
+            .unwrap();
+        assert_eq!(migrated.client_link_relay_consents().await.unwrap(), relays);
     }
 }

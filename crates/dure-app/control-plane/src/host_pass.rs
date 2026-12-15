@@ -8,6 +8,12 @@
 //! recovery's candidates unless a reader widens it to every open native
 //! terminal Agent; a reader still sees only the Agents it asks for.
 //!
+//! A probe that shows an Agent's exact Host generation gone for good (no Host
+//! record for its session, or that generation exited) archives the Agent
+//! ([`HostAbsences`]): the next passes do not probe it until a day has gone
+//! by or a new generation replaces it, and its readers see it as a Host that
+//! did not answer, as they did. A healthy reading drops an archive.
+//!
 //! Between two passes the same loop reads a few Agents again, for the readers
 //! that read between passes (the phone hub's watch, child-result delivery):
 //! every 5 s, the Agents whose last reading showed them working, and at once,
@@ -28,6 +34,9 @@ use crate::hmux_session_inspection::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeState,
 };
 use crate::{ServiceState, query_hmux_sessions};
+
+mod absences;
+pub(crate) use absences::HostAbsences;
 
 pub(crate) const PASS_INTERVAL: Duration = Duration::from_secs(15);
 /// The quick pace, between two passes, of the Agents last read working.
@@ -376,8 +385,9 @@ impl HostPass {
                 .await
             {
                 Ok(authority) => authority,
-                // An Agent only the widening lists costs only its own reading,
-                // so recovery's candidates are read as without the widening.
+                // An Agent only the widening, or its provider's quota groups,
+                // lists costs only its own reading, so recovery's candidates
+                // are read as without them.
                 Err(error) if !agent.recovery_candidate => {
                     eprintln!(
                         "Dure Host pass skipped Agent {}: its checkpoint authority is unreadable: \
@@ -400,8 +410,16 @@ impl HostPass {
                         .then_some(index)
                 })
                 .collect::<Vec<_>>();
+            // An archived Agent's Host is gone: its readers see a Host that
+            // did not answer without a probe, unless recovery still owns an
+            // attempt of it.
+            let archived = !agent.unfinished_attempt
+                && authority
+                    .as_ref()
+                    .is_some_and(|authority| state.host_absences.archives(authority));
             if let Some(authority) = authority
                 && !wanted_by.is_empty()
+                && !archived
             {
                 targets.push(Target {
                     agent_id: agent.agent_id.clone(),
@@ -513,8 +531,10 @@ impl HostPass {
     ) -> Result<BTreeSet<String>, &'static str> {
         let mut answered = BTreeSet::new();
         for batch in targets.chunks(BATCH as usize) {
-            let readings = probe(state, batch)
-                .await?
+            let probed = probe(state, batch).await?;
+            settle_absences(state, &probed);
+            let readings = probed
+                .readings
                 .into_iter()
                 .map(|(target, runtime, reported)| {
                     let reading = HostReading {
@@ -655,9 +675,27 @@ struct ProbeReceipt {
 impl ProbeReceipt {
     /// The healthy probe of exactly this checkpoint's Host generation.
     fn observes(&self, authority: &AgentCheckpointBindingAuthorityV1) -> bool {
-        self.status == "healthy"
-            && self.session_id == authority.binding.session_id
+        self.status == "healthy" && self.is_generation(authority)
+    }
+
+    /// Whether this probe shows the checkpoint's Host generation gone for
+    /// good: the session has no Host record at all, or its record is exactly
+    /// this generation, exited. Every other answer may still change.
+    fn gone(&self, authority: &AgentCheckpointBindingAuthorityV1) -> bool {
+        match self.status.as_str() {
+            "not_found" => self.is_session(authority),
+            "exited" => self.is_generation(authority),
+            _ => false,
+        }
+    }
+
+    fn is_session(&self, authority: &AgentCheckpointBindingAuthorityV1) -> bool {
+        self.session_id == authority.binding.session_id
             && self.workspace_id == authority.runtime_workspace_id
+    }
+
+    fn is_generation(&self, authority: &AgentCheckpointBindingAuthorityV1) -> bool {
+        self.is_session(authority)
             && self.runner_principal.as_deref() == Some(authority.runner_principal.as_str())
             && self.runner_instance.as_deref() == Some(authority.runner_instance.as_str())
             && self.channel_epoch.as_deref() == Some(authority.channel_epoch.as_str())
@@ -671,22 +709,37 @@ impl ProbeReceipt {
     }
 }
 
-/// Probes one batch of exact Hosts and returns what each shows of its agent.
-/// A Host the batch cannot reach shows nothing.
-async fn probe<'a>(
-    state: &ServiceState,
-    batch: &'a [Target],
-) -> Result<Vec<(&'a Target, AgentRuntimeState, serde_json::Value)>, &'static str> {
+/// What one probe batch shows.
+#[derive(Default)]
+struct Probed<'a> {
+    /// What each healthy exact Host shows of its agent.
+    readings: Vec<(&'a Target, AgentRuntimeState, serde_json::Value)>,
+    /// The targets whose exact Host answered healthy, read or not.
+    healthy: Vec<&'a Target>,
+    /// The targets whose exact Host generation is gone for good.
+    gone: Vec<&'a Target>,
+}
+
+/// Probes one batch of exact Hosts. A Host the batch cannot reach shows
+/// nothing. Agents bound to one session, such as legacy duplicates, share one
+/// target: Hmux refuses a batch that names a session twice.
+async fn probe<'a>(state: &ServiceState, batch: &'a [Target]) -> Result<Probed<'a>, &'static str> {
     if batch.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Probed::default());
     }
+    // In the batch's order, which the rotation sets.
+    let mut named = BTreeSet::new();
     let selectors = batch
         .iter()
         .map(|target| {
-            serde_json::json!({
-                "sessionId": target.authority.binding.session_id,
-                "workspaceId": target.authority.runtime_workspace_id,
-            })
+            (
+                target.authority.binding.session_id.as_str(),
+                target.authority.runtime_workspace_id.as_str(),
+            )
+        })
+        .filter(|session| named.insert(*session))
+        .map(|(session_id, workspace_id)| {
+            serde_json::json!({ "sessionId": session_id, "workspaceId": workspace_id })
         })
         .collect::<Vec<_>>();
     let Ok(value) = query_hmux_sessions(
@@ -703,21 +756,40 @@ async fn probe<'a>(
     )
     .await
     else {
-        return Ok(Vec::new());
+        return Ok(Probed::default());
     };
     let receipt: ProbeBatchReceipt =
         serde_json::from_value(value).map_err(|_| "hmux_session_payload_invalid")?;
-    Ok(batch
-        .iter()
-        .filter_map(|target| {
-            let probe = receipt
-                .results
-                .iter()
-                .find(|probe| probe.observes(&target.authority))?;
-            let (runtime, reported) = probe.runtime()?;
-            Some((target, runtime, reported))
-        })
-        .collect())
+    let mut probed = Probed::default();
+    for target in batch {
+        let authority = &target.authority;
+        if let Some(probe) = receipt
+            .results
+            .iter()
+            .find(|probe| probe.observes(authority))
+        {
+            probed.healthy.push(target);
+            if let Some((runtime, reported)) = probe.runtime() {
+                probed.readings.push((target, runtime, reported));
+            }
+        } else if receipt.results.iter().any(|probe| probe.gone(authority)) {
+            probed.gone.push(target);
+        }
+    }
+    Ok(probed)
+}
+
+/// Keeps the archive true to what a batch showed: drops the archive a healthy
+/// Host proves wrong, and archives each Agent whose exact Host generation is
+/// gone. A managed rehost's source is archived too: the idle scan still
+/// publishes its successor.
+fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
+    for target in &probed.healthy {
+        state.host_absences.clear(&target.authority);
+    }
+    for target in &probed.gone {
+        state.host_absences.record(&target.authority);
+    }
 }
 
 #[cfg(test)]

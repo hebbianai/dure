@@ -92,7 +92,7 @@ impl ChildOutcomeV1 {
             Self::TurnCompleted => "finished a turn",
             Self::InputRequired => "needs input",
             Self::DialogOpen => "has a dialog open",
-            Self::HeldPrompts => "has unsent text holding messages",
+            Self::HeldPrompts => "has an unsent draft",
             Self::ApprovalRequired => "needs approval",
             Self::Error => "stopped on an error",
             Self::Exited => "exited",

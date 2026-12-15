@@ -8,7 +8,8 @@
 
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1, ProviderRecoverySignedOutV1};
 use serde::{Serialize, Serializer};
@@ -150,6 +151,11 @@ pub(crate) struct LoginUsageV1 {
     pub(crate) other_windows: Vec<OtherUsageWindowV1>,
     #[serde(serialize_with = "shown_group_windows")]
     pub(crate) group_windows: Vec<GroupUsageWindowV1>,
+    /// Every group of models the reading names, in name order, also those
+    /// whose windows reset since: which group limits a model is decided over
+    /// all of them, as the app does.
+    #[serde(skip)]
+    pub(crate) quota_groups: Vec<String>,
     #[serde(serialize_with = "shown_reset_windows")]
     pub(crate) reset_windows: Vec<ResetUsageWindowV1>,
     pub(crate) credits: Option<UsageCreditsV1>,
@@ -245,6 +251,103 @@ impl ProviderLoginObservationV1 {
     }
 }
 
+/// A group of the provider's models a login's usage reading found used up.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct UsedUpGroupV1 {
+    pub(crate) group: String,
+    /// When the group runs again: the last reset among its full windows.
+    pub(crate) resets_at_ms: i64,
+    /// When the reading that found it used up was captured.
+    pub(crate) captured_at_ms: i64,
+}
+
+impl ProviderLoginObservationV1 {
+    /// The quota group of `model` this login's latest reading found used up,
+    /// and when it runs again (#1925): one of its windows reads full, and
+    /// every full one resets after `observed_at_ms`, the last of them when
+    /// the group runs again. A model with no group, a group with room, or a
+    /// full window without a reset gives `None`: then nothing says when the
+    /// group runs again.
+    pub(crate) fn used_up_group(
+        &self,
+        model: Option<&str>,
+        observed_at_ms: i64,
+    ) -> Option<UsedUpGroupV1> {
+        let group = self.quota_group(model)?;
+        let mut resets_at_ms = None;
+        for window in self
+            .usage
+            .group_windows
+            .iter()
+            .filter(|window| window.group == group && window.usage.used_percent >= 100.0)
+        {
+            let reset = window.usage.resets_at_ms?;
+            if reset > observed_at_ms {
+                resets_at_ms = resets_at_ms.max(Some(reset));
+            }
+        }
+        Some(UsedUpGroupV1 {
+            group: group.to_owned(),
+            resets_at_ms: resets_at_ms?,
+            captured_at_ms: self.usage.captured_at_ms?,
+        })
+    }
+
+    /// The one group of the latest reading that limits `model`, by
+    /// `dure_app::quota_group_for_model` over every group the reading names.
+    pub(crate) fn quota_group(&self, model: Option<&str>) -> Option<&str> {
+        let mut groups = self
+            .usage
+            .quota_groups
+            .iter()
+            .map(String::as_str)
+            .chain(
+                self.usage
+                    .group_windows
+                    .iter()
+                    .map(|window| window.group.as_str()),
+            )
+            .collect::<Vec<_>>();
+        groups.sort_unstable();
+        groups.dedup();
+        dure_app::quota_group_for_model(model, groups)
+    }
+}
+
+/// When the app last wrote the file it keeps a provider's usage readings in,
+/// so a reader tells whether a newer reading may have come without reading
+/// it: for a provider whose readings all come from one file (agy).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct UsageCheckStampV1 {
+    path: PathBuf,
+    written: Option<(SystemTime, u64)>,
+}
+
+impl UsageCheckStampV1 {
+    /// The file's stamp now, for a provider whose readings it holds.
+    pub(crate) fn of(application_home: &Path, provider_id: &str) -> Option<Self> {
+        let file = match provider_id {
+            "antigravity" => ANTIGRAVITY_USAGE_CHECK,
+            _ => return None,
+        };
+        let path = application_home.join(file);
+        Some(Self {
+            written: written(&path),
+            path,
+        })
+    }
+
+    /// Whether the file was written since, or appeared or went away.
+    pub(crate) fn changed(&self) -> bool {
+        written(&self.path) != self.written
+    }
+}
+
+fn written(path: &Path) -> Option<(SystemTime, u64)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
 /// One registered login as `provider_recovery.get` serves it.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -282,6 +385,9 @@ pub(crate) struct StoredLoginV1 {
     pub(crate) present: Option<bool>,
     /// When it was last written, by a sign-in or a renewed token.
     pub(crate) written_at_ms: Option<i64>,
+    /// Whether `written_at_ms` is the write time of every store the provider
+    /// reads this login from, so that an unchanged one is an unchanged login.
+    pub(crate) covers_every_store: bool,
 }
 
 /// Whether a model selection (`fable`, `claude-fable-5-2`, `opus[1m]`) runs
@@ -1060,13 +1166,19 @@ fn antigravity_check(
         attempt.get("error").and_then(Value::as_str) == Some(ANTIGRAVITY_NOT_SIGNED_IN)
             && snapshot.is_none_or(|(captured_at_ms, _)| attempted_at_ms >= captured_at_ms)
     });
+    let buckets = snapshot
+        .and_then(|(_, snapshot)| snapshot.get("buckets")?.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut quota_groups = buckets
+        .iter()
+        .filter_map(|bucket| text(bucket.get("group")))
+        .collect::<Vec<_>>();
+    quota_groups.sort_unstable();
+    quota_groups.dedup();
     let group_windows = snapshot
-        .map(|(captured_at_ms, snapshot)| {
-            snapshot
-                .get("buckets")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
+        .map(|(captured_at_ms, _)| {
+            buckets
                 .iter()
                 .filter_map(|bucket| {
                     Some(GroupUsageWindowV1 {
@@ -1088,6 +1200,7 @@ fn antigravity_check(
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
             group_windows,
+            quota_groups,
             last_check: usage_check(attempt),
             ..LoginUsageV1::default()
         },

@@ -573,7 +573,7 @@ impl AgentRuntimeTransitionIntentV1 {
         // folder, so a conversation never follows its agent to another one.
         if self.moves_account()
             && self.provider_conversation_ref.as_option().is_some()
-            && crate::provider_account_invocation_v1(self.source.provider_id.as_str()).is_some()
+            && crate::provider_keeps_conversations_on_account_v1(self.source.provider_id.as_str())
         {
             return Err(invalid(
                 "targetExecutionProfile",

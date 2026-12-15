@@ -495,7 +495,10 @@ fn resolve_subscription_authority(
     body: &Value,
 ) -> Result<SubscriptionAuthority, DureBackendTransportError> {
     let selected = route_authority::select(root, config, route)?;
-    let required = required_capabilities(&selected, kind.capability())?;
+    let required = required_capabilities(
+        &selected,
+        super::declared_form(kind.capability(), &selected.profile.expected.capabilities),
+    )?;
     let request = serialize_request(&selected, request_id, kind.operation(), body, &required)?;
     Ok(SubscriptionAuthority {
         selected,

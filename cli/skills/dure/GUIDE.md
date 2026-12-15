@@ -1412,10 +1412,11 @@ what is open.
 
 ## Tell the person something
 
-`dure notify` reaches the person, never another agent. It shows one short
-message as a desktop notification from the running Dure app on this computer,
-titled with your name and project; clicking it opens your pane (on macOS).
-Run outside an agent's pane, it is titled "Message from a command".
+`dure notify` reaches the person, never another agent. It goes through this
+host's Dure backend: the Dure app shows it as a desktop notification titled
+with your name and project (clicking it opens your pane, on macOS), and the
+person's paired phone gets it too when its notifications are set to All. Run
+outside an agent's pane, it is titled "Message from a command".
 
 ```sh
 dure notify "Release v1.4 is published"
@@ -1434,20 +1435,25 @@ waiting on. Do not notify:
 A message is 1 to 280 characters. Line breaks are kept; other control
 characters, invisible characters and characters that reorder text are refused
 with exit 2. Each sender may send 3 at once, then 1 every 20 seconds, and at
-most 30 an hour; while 256 senders have each sent within the hour, a new sender
-waits. A rate-limited message is not shown and its receipt carries
-`retryAfterMs`. The command exits 0 only when the message was shown, and 1 when
-nothing was (notifications off, the person muted you, rate limited, failed, or
-no running app). A muted agent's messages are not shown: its receipt says
+most 30 an hour, and a computer at most 6 at once, then 1 a minute, and 100 a
+day; while 256 senders have each sent within the hour, a new sender waits. A
+rate-limited message is not shown and its receipt carries `retryAfterMs`. The
+command exits 0 when the message was shown or queued for a phone, and 1 when
+neither (notifications off, the person muted you, rate limited, failed, or
+nothing to show it). A muted agent's messages are not shown: its receipt says
 `not_sent` with the reason `muted`. Do not retry or route around a mute.
 `--json` prints the receipt: `status` (`delivered`, `not_delivered` or
-`rate_limited`), `agent`, `desktop.status` and `phone.status`. The phone does
-not receive these messages yet.
+`rate_limited`), `agent`, `desktop.status` and `phone.status`. A `queued` phone
+part means this computer took it for the phone; past the phone's own limits
+(about 100 a day, 10 at once from one computer) it arrives late or not at all.
 
 The sender is self-declared. As with `dure send`, any process of the same OS
 user can claim a pane's Session, so a notification does not prove who sent it.
-Agents on SSH or remote hosts cannot reach the app's loopback control and get a
-not-running error.
+On a server or SSH host, a message reaches the person while the Dure app on
+their computer runs an agent through that host's Dure backend, and an agent's
+message reaches their phone through that computer, though the receipt there
+says `phone: not_sent (no_phone)`. Otherwise nothing shows it and the command
+exits 1.
 
 ## Dispatch deadlines
 
