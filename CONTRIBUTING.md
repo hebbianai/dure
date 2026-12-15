@@ -226,6 +226,86 @@ how you plan to do it. A claim lasts two weeks: when an issue has had no pull
 request, draft or update from its claimant for that long, someone else may take
 it. If you stop, say so in the issue.
 
+## Issues and proposals
+
+Search [existing issues](https://github.com/hebbianai/dure/issues) before opening
+a report. Use the [issue forms](https://github.com/hebbianai/dure/issues/new/choose)
+to include the app version, environment, reproduction steps, and expected and
+actual behavior. For a substantial change, discuss the problem in an issue
+before investing in an implementation.
+
+Remove credentials, private conversations, customer data and identifying file
+paths from screenshots and logs. Report suspected vulnerabilities through the
+private channel in [SECURITY.md](SECURITY.md).
+
+## Your first pull request
+
+1. Fork this repository and clone your fork.
+2. Create a topic branch from the current `main`, for example
+   `git switch -c docs/clarify-installation`.
+3. Make one focused change. Preserve existing copyright and third-party notices.
+4. Run the checks your change selects (`pnpm gate:scope` lists them and
+   `pnpm verify:changed` runs the quick ones, see the
+   [repository map](#repository-map)), preview changed documentation and run
+   `git diff --check`. Describe the checks you actually performed and their limits.
+5. Push your branch to your fork and open a pull request against
+   `hebbianai/dure:main`, titled as [described below](#pull-request-titles). Fill
+   in the template: the problem, the change, how you checked it and on which
+   platforms; link a related issue when one exists. Keep **Allow edits by
+   maintainers** checked.
+6. Address any review feedback and wait for the required checks. Maintainers
+   decide when a pull request is ready to merge.
+
+   When your account is new to GitHub and nothing of yours is merged here yet,
+   GitHub holds your pull request's workflow runs until a maintainer approves
+   them. Until then, `Public repository checks` shows as *Expected*, and you
+   don't need to do anything. [Pending or red checks](#pending-or-red-checks)
+   lists the other reasons a check can wait or fail without a fault in your
+   change.
+
+English is the canonical documentation language. The English [README](README.md)
+lives at the root; the six translations live in [docs/readme/](docs/readme/), and
+the images all seven share live in [docs/readme/media/](docs/readme/media/). Files
+in `public/` ship inside the desktop app, so README media does not belong there.
+Keep facts consistent across all seven languages when changing shared product
+information. If you cannot update a translation confidently, call that out in the
+pull request so a maintainer can coordinate it. Translation corrections for one
+language are also welcome. Do not claim availability for unreleased source,
+platforms or features. The user documentation in [docs/public/](docs/public/) has
+its own four languages, described in its [README](docs/public/README.md).
+
+App text is different: English is enough, as
+[Changing UI text](#changing-ui-text) describes. Desktop text goes in
+[src/locales/](src/locales/) and phone text in
+[mobile/src/locales/](mobile/src/locales/). Follow the
+[writing rules](design/WRITING.md), and name in the pull request any language
+whose entries need a check by a native speaker.
+
+### Pending or red checks
+
+Setting a label, starting a workflow and rerunning a job all need write access
+to this repository. From a fork, ask for them in a comment on the pull request.
+
+- **`Public repository checks` is *Expected*.** Its runs wait for a
+  maintainer's approval (step 6). A pull request with conflicts starts no run
+  at all: merge `main` into your branch and push.
+- **`Hosted macOS turn` waits.** Hosted macOS runners go to `main`, its merge
+  queue and releases first, and the wait can take hours. It never fails a check.
+- **`macOS checks run in the merge queue`.** That is no failure: the merge queue
+  runs those checks. Its summary says how to run them on the pull request.
+- **A job failed for a reason outside your change**, such as a flaky test or a
+  download error. Name the job in a comment, and a maintainer reruns it, or push
+  again: `git commit --allow-empty -m "ci: rerun"`.
+- **`Dependency advisories` failed, and its summary says it is not from this pull
+  request.** A new advisory hit a dependency of `main`. Maintainers fix it there;
+  push again once `main` passes.
+- **The merge queue gave the pull request back.** The queue checks your change
+  on top of the latest `main`. A maintainer comments with what failed; fix it, or
+  merge `main` into your branch for a conflict, and they queue it again.
+
+Maintainers follow [the steps for pull requests from
+forks](docs/maintainers/fork-pull-requests.md).
+
 ## Get help
 
 - A question about building, contributing or using Dure: ask in
@@ -616,86 +696,6 @@ then say that the computer has features their version can't show. Raising it
 with the release rather than with the feature keeps them quiet until a version
 that shows the feature is on its way to the store.
 
-## Issues and proposals
-
-Search [existing issues](https://github.com/hebbianai/dure/issues) before opening
-a report. Use the [issue forms](https://github.com/hebbianai/dure/issues/new/choose)
-to include the app version, environment, reproduction steps, and expected and
-actual behavior. For a substantial change, discuss the problem in an issue
-before investing in an implementation.
-
-Remove credentials, private conversations, customer data and identifying file
-paths from screenshots and logs. Report suspected vulnerabilities through the
-private channel in [SECURITY.md](SECURITY.md).
-
-## Your first pull request
-
-1. Fork this repository and clone your fork.
-2. Create a topic branch from the current `main`, for example
-   `git switch -c docs/clarify-installation`.
-3. Make one focused change. Preserve existing copyright and third-party notices.
-4. Run the checks your change selects (`pnpm gate:scope` lists them and
-   `pnpm verify:changed` runs the quick ones, see the
-   [repository map](#repository-map)), preview changed documentation and run
-   `git diff --check`. Describe the checks you actually performed and their limits.
-5. Push your branch to your fork and open a pull request against
-   `hebbianai/dure:main`, titled as [described below](#pull-request-titles). Fill
-   in the template: the problem, the change, how you checked it and on which
-   platforms; link a related issue when one exists. Keep **Allow edits by
-   maintainers** checked.
-6. Address any review feedback and wait for the required checks. Maintainers
-   decide when a pull request is ready to merge.
-
-   When your account is new to GitHub and nothing of yours is merged here yet,
-   GitHub holds your pull request's workflow runs until a maintainer approves
-   them. Until then, `Public repository checks` shows as *Expected*, and you
-   don't need to do anything. [Pending or red checks](#pending-or-red-checks)
-   lists the other reasons a check can wait or fail without a fault in your
-   change.
-
-English is the canonical documentation language. The English [README](README.md)
-lives at the root; the six translations live in [docs/readme/](docs/readme/), and
-the images all seven share live in [docs/readme/media/](docs/readme/media/). Files
-in `public/` ship inside the desktop app, so README media does not belong there.
-Keep facts consistent across all seven languages when changing shared product
-information. If you cannot update a translation confidently, call that out in the
-pull request so a maintainer can coordinate it. Translation corrections for one
-language are also welcome. Do not claim availability for unreleased source,
-platforms or features. The user documentation in [docs/public/](docs/public/) has
-its own four languages, described in its [README](docs/public/README.md).
-
-App text is different: English is enough, as
-[Changing UI text](#changing-ui-text) describes. Desktop text goes in
-[src/locales/](src/locales/) and phone text in
-[mobile/src/locales/](mobile/src/locales/). Follow the
-[writing rules](design/WRITING.md), and name in the pull request any language
-whose entries need a check by a native speaker.
-
-### Pending or red checks
-
-Setting a label, starting a workflow and rerunning a job all need write access
-to this repository. From a fork, ask for them in a comment on the pull request.
-
-- **`Public repository checks` is *Expected*.** Its runs wait for a
-  maintainer's approval (step 6). A pull request with conflicts starts no run
-  at all: merge `main` into your branch and push.
-- **`Hosted macOS turn` waits.** Hosted macOS runners go to `main`, its merge
-  queue and releases first, and the wait can take hours. It never fails a check.
-- **`macOS checks run in the merge queue`.** That is no failure: the merge queue
-  runs those checks. Its summary says how to run them on the pull request.
-- **A job failed for a reason outside your change**, such as a flaky test or a
-  download error. Name the job in a comment, and a maintainer reruns it, or push
-  again: `git commit --allow-empty -m "ci: rerun"`.
-- **`Dependency advisories` failed, and its summary says it is not from this pull
-  request.** A new advisory hit a dependency of `main`. Maintainers fix it there;
-  push again once `main` passes.
-- **The merge queue gave the pull request back.** The queue checks your change
-  on top of the latest `main`. A maintainer comments with what failed; fix it, or
-  merge `main` into your branch for a conflict, and they queue it again.
-
-Maintainers follow [the steps for pull requests from
-forks](docs/maintainers/fork-pull-requests.md).
-
 ## Changing UI text
 
 The app's words live in translation catalogs, not in components. English is
@@ -901,26 +901,13 @@ CI also checks whitespace and local documentation links. To run the link check w
 lychee --offline --include-fragments --no-progress '*.md' 'docs/readme/*.md' '.github/**/*.md'
 ```
 
-The workflow pins its action versions in
-[public-repository.yml](.github/workflows/public-repository.yml). It runs for
-pushes to `main`, pull requests targeting `main`, entries of `main`'s merge
-queue, and manual dispatches.
 Documentation-only changes run change classification and documentation checks;
-code suites are skipped. Code, dependency and CI changes, uncertain comparisons,
-and manual dispatches run the complete public checks, except that the Hmux job
-runs only when Hmux, a crate it links, the terminal-state protocol or the one CLI
-command its tests run is affected,
-the app core job only when the app core, a crate it links or a file its tests
-read, such as a module of the `dure` CLI, is affected, the desktop job only when `src-tauri` or
-a crate it links or tests against is affected, the relay job only when the
-relay or the shared protocol it routes is affected, and the shared-protocol job
-only when that protocol, the hub client, the team scenarios or a crate they
-build is affected. Shared inputs, CI changes, uncertain comparisons and manual
-dispatches select all five. A change that selects no job on a hosted macOS
-runner, such as a frontend change, waits for none. The existing
-[scope classifier](scripts/lib/push-gate-scope.mjs) owns path classification, and
-a test holds it to each Rust job's `Cargo.lock`: when a job starts to link another
-crate of this repository, give that crate's path the job's scope there.
+code suites are skipped. Every code change runs the frontend, script, mobile web
+and dependency advisory checks, and each Rust job only when the change affects
+its code. A pull request runs no macOS checks unless it has the label
+`ci: macos`; its merge queue entry runs them, as the next paragraph says.
+[How the public checks run](docs/maintainers/ci.md) has the rules, the line for
+hosted macOS runners, the Windows installer and what runs on pushes to `main`.
 
 A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
 jobs and the macOS part of the shared-protocol job run on its queue entry, on
@@ -945,14 +932,6 @@ need that signal before queueing:
   `gh workflow run public-repository.yml --ref <branch>` runs every check on
   the branch instead.
 
-The label and the dispatch both wait for a free Mac behind the merge queue. In
-these checks the label decides only where the selected macOS checks run; a
-change that selects none still runs none there. It also builds the Windows
-installer on the pull request (below). Every other event runs all the checks it
-selects, and only those runs count as evidence for a commit of `main`.
-Maintainers can [switch this
-off](docs/maintainers/ci-switches.md) without a merge.
-
 **Run the local gate on a Mac before a change in `src-tauri` or `hmux` is
 queued.** A failure in the queue takes the pull request out and starts the checks
 of everything behind it again.
@@ -968,115 +947,19 @@ its queue entry runs the Mac checks. When the change is particular to macOS, a
 maintainer sets the label `ci: macos` and reruns all jobs of the pull request's
 runs.
 
-The required `Public repository checks` result runs for every pull request, merge
-queue entry, push and manual dispatch. It requires successful classification and documentation
-checks, plus every selected frontend, script, mobile web, shared-protocol, Hmux,
-app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
-cancelled required job cannot pass this result. A newer update to the same pull
-request cancels its older run, and that cancelled run fails this result. A merge
-queue entry checks its own change on top of `main` and the entries ahead of it,
-and its run finishes unless GitHub replaces or removes the entry. Pushes to `main` share one queue: the running push run always finishes, and a newer
-push replaces the push run waiting behind it, so push runs no longer overlap. A
-rerun of an older push run queues on its own and replaces nothing. Pushes and
-manual dispatches, including dispatches on a tag or another branch, check from
-the newest earlier `main` commit that a successful push or dispatch run of this
-workflow on `main` checked, so they also cover the range of any run that was
-replaced; a failed or cancelled run never moves that starting point. From there
-the starting point moves up through the commits the merge queue checked on top
-of their parent. When that covers every pushed commit, the push run repeats no
-code check; a commit that skipped the queue, and everything above it, is checked
-by the push run. The lookup
-reads the 100 newest successful push, dispatch and merge queue runs each and
-searches the 500 first-parent commits before the run's commit. If the lookup
-fails, the run fails; if it finds no checked commit, the run starts from the
-oldest commit searched and runs the complete checks. Manual dispatches are never
-cancelled. Mobile web, app core and relay
-checks run on Linux, and the shared desktop/mobile protocol and the hub client
-that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
-ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
-Hmux programs the app bundles, CI's desktop checks build only the runtime, which
-some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
-with a program that fails the job if a check runs it. These jobs use hosted runners with read-only repository permissions; they do
-not use publisher credentials or maintainer machines. Platform-native
-desktop/mobile packaging and device acceptance remain separate checks.
-Pull requests that change the Linux packaging path also run the
-[Linux package workflow](.github/workflows/linux-desktop.yml): it builds the
-AppImage and Debian packages for x86_64 and arm64 and starts each AppImage under
-a virtual display. It is not part of `Public repository checks`.
-
-The [Windows installer workflow](.github/workflows/windows-desktop.yml) builds
-the installer and starts the packaged app. It is not part of
-`Public repository checks` either, and the merge queue does not run it. It
-builds `main` every night, opening an issue when that fails, and a pull request
-only when that changes [what is particular to
-Windows](scripts/lib/windows-installer-paths.mjs) or has the label `ci: macos`,
-because its inputs take a hosted macOS runner for 17 minutes. For a risky
-change from a fork, ask for it in a comment: a maintainer sets the label
-`ci: macos`, then reruns all jobs of the pull request's
-`Windows desktop installer` run. On a branch of this repository, start it with
-`gh workflow run windows-desktop.yml --ref <branch>`.
-
-The `Dependency advisories` check audits the shipped Cargo and npm lockfiles. A
-new advisory against one of their dependencies fails it on every code pull
-request, so on a pull request that changes nothing the failed audits read, its
-summary says that the failure comes from `main`.
-[The same audit](.github/workflows/dependency-advisories-of-main.yml) runs on
-`main` every night and opens an issue while it fails.
-
-Hosted macOS runners are the account's scarcest runners, and main and release
-work gets them first: the Release workflow on `main`, and the public checks on
-`main`, on an entry of its merge queue or on a release tag. Every other run with
-a job on a hosted macOS runner (a pull request that runs its macOS checks
-itself, the macOS supply of the Windows installer and of the Linux
-packages, a dispatch on another branch such as the checks the Dependabot jobs
-start, and the release build rehearsal) first waits for its [hosted macOS
-turn](.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
-oldest first. Only the run at the front uses a runner to wait, because the
-number of jobs the account may run at once is limited. It starts its macOS jobs
-when no release still has to get the runners for its builds, when neither `main`
-nor its merge queue has a hosted macOS job waiting for a runner, and when the
-run that had its turn before has its runners. So at most one run's jobs stand in
-front of the merge queue's.
-
-The wait can delay checks but never skips or fails them. It ends when neither
-`main` nor the merge queue has moved for 90 minutes and the run before has
-waited for a runner as long, when GitHub can't be read and the run has waited
-that long in all, or after 5 hours at the front; its step summary says what the
-run waited for. Maintainers can [switch this line
-off](docs/maintainers/ci-switches.md) without a merge. Rerunning only failed
-jobs does not ask for a new turn, so rerun hosted macOS jobs only while no
-release, `main` or merge queue job waits for such a runner.
+The required `Public repository checks` result requires successful
+classification and documentation checks, plus every selected frontend, script,
+mobile web, shared-protocol, Hmux, app core, desktop and relay check. A failed
+classification or an unexpectedly skipped, failed or cancelled required job
+cannot pass this result. A newer update to the same pull request cancels its
+older run, and that cancelled run fails this result.
+[Pending or red checks](#pending-or-red-checks) says what to do when it waits
+or fails.
 
 The label `ci: urgent` is for a fix that a release waits for. **Only a
 maintainer sets it.** Write access is enough to set a label, so this is a
 rule, not a permission: contributors and agents who work on a pull request ask
-for it and don't set it themselves. The public checks of a labelled pull request
-don't wait in the line and only let a release get the runners for its builds
-first. If they already stand in the line, they start again from the beginning.
-The label goes away when the pull request closes. In [a few
-cases](docs/maintainers/ci-switches.md#the-label-for-urgent-pull-requests), such
-as a fork or a conflict, a maintainer does both by hand.
-
-Dependabot pull requests skip the Windows desktop installer when they open or
-update, so a batch of dependency bumps does not crowd those runners during the
-day. Each night the
-[Dependabot Windows installer batch](.github/workflows/dependabot-windows-batch.yml)
-starts it once on the branch of every open Dependabot pull request that touches
-its paths and has no build of its head yet, and the result shows on the pull
-request. To get it sooner, run
-`gh workflow run windows-desktop.yml --ref <dependabot-branch>`. Merge a
-Dependabot pull request whose installer run was skipped only after that build
-passes.
-
-Every workflow that pull requests run keeps one run in flight per pull request:
-a newer update cancels the older run. Runs for pushes,
-dispatches, releases and schedules are never cancelled by a newer run. When an
-entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
-the entries behind it with new runs; the
-[merge queue cleanup](.github/workflows/merge-queue-cleanup.yml) then cancels the
-old ones, which nothing waits for. It has a [switch](docs/maintainers/ci-switches.md)
-as well.
+for it and don't set it themselves.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.
@@ -1096,20 +979,6 @@ ahead of it, then puts exactly that commit on `main`. So a branch that is only
 behind `main` needs no update; merge `main` into it when it conflicts, or when
 the queue gives it back because the combination failed. Every entry must pass by
 itself, because each run checks only what its own pull request changed.
-
-Repository roles `maintain` and `admin` can push directly to `main` and merge
-without the queue or the required CI result. This exception covers the pull-request
-and status-check requirements; force-push, deletion and linear-history rules
-remain in the separate branch-protection ruleset. The existing administrator
-`komojini` retains the previously configured full ruleset bypass.
-
-Every push to `main` starts a run of the same checks. A maintainer's direct push
-gets every check its range selects. For commits the merge queue put there, the
-run confirms that the queue checked each of them on top of a checked commit and
-repeats no code check. These runs do not block the push and nobody needs to
-wait for them; they record exact-commit evidence, which official releases require
-(see the [release guide](docs/maintainers/releasing.md)). Contributors with lower
-access remain subject to the required checks and pull-request workflow above.
 
 Contributors remain responsible for everything they submit, including work
 prepared with AI tools. Check the diff, verify claims, and describe any testing

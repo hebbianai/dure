@@ -33,7 +33,7 @@ author has a merged pull request.
 ## 2. Run its macOS checks when it needs them
 
 A pull request leaves its macOS checks to the merge queue unless it has the label
-`ci: macos` ([rule](../../CONTRIBUTING.md#checks-and-review)). Its queue entry
+`ci: macos` ([rule](ci.md#macos-checks-on-a-pull-request)). Its queue entry
 runs them, and a failure there takes it out and starts everything behind it
 again. When a change is particular to macOS and the author can't run the local
 gate on a Mac, set the label `ci: macos`, then rerun all jobs of the pull
@@ -59,7 +59,7 @@ gh run rerun <run> --repo hebbianai/dure --failed
 ```
 
 A rerun of failed jobs asks for no new [hosted macOS
-turn](../../CONTRIBUTING.md#checks-and-review), so rerun a hosted macOS job only
+turn](ci.md#the-line-for-hosted-macos-runners), so rerun a hosted macOS job only
 while no release, `main` or merge queue job waits for such a runner.
 
 ## 4. Urgent fixes
