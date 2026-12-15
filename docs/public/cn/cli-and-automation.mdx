@@ -147,14 +147,14 @@ dure schedule runs daily-review
 
 ## 添加远程后端
 
-要在通过 SSH 连接的另一台计算机上运行智能体，请在那台计算机上启动 Dure 后端，再从你的计算机把它固定为配置。
+要在通过 SSH 连接的另一台计算机上运行智能体，请在那台计算机上启动 Dure 后端，再从你的计算机把它固定为配置。[运行 Dure 的方式](/cn/ways-to-run)比较了后端与由应用驱动的 SSH 主机。
 
 1. 在应用中把那台计算机[添加为 SSH 主机](/cn/remote-and-ssh)，并使用密钥文件或 SSH agent 认证；使用密码认证的主机不能作为后端。应用会在该主机上安装 Hmux。在命令行中，应用运行时可用 `dure client host add <ssh-config-alias>`（或 `--hostname <host> --user <user>`）以同样方式添加，并输出主机 ID。
 2. 在该主机上启动后端。如果是 Linux 主机，请按下文所述在你的计算机上运行 `dure backend install <ID> --host <HOST>`，它也会完成第 3 步。如果是 Mac，请在那里安装并打开 Dure 应用。在其他主机上，或在 `dure backend install` 拒绝的 Linux 主机上，用与你的 CLI 相同的源码在那里构建 Dure CLI：在你的计算机上运行 `dure version --json`，记下 `sourceRevision`（没有该字段时，使用发布标签 `v<packageVersion>`）。在主机上按该提交准备[开发环境](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation)，然后运行 `pnpm dure:install` 和 `dure backend activate`。
 3. 在你的计算机上，用应用中的 SSH 主机 ID 运行 `dure profiles add <ID> --host <HOST>`，再用 `dure profiles test <ID>` 检查。
 4. 对要在该后端使用的每个项目，运行 `dure projects register <project-id> --path <主机上的绝对路径> --backend <ID>` 进行注册。
 
-要在已在应用中注册为 SSH 主机的 Linux 计算机（x86_64 或 ARM64，64 位用户空间，glibc 2.34 或更高版本，例如 Ubuntu 22.04 或 Debian 12）上设置后端，请在你的计算机上运行 `dure backend install <ID> --host <HOST>`。它先在不改动主机的情况下读取主机信息，并拒绝无法设置的主机：其他系统、musl 或更旧的 glibc、32 位用户空间、主目录可用空间不足，或比你的版本更新的 Dure 版本（加上 `--allow-downgrade` 仍会安装你的版本）。它安装你的计算机正在运行的 Dure 版本：下载该版本的 Linux 安装包，用版本记录的摘要和 Dure 的发布签名进行校验，无需 root 即可把 Dure CLI 安装到主机用户的主目录并启动其后端。如果新后端没有启动，它会恢复主机上原有的 Dure 命令。在运行 systemd 的主机上，主机重启后后端也会自动启动，无需任何人登录。有些主机只允许管理员开启这一功能；此时命令会说明这一点，在主机上运行 `sudo loginctl enable-linger $USER` 即可开启。随后它像 `dure profiles add` 一样添加后端配置 `<ID>`，在主机上下载 Claude 聊天运行时，并列出那里尚未就绪的内容以及要运行的命令。该主机上装有 `claude`、`codex`、`pi`、`gemini` 等提供方的 CLI 时，该提供方也能以终端会话（`dure run --runtime terminal`）运行：后端启动时会为每个提供方设置终端集成。在主机上，如果下载 Claude 聊天运行时那一步失败，`dure backend prepare` 会重新下载，`dure doctor` 会显示缺少的内容。
+要在已在应用中注册为 SSH 主机的 Linux 计算机（x86_64 或 ARM64，64 位用户空间，glibc 2.34 或更高版本，例如 Ubuntu 22.04 或 Debian 12）上设置后端，请在你的计算机上运行 `dure backend install <ID> --host <HOST>`。它先在不改动主机的情况下读取主机信息，并拒绝无法设置的主机：其他系统、musl 或更旧的 glibc、32 位用户空间、主目录可用空间不足，或比你的版本更新的 Dure 版本（加上 `--allow-downgrade` 仍会安装你的版本）。加上 `--check` 时它到此为止：说明能否安装，以及安装需要主目录多少空间、现在可用多少。它只读取该版本安装包的开头部分，不添加配置，也不改动主机上的任何内容。它安装你的计算机正在运行的 Dure 版本：下载该版本的 Linux 安装包，用版本记录的摘要和 Dure 的发布签名进行校验，无需 root 即可把 Dure CLI 安装到主机用户的主目录并启动其后端。如果新后端没有启动，它会恢复主机上原有的 Dure 命令。在运行 systemd 的主机上，主机重启后后端也会自动启动，无需任何人登录。有些主机只允许管理员开启这一功能；此时命令会说明这一点，在主机上运行 `sudo loginctl enable-linger $USER` 即可开启。在注销时会结束用户进程的主机上，后端要在命令的连接关闭后继续运行，也需要同样的许可。因此命令会在启动后端之前先请求它；如果只有管理员才能授予，命令不会安装任何内容，并会说明这一点。`--check` 也会说明安装将请求这一许可。随后它像 `dure profiles add` 一样添加后端配置 `<ID>`，在主机上下载 Claude 聊天运行时，并列出那里尚未就绪的内容以及要运行的命令。该主机上装有 `claude`、`codex`、`pi`、`gemini` 等提供方的 CLI 时，该提供方也能以终端会话（`dure run --runtime terminal`）运行：后端启动时会为每个提供方设置终端集成。在主机上，如果下载 Claude 聊天运行时那一步失败，`dure backend prepare` 会重新下载，`dure doctor` 会显示缺少的内容。
 
 不再使用某个后端时，运行 `dure profiles remove <ID>`。它会删除该配置文件及其固定的主机密钥，不会改动主机上的任何内容。在应用中停止信任服务器的密钥，或移除其 SSH 主机后，固定了该密钥的配置文件在用 `dure profiles add` 重新添加之前都无法连接。已通过它连接的终端会保持打开，直到关闭为止。
 
@@ -195,13 +195,29 @@ dure profiles messages <ID> off              # 撤回同意
 
 由你的智能体用 `dure run --backend <ID>` 启动的那里的智能体，不指定计算机也会把消息留给你的计算机，并可用 `dure send --to-client --parent <text>` 按智能体 ID 发给启动它的你的智能体。
 
+## 让一个后端上的智能体给另一个后端上的智能体发消息
+
+在你的计算机上允许后，它可以把一个后端 (A) 上的智能体的消息，单向转交给另一个后端 (B) 上的智能体：
+
+```sh
+dure profiles messages <A> relay <B> on    # A 上的智能体可以经由这台计算机给 B 上的智能体发消息
+dure profiles messages <A> relay <B>       # 是否有效
+dure profiles messages <A> relay <B> off   # 撤回
+```
+
+与给一个后端同意一样，在 Mac 的确认提示中，或在终端中输入 B 的主机来允许，并且只在 A 和 B 两边的消息都开启时有效。它只朝一个方向：从 B 到 A 的转交需要单独允许。A 和 B 必须是两个不同的后端，而不是同一个后端的两个配置文件。
+
+A 上的智能体用 `dure send --to-client --via <B> <agent-id> <text>` 发送：B 用你计算机上的配置文件 ID 指定，那里的智能体用 Agent ID 指定，不会在 B 上查找名称。你的计算机通过 B 自己的投递把它交给那个智能体，文字由 B 自己写：不可信的文本，注明 A 上的智能体和你的计算机，不回答也不批准任何事情，并说明如何以同样方式回复。终端智能体在收件箱中找到它；Chat 智能体在单独的一轮中收到，不会被打断。转交的消息不会再被转交。支持转交之前的后端会报告为不支持。
+
+从 A 到 B 的转交一次最多 20 条消息，之后每 5 秒一条，每天 500 条；B 上的每个智能体通过转交每分钟最多收到 6 条，每小时最多 30 条。在 B 无法接收时，你的计算机每次读取一条转交后最多保留它 1 小时，同时最多保留来自 A 的 16 条转交；超过任一限制，就向 A 报告为未送达。撤回 B 或这条转交，会把保留中的报告为未送达，并不再转交。撤回 A 会让你的计算机不再读取 A：A 上剩下的会留在那里，直到过期，或直到你再次开启 A，届时报告为未送达。只要 B 还保留着它的记录，转交的消息最多送达一个智能体一次：你的计算机在 B 回答后立即记下结果，B 也会认出它已收到的消息。
+
 ## 更新后端
 
-当后端运行的 Dure 版本比你所用的 CLI 旧时，`dure ls` 和 `dure doctor` 会提示并列出两个版本。后端在它自己的主机上更新；在此之前，无论使用它的计算机是什么版本，它都按旧版本运行。
+当后端运行的 Dure 版本比你所用的 CLI 旧时，`dure ls`、`dure doctor` 和 `dure backend status` 会提示并列出两个版本。无论使用它的计算机是什么版本，后端都运行其主机上最后激活的 Dure 版本。下面的第 1 步说明如何更新：`dure backend install` 能够安装的 Linux 主机，可以从你的计算机用 `dure backend update` 更新；Mac 或其他主机则在主机本身上更新。
 
 在应用中，**Settings → Backends** 会列出每个 SSH 后端的版本，并说明它是已是最新、有可用更新、版本过旧、已被替换还是无法连接。当有后端需要重新固定时，标题栏会显示 **Backend replaced**；否则，当后端缺少此应用使用的功能或应用需要的修复时，会显示 **Backend outdated**。点击即可打开该页面。运行旧版本的后端在该页面上有 **Update**：它会运行 `dure backend update <ID>`(下面的第 1 步)，显示每个阶段，最后显示后端运行的版本或主机拒绝的原因。被另一台计算机替换的后端（例如另一台计算机更新了它）显示为 **Replaced**，并有 **Pin again**：它会运行 `dure backend repin <ID>`(下面的第 2 步)。
 
-1. 在后端所在主机上更新 Dure。在 Mac 上，[更新应用](/cn/install#更新已有安装)并打开它；应用启动时会把该主机的后端切换到应用自身的版本。对于没有应用的 Linux 主机，在装有新版 Dure 的计算机上运行 `dure backend update <ID>`。它只用该配置保存的主机密钥和凭据连接，并拒绝比主机上已有版本更旧的版本；它会在不使用 root 的情况下安装该计算机的版本，在那里的代理继续运行的同时激活它，然后刷新该计算机上的配置，因此第 2 步只需在其他计算机上进行。另一台计算机正在更新同一主机时，它会拒绝，直到那次更新完成。在没有应用的其他主机上，先在那里安装新版 Dure CLI，再在该主机上运行 `dure backend activate`。只安装 CLI 不会替换正在运行的后端。
+1. 在后端所在主机上更新 Dure。在 Mac 上，[更新应用](/cn/install#更新已有安装)并打开它；应用启动时会把该主机的后端切换到应用自身的版本。对于没有应用的 Linux 主机，在装有新版 Dure 的计算机上运行 `dure backend update <ID>`。它只用该配置保存的主机密钥和凭据连接，并拒绝比主机上已有版本更旧的版本；它会在不使用 root 的情况下安装该计算机的版本，在那里的代理继续运行的同时激活它，然后刷新该计算机上的配置，因此第 2 步只需在其他计算机上进行。另一台计算机正在更新同一主机时，它会拒绝，直到那次更新完成。在没有应用的其他主机上，先在那里安装新版 Dure CLI，再在该主机上运行 `dure backend activate`。只安装 CLI 不会替换正在运行的后端。如果该主机上正在运行的版本比它自己的更新，`dure backend activate` 会拒绝；仍要换成较旧的版本，请加上 `--allow-downgrade`。
 2. 在其他通过 SSH 配置文件使用该后端的每台计算机上，运行 `dure backend repin <ID>`。更新后的后端是新的实例，更新前固定的配置在重新固定之前会被拒绝。`dure backend repin` 只用该配置保存的主机密钥和凭据连接，不安装任何东西，并把配置固定到现在在那里运行的后端。
 
 结构化消息与决策见[智能体协调](/cn/orchestration)。

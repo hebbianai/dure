@@ -1,11 +1,12 @@
 use dure_app::{
     AgentGoalPutRequestV1, AgentGoalRecordV1, AgentGoalStatusV1, AgentGoalStore,
-    AgentGoalTurnRequestV1, AgentIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1, AgentInteractionBindingV1,
+    AgentTurnEffectReceiptV1, DomainStoreErrorV1, DomainStoreFuture,
 };
-use sqlx::{Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use crate::SqliteDomainStore;
+use crate::agent_person_inputs;
 use crate::agent_timeline::{
     automatic_turn_ready_on, binding_for_agent_on, record_goal_turn_intent_on, timeline_cursor_on,
 };
@@ -27,6 +28,18 @@ CREATE TABLE IF NOT EXISTS agent_goal_mutations (
     request_json TEXT NOT NULL,
     record_json TEXT NOT NULL,
     PRIMARY KEY (agent_id, idempotency_key)
+)
+"#;
+
+/// Who paused each goal, at the goal revision the pause is. A row describes
+/// the goal only while its revision is the goal's, so a goal changed without
+/// its row (by any writer that skips it) is read as no one's pause. It goes
+/// with the goal.
+pub(crate) const CREATE_PAUSERS: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_goal_pausers (
+    agent_id TEXT PRIMARY KEY REFERENCES agent_goals(agent_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    paused_by TEXT NOT NULL CHECK (paused_by IN ('person', 'agent'))
 )
 "#;
 
@@ -78,6 +91,7 @@ async fn save_on(
 async fn put_on(
     connection: &mut SqliteConnection,
     request: &AgentGoalPutRequestV1,
+    writer: AgentGoalWriter,
     observed_at_ms: i64,
 ) -> Result<AgentGoalRecordV1, DomainStoreErrorV1> {
     let source = encode(request)?;
@@ -114,7 +128,7 @@ async fn put_on(
             entity: "agent_interaction",
             id: request.agent_id.to_string(),
         })?;
-    let record = AgentGoalRecordV1 {
+    let mut record = AgentGoalRecordV1 {
         schema_version: request.schema_version,
         agent_id: request.agent_id.clone(),
         revision: next_revision(request.expected_revision)?,
@@ -129,7 +143,29 @@ async fn put_on(
             observed_at_ms.max(goal.updated_at_ms)
         }),
     };
+    // Only a person lifts a pause a person caused. Whatever an agent's change
+    // asks, the goal stays paused with the person's detail, and what paused it
+    // stays in view, until a person changes the goal or writes to the agent
+    // again; only the objective the agent sets is kept.
+    let person_pause = match (writer, &current) {
+        (AgentGoalWriter::Agent, Some(current)) => {
+            person_pause_on(connection, &binding, current).await?
+        }
+        _ => None,
+    };
+    if let (Some(detail), Some(current)) = (&person_pause, &current) {
+        record.status = AgentGoalStatusV1::Paused;
+        record.detail = detail.clone();
+        record.activation_cursor = current.activation_cursor.clone();
+    }
     save_on(connection, &record).await?;
+    let paused_by =
+        (record.status == AgentGoalStatusV1::Paused).then_some(if person_pause.is_some() {
+            AgentGoalWriter::Person
+        } else {
+            writer
+        });
+    record_pauser_on(connection, &record, paused_by).await?;
     sqlx::query("INSERT INTO agent_goal_mutations (agent_id, idempotency_key, request_json, record_json) VALUES (?1, ?2, ?3, ?4)")
         .bind(request.agent_id.as_str()).bind(&request.idempotency_key).bind(source).bind(encode(&record)?)
         .execute(&mut *connection).await.map_err(|error| map_sqlx("record_agent_goal_mutation", error))?;
@@ -159,6 +195,138 @@ async fn settle_on(
     goal.updated_at_ms = observed_at_ms.max(goal.updated_at_ms);
     save_on(connection, &goal).await?;
     Ok(goal)
+}
+
+/// `goal`'s revision as SQLite stores it; `next_revision` keeps it in range.
+fn stored_revision(goal: &AgentGoalRecordV1) -> Result<i64, DomainStoreErrorV1> {
+    i64::try_from(goal.revision).map_err(|_| conflict(&goal.agent_id, "goal revision exhausted"))
+}
+
+fn writer_name(writer: AgentGoalWriter) -> &'static str {
+    match writer {
+        AgentGoalWriter::Person => "person",
+        AgentGoalWriter::Agent => "agent",
+    }
+}
+
+/// Who paused `goal`, if it is paused at the revision its pauser row names.
+async fn paused_by_on(
+    connection: &mut SqliteConnection,
+    goal: &AgentGoalRecordV1,
+) -> Result<Option<AgentGoalWriter>, DomainStoreErrorV1> {
+    if goal.status != AgentGoalStatusV1::Paused {
+        return Ok(None);
+    }
+    let paused_by = sqlx::query_scalar::<_, String>(
+        "SELECT paused_by FROM agent_goal_pausers WHERE agent_id = ?1 AND revision = ?2",
+    )
+    .bind(goal.agent_id.as_str())
+    .bind(stored_revision(goal)?)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_agent_goal_pauser", error))?;
+    Ok(match paused_by.as_deref() {
+        Some("person") => Some(AgentGoalWriter::Person),
+        Some("agent") => Some(AgentGoalWriter::Agent),
+        _ => None,
+    })
+}
+
+/// Records who paused `goal` at its revision, or that no one holds it.
+async fn record_pauser_on(
+    connection: &mut SqliteConnection,
+    goal: &AgentGoalRecordV1,
+    paused_by: Option<AgentGoalWriter>,
+) -> Result<(), DomainStoreErrorV1> {
+    let query = match paused_by {
+        Some(writer) => sqlx::query(
+            "INSERT INTO agent_goal_pausers (agent_id, revision, paused_by) VALUES (?1, ?2, ?3) \
+            ON CONFLICT(agent_id) DO UPDATE SET revision = excluded.revision, paused_by = excluded.paused_by",
+        )
+        .bind(goal.agent_id.as_str())
+        .bind(stored_revision(goal)?)
+        .bind(writer_name(writer)),
+        None => sqlx::query("DELETE FROM agent_goal_pausers WHERE agent_id = ?1")
+            .bind(goal.agent_id.as_str()),
+    };
+    query
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("write_agent_goal_pauser", error))?;
+    Ok(())
+}
+
+/// The detail of a pause a person caused, which an agent's change of `goal`
+/// keeps: the person's own Pause, or a request they declined that governs
+/// the goal. Either holds until the person writes to the agent after it.
+async fn person_pause_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    goal: &AgentGoalRecordV1,
+) -> Result<Option<Option<String>>, DomainStoreErrorV1> {
+    // The person's Pause is where the goal's activation cursor stands: an
+    // agent's change the pause holds keeps it there.
+    if paused_by_on(connection, goal).await? == Some(AgentGoalWriter::Person)
+        && !agent_person_inputs::wrote_since_on(
+            connection,
+            &binding.interaction_session_id,
+            &goal.activation_cursor,
+        )
+        .await?
+    {
+        return Ok(Some(goal.detail.clone()));
+    }
+    Ok(governing_decline_on(connection, binding, goal)
+        .await?
+        .map(Some))
+}
+
+/// Whether the timeline row `failure` is a request a person declined: the
+/// answer Dure delivered, one row for every provider.
+const DECLINE: &str = "(json_extract(failure.body_json, '$.type') = 'pending_answer' \
+    AND json_extract(failure.body_json, '$.answer.decision') = 'deny')";
+
+/// Whether the timeline row `failure` is a request a person declined and
+/// hasn't written to the agent since: their own new message moves past it.
+fn standing_decline() -> String {
+    format!(
+        "({DECLINE} AND NOT {})",
+        agent_person_inputs::wrote_after("failure")
+    )
+}
+
+/// The stop a declined request's row `failure` names: `<kind>_declined`.
+const DECLINE_STOP: &str =
+    "json_extract(failure.body_json, '$.request.request.kind') || '_declined'";
+
+/// The stop of the request a person declined that governs `goal`: the newest
+/// since the goal was set that stands, unless the goal is complete. A
+/// complete goal is done, so a decline after it is not about it; an active,
+/// paused or failed one is unfinished. Only a person moves past it: by
+/// changing the goal, or by writing to the agent again.
+async fn governing_decline_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    goal: &AgentGoalRecordV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    if goal.status == AgentGoalStatusV1::Complete
+        || goal.activation_cursor.epoch != binding.timeline_epoch
+    {
+        return Ok(None);
+    }
+    // Only this file's constant SQL is interpolated.
+    sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+        "SELECT {DECLINE_STOP} FROM agent_timeline_rows AS failure \
+        WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
+        AND {} ORDER BY sequence DESC LIMIT 1",
+        standing_decline()
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(goal.activation_cursor.sequence)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_goal_governing_decline", error))
 }
 
 /// The most of a tool's name a goal's detail keeps: past any provider's own
@@ -230,10 +398,13 @@ async fn prepare_on(
     // missed broadcast. A failed tool is not one: the agent saw the result in
     // its turn and assesses it. A person's "no" is the answer Dure delivered,
     // one row for every provider; providers report a denied call as an
-    // ordinary failed tool, or tie the prompt to no tool at all.
-    let stopping = sqlx::query_as::<_, (String, Option<String>)>("SELECT CASE json_extract(body_json, '$.type') \
+    // ordinary failed tool, or tie the prompt to no tool at all. It stops the
+    // goal only while it stands: the person's own message after it moves
+    // past it, as it does for the guard in `put_on`.
+    // Only this file's constant SQL is interpolated.
+    let stopping = sqlx::query_as::<_, (String, Option<String>)>(AssertSqlSafe(format!("SELECT CASE json_extract(body_json, '$.type') \
         WHEN 'tool' THEN 'tool_' || json_extract(body_json, '$.state') \
-        WHEN 'pending_answer' THEN json_extract(body_json, '$.request.request.kind') || '_declined' \
+        WHEN 'pending_answer' THEN {DECLINE_STOP} \
         ELSE json_extract(body_json, '$.state') END, \
         CASE json_extract(body_json, '$.type') WHEN 'tool' THEN json_extract(body_json, '$.name') END \
         FROM agent_timeline_rows AS failure \
@@ -241,8 +412,7 @@ async fn prepare_on(
         AND ((json_extract(body_json, '$.type') = 'lifecycle' \
         AND json_extract(body_json, '$.state') IN ('turn_failed', 'turn_canceled', 'session_failed', 'session_exited')) \
         OR (json_extract(body_json, '$.type') = 'tool' AND json_extract(body_json, '$.state') = 'canceled') \
-        OR (json_extract(body_json, '$.type') = 'pending_answer' \
-        AND json_extract(body_json, '$.answer.decision') = 'deny')) \
+        OR {standing_decline}) \
         AND NOT EXISTS (SELECT 1 FROM agent_recoveries AS recovery \
             JOIN agent_turn_effects AS effect \
               ON effect.interaction_session_id = failure.interaction_session_id \
@@ -250,7 +420,7 @@ async fn prepare_on(
             WHERE json_extract(recovery.record_json, '$.source.interactionSessionId') = failure.interaction_session_id \
               AND json_extract(recovery.record_json, '$.failure.itemId') = failure.item_id \
               AND effect.state = 'accepted') \
-        ORDER BY sequence DESC LIMIT 1")
+        ORDER BY sequence DESC LIMIT 1", standing_decline = standing_decline())))
         .bind(binding.interaction_session_id.as_str()).bind(binding.timeline_epoch.as_str())
         .bind(goal.activation_cursor.sequence).fetch_optional(&mut *connection).await
         .map_err(|error| map_sqlx("read_goal_terminal_boundary", error))?;
@@ -292,6 +462,7 @@ impl AgentGoalStore for SqliteDomainStore {
     fn put_agent_goal<'a>(
         &'a self,
         request: &'a AgentGoalPutRequestV1,
+        writer: AgentGoalWriter,
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, AgentGoalRecordV1> {
         Box::pin(async move {
@@ -307,7 +478,7 @@ impl AgentGoalStore for SqliteDomainStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| map_sqlx("put_agent_goal", error))?;
-            let result = put_on(&mut connection, request, observed_at_ms).await?;
+            let result = put_on(&mut connection, request, writer, observed_at_ms).await?;
             connection
                 .commit()
                 .await

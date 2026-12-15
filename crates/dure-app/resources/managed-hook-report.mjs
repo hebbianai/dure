@@ -23,6 +23,11 @@ export async function sendManagedReport(runtime, request) {
   });
 }
 
+// Names the failure without its message: parser and transport messages can quote hook input or stderr.
+function failureName(error) {
+  return error?.code ?? error?.name ?? "unknown";
+}
+
 /** Reports the hook event on stdin through `normalize`, and hands it to
  * `observe` too when one is given; neither can change what the hook answers. */
 export async function reportManagedHook(runtime, normalize, label, observe = undefined) {
@@ -33,7 +38,13 @@ export async function reportManagedHook(runtime, normalize, label, observe = und
       input += bytes;
       if (Buffer.byteLength(input) > 1024 * 1024) throw new Error("Provider hook input exceeds the report limit");
     }
-    const event = JSON.parse(input);
+    let event;
+    try {
+      event = JSON.parse(input);
+    } catch (error) {
+      process.stderr.write(`Dure ${label} lifecycle: hook input is not JSON (${failureName(error)})\n`);
+      return;
+    }
     try {
       const request = normalize(event, process.env);
       if (request) await sendManagedReport(runtime, request);
@@ -41,7 +52,7 @@ export async function reportManagedHook(runtime, normalize, label, observe = und
       if (observe) await observe(event, process.env);
     }
   } catch (error) {
-    process.stderr.write(`Dure ${label} lifecycle: ${error.message}\n`);
+    process.stderr.write(`Dure ${label} lifecycle: lifecycle report failed (${failureName(error)})\n`);
   } finally {
     // A lifecycle observer must not approve, reject or rewrite provider work.
     process.stdout.write("{}");

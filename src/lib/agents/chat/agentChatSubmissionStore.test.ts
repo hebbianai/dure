@@ -121,6 +121,17 @@ describe("durable chat submissions", () => {
 		).toEqual([foreign]);
 	});
 
+	it("keeps the person's mark on a retained submission and refuses any other", () => {
+		const typed = { ...submission("typed"), inputOrigin: "person" as const };
+		const other = { ...submission("other"), inputOrigin: "agent" };
+		expect(
+			normalizeAgentChatSubmissions({
+				[agentChatSubmissionKey(typed)]: typed,
+				[agentChatSubmissionKey(submission("other"))]: other,
+			}),
+		).toEqual({ [agentChatSubmissionKey(typed)]: typed });
+	});
+
 	it("rejects mis-keyed stored identities while retaining a complete original request", () => {
 		const a = submission("a");
 		expect(

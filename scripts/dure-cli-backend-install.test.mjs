@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import {
   createReadStream,
   mkdirSync,
@@ -14,11 +14,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
+  HOST_LINGERING_SCRIPT,
   hostInstallCommand,
   hostReadinessScript,
   hostRollbackScript,
 } from "../cli/lib/backend-install-host.mjs";
 import {
+  checkSshBackendInstall,
+  formatBackendInstallCheckReport,
   formatBackendInstallReport,
   installSshBackend,
   updateSshBackend,
@@ -30,7 +33,11 @@ import {
 import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { backendSetupProgress } from "../cli/lib/backend-setup-command.mjs";
 import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
-import { debDataArchive, debInstalledSizeKiB } from "../cli/lib/deb-archive.mjs";
+import {
+  debDataArchive,
+  debInstalledSizeFromHead,
+  debInstalledSizeKiB,
+} from "../cli/lib/deb-archive.mjs";
 import {
   LINUX_DEB_DURE_CLI_PAYLOAD,
   RELEASE_REPOSITORY,
@@ -82,23 +89,32 @@ function arMember(name, data) {
   return Buffer.concat([Buffer.from(header, "latin1"), data, data.length % 2 ? Buffer.from("\n") : Buffer.alloc(0)]);
 }
 
-/** A gzip tar holding `./control`, as dpkg-deb writes it. */
-function controlArchive(installedSizeKiB) {
+/** A gzip tar holding `./control`, as dpkg-deb writes it, and `md5sums`
+ * of `md5sumsBytes` that don't compress, as a large package's do. */
+function controlArchive(installedSizeKiB, md5sumsBytes = 0) {
   const root = scratch("dure-deb-control-");
   writeFileSync(
     join(root, "control"),
     `Package: dure\nVersion: ${VERSION}\nArchitecture: amd64\nInstalled-Size: ${installedSizeKiB}\n`,
   );
+  const files = ["./control"];
+  if (md5sumsBytes > 0) {
+    writeFileSync(join(root, "md5sums"), randomBytes(md5sumsBytes));
+    files.push("./md5sums");
+  }
   const archive = join(root, "control.tar.gz");
-  expect(spawnSync("tar", ["-czf", archive, "-C", root, "./control"]).status).toBe(0);
+  expect(spawnSync("tar", ["-czf", archive, "-C", root, ...files]).status).toBe(0);
   return readFileSync(archive);
 }
 
-function debPackage(data, { dataName = "data.tar.gz", installedSizeKiB = INSTALLED_KIB } = {}) {
+function debPackage(
+  data,
+  { dataName = "data.tar.gz", installedSizeKiB = INSTALLED_KIB, md5sumsBytes = 0 } = {},
+) {
   return Buffer.concat([
     Buffer.from("!<arch>\n"),
     arMember("debian-binary", Buffer.from("2.0\n")),
-    arMember("control.tar.gz", controlArchive(installedSizeKiB)),
+    arMember("control.tar.gz", controlArchive(installedSizeKiB, md5sumsBytes)),
     arMember(dataName, data),
   ]);
 }
@@ -122,9 +138,12 @@ function releaseKey() {
   return { key, signFor };
 }
 
-/** A GitHub that publishes one release with the package and its signature. */
-function releaseServer({ bytes, signature, digest, status = 200, draft = false }) {
-  const fetchImpl = async (url) => {
+/** A GitHub that publishes one release with the package and its signature.
+ * With `ranges`, the package's server answers a range request with that
+ * range alone, as GitHub's does; `ranged` lists each range asked for. */
+function releaseServer({ bytes, signature, digest, status = 200, draft = false, ranges = false }) {
+  const ranged = [];
+  const fetchImpl = async (url, init) => {
     if (url === `https://api.github.com/repos/hebbianai/dure/releases/tags/v${VERSION}`) {
       if (status !== 200) return new Response("{}", { status });
       return Response.json({
@@ -136,11 +155,17 @@ function releaseServer({ bytes, signature, digest, status = 200, draft = false }
       });
     }
     const base = `https://github.com/hebbianai/dure/releases/download/v${VERSION}/`;
-    if (url === `${base}${DEB}`) return new Response(bytes);
+    if (url === `${base}${DEB}`) {
+      const range = /^bytes=0-(\d+)$/.exec(init?.headers?.Range ?? "");
+      if (range) ranged.push(init.headers.Range);
+      return ranges && range
+        ? new Response(bytes.subarray(0, Number(range[1]) + 1), { status: 206 })
+        : new Response(bytes);
+    }
     if (url === `${base}${DEB}.sig`) return new Response(signature);
     return new Response("missing", { status: 404 });
   };
-  return { fetchImpl };
+  return { fetchImpl, ranged };
 }
 
 async function refusal(promise) {
@@ -308,6 +333,7 @@ function factsOutput({
   flock = "/usr/bin/flock",
   installed,
   running,
+  login = [],
 } = {}) {
   return [
     `system=${system}`,
@@ -318,9 +344,20 @@ function factsOutput({
     `flock=${flock}`,
     ...(installed === undefined ? [] : [`installed=${installed}`]),
     ...(running === undefined ? [] : [`running=${running}`]),
+    ...login,
     "",
   ].join("\n");
 }
+
+/** The facts of an SSH login that the host ends at logout, as logind and
+ * loginctl state them, of a user who does not linger. */
+const ENDS_AT_LOGOUT = [
+  "loginUser=dure",
+  "KillOnlyUsers=",
+  "KillExcludeUsers=",
+  "KillUserProcesses=yes",
+  "Linger=no",
+];
 
 /** What the host prints for a good install; `running` is the backend after activation. */
 function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure-control-plane` } = {}) {
@@ -393,21 +430,26 @@ function linuxHost({
   facts = factsOutput(),
   install = () => success(installOutput()),
   readiness = () => success(readinessOutput()),
+  lingering = () => success("Linger=yes\n"),
   backendId = "dure-local",
 } = {}) {
   const calls = [];
   const streamed = [];
   const knownHosts = [];
   const tokens = [];
+  const downgrades = [];
   const sshExchange = async (argv, input) => {
     const command = argv.at(-1);
     const file = argv.find((arg) => arg.startsWith("UserKnownHostsFile="))?.slice(19);
     knownHosts.push(file === undefined ? null : readFileSync(file, "utf8"));
-    // The install names its run last; the rollback and the check that follow
-    // must name the same one.
-    const token = /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32})$/s.exec(command)?.[1];
-    if (token !== undefined && command === hostInstallCommand(token)) {
+    // The install names its run, then whether it may downgrade; the rollback
+    // and the check that follow must name the same run.
+    const [, token, downgrade] =
+      /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32})( allow-downgrade)?$/s.exec(command) ?? [];
+    const allowDowngrade = downgrade !== undefined;
+    if (token !== undefined && command === hostInstallCommand(token, { allowDowngrade })) {
       tokens.push(token);
+      downgrades.push(allowDowngrade);
       calls.push("install");
       const chunks = [];
       for await (const chunk of input) chunks.push(chunk);
@@ -418,6 +460,7 @@ function linuxHost({
       const script = input.toString("utf8");
       const named = [
         [HOST_FACTS_SCRIPT, "facts", () => success(facts)],
+        [HOST_LINGERING_SCRIPT, "lingering", lingering],
         [hostRollbackScript(tokens.at(-1) ?? "0".repeat(32)), "rollback", () => success("restored\n")],
         [hostReadinessScript(tokens.at(-1) ?? "0".repeat(32)), "readiness", readiness],
       ].find(([known]) => known === script);
@@ -447,14 +490,17 @@ function linuxHost({
       }),
     );
   };
-  return { calls, streamed, knownHosts, sshExchange };
+  return { calls, streamed, knownHosts, downgrades, sshExchange };
 }
 
 describe("dure backend install", () => {
   const data = Buffer.from("the package's data.tar.gz");
   const bytes = debPackage(data);
 
-  function machine(host, { fetchImpl, signer, allowDowngrade } = {}) {
+  const TRUSTED = { ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } };
+  const UNTRUSTED = { ...HOST, trust: { state: "untrusted", advice: "Dure stopped trusting its key." } };
+
+  function machine(host, { fetchImpl, signer, allowDowngrade, lookupHost = async () => TRUSTED } = {}) {
     const root = scratch("dure-backend-install-");
     writeFileSync(
       join(root, "backend-profiles.json"),
@@ -480,7 +526,7 @@ describe("dure backend install", () => {
           {
             environment,
             loadCatalog: async () => loadBackendProfiles({ environment }),
-            lookupHost: async () => ({ ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } }),
+            lookupHost,
             sshExchange: host.sshExchange,
             packageVersion: VERSION,
             allowDowngrade,
@@ -632,19 +678,65 @@ describe("dure backend install", () => {
     expect(host.calls).toEqual(["facts"]);
   });
 
-  it("refuses to replace a newer release unless a downgrade is allowed", async () => {
+  it("has a host that ends the user's processes at logout let the user linger before it installs", async () => {
+    const host = linuxHost({ facts: factsOutput({ login: ENDS_AT_LOGOUT }) });
+    const { run, profiles } = machine(host);
+
+    const report = await run();
+
+    expect(host.calls).toEqual(["facts", "lingering", "install", "descriptor", "ping", "readiness"]);
+    expect(host.streamed).toEqual([data]);
+    expect(report.profile.expected.generation).toBe(GENERATION);
+    expect(profiles()).toEqual(["other", "vm-1"]);
+  });
+
+  it("asks nothing of a host that keeps a lingering user's processes", async () => {
+    const lingering = ENDS_AT_LOGOUT.map((line) => (line === "Linger=no" ? "Linger=yes" : line));
+    const host = linuxHost({ facts: factsOutput({ login: lingering }) });
+
+    await machine(host).run();
+
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
+  });
+
+  it("installs nothing on a host that ends the user's processes at logout and won't let the user linger", async () => {
+    const host = linuxHost({
+      facts: factsOutput({ login: ENDS_AT_LOGOUT }),
+      lingering: () => success("Could not enable linger: Access denied\u001b[2J\nLinger=no\n"),
+    });
+    const { run, profiles } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_lingering_refused");
+    expect(error.message).toBe(
+      "that host ends this user's processes at logout, and only an administrator can let them keep running there: " +
+        "run sudo loginctl enable-linger $USER on that host once, then try again. " +
+        "Nothing was installed (Could not enable linger: Access denied [2J)",
+    );
+    expect(host.calls).toEqual(["facts", "lingering"]);
+    expect(host.streamed).toEqual([]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("refuses to replace a newer release unless a downgrade is allowed, which its activation then allows", async () => {
     const newer = factsOutput({ installed: json({ schemaVersion: 1, packageVersion: "0.2.90" }) });
     const refused = machine(linuxHost({ facts: newer }));
-    const allowed = machine(linuxHost({ facts: newer }), { allowDowngrade: true });
+    const allowedHost = linuxHost({ facts: newer });
+    const allowed = machine(allowedHost, { allowDowngrade: true });
+    const currentHost = linuxHost();
 
     const error = await refusal(refused.run());
     const report = await allowed.run();
+    await machine(currentHost).run();
 
     expect(error.code).toBe("backend_install_downgrade_refused");
     expect(error.message).toContain("Dure 0.2.90, newer than this computer's 0.2.88; pass --allow-downgrade");
     expect(refused.requests).toEqual([]);
     expect(report.previousRelease).toBe("0.2.90");
     expect(formatBackendInstallReport(report)).toContain("(it had 0.2.90)");
+    expect(allowedHost.downgrades).toEqual([true]);
+    expect(currentHost.downgrades).toEqual([false]);
   });
 
   it("puts the previous commands back when activation fails, and pins nothing", async () => {
@@ -701,6 +793,61 @@ describe("dure backend install", () => {
 
     expect(report.readiness).toEqual({ checked: false, missing: [], incomplete: "timeout" });
     expect(formatBackendInstallReport(report)).toContain("Run dure backend install again to finish.");
+    expect(profiles()).toEqual(["other", "vm-1"]);
+  });
+
+  it("streams nothing once the app stops trusting the host's key after the host was read", async () => {
+    const host = linuxHost();
+    const { run, profiles } = machine(host, {
+      lookupHost: async () => (host.calls.includes("facts") ? UNTRUSTED : TRUSTED),
+    });
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_profiles_add_host_key_unknown");
+    expect(error.message).toContain("Dure stopped trusting its key.");
+    expect(host.calls).toEqual(["facts"]);
+    expect(host.streamed).toEqual([]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("restores nothing over a key the app stopped trusting during the install", async () => {
+    const host = linuxHost({
+      install: () => ({
+        kind: "nonzero",
+        code: 1,
+        stdout: Buffer.from(`${STEP} extract\n${STEP} backup\n${STEP} install\n${STEP} activate\nfailed\n`),
+      }),
+    });
+    const { run, profiles } = machine(host, {
+      lookupHost: async () => (host.calls.includes("install") ? UNTRUSTED : TRUSTED),
+    });
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_failed");
+    expect(error.message).toContain(
+      "Restoring the host's previous Dure commands was not tried (backend_profiles_add_host_key_unknown); " +
+        "run dure backend activate there.",
+    );
+    expect(host.calls).toEqual(["facts", "install"]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("keeps the pinned install, unchecked, when the app stops trusting the key after the pin", async () => {
+    const host = linuxHost();
+    const { run, profiles } = machine(host, {
+      lookupHost: async () => (profiles().includes("vm-1") ? UNTRUSTED : TRUSTED),
+    });
+
+    const report = await run();
+
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping"]);
+    expect(report.readiness).toEqual({
+      checked: false,
+      missing: [],
+      incomplete: "backend_profiles_add_host_key_unknown",
+    });
     expect(profiles()).toEqual(["other", "vm-1"]);
   });
 
@@ -776,6 +923,206 @@ function computer({ profile = {} } = {}) {
       loadBackendProfiles({ environment }).profiles.find((candidate) => candidate.id === id),
   };
 }
+
+describe("dure backend install --check", () => {
+  const bulky = randomBytes(200 * 1024);
+
+  function checker(host, { bytes = debPackage(bulky), ranges = true } = {}) {
+    const root = scratch("dure-backend-install-check-");
+    writeFileSync(
+      join(root, "backend-profiles.json"),
+      `${json({
+        schemaVersion: 1,
+        kind: BACKEND_PROFILES_KIND,
+        profiles: [sshBackendProfile({ id: "other", defaultProfile: true })],
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const environment = { DURE_HOME: root };
+    const server = releaseServer({ bytes, signature: "unused", ranges });
+    const requests = [];
+    return {
+      server,
+      requests,
+      entries: () => readdirSync(root).sort(),
+      run: () =>
+        checkSshBackendInstall(
+          { profileId: "vm-1", hostId: HOST.id },
+          {
+            environment,
+            loadCatalog: async () => loadBackendProfiles({ environment }),
+            lookupHost: async () => ({ ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } }),
+            sshExchange: host.sshExchange,
+            packageVersion: VERSION,
+            fetchImpl: async (url, init) => {
+              requests.push(url);
+              return server.fetchImpl(url, init);
+            },
+          },
+        ),
+    };
+  }
+
+  it("reads the host and the package's first bytes, and says the room the install needs", async () => {
+    const host = linuxHost();
+    const { run, server, requests, entries } = checker(host);
+    const before = entries();
+
+    const report = await run();
+
+    expect(report).toEqual({
+      schemaVersion: 1,
+      apiVersion: "dure.backend-install/v1",
+      kind: "dure.backend.install.check",
+      hostId: HOST.id,
+      release: { version: VERSION, package: DEB },
+      space: { neededBytes: 2 * INSTALLED_KIB * 1024, freeBytes: 50000000 * 1024 },
+      stopsAtLogout: false,
+      refusal: null,
+    });
+    // Nothing on the host changed, and nothing here was written.
+    expect(host.calls).toEqual(["facts"]);
+    expect(entries()).toEqual(before);
+    // Only the package's head was asked for, never the package whole.
+    expect(server.ranged).toEqual(["bytes=0-65535"]);
+    expect(requests.filter((url) => url.endsWith(".sig"))).toEqual([]);
+    expect(formatBackendInstallCheckReport(report)).toBe(
+      `Dure ${VERSION} can be installed on SSH host ${HOST.id}\n  needs 2 MB there; 48829 MB free`,
+    );
+  });
+
+  it("says the install will ask a host that ends the user's processes at logout to let the user linger, and asks nothing", async () => {
+    const host = linuxHost({ facts: factsOutput({ login: ENDS_AT_LOGOUT }) });
+    const { run } = checker(host);
+
+    const report = await run();
+
+    expect(report).toMatchObject({ stopsAtLogout: true, refusal: null });
+    expect(host.calls).toEqual(["facts"]);
+    expect(formatBackendInstallCheckReport(report).split("\n")).toEqual([
+      `Dure ${VERSION} can be installed on SSH host ${HOST.id}`,
+      "  needs 2 MB there; 48829 MB free",
+      "  that host ends this user's processes at logout: the install first asks it to let this user linger, " +
+        "which some hosts leave to an administrator (sudo loginctl enable-linger $USER)",
+    ]);
+  });
+
+  it("reads further when the control member ends past the first bytes", async () => {
+    const bytes = debPackage(bulky, { installedSizeKiB: 584 * 1024, md5sumsBytes: 100 * 1024 });
+    const { run, server } = checker(linuxHost(), { bytes });
+
+    const report = await run();
+
+    expect(report.space.neededBytes).toBe(2 * 584 * 1024 * 1024);
+    expect(server.ranged).toHaveLength(2);
+    expect(server.ranged[1]).toMatch(/^bytes=0-1\d{5}$/);
+  });
+
+  it("reads the first bytes from a server that sends the whole package", async () => {
+    const { run } = checker(linuxHost(), { ranges: false });
+    expect((await run()).refusal).toBeNull();
+  });
+
+  it("makes the install's refusals before reading the release", async () => {
+    for (const [facts, code] of [
+      [factsOutput({ system: "Darwin", machine: "arm64" }), "backend_install_host_is_mac"],
+      [factsOutput({ libc: "musl libc (x86_64)" }), "backend_install_libc_unsupported"],
+      [
+        factsOutput({ installed: json({ schemaVersion: 1, packageVersion: "0.2.90" }) }),
+        "backend_install_downgrade_refused",
+      ],
+    ]) {
+      const { run, requests } = checker(linuxHost({ facts }));
+
+      const report = await run();
+
+      expect(report.refusal?.code, code).toBe(code);
+      expect(report.space).toBeNull();
+      expect(requests).toEqual([]);
+    }
+  });
+
+  it("says how much room is missing, with the numbers, by the install's own rule", async () => {
+    const host = linuxHost({ facts: factsOutput({ freeKiB: String(INSTALLED_KIB) }) });
+    const { run } = checker(host);
+
+    const report = await run();
+
+    expect(report.space).toEqual({
+      neededBytes: 2 * INSTALLED_KIB * 1024,
+      freeBytes: INSTALLED_KIB * 1024,
+    });
+    expect(report.refusal.code).toBe("backend_install_disk_insufficient");
+    expect(report.refusal.message).toContain("installing needs 2 MB");
+    expect(formatBackendInstallCheckReport(report).split("\n")[0]).toBe(
+      `Dure ${VERSION} can't be installed on SSH host ${HOST.id}: ${report.refusal.message}`,
+    );
+  });
+
+  it("reports a package it can't read as unreadable, and a missing one as missing", async () => {
+    const unreadable = checker(linuxHost(), { bytes: Buffer.alloc(70 * 1024, 1) });
+    expect((await refusal(unreadable.run())).code).toBe("backend_install_package_unreadable");
+
+    const missing = checker(linuxHost());
+    missing.server.fetchImpl = async () => Response.json({ draft: false, assets: [] });
+    const lookup = await refusal(
+      checkSshBackendInstall(
+        { profileId: "vm-1", hostId: HOST.id },
+        {
+          environment: { DURE_HOME: scratch("dure-backend-install-check-") },
+          loadCatalog: async () => ({ profiles: [] }),
+          lookupHost: async () => ({ ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } }),
+          sshExchange: linuxHost().sshExchange,
+          packageVersion: VERSION,
+          fetchImpl: async () => Response.json({ draft: false, assets: [] }),
+        },
+      ),
+    );
+    expect(lookup.code).toBe("release_asset_missing");
+  });
+
+  it("reports a connection that drops while it reads the package as a failed download", async () => {
+    const { run, server } = checker(linuxHost());
+    const fetchImpl = server.fetchImpl;
+    server.fetchImpl = async (url, init) => {
+      if (!url.endsWith(DEB)) return fetchImpl(url, init);
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(1000));
+          controller.error(new TypeError("terminated"));
+        },
+      });
+      return new Response(body, { status: 206 });
+    };
+
+    expect((await refusal(run())).code).toBe("release_download_failed");
+  });
+
+  it("takes a range only from the bytes it asked for", async () => {
+    const { run, server } = checker(linuxHost());
+    const fetchImpl = server.fetchImpl;
+    server.fetchImpl = async (url, init) =>
+      url.endsWith(DEB)
+        ? new Response(new Uint8Array(65536), {
+            status: 206,
+            headers: { "Content-Range": "bytes 65536-131071/204800" },
+          })
+        : fetchImpl(url, init);
+
+    expect((await refusal(run())).code).toBe("release_download_failed");
+  });
+
+  it("finds the control member in a package's head the way the whole package reads", () => {
+    const bytes = debPackage(bulky, { installedSizeKiB: 4321 });
+    expect(debInstalledSizeFromHead(bytes.subarray(0, 64 * 1024))).toEqual({ sizeKiB: 4321 });
+    expect(debInstalledSizeFromHead(bytes.subarray(0, 100))).toEqual({
+      needBytes: expect.any(Number),
+    });
+    expect(() => debInstalledSizeFromHead(Buffer.from("not a package"))).toThrow(
+      "deb_archive_invalid",
+    );
+  });
+});
 
 describe("dure backend update", () => {
   const data = Buffer.from("the package's data.tar.gz");
@@ -858,6 +1205,21 @@ describe("dure backend update", () => {
       "that host runs a newer Dure release: that host has Dure 0.2.90, newer than this computer's 0.2.88",
     );
     expect(host.calls).toEqual(["facts"]);
+    expect(profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
+  it("changes nothing on a host that ends the user's processes at logout and won't let the user linger", async () => {
+    const host = linuxHost({
+      facts: factsOutput({ login: ENDS_AT_LOGOUT }),
+      lingering: () => success("Linger=no\n"),
+    });
+    const { run, profile } = updater(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_lingering_refused");
+    expect(error.message).toMatch(/then try again\. Nothing was installed$/);
+    expect(host.calls).toEqual(["facts", "lingering"]);
     expect(profile().expected.generation).toBe(OLD_GENERATION);
   });
 

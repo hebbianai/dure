@@ -1,15 +1,11 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
-import {
-  applyVersionPrune,
-  defaultDiscoveryRoots,
-  planVersionPrune,
-} from "./lib/hmux-version-gc.mjs";
+import { defaultDiscoveryRoots } from "./lib/hmux-discovery-roots.mjs";
 import { computeHmuxDevBuildId } from "./hmux-dev-build-id.mjs";
 import { HMUX_DEV_RUNTIME_INPUTS } from "./lib/hmux-dev-build-inputs.mjs";
 import { hmuxDevRuntimeStageRequired } from "./lib/dev-launch-impact.mjs";
@@ -385,8 +381,9 @@ function installPrebuiltFixture(root, tree, environment = {}) {
   const commands = path.join(root, "commands");
   const installRoot = path.join(root, "install");
   fs.mkdirSync(bare, { recursive: true });
-  execFileSync("sh", [path.resolve("scripts/install-hmux.sh")], {
+  const result = spawnSync("sh", [path.resolve("scripts/install-hmux.sh")], {
     cwd: bare,
+    encoding: "utf8",
     env: {
       HMUX_INSTALL_DIR: commands,
       HMUX_INSTALL_ROOT: installRoot,
@@ -395,33 +392,11 @@ function installPrebuiltFixture(root, tree, environment = {}) {
       PATH: `${shims}${path.delimiter}${process.env.PATH}`,
       ...environment,
     },
-    stdio: "pipe",
   });
-  return { commands, installRoot };
-}
-
-function installedVersion(installRoot, buildId, modifiedMs) {
-  const directory = path.join(installRoot, "versions", buildId);
-  fs.mkdirSync(path.join(directory, "bin"), { recursive: true });
-  fs.writeFileSync(
-    path.join(directory, "install.json"),
-    JSON.stringify({ schemaVersion: 1, buildId }),
-  );
-  const modified = new Date(modifiedMs);
-  fs.utimesSync(directory, modified, modified);
-  return directory;
-}
-
-function readyManifest(buildId, processId) {
-  return {
-    lifecycle: "ready",
-    manifest: {
-      common: {
-        host_build_version: buildId,
-        host_process: { process_id: processId, start_marker: "start" },
-      },
-    },
-  };
+  if (result.status !== 0) {
+    throw new Error(`install-hmux.sh exited ${result.status}: ${result.stderr}`);
+  }
+  return { commands, installRoot, stdout: result.stdout, stderr: result.stderr };
 }
 
 afterEach(() => {
@@ -776,6 +751,233 @@ describe("prebuilt Hmux installation", { timeout: 20_000 }, () => {
     expect(
       fs.existsSync(path.join(root, "prebuilt/x86_64-unknown-linux-musl")),
     ).toBe(false);
+  });
+});
+
+// One computer's bundled Hmux: a prebuilt tree that names its own release.
+// Each tree is packaged in its own directory so several can be installed into
+// one Host's store, as several computers do.
+function releaseTree(buildId, packageVersion, cliContents = `cli ${buildId}`) {
+  const tree = prebuiltFixture(
+    temporaryDirectory(),
+    buildId,
+    "test-target",
+    cliContents,
+    `runtime ${buildId}`,
+  );
+  const manifest = path.join(tree, "install.json");
+  fs.writeFileSync(
+    manifest,
+    fs
+      .readFileSync(manifest, "utf8")
+      .replace(/"packageVersion": "[^"]*"/, `"packageVersion": "${packageVersion}"`),
+  );
+  return tree;
+}
+
+function installRelease(host, buildId, packageVersion) {
+  return installPrebuiltFixture(host, releaseTree(buildId, packageVersion));
+}
+
+function storeLink(host, name) {
+  const link = path.join(host, "install", name);
+  return fs.lstatSync(link, { throwIfNoEntry: false })
+    ? fs.readlinkSync(link)
+    : undefined;
+}
+
+function installedBuilds(host) {
+  return fs.readdirSync(path.join(host, "install/versions")).sort();
+}
+
+describe("a Host's Hmux store shared by several computers", { timeout: 20_000 }, () => {
+  test("an older release installs beside a newer current and leaves it current", () => {
+    const host = temporaryDirectory();
+    installRelease(host, "0.2.132+newer", "0.2.132");
+    installRelease(host, "0.2.131+older", "0.2.131");
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.132+newer");
+    expect(installedBuilds(host)).toEqual(["0.2.131+older", "0.2.132+newer"]);
+    expect(
+      fs.readFileSync(
+        path.join(host, "install/versions/0.2.131+older/bin/hmux"),
+        "utf8",
+      ),
+    ).toBe("cli 0.2.131+older");
+    expect(fs.realpathSync(path.join(host, "commands/hmux"))).toBe(
+      fs.realpathSync(path.join(host, "install/versions/0.2.132+newer/bin/hmux")),
+    );
+  });
+
+  test("the same or a newer release moves current and records the one it replaced", () => {
+    const host = temporaryDirectory();
+    installRelease(host, "0.2.131+first", "0.2.131");
+    installRelease(host, "0.10.0+second", "0.10.0");
+
+    expect(storeLink(host, "current")).toBe("versions/0.10.0+second");
+    expect(storeLink(host, "previous")).toBe("versions/0.2.131+first");
+
+    installRelease(host, "0.10.0-rc.1+third", "0.10.0-rc.1");
+
+    expect(storeLink(host, "current")).toBe("versions/0.10.0-rc.1+third");
+    expect(storeLink(host, "previous")).toBe("versions/0.10.0+second");
+  });
+
+  test("a current the desktop app published is compared by its release too", () => {
+    const host = temporaryDirectory();
+    const published = path.join(host, "install/versions/0.2.140+app");
+    fs.mkdirSync(path.join(published, "bin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(published, "install.json"),
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          buildId: "0.2.140+app",
+          packageVersion: "0.2.140",
+          targetTriple: "aarch64-macos",
+          protocol: { minimum: "1.0", maximum: "1.0" },
+          activationSource: "local_bundled",
+          cliAvailable: true,
+        },
+        null,
+        2,
+      )}`,
+    );
+    fs.symlinkSync("versions/0.2.140+app", path.join(host, "install/current"));
+
+    installRelease(host, "0.2.131+ssh", "0.2.131");
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.140+app");
+  });
+
+  // `pnpm dev` stages the worktree's own build into its channel and then
+  // checks that `current` runs it, whatever release a branch switch left there.
+  test("a build from this checkout becomes current over a newer release", () => {
+    const host = temporaryDirectory();
+    installRelease(host, "99.0.0+newer", "99.0.0");
+
+    const installed = installFixture(host, "0.0.1+checkout", "cli", "runtime");
+
+    expect(fs.readlinkSync(path.join(installed.installRoot, "current"))).toBe(
+      "versions/0.0.1+checkout",
+    );
+    expect(storeLink(host, "previous")).toBe("versions/99.0.0+newer");
+  });
+
+  test("a current that names no comparable release is replaced", () => {
+    const host = temporaryDirectory();
+    fs.mkdirSync(path.join(host, "install/versions"), { recursive: true });
+    fs.symlinkSync("versions/0.9.0+gone", path.join(host, "install/current"));
+    installRelease(host, "0.2.131+repair", "0.2.131");
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.131+repair");
+
+    installRelease(host, "0.2.130+unversioned", "dev");
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.130+unversioned");
+  });
+});
+
+// A CLI that answers the installer's capability probe and records each prune
+// it is asked for: which CLI, and whether the store's lock was held.
+function pruningCli({ name = "cli", listsPrune = true, fails = false } = {}) {
+  return [
+    "#!/bin/sh",
+    'if [ "$1" = capabilities ]; then',
+    `  printf '%s\n' session_liveness_v1${listsPrune ? " installed_build_prune_v1" : ""}`,
+    "  exit 0",
+    "fi",
+    "for hmux_argument do hmux_store=$hmux_argument; done",
+    "hmux_lock=free",
+    '[ -d "$hmux_store/.mutation-lock" ] && hmux_lock=held',
+    `printf '%s: %s (%s)\n' ${name} "$*" "$hmux_lock" >>"$HOME/prune.log"`,
+    fails
+      ? 'echo "cannot read the store" >&2; exit 1'
+      : 'echo "Removed 1 unused Hmux build(s), 1 KiB: old-build; 2 kept."',
+    "",
+  ].join("\n");
+}
+
+function pruneRequests(host) {
+  const log = path.join(host, "prune.log");
+  return fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
+}
+
+describe("unused builds in a Host's Hmux store", { timeout: 20_000 }, () => {
+  test("an install prunes through current's CLI, while it holds the lock", () => {
+    const host = temporaryDirectory();
+    const tree = releaseTree("0.2.140+pruning", "0.2.140", pruningCli());
+
+    const installed = installPrebuiltFixture(host, tree);
+
+    expect(pruneRequests(host)).toBe(
+      `cli: builds prune --apply --lock-held --install-root ${fs.realpathSync(installed.installRoot)} (held)\n`,
+    );
+    expect(installed.stdout).toContain(
+      "  pruned: Removed 1 unused Hmux build(s), 1 KiB: old-build; 2 kept.\n",
+    );
+    expect(fs.existsSync(path.join(installed.installRoot, ".mutation-lock"))).toBe(
+      false,
+    );
+  });
+
+  test("an older computer's install is pruned by the newer current's rules", () => {
+    const host = temporaryDirectory();
+    installPrebuiltFixture(
+      host,
+      releaseTree("0.2.140+newer", "0.2.140", pruningCli({ name: "newer" })),
+    );
+    const installed = installPrebuiltFixture(
+      host,
+      releaseTree("0.2.139+older", "0.2.139", pruningCli({ name: "older" })),
+    );
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.140+newer");
+    const requests = pruneRequests(host).trim().split("\n");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toBe(
+      `newer: builds prune --apply --lock-held --install-root ${fs.realpathSync(installed.installRoot)} (held)`,
+    );
+  });
+
+  test("a CLI that does not list the prune removes nothing", () => {
+    const host = temporaryDirectory();
+    const tree = releaseTree(
+      "0.2.131+older-cli",
+      "0.2.131",
+      pruningCli({ listsPrune: false }),
+    );
+
+    const installed = installPrebuiltFixture(host, tree);
+
+    expect(pruneRequests(host)).toBe("");
+    expect(installed.stdout).not.toContain("pruned:");
+  });
+
+  test("a failed prune never fails the install", () => {
+    const host = temporaryDirectory();
+    const tree = releaseTree("0.2.140+failing", "0.2.140", pruningCli({ fails: true }));
+
+    const installed = installPrebuiltFixture(host, tree);
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.140+failing");
+    expect(installed.stderr).toContain(
+      "warning: pruning unused Hmux builds failed: cannot read the store",
+    );
+    expect(installed.stdout).not.toContain("pruned:");
+  });
+
+  test("every install dates the build folder it needed", () => {
+    const host = temporaryDirectory();
+    const tree = releaseTree("0.2.131+reused", "0.2.131");
+    installPrebuiltFixture(host, tree);
+    const folder = path.join(host, "install/versions/0.2.131+reused");
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(folder, twoDaysAgo, twoDaysAgo);
+
+    installPrebuiltFixture(host, tree);
+
+    expect(Date.now() - fs.statSync(folder).mtimeMs).toBeLessThan(60_000);
   });
 });
 
@@ -1282,7 +1484,7 @@ chmod 755 "$artifact_directory/hmux" "$artifact_directory/hmux-runtime"
   });
 });
 
-describe("live-reference-aware Hmux version pruning", () => {
+describe("Hmux discovery roots for scripts", () => {
   test("uses one exact root when HMUX_DISCOVERY_ROOT is explicit", () => {
     expect(
       defaultDiscoveryRoots(
@@ -1324,489 +1526,59 @@ describe("live-reference-aware Hmux version pruning", () => {
       "HMUX_DISCOVERY_ROOT, DURE_HOME, or HOME is required",
     );
   });
+});
 
-  test("prune CLI exposes bounded quotas without mutating its dry-run plan", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    installedVersion(installRoot, "current-build", 3_000);
-    const previous = installedVersion(installRoot, "previous-build", 2_000);
-    const stale = installedVersion(installRoot, "stale-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    fs.symlinkSync("versions/previous-build", path.join(installRoot, "previous"));
+// A store whose current CLI answers the capability probe and records the
+// prune it is asked for.
+function storeWithCli(cliScript) {
+  const root = temporaryDirectory();
+  const installRoot = path.join(root, "install");
+  executable(path.join(installRoot, "versions/0.2.140+fixture/bin/hmux"), cliScript);
+  fs.symlinkSync("versions/0.2.140+fixture", path.join(installRoot, "current"));
+  return { root, installRoot, log: path.join(root, "prune.log") };
+}
 
-    const output = execFileSync(
-      process.execPath,
+function runPruneScript(store, argv) {
+  return spawnSync(process.execPath, [pruneHmuxVersionsScript, ...argv], {
+    encoding: "utf8",
+    env: { HOME: store.root, HMUX_INSTALL_ROOT: store.installRoot, PATH: process.env.PATH },
+  });
+}
+
+describe("pnpm hmux:prune", () => {
+  test("hands the person's arguments to the store's current CLI and returns its status", () => {
+    const store = storeWithCli(
       [
-        pruneHmuxVersionsScript,
-        "--install-root",
-        installRoot,
-        "--discovery-root",
-        path.join(root, "missing-discovery"),
-        "--retain",
-        "0",
-        "--max-versions",
-        "1",
-        "--max-bytes",
-        String(Number.MAX_SAFE_INTEGER),
-      ],
-      {
-        encoding: "utf8",
-        env: { ...process.env, HOME: root },
-      },
-    );
-    const report = JSON.parse(output);
-
-    expect(report.mode).toBe("dry_run");
-    expect(report.discoveryRoots).toEqual([
-      path.resolve(root, "missing-discovery"),
-    ]);
-    expect(report.previousBuildId).toBe("previous-build");
-    expect(report.budgetUnmet).toBe(true);
-    expect(report.removed).toEqual([]);
-    expect(fs.existsSync(previous)).toBe(true);
-    expect(fs.existsSync(stale)).toBe(true);
-
-    const explicitOnlyReport = JSON.parse(
-      execFileSync(
-        process.execPath,
-        [
-          pruneHmuxVersionsScript,
-          "--install-root",
-          installRoot,
-          "--discovery-root",
-          path.join(root, "missing-discovery"),
-        ],
-        { encoding: "utf8", env: {} },
-      ),
-    );
-    expect(explicitOnlyReport.discoveryRoots).toEqual([
-      path.resolve(root, "missing-discovery"),
-    ]);
-  });
-
-  test("protects the rollback target named by previous", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    installedVersion(installRoot, "current-build", 3_000);
-    const previous = installedVersion(installRoot, "previous-build", 2_000);
-    const stale = installedVersion(installRoot, "stale-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    fs.symlinkSync("versions/previous-build", path.join(installRoot, "previous"));
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [],
-      retain: 0,
-    });
-
-    expect(plan.previousBuildId).toBe("previous-build");
-    expect(plan.removals).toEqual([stale]);
-    expect(plan.protectedVersions).toContainEqual(
-      expect.objectContaining({
-        buildId: "previous-build",
-        reasons: ["previous"],
-      }),
-    );
-    applyVersionPrune(plan);
-    expect(fs.existsSync(previous)).toBe(true);
-  });
-
-  test("reports a bounded, reasoned plan for an 80-version store", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    for (let index = 0; index < 80; index += 1) {
-      installedVersion(
-        installRoot,
-        `build-${String(index).padStart(2, "0")}`,
-        index + 1,
-      );
-    }
-    fs.symlinkSync("versions/build-79", path.join(installRoot, "current"));
-    fs.symlinkSync("versions/build-78", path.join(installRoot, "previous"));
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [],
-      retain: 2,
-      maxVersions: 32,
-      maxTotalBytes: 512 * 1024 * 1024,
-    });
-
-    expect(plan.installedVersions).toBe(80);
-    expect(plan.removalVersions).toBe(76);
-    expect(plan.projectedVersions).toBe(4);
-    expect(plan.projectedBytes).toBeLessThanOrEqual(plan.installedBytes);
-    expect(plan.budgetUnmet).toBe(false);
-    expect(plan.candidateSummary).toEqual({
-      healthy: 2,
-      stale: 0,
-      orphan: 78,
-      indeterminate: 0,
-    });
-    expect(plan.removalCandidates).toHaveLength(76);
-    expect(
-      plan.removalCandidates.every(
-        (candidate) => candidate.reason === "unreferenced_version",
-      ),
-    ).toBe(true);
-  });
-
-  test("retains current and live builds and removes only stale versions", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    const discoveryRoot = path.join(root, "discovery");
-    const current = installedVersion(installRoot, "current-build", 3_000);
-    const live = installedVersion(installRoot, "live-build", 2_000);
-    const stale = installedVersion(installRoot, "stale-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    fs.mkdirSync(path.join(discoveryRoot, "workspace/session"), {
-      recursive: true,
-    });
-    fs.writeFileSync(
-      path.join(discoveryRoot, "workspace/session/manifest.json"),
-      JSON.stringify(readyManifest("live-build", process.pid)),
+        "#!/bin/sh",
+        'if [ "$1" = capabilities ]; then echo installed_build_prune_v1; exit 0; fi',
+        'printf \'%s\\n\' "$*" >"$HOME/prune.log"',
+        "exit 3",
+        "",
+      ].join("\n"),
     );
 
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [discoveryRoot],
-      retain: 0,
-    });
+    const result = runPruneScript(store, ["--retain", "0", "--apply"]);
 
-    expect(plan.removals).toEqual([stale]);
-    expect(plan.retainedBuildIds).toEqual(["current-build", "live-build"]);
-    applyVersionPrune(plan);
-    expect(fs.existsSync(stale)).toBe(false);
-    expect(fs.existsSync(current)).toBe(true);
-    expect(fs.existsSync(live)).toBe(true);
-  });
-
-  test("retains a process-live build even when the control plane reports stale transport", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    const discoveryRoot = path.join(root, "discovery");
-    installedVersion(installRoot, "current-build", 2_000);
-    const staleTransportBuild = installedVersion(
-      installRoot,
-      "stale-transport-build",
-      1_000,
-    );
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    fs.mkdirSync(discoveryRoot, { recursive: true });
-    const manifest = readyManifest("stale-transport-build", process.pid);
-    manifest.control_plane_health = "stale_transport";
-    fs.writeFileSync(
-      path.join(discoveryRoot, "manifest.json"),
-      JSON.stringify(manifest),
-    );
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [discoveryRoot],
-      retain: 0,
-    });
-
-    expect(plan.liveBuildIds).toEqual(["stale-transport-build"]);
-    expect(plan.removals).not.toContain(staleTransportBuild);
-  });
-
-  test("retains a durable Ready build after its recorded Host process exits", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    const discoveryRoot = path.join(root, "discovery");
-    installedVersion(installRoot, "current-build", 2_000);
-    const rebootRecoveryBuild = installedVersion(
-      installRoot,
-      "reboot-recovery-build",
-      1_000,
-    );
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    fs.mkdirSync(discoveryRoot, { recursive: true });
-    fs.writeFileSync(
-      path.join(discoveryRoot, "manifest.json"),
-      JSON.stringify(readyManifest("reboot-recovery-build", 123)),
-    );
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [discoveryRoot],
-      retain: 0,
-      isProcessLive: () => false,
-    });
-
-    expect(plan.liveBuildIds).toEqual(["reboot-recovery-build"]);
-    expect(plan.removals).not.toContain(rebootRecoveryBuild);
-    expect(plan.protectedVersions).toContainEqual(
-      expect.objectContaining({
-        buildId: "reboot-recovery-build",
-        reasons: ["durable_ready_receipt"],
-      }),
-    );
-    expect(plan.candidateSummary).toEqual({
-      healthy: 1,
-      stale: 1,
-      orphan: 0,
-      indeterminate: 0,
-    });
-  });
-
-  test("protects but does not call an unobservable process healthy", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    const discoveryRoot = path.join(root, "discovery");
-    installedVersion(installRoot, "current-build", 2_000);
-    const unknown = installedVersion(installRoot, "unknown-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    fs.mkdirSync(discoveryRoot, { recursive: true });
-    fs.writeFileSync(
-      path.join(discoveryRoot, "manifest.json"),
-      JSON.stringify(readyManifest("unknown-build", undefined)),
-    );
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [discoveryRoot],
-      retain: 0,
-    });
-
-    expect(plan.removals).not.toContain(unknown);
-    expect(plan.candidateSummary).toEqual({
-      healthy: 1,
-      stale: 0,
-      orphan: 0,
-      indeterminate: 1,
-    });
-    expect(plan.protectedVersions).toContainEqual(
-      expect.objectContaining({
-        buildId: "unknown-build",
-        reasons: [
-          "durable_ready_receipt",
-          "process_liveness_indeterminate",
-        ],
-      }),
+    expect(result.status).toBe(3);
+    expect(fs.readFileSync(store.log, "utf8")).toBe(
+      `builds prune --install-root ${store.installRoot} --retain 0 --apply\n`,
     );
   });
 
-  test("fails closed when a live manifest cannot identify a safe build", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    const discoveryRoot = path.join(root, "discovery");
-    installedVersion(installRoot, "current-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    fs.mkdirSync(discoveryRoot, { recursive: true });
-    fs.writeFileSync(
-      path.join(discoveryRoot, "manifest.json"),
-      JSON.stringify(readyManifest("../unsafe", 123)),
+  test("refuses a current CLI that cannot prune instead of pruning by other rules", () => {
+    const store = storeWithCli(
+      [
+        "#!/bin/sh",
+        'if [ "$1" = capabilities ]; then echo session_liveness_v1; exit 0; fi',
+        'echo called >"$HOME/prune.log"',
+        "",
+      ].join("\n"),
     );
 
-    expect(() =>
-      planVersionPrune({
-        installRoot,
-        discoveryRoots: [discoveryRoot],
-        retain: 0,
-        isProcessLive: () => true,
-      }),
-    ).toThrow(/unsafe build id/);
-  });
+    const result = runPruneScript(store, []);
 
-  test("fails closed for missing or forward-version manifest lifecycle", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    const discoveryRoot = path.join(root, "discovery");
-    installedVersion(installRoot, "current-build", 2_000);
-    installedVersion(installRoot, "future-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    fs.mkdirSync(discoveryRoot, { recursive: true });
-    const manifestPath = path.join(discoveryRoot, "manifest.json");
-    const manifest = readyManifest("future-build", 123);
-    delete manifest.lifecycle;
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
-
-    const plan = () =>
-      planVersionPrune({
-        installRoot,
-        discoveryRoots: [discoveryRoot],
-        retain: 0,
-        isProcessLive: () => false,
-      });
-
-    expect(plan).toThrow(/manifest lifecycle/);
-    manifest.lifecycle = "paused_v2";
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
-    expect(plan).toThrow(/manifest lifecycle/);
-  });
-
-  test("rechecks live references immediately before deletion", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    const discoveryRoot = path.join(root, "discovery");
-    installedVersion(installRoot, "current-build", 2_000);
-    const candidate = installedVersion(installRoot, "newly-live", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [discoveryRoot],
-      retain: 0,
-    });
-    expect(plan.removals).toEqual([candidate]);
-
-    fs.mkdirSync(discoveryRoot, { recursive: true });
-    fs.writeFileSync(
-      path.join(discoveryRoot, "manifest.json"),
-      JSON.stringify(readyManifest("newly-live", process.pid)),
-    );
-
-    expect(() => applyVersionPrune(plan)).toThrow(/live Hmux version/);
-    expect(fs.existsSync(candidate)).toBe(true);
-  });
-
-  test("rechecks durable Ready references immediately before deletion", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    const discoveryRoot = path.join(root, "discovery");
-    installedVersion(installRoot, "current-build", 2_000);
-    const candidate = installedVersion(installRoot, "reboot-recovery", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [discoveryRoot],
-      retain: 0,
-      isProcessLive: () => false,
-    });
-    expect(plan.removals).toEqual([candidate]);
-
-    fs.mkdirSync(discoveryRoot, { recursive: true });
-    fs.writeFileSync(
-      path.join(discoveryRoot, "manifest.json"),
-      JSON.stringify(readyManifest("reboot-recovery", 123)),
-    );
-
-    expect(() => applyVersionPrune(plan, () => false)).toThrow(
-      /live Hmux version/,
-    );
-    expect(fs.existsSync(candidate)).toBe(true);
-  });
-
-  test("rechecks a newly published previous target immediately before deletion", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    installedVersion(installRoot, "current-build", 2_000);
-    const candidate = installedVersion(installRoot, "rollback-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [],
-      retain: 0,
-    });
-    expect(plan.removals).toEqual([candidate]);
-
-    fs.symlinkSync("versions/rollback-build", path.join(installRoot, "previous"));
-
-    expect(() => applyVersionPrune(plan)).toThrow(/live Hmux version/);
-    expect(fs.existsSync(candidate)).toBe(true);
-  });
-
-  test("reports when protected state alone cannot satisfy the configured quota", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    installedVersion(installRoot, "current-build", 2_000);
-    installedVersion(installRoot, "previous-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    fs.symlinkSync("versions/previous-build", path.join(installRoot, "previous"));
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [],
-      retain: 0,
-      maxVersions: 1,
-      maxTotalBytes: Number.MAX_SAFE_INTEGER,
-    });
-
-    expect(plan.removals).toEqual([]);
-    expect(plan.projectedVersions).toBe(2);
-    expect(plan.budgetUnmet).toBe(true);
-  });
-
-  test("quota caps best-effort retention without removing mandatory protection", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    installedVersion(installRoot, "current-build", 4_000);
-    installedVersion(installRoot, "newest-orphan", 3_000);
-    installedVersion(installRoot, "middle-orphan", 2_000);
-    installedVersion(installRoot, "oldest-orphan", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [],
-      retain: 3,
-      maxVersions: 2,
-      maxTotalBytes: Number.MAX_SAFE_INTEGER,
-    });
-
-    expect(plan.retainedBuildIds).toEqual(["current-build", "newest-orphan"]);
-    expect(plan.projectedVersions).toBe(2);
-    expect(plan.budgetUnmet).toBe(false);
-  });
-
-  test("refuses an unknown lifecycle discovered immediately before deletion", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    const discoveryRoot = path.join(root, "discovery");
-    installedVersion(installRoot, "current-build", 2_000);
-    const candidate = installedVersion(installRoot, "future-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [discoveryRoot],
-      retain: 0,
-      isProcessLive: () => false,
-    });
-    expect(plan.removals).toEqual([candidate]);
-
-    fs.mkdirSync(discoveryRoot, { recursive: true });
-    const manifest = readyManifest("future-build", 123);
-    manifest.lifecycle = "paused_v2";
-    fs.writeFileSync(
-      path.join(discoveryRoot, "manifest.json"),
-      JSON.stringify(manifest),
-    );
-
-    expect(() => applyVersionPrune(plan, () => false)).toThrow(
-      /manifest lifecycle/,
-    );
-    expect(fs.existsSync(candidate)).toBe(true);
-  });
-
-  test("does nothing when no versions are installed", () => {
-    const root = temporaryDirectory();
-    const plan = planVersionPrune({
-      installRoot: path.join(root, "install"),
-      discoveryRoots: [],
-      retain: 0,
-    });
-
-    expect(applyVersionPrune(plan)).toEqual([]);
-  });
-
-  test("refuses to race another install or prune mutation", () => {
-    const root = temporaryDirectory();
-    const installRoot = path.join(root, "install");
-    installedVersion(installRoot, "current-build", 2_000);
-    const candidate = installedVersion(installRoot, "stale-build", 1_000);
-    fs.symlinkSync("versions/current-build", path.join(installRoot, "current"));
-    const plan = planVersionPrune({
-      installRoot,
-      discoveryRoots: [],
-      retain: 0,
-    });
-    fs.mkdirSync(path.join(installRoot, ".mutation-lock"));
-
-    expect(() => applyVersionPrune(plan)).toThrow(/mutation-lock/);
-    expect(fs.existsSync(candidate)).toBe(true);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("cannot prune builds");
+    expect(fs.existsSync(store.log)).toBe(false);
   });
 });

@@ -561,6 +561,7 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
             arguments: vec!["DURE_APP_CHANNEL".into()],
         },
         resume_arguments: Some(vec!["DURE_APP_CHANNEL".into()]),
+        first_run_prompts: Vec::new(),
     };
     super::launch::bind_session_channel(&Channel, &mut plan).unwrap();
     dure_app::WorkflowSessionLaunchRequestV1 {
@@ -577,6 +578,7 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
         initial_prompt: Some("test".into()),
         working_directory: "/tmp".into(),
         prelaunch_command: None,
+        first_run_prompts: Vec::new(),
     }
     .validate()
     .expect("channel binding must fit the existing runtime launch contract");
@@ -982,7 +984,8 @@ fn only_a_moved_claude_conversation_launches_without_the_account_question() {
 
 /// A launch feature joins the launch's one settings document beside the
 /// managed hooks and a moved conversation's answer, in the launch and in the
-/// recipe that restarts it. With it off nothing is added.
+/// recipe that restarts it, and the plan names its one-time question. With it
+/// off nothing is added.
 #[test]
 fn claude_code_mode_joins_the_one_settings_document_of_launch_and_resume() {
     let root = tempfile::tempdir().unwrap();
@@ -1039,6 +1042,11 @@ fn claude_code_mode_joins_the_one_settings_document_of_launch_and_resume() {
                 std::slice::from_ref(&expected)
             );
         }
+        // The plan names Code Mode's one-time question for the Host.
+        assert_eq!(
+            session.first_run_prompts,
+            features.iter().cloned().collect::<Vec<_>>()
+        );
     }
 }
 

@@ -12,6 +12,9 @@ mod build_upgrade;
 #[cfg(target_os = "linux")]
 #[path = "default_checkpoint/client_link_ssh.rs"]
 mod client_link_ssh;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/environment_doctor.rs"]
+mod environment_doctor;
 #[path = "default_checkpoint/launch_features.rs"]
 mod launch_features;
 #[path = "default_checkpoint/launch_umask.rs"]

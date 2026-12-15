@@ -1,0 +1,240 @@
+//! The Host's own wait for a first-run question the runtime expects from
+//! provider state, such as Claude Code's one-time Code Mode question.
+use super::super::first_run_prompt::FIRST_RUN_PROMPT_GRACE;
+use super::*;
+use crate::local_protocol::AgentInputReason;
+
+/// A Host whose runtime expects a first-run question, with its agent started
+/// as process inspection sees it, and the time it started.
+fn expecting_provider() -> (TerminalReplay, Instant) {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay.expect_first_run_prompt(Instant::now());
+    let started = Instant::now();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    (replay, started)
+}
+
+fn idle_report() -> AgentStateReportObservation {
+    state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    )
+}
+
+fn published(replay: &TerminalReplay) -> (AgentRuntimeAttention, Option<AgentInputReason>) {
+    let state = replay.agent_runtime_state().unwrap();
+    (state.attention, state.input_reason)
+}
+
+const RAISED: (AgentRuntimeAttention, Option<AgentInputReason>) = (
+    AgentRuntimeAttention::InputRequired,
+    Some(AgentInputReason::FirstRunPrompt),
+);
+const PLAIN: (AgentRuntimeAttention, Option<AgentInputReason>) =
+    (AgentRuntimeAttention::None, None);
+
+/// A silent provider is behind the question once its grace is up, and not
+/// before; its session start, however late, ends the wait.
+#[test]
+fn a_silent_provider_is_raised_after_its_grace_and_a_late_session_start_ends_it() {
+    let (mut replay, started) = expecting_provider();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE - Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(published(&replay), PLAIN, "not before the grace");
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(published(&replay), RAISED);
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().source,
+        AgentRuntimeStateSource::ProcessLifecycle,
+        "the Host's own wait is published over what it observed"
+    );
+
+    replay
+        .apply_agent_state_report_at(idle_report(), started + Duration::from_secs(45))
+        .unwrap();
+    assert_eq!(published(&replay), PLAIN);
+    replay
+        .expire_agent_runtime_state(started + Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(published(&replay), PLAIN, "it never comes back");
+}
+
+/// The program reports its status only once its prompt is up: the first
+/// status at rest ends the wait at once.
+#[test]
+fn the_programs_status_at_rest_ends_the_wait() {
+    let (mut replay, started) = expecting_provider();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(published(&replay), RAISED);
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+        .unwrap();
+    assert_eq!(published(&replay), PLAIN);
+}
+
+/// Claude Code 2.1.347 asks about the folder first and reports that dialog
+/// `blocked`; once it is answered it clears its status and shows the Code
+/// Mode question without a word. The dialog is the wait while it is open,
+/// and the Code Mode question is raised after it.
+#[test]
+fn a_dialog_the_program_reports_first_sets_the_wait_aside_until_it_closes() {
+    let (mut replay, started) = expecting_provider();
+    replay
+        .ingest_output(
+            b"\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07",
+        )
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(
+        published(&replay),
+        (
+            AgentRuntimeAttention::InputRequired,
+            Some(AgentInputReason::TerminalDialog)
+        ),
+        "the program's own dialog is the wait"
+    );
+
+    // The person trusts the folder; the program clears its status.
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE * 2)
+        .unwrap();
+    assert_eq!(published(&replay), RAISED, "now the Code Mode question");
+}
+
+/// A provider that speaks within the grace showed no question, and the Host
+/// raises nothing: neither on a report nor on a program status.
+#[test]
+fn a_provider_that_speaks_first_is_never_raised() {
+    for spoke_by in ["provider report", "program status"] {
+        let (mut replay, started) = expecting_provider();
+        if spoke_by == "provider report" {
+            replay
+                .apply_agent_state_report_at(idle_report(), started)
+                .unwrap();
+        } else {
+            replay
+                .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+                .unwrap();
+        }
+        replay
+            .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE * 3)
+            .unwrap();
+        assert_eq!(published(&replay), PLAIN, "{spoke_by}");
+    }
+
+    // A runtime that expects the question only after the provider spoke
+    // expects nothing.
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let started = Instant::now();
+    replay
+        .apply_agent_state_report_at(idle_report(), started)
+        .unwrap();
+    replay.expect_first_run_prompt(started);
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE * 3)
+        .unwrap();
+    assert_eq!(published(&replay), PLAIN);
+}
+
+/// The person's keys alone end nothing, as they may answer another
+/// question; the provider's own ordered reports after the answer end the
+/// wait and land as usual: its session start and the turn its brief starts.
+#[test]
+fn the_providers_report_after_the_persons_answer_ends_the_wait() {
+    let (mut replay, started) = expecting_provider();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(published(&replay), RAISED);
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+
+    let sequenced = |mut report: AgentStateReportObservation, sequence, work_id: Option<&str>| {
+        report.causality = Some(crate::local_protocol::AgentStateReportCausality {
+            sequence,
+            work_id: work_id.map(str::to_string),
+        });
+        report
+    };
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(sequenced(idle_report(), 1, None), now)
+        .unwrap();
+    assert_ne!(
+        replay.agent_runtime_state().unwrap().input_reason,
+        Some(AgentInputReason::FirstRunPrompt),
+        "the session start ends it"
+    );
+    replay
+        .apply_agent_state_report_at(
+            sequenced(
+                state_report(
+                    AgentRuntimeActivity::Working,
+                    AgentRuntimeAttention::None,
+                    false,
+                ),
+                2,
+                Some("prompt-0001"),
+            ),
+            now,
+        )
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(state.activity, AgentRuntimeActivity::Working);
+    assert_eq!(state.attention, AgentRuntimeAttention::None);
+    assert_eq!(state.source, AgentRuntimeStateSource::ProviderEvent);
+}
+
+/// A fresh brief its sender left with the Host waits through the wait: the
+/// person's answer is theirs, and the provider's start report after it admits
+/// the brief, which Claude then takes as its first prompt.
+#[test]
+fn a_fresh_brief_waits_through_the_question_until_the_provider_starts() {
+    let fresh = fresh_agent_prompt_target();
+    let (mut replay, started) = expecting_provider();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(published(&replay), RAISED);
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending
+    );
+
+    // The person answers the question.
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending,
+        "the answer is no prompt of the brief's"
+    );
+
+    replay
+        .apply_agent_state_report_at(idle_report(), started + Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(published(&replay), PLAIN);
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Eligible
+    );
+}

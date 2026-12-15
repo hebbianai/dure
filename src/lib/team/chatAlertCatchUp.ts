@@ -1,7 +1,8 @@
 // The catch-up after the app was closed or a watch gap (#1631): what came
-// while this app was not watching and still waits for the person. Where to
-// read for it follows this computer's marks (`chatAlertMarks.ts`) and the
-// person's read position; what alerts follows the live rule.
+// while this app was not watching and still waits for the person, in a
+// thread too (#1938). Where to read for it follows this computer's marks
+// (`chatAlertMarks.ts`) and the person's read position; what alerts
+// follows the live rule.
 import {
 	type ChatAlertCandidate,
 	listedAlert,
@@ -11,8 +12,10 @@ import type { AlertMarks, KeptAlertMarks } from "@/lib/team/chatAlertMarks";
 import type {
 	TeamAnswer,
 	TeamQuery,
+	TeamRange,
 	TeamRefused,
 } from "@/lib/team/client/contract";
+import { notServed } from "@/lib/team/client/reads";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
 import type {
@@ -25,8 +28,12 @@ import { unreadForPerson } from "@/lib/team/teamUnread";
 /** The most conversations one catch-up reads; the rest are counted from
  * the list. */
 export const MAX_CAUGHT_UP = 20;
-/** The newest messages a catch-up reads in one conversation. */
+/** The messages a catch-up reads in one page of a conversation, replies
+ * among them. */
 export const CAUGHT_UP_PAGE = 50;
+/** The most pages a catch-up reads in one conversation, back from its
+ * newest message toward the mark: what came before them is not read. */
+export const CAUGHT_UP_PAGES = 4;
 /** How soon a window not sending alerts asks again, as it may become the
  * one that does (its main window closed), and how soon a conversation a
  * catch-up could not read is tried again. */
@@ -92,6 +99,58 @@ export function caughtUpAlerts(
 	return messages.flatMap((message) =>
 		message.seq > after ? (listedAlert(message, state, nowMs) ?? []) : [],
 	);
+}
+
+/** The reads of a conversation's messages, the fullest first: with their
+ * replies, then its top level only, as a host older than the first serves
+ * it. */
+const CAUGHT_UP_READS = ["messages", "timeline"] as const;
+
+/** How one catch-up reads what came in a conversation past `after`: by the
+ * fullest read the workspace's host serves, from the newest message back,
+ * a page at a time, until a page reaches `after` or `CAUGHT_UP_PAGES` were
+ * read. A host that refuses a read as not served is asked the next, for
+ * the rest of the catch-up too. Anything but a page of messages ends the
+ * reading, and is the answer. */
+function caughtUpReader(
+	ports: Pick<CatchUpPorts, "query">,
+	organization: OrganizationId,
+) {
+	let at = 0;
+	const ask = async (conversation: ConversationId, range: TeamRange) => {
+		for (;;) {
+			const answer = await ports
+				.query(organization, {
+					read: CAUGHT_UP_READS[at],
+					conversation,
+					range,
+					limit: CAUGHT_UP_PAGE,
+				})
+				.catch(() => undefined);
+			if (at === CAUGHT_UP_READS.length - 1 || !notServed(answer))
+				return answer;
+			at += 1;
+		}
+	};
+	return async (conversation: ConversationId, after: number) => {
+		const messages: TeamMessage[] = [];
+		let range: TeamRange = "latest";
+		for (let pages = 1; ; pages += 1) {
+			const answer = await ask(conversation, range);
+			if (!answer || "refused" in answer || answer.answer !== "messages")
+				return answer;
+			messages.unshift(...answer.messages);
+			const lowest = answer.messages[0]?.seq;
+			if (
+				!answer.more ||
+				lowest === undefined ||
+				lowest <= after + 1 ||
+				pages === CAUGHT_UP_PAGES
+			)
+				return { ...answer, messages };
+			range = { before: lowest };
+		}
+	};
 }
 
 export interface CatchUpPorts {
@@ -173,6 +232,7 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 		const marksOnly = ports.marksFirst === true && !marked.has(organization);
 		marked.add(organization);
 		if (stored !== undefined && ports.wanted() && !marksOnly) {
+			const caughtUp = caughtUpReader(ports, organization);
 			const alerted = new Set(
 				stored.alerted.map(({ conversation, seq }) =>
 					JSON.stringify([conversation, seq]),
@@ -184,14 +244,7 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 			const plan = catchUpPlan(state, marks, now());
 			rest = plan.rest;
 			for (const { conversation, after } of plan.reads) {
-				const answer = await ports
-					.query(organization, {
-						read: "timeline",
-						conversation,
-						range: "latest",
-						limit: CAUGHT_UP_PAGE,
-					})
-					.catch(() => undefined);
+				const answer = await caughtUp(conversation, after);
 				if (stopped || interrupted.has(organization)) return;
 				if (!answer || "refused" in answer || answer.answer !== "messages") {
 					// Not read: held here until a catch-up reads it.

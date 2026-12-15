@@ -18,7 +18,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
   HOST_INSTALL_SCRIPT,
+  HOST_LINGERING_SCRIPT,
   hostInstallCommand,
+  hostLingering,
   hostReadinessScript,
   hostRollbackScript,
   assessHost,
@@ -27,10 +29,11 @@ import {
   hostText,
   installedBuild,
   parseHostFacts,
-  spaceRefusal,
+  installSpace,
   stepRefusal,
   stepRollsBack,
 } from "../cli/lib/backend-install-host.mjs";
+import { stopsAtLogout } from "../cli/lib/host-lingering.mjs";
 import { LINUX_DEB_DURE_CLI_PAYLOAD } from "../cli/lib/release-assets.mjs";
 
 const VERSION = "0.2.88";
@@ -71,6 +74,9 @@ describe("what the host says about itself", () => {
   it("passes through any login shell as one single-quoted argument", () => {
     expect(HOST_INSTALL_SCRIPT).not.toMatch(/['\\\n]/);
     expect(hostInstallCommand(RUN)).toBe(`/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN}`);
+    expect(hostInstallCommand(RUN, { allowDowngrade: true })).toBe(
+      `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN} allow-downgrade`,
+    );
     for (const made of [hostInstallCommand, hostRollbackScript, hostReadinessScript]) {
       expect(() => made("$(reboot)")).toThrow("backend_install_run_invalid");
     }
@@ -95,6 +101,7 @@ describe("what the host says about itself", () => {
         installedVersion: null,
         runningVersion: null,
         freeKiB: 50000000,
+        stopsAtLogout: false,
       });
     }
     expect(assessHost(linux({ libc: "glibc 2.33" }), { packageVersion: VERSION }).refusal).toEqual({
@@ -138,10 +145,39 @@ describe("what the host says about itself", () => {
     );
   });
 
+  it("says what an SSH login starts stops when it ends only where logind ends it and the user does not linger", () => {
+    const login = (facts) => ({
+      loginUser: "dure",
+      KillUserProcesses: "yes",
+      KillOnlyUsers: "",
+      KillExcludeUsers: "",
+      Linger: "no",
+      ...facts,
+    });
+
+    expect(stopsAtLogout(login())).toBe(true);
+    expect(stopsAtLogout(login({ Linger: "yes" }))).toBe(false);
+    expect(stopsAtLogout(login({ KillUserProcesses: "no" }))).toBe(false);
+    // A command outside a logind login states nothing, and nothing ends it.
+    expect(stopsAtLogout({})).toBe(false);
+    expect(stopsAtLogout(login({ loginUser: undefined }))).toBe(false);
+    // logind's own rules: excluded users first (root while none is named),
+    // then the users named for it, then KillUserProcesses.
+    expect(stopsAtLogout(login({ KillExcludeUsers: "root dure" }))).toBe(false);
+    expect(stopsAtLogout(login({ loginUser: "root" }))).toBe(false);
+    expect(stopsAtLogout(login({ loginUser: "root", KillExcludeUsers: "nobody" }))).toBe(true);
+    expect(stopsAtLogout(login({ KillOnlyUsers: "alice bob" }))).toBe(false);
+    expect(stopsAtLogout(login({ KillUserProcesses: "no", KillOnlyUsers: "alice dure" }))).toBe(true);
+    expect(assessHost(linux(login()), { packageVersion: VERSION }).stopsAtLogout).toBe(true);
+  });
+
   it("asks for twice the package's installed size", () => {
-    expect(spaceRefusal(2048, 1024)).toBeNull();
-    expect(spaceRefusal(2047, 1024)).toMatchObject({ code: "backend_install_disk_insufficient" });
-    expect(spaceRefusal(null, 1024).detail).toBe("the host did not report the free space in its home");
+    expect(installSpace(2048, 1024)).toEqual({ neededKiB: 2048, refusal: null });
+    expect(installSpace(2047, 1024)).toMatchObject({
+      neededKiB: 2048,
+      refusal: { code: "backend_install_disk_insufficient" },
+    });
+    expect(installSpace(null, 1024).refusal.detail).toBe("the host did not report the free space in its home");
   });
 
   it("keeps lines but drops every other control character", () => {
@@ -171,6 +207,7 @@ cat > "$root/launcher/dure.mjs" <<'EOF'
 case "$1 $2" in
   "backend activate")
     echo "\${DURE_TEST_LOGIN_VARIABLE:-unset}" > "$HOME/activate-login-variable"
+    echo "$*" >> "$HOME/activate-arguments"
     echo x >> "$HOME/activate-tries"
     if [ -f "$HOME/activate-fails" ]; then echo "local_backend_root_unsafe"; exit 1; fi
     if [ "$(wc -l < "$HOME/activate-tries")" -le "$(cat "$HOME/activate-recovering" 2>/dev/null || echo 0)" ]; then
@@ -221,9 +258,9 @@ function homeWithOldInstall(home) {
  * own. The home keeps the state: `lingering`, which `loginctl` creates only
  * when `allowLingering`, and `service-active`, which the service leaves when
  * its condition held and its command worked. `system: "offline"` is a host that
- * did not boot with systemd.
+ * did not boot with systemd; `killUserProcesses` is logind's setting.
  */
-function fakeSystemd(home, { system, allowLingering }) {
+function fakeSystemd(home, { system, allowLingering, killUserProcesses }) {
   const bin = join(home, "bin");
   mkdirSync(bin);
   const units = "$HOME/.config/systemd/user";
@@ -256,6 +293,7 @@ esac
 case "$1" in
   enable-linger) ${allowLingering ? ': > "$HOME/lingering"' : 'echo "Could not enable linger: Access denied" >&2; exit 1'} ;;
   show-user) if [ -f "$HOME/lingering" ]; then echo Linger=yes; else echo Linger=no; fi ;;
+  show-session) printf 'KillOnlyUsers=\nKillExcludeUsers=\nKillUserProcesses=%s\n' ${killUserProcesses} ;;
   *) echo "unexpected loginctl $*" >&2; exit 64 ;;
 esac
 `,
@@ -264,22 +302,95 @@ esac
 }
 
 /** An empty home on a host with systemd, as `fakeSystemd` takes it. */
-function hostHome(root, { system = "running", allowLingering = true } = {}) {
+function hostHome(root, { system = "running", allowLingering = true, killUserProcesses = "no" } = {}) {
   const home = join(root, "home");
   mkdirSync(home);
-  fakeSystemd(home, { system, allowLingering });
+  fakeSystemd(home, { system, allowLingering, killUserProcesses });
   if (!HAS_FLOCK) writeFileSync(join(home, "bin", "flock"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   return home;
 }
 
-/** `script` as the install's `/bin/sh -c`, with this run's token, or the
- * input as a script on stdin. */
-function hostShell(home, script, input, run = RUN) {
-  return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script, "dure-backend-install", run], {
+/** `script` as the install's `/bin/sh -c`, with this run's token and what
+ * else its command passes, or the input as a script on stdin. */
+function hostShell(home, script, input, run = RUN, passed = []) {
+  return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script, "dure-backend-install", run, ...passed], {
     input,
-    env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, SHELL: "/bin/sh" },
+    env: hostEnvironment(home),
   });
 }
+
+function hostEnvironment(home) {
+  return { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, SHELL: "/bin/sh" };
+}
+
+describe("a host that ends a user's processes at logout", () => {
+  /** What the facts say about the login of an SSH command that logind
+   * registered as session 7. */
+  function loginFacts(home) {
+    const result = spawnSync("/bin/sh", ["-s"], {
+      input: HOST_FACTS_SCRIPT,
+      env: { ...hostEnvironment(home), XDG_SESSION_ID: "7" },
+    });
+    expect(result.status).toBe(0);
+    return parseHostFacts(result.stdout);
+  }
+
+  it("is read from logind within a login, without writing anything", () => {
+    const home = hostHome(scratch("dure-backend-install-logout-"), { killUserProcesses: "yes" });
+
+    const facts = loginFacts(home);
+
+    expect(facts).toMatchObject({
+      loginUser: spawnSync("id", ["-un"]).stdout.toString().trim(),
+      KillUserProcesses: "yes",
+      KillOnlyUsers: "",
+      KillExcludeUsers: "",
+      Linger: "no",
+    });
+    expect(stopsAtLogout(facts)).toBe(facts.loginUser !== "root");
+    expect(readdirSync(home)).toEqual(["bin"]);
+  });
+
+  it("still reads the host when loginctl can't say whether the user lingers", () => {
+    const home = hostHome(scratch("dure-backend-install-logout-"), { killUserProcesses: "yes" });
+    writeFileSync(
+      join(home, "bin", "loginctl"),
+      `#!/bin/sh
+case "$1" in
+  show-session) printf 'KillOnlyUsers=\\nKillExcludeUsers=\\nKillUserProcesses=yes\\n' ;;
+  *) echo "Failed to get user: Connection timed out" >&2; exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+
+    const facts = loginFacts(home);
+
+    expect(facts.Linger).toBeUndefined();
+    expect(facts.KillUserProcesses).toBe("yes");
+  });
+
+  it("lets the user linger when it allows that, and says what it answered when it does not", () => {
+    const allowing = hostHome(scratch("dure-backend-install-logout-"), { killUserProcesses: "yes" });
+    const refusing = hostHome(scratch("dure-backend-install-logout-"), {
+      killUserProcesses: "yes",
+      allowLingering: false,
+    });
+
+    const allowed = hostShell(allowing, undefined, HOST_LINGERING_SCRIPT);
+    const refused = hostShell(refusing, undefined, HOST_LINGERING_SCRIPT);
+
+    expect(allowed.status).toBe(0);
+    expect(hostLingering(allowed.stdout)).toEqual({ lingers: true, said: null });
+    expect(existsSync(join(allowing, "lingering"))).toBe(true);
+    expect(stopsAtLogout(loginFacts(allowing))).toBe(false);
+    expect(refused.status).toBe(0);
+    expect(hostLingering(refused.stdout)).toEqual({
+      lingers: false,
+      said: "Could not enable linger: Access denied",
+    });
+  });
+});
 
 describe("the host scripts under a real shell", () => {
   it("installs and activates the payload, then reports what is not ready yet", () => {
@@ -300,6 +411,18 @@ describe("the host scripts under a real shell", () => {
     expect(hostReadiness(hostSteps(readiness.stdout).steps)).toEqual([
       { id: "dure-skills", label: "Dure skills", state: null, fixCommand: "dure skills install --global", guidance: null },
     ]);
+  });
+
+  it("lets the activation replace a newer release only in a run allowed to downgrade", () => {
+    const activation = (passed) => {
+      const home = hostHome(scratch("dure-backend-install-sh-"));
+      const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(join(home, "..")), RUN, passed);
+      expect(installed.status, installed.stderr.toString()).toBe(0);
+      return readFileSync(join(home, "activate-arguments"), "utf8");
+    };
+
+    expect(activation([])).toBe("backend activate --json\n");
+    expect(activation(["allow-downgrade"])).toBe("backend activate --json --allow-downgrade\n");
   });
 
   it("puts back a source-built install's commands when activation fails", () => {

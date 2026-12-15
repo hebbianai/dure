@@ -537,6 +537,24 @@ describe("launchDiscoveredRemoteConversationPane", () => {
 		},
 	);
 
+	it("opens a Chat agent on the Host; its backend, not a terminal, runs it", async () => {
+		const chat: Agent = {
+			...remoteAgent({ id: "chat" }),
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "build",
+				interactionSessionId: "interaction-1",
+			},
+		};
+		useStore.setState({ projects: [remoteProject], agents: [chat] });
+
+		await expect(launch()).resolves.toEqual(chat);
+		expect(mocks.ensureRemoteRuntime).not.toHaveBeenCalled();
+		expect(mocks.openAgentPanel).toHaveBeenCalledWith("desktop-active", chat);
+	});
+
 	it("does not let the same conversation id on another host claim this launch", async () => {
 		const otherProject: Project = {
 			...remoteProject,

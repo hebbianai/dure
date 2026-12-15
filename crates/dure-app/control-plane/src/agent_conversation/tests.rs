@@ -223,7 +223,10 @@ async fn fake_provider_conformance_commits_before_effect_and_never_replays_a_pro
     };
     let service = AgentConversationService::new(Arc::clone(&store));
     let mut subscription = service.subscribe();
-    let receipt = service.start_turn(&provider, &intent()).await.unwrap();
+    let receipt = service
+        .start_turn(&provider, &intent(), None)
+        .await
+        .unwrap();
     assert_eq!(receipt.state, AgentTurnEffectStateV1::Accepted);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     let notification = subscription.recv().await.unwrap();
@@ -232,7 +235,7 @@ async fn fake_provider_conformance_commits_before_effect_and_never_replays_a_pro
     let mut retried_intent = intent();
     retried_intent.requested_at_ms = 999;
     let retry = service
-        .start_turn(&provider, &retried_intent)
+        .start_turn(&provider, &retried_intent, None)
         .await
         .unwrap();
     assert_eq!(retry.state, AgentTurnEffectStateV1::Accepted);
@@ -249,11 +252,14 @@ async fn competing_start_never_reaches_provider_or_changes_the_running_turn() {
         start_error: None,
     };
     let service = AgentConversationService::new(Arc::clone(&store));
-    service.start_turn(&provider, &intent()).await.unwrap();
+    service
+        .start_turn(&provider, &intent(), None)
+        .await
+        .unwrap();
     let mut competing = intent();
     competing.turn_id = AgentTurnIdV1::new("turn-teammate").unwrap();
     competing.client_message_id = AgentClientMessageIdV1::new("message-teammate").unwrap();
-    let failure = service.start_turn(&provider, &competing).await;
+    let failure = service.start_turn(&provider, &competing, None).await;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     assert!(matches!(
         failure,
@@ -347,7 +353,10 @@ async fn rejected_start_turn_closes_its_durable_timeline_turn() {
     let service = AgentConversationService::new(Arc::clone(&store));
     let mut subscription = service.subscribe();
 
-    let error = service.start_turn(&provider, &intent()).await.unwrap_err();
+    let error = service
+        .start_turn(&provider, &intent(), None)
+        .await
+        .unwrap_err();
     assert!(matches!(error, AgentConversationErrorV1::Provider(_)));
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
 
@@ -372,7 +381,10 @@ async fn rejected_start_turn_closes_its_durable_timeline_turn() {
     );
 
     let response = crate::backend_error_body(crate::agent_conversation_api_error(error.into()));
-    let replay = service.start_turn(&provider, &intent()).await.unwrap();
+    let replay = service
+        .start_turn(&provider, &intent(), None)
+        .await
+        .unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     assert_eq!(replay.state, AgentTurnEffectStateV1::Failed);
     assert!(!replay.newly_prepared);
@@ -401,13 +413,19 @@ async fn rejected_steer_keeps_the_running_turn_open() {
         start_error: None,
     };
     let service = AgentConversationService::new(Arc::clone(&store));
-    service.start_turn(&provider, &intent()).await.unwrap();
+    service
+        .start_turn(&provider, &intent(), None)
+        .await
+        .unwrap();
 
     let mut steer = intent();
     steer.client_message_id = AgentClientMessageIdV1::new("message-steer-1").unwrap();
     steer.input = "also cover the rejected path".into();
     steer.requested_at_ms = 20;
-    let error = service.steer_turn(&provider, &steer).await.unwrap_err();
+    let error = service
+        .steer_turn(&provider, &steer, None)
+        .await
+        .unwrap_err();
     assert!(matches!(error, AgentConversationErrorV1::Provider(_)));
 
     let page = timeline(&service).await;

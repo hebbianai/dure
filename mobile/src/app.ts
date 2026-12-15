@@ -471,7 +471,7 @@ type PairStage =
       kind: "code";
       payload: string;
       code: string;
-      notice?: string;
+      notice?: Notice;
       origin: PairOrigin;
     }
   | { kind: "done"; outcome: PairingOutcome };
@@ -2293,7 +2293,7 @@ export function startApp(root: HTMLElement): () => void {
         stage: {
           kind: "ready",
           accounts: answer.accounts.length > 0 ? answer.accounts : accounts,
-          notice: outcomeNotice(answer, accountName(target.label)),
+          notice: outcomeNotice(answer, accountName(target)),
         },
       }));
       // The row's account line comes from the catalog; ask for it again.
@@ -3254,9 +3254,9 @@ export function startApp(root: HTMLElement): () => void {
       setState({
         screen: pairScreen({
           ...stage,
-          notice: t("코드는 {length}글자입니다 — 노트북 화면의 글자를 다시 확인하세요", {
-            length,
-          }),
+          notice: {
+            title: t("코드는 {length}글자입니다 — 노트북 화면의 글자를 다시 확인하세요", { length }),
+          },
         }),
       });
       return;
@@ -3271,7 +3271,7 @@ export function startApp(root: HTMLElement): () => void {
       // person rescan the QR when one character was wrong sends them back to
       // the laptop.
       setState({
-        screen: pairScreen({ ...stage, notice: describeError(error) }),
+        screen: pairScreen({ ...stage, notice: describePairingError(error) }),
       });
     }
   }

@@ -1,16 +1,72 @@
-// The `dure --help` lines for the commands that run, check and update a
-// backend. Setting one up on a new server through the app is in
-// `app-ssh-hosts.mjs`.
+// The `dure backend` commands, which run, check, install and update a backend,
+// in the command-help.mjs shape.
 
-export const BACKEND_COMMANDS_HELP = `  dure backend status [--json] [--timeout-ms N] [--probe-budget-ms N]
-                                      Read backend/Hmux status independently of the app
-  dure backend health [--json] [--timeout-ms N] [--probe-budget-ms N]
-                                      Status JSON; exit 0 ready, 1 degraded, 2 failure
-  dure backend reconcile [--backend ID] [--json]
-                                      Connect to a compatible owner; recover an unavailable local service
-  dure backend activate [--backend ID] [--json]
-                                      Activate this verified bundle through the managed replacement transaction
-  dure backend update <ID> [--json]  Install this release's backend on the host profile ID reaches
-  dure backend repin <ID> [--json]   Pin profile ID to the backend now running on its host
-  dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
-  dure server <status|health> ...  Compatibility alias for backend`;
+import { APP_SSH_HOST_ID_SOURCE, providerSignInNext } from "./app-ssh-hosts.mjs";
+
+/** The `dure backend` subcommands; `dure server` is the same group. */
+export const BACKEND_COMMANDS = Object.freeze({
+  command: "dure backend",
+  title: "dure backend — check, recover, install and update a Dure backend, on this computer or a server",
+  rows: [
+    {
+      name: "status",
+      usage: ["dure backend status [--json] [--timeout-ms N] [--probe-budget-ms N]"],
+      summary: ["Read backend/Hmux status independently of the app"],
+    },
+    {
+      name: "health",
+      usage: ["dure backend health [--json] [--timeout-ms N] [--probe-budget-ms N]"],
+      summary: ["Status JSON; exit 0 ready, 1 degraded, 2 failure"],
+    },
+    {
+      name: "reconcile",
+      usage: ["dure backend reconcile [--backend ID] [--json]"],
+      summary: ["Connect to a compatible owner; recover an unavailable local service"],
+    },
+    {
+      name: "activate",
+      usage: ["dure backend activate [--backend ID] [--allow-downgrade] [--json]"],
+      summary: [
+        "Activate this verified bundle through the managed replacement transaction;",
+        "refuses to replace a newer release unless --allow-downgrade",
+      ],
+    },
+    {
+      name: "install",
+      usage: [
+        "dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--check] [--json]",
+      ],
+      summary: [
+        "Install this release's backend on that Linux host and add profile ID;",
+        "--check only says whether it would, and the room it needs there",
+      ],
+    },
+    {
+      name: "update",
+      usage: ["dure backend update <ID> [--json]"],
+      summary: ["Install this release's backend on the host profile ID reaches"],
+    },
+    {
+      name: "repin",
+      usage: ["dure backend repin <ID> [--json]"],
+      summary: ["Pin profile ID to the backend now running on its host"],
+    },
+    {
+      name: "prepare",
+      usage: ["dure backend prepare [--json]"],
+      summary: ["Download the Claude chat runtime this host's agents need now"],
+    },
+    // A maintainer's offer of team chat for an internal trial (#1286), left
+    // out of the listing and the docs on purpose.
+    {
+      name: "team-trial",
+      usage: ["dure backend team-trial [offer|withdraw|status] [--json]"],
+      summary: ["Offer team chat to this computer for an internal trial"],
+      unlisted: true,
+    },
+  ],
+  notes: [
+    { about: ["install"], text: APP_SSH_HOST_ID_SOURCE },
+    { about: ["install"], text: providerSignInNext() },
+  ],
+});

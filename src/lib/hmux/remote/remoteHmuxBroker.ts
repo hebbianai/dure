@@ -391,6 +391,21 @@ export function isRemoteHmuxCatalogReceiptV1(
 	);
 }
 
+/**
+ * Every outcome is a success. `alreadyCurrent` uploaded nothing, and
+ * `keptNewer` left the box's `current` on a newer release another computer
+ * installed while this app's sessions run its own build. Folding any of them
+ * into a failure paints a working box red.
+ */
+const REMOTE_HMUX_PROVISION_OUTCOMES = [
+	"alreadyCurrent",
+	"activated",
+	"installed",
+	"keptNewer",
+] as const;
+type RemoteHmuxProvisionOutcome =
+	(typeof REMOTE_HMUX_PROVISION_OUTCOMES)[number];
+
 /** 상자 하나를 이 앱이 들고 있는 빌드로 맞춘 결과. */
 export interface RemoteHmuxProvisionReceiptV1 {
 	schemaVersion: number;
@@ -398,12 +413,7 @@ export interface RemoteHmuxProvisionReceiptV1 {
 	/** 무엇으로 맞췄나. 화면이 "최신" 을 이 빌드의 이름으로 말할 수 있게 한다. */
 	buildId: string;
 	targetTriple: string;
-	/**
-	 * `alreadyCurrent` 는 성공이다 — 바이트를 하나도 안 올렸다는 뜻이지, 아무
-	 * 일도 못 했다는 뜻이 아니다. 셋을 하나로 접으면 잘 되어 있는 상자가 화면에
-	 * 빨갛게 뜬다.
-	 */
-	outcome: "alreadyCurrent" | "activated" | "installed";
+	outcome: RemoteHmuxProvisionOutcome;
 }
 
 export function isRemoteHmuxProvisionReceiptV1(
@@ -418,9 +428,9 @@ export function isRemoteHmuxProvisionReceiptV1(
 		(expectedHostId === undefined || receipt.hostId === expectedHostId) &&
 		safeOpaqueId(receipt.buildId) &&
 		safeOpaqueId(receipt.targetTriple) &&
-		(receipt.outcome === "alreadyCurrent" ||
-			receipt.outcome === "activated" ||
-			receipt.outcome === "installed") &&
+		REMOTE_HMUX_PROVISION_OUTCOMES.some(
+			(outcome) => outcome === receipt.outcome,
+		) &&
 		hasOnlyKeys(receipt, [
 			"schemaVersion",
 			"hostId",

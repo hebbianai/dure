@@ -141,7 +141,7 @@ beforeEach(() => {
 });
 
 it("keeps credential, project admission, and spawn effects on one leased route when selection changes", async () => {
-	const { run } = await runCanonicalAddAgentPresenting(
+	const presented = await runCanonicalAddAgentPresenting(
 		{
 			project: {
 				id: "project-1",
@@ -196,7 +196,7 @@ it("keeps credential, project admission, and spawn effects on one leased route w
 			},
 		}),
 	]);
-	expect(run.executionProfile).toEqual({
+	expect(presented?.run.executionProfile).toEqual({
 		kind: "credential_reference",
 		reference_id: "acc-hebbian98",
 		credential_generation: "credential-hebbian98-exact",

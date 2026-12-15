@@ -1,0 +1,159 @@
+// What a backend observed of each login registered on its own host, as
+// `provider_recovery.get` serves it when asked to observe every login
+// (`RegisteredLoginObservationV1`). A remote backend's logins are used on
+// that host, so their menu rows read this instead of this computer's usage
+// collector. Only the numbers a row draws are kept; anything malformed reads
+// as unknown rather than costing the rest.
+
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import { asRecord } from "@/lib/payloadGuards";
+
+/** One limit window that had not reset when the host looked. */
+export interface LoginUsageWindow {
+	usedPercent: number;
+	/** Epoch milliseconds; null when the provider did not say. */
+	resetsAtMs: number | null;
+}
+
+/** A window of the last reading that has reset since, with no reading after
+ * it: when it reset, never a share used. `name` is the model a model's own
+ * weekly window limits; null otherwise. */
+interface LoginResetWindow {
+	kind: "fiveHour" | "weekly" | "modelWeekly" | "other";
+	name: string | null;
+	resetAtMs: number;
+}
+
+/** What the host last recorded about one login's use. */
+export interface RegisteredLoginUsage {
+	/** When the reading behind the 5-hour and weekly windows was captured. */
+	capturedAtMs: number | null;
+	fiveHour: LoginUsageWindow | null;
+	weekly: LoginUsageWindow | null;
+	/** Each model's own weekly window, by the provider's name for the model. */
+	modelWeekly: (LoginUsageWindow & { model: string })[];
+	/** Windows Dure does not know. Their names are identifiers, not shown. */
+	otherWindows: LoginUsageWindow[];
+	/** Windows over one group of models (Antigravity's quotas). */
+	groupWindows: (LoginUsageWindow & { group: string; window: string })[];
+	resetWindows: LoginResetWindow[];
+}
+
+/** One registered login as its backend observed it on its host. */
+export interface RegisteredLoginReading {
+	/** Whether a launch there finds it signed in; null when unknown. An
+	 * agent that found it signed out since its last reading outranks a
+	 * stored login that still looks valid. */
+	signedIn: boolean | null;
+	/** Null when nothing describes the login's use. */
+	usage: RegisteredLoginUsage | null;
+}
+
+const RESET_KINDS = new Set<LoginResetWindow["kind"]>([
+	"fiveHour",
+	"weekly",
+	"modelWeekly",
+	"other",
+]);
+
+function epochMs(value: unknown): number | null {
+	return Number.isSafeInteger(value) ? (value as number) : null;
+}
+
+function usageWindow(value: unknown): LoginUsageWindow | null {
+	const window = asRecord(value);
+	return window && Number.isFinite(window.usedPercent)
+		? {
+				usedPercent: window.usedPercent as number,
+				resetsAtMs: epochMs(window.resetsAtMs),
+			}
+		: null;
+}
+
+/** The windows in `value` that carry a name under every one of `keys`. */
+function namedWindows<K extends string>(
+	value: unknown,
+	...keys: K[]
+): (LoginUsageWindow & Record<K, string>)[] {
+	return (Array.isArray(value) ? value : []).flatMap((entry) => {
+		const window = usageWindow(entry);
+		const record = asRecord(entry);
+		if (!window || !record) return [];
+		const names = keys.map((key) => [key, record[key]] as const);
+		return names.every(([, name]) => typeof name === "string" && name !== "")
+			? [{ ...window, ...(Object.fromEntries(names) as Record<K, string>) }]
+			: [];
+	});
+}
+
+function resetWindows(value: unknown): LoginResetWindow[] {
+	return (Array.isArray(value) ? value : []).flatMap((entry) => {
+		const reset = asRecord(entry);
+		const kind = reset?.kind as LoginResetWindow["kind"];
+		const resetAtMs = epochMs(reset?.resetAtMs);
+		if (!RESET_KINDS.has(kind) || resetAtMs === null) return [];
+		return [
+			{
+				kind,
+				name:
+					kind === "modelWeekly" && typeof reset?.name === "string"
+						? reset.name
+						: null,
+				resetAtMs,
+			},
+		];
+	});
+}
+
+function loginUsage(value: unknown): RegisteredLoginUsage | null {
+	const usage = asRecord(value);
+	if (!usage) return null;
+	return {
+		capturedAtMs: epochMs(usage.capturedAtMs),
+		fiveHour: usageWindow(usage.fiveHour),
+		weekly: usageWindow(usage.weekly),
+		modelWeekly: namedWindows(usage.modelWeekly, "model"),
+		otherWindows: namedWindows(usage.otherWindows, "name").map(
+			({ usedPercent, resetsAtMs }) => ({ usedPercent, resetsAtMs }),
+		),
+		groupWindows: namedWindows(usage.groupWindows, "group", "window"),
+		resetWindows: resetWindows(usage.resetWindows),
+	};
+}
+
+/** Credential generations of the logins an agent found signed out since
+ * their last usage reading (`signedOut`). */
+function signedOutGenerations(value: unknown): Set<string> {
+	return new Set(
+		(Array.isArray(value) ? value : []).flatMap((report) => {
+			const generation = asRecord(asRecord(report)?.profile)
+				?.credentialGeneration;
+			return isDureDomainIdV1(generation) ? [generation] : [];
+		}),
+	);
+}
+
+/** Each observed login's reading by credential generation, from a
+ * `provider_recovery.get` result. Null when the backend served no
+ * observation, which says nothing about any login. */
+export function registeredLoginReadings(
+	result: Record<string, unknown>,
+): Map<string, RegisteredLoginReading> | null {
+	if (!Array.isArray(result.logins)) return null;
+	const signedOut = signedOutGenerations(result.signedOut);
+	const readings = new Map<string, RegisteredLoginReading>();
+	for (const entry of result.logins) {
+		const login = asRecord(entry);
+		const generation = login?.credentialGeneration;
+		if (!isDureDomainIdV1(generation)) continue;
+		readings.set(generation, {
+			signedIn: signedOut.has(generation)
+				? false
+				: typeof login?.signedIn === "boolean"
+					? login.signedIn
+					: null,
+			usage: loginUsage(login?.usage),
+		});
+	}
+	return readings;
+}

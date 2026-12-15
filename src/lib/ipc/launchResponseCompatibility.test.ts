@@ -197,7 +197,6 @@ describe("launch responses from an additively extended backend", () => {
 			const context = agentRuntimeProjectionContext("agent-1", provider);
 			context.workspace.rootPath = "";
 			const prepare = resolveAgentRuntimeCredentialPreparation({
-				agentId: "agent-1",
 				backendProfileId: "local",
 				routeAuthority: testDureBackendRouteAuthority(
 					"dure-local",
@@ -212,7 +211,6 @@ describe("launch responses from an additively extended backend", () => {
 				},
 				agent: undefined,
 				accounts: [],
-				sshHosts: [],
 			});
 			expect(prepare.targetCredentialId).toBeNull();
 		},

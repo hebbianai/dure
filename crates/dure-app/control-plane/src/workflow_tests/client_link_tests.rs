@@ -882,6 +882,7 @@ const FAST: crate::client_link::LinkTiming = crate::client_link::LinkTiming {
     sweep: Duration::from_secs(60),
     least_between_reads: Duration::from_millis(20),
     held_long_enough: Duration::from_secs(60),
+    relay_held_at_most: Duration::from_secs(60 * 60),
 };
 
 /// What a fake remote does.
@@ -921,6 +922,10 @@ enum Remote {
     /// `agent-child-1` to `agent-child-20` for Run `operation-child-N`, for
     /// the Agent ID `chat-coordinator`; after them the remote waits.
     Finishing,
+    /// On `remote-a`, 20 relays wait at sequences 1 to 20, from
+    /// `agent-remote-1` for the Agent ID `agent-b-1` on the profile
+    /// `remote-b`; after them, and on any other profile, the remote waits.
+    Relaying,
 }
 
 /// The entry ID of the `n`th entry the carrying remote hands out.
@@ -1043,6 +1048,34 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 })
             };
             let answer = match self.remote {
+                // Only A, remote-a, holds relays; B's own outbox is empty.
+                Remote::Relaying
+                    if self.profile_id == "remote-a" && request.after_sequence < 20 =>
+                {
+                    let relay = |n: u64| {
+                        json!({
+                            "schemaVersion": 1,
+                            "entryId": carried(n),
+                            "sequence": n,
+                            "clientId": request.client.client_id,
+                            "recipient": { "relay": { "profileId": "remote-b", "agentId": "agent-b-1" } },
+                            "sender": { "agentId": "agent-remote-1" },
+                            "content": { "kind": "message", "text": format!("relay {n}") },
+                            "createdAtMs": 1,
+                            "expiresAtMs": i64::MAX,
+                        })
+                    };
+                    // A page holds at most 16.
+                    let first = request.after_sequence + 1;
+                    let last = (first + 15).min(20);
+                    dure_app::ClientOutboxPageV1 {
+                        schema_version: 1,
+                        epoch: "e".repeat(32),
+                        entries: (first..=last).map(relay).collect(),
+                        next_sequence: last,
+                        more: last < 20,
+                    }
+                }
                 Remote::Flooding if request.after_sequence < 23 => {
                     let first = request.after_sequence + 1;
                     let last = (first + 15).min(23);
@@ -1136,7 +1169,11 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                         more: last < 20,
                     }
                 }
-                Remote::Carrying | Remote::Flooding | Remote::Reporting | Remote::Finishing => {
+                Remote::Carrying
+                | Remote::Flooding
+                | Remote::Reporting
+                | Remote::Finishing
+                | Remote::Relaying => {
                     tokio::time::sleep(Duration::from_millis(request.wait_ms)).await;
                     page(0, request.after_sequence)
                 }
@@ -1742,11 +1779,13 @@ async fn relays(state: &ServiceState) -> Vec<(String, bool)> {
 /// A relay consent lets agents on one backend message agents on another
 /// through this computer, one way. It is given beside both profiles' own
 /// consents, with the host of the backend written into typed, and names
-/// both ends as their profiles pointed.
+/// both ends as their profiles pointed. The listing says relays pass here.
 #[tokio::test]
 async fn a_relay_goes_one_way_and_only_beside_both_consents() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     profiles_on_two_hosts(&state);
+    // The listing says this backend passes relays, for a screen to offer.
+    assert_eq!(listed(&state).await["passesRelays"], true);
     assert_eq!(
         refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
         "client_link_relay_needs_consents"
@@ -2012,9 +2051,9 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
     assert_eq!(
         presence.asked.lock().unwrap()[2].0,
         format!(
-            "allow messages from agents on the server {HOST} (port 22, user dure_runner) to \
-             reach agents on the server {GPU} (port 22, user dure_runner) through this Mac (code \
-             {code})"
+            "allow messages from agents on the server {HOST} (port 22, user dure_runner, profile \
+             remote-a) to reach agents on the server {GPU} (port 22, user dure_runner, profile \
+             remote-b) through this Mac (code {code})"
         )
     );
     let given = wait(&state, &asked_for).await.unwrap();
@@ -2037,15 +2076,16 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
     );
 }
 
-/// Two profiles that reach one backend are no pair to relay between: by
-/// the backend each expects, through another host, or by the same place.
+/// Two profiles that reach one backend are no pair to relay between: one
+/// backend under another host name, which expects the same generation, or
+/// the same place.
 #[tokio::test]
 async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     write_ssh_reference_fixture(&state.home);
     let mut alias = remote_profile("remote-b", false);
     alias["transport"]["host"] = json!(GPU);
-    alias["expected"]["backendId"] = json!("backend-remote-a");
+    alias["expected"]["generation"] = json!("generation-remote-a");
     write_catalog_profiles(
         &state.home,
         vec![
@@ -2078,4 +2118,356 @@ async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
         "client_link_relay_same_backend"
     );
     assert!(relays(&state).await.is_empty());
+}
+
+/// B, behind the relay seam: it answers every relay with `answer` and keeps
+/// what it was given.
+struct FakeInboxes {
+    answer: Mutex<crate::client_link::Relayed>,
+    given: Mutex<Vec<dure_app::ClientLinkRelayDeliverV1>>,
+}
+
+impl FakeInboxes {
+    fn answering(answer: crate::client_link::Relayed) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Mutex::new(answer),
+            given: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn given(&self) -> Vec<dure_app::ClientLinkRelayDeliverV1> {
+        self.given.lock().unwrap().clone()
+    }
+}
+
+impl crate::client_link::RemoteInboxes for FakeInboxes {
+    fn deliver<'a>(
+        &'a self,
+        _home: &'a Path,
+        to: &'a dure_app::ClientLinkRelayEndV1,
+        request: &'a dure_app::ClientLinkRelayDeliverV1,
+    ) -> crate::client_link::Boxed<'a, crate::client_link::Relayed> {
+        Box::pin(async move {
+            assert_eq!(to.profile_id, "remote-b");
+            assert_eq!(to.destination.host, GPU);
+            self.given.lock().unwrap().push(request.clone());
+            *self.answer.lock().unwrap()
+        })
+    }
+}
+
+/// A computer that reads `remote` over `remote-a`, with messages on from
+/// remote-a and remote-b and, when `relay_given`, the relay from remote-a to
+/// remote-b on; B answers relays with `answer`.
+async fn relaying(
+    remote: Remote,
+    relay_given: bool,
+    answer: crate::client_link::Relayed,
+    timing: crate::client_link::LinkTiming,
+) -> (
+    TempDir,
+    Arc<ServiceState>,
+    Arc<Mutex<RemoteLog>>,
+    Arc<FakeInboxes>,
+) {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    profiles_on_two_hosts(&state);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    if relay_given {
+        give_relay(&state, "remote-a", "remote-b", Some(GPU))
+            .await
+            .unwrap();
+    }
+    let log = Arc::new(Mutex::new(RemoteLog::default()));
+    // What A may read isn't what these tests count: its own budget never
+    // holds the link back here.
+    let rates = crate::client_link::Rates {
+        profile: crate::client_link::Rate {
+            burst: 64,
+            every: Duration::from_secs(5),
+        },
+        ..crate::client_link::Rates::STANDARD
+    };
+    state.client_links = Arc::new(crate::client_link::Links::new(timing, rates));
+    state.remote_outboxes = Arc::new(FakeRemotes {
+        remote,
+        log: Arc::clone(&log),
+    });
+    let inboxes = FakeInboxes::answering(answer);
+    state.remote_inboxes = Arc::clone(&inboxes) as Arc<dyn crate::client_link::RemoteInboxes>;
+    (root, Arc::new(state), log, inboxes)
+}
+
+/// How many of `remote-a`'s entries the link reported, as `outcome`.
+fn settled_as(log: &Mutex<RemoteLog>, outcome: dure_app::ClientOutboxOutcomeV1) -> usize {
+    log.lock()
+        .unwrap()
+        .settled
+        .iter()
+        .filter(|(_, settled)| *settled == outcome)
+        .count()
+}
+
+/// A relay goes to the agent it names on B, over B's profile, with this
+/// computer's name for A, its agent, the entry's digest and this computer as
+/// B knows it; the relay's own budgets hold the rest back: 6 a minute for
+/// one agent on B.
+#[tokio::test]
+async fn a_relay_goes_to_the_agent_on_b_within_its_budgets() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    let (_root, state, log, inboxes) = relaying(
+        Remote::Relaying,
+        true,
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered),
+        FAST,
+    )
+    .await;
+    assert!(log.lock().unwrap().accepts.is_empty());
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::Delivered) == 6).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::Delivered), 6);
+    assert!(log.lock().unwrap().accepts[0].contains(&"relay".to_owned()));
+    let given = inboxes.given();
+    assert_eq!(given.len(), 6);
+    let first = &given[0];
+    assert_eq!(first.from_profile_id, "remote-a");
+    assert_eq!(first.from_agent_id.as_str(), "agent-remote-1");
+    assert_eq!(first.agent_id.as_str(), "agent-b-1");
+    assert_eq!(first.text, "relay 1");
+    assert_eq!(first.digest.len(), 32);
+    assert_ne!(first.digest, given[1].digest);
+    keeper.abort();
+}
+
+/// Without the relay's own consent, beside both profiles', nothing is
+/// relayed: each relay settles not delivered.
+#[tokio::test]
+async fn nothing_is_relayed_without_the_relays_consent() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    let (_root, state, log, inboxes) = relaying(
+        Remote::Relaying,
+        false,
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered),
+        FAST,
+    )
+    .await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 20).await;
+    assert!(inboxes.given().is_empty());
+    keeper.abort();
+}
+
+/// A relay holds only while its two profiles expect two backends. Once B's
+/// profile is repinned to A's generation, one backend under two host names
+/// at a fixed TCP endpoint the two consents still hold for, the relay lists
+/// as not holding, and every relay settles not delivered without reaching
+/// B. No gate is left held: a withdrawal after them, which closes A's, B's
+/// and the relay's gates, completes.
+#[tokio::test]
+async fn a_relay_settles_not_delivered_once_a_repin_makes_a_and_b_one_backend() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    let (_root, state, log, inboxes) = relaying(
+        Remote::Relaying,
+        true,
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered),
+        FAST,
+    )
+    .await;
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+    let mut repinned = remote_profile("remote-b", false);
+    repinned["transport"]["host"] = json!(GPU);
+    repinned["expected"]["generation"] = json!("generation-remote-a");
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            repinned,
+        ],
+    );
+    let listing = listed(&state).await;
+    for consent in listing["consents"].as_array().unwrap() {
+        assert_eq!(consent["holds"], true, "{consent}");
+    }
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 20).await;
+    assert!(inboxes.given().is_empty());
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        withdraw_relay(&state, "remote-a", "remote-b"),
+    )
+    .await
+    .expect("no gate is left held");
+    keeper.abort();
+}
+
+/// Withdrawing B's consent, or the relay's, while relays are held settles
+/// them not delivered, and nothing more goes to B.
+#[tokio::test]
+async fn withdrawing_one_side_mid_hold_settles_the_held_relays_not_delivered() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    for withdrawn in ["remote-b", "the relay"] {
+        let (_root, state, log, inboxes) = relaying(
+            Remote::Relaying,
+            true,
+            // B can't take them now: they are held.
+            Relayed::Outcome(ClientLinkRelayOutcomeV1::Later),
+            FAST,
+        )
+        .await;
+        let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+        eventually(|| !inboxes.given().is_empty()).await;
+        // Past the cap of 16 held for one backend, 4 settled at once.
+        eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 4).await;
+        if withdrawn == "remote-b" {
+            link_request(
+                &state,
+                "client_link.consent.remove",
+                json!({ "schemaVersion": 1, "profileId": "remote-b" }),
+            )
+            .await
+            .unwrap();
+        } else {
+            withdraw_relay(&state, "remote-a", "remote-b").await;
+        }
+        let tried = inboxes.given().len();
+        *inboxes.answer.lock().unwrap() = Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered);
+        eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 20).await;
+        assert_eq!(
+            settled_as(&log, ClientOutboxOutcomeV1::Delivered),
+            0,
+            "{withdrawn}"
+        );
+        assert_eq!(inboxes.given().len(), tried, "{withdrawn}");
+        keeper.abort();
+    }
+}
+
+/// An older B, whose profile doesn't list relays, gets none: each settles
+/// unsupported.
+#[tokio::test]
+async fn an_older_b_settles_relays_unsupported() {
+    use crate::client_link::Relayed;
+    use dure_app::ClientOutboxOutcomeV1;
+    let (_root, state, log, _) = relaying(Remote::Relaying, true, Relayed::Unsupported, FAST).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::Unsupported) == 20).await;
+    keeper.abort();
+}
+
+/// A relay is held only so long: 16 at once for one backend, and each for at
+/// most `relay_held_at_most` from when it was read; then it settles not
+/// delivered.
+#[tokio::test]
+async fn held_relays_are_bounded_in_number_and_age() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    let timing = crate::client_link::LinkTiming {
+        relay_held_at_most: Duration::from_millis(600),
+        ..FAST
+    };
+    let (_root, state, log, _) = relaying(
+        Remote::Relaying,
+        true,
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Later),
+        timing,
+    )
+    .await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 4).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::NotDelivered), 4);
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 20).await;
+    keeper.abort();
+}
+
+/// A withdrawal keeps its gate closed until the store changed: no delivery
+/// begins under it meanwhile, and none after.
+#[tokio::test]
+async fn a_gate_stays_closed_while_its_change_runs() {
+    let links = Arc::new(crate::client_link::Links::new(
+        FAST,
+        crate::client_link::Rates::STANDARD,
+    ));
+    let (done, finish) = tokio::sync::oneshot::channel::<()>();
+    let closing = {
+        let links = Arc::clone(&links);
+        tokio::spawn(async move {
+            links
+                .close_gates_while(&["remote-b", "remote-a>remote-b"], async {
+                    finish.await.unwrap();
+                })
+                .await;
+        })
+    };
+    let gate = links.gate("remote-b");
+    eventually(|| gate.try_read().is_err()).await;
+    assert!(links.relay_gate("remote-a", "remote-b").try_read().is_err());
+    done.send(()).unwrap();
+    closing.await.unwrap();
+    assert_eq!(*gate.try_read().unwrap(), 1);
+}
+
+/// Profiles as real backends fill them: every backend names itself
+/// `dure-local`, so that name never tells two apart. Two at different places,
+/// each expecting its own generation, are two backends, and a relay between
+/// them is given; one backend under two host names expects one generation,
+/// and a relay between its two profiles is refused.
+#[tokio::test]
+async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    write_ssh_reference_fixture(&state.home);
+    let real = |profile: &str, host: &str, generation: &str| {
+        let mut real = remote_profile(profile, false);
+        real["transport"]["host"] = json!(host);
+        real["expected"]["backendId"] = json!("dure-local");
+        real["expected"]["generation"] = json!(generation);
+        real
+    };
+    write_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            real("remote-a", HOST, "generation-1"),
+            real("remote-b", GPU, "generation-2"),
+        ],
+    );
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+
+    // remote-b turns out to be remote-a's backend under another host name.
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            real("remote-a", HOST, "generation-1"),
+            real("remote-b", GPU, "generation-1"),
+        ],
+    );
+    withdraw_relay(&state, "remote-a", "remote-b").await;
+    assert_eq!(
+        refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
+        "client_link_relay_same_backend"
+    );
 }

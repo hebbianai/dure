@@ -1,13 +1,15 @@
+import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { commandUsage } from "./command-help.mjs";
 import { LOCAL_PROFILE_ID, selectBackendProfileForRequest } from "./local-backend.mjs";
 
 // `dure backend team-trial`: a maintainer offers team chat to this one
 // computer for an internal trial, before any release offers it (#1286). It is
-// left out of the CLI's help and the docs on purpose. The offer turns nothing
-// on: the person does that in Settings.
+// left out of the CLI's command listings and the docs on purpose. The offer
+// turns nothing on: the person does that in Settings.
 
-const USAGE = "dure backend team-trial [offer|withdraw|status] [--json]";
+const USAGE = commandUsage(BACKEND_COMMANDS, "team-trial");
 const OFFER = { offer: true, withdraw: false, status: undefined };
 
 /** Ruled on #1682: a trial's keys are never brought along. */

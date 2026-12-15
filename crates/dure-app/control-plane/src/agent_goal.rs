@@ -2,9 +2,10 @@
 
 use dure_app::{
     AgentClientMessageIdV1, AgentGoalPutRequestV1, AgentGoalRecordV1, AgentGoalStore,
-    AgentGoalTurnRequestV1, AgentIdV1, AgentInteractionProfileV1, AgentRuntimeTransitionStore,
-    AgentStartTurnIntentV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnIdV1,
+    AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1, AgentInteractionProfileV1,
+    AgentRuntimeTransitionStore, AgentStartTurnIntentV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1,
+    AgentTurnIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,10 +23,13 @@ struct Get {
     agent_id: AgentIdV1,
 }
 
+/// Reads or changes a goal for `writer`: the backend operation a person's
+/// client calls, or the orchestration method behind the agents' goal tool.
 pub(crate) async fn invoke(
     state: &ServiceState,
     operation: &str,
     body: &Value,
+    writer: AgentGoalWriter,
 ) -> Result<Value, BackendDispatchError> {
     let goal = if operation == "agent_goal.get" {
         let request: Get =
@@ -46,6 +50,7 @@ pub(crate) async fn invoke(
             .store
             .put_agent_goal(
                 &request,
+                writer,
                 now_ms().map_err(|_| "agent_goal_clock_unavailable")?,
             )
             .await

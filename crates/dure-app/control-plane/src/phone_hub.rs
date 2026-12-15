@@ -33,8 +33,8 @@
 //! the toolchain this backend validated, and this backend's own chat agents
 //! (`chats.rs`), and it sends phone alerts (`alerts.rs`): the screen's, and
 //! those its own watch raises for this computer's terminal agents
-//! (`watch.rs`). While no screen is attached, its catalog shows the approval
-//! each of those agents waits on as the watch last read it.
+//! (`watch.rs`). On the rows no screen holds, its catalog shows the approval
+//! each of those agents waits on as the pass last read it (`live_states.rs`).
 //!
 //! # The screen
 //!
@@ -58,6 +58,7 @@ mod chat_watch;
 mod chats;
 mod home;
 mod kept_layout;
+mod live_states;
 mod local_box;
 pub(crate) mod notices;
 mod registrations;
@@ -89,10 +90,11 @@ use dure_phone_hub::screen_link::chats::ChatsByProfile;
 use dure_phone_hub::screen_link::hub::HubLink;
 use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
-use dure_phone_hub::watched_approvals::WatchedApprovals;
+use dure_phone_hub::watched_rows::WatchedRows;
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
 use kept_layout::KeptLayout;
+pub(crate) use live_states::LiveStates;
 use local_box::NudgedConversations;
 use registrations::Registrations;
 use screen::ScreenHost;
@@ -143,10 +145,13 @@ pub(crate) const TEAM_LINK: &str = "team_link.v1";
 pub(crate) const TEAM_HOST: &str = "team_host.v1";
 
 /// What `phone_hub.status` lists now.
-fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
+fn features(switch: TeamSwitch, notices_on: bool, live_states_on: bool) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
     if notices_on {
         features.push(notices::FEATURE);
+    }
+    if live_states_on {
+        features.push(live_states::FEATURE);
     }
     if switch.offered.is_some() {
         features.push(TEAM_LINK_CHOICE);
@@ -262,8 +267,9 @@ struct Alerting {
     layout: Arc<LayoutState>,
     /// The link to the desktop's screen, which tells whether one is attached.
     screen: Arc<HubLink>,
-    /// The approvals the watch read, which the hub's catalog serves.
-    approvals: Arc<WatchedApprovals>,
+    /// What the hub's readers read of each agent, which the catalog serves
+    /// for the rows no screen holds (`live_states.rs`).
+    rows: Arc<WatchedRows>,
     /// The phones the push service has not taken yet.
     registrations: Arc<Registrations>,
 }
@@ -296,13 +302,15 @@ struct Hosting {
     kept: Arc<KeptLayout>,
     /// The one way an alert leaves this backend.
     alerts: Arc<AlertOwner>,
-    /// What the watch read of the approvals the agents wait on, in memory
-    /// only.
-    approvals: Arc<WatchedApprovals>,
+    /// What the hub's readers read of each agent, in memory only.
+    rows: Arc<WatchedRows>,
     /// When the push service is asked again about a phone it has not taken.
     registrations: Arc<Registrations>,
     /// Whether this backend takes notices (`notices.rs`).
     notices_on: bool,
+    /// Whether this backend reads its agents' rows for its phones
+    /// (`live_states.rs`).
+    live_states_on: bool,
     screen: ScreenHost,
     /// The one-time codes drawn while this backend hosts.
     codes: Arc<PairingCodes>,
@@ -367,7 +375,8 @@ impl Hosting {
             local,
             remotes: Arc::new(ScreenBoxes::new(Arc::clone(&self.screen.link))),
             unplaced,
-            watched: Some(Arc::clone(&self.approvals)),
+            rows: Some(Arc::clone(&self.rows)),
+            live_states: self.live_states_on,
         }
     }
 }
@@ -431,7 +440,7 @@ impl PhoneHubService {
                 push: Arc::clone(&self.push),
                 layout: hosting.kept.layout(),
                 screen: Arc::clone(&hosting.screen.link),
-                approvals: Arc::clone(&hosting.approvals),
+                rows: Arc::clone(&hosting.rows),
                 registrations: Arc::clone(&hosting.registrations),
             }),
             _ => None,
@@ -872,7 +881,7 @@ impl PhoneHubService {
             Arc::clone(&kept),
             Arc::clone(&alerts),
         );
-        let approvals = Arc::new(WatchedApprovals::new(Arc::clone(&screen.link)));
+        let rows = Arc::new(WatchedRows::new(kept.layout()));
         let mut hosting = Hosting {
             team,
             switch: self.switch.read(&lock),
@@ -888,9 +897,10 @@ impl PhoneHubService {
             screen,
             kept,
             alerts,
-            approvals,
+            rows,
             registrations: Arc::default(),
             notices_on: self.notices.on(),
+            live_states_on: live_states::offered(),
             codes: Arc::default(),
             backend,
         };
@@ -1111,7 +1121,7 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
     };
     json!({
         "schemaVersion": 1,
-        "features": features(hosting.switch, hosting.notices_on),
+        "features": features(hosting.switch, hosting.notices_on, hosting.live_states_on),
         "home": home,
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),

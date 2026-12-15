@@ -22,12 +22,21 @@ import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
 	DureBackendRequestError,
+	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import {
+	type RegisteredLoginReading,
+	registeredLoginReadings,
+} from "@/lib/usage/registeredLoginUsage";
 
 /** The backend capability that keeps an Agent on its account. A backend
  * without it neither pins nor serves why it holds an Agent. */
 export const RECOVERY_BOUNDARY_CAPABILITY = "account_recovery.boundary.v1";
+
+/** The backend capability that observes every registered login on its host
+ * when asked. A backend without it refuses the request field. */
+const LOGIN_OBSERVATION_CAPABILITY = "account_recovery.login_observation.v1";
 
 export interface RecoverySettingsSnapshot {
 	providerId: string;
@@ -36,6 +45,9 @@ export interface RecoverySettingsSnapshot {
 	/** The registered logins Dure ran an Agent on; null from a backend that
 	 * predates the list, which says nothing either way. */
 	agentRan: RecoveryProfile[] | null;
+	/** What the backend observed of each login on its host, by credential
+	 * generation; null unless asked for and served. */
+	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
 	routeAuthority: DureBackendRouteAuthorityV1;
 }
 
@@ -73,17 +85,33 @@ export function createAccountRecoveryClient(
 		);
 	}
 	return {
+		/** The provider's registered logins and recovery policy. With
+		 * `observeLogins` the backend also observes each login on its host,
+		 * which asks the provider about every one, so only a caller that
+		 * shows the readings asks; a backend that predates them answers
+		 * without. */
 		async get(
 			providerId: string,
 			routeAuthority?: DureBackendRouteAuthorityV1,
+			{ observeLogins = false }: { observeLogins?: boolean } = {},
 		): Promise<RecoverySettingsSnapshot> {
-			const response = await request(
-				"provider_recovery.get",
-				{ schemaVersion: 1, providerId },
-				routeAuthority
-					? { kind: "exact", authority: routeAuthority }
-					: { kind: "complete_selected_snapshot" },
-			);
+			const route = routeAuthority
+				? ({ kind: "exact", authority: routeAuthority } as const)
+				: ({ kind: "complete_selected_snapshot" } as const);
+			const read = (observe: boolean) =>
+				request(
+					"provider_recovery.get",
+					{ schemaVersion: 1, providerId, ...(observe ? { observeLogins } : {}) },
+					route,
+				);
+			const response = await read(observeLogins).catch((error: unknown) => {
+				if (
+					observeLogins &&
+					dureBackendCapabilityMissing(error, LOGIN_OBSERVATION_CAPABILITY)
+				)
+					return read(false);
+				throw error;
+			});
 			const policy =
 				response.result.policy === null
 					? null
@@ -105,6 +133,7 @@ export function createAccountRecoveryClient(
 				policy,
 				profiles,
 				agentRan,
+				logins: registeredLoginReadings(response.result),
 				routeAuthority: response.routeAuthority,
 			};
 		},

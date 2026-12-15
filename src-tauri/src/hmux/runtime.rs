@@ -912,6 +912,7 @@ fn activate_bundled_runtime_at(
             Ok(installed) => {
                 let compatible = installed_supports_app_sessions(&installed, build_info_timeout)?;
                 if compatible && installed.build_id == info.build_id {
+                    date_version_folder(&versions.join(&info.build_id));
                     drop(lock);
                     return Ok(installed);
                 }
@@ -937,6 +938,7 @@ fn activate_bundled_runtime_at(
         } else if !keep_current {
             activate_current_symlink(install_root, &info.build_id)?;
         }
+        date_version_folder(&version);
         drop(lock);
         return Ok(installed);
     }
@@ -1062,6 +1064,14 @@ fn bundled_runtime_candidates<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
             )),
     );
     candidates
+}
+
+/// Date a reused build folder as `scripts/install-hmux.sh` does on every
+/// install: `hmux builds prune` keeps a build dated within the hour, because
+/// the sessions that needed it start right after the lock is released. Best
+/// effort: a date that cannot be set only leaves the build to the other rules.
+fn date_version_folder(version: &Path) {
+    let _ = File::open(version).and_then(|folder| folder.set_modified(SystemTime::now()));
 }
 
 fn activate_current_symlink(install_root: &Path, build_id: &str) -> Result<(), String> {
@@ -1890,6 +1900,56 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         .unwrap();
 
         assert_eq!(activated.build_id, "bundled-1");
+        assert_eq!(
+            fs::read_link(install_root.join("current")).unwrap(),
+            PathBuf::from("versions/bundled-1")
+        );
+    }
+
+    /// `hmux builds prune` keeps a build whose folder is dated within the hour,
+    /// because its sessions start right after the activation that needed it.
+    #[cfg(unix)]
+    #[test]
+    fn reusing_an_installed_build_dates_its_folder_like_the_installer() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("bundled-hmux-runtime");
+        fs::write(
+            &source,
+            barrier_script(
+                "printf '%s' '{\"schemaVersion\":1,\"buildId\":\"bundled-1\",\"protocol\":{\"minimum\":\"1.0\",\"maximum\":\"1.0\"},\"capabilities\":[\"managed_create_v6\",\"standalone_request_bound_create_v1\",\"agent_state_report_causality_v1\"]}'",
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        let install_root = temp.path().join("install");
+        installed_build(&install_root, "bundled-1", false);
+        create_compatibility_tests::runtime_script(
+            &install_root
+                .join("versions/bundled-1/bin")
+                .join(runtime_file_name()),
+            "bundled-1",
+            create_compatibility_tests::APP_CAPABILITIES,
+        );
+        let folder = install_root.join("versions/bundled-1");
+        let two_days = Duration::from_secs(2 * 24 * 60 * 60);
+        let folder_age = || {
+            SystemTime::now()
+                .duration_since(fs::metadata(&folder).unwrap().modified().unwrap())
+                .unwrap_or_default()
+        };
+
+        // Reused beside no current, and then as the current build.
+        for _ in 0..2 {
+            File::open(&folder)
+                .unwrap()
+                .set_modified(SystemTime::now() - two_days)
+                .unwrap();
+            run_after_fixture_ready(&source, || {
+                activate_bundled_runtime_at(&install_root, &source, FIXTURE_OPERATION_TIMEOUT)
+            })
+            .unwrap();
+            assert!(folder_age() < Duration::from_secs(60), "{:?}", folder_age());
+        }
         assert_eq!(
             fs::read_link(install_root.join("current")).unwrap(),
             PathBuf::from("versions/bundled-1")

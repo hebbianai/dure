@@ -9,9 +9,9 @@ use dure_app::{
     AgentExecutionProfileV1, AgentRecoverySetAsideV1, DomainStoreErrorV1,
     PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
     ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
-    ProviderCredentialProfileV1, ProviderIdV1, ProviderLaunchFeatureIdV1, ProviderOrganizationV1,
-    ProviderRecoveryLoginV1, ProviderRecoveryPolicyV1, ProviderRecoverySignedOutV1,
-    ProviderRecoveryUsageV1, provider_credential_environment_policy_v1,
+    ProviderCredentialProfileV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryLoginV1,
+    ProviderRecoveryPolicyV1, ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
+    provider_credential_environment_policy_v1,
 };
 use hmux_client::ProviderStateEnvironment;
 use serde::Deserialize;
@@ -96,18 +96,6 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         _workspace: &Path,
     ) -> Result<bool, &'static str> {
         Err("workspace_trust_unavailable")
-    }
-
-    /// Read whether the person already said yes to the provider's one-time
-    /// prompt for launch `feature`, from the selected profile directory or the
-    /// platform home without one. It observes the answer and never gives it.
-    fn launch_feature_consented(
-        &self,
-        _provider_id: &ProviderIdV1,
-        _directory: Option<&Path>,
-        _feature: &ProviderLaunchFeatureIdV1,
-    ) -> Result<bool, &'static str> {
-        Err("launch_feature_consent_unavailable")
     }
 
     fn check_unattended_claude_workspace(
@@ -254,24 +242,6 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         dure_provider_profile::workspace_trusted(provider_id.as_str(), root, workspace)
             .ok_or("workspace_trust_unavailable")?
             .map_err(|_| "workspace_trust_unavailable")
-    }
-
-    fn launch_feature_consented(
-        &self,
-        provider_id: &ProviderIdV1,
-        directory: Option<&Path>,
-        feature: &ProviderLaunchFeatureIdV1,
-    ) -> Result<bool, &'static str> {
-        let root = directory
-            .or(self.platform_home.as_deref())
-            .ok_or("launch_feature_consent_unavailable")?;
-        dure_provider_profile::launch_feature_consented(
-            provider_id.as_str(),
-            feature.as_str(),
-            root,
-        )
-        .ok_or("launch_feature_consent_unavailable")?
-        .map_err(|_| "launch_feature_consent_unavailable")
     }
 
     fn prepare(
@@ -1380,30 +1350,6 @@ where
         self.read_prepared_profile(provider_id, execution_profile, |directory| {
             self.launch_preparer
                 .workspace_trusted(provider_id, directory, workspace)
-        })
-        .await
-    }
-
-    /// Whether the person already said yes to the provider's one-time prompt
-    /// for launch `feature` in the profile this launch uses. `Ok(false)` means
-    /// it asks before it reads any input, where it offers the feature; an
-    /// error means the answer could not be read, or the provider asks no
-    /// question Dure reads.
-    pub(crate) async fn launch_feature_consented(
-        &self,
-        provider_id: &ProviderIdV1,
-        execution_profile: &AgentExecutionProfileV1,
-        feature: &ProviderLaunchFeatureIdV1,
-    ) -> Result<bool, String> {
-        if !dure_provider_profile::asks_launch_feature_consent(
-            provider_id.as_str(),
-            feature.as_str(),
-        ) {
-            return Err("launch_feature_consent_unavailable".to_string());
-        }
-        self.read_prepared_profile(provider_id, execution_profile, |directory| {
-            self.launch_preparer
-                .launch_feature_consented(provider_id, directory, feature)
         })
         .await
     }

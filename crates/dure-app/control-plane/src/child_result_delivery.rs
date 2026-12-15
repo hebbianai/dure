@@ -470,7 +470,11 @@ fn input_wait(reason: Option<AgentInputReason>) -> ChildOutcomeV1 {
     match reason {
         Some(AgentInputReason::TerminalDialog) => ChildOutcomeV1::DialogOpen,
         Some(AgentInputReason::HeldPrompts) => ChildOutcomeV1::HeldPrompts,
-        Some(AgentInputReason::Unknown) | None => ChildOutcomeV1::InputRequired,
+        // A first-run question the child's launch asked for waits on a
+        // person like any other input.
+        Some(AgentInputReason::FirstRunPrompt | AgentInputReason::Unknown) | None => {
+            ChildOutcomeV1::InputRequired
+        }
     }
 }
 
@@ -1138,7 +1142,7 @@ pub(crate) fn result_message(
         // Guarded input waits while the dialog is open; only an explicit
         // `--ignore-draft` answers it from outside the terminal.
         ChildOutcomeV1::DialogOpen => format!(
-            "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
+            "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter or a digit are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
         ),
         // Tracked and inbox messages are agent prompts the text holds, and
         // each one sent again joins them. A plain guarded send is refused

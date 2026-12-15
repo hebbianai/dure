@@ -1079,7 +1079,7 @@ ${readFileSync(sourcePath, "utf8").replace(/^#![^\n]*\n/, "")}`, "record queued 
       ).href;
       writeFileSync(
         legacyRunner,
-        `import { readFileSync, writeFileSync } from "node:fs";
+        `import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { DevDeployQueueStore } from ${JSON.stringify(storeModule)};
 const home = process.argv[2];
 const statePath = process.argv[3];
@@ -1092,7 +1092,11 @@ state.worker = {
   startedAtMs: owner.startedAtMs,
   processIdentity: owner.processIdentity,
 };
-writeFileSync(statePath, JSON.stringify(state, null, 2) + "\\n");
+// Replaced whole, as the queue store writes it: the test polls this file, and a
+// write in place let it read the file just emptied ("Unexpected end of JSON input").
+const temporary = statePath + "." + process.pid + ".tmp";
+writeFileSync(temporary, JSON.stringify(state, null, 2) + "\\n", { mode: 0o600 });
+renameSync(temporary, statePath);
 for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
 `,
       );

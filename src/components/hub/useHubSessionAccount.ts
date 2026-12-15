@@ -55,9 +55,12 @@ export function useHubSessionAccount(): void {
 				void refreshWhenBehind(provider).catch(() => {});
 				return usageRecent(5);
 			},
-			agentRan: async (backendProfileId, provider) =>
-				(await createAccountRecoveryClient(backendProfileId).get(provider))
-					.agentRan,
+			registry: (backendProfileId, provider, observeLogins) =>
+				createAccountRecoveryClient(backendProfileId).get(
+					provider,
+					undefined,
+					{ observeLogins },
+				),
 			switchAccount: (agentId, targetCredentialId) =>
 				agentCredentialPort(agentId).switch(targetCredentialId),
 			report: hubSessionAccountResult,

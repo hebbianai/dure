@@ -123,10 +123,12 @@ fi
 # build id from git) has to come from the artifact instead — and it must come
 # from *inside* the tree, not from the tarball's file name, because a rename
 # would otherwise make the install lie about what it installed.
-read_hmux_prebuilt_field() {
-  hmux_prebuilt_field=$1
-  sed -n "s/^  \"$hmux_prebuilt_field\": \"\\(.*\\)\",\$/\\1/p" \
-    "$hmux_prebuilt_manifest" | head -n 1
+read_hmux_manifest_field() {
+  sed -n "s/^  \"$2\": \"\\(.*\\)\",\$/\\1/p" "$1" | head -n 1
+}
+
+hmux_safe_build_id() {
+  printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$'
 }
 
 if [ -n "$hmux_prebuilt_directory" ]; then
@@ -143,10 +145,10 @@ if [ -n "$hmux_prebuilt_directory" ]; then
     echo "unsupported Hmux prebuilt manifest schema: $hmux_prebuilt_manifest" >&2
     exit 1
   fi
-  hmux_target_triple=$(read_hmux_prebuilt_field targetTriple)
-  hmux_package_version=$(read_hmux_prebuilt_field packageVersion)
-  hmux_profile=$(read_hmux_prebuilt_field profile)
-  hmux_prebuilt_build_id=$(read_hmux_prebuilt_field buildId)
+  hmux_target_triple=$(read_hmux_manifest_field "$hmux_prebuilt_manifest" targetTriple)
+  hmux_package_version=$(read_hmux_manifest_field "$hmux_prebuilt_manifest" packageVersion)
+  hmux_profile=$(read_hmux_manifest_field "$hmux_prebuilt_manifest" profile)
+  hmux_prebuilt_build_id=$(read_hmux_manifest_field "$hmux_prebuilt_manifest" buildId)
   if [ -z "$hmux_target_triple" ] || [ -z "$hmux_package_version" ] ||
     [ -z "$hmux_profile" ] || [ -z "$hmux_prebuilt_build_id" ]; then
     echo "prebuilt Hmux manifest is missing required fields: $hmux_prebuilt_manifest" >&2
@@ -286,8 +288,7 @@ else
   hmux_build_id="${hmux_package_version}+${hmux_revision}"
 fi
 
-if ! printf '%s\n' "$hmux_build_id" |
-  grep -Eq '^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$'; then
+if ! hmux_safe_build_id "$hmux_build_id"; then
   echo "HMUX_BUILD_ID must be one safe path component (letters, digits, . _ + -)" >&2
   exit 1
 fi
@@ -466,6 +467,10 @@ EOF
   mv "$hmux_staging_directory" "$hmux_version_directory"
   hmux_staging_directory=
 fi
+# The folder's date says when an install last needed this build. The prune
+# below keeps a build an install placed or verified within the hour, because
+# that computer starts its sessions from it right after the lock is released.
+touch "$hmux_version_directory"
 
 atomic_symlink() {
   hmux_link_target=$1
@@ -518,7 +523,65 @@ preserve_pre_versioned_command \
   "$hmux_command_directory/hmux-runtime${hmux_suffix}" \
   "hmux-runtime${hmux_suffix}"
 
-atomic_symlink "versions/$hmux_build_id" "$hmux_install_root/current"
+# The build a store link names, when it names one installed build the way this
+# script and the desktop app write it (`versions/<build>`). Prints nothing for
+# a missing, foreign or dangling link.
+hmux_linked_build() {
+  hmux_link="$hmux_install_root/$1"
+  [ -L "$hmux_link" ] || return 0
+  hmux_link_value=$(readlink "$hmux_link") || return 0
+  hmux_link_build=${hmux_link_value#versions/}
+  if [ "$hmux_link_value" = "versions/$hmux_link_build" ] &&
+    hmux_safe_build_id "$hmux_link_build" &&
+    [ ! -L "$hmux_versions_directory/$hmux_link_build" ] &&
+    [ -d "$hmux_versions_directory/$hmux_link_build" ]; then
+    printf '%s\n' "$hmux_link_build"
+  fi
+}
+
+# Succeeds when package version $1 is a newer release than $2. A release is the
+# MAJOR.MINOR.PATCH a version starts with; prerelease and build suffixes belong
+# to the same release. A version that does not start with one never counts as
+# newer, and nothing counts as newer than it.
+hmux_newer_release() {
+  awk -v newer="$1" -v older="$2" '
+    function release(version, parts) {
+      if (version !~ /^[0-9]+\.[0-9]+\.[0-9]+([-+].*)?$/) return 0
+      sub(/[-+].*$/, "", version)
+      return split(version, parts, ".") == 3
+    }
+    BEGIN {
+      if (!release(newer, n) || !release(older, o)) exit 1
+      for (i = 1; i <= 3; i++) if (n[i] + 0 != o[i] + 0) exit !(n[i] + 0 > o[i] + 0)
+      exit 1
+    }'
+}
+
+# A prebuilt tree moves `current` only to the same or a newer release. Prebuilt
+# trees are what computers send from their bundles, several computers share
+# one Host, and when an older one moved `current` back on every visit the two
+# flipped it forever. An older computer's build is installed beside the newer
+# one and its sessions start from that folder; the newer `current` serves its
+# other commands through version negotiation. A `current` without a comparable
+# release is replaced, as before. A build from this checkout is the one the
+# person installing it asked to run, so it always becomes current.
+hmux_current_build=$(hmux_linked_build current)
+hmux_current_release=
+if [ -n "$hmux_prebuilt_directory" ] && [ -n "$hmux_current_build" ]; then
+  hmux_current_release=$(read_hmux_manifest_field \
+    "$hmux_versions_directory/$hmux_current_build/install.json" packageVersion 2>/dev/null) || :
+fi
+hmux_current_kept=0
+if [ "$hmux_current_build" != "$hmux_build_id" ]; then
+  if hmux_newer_release "$hmux_current_release" "$hmux_package_version"; then
+    hmux_current_kept=1
+  else
+    if [ -n "$hmux_current_build" ]; then
+      atomic_symlink "versions/$hmux_current_build" "$hmux_install_root/previous"
+    fi
+    atomic_symlink "versions/$hmux_build_id" "$hmux_install_root/current"
+  fi
+fi
 atomic_symlink \
   "$hmux_install_root/current/bin/hmux${hmux_suffix}" \
   "$hmux_command_directory/hmux${hmux_suffix}"
@@ -526,9 +589,33 @@ atomic_symlink \
   "$hmux_install_root/current/bin/hmux-runtime${hmux_suffix}" \
   "$hmux_command_directory/hmux-runtime${hmux_suffix}"
 
+# Builds nothing uses any more are removed by `current`'s CLI, while this
+# script still holds the lock: the newest build on the store decides, the same
+# one `pnpm hmux:prune` runs, so an older computer's install never applies
+# older rules. Hmux decides what is in use from its own session listing, and a
+# CLI that does not list the prune removes nothing. A failed prune never fails
+# the install: `current` has moved already.
+hmux_current_cli="$hmux_install_root/current/bin/hmux${hmux_suffix}"
+hmux_pruned=
+if "$hmux_current_cli" capabilities 2>/dev/null |
+  grep -Fx installed_build_prune_v1 >/dev/null; then
+  if ! hmux_pruned=$("$hmux_current_cli" builds prune --apply --lock-held \
+    --install-root "$hmux_install_root" 2>&1); then
+    echo "warning: pruning unused Hmux builds failed: ${hmux_pruned#hmux: error: }" >&2
+    hmux_pruned=
+  fi
+fi
+
 echo "Installed immutable Hmux build $hmux_build_id"
 echo "  version: $hmux_version_directory"
-echo "  current: $hmux_install_root/current"
+if [ "$hmux_current_kept" = 1 ]; then
+  echo "  current: stays on $hmux_current_build, the newer release $hmux_current_release"
+else
+  echo "  current: $hmux_install_root/current"
+fi
 echo "  command: $hmux_command_directory/hmux${hmux_suffix}"
+if [ -n "$hmux_pruned" ]; then
+  echo "  pruned: $hmux_pruned"
+fi
 cleanup_hmux_install
 trap - EXIT HUP INT TERM

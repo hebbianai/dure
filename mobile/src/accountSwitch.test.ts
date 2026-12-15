@@ -65,9 +65,9 @@ describe("accountHub", () => {
 
 describe("account wording", () => {
   it("names the default account in the phone's own words", () => {
-    expect(accountName(undefined)).toBe(t("account.default"));
-    expect(accountName("  ")).toBe(t("account.default"));
-    expect(accountName("Work")).toBe("Work");
+    expect(accountName({})).toBe(t("account.default"));
+    expect(accountName({ label: "  " })).toBe(t("account.default"));
+    expect(accountName({ label: "Work" })).toBe("Work");
     expect(choiceId({ current: false, pending: false })).toBeNull();
     expect(choiceId({ account_id: "acct-1", current: false, pending: false })).toBe("acct-1");
   });

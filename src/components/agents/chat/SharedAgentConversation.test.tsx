@@ -28,8 +28,18 @@ vi.mock("./useAgentChatSession", () => ({
 		return mocks.session;
 	},
 }));
+// The server's logins as read: the choices below stand for them.
+vi.mock("@/lib/agents/backendLoginRegistry", () => ({
+	useBackendLogins: () => ({
+		registry: { profiles: [], policy: null, logins: null },
+		loading: false,
+		failed: false,
+		observing: false,
+		retry: () => {},
+	}),
+}));
 vi.mock("@/lib/agents/chat/sharedConversationAccounts", () => ({
-	sharedConversationAccounts: mocks.accounts,
+	sharedConversationChoices: mocks.accounts,
 	switchSharedConversationAccount: mocks.switchAccount,
 }));
 vi.mock("@/lib/ipc", async (original) => ({
@@ -61,7 +71,7 @@ beforeEach(() => {
 	setLang("en");
 	useStore.setState({ accounts: [], terminalFontSize: 10 });
 	mocks.usage.mockResolvedValue(null);
-	mocks.accounts.mockResolvedValue({
+	mocks.accounts.mockReturnValue({
 		choices: [{ id: "work", name: "Team Work" }],
 		choiceOf: (id: string) => id,
 	});
@@ -135,6 +145,7 @@ beforeEach(() => {
 		loadOlder: vi.fn(),
 		readProviderHistory: vi.fn(async () => null),
 		send: vi.fn().mockResolvedValue(undefined),
+		resend: vi.fn().mockResolvedValue(undefined),
 		dequeueMessage: vi.fn(),
 		loadMoreQueued: vi.fn(),
 		retryTurn: vi.fn(),
@@ -166,9 +177,11 @@ it("offers account switching without an IDE pane and sends retained input only o
 		undefined,
 		target.authority,
 	);
-	expect(mocks.session.send).not.toHaveBeenCalled();
+	expect(mocks.session.resend).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: "Resend last message" }));
-	expect(mocks.session.send).toHaveBeenCalledWith("Retained request");
+	// Sent again, not as the person's new message.
+	expect(mocks.session.resend).toHaveBeenCalledWith("Retained request");
+	expect(mocks.session.send).not.toHaveBeenCalled();
 });
 it("marks and keeps the conversation's login when it runs on another ID of it", async () => {
 	// The CLI and the app registered one folder: one login, two IDs.
@@ -177,7 +190,7 @@ it("marks and keeps the conversation's login when it runs on another ID of it", 
 		reference_id: "claude-work",
 		credential_generation: "generation-work",
 	};
-	mocks.accounts.mockResolvedValue({
+	mocks.accounts.mockReturnValue({
 		choices: [{ id: "work", name: "Team Work" }],
 		choiceOf: (id: string) => (id === "claude-work" ? "work" : id),
 	});
@@ -199,6 +212,7 @@ it("keeps the failure and conversation after a refused switch", async () => {
 	await screen.findByText("The source has active work");
 	expect(screen.queryByRole("menu")).toBeNull();
 	expect(mocks.session.retryConnection).not.toHaveBeenCalled();
+	expect(mocks.session.resend).not.toHaveBeenCalled();
 	expect(mocks.session.send).not.toHaveBeenCalled();
 });
 it("locks account choices while work is active", async () => {

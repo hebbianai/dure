@@ -199,7 +199,7 @@ async fn send(
         requested_at_ms: now_ms().unwrap(),
     };
     service
-        .start_turn(bridge, &intent)
+        .start_turn(bridge, &intent, None)
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())

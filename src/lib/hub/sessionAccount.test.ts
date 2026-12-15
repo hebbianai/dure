@@ -4,6 +4,10 @@ import type {
 	ClaudeUsageWindow,
 	UsageRecentReport,
 } from "@/lib/ipc";
+import {
+	appAccountChoices,
+	registryLoginChoices,
+} from "@/lib/agents/agentAccountChoices";
 import type { AccountProfile, Agent } from "@/types";
 import {
 	type SessionAccountReadings,
@@ -137,7 +141,7 @@ const ranOn = (referenceId: string) => ({
 describe("sessionAccountChoices", () => {
 	it("lists the default and the provider's pool with the selector's usage", () => {
 		expect(
-			sessionAccountChoices(agent(), accounts, {
+			sessionAccountChoices(agent(), appAccountChoices("claude", accounts), {
 				...unread,
 				usage: report,
 				nowSec,
@@ -193,7 +197,7 @@ describe("sessionAccountChoices", () => {
 				window("seven_day_lantern", "other", 7, null),
 			],
 		};
-		const spare = sessionAccountChoices(agent(), accounts, {
+		const spare = sessionAccountChoices(agent(), appAccountChoices("claude", accounts), {
 			...unread,
 			usage: { ...report, claudeAccountSnapshots: [check] },
 			nowSec,
@@ -235,7 +239,7 @@ describe("sessionAccountChoices", () => {
 		};
 		const [, choice] = sessionAccountChoices(
 			agent({ provider: "antigravity" }),
-			[agy],
+			appAccountChoices("antigravity", [agy]),
 			{
 				...unread,
 				usage: {
@@ -268,7 +272,7 @@ describe("sessionAccountChoices", () => {
 	 * account. The default account has no registered ID, so it is never
 	 * marked, and an account the backend never registered ran none there. */
 	it("marks each registered account with whether its backend ran an Agent on it", () => {
-		const choices = sessionAccountChoices(agent(), accounts, {
+		const choices = sessionAccountChoices(agent(), appAccountChoices("claude", accounts), {
 			...unread,
 			agentRan: [ranOn("acct-work")],
 		});
@@ -284,14 +288,59 @@ describe("sessionAccountChoices", () => {
 	});
 
 	it("marks no account when the backend does not say", () => {
-		for (const choice of sessionAccountChoices(agent(), accounts, unread)) {
+		for (const choice of sessionAccountChoices(agent(), appAccountChoices("claude", accounts), unread)) {
 			expect(choice).not.toHaveProperty("agentRan");
 		}
 	});
 
+	it("lists a remote backend's logins as that backend observed them, on the session's login under any of its IDs", () => {
+		const registered = (referenceId: string, credentialGeneration: string) => ({
+			schemaVersion: 1 as const,
+			providerId: "claude",
+			referenceId,
+			credentialGeneration,
+		});
+		const pool = registryLoginChoices("claude", {
+			profiles: [
+				registered("acct-work", "generation-work"),
+				registered("claude-work", "generation-work"),
+				registered("claude-home", "generation-home"),
+			],
+			policy: null,
+			logins: new Map([
+				[
+					"generation-home",
+					{
+						signedIn: true,
+						usage: {
+							capturedAtMs: nowSec * 1000,
+							fiveHour: { usedPercent: 30, resetsAtMs: (nowSec + 7_200) * 1000 },
+							weekly: null,
+							modelWeekly: [],
+							otherWindows: [],
+							groupWindows: [],
+							resetWindows: [],
+						},
+					},
+				],
+			]),
+		});
+		expect(sessionAccountChoices(agent(), pool, { ...unread, nowSec })).toEqual([
+			{ accountId: null, current: false, pending: false },
+			{ accountId: "claude-work", label: "work", current: true, pending: false },
+			{
+				accountId: "claude-home",
+				label: "home",
+				current: false,
+				pending: false,
+				usage: { usedPercent: 30, window: "five_hour", resetsIn: "2h" },
+			},
+		]);
+	});
+
 	it("never sends a profile directory", () => {
 		const wire = JSON.stringify(
-			sessionAccountChoices(agent(), accounts, {
+			sessionAccountChoices(agent(), appAccountChoices("claude", accounts), {
 				...unread,
 				usage: report,
 				nowSec,
@@ -312,7 +361,18 @@ describe("sessionAccountChoices", () => {
 				createIdempotencyKey: "create-1",
 			},
 		} as Partial<Agent>);
-		expect(sessionAccountUsageObservable(remote)).toBe(false);
-		expect(sessionAccountUsageObservable(agent())).toBe(true);
+		const local = [{ id: "project-1", kind: "local" as const }];
+		expect(sessionAccountUsageObservable(remote, local)).toBe(false);
+		// A Chat agent has no terminal binding: its project says where it runs.
+		const chat = agent({
+			projectId: "project-1",
+			runtimeBinding: undefined,
+		});
+		expect(sessionAccountUsageObservable(chat, local)).toBe(true);
+		expect(
+			sessionAccountUsageObservable(chat, [
+				{ id: "project-1", kind: "ssh", sshHostId: "host-1" },
+			]),
+		).toBe(false);
 	});
 });

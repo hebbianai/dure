@@ -623,7 +623,7 @@ async function run(report: Report) {
 		},
 		{ spaceId: useStore.getState().activeSpaceId, windowLabel: "main" },
 	);
-	check(presented.disposition === "pane", "The agent's pane did not open");
+	check(presented?.disposition === "pane", "The agent's pane did not open");
 	const id = presented.run.agentId;
 	await waitFor("The agent did not appear", () =>
 		useStore.getState().agents.some((candidate) => candidate.id === id),

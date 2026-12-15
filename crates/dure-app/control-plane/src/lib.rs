@@ -409,6 +409,11 @@ struct BackendRequest {
     body: Value,
     #[serde(default)]
     connection: Option<BackendConnection>,
+    /// The person's mark on turn input: only a client the person writes in
+    /// (the app's composer) sends it. It names the route the input came on,
+    /// not an authenticated identity.
+    #[serde(default)]
+    input_origin: Option<dure_app::AgentInputOriginV1>,
 }
 
 /// Its `Debug` leaves the body out: a body may hold what a person wrote, such
@@ -424,6 +429,7 @@ impl std::fmt::Debug for BackendRequest {
             .field("operation", &self.operation)
             .field("expected", &self.expected)
             .field("connection", &self.connection)
+            .field("input_origin", &self.input_origin)
             .finish_non_exhaustive()
     }
 }
@@ -764,6 +770,7 @@ struct ServiceState {
     /// The links to the remote backends this computer consented to.
     client_links: Arc<client_link::Links>,
     remote_outboxes: Arc<dyn client_link::RemoteOutboxes>,
+    remote_inboxes: Arc<dyn client_link::RemoteInboxes>,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -1818,6 +1825,16 @@ fn validate_request(
     if request.connection.is_some() && !requests_persistent_connection(request) {
         return Err("backend_request_invalid".into());
     }
+    // Refused, not dropped: a request on any other route carrying the
+    // person's mark is a defect of its client.
+    if request.input_origin.is_some()
+        && !agent_conversation_api::takes_input_origin(
+            &request.operation,
+            &request.expected.required_capabilities,
+        )
+    {
+        return Err("backend_request_invalid".into());
+    }
     let expected = &request.expected;
     if expected
         .scope_id
@@ -2398,7 +2415,7 @@ async fn apply_agent_spawn(
                     provider_arguments: provider.launch.arguments,
                     provider_resume_arguments: provider.resume_arguments,
                     prompt_target,
-                    launch_features,
+                    first_run_prompts: provider.first_run_prompts,
                     launcher: state.credential_aware_workflow_launcher.as_ref(),
                     provider_state_preparer: state.credential_profiles.as_ref(),
                     prompt_deliverer: state.workflow_prompt_deliverer.as_ref(),
@@ -2675,6 +2692,7 @@ async fn workflow_launch_request(
             .ok_or_else(|| BackendDispatchError::terminal("workflow_workspace_path_invalid"))?
             .into(),
         prelaunch_command: None,
+        first_run_prompts: plan.first_run_prompts,
     };
     launch
         .validate()
@@ -4020,6 +4038,7 @@ async fn dispatch_authorized(
             &request.operation,
             &request.body,
             agent_conversation_api::ReadForm::of(&request.expected.required_capabilities),
+            request.input_origin,
         )
     })
     .await
@@ -4043,7 +4062,15 @@ async fn dispatch_authorized(
             .await
         }
         "agent_goal.get" | "agent_goal.put" => {
-            boxed_operation(|| agent_goal::invoke(state, &request.operation, &request.body)).await
+            boxed_operation(|| {
+                agent_goal::invoke(
+                    state,
+                    &request.operation,
+                    &request.body,
+                    dure_app::AgentGoalWriter::Person,
+                )
+            })
+            .await
         }
         agent_conversation_history::OPERATION => {
             boxed_operation(|| agent_conversation_history::read(state, &request.body))
@@ -4062,6 +4089,19 @@ async fn dispatch_authorized(
         | client_link::RECORD_RUN
         | client_link::RUNS
         | client_link::CLIENT => {
+            boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
+        }
+        // Only for a client that asked for relays by name: one that checked
+        // this backend's profile lists them (#1799).
+        client_link::RELAY_DELIVER => {
+            if !request
+                .expected
+                .required_capabilities
+                .iter()
+                .any(|capability| capability == dure_app::CLIENT_LINK_RELAY_CAPABILITY_V1)
+            {
+                return Err("backend_expectation_mismatch".into());
+            }
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
         client_outbox::SEND

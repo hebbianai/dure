@@ -220,6 +220,13 @@ pub const SEMANTIC_IDLE_OBSERVATION_CAPABILITY: &str = "semantic_idle_observatio
 /// A managed create may set provider-state environment variables before the
 /// provider child is spawned.
 pub const PROVIDER_STATE_ENVIRONMENT_CAPABILITY: &str = "provider_state_environment_v1";
+/// A managed create may name the launch's first-run questions
+/// (`first_run_prompts`), the launch features its provider asks about once
+/// before it turns them on. The Host reads the provider's own answer where the
+/// provider runs and raises `input_required` with the reason
+/// `first_run_prompt` while the provider is silent behind the question.
+/// Launchers send runtimes that predate it the create without the names.
+pub const MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY: &str = "managed_create_first_run_prompts_v1";
 /// Provider-state mutations may explicitly remove inherited selectors before
 /// a provider child is spawned. Older Hosts must reject these mutations rather
 /// than silently inheriting their own launch environment.
@@ -282,13 +289,6 @@ pub const AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY: &str = "agent_runtime_sign_in_g
 /// send the plain waiting report to Hosts that do not select it.
 pub const AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY: &str =
     "agent_state_report_startup_gate_resolved_v1";
-/// Lets a launcher report the `first_run_prompt` startup gate: a question the
-/// provider shows before it reports anything, which the launcher read from
-/// provider state. The provider's next report or first program status ends
-/// it. Reporters send Hosts that do not select it the plain `input_required`
-/// report, which a later turn ends.
-pub const AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY: &str =
-    "agent_state_report_first_run_prompt_v1";
 /// Lets a reporter carry what a provider asks the person to approve: the
 /// tool, a bounded summary of its input and the answers offered. The Host
 /// projects it beside `approval_required` for observers that answer the

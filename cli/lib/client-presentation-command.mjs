@@ -1,4 +1,4 @@
-import { CLIENT_PROJECT_BACKEND_HELP, clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "./client-project-backend.mjs";
+import { clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "./client-project-backend.mjs";
 import {
   AppControlClientError,
   requestAppSshHost,
@@ -6,7 +6,9 @@ import {
   requestAppControl,
 } from "./app-control-client.mjs";
 import { observeApp } from "./app-observation.mjs";
-import { addHostAsker, CLIENT_HOST_ADD_HELP, formatHostReport, HOST_ACTIONS, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
+import { addHostAsker, formatHostReport, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
+import { CLIENT_COMMANDS } from "./client-commands-help.mjs";
+import { childGroup, commandGroupHelp, hasCommand, unknownCommand } from "./command-help.mjs";
 import { waitForHostKey } from "./app-ssh-host-key-wait.mjs";
 import {
   boundedIdentity, boundedPath, ClientPresentationCommandError, containsControlCharacter,
@@ -27,103 +29,6 @@ import {
 const PANE_API_VERSION = "dure.client-pane/v1";
 const PRESENTATION_API_VERSION = "dure.client-presentation/v1";
 const MAX_SPACE_NAME_CHARACTERS = 256;
-const HELP_ARGUMENTS = new Set(["help", "-h", "--help"]);
-
-export const CLIENT_PRESENTATION_HELP = `dure client — act through the running Dure app: Spaces, panes, files, projects and SSH hosts
-
-Usage:
-  dure client observe [--json]
-  dure client space create [--name NAME] [--select] [--json]
-  dure client space show <space-id> [--json]
-  dure client unopened get <agent-id> [--json]
-  dure client unopened hide|restore <agent-id> --expected-episode N [--json]
-  dure client project add [PATH] [--space ID_OR_NAME | --space-id ID]
-                         [--host local|SSH_HOST_ID] [--register-backend] [--json]
-  dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--fingerprint SHA256:...] [--json]
-  dure client host add --hostname HOST --user USER [--port PORT]
-                       [--identity-file PATH] [--name NAME] [--fingerprint SHA256:...] [--json]
-  dure client host key <SSH_HOST_ID> [--fingerprint SHA256:...] [--json]
-  dure client host key <SSH_HOST_ID> --wait [--timeout SECONDS] [--json]
-  dure client host ports <SSH_HOST_ID> [--forward PORT | --stop PORT] [--json]
-  dure client pane open mobile (--space ID_OR_NAME | --space-id ID) [--json]
-  dure client pane open file PATH [--space ID_OR_NAME | --space-id ID] [--json]
-  dure client pane open file PATH --window [--json]
-  dure client pane create [--space ID_OR_NAME | --space-id ID]
-                          [--cwd PATH] [--host local|SSH_HOST_ID] [--json]
-  dure client pane split <reference-session-id> [--reference-panel-id ID]
-                         [--direction below|right] [--cwd PATH] [--json]
-  dure client pane close <panel-id> --space-id ID --yes [--json]
-  dure client pane close --space-id ID --exited [--yes] [--json]
-  dure client pane move <panel-id> --from-space-id SOURCE --space-id TARGET [--json]
-  dure client pane state <panel-id> [--json]
-  dure client pane act <panel-id> <action-id> [--args-json OBJECT]
-                      [--idempotency-key KEY] [--json]
-  dure client workspace open <panel-id> --space-id ID [--target TARGET] [--json]
-
-Commands call the connected app's existing presentation transactions.
-Pane move transfers an existing pane without restarting its session or selecting another Space.
-Use exact source and destination Space IDs from client observe. Repeating the same move is a no-op.
-Space create adds a Space in the background; --select also selects it. Omit --name for the app's default name.
-It returns space.spaceId; background creation needs no mounted panes. Inspect client observe before retrying an uncertain creation.
-Space show selects that exact Space in its owning Dure window without creating panes or devices.
-Discover IDs with client observe. This changes the selected Space, not OS foreground focus.
-Unopened visibility changes only Hide from list, never sessions or worktrees.
-Use the exact registered agent ID and the episode returned by get; newer activity resurfaces it.
-After an uncertain response, get its current visibility before requesting another change.
-Project add registers a shared app location; Space is request context, not ownership.
-It creates no pane/session/worktree. Local PATH defaults to CLI cwd; SSH PATH is required.
-Existing GUI folder inspection, canonical repository identity and trust behavior apply.
-${CLIENT_PROJECT_BACKEND_HELP}
-${CLIENT_HOST_ADD_HELP}
-Open mobile reuses the mobile simulator pane in the explicitly selected Space.
-Use its returned panelId with pane state to discover device, profile, preview and report actions.
-Open file selects the Space and uses the GUI file opener, reusing an existing document pane.
-A reused pane without unsaved edits reloads the file, so open it again after changing it.
-Without --space it uses the invoking pane's Space; outside a Dure pane, name the Space.
-PATH is local to the CLI and connected app host; relative paths resolve from CLI cwd.
-URLs, --host and --backend are not supported; no SSH file is copied or opened as local.
-Markdown and HTML render in the viewer, which can switch to the source. HTML previews do not run
-scripts or follow links to other pages; relative images load from beside the file.
-Design mockup HTML opens the mockup preview.
-Use it to show a person a page, report or image you produced: it needs no sign-in or hosted link.
-The receipt confirms pane placement, not file loading; missing/unreadable files show the GUI's read error.
-Open file --window presents the file in Dure's one large presentation window instead, raised and
-focused in front of the person. It takes no Space; presenting again replaces the file in the same
-window, and presenting the same file again reloads it. Its header names the presenting Agent.
-Use it when the person should look at an image, video, document or report now; the receipt's
-window.label and window.file confirm the window and file, not file loading.
-Pane create uses the invoking pane's Space when known, otherwise the app's active Space.
-Local cwd defaults to the CLI working directory; SSH cwd defaults to the remote home.
-No Git worktree is created. --host selects a registered app SSH host, not a backend profile.
-Client presentation uses the connected app, independently of DURE_BACKEND_PROFILE.
-Local creation reports native attachment; SSH creation reports durable pane mount.
-An uncertain response is not permission to create again; inspect the app first.
-A failed local create sets error.retryable=true only after its pane and session were removed.
-Use pane state/act for the mounted pane's actions (including terminal.input).
-Pane state answers only panes a window has mounted. For every saved pane's session
-liveness and idle time in a Space, mounted or not, use dure spaces show <space-id>.
-An Agent pane's ID also selects its Agent for dure read, send and wait, mounted or not.
-Status detached: the pane is mounted but shows no terminal now, because it is too small (it
-shows a status card), hidden behind another tab, Space or window, or open in its large window.
-That says nothing about its session; dure ls does. The listed actions need no terminal.
-diagnostics.connection (--json) has the connection's last state, reason and time, or null.
-Pane close --exited selects the panes in that Space whose session dure spaces show
-reports exited (never stale or unknown) and lists them without closing anything.
-Add --yes to close each one through the same close transaction; a pane bound to
-another session since the listing is refused with pane_changed. Sessions and their
-history are untouched. Exit code 1 means some selected panes were not closed.
-When a managed Agent pane offers refresh, pane act uses the same conversation
-recovery as the UI Refresh and Resume session controls, including closed-source recovery.
-When a terminal offers reconnect, pane act retries the same session attachment without restarting its provider.
-A pending result acknowledges the request; read pane state again to confirm attachment.
-When Chat offers resend_last_message, pane act invokes the same retained-message recovery as its button.
-Inspect pane state first; reuse the same --idempotency-key after an uncertain action response.
-Only an explicit error.execution=not_started refusal permits a new key after the stated recovery.
-For pane_not_found, reopen the existing pane and confirm pane state first; the previous key keeps its refusal.
-Use a fresh key for each new status observation; reusing a key replays the earlier observation.
-Workspace open uses the last successful target when --target is omitted.
-Without a connected app, the result is client_unavailable.`;
-
 export function clientSpaceIdentityPayload({ spaceId, desktopId }) {
   const canonical = typeof spaceId === "string" ? spaceId.trim() : "";
   const legacy = typeof desktopId === "string" ? desktopId.trim() : "";
@@ -139,27 +44,12 @@ export function clientSpaceIdentityPayload({ spaceId, desktopId }) {
   return { spaceId: identity, desktopId: identity };
 }
 
-const PANE_ACTIONS = new Set(["open", "create", "split", "close", "move", "state", "act"]);
-const UNOPENED_ACTIONS = new Set(["get", "hide", "restore"]);
-
+/** The command `args` name, by the `dure client` tables, or null. */
 export function clientPresentationRequestedCommand(args) {
   if (!Array.isArray(args)) return null;
   if (args[0] === "observe") return { domain: "app", action: "observe" };
-  if (args[0] === "space" && (args[1] === "show" || args[1] === "create")) return { domain: "space", action: args[1] };
-  if (args[0] === "unopened" && UNOPENED_ACTIONS.has(args[1])) {
-    return { domain: "unopened", action: args[1] };
-  }
-  if (args[0] === "pane" && PANE_ACTIONS.has(args[1])) {
-    return { domain: "pane", action: args[1] };
-  }
-  if (args[0] === "workspace" && args[1] === "open") {
-    return { domain: "workspace", action: "open" };
-  }
-  if (args[0] === "project" && args[1] === "add") {
-    return { domain: "project", action: "add" };
-  }
-  if (args[0] === "host" && HOST_ACTIONS.has(args[1])) return { domain: "host", action: args[1] };
-  return null;
+  const group = childGroup(CLIENT_COMMANDS, args[0]);
+  return group && hasCommand(group, args[1]) ? { domain: args[0], action: args[1] } : null;
 }
 
 export function clientPresentationJsonRequested(args) {
@@ -383,7 +273,6 @@ function parsePaneCloseSelection(selections, target, options) {
 }
 
 function parseWorkspaceCommand(action, tail) {
-  if (action !== "open") throw invalidRequest(CLIENT_PRESENTATION_HELP);
   const { options, target } = readCommandTail(tail, {
     values: new Map([
       ["--space-id", "spaceId"],
@@ -415,21 +304,17 @@ function parseWorkspaceCommand(action, tail) {
 export function parseClientPresentationCommand(args) {
   const tokens = Array.isArray(args) ? args : [];
   const [domain, action, ...tail] = tokens;
+  const help = commandGroupHelp(CLIENT_COMMANDS, tokens);
+  if (help !== undefined) return { help: true, text: help };
+  // Only what the tables list runs; a listed command nothing below runs is refused too.
+  const group = childGroup(CLIENT_COMMANDS, domain);
+  const unknown = () => invalidRequest(group ? unknownCommand(group, action) : unknownCommand(CLIENT_COMMANDS, domain));
+  if (group ? !hasCommand(group, action) : !hasCommand(CLIENT_COMMANDS, domain)) throw unknown();
   if (domain === "observe") {
-    if (action === "--help" || action === "-h") return { help: true };
     readCommandTail(tokens.slice(1), { values: new Map(), flags: new Map([["--json", "json"]]), optionLabel: "client observe", maxTargets: 0 });
     return { help: false, domain: "app", action: "observe" };
   }
-  if (
-    !domain ||
-    HELP_ARGUMENTS.has(domain) ||
-    ((domain === "pane" || domain === "space" || domain === "workspace" || domain === "project" || domain === "host" || domain === "unopened") &&
-      (!action ||
-        HELP_ARGUMENTS.has(action) ||
-        tail.some((value) => value === "-h" || value === "--help")))
-  ) {
-    return { help: true };
-  }
+  if (domain === "host") return { help: false, ...parseHostCommand(action, tail) };
   if (domain === "space" && action === "create") {
     const { options } = readCommandTail(tail, {
       values: new Map([["--name", "name"]]), flags: new Map([["--json", "json"], ["--select", "select"]]),
@@ -442,7 +327,7 @@ export function parseClientPresentationCommand(args) {
     const { target } = readCommandTail(tail, { values: new Map(), flags: new Map([["--json", "json"]]), optionLabel: "client space show" });
     return { help: false, domain, action, path: "/space/activate", body: { spaceId: boundedIdentity(target, "Space ID") } };
   }
-  if (domain === "unopened" && UNOPENED_ACTIONS.has(action)) {
+  if (domain === "unopened") {
     return { help: false, ...parseUnopenedCommand(action, tail) };
   }
   if (domain === "pane" && (action === "split" || action === "close")) {
@@ -462,7 +347,6 @@ export function parseClientPresentationCommand(args) {
   if (domain === "project" && action === "add") {
     return { help: false, ...parseProjectAddCommand(tail) };
   }
-  if (domain === "host" && HOST_ACTIONS.has(action)) return { help: false, ...parseHostCommand(action, tail) };
   if (domain === "pane" && action === "open") {
     return { help: false, ...parsePaneOpenCommand(tail) };
   }
@@ -478,7 +362,7 @@ export function parseClientPresentationCommand(args) {
   if (domain === "workspace" && action === "open") {
     return { help: false, ...parseWorkspaceCommand(action, tail) };
   }
-  throw invalidRequest(CLIENT_PRESENTATION_HELP);
+  throw unknown();
 }
 
 function clientIdentity(descriptor) {

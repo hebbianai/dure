@@ -43,6 +43,9 @@ hebbian-process-sampler = { path = "../../hebbian-process-sampler" }
 hmac = "0.12"
 hmux-client = { path = "../../../hmux/crates/hmux-client", features = ["terminal-state-stream"] }
 hmux-host = { path = "../../../hmux/crates/hmux-host" }
+# Moves a backend started from a login into its own scope of the user's
+# systemd, as the Host launch does for agents (#1429).
+hmux-local-platform = { path = "../../../hmux/crates/hmux-local-platform" }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
 image = "=0.25.10"

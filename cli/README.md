@@ -330,9 +330,12 @@ after a withdrawal only the person can accept again on the card. The app closes 
 own connections to such a profile at once, and its subscriptions there end; a
 terminal already attached through the profile (`dure attach`) stays open until it
 closes. A `profiles add` or
-`backend install` asks the app for the Host's keys again just before it writes, and
-writes nothing when they changed while it connected or installed; only a withdrawal
-in the milliseconds between that answer and the write is not caught.
+`backend install` asks the app for the Host's keys again before each connection to
+the Host and on each side of writing the profile's copy of them. Once they change it
+connects no more, restores nothing on the Host and adds or refreshes no profile. A copy
+that landed just as they changed is taken away again, so that profile pins no key until
+it is added again. The app goes over the profiles' copies again after it stops trusting
+a key, so a copy written on its earlier answer loses the key too.
 
 On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
 `dure backend install ID --host APP_SSH_HOST_ID` sets that backend up first. It
@@ -345,8 +348,12 @@ backend activated in the user's login shell, whose environment it keeps. If acti
 build, the host's previous Dure commands are put back. Once the profile is pinned
 it sets up the systemd user service `dure-backend`, which starts the backend when
 the host boots. That needs lingering for the host user, which the install asks for
-without root. It then downloads the Claude chat runtime and lists what is not ready
-yet, from `dure doctor` on the host; if the host will not start its backend at boot,
+without root. On a host that ends a user's processes at logout (logind's
+`KillUserProcesses`), the backend needs lingering to outlive the install's SSH
+login, so there the install asks for it before the activation and, where the host
+refuses it, installs nothing and names `sudo loginctl enable-linger $USER`. It
+then downloads the Claude chat runtime and lists what is not ready yet, from
+`dure doctor` on the host; if the host will not start its backend at boot,
 that is listed too (`start-at-boot` with `--json`), with the command to run there.
 Setting up or stopping the service leaves a running backend and its agents alone,
 and a service you disable stays disabled. Run the install again after an update to move the host to the

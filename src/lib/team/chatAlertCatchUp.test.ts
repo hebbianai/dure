@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
 import {
 	CAUGHT_UP_PAGE,
+	CAUGHT_UP_PAGES,
 	type CatchUpPorts,
 	catchUpPlan,
 	caughtUpAlerts,
@@ -22,6 +23,7 @@ import type { ChatAlertNotice } from "@/lib/team/chatAlerts";
 import type {
 	TeamAnswer,
 	TeamQuery,
+	TeamRange,
 	TeamRefused,
 } from "@/lib/team/client/contract";
 import { UNREACHABLE } from "@/lib/team/client/reads";
@@ -200,6 +202,31 @@ const page = (...messages: TeamMessage[]): TeamAnswer => ({
 	more: false,
 });
 
+/** A page of `all`, oldest first, as a host serves `range`: the newest, or
+ * so many just before or after a number. */
+function served(
+	all: readonly TeamMessage[],
+	range: TeamRange,
+	limit: number,
+): TeamAnswer {
+	const sorted = [...all].sort((a, b) => a.seq - b.seq);
+	const inRange =
+		range === "latest"
+			? sorted
+			: "before" in range
+				? sorted.filter((each) => each.seq < range.before)
+				: sorted.filter((each) => each.seq > range.after);
+	const messages =
+		range !== "latest" && "after" in range
+			? inRange.slice(0, limit)
+			: inRange.slice(-limit);
+	return {
+		answer: "messages",
+		messages,
+		more: inRange.length > messages.length,
+	};
+}
+
 const from = (first: number, last: number, extra: Partial<TeamMessage> = {}) =>
 	Array.from({ length: last - first + 1 }, (_, index) =>
 		message(first + index, extra),
@@ -221,14 +248,26 @@ function harness(
 			listeners.add(listener);
 			return () => void listeners.delete(listener);
 		},
+		// A conversation's messages as each read serves them, a page of a
+		// range at a time: the timeline only its top level.
 		query: vi.fn(
 			async (
 				_organization: string,
 				query: TeamQuery,
-			): Promise<TeamAnswer | TeamRefused> =>
-				"conversation" in query && pages.has(query.conversation)
-					? (pages.get(query.conversation) as TeamAnswer)
-					: UNREACHABLE,
+			): Promise<TeamAnswer | TeamRefused> => {
+				const answer =
+					"conversation" in query ? pages.get(query.conversation) : undefined;
+				if (answer?.answer !== "messages" || !("range" in query))
+					return answer ?? UNREACHABLE;
+				const topLevel = query.read === "timeline";
+				return served(
+					answer.messages.filter(
+						(each) => !topLevel || each.threadRoot === undefined,
+					),
+					query.range,
+					query.limit,
+				);
+			},
 		),
 		sends: vi.fn(async () => true),
 		wanted: vi.fn(() => true),
@@ -283,8 +322,9 @@ describe("startChatAlertCatchUp", () => {
 		);
 		pages.set("dm-ray", page(...from(4, 9)));
 		await settled();
+		// Its messages, replies among them.
 		expect(ports.query).toHaveBeenCalledWith("studio", {
-			read: "timeline",
+			read: "messages",
 			conversation: "dm-ray",
 			range: "latest",
 			limit: CAUGHT_UP_PAGE,
@@ -302,6 +342,140 @@ describe("startChatAlertCatchUp", () => {
 				["dm-zoe", 2],
 			]),
 		);
+	});
+
+	it("alerts a mention in a thread reply as one in its thread", async () => {
+		const { ports, pages } = harness([listed(channel("design", 9, 3, 1))], {
+			stored: vi.fn(() => kept(["design", 5])),
+		});
+		const design = { conversation: "design" };
+		pages.set(
+			"design",
+			page(
+				message(6, design),
+				message(7, { ...design, threadRoot: 2, mentions: ["mina"] }),
+				message(8, { ...design, threadRoot: 6 }),
+			),
+		);
+		await settled();
+		expect(ports.query).toHaveBeenCalledTimes(1);
+		const [, alerts] = vi.mocked(ports.notifier.catchUp).mock.calls[0];
+		expect(alerts).toMatchObject([
+			{ seq: 7, thread: 2, reason: "mention", channel: "design" },
+		]);
+	});
+
+	it("reads back toward the mark, so a busy thread's replies leave no mention before them unread", async () => {
+		const { ports, pages } = harness([listed(channel("design", 101, 40, 1))], {
+			stored: vi.fn(() => kept(["design", 40])),
+		});
+		const design = { conversation: "design" };
+		pages.set(
+			"design",
+			page(
+				message(41, { ...design, mentions: ["mina"] }),
+				...from(42, 101, { ...design, threadRoot: 1 }),
+			),
+		);
+		await settled();
+		expect(
+			vi.mocked(ports.query).mock.calls.map(([, query]) =>
+				"range" in query ? query.range : undefined,
+			),
+		).toEqual(["latest", { before: 52 }]);
+		const [, alerts, , through] = vi.mocked(ports.notifier.catchUp).mock
+			.calls[0];
+		expect(alerts).toMatchObject([{ seq: 41, reason: "mention" }]);
+		expect(alerts[0]).not.toHaveProperty("thread");
+		expect(through).toEqual(new Map([["design", 101]]));
+	});
+
+	it("reads no more than so many pages of one conversation", async () => {
+		const last = (CAUGHT_UP_PAGES + 2) * CAUGHT_UP_PAGE;
+		const { ports, pages } = harness([listed(dm("dm-ray", last, 3))], {
+			stored: vi.fn(() => kept(["dm-ray", 3])),
+		});
+		pages.set("dm-ray", page(...from(1, last)));
+		await settled();
+		expect(ports.query).toHaveBeenCalledTimes(CAUGHT_UP_PAGES);
+		const [, alerts] = vi.mocked(ports.notifier.catchUp).mock.calls[0];
+		expect(alerts).toHaveLength(CAUGHT_UP_PAGES * CAUGHT_UP_PAGE);
+		expect(alerts[0]).toMatchObject({
+			seq: last - CAUGHT_UP_PAGES * CAUGHT_UP_PAGE + 1,
+		});
+	});
+
+	it.each([
+		"feature_missing",
+		"unsupported",
+	])("reads only the top level of a host that refuses the read with replies as %s, for the rest of the catch-up", async (reason) => {
+		const asked: TeamQuery[] = [];
+		const query = vi.fn(
+			async (
+				_organization: string,
+				query: TeamQuery,
+			): Promise<TeamAnswer | TeamRefused> => {
+				asked.push(query);
+				if (query.read === "messages") return { refused: { reason } };
+				return "conversation" in query && query.conversation === "dm-ray"
+					? page(...from(4, 9))
+					: page(...from(4, 9, { conversation: "dm-zoe" }));
+			},
+		);
+		const { ports } = harness(
+			[listed(dm("dm-ray", 9, 3), dm("dm-zoe", 9, 3))],
+			{ stored: vi.fn(() => kept(["dm-ray", 5], ["dm-zoe", 7])), query },
+		);
+		await settled();
+		expect(
+			asked.map((each) => [
+				each.read,
+				"conversation" in each && each.conversation,
+			]),
+		).toEqual([
+			["messages", "dm-ray"],
+			["timeline", "dm-ray"],
+			["timeline", "dm-zoe"],
+		]);
+		const [, alerts, , through, unread] = vi.mocked(ports.notifier.catchUp)
+			.mock.calls[0];
+		expect(
+			alerts.map(({ conversation, seq }: { conversation: string; seq: number }) => [
+				conversation,
+				seq,
+			]),
+		).toEqual([
+			["dm-ray", 6],
+			["dm-ray", 7],
+			["dm-ray", 8],
+			["dm-ray", 9],
+			["dm-zoe", 8],
+			["dm-zoe", 9],
+		]);
+		expect(through).toEqual(
+			new Map([
+				["dm-ray", 9],
+				["dm-zoe", 9],
+			]),
+		);
+		expect(unread).toEqual(new Map());
+	});
+
+	it("takes a host it cannot reach for one to read again, not an older one", async () => {
+		const { ports } = harness([listed(dm("dm-ray", 9, 3))], {
+			stored: vi.fn(() => kept(["dm-ray", 5])),
+		});
+		await settled();
+		expect(ports.query).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(ports.query).mock.calls[0][1]).toMatchObject({
+			read: "messages",
+		});
+		const [, alerts, , through, unread] = vi.mocked(ports.notifier.catchUp)
+			.mock.calls[0];
+		expect(alerts).toEqual([]);
+		// Held where it read from, until a catch-up reads it.
+		expect(through).toEqual(new Map([["dm-ray", 5]]));
+		expect(unread).toEqual(new Map([["dm-ray", 5]]));
 	});
 
 	it("once team chat is on again, only marks at first, and reads after the next gap", async () => {

@@ -2,19 +2,22 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { providerSignInNext } from "./app-ssh-hosts.mjs";
 import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
   HOST_FACTS_SCRIPT,
+  HOST_LINGERING_SCRIPT,
   assessHost,
   hostInstallCommand,
+  hostLingering,
   hostReadiness,
   hostReadinessScript,
   hostRollbackScript,
   hostSteps,
+  installSpace,
   installedBuild,
   parseHostFacts,
-  spaceRefusal,
   stepOutput,
   stepRefusal,
   stepRollsBack,
@@ -26,11 +29,13 @@ import {
 } from "./backend-profile-add.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
-import { debDataArchive, debInstalledSizeKiB } from "./deb-archive.mjs";
+import { debDataArchive, debInstalledSizeFromHead, debInstalledSizeKiB } from "./deb-archive.mjs";
+import { LINGERING_FIX_COMMAND } from "./host-lingering.mjs";
 import { linuxDebPackage } from "./release-assets.mjs";
 import {
   ReleaseDownloadError,
   downloadVerifiedReleaseAsset,
+  readReleaseAssetRange,
 } from "./release-download.mjs";
 
 // `dure backend install`: set up the Dure backend of this CLI's release on a
@@ -42,15 +47,23 @@ import {
 //    cannot run on, or a downgrade, before downloading anything.
 // 2. Download the release's Linux package and verify it here, before any byte
 //    leaves this machine; refuse a host without room for it.
-// 3. Install it the way a source install does (`dure install --global`, then
+// 3. On a host that ends a user's processes at logout, ask it to let the user
+//    linger, which the backend needs to outlive the install's login. Refuse
+//    when it won't (#1429).
+// 4. Install it the way a source install does (`dure install --global`, then
 //    `dure backend activate`), keeping the global commands it replaces. If
 //    that fails, or the backend now running is not this build, put them back.
-// 4. Pin the profile; only then set the host up to start the backend when it
+// 5. Pin the profile; only then set the host up to start the backend when it
 //    boots, prefetch the Claude chat runtime and ask the host's `dure doctor`
 //    what is not ready yet, which cannot fail the install.
 //
 // One computer at a time: the host holds a lock while it installs. A release
 // older than the one installed or running there is refused.
+//
+// `dure backend install --check` makes the same refusals without changing the
+// host or downloading the package: it reads the host and the package's first
+// bytes, and says how much room the install needs there and how much is free,
+// and whether the install will first ask the host to let the user linger.
 
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
@@ -59,6 +72,8 @@ const ROLLBACK_DEADLINE_MS = 60_000;
 const READINESS_DEADLINE_MS = 20 * 60_000;
 const MAX_FACTS_BYTES = 16 * 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+// The package's head that holds its control member, as the release builds it.
+const PACKAGE_HEAD_BYTES = 64 * 1024;
 const SOURCE_BUILD_GUIDE = "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
 const SOURCE_BUILD_FALLBACK =
   `To set this host up anyway, build the Dure CLI from source there and run dure backend activate: ${SOURCE_BUILD_GUIDE}`;
@@ -79,6 +94,8 @@ const MESSAGES = Object.freeze({
     "the backend running on that host after activation is not the build just installed",
   backend_install_host_busy:
     "another computer is installing or updating Dure on that host; try again when it is done",
+  backend_install_lingering_refused:
+    "that host ends this user's processes at logout, and only an administrator can let them keep running there",
 });
 
 /** Refusals of a host that a source build there can still serve. */
@@ -109,12 +126,30 @@ function runScript(run, script, deadlineMs, maxResponseBytes = MAX_OUTPUT_BYTES)
   return run(SSH_STDIN_SHELL, Buffer.from(script, "utf8"), { deadlineMs, maxResponseBytes });
 }
 
-async function readHostFacts(run) {
-  const exchange = await runScript(run, HOST_FACTS_SCRIPT, FACTS_DEADLINE_MS, MAX_FACTS_BYTES);
+/** What a short host script printed; a connection that failed fails. */
+async function askHost(run, script) {
+  const exchange = await runScript(run, script, FACTS_DEADLINE_MS, MAX_FACTS_BYTES);
   if (exchange?.kind !== "success") {
     fail("backend_install_ssh_failed", { detail: describeSshFailure(exchange) });
   }
-  return parseHostFacts(exchange.stdout);
+  return exchange.stdout;
+}
+
+async function readHostFacts(run) {
+  return parseHostFacts(await askHost(run, HOST_FACTS_SCRIPT));
+}
+
+/** On a host that ends this user's processes at logout, have it let the user
+ * linger first: only then does the backend the install starts leave the
+ * install's login, and outlive it. A host that refuses gets nothing. */
+async function keepBackendAfterLogout(run, assessed) {
+  if (!assessed.stopsAtLogout) return;
+  const { lingers, said } = hostLingering(await askHost(run, HOST_LINGERING_SCRIPT));
+  if (!lingers) {
+    fail("backend_install_lingering_refused", {
+      detail: `run ${LINGERING_FIX_COMMAND} on that host once, then try again. Nothing was installed${said ? ` (${said})` : ""}`,
+    });
+  }
 }
 
 function readPackage(file) {
@@ -126,9 +161,15 @@ function readPackage(file) {
 }
 
 /** Put back the global commands install `token` replaced; says what
- * happened. */
+ * happened. A connection refused before it dialled, as when the app stopped
+ * trusting the host's key meanwhile, restores nothing and says why. */
 async function rollBack(run, token) {
-  const exchange = await runScript(run, hostRollbackScript(token), ROLLBACK_DEADLINE_MS);
+  let exchange;
+  try {
+    exchange = await runScript(run, hostRollbackScript(token), ROLLBACK_DEADLINE_MS);
+  } catch (error) {
+    return `Restoring the host's previous Dure commands was not tried (${error?.code ?? "unavailable"}); run dure backend activate there.`;
+  }
   const said = exchange?.kind === "success" ? exchange.stdout.toString("utf8") : "";
   if (said.includes("restored")) return "The host's previous Dure commands were restored.";
   if (said.includes("superseded")) {
@@ -138,12 +179,18 @@ async function rollBack(run, token) {
 }
 
 /** Stream the package's data to the host and install it as run `token`, or
- * put back what was there and fail. */
-async function installOnHost(run, file, data, token) {
-  const archive = createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
+ * put back what was there and fail. The package is opened only once the
+ * connection reads it, so one refused before it dials opens nothing. */
+async function installOnHost(run, file, data, token, { allowDowngrade }) {
+  const archive = Readable.from(
+    (async function* () {
+      yield* createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
+    })(),
+    { objectMode: false },
+  );
   let exchange;
   try {
-    exchange = await run(hostInstallCommand(token), archive, {
+    exchange = await run(hostInstallCommand(token, { allowDowngrade }), archive, {
       deadlineMs: INSTALL_DEADLINE_MS,
       maxResponseBytes: MAX_OUTPUT_BYTES,
     });
@@ -176,10 +223,16 @@ async function installOnHost(run, file, data, token) {
   return build;
 }
 
-/** What the host still misses. A connection that ends here leaves the
- * install in place, so it is reported as an unfinished check. */
+/** What the host still misses. A connection that ends here, or is refused
+ * before it dials, leaves the install in place, so it is reported as an
+ * unfinished check. */
 async function readHostReadiness(run, token) {
-  const exchange = await runScript(run, hostReadinessScript(token), READINESS_DEADLINE_MS);
+  let exchange;
+  try {
+    exchange = await runScript(run, hostReadinessScript(token), READINESS_DEADLINE_MS);
+  } catch (error) {
+    return { checked: false, missing: [], incomplete: error?.code ?? "unavailable" };
+  }
   const missing =
     exchange?.kind === "success" ? hostReadiness(hostSteps(exchange.stdout).steps) : null;
   return missing === null
@@ -216,16 +269,42 @@ async function installRelease(
       ...(publicKey === undefined ? {} : { publicKey }),
     });
     const contents = readPackage(asset.file);
-    const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
+    const { refusal: noRoom } = installSpace(assessed.freeKiB, contents.installedSizeKiB);
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
+    await keepBackendAfterLogout(host.run, assessed);
     onProgress({ stage: "install", name: asset.name });
     // Names this run on the host, so its rollback and checks act on its own
     // backup only.
     const token = randomBytes(16).toString("hex");
-    const build = await stream(() => installOnHost(host.run, asset.file, contents.data, token));
+    const build = await stream(() =>
+      installOnHost(host.run, asset.file, contents.data, token, { allowDowngrade }));
     return { assessed, asset, build, token };
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** What release package `name` unpacks to, in KiB, as `readPackage` reads it
+ * from the downloaded package, read here from the package's first bytes
+ * alone. */
+async function releaseInstalledSizeKiB({ packageVersion, fetchImpl }, name) {
+  const read = (bytes) =>
+    readReleaseAssetRange({
+      version: packageVersion,
+      name,
+      range: () => [0, bytes - 1],
+      ...(fetchImpl === undefined ? {} : { fetchImpl }),
+    });
+  try {
+    let found = debInstalledSizeFromHead(await read(PACKAGE_HEAD_BYTES));
+    if (found.needBytes !== undefined) {
+      found = debInstalledSizeFromHead(await read(found.needBytes));
+    }
+    if (found.sizeKiB === undefined) throw new Error("deb_archive_invalid");
+    return found.sizeKiB;
+  } catch (error) {
+    if (error instanceof ReleaseDownloadError) throw error;
+    fail("backend_install_package_unreadable", { cause: error, detail: error?.message });
   }
 }
 
@@ -275,6 +354,72 @@ export function installSshBackend(request, given) {
   return withRegisteredSshHost(request, hostDependencies, async (host) =>
     reportInstall("dure.backend.install", host, await installRelease(host, options), options),
   );
+}
+
+/**
+ * Whether `installSshBackend` would install this CLI's release on the host:
+ * the same refusals before the download, and the room it needs there,
+ * without changing the host or downloading the package. Resolves a report
+ * with `refusal` null when it would, and the refusal otherwise.
+ * `stopsAtLogout` says the install will first ask the host to let the user
+ * linger, which a host may refuse; only asking tells.
+ */
+export function checkSshBackendInstall(request, given) {
+  const [options, hostDependencies] = releaseOptions(given);
+  return withRegisteredSshHost(request, hostDependencies, async (host) => {
+    const assessed = assessHost(await readHostFacts(host.run), options);
+    const report = {
+      schemaVersion: 1,
+      apiVersion: API_VERSION,
+      kind: "dure.backend.install.check",
+      hostId: request.hostId,
+      release: { version: options.packageVersion },
+      space: null,
+      stopsAtLogout: false,
+      refusal: null,
+    };
+    const refused = (refusal) => {
+      const error = new BackendInstallError(refusal.code, { detail: refusal.detail });
+      return { code: error.code, message: error.message };
+    };
+    if (assessed.refusal) return { ...report, refusal: refused(assessed.refusal) };
+    const name = linuxDebPackage(assessed.arch, options.packageVersion);
+    const space = installSpace(assessed.freeKiB, await releaseInstalledSizeKiB(options, name));
+    return {
+      ...report,
+      release: { version: options.packageVersion, package: name },
+      space: {
+        neededBytes: space.neededKiB * 1024,
+        freeBytes: assessed.freeKiB === null ? null : assessed.freeKiB * 1024,
+      },
+      stopsAtLogout: assessed.stopsAtLogout,
+      refusal: space.refusal ? refused(space.refusal) : null,
+    };
+  });
+}
+
+export function formatBackendInstallCheckReport({ hostId, release, space, stopsAtLogout, refusal }) {
+  const megabytes = (bytes) => `${Math.ceil(bytes / (1024 * 1024))} MB`;
+  const room =
+    space === null
+      ? []
+      : [
+          `  needs ${megabytes(space.neededBytes)} there; ${
+            space.freeBytes === null ? "its free space is unknown" : `${megabytes(space.freeBytes)} free`
+          }`,
+        ];
+  const lingering = stopsAtLogout
+    ? [
+        `  that host ends this user's processes at logout: the install first asks it to let this user linger, which some hosts leave to an administrator (${LINGERING_FIX_COMMAND})`,
+      ]
+    : [];
+  return [
+    refusal === null
+      ? `Dure ${release.version} can be installed on SSH host ${hostId}`
+      : `Dure ${release.version} can't be installed on SSH host ${hostId}: ${refusal.message}`,
+    ...room,
+    ...lingering,
+  ].join("\n");
 }
 
 /**

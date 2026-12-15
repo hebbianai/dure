@@ -17,6 +17,7 @@ mod delta_retention;
 mod draft_resolution;
 mod draft_text;
 mod execution_location;
+mod first_run_prompt;
 #[cfg(feature = "ghostty-core")]
 mod ghostty_core;
 #[cfg(feature = "ghostty-core")]
@@ -49,7 +50,7 @@ mod working_directory;
 use crate::local_protocol::{
     AGENT_STATE_REPORT_MAX_WORKING_TTL_MS, AgentIdentityProjection, AgentProvider,
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate, ExecutionLocation,
+    AgentRuntimeStateProjection, AgentRuntimeStateSource, ExecutionLocation,
     ExecutionLocationProjection, ExecutionLocationSource, OutputDelta, ProgramStatusState,
     ProviderConversationIdentityProjection, ProviderConversationIdentitySource, ReconnectCursor,
     RecoveredPresentation, ReplayGap, SessionFence, TerminalDefaultColors,
@@ -65,6 +66,7 @@ pub use canonical_snapshot::TerminalProjections;
 pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
 pub use execution_location::ExecutionLocationObservation;
+use first_run_prompt::FirstRunPrompt;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
@@ -703,6 +705,11 @@ pub struct TerminalReplay {
     // projection raises it as a terminal dialog unless a provider attention
     // stands. See `SignInConfirmation`.
     sign_in_confirmation: SignInConfirmation,
+    // A first-run question the runtime expects from provider state the
+    // provider shows before it reports anything. Host-owned and not on the
+    // wire: once due, the published projection raises it as the person's
+    // wait. See `FirstRunPrompt`.
+    first_run_prompt: FirstRunPrompt,
     limits: TerminalReplayLimits,
 }
 
@@ -1038,6 +1045,7 @@ impl TerminalReplay {
             provider_prompt: ProviderPrompt::default(),
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
+            first_run_prompt: FirstRunPrompt::Unexpected,
             limits,
         })
     }
@@ -1104,6 +1112,7 @@ impl TerminalReplay {
             provider_prompt: ProviderPrompt::default(),
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
+            first_run_prompt: FirstRunPrompt::Unexpected,
             limits,
         })
     }
@@ -1716,17 +1725,15 @@ impl TerminalReplay {
         if report.turn_completion_id.is_some() && !report.turn_completed {
             return Err(TerminalReplayError::InvalidAgentRuntimeState);
         }
+        // Any report is the provider's own word, so it is past a first-run
+        // question it shows before it reports anything.
+        self.end_first_run_prompt();
         if (report.attention != AgentRuntimeAttention::None
             && report.activity != AgentRuntimeActivity::Waiting)
             || (report.background_work
                 && (report.attention != AgentRuntimeAttention::None || report.turn_completed))
         {
             return Err(TerminalReplayError::InvalidAgentRuntimeState);
-        }
-        if report.startup_gate == Some(AgentStartupGate::FirstRunPrompt)
-            && self.provider_has_spoken()
-        {
-            return Ok(AgentStateReportFold::NoOp);
         }
         if delivered && !self.causal_report_matches(&report)? {
             return self.fold_overtaken_report(report, now);
@@ -1897,15 +1904,6 @@ impl TerminalReplay {
         } else {
             (activity, background_work)
         };
-        // A launcher's prediction is not the provider's word: the state keeps
-        // the source it had, so nothing reads the provider as having reported,
-        // and the prediction reads no input.
-        let predicted = report.startup_gate == Some(AgentStartupGate::FirstRunPrompt);
-        let source = match self.agent_runtime_state.as_ref() {
-            _ if !predicted => AgentRuntimeStateSource::ProviderEvent,
-            Some(current) => current.source,
-            None => AgentRuntimeStateSource::ProcessLifecycle,
-        };
         let observation = AgentRuntimeObservation {
             background_work,
             // Published once it settled, never as delivered; see
@@ -1913,14 +1911,18 @@ impl TerminalReplay {
             scheduled_only: background_work && report.scheduled_only && !delivered,
             turn_failure: report.turn_failure,
             startup_gate,
-            ..AgentRuntimeObservation::new(lifecycle, activity, attention, source)
+            ..AgentRuntimeObservation::new(
+                lifecycle,
+                activity,
+                attention,
+                AgentRuntimeStateSource::ProviderEvent,
+            )
         };
         let completion_id = report.turn_completion_id.clone();
         let proves_only_scheduled_work = delivered && self.proves_only_scheduled_work(&report);
         let ends_turn = self.ends_turn(&report);
         // Background work is no evidence that the provider read submitted input.
         let acknowledges_input = delivered
-            && !predicted
             && report.expected_observation.is_none()
             && (!report.background_work || report.activity != AgentRuntimeActivity::Working);
         let reports_turn =
@@ -2427,6 +2429,7 @@ impl TerminalReplay {
             self.program_status.clear();
         } else if agent_started {
             self.program_status.agent_started(now);
+            self.first_run_prompt_agent_started(now);
         }
         let projection = AgentRuntimeStateProjection {
             progress,

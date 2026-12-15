@@ -136,16 +136,19 @@ async fn stopped_close_successor_can_publish_its_replacement_binding() {
     for runtime in [source.runtime, replacement.target] {
         assert!(matches!(
             store
-                .record_agent_turn_intent(&AgentStartTurnIntentV1 {
-                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                    interaction_session_id: source.interaction_session_id.clone(),
-                    runtime,
-                    turn_id: AgentTurnIdV1::new("closed-source-turn").unwrap(),
-                    client_message_id: AgentClientMessageIdV1::new("closed-source-message")
-                        .unwrap(),
-                    input: "input remains fenced until selection commit".into(),
-                    requested_at_ms: 170,
-                })
+                .record_agent_turn_intent(
+                    &AgentStartTurnIntentV1 {
+                        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                        interaction_session_id: source.interaction_session_id.clone(),
+                        runtime,
+                        turn_id: AgentTurnIdV1::new("closed-source-turn").unwrap(),
+                        client_message_id: AgentClientMessageIdV1::new("closed-source-message")
+                            .unwrap(),
+                        input: "input remains fenced until selection commit".into(),
+                        requested_at_ms: 170,
+                    },
+                    None
+                )
                 .await,
             Err(DomainStoreErrorV1::IdentityConflict {
                 entity: "agent runtime close",

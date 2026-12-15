@@ -30,6 +30,7 @@ import {
 	createDureBackendRequester,
 	DureBackendAuthorityFence,
 	type DureBackendIdentity,
+	type DureBackendInputOriginV1,
 	type DureBackendInvoke,
 	DureBackendRequestError,
 	type DureBackendOperation,
@@ -158,9 +159,12 @@ export interface DureAgentConversationClient {
 		range: { before: number; after: number },
 		routeAuthority: DureBackendRouteAuthorityV1,
 	): Promise<ProviderConversationActivity | null>;
+	/** `inputOrigin`, here and for a new or steered turn, marks the
+	 * person's own message. */
 	enqueueTurn(
 		request: AgentConversationStartTurnV1,
 		routeAuthority: DureBackendRouteAuthorityV1,
+		inputOrigin?: DureBackendInputOriginV1,
 	): Promise<AgentQueuedTurnRecordV1>;
 	cancelQueuedTurn(
 		request: AgentConversationCancelQueuedTurnV1,
@@ -191,6 +195,7 @@ export interface DureAgentConversationClient {
 	startTurn(
 		request: AgentConversationStartTurnV1,
 		routeAuthority: DureBackendRouteAuthorityV1,
+		inputOrigin?: DureBackendInputOriginV1,
 	): Promise<TurnEffectState>;
 	continueTurn(
 		request: AgentContinueTurnRequestV1,
@@ -201,6 +206,7 @@ export interface DureAgentConversationClient {
 	steerTurn(
 		request: AgentConversationStartTurnV1,
 		routeAuthority: DureBackendRouteAuthorityV1,
+		inputOrigin?: DureBackendInputOriginV1,
 	): Promise<void>;
 	answerPending(
 		request: AgentConversationAnswerPendingV1,
@@ -517,11 +523,14 @@ export function createDureAgentConversationClient(options?: {
 		operation: DureBackendOperation,
 		body: Record<string, unknown>,
 		routeAuthority: DureBackendRouteAuthorityV1,
+		inputOrigin?: DureBackendInputOriginV1,
 	) =>
-		backendRequest(operation, body, {
-			kind: "exact",
-			authority: routeAuthority,
-		});
+		backendRequest(
+			operation,
+			body,
+			{ kind: "exact", authority: routeAuthority },
+			inputOrigin,
+		);
 
 	return {
 		async inspectInput(request, routeAuthority) {
@@ -630,11 +639,12 @@ export function createDureAgentConversationClient(options?: {
 			if (!page) throw contractError();
 			return page;
 		},
-		async enqueueTurn(turn, routeAuthority) {
+		async enqueueTurn(turn, routeAuthority, inputOrigin) {
 			const response = await requestEffect(
 				"agent_conversation.enqueue_turn",
 				{ ...turn },
 				routeAuthority,
+				inputOrigin,
 			);
 			const receipt = parseAgentQueuedTurnRecordV1(response.result.receipt);
 			if (
@@ -843,11 +853,12 @@ export function createDureAgentConversationClient(options?: {
 			};
 		},
 
-		async startTurn(turn, routeAuthority) {
+		async startTurn(turn, routeAuthority, inputOrigin) {
 			const response = await requestEffect(
 				"agent_conversation.start_turn",
 				turn as unknown as Record<string, unknown>,
 				routeAuthority,
+				inputOrigin,
 			);
 			const receipt = assertTurnReceipt(response.result.receipt, turn);
 			return receipt.state;
@@ -863,11 +874,12 @@ export function createDureAgentConversationClient(options?: {
 			return assertTurnReceipt(response.result.receipt, request.intent).state;
 		},
 
-		async steerTurn(turn, routeAuthority) {
+		async steerTurn(turn, routeAuthority, inputOrigin) {
 			const response = await requestEffect(
 				"agent_conversation.steer_turn",
 				turn as unknown as Record<string, unknown>,
 				routeAuthority,
+				inputOrigin,
 			);
 			const receipt = assertTurnReceipt(response.result.receipt, turn);
 			if (receipt.state === "failed") {

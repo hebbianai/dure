@@ -45,6 +45,9 @@ export interface SessionAccountChoice {
    * does not know (an older computer, the default account): never drawn as
    * "no agent ran". */
   agent_ran?: boolean | null;
+  /** Nothing names this login: the phone names it with its id. Absent from
+   * a computer that predates this, whose `label` names it instead. */
+  unnamed?: boolean | null;
 }
 
 type SessionAccountOutcomeKind =

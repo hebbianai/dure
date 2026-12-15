@@ -3,7 +3,7 @@ title: "VM 環境"
 description: "Beta インターフェースで worktree 専用の計算環境を用意します。"
 ---
 
-Dure は、リポジトリ内のレシピを使って worktree 用の独立した VM やコンテナーを準備できます。レシピをローカルで実行して SSH エンドポイントを登録し、その環境内で通常のリモートプロジェクトとエージェントのワークフローを使います。
+Dure は、リポジトリ内のレシピを使って worktree 用の独立した VM やコンテナーを準備できます。レシピをローカルで実行して SSH エンドポイントを登録し、その環境内で通常のリモートプロジェクトとエージェントのワークフローを使います。このコンピューターの外でエージェントを動かす他の方法との比較は、[Dure の実行方法](/jp/ways-to-run)にあります。
 
 VM 環境には Beta インターフェースが必要です。**設定 → 一般 → インターフェースモード**で**ベータ**を選択してください。Basic でも既存環境の一時停止と削除はできますが、作成と再開はできません。
 
@@ -31,6 +31,53 @@ Dure はレシピを Bash で実行するため、スクリプトに実行権限
 この例では、2 CPU、2 GiB メモリ、12 GiB ディスクの Ubuntu 24.04 VM を使います。現在コミット済みの `HEAD` を `/home/dure/project` にコピーします。未コミットの変更、無視されたファイル、認証情報は含まれません。ホストのディレクトリは一切マウントしません。エージェントの作業を始める前に、VM 内でエージェント CLI をインストールしてログインしてください。
 
 Lima が [SSH エンドポイントとキー](https://lima-vm.io/docs/usage/ssh/)を提供します。レシピはループバックポートを固定するため、再起動しても同じ接続が維持されます。対応する Mac では、Lima は [Apple の仮想化](https://lima-vm.io/docs/config/vmtype/vz/)を使います。非公開の準備ログは、`LIMA_HOME` と同じ階層にある `<LIMA_HOME directory name>-dure-logs` ディレクトリに書き込まれます。既定値: `~/.lima-dure-logs`。
+
+## Docker コンテナを使う
+
+このコンピューターに Docker、Git、OpenSSH、Python 3 をインストールします。レシピは SSH ポートをこのコンピューターのループバックアドレスに公開するため、別のマシン上の Docker エンジンでは動きません。[Docker レシピ](https://github.com/hebbianai/dure/blob/main/docs/public/examples/docker/docker.sh)を `.dure/docker.sh` に、その[マニフェスト](/examples/docker/dure.environments.json)を `dure.environments.json` に保存します。プロジェクトルートで次を実行します。
+
+~~~bash
+mkdir -p .dure
+curl -fsSL https://raw.githubusercontent.com/hebbianai/dure/main/docs/public/examples/docker/docker.sh -o .dure/docker.sh
+curl -fsSL https://docs.dureai.dev/examples/docker/dure.environments.json -o dure.environments.json
+~~~
+
+このレシピは、SSH サーバーを含む小さな Ubuntu 24.04 イメージを `dure-environment-ssh:ubuntu-24.04` というタグでビルドし、環境ごとにコンテナを 1 つ起動して、その SSH ポートを固定したループバックポートに公開します。Lima レシピと同じく、コミット済みの `HEAD` を `/home/dure/project` にコピーし、ホストのディレクトリはマウントしません。環境ごとに専用の SSH キーを非公開の作業ディレクトリに置き、コンテナの初回起動時に専用の SSH ホストキーを作成します。一時停止するとコンテナを停止し、再開すると再び起動します。削除するとコンテナとキーを消します。イメージは次の環境のために残り、`docker image rm dure-environment-ssh:ubuntu-24.04` で削除できます。非公開のログは `~/.dure-docker-logs` に書き込まれます。
+
+## SSH で接続するマシンを使う
+
+ビルドサーバーなど、すでにあるマシンで作業するには、[SSH ホストレシピ](https://github.com/hebbianai/dure/blob/main/docs/public/examples/ssh-host/ssh-host.sh)を `.dure/ssh-host.sh` に、その[マニフェスト](/examples/ssh-host/dure.environments.json)を `dure.environments.json` に保存し、スクリプト先頭の `HOST`、`PORT`、`USER`、鍵ファイルを使う場合は `KEY_PATH` を設定します。ホストキーが `known_hosts` に入るよう、先に自分で一度 `ssh` で接続してください。このコンピューターには Git、OpenSSH、Python 3 が、マシンには Git が必要です。
+
+各環境は、そのマシンの `~/dure-environments` の下に ID から名付けたディレクトリになり、その `project` フォルダーにコミット済みの `HEAD` が入ります。削除するとそのディレクトリだけを消します。このレシピには一時停止と再開がありません。マシンの起動と停止はご自身で行います。非公開のログは `~/.dure-ssh-host-logs` に書き込まれます。
+
+## 費用がかかる手順
+
+これらのレシピは、ご自身のコンピューターかすでにあるマシンで動きます。クラウドプロバイダー向けに書き換えると、手順ごとに課金が変わります。
+
+| 手順 | クラウドプロバイダーでは |
+| --- | --- |
+| `create` | コンピューティング、ディスク、多くの場合パブリックアドレスなど、課金対象のリソースを開始します。 |
+| `suspend` | 多くのプロバイダーではコンピューティング料金が止まりますが、ディスクと予約済みアドレスは引き続き課金されます。 |
+| `resume` | コンピューティング料金が再び始まります。 |
+| `destroy` | レシピが作成したものをプロバイダーがすべて削除した時点で料金が終わります。 |
+
+SSH で接続するマシンは、Dure が使うかどうかにかかわらず費用は同じです。SSH ホストレシピはそこにディレクトリを作るだけです。`dure environment doctor --provision` によるチェックは `create` と `destroy` を実行するため、その間の時間分が課金されます。
+
+## レシピをチェックする
+
+プロジェクトルートで、スクリプトを一切実行せずにレシピファイルをチェックします。
+
+~~~sh
+dure environment doctor --project "$PWD"
+~~~
+
+ローカルバックエンドが見つけたレシピを 1 つずつ報告するか、下記の契約に反している点を示します。1 つのレシピを最初から最後までチェックするには `--provision` を付けます。
+
+~~~sh
+dure environment doctor --project "$PWD" --recipe docker --provision
+~~~
+
+チェックは**環境を準備**と同じくローカルバックエンドを通じて `create` を実行し、create が有効な結果を返したかを報告し、返された情報で SSH にログインしてプロジェクトルートを探し、`destroy` を実行します。create やログインが失敗した場合も、Ctrl-C を押した場合も destroy は実行されます。環境をそのまま残すには、もう一度 Ctrl-C を押してください。ログインチェックはゲストのホストキーを `known_hosts` ではなく専用のファイルにだけ置きます。create が `keyPath` を返した場合は SSH の設定を読まずにその鍵だけを提示し、返さなかった場合は SSH エージェントと設定に従います。**設定 → VM 環境**には、チェックした環境がほかの環境と同じく `Doctor check (<recipe id>)` として表示されます。`--json` は各手順を 1 つの JSON レポートとして出力し、失敗した手順があるとコマンドは状態 2 で終了します。
 
 ## レシピの契約
 
@@ -97,6 +144,7 @@ Stdin には、`schemaVersion`、`action`、`instanceId`、`name`、`projectPath
 
 ~~~sh
 dure environment recipes --project /absolute/repo
+dure environment doctor --project /absolute/repo [--recipe my-vm] [--provision] [--json]
 dure environment create --project /absolute/repo --recipe my-vm \
   --digest sha256:DIGEST_FROM_RECIPES --name task-42 --request-id task-42-vm
 dure environment list
@@ -105,4 +153,4 @@ dure environment resume --id ENVIRONMENT_ID --revision CURRENT_REVISION
 dure environment destroy --id ENVIRONMENT_ID --revision CURRENT_REVISION
 ~~~
 
-コマンドはローカルバックエンドを対象とし、JSON を返します。作成は保留中のレコードの受け付けを返すだけなので、完了は `list` で確認してください。応答を受け取れずに再試行するときは、返された `requestId` をそのまま使ってください。ライフサイクルを変更する前に、最新の revision を読み取ってください。
+コマンドはローカルバックエンドを対象とし、JSON を返します。`doctor` は `--json` を付けない場合、手順ごとに 1 行を出力します。作成は保留中のレコードの受け付けを返すだけなので、完了は `list` で確認してください。応答を受け取れずに再試行するときは、返された `requestId` をそのまま使ってください。ライフサイクルを変更する前に、最新の revision を読み取ってください。

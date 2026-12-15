@@ -154,7 +154,7 @@ impl ChatBackend for BackendChats {
         let work = Box::pin(async move {
             // The phone reads notices as the person's messages until its
             // rows read them typed (#2012).
-            child_result_notices::serve(&backend, &operation, &body, ReadForm::V7)
+            child_result_notices::serve(&backend, &operation, &body, ReadForm::V7, None)
                 .await
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)

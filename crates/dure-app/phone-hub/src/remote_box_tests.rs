@@ -119,7 +119,8 @@ pub(crate) fn sessions_reaching(remotes: Arc<dyn RemoteBoxes>) -> LocalSessions 
         local: Arc::new(NoSessions),
         remotes,
         unplaced: Arc::new(NoUnplacedAgents),
-        watched: None,
+        rows: None,
+        live_states: false,
     }
 }
 

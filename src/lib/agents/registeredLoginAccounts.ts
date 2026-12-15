@@ -2,6 +2,8 @@ import type {
 	RecoveryPolicy,
 	RecoveryProfile,
 } from "@/lib/agents/accountRecoveryContract";
+import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
+import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import type { AccountProfile, Provider } from "@/types";
 
 // The backend's credential registry owns which logins are registered on its
@@ -148,11 +150,43 @@ export function unlistedLoginAccounts({
 	});
 }
 
-/** A login offered under one of its IDs. */
-interface AccountChoice {
+/** A login offered under one of its IDs: one of this computer's accounts
+ * (with its profile directory), or a login a backend registered, with what
+ * that backend observed of it on its host when that was read. */
+export interface AccountChoice {
 	id: string;
 	name: string;
+	/** Nothing names the login (no app account, policy or folder name), so
+	 * `name` is its ID: a screen shows it as unnamed, never the ID alone. */
+	unnamed?: true;
+	dir?: string;
+	reading?: RegisteredLoginReading;
 }
+
+/** The profile directory a login registered under `id` lives in on its
+ * backend's host, when the ID names one, as the CLI registers a folder. */
+export function registeredLoginDirectory(
+	provider: Provider,
+	id: string,
+): string | undefined {
+	return namesProviderDirectory(provider, id) ? id : undefined;
+}
+
+/** A registered login under `id` that no app account or policy names: named
+ * as the app names its own directories, by the part after the provider's
+ * prefix (`claude-work` is "work"), else unnamed. */
+export function registeredLoginChoice(
+	provider: Provider,
+	id: string,
+): AccountChoice {
+	return registeredLoginDirectory(provider, id)
+		? { id, name: id.slice(provider.length + 1) }
+		: { id, name: id, unnamed: true };
+}
+
+/** What a backend that observed its logins knows of one it served nothing
+ * for: neither its sign-in nor its use. */
+const UNOBSERVED: RegisteredLoginReading = { signedIn: null, usage: null };
 
 /** One choice per login, and the choice ID for any ID of a login. */
 export interface AccountChoices {
@@ -165,20 +199,25 @@ export interface AccountChoices {
  * registered, the accounts its recovery policy names and the app's
  * `accounts` (those of this computer's backend only), in that order. An app
  * account is the login whose IDs hold its ID or its directory's name, and
- * names it. A login keeps the ID its policy names, so saving the policy
- * changes no ID its recovery groups match; else the app account's ID when
- * registered, else an ID naming its directory, else its first ID.
+ * names it; else the policy's name, else `registeredLoginChoice`. A login
+ * keeps the ID its policy names, so saving the policy changes no ID its
+ * recovery groups match; else the app account's ID when registered, else an
+ * ID naming its directory, else its first ID. When the backend observed its
+ * logins (`readings`, by credential generation), each login it registered
+ * carries what it observed, also nothing.
  */
 export function accountChoices({
 	provider,
 	profiles,
 	policy,
 	accounts,
+	readings,
 }: {
 	provider: Provider;
 	profiles: readonly RecoveryProfile[];
 	policy: RecoveryPolicy | null;
 	accounts: readonly AccountProfile[];
+	readings?: ReadonlyMap<string, RegisteredLoginReading> | null;
 }): AccountChoices {
 	const ofProvider = (profile: RecoveryProfile) =>
 		profile.providerId === provider;
@@ -201,7 +240,7 @@ export function accountChoices({
 			.map(({ profile }) => profile)
 			.filter(({ referenceId }) => !registeredIds.has(referenceId)),
 	]);
-	for (const { referenceIds } of logins) {
+	for (const { credentialGeneration, referenceIds } of logins) {
 		const account =
 			own.find((entry) => referenceIds.includes(entry.id)) ??
 			own.find((entry) => referenceIds.includes(directoryName(entry) ?? ""));
@@ -210,7 +249,15 @@ export function accountChoices({
 			(account && referenceIds.includes(account.id) ? account.id : undefined) ??
 			referenceIds.find((ref) => namesProviderDirectory(provider, ref)) ??
 			referenceIds[0];
-		choices.push({ id, name: account?.name ?? named.get(id) ?? id });
+		const name = account?.name ?? named.get(id);
+		choices.push({
+			...(name === undefined
+				? registeredLoginChoice(provider, id)
+				: { id, name }),
+			...(readings
+				? { reading: readings.get(credentialGeneration) ?? UNOBSERVED }
+				: {}),
+		});
 		for (const ref of [...referenceIds, ...(account ? [account.id] : [])])
 			choiceIds.set(ref, id);
 	}
@@ -220,4 +267,25 @@ export function accountChoices({
 		choiceIds.set(account.id, account.id);
 	}
 	return { choices, choiceOf: (id) => choiceIds.get(id) ?? id };
+}
+
+/**
+ * The execution profile that runs an agent on the login a backend
+ * registered under `id`, as `dure run --account` does: that ID and the
+ * login's current credential generation, so the backend launches exactly
+ * the login it listed and copies nothing. Undefined when the backend
+ * registered no such ID.
+ */
+export function registeredLoginProfile(
+	profiles: readonly RecoveryProfile[],
+	id: string,
+): AgentExecutionProfileV1 | undefined {
+	const profile = profiles.find(({ referenceId }) => referenceId === id);
+	return (
+		profile && {
+			kind: "credential_reference",
+			reference_id: profile.referenceId,
+			credential_generation: profile.credentialGeneration,
+		}
+	);
 }

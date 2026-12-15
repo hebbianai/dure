@@ -25,17 +25,26 @@
  * so the phone tells the person the switch is still running rather than
  * inviting a second press.
  *
- * # Whether an Agent ran, from the session's own backend
+ * # Whether an Agent ran, and a remote backend's logins, from the session's
+ * # own backend
  *
  * A switch registers the account it moves to on the backend that hosts the
  * session (`agentRuntimeTransitionBackendProfileId`), so that backend is the
  * one asked. A session no backend hosts is not asked about, and this
- * computer's backend never stands in for another's. The read stops at the
- * same deadline: a backend still starting or recovering leaves the marks out
- * rather than costing the phone its answer.
+ * computer's backend never stands in for another's. On a remote backend the
+ * same read is the pool: the logins it registered on its host and what it
+ * observed of each (#1432). The read stops at the same deadline: a backend
+ * still starting or recovering leaves the marks out rather than costing the
+ * phone its answer. A remote backend that does not answer leaves no list to
+ * say which login the session is on, so the phone is told it could not be
+ * read.
  */
 
-import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
+import {
+	agentLoginBackendProfileId,
+	appAccountChoices,
+	registryLoginChoices,
+} from "@/lib/agents/agentAccountChoices";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
@@ -52,7 +61,9 @@ import type {
 } from "@/lib/hub/sessionAccountWire";
 import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
+import type { RecoverySettingsSnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import type { AccountChoices } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent, Project, Provider } from "@/types";
 
 export interface SessionAccountPorts {
@@ -66,13 +77,17 @@ export interface SessionAccountPorts {
 	/** The shared usage snapshot the selector reads for a provider's
 	 * accounts. Usage is advisory: a rejection only leaves the readings out. */
 	readonly usage: (provider: Provider) => Promise<UsageRecentReport>;
-	/** The logins one backend ran an Agent on for a provider
-	 * (`provider_recovery.get`'s `agentRan`); null from a backend that
-	 * predates the list. Advisory like usage. */
-	readonly agentRan: (
+	/** One backend's registry for a provider (`provider_recovery.get`): the
+	 * logins registered there, those it ran an Agent on (null from a backend
+	 * that predates the list) and, when `observeLogins`, what it observed of
+	 * each on its host. Advisory like usage. */
+	readonly registry: (
 		backendProfileId: string,
 		provider: Provider,
-	) => Promise<readonly RecoveryProfile[] | null>;
+		observeLogins: boolean,
+	) => Promise<
+		Pick<RecoverySettingsSnapshot, "profiles" | "policy" | "agentRan" | "logins">
+	>;
 	/** The selector's transition. */
 	readonly switchAccount: (
 		agentId: string,
@@ -144,39 +159,80 @@ export function createHubSessionAccountAnswerer(
 	const presses = new Map<string, Press>();
 	const now = ports.now ?? Date.now;
 
-	/** Whether an Agent ran on each account, from the backend that hosts the
-	 * session; null when none does, it cannot say, or not by `until`. */
-	async function readAgentRan(
-		agent: Agent,
-		until: number,
-	): Promise<readonly RecoveryProfile[] | null> {
+	function projectOf(agent: Agent) {
+		return ports
+			.projects()
+			.find((project) => project.id === agent.projectId);
+	}
+
+	/** The registry of the backend that hosts the session, observed when
+	 * `observe` and the backend is a remote one; null when no backend hosts
+	 * it, it cannot say, or not by `until`. */
+	async function readRegistry(agent: Agent, until: number, observe: boolean) {
+		const project = projectOf(agent);
 		const backendProfileId = agentRuntimeTransitionBackendProfileId(
 			agent,
-			ports.projects().find((project) => project.id === agent.projectId),
+			project,
 		);
 		if (!backendProfileId) return null;
 		const read = ports
-			.agentRan(backendProfileId, agent.provider)
+			.registry(
+				backendProfileId,
+				agent.provider,
+				observe && agentLoginBackendProfileId(agent, project) !== undefined,
+			)
 			.catch(() => null);
 		return (await watch(read, until)) ?? null;
+	}
+
+	/** The remote backend whose logins the session's account moves take,
+	 * or undefined when they are this computer's accounts. */
+	function remoteBackendOf(agent: Agent) {
+		return agentLoginBackendProfileId(agent, projectOf(agent));
+	}
+
+	/** The selector's pool (`agentAccountChoices`): null when the session's
+	 * logins are a remote backend's and it did not answer, since no list can
+	 * then say which login the session is on. */
+	function poolOf(
+		agent: Agent,
+		registry: Awaited<ReturnType<typeof readRegistry>>,
+	): AccountChoices | null {
+		if (remoteBackendOf(agent) === undefined)
+			return appAccountChoices(agent.provider, ports.accounts());
+		return registry && registryLoginChoices(agent.provider, registry);
+	}
+
+	/** The refusal for a remote backend that did not say which logins it has. */
+	function unreadLogins(agent: Agent): HubSessionAccountReply {
+		return refused(
+			t("agents.account.hostLoginsFailed", {
+				host: remoteBackendOf(agent) ?? "",
+			}),
+			"failed",
+		);
 	}
 
 	async function choices(
 		agent: Agent | undefined,
 		until: number,
-	): Promise<SessionAccountChoiceReply[]> {
+	): Promise<SessionAccountChoiceReply[] | null> {
 		if (!agent) return [];
-		const [usage, ran] = await Promise.all([
-			sessionAccountUsageObservable(agent)
+		const [usage, registry] = await Promise.all([
+			sessionAccountUsageObservable(agent, ports.projects())
 				? ports.usage(agent.provider).catch(() => null)
 				: null,
-			readAgentRan(agent, until),
+			readRegistry(agent, until, true),
 		]);
-		return sessionAccountChoices(agent, ports.accounts(), {
-			usage,
-			nowSec: now() / 1000,
-			agentRan: ran,
-		});
+		const pool = poolOf(agent, registry);
+		return (
+			pool &&
+			sessionAccountChoices(agent, pool, {
+				usage,
+				nowSec: now() / 1000,
+				agentRan: registry?.agentRan ?? null,
+			})
+		);
 	}
 
 	function remember(actionId: string, press: Press): void {
@@ -214,14 +270,17 @@ export function createHubSessionAccountAnswerer(
 		if (!settled) {
 			return {
 				outcome: "in_progress",
-				accounts: await choices(agent, until),
+				accounts: (await choices(agent, until)) ?? [],
 				detail: t("sessions.hubAccountSwitch.stillSwitching"),
 				code: "still_switching",
 			};
 		}
 		if (settled.kind === "refused")
 			return refused(settled.detail, settled.code);
-		return { outcome: settled.kind, accounts: await choices(agent, until) };
+		return {
+			outcome: settled.kind,
+			accounts: (await choices(agent, until)) ?? [],
+		};
 	}
 
 	async function decide(
@@ -243,9 +302,21 @@ export function createHubSessionAccountAnswerer(
 		if (!sessionAccountSwitchable(agent)) {
 			return refused(t("sessions.hubAccountSwitch.unsupported"), "unsupported");
 		}
-		if (!request)
-			return { outcome: "listed", accounts: await choices(agent, until) };
-		const target = sessionAccountChoices(agent, ports.accounts()).find(
+		if (!request) {
+			const accounts = await choices(agent, until);
+			return accounts
+				? { outcome: "listed", accounts }
+				: unreadLogins(agent);
+		}
+		// Only a remote backend's registry says which logins a switch takes.
+		const pool = poolOf(
+			agent,
+			remoteBackendOf(agent) === undefined
+				? null
+				: await readRegistry(agent, until, false),
+		);
+		if (!pool) return unreadLogins(agent);
+		const target = sessionAccountChoices(agent, pool).find(
 			(choice) => choice.accountId === request.account_id,
 		);
 		if (!target) {

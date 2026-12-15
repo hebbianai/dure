@@ -70,6 +70,18 @@ impl AgentGoalPutRequestV1 {
     }
 }
 
+/// Who a goal change comes from, as the route it arrived on says: the agents'
+/// own goal tool, or a client a person uses (the app, `dure goal` in a
+/// person's shell). Like the `dure send` header, it names no authenticated
+/// identity. Only a person lifts a pause a person caused (their own Pause, or
+/// a request they declined): by changing the goal, or by writing to the agent
+/// again ([`crate::AgentInputOriginV1`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentGoalWriter {
+    Person,
+    Agent,
+}
+
 fn invalid(field: &'static str, reason: &str) -> DomainStoreErrorV1 {
     DomainStoreErrorV1::InvalidRecord {
         field,
@@ -93,9 +105,16 @@ pub trait AgentGoalStore: Send + Sync {
         agent_id: &'a AgentIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentGoalRecordV1>>;
 
+    /// Records `request` from `writer`. While a person's pause holds the goal
+    /// (their own Pause, or a request they declined since the goal was set),
+    /// an agent's change leaves the goal paused with the person's detail,
+    /// keeping only the objective it sets. A person's change lifts it, and so
+    /// does the person's own message after it, once a turn takes it: the
+    /// agent's next change then goes through as asked.
     fn put_agent_goal<'a>(
         &'a self,
         request: &'a AgentGoalPutRequestV1,
+        writer: AgentGoalWriter,
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, AgentGoalRecordV1>;
 

@@ -7,8 +7,9 @@ import {
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
-// The Dure release a backend runs (#1133). A backend is updated on its own
-// host, so it can run an older release than the computers that use it.
+// The Dure release a backend runs (#1133). A backend runs the release last
+// activated on its host, so it can run an older release than the computers
+// that use it.
 
 /** What a backend says about its release: `reported` with its version,
  * `unreported` when it answers but predates the report, `unreachable` when

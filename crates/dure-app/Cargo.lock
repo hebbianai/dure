@@ -752,6 +752,7 @@ dependencies = [
  "hmac",
  "hmux-client",
  "hmux-host",
+ "hmux-local-platform",
  "hmux-runtime-contract",
  "hmux-session-protocol",
  "image",
@@ -1368,7 +1369,6 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "hebbian-agent-provider",
- "hebbian-bounded-process",
  "libc",
 ]
 

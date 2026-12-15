@@ -1471,6 +1471,7 @@ async fn fixture_with_source_launch_authority(
             crate::client_link::Rates::STANDARD,
         )),
         remote_outboxes: Arc::new(crate::client_link::SshOutboxes),
+        remote_inboxes: Arc::new(crate::client_link::SshInboxes),
         agent_providers: Arc::new(provider_extension::test_agent_provider_registry(
             provider.to_str().unwrap(),
         )),
@@ -1771,6 +1772,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         consent_keys: state.consent_keys.clone(),
         client_links: Arc::clone(&state.client_links),
         remote_outboxes: Arc::clone(&state.remote_outboxes),
+        remote_inboxes: Arc::clone(&state.remote_inboxes),
         agent_providers: Arc::clone(&state.agent_providers),
         provider_runtime_integrations: Arc::clone(&state.provider_runtime_integrations),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
@@ -1912,6 +1914,7 @@ fn binding_ensure_request(
             },
         }),
         connection: None,
+        input_origin: None,
     }
 }
 
@@ -3443,7 +3446,18 @@ async fn request_over_test_connection(
     capability: &str,
     body: Value,
 ) -> Value {
-    let request = json!({
+    let request = test_request(&state, operation, &[capability], body);
+    serde_json::from_slice(&exchange_over_test_connection(state, &request).await).unwrap()
+}
+
+/// The request line for `operation` that requires `capabilities`.
+fn test_request(
+    state: &ServiceState,
+    operation: &str,
+    capabilities: &[&str],
+    body: Value,
+) -> Value {
+    json!({
         "schemaVersion": 1,
         "apiVersion": BACKEND_PROTOCOL_API,
         "kind": BACKEND_REQUEST_KIND,
@@ -3456,20 +3470,25 @@ async fn request_over_test_connection(
                 "minimum": { "major": 1, "minor": 0 },
                 "maximum": { "major": 1, "minor": 0 }
             },
-            "requiredCapabilities": [capability]
+            "requiredCapabilities": capabilities
         },
         "body": body
-    });
+    })
+}
+
+/// What the backend answers `request` with on a connection of its own:
+/// nothing for a line it can't read.
+async fn exchange_over_test_connection(state: Arc<ServiceState>, request: &Value) -> Vec<u8> {
     let (mut client, server) = UnixStream::pair().unwrap();
     let handled = tokio::spawn(handle_connection(state, server));
-    let mut source = serde_json::to_vec(&request).unwrap();
+    let mut source = serde_json::to_vec(request).unwrap();
     source.push(b'\n');
     client.write_all(&source).await.unwrap();
     client.shutdown().await.unwrap();
     let mut response = Vec::new();
     client.read_to_end(&mut response).await.unwrap();
     handled.await.unwrap().unwrap();
-    serde_json::from_slice(&response).unwrap()
+    response
 }
 
 #[tokio::test]
@@ -5333,6 +5352,7 @@ async fn workflow_show_reads_only_the_exact_active_receipt() {
         },
         body: serde_json::to_value(&body).unwrap(),
         connection: None,
+        input_origin: None,
     };
     assert_eq!(
         receipt(&dispatch(&state, &backend_request).await.unwrap()),
@@ -5398,6 +5418,7 @@ async fn worker_done_requires_the_exact_session_and_replays_one_completion() {
         },
         body: serde_json::to_value(body).unwrap(),
         connection: None,
+        input_origin: None,
     };
     let completed = receipt(&dispatch(&state, &backend_request).await.unwrap());
     assert_eq!(completed.status, WorkflowDispatchStateV1::Completed);
@@ -7195,6 +7216,7 @@ fn orchestration_backend_request(
             "body": body,
         }),
         connection: None,
+        input_origin: None,
     }
 }
 

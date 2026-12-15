@@ -1666,7 +1666,7 @@ html[data-scan="on"] .view {
 
 /* The reason is a sentence; the code under it is for whoever helps. The second
    line is the toast's (`toast.css`). */
-.confirm__notice {
+.pair-notice {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1674,7 +1674,7 @@ html[data-scan="on"] .view {
   line-height: calc(18 * var(--type));
 }
 
-.confirm__notice-detail {
+.pair-notice__detail {
   color: var(--muted-foreground);
   font-size: calc(11 * var(--type));
   line-height: 1.364;

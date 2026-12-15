@@ -296,9 +296,9 @@ fn an_admitted_submit_before_the_providers_first_report_uses_the_attempt_up() {
     );
 }
 
-/// A Hub's report that the provider is stopped at a startup gate shows no
-/// start: keys pressed after it are still settled by the provider's own
-/// first report.
+/// A report that only names a startup gate, such as the sign-in screen
+/// Codex's driver reports before any turn, shows no start: keys pressed
+/// after it are still settled by the provider's own first report.
 #[test]
 fn a_startup_gate_report_is_not_the_providers_start() {
     let fresh = fresh_agent_prompt_target();

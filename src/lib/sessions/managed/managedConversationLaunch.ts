@@ -422,8 +422,9 @@ export async function launchManagedConversationPane(input: {
 	);
 	const launched = useStore
 		.getState()
-		.agents.find((candidate) => candidate.id === presentation.run.agentId);
-	if (!launched) throw new Error("agent_run_presentation_missing");
+		.agents.find((candidate) => candidate.id === presentation?.run.agentId);
+	if (!presentation || !launched)
+		throw new Error("agent_run_presentation_missing");
 	if (presentation.disposition === "background") {
 		throw new ManagedConversationPresentedInBackgroundError(launched.id);
 	}

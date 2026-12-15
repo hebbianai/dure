@@ -16,15 +16,17 @@ use hmux_runtime_contract::{
     ProviderConversationIdentitySeed, ProviderStateEnvironment, StandaloneResurrectionRecipe,
     TerminalEnvironment, write_json_frame,
 };
+use hmux_local_platform::user_scope::{self, UserScope};
 use serde::{Deserialize, Serialize};
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -129,6 +131,9 @@ pub(crate) struct HostLaunchPacket {
     pub(crate) presentation_handoff: Option<PresentationCheckpointHandoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) conversation_identity: Option<ProviderConversationIdentitySeed>,
+    /// The launch's first-run prompts (`ManagedCreateRequest::first_run_prompts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) first_run_prompts: Vec<String>,
 }
 
 #[cfg(debug_assertions)]
@@ -179,7 +184,13 @@ where
 {
     let executable =
         env::current_exe().map_err(|error| HostSpawnFailure::definite(error.to_string()))?;
-    let mut command = Command::new(executable);
+    // Its own scope of the user's systemd keeps the agent after the login that
+    // started it ends, and ends it apart from its siblings.
+    let mut command = user_scope::command(
+        &executable,
+        &[OsStr::new(INTERNAL_HOST_SUBCOMMAND)],
+        UserScope::Own,
+    );
     // Broker diagnostics must not become inherited provider/descendant policy.
     command.env_remove("HMUX_BROKER_TIMING_REQUEST");
     for key in hmux_runtime_contract::launching_client_session_env_keys(
@@ -188,7 +199,6 @@ where
         command.env_remove(key);
     }
     command
-        .arg(INTERNAL_HOST_SUBCOMMAND)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(host_stderr());

@@ -78,9 +78,10 @@ mod deliver;
 mod introduce;
 mod link;
 mod message;
-#[cfg(test)]
-pub(crate) use budget::Budgets;
+mod relay;
 pub(crate) use budget::Rates;
+#[cfg(test)]
+pub(crate) use budget::{Budgets, Rate};
 pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
 #[cfg(test)]
@@ -91,6 +92,9 @@ pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
 #[cfg(test)]
 pub(crate) use message::{EntryKey, Kind, frame, sender_label};
+#[cfg(test)]
+pub(crate) use relay::Relayed;
+pub(crate) use relay::{RELAY_DELIVER, RemoteInboxes, SshInboxes};
 
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
@@ -343,7 +347,7 @@ impl Prompt {
             mac: String::new(),
         });
         self.show(state, asked, move |code, languages| {
-            relay_prompt_words(&from.destination, &to.destination, code, languages)
+            relay_prompt_words(&from, &to, code, languages)
         })
         .await
     }
@@ -602,25 +606,30 @@ pub(crate) fn prompt_words(
 }
 
 /// The words of the system's prompt for a relay consent: both servers, as
-/// this backend's catalog names them, the way messages go between them, and
-/// the asking command's code. `None` when even the computer's language alone
-/// is too long to be shown whole: two long host names can be.
+/// this backend's catalog names them, with the person's own profile names
+/// for them, which tell apart two backends at one host, port and user; the
+/// way messages go between them; and the asking command's code. `None` when
+/// even the computer's language alone is too long to be shown whole: two
+/// long host names can be.
 pub(crate) fn relay_prompt_words(
-    from: &ClientLinkDestinationV1,
-    to: &ClientLinkDestinationV1,
+    from: &ClientLinkRelayEndV1,
+    to: &ClientLinkRelayEndV1,
     code: &str,
     languages: &Languages,
 ) -> Option<String> {
     static PHRASES: LazyLock<Phrases> =
         LazyLock::new(|| Phrases::parse(include_str!("client_link_prompt.json")));
-    // As in [`prompt_words`]: no host, user or code can end the phrase.
+    // As in [`prompt_words`]: no host, user, profile ID or code can end the
+    // phrase; a profile ID is lowercase letters, digits, `.`, `_` and `-`.
     let values = [
-        ("from_host", from.host.clone()),
-        ("from_port", from.port.to_string()),
-        ("from_user", from.user.clone()),
-        ("to_host", to.host.clone()),
-        ("to_port", to.port.to_string()),
-        ("to_user", to.user.clone()),
+        ("from_host", from.destination.host.clone()),
+        ("from_port", from.destination.port.to_string()),
+        ("from_user", from.destination.user.clone()),
+        ("from_profile", from.profile_id.clone()),
+        ("to_host", to.destination.host.clone()),
+        ("to_port", to.destination.port.to_string()),
+        ("to_user", to.destination.user.clone()),
+        ("to_profile", to.profile_id.clone()),
         ("code", code.to_owned()),
     ];
     let words = PHRASES
@@ -664,6 +673,7 @@ pub(crate) async fn invoke(
             ConsentAsking::Terminal => Err(WIRE.request_invalid()),
         },
         RELAY_PUT => put_relay(state, WIRE.parse(body)?).await,
+        RELAY_DELIVER => relay::take(state, WIRE.parse(body)?).await,
         RELAY_REMOVE => {
             let request: ClientLinkRelayRemoveV1 = WIRE.parse(body)?;
             request
@@ -747,6 +757,11 @@ pub(crate) async fn invoke(
                 "keyUsable": key_usable,
                 "consents": consents,
                 "relays": relays,
+                // Relays given here pass between two real backends: a build
+                // before this one told them apart by a name every backend
+                // shares, and refused each one (#1799). A screen offers
+                // relays only where this is said.
+                "passesRelays": true,
             }))
         }
         _ => Err("backend_operation_unsupported".into()),
@@ -873,7 +888,10 @@ pub(crate) fn lapse(
 
 /// Whether this backend honours `relay` now: sealed under `key`, given in a
 /// way it takes, each profile still pointing where it did and pinning what
-/// it did, and each profile's own consent, among `consents`, honoured too.
+/// it did, each profile's own consent, among `consents`, honoured too, and
+/// the two still expecting two backends. A profile repinned to the other's
+/// generation since makes them one: what is held then settles not delivered,
+/// as under a relay withdrawn.
 pub(crate) fn honours_relay(
     state: &ServiceState,
     key: Option<&Key>,
@@ -884,17 +902,23 @@ pub(crate) fn honours_relay(
         ConsentAsking::Presence(_) => relay.granted_via == ClientLinkGrantedViaV1::Presence,
         ConsentAsking::Terminal => true,
     };
-    let end_holds = |end: &ClientLinkRelayEndV1| {
-        profile_now(state, &end.profile_id)
-            .is_ok_and(|(destination, pin)| end.holds_for(&destination, &pin))
-            && consents
-                .iter()
-                .any(|consent| consent.profile_id == end.profile_id && honours(state, key, consent))
+    // The generation the end's profile expects, while the end holds.
+    let end_now = |end: &ClientLinkRelayEndV1| {
+        profile_and_generation_now(state, &end.profile_id)
+            .ok()
+            .filter(|(destination, pin, _)| end.holds_for(destination, pin))
+            .filter(|_| {
+                consents.iter().any(|consent| {
+                    consent.profile_id == end.profile_id && honours(state, key, consent)
+                })
+            })
+            .map(|(_, _, generation)| generation)
     };
     key.is_some_and(|key| sealed_under(key, relay))
         && taken
-        && end_holds(&relay.from)
-        && end_holds(&relay.to)
+        && end_now(&relay.from)
+            .zip(end_now(&relay.to))
+            .is_some_and(|(from, to)| from != to)
 }
 
 /// Consent at a terminal, on Linux: the host the person typed
@@ -1223,17 +1247,25 @@ async fn relay_ends_now(
     to: &str,
 ) -> Result<(ClientLinkRelayEndV1, ClientLinkRelayEndV1), BackendDispatchError> {
     let end = |profile_id: &str| {
-        profile_now(state, profile_id).map(|(destination, host_key_pin)| ClientLinkRelayEndV1 {
-            profile_id: profile_id.to_owned(),
-            destination,
-            host_key_pin,
-        })
+        profile_and_generation_now(state, profile_id).map(
+            |(destination, host_key_pin, generation)| {
+                let end = ClientLinkRelayEndV1 {
+                    profile_id: profile_id.to_owned(),
+                    destination,
+                    host_key_pin,
+                };
+                (end, generation)
+            },
+        )
     };
-    let ends = (end(from)?, end(to)?);
-    if ends.0.reaches_the_backend_of(&ends.1) {
+    let ((from_end, from_generation), (to_end, to_generation)) = (end(from)?, end(to)?);
+    // The generation each profile expects names its backend: one backend
+    // reached under two host names expects one generation.
+    if from_end.reaches_the_backend_of(&to_end) || from_generation == to_generation {
         return Err(
             BackendDispatchError::terminal("client_link_relay_same_backend").with_message(
-                "the two profiles reach one backend: a relay goes from one backend to another",
+                "the two profiles reach one backend, or two copies of one backend's home: a \
+                 relay goes from one backend to another",
             ),
         );
     }
@@ -1244,7 +1276,7 @@ async fn relay_ends_now(
     if !(holds(from) && holds(to)) {
         return Err(relay_needs_consents());
     }
-    Ok(ends)
+    Ok((from_end, to_end))
 }
 
 /// A relay consent at a terminal, on Linux: the host the person
@@ -1346,12 +1378,24 @@ async fn withdraw(
     state: &ServiceState,
     what: Withdrawal<'_>,
 ) -> Result<Withdrawn, BackendDispatchError> {
-    if let Withdrawal::Profile(profile_id) = what {
-        // Once this returns, nothing is being delivered under the consent,
-        // and nothing will be. Nothing is delivered under a relay consent
-        // yet.
-        state.client_links.close_gates(Some(&[profile_id])).await;
-    }
+    // Its gate stays closed until the store has changed: once this returns,
+    // nothing is being delivered or relayed under the consent, and nothing
+    // will be. A relay holds both profiles' gates and its own.
+    let gate = match what {
+        Withdrawal::Profile(profile_id) => profile_id.to_owned(),
+        Withdrawal::Relay { from, to } => link::relay_gate_key(from, to),
+    };
+    state
+        .client_links
+        .close_gates_while(&[&gate], withdraw_closed(state, what))
+        .await
+}
+
+/// [`withdraw`], once its gate is closed.
+async fn withdraw_closed(
+    state: &ServiceState,
+    what: Withdrawal<'_>,
+) -> Result<Withdrawn, BackendDispatchError> {
     let had = what.had(&state.store).await?;
     let keys = &state.consent_keys;
     let stopped = Withdrawn {
@@ -1536,22 +1580,55 @@ pub(crate) async fn try_holding_consents(
         .collect())
 }
 
+/// The relay consent from `from` to `to` that this backend honours now,
+/// beside both profiles' own consents, or `None`. `Err` when the key or the
+/// store can't be read now: then it isn't known to have stopped holding.
+pub(crate) async fn holding_relay(
+    state: &ServiceState,
+    from: &str,
+    to: &str,
+) -> Result<Option<ClientLinkRelayConsentV1>, ()> {
+    let Some(key) = read_key(&state.consent_keys).await.map_err(|_| ())? else {
+        return Ok(None);
+    };
+    let consents = state.store.client_link_consents().await.map_err(|_| ())?;
+    let relays = state
+        .store
+        .client_link_relay_consents()
+        .await
+        .map_err(|_| ())?;
+    Ok(relays.into_iter().find(|relay| {
+        relay.is_pair(from, to) && honours_relay(state, Some(&key), relay, &consents)
+    }))
+}
+
 /// Where an SSH profile points now and the digest of the host-key material
 /// it pins, as this backend reads them from its own profile catalog.
 fn profile_now(
     state: &ServiceState,
     profile_id: &str,
 ) -> Result<(ClientLinkDestinationV1, String), BackendDispatchError> {
+    profile_and_generation_now(state, profile_id).map(|(destination, pin, _)| (destination, pin))
+}
+
+/// As [`profile_now`], with the generation of the backend the profile
+/// expects, from the same read: that, not the backend's name, which every
+/// backend shares, tells two backends apart.
+fn profile_and_generation_now(
+    state: &ServiceState,
+    profile_id: &str,
+) -> Result<(ClientLinkDestinationV1, String, String), BackendDispatchError> {
     let unavailable = |_| {
         BackendDispatchError::terminal("client_link_profile_unavailable")
             .with_message("this computer has no usable backend profile with that ID")
     };
     let selected = selected_profile(&state.home, &RuntimeConfig::default(), Some(profile_id))
         .map_err(unavailable)?;
-    pointed(&selected).ok_or_else(|| {
+    let (destination, pin) = pointed(&selected).ok_or_else(|| {
         BackendDispatchError::terminal("client_link_profile_not_remote")
             .with_message("consent is for a remote backend reached over SSH")
-    })
+    })?;
+    Ok((destination, pin, selected.profile.expected.generation))
 }
 
 /// Where a selected SSH profile points (the host, port and user, the
@@ -1698,9 +1775,11 @@ mod tests {
                 "{from_host}",
                 "{from_port}",
                 "{from_user}",
+                "{from_profile}",
                 "{to_host}",
                 "{to_port}",
                 "{to_user}",
+                "{to_profile}",
                 "{code}",
             ] {
                 assert_eq!(relay.matches(place).count(), 1, "{language} relay {place}");
@@ -1743,24 +1822,41 @@ mod tests {
     /// language alone, aren't shown: the code comes last and would be cut.
     #[test]
     fn a_relays_prompt_names_both_servers_whole_or_not_at_all() {
-        let gpu = ClientLinkDestinationV1 {
-            host: "gpu.example.test".into(),
-            port: 22,
-            user: "dev".into(),
-            ..destination()
+        let end = |profile_id: &str, destination: ClientLinkDestinationV1| ClientLinkRelayEndV1 {
+            profile_id: profile_id.into(),
+            destination,
+            host_key_pin: "a".repeat(64),
         };
+        let build = end("build-box", destination());
+        let gpu = end(
+            "gpu-box",
+            ClientLinkDestinationV1 {
+                host: "gpu.example.test".into(),
+                port: 22,
+                user: "dev".into(),
+                ..destination()
+            },
+        );
         assert_eq!(
-            relay_prompt_words(&destination(), &gpu, "4821", &Languages::default()).as_deref(),
+            relay_prompt_words(&build, &gpu, "4821", &Languages::default()).as_deref(),
             Some(
-                "allow messages from agents on the server build.example.test (port 2222, user runner) to reach agents on the server gpu.example.test (port 22, user dev) through this Mac (code 4821)"
+                "allow messages from agents on the server build.example.test (port 2222, user runner, profile build-box) to reach agents on the server gpu.example.test (port 22, user dev, profile gpu-box) through this Mac (code 4821)"
             )
         );
-        let longest = ClientLinkDestinationV1 {
-            host: "h".repeat(253),
-            user: "u".repeat(64),
-            port: 65_535,
-            ..destination()
-        };
+        // Two backends at one host, port and user read apart by their
+        // profiles.
+        let beside = end("ci-box", destination());
+        let words = relay_prompt_words(&build, &beside, "4821", &Languages::default()).unwrap();
+        assert!(words.contains("profile build-box") && words.contains("profile ci-box"));
+        let longest = end(
+            "p".repeat(64).as_str(),
+            ClientLinkDestinationV1 {
+                host: "h".repeat(253),
+                user: "u".repeat(64),
+                port: 65_535,
+                ..destination()
+            },
+        );
         for language in ["en", "es", "fr", "ja", "ko", "pt", "zh"] {
             let languages = Languages {
                 computer: Some(language.into()),
@@ -1771,7 +1867,7 @@ mod tests {
                 None,
                 "{language}"
             );
-            let words = relay_prompt_words(&destination(), &gpu, "4821", &languages).unwrap();
+            let words = relay_prompt_words(&build, &gpu, "4821", &languages).unwrap();
             assert!(
                 words.ends_with("4821)") || words.ends_with("4821）"),
                 "{language}"
@@ -1779,9 +1875,15 @@ mod tests {
         }
         // Too long in the account's language, not in the computer's: the
         // computer's alone.
-        let long = |host: char| ClientLinkDestinationV1 {
-            host: host.to_string().repeat(170),
-            ..gpu.clone()
+        const LONG_HOST: usize = 154;
+        let long = |host: char| {
+            end(
+                if host == 'h' { "build-box" } else { "gpu-box" },
+                ClientLinkDestinationV1 {
+                    host: host.to_string().repeat(LONG_HOST),
+                    ..gpu.destination.clone()
+                },
+            )
         };
         let words = relay_prompt_words(
             &long('h'),
@@ -1795,6 +1897,81 @@ mod tests {
         .unwrap();
         assert!(words.starts_with("allow messages") && words.ends_with("(code 4821)"));
         assert!(!words.contains("permitir"));
+    }
+
+    /// A relay's prompt is never cut either: in every pair of the seven
+    /// languages, with the longest user and profile ID the catalog admits on
+    /// both sides, port 65535 and any host length, the words stay within 500
+    /// UTF-16 units. They keep both languages while both fit, and otherwise
+    /// the computer's, which names both servers, both profiles and the code
+    /// in full; when even that can't be shown whole, there are none and the
+    /// consent is refused (`client_link_relay_words_too_long`). With those
+    /// longest names, hosts of up to 29 characters are shown in every
+    /// language.
+    #[test]
+    fn a_relays_words_fit_the_prompt_in_every_pair_of_languages() {
+        const SHOWN_EVERYWHERE: usize = 29;
+        let end = |profile: char, host: char, length: usize| ClientLinkRelayEndV1 {
+            profile_id: profile.to_string().repeat(64),
+            destination: ClientLinkDestinationV1 {
+                host: host.to_string().repeat(length),
+                port: 65_535,
+                user: "u".repeat(64),
+                ..destination()
+            },
+            host_key_pin: "a".repeat(64),
+        };
+        assert!(dure_backend_client::valid_profile_id(
+            &end('p', 'h', 1).profile_id
+        ));
+        assert!(dure_backend_client::valid_ssh_user(
+            &end('p', 'h', 1).destination.user
+        ));
+        assert!(dure_backend_client::valid_ssh_host(&"h".repeat(253)));
+        let names = ["en", "es", "fr", "ja", "ko", "pt", "zh"];
+        let mut longest_units = 0;
+        for computer in names {
+            let alone_in = Languages {
+                computer: Some(computer.into()),
+                account: None,
+            };
+            for account in names {
+                let languages = Languages {
+                    computer: Some(computer.into()),
+                    account: Some(account.into()),
+                };
+                for length in 1..=253 {
+                    let (from, to) = (end('p', 'h', length), end('q', 'g', length));
+                    let alone = relay_prompt_words(&from, &to, "9999", &alone_in);
+                    let Some(words) = relay_prompt_words(&from, &to, "9999", &languages) else {
+                        assert!(alone.is_none(), "{computer}/{account} {length}");
+                        assert!(length > SHOWN_EVERYWHERE, "{computer}/{account} {length}");
+                        continue;
+                    };
+                    let units = words.encode_utf16().count();
+                    assert!(
+                        units <= dure_presence::MAX_WORDS_UTF16,
+                        "{computer}/{account} {length}: {units}"
+                    );
+                    longest_units = longest_units.max(units);
+                    let alone = alone.expect("the computer's language alone fits when both do");
+                    assert!(words.starts_with(&alone), "{computer}/{account} {length}");
+                    for name in [
+                        &from.destination.host,
+                        &to.destination.host,
+                        &from.profile_id,
+                        &to.profile_id,
+                    ] {
+                        assert!(alone.contains(name.as_str()), "{computer} {length}");
+                    }
+                    assert!(
+                        alone.ends_with("9999)") || alone.ends_with("9999）"),
+                        "{computer} {length}"
+                    );
+                }
+            }
+        }
+        assert!(longest_units > 490, "{longest_units}");
     }
 
     /// The system cuts a prompt's reason at 512 UTF-16 units: in every pair

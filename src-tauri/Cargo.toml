@@ -65,6 +65,7 @@ dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
 # (`src/team/presence.rs`), on every platform the team module builds on.
 dure-presence = { path = "../crates/dure-app/presence" }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
+dure-provider-hooks = { path = "../crates/dure-app/provider-hooks" }
 dure-provider-profile = { path = "../crates/dure-app/provider-profile" }
 dure-session-runtime = { path = "../crates/dure-app/session-runtime" }
 dure-source-control = { path = "../crates/dure-app/source-control" }
@@ -142,6 +143,12 @@ gtk = "0.18"
 # Whether the WebView draws a backdrop blur (`src/backdrop_blur.rs`); the
 # version wry links.
 webkit2gtk = "=2.0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Notifications sent to the freedesktop notification server, and withdrawn
+# there by the id it answers (`src/freedesktop_notifications.rs`); the
+# version the notification plugin links.
+zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }

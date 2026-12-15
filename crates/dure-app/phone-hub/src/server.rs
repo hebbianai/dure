@@ -962,9 +962,13 @@ pub struct LocalSessions {
     pub remotes: Arc<dyn RemoteBoxes>,
     /// Who names this box's agents that no seat names (`seats.rs`).
     pub unplaced: Arc<dyn UnplacedAgents>,
-    /// The approvals the hub's own watch read of this box's agents, for
-    /// while no screen is attached. None where nothing watches.
-    pub watched: Option<Arc<super::watched_approvals::WatchedApprovals>>,
+    /// What the hub's own readers read of this box's agents, for the rows
+    /// no screen holds: the approval each waits on. None where nothing reads
+    /// them.
+    pub rows: Option<Arc<super::watched_rows::WatchedRows>>,
+    /// Whether `rows` gives each row its state too: in a build that lists
+    /// `live_states.v1`.
+    pub live_states: bool,
 }
 
 /// How long a list waits for the chat agents' records.
@@ -1018,7 +1022,10 @@ impl LocalSessions {
 impl CatalogSource for LocalSessions {
     fn catalog(&self) -> HubCatalog {
         let until = std::time::Instant::now() + super::roundtrip::ROUND_TRIP_DEADLINE;
-        let mut layout = self.layout.get();
+        if let Some(rows) = &self.rows {
+            rows.asked(super::watched_rows::now_ms());
+        }
+        let (mut layout, screen) = self.layout.get_with_screen();
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
@@ -1064,8 +1071,13 @@ impl CatalogSource for LocalSessions {
                             entry
                         })
                         .collect::<Vec<HubCatalogEntry>>();
-                    if let Some(watched) = &self.watched {
-                        watched.serve(&mut catalog.sessions);
+                    if let Some(rows) = &self.rows {
+                        rows.serve(
+                            &mut catalog.sessions,
+                            &screen,
+                            super::watched_rows::now_ms(),
+                            self.live_states,
+                        );
                     }
                 }
                 Err(error) => catalog.unreachable.push(UnreachableBox {
@@ -1565,7 +1577,8 @@ mod tests {
             local: Arc::new(OnlyChats(ListedChats::default())),
             remotes: Arc::new(OnlyChats(ListedChats::default())),
             unplaced: Arc::new(crate::host::NoUnplacedAgents),
-            watched: None,
+            rows: None,
+            live_states: false,
         }
         .catalog()
     }
@@ -1737,7 +1750,8 @@ mod tests {
             local: census.clone(),
             remotes: Arc::new(OnlyChats(ListedChats::default())),
             unplaced: census.clone(),
-            watched: None,
+            rows: None,
+            live_states: false,
         }
         .catalog();
         (census, catalog)

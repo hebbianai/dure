@@ -3,6 +3,12 @@ import {
   BOOT_SERVICE_SCRIPT,
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
+import {
+  ENABLE_LINGERING,
+  LINGERING_STATE,
+  LOGOUT_FACTS_SCRIPT,
+  stopsAtLogout,
+} from "./host-lingering.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { LINUX_DEB_DURE_CLI_PAYLOAD } from "./release-assets.mjs";
 
@@ -89,7 +95,7 @@ fi
 if [ -r "$HOME/.dure/backend/control-plane.json" ]; then
   printf 'running=%s\\n' "$(sed -n 's|.*"controlPlaneIdentity":{"executablePath":"\\([^"]*\\)".*|\\1|p' "$HOME/.dure/backend/control-plane.json" | head -n 1)"
 fi
-`;
+${LOGOUT_FACTS_SCRIPT}`;
 
 export function parseHostFacts(stdout) {
   const facts = {};
@@ -98,6 +104,17 @@ export function parseHostFacts(stdout) {
     if (separator > 0) facts[line.slice(0, separator)] = hostText(line.slice(separator + 1));
   }
   return facts;
+}
+
+const isFact = (line) => /^[A-Za-z]+=/.test(line);
+
+/** A script's `key=value` facts, and what else it printed, quoted for a
+ * person: what the host said about the facts. */
+function factsAndSaid(lines) {
+  return {
+    facts: parseHostFacts(lines.filter(isFact).join("\n")),
+    said: hostText(lines.filter((line) => !isFact(line)).join("\n"), { maxChars: MAX_QUOTED_CHARS }),
+  };
 }
 
 function installedVersion(text) {
@@ -131,8 +148,9 @@ function refusal(code, detail) {
  * 64-bit userland, glibc of at least MINIMUM_GLIBC and `flock`, and no newer
  * release installed or running unless the caller allows a downgrade, which
  * the refusal says `downgradeFlag` does when there is one. Returns
- * `{ arch, installedVersion, runningVersion, freeKiB }` or
- * `{ refusal: { code, detail } }`.
+ * `{ arch, installedVersion, runningVersion, freeKiB, stopsAtLogout }` or
+ * `{ refusal: { code, detail } }`; `stopsAtLogout` says the backend would
+ * stop with the login that starts it unless the user lingers.
  */
 export function assessHost(
   facts,
@@ -188,21 +206,32 @@ export function assessHost(
     );
   }
   const freeKiB = /^\d{1,15}$/.test(facts.freeKiB ?? "") ? Number(facts.freeKiB) : null;
-  return { arch, installedVersion: installed, runningVersion: running, freeKiB };
+  return {
+    arch,
+    installedVersion: installed,
+    runningVersion: running,
+    freeKiB,
+    stopsAtLogout: stopsAtLogout(facts),
+  };
 }
 
 /** Room to stage the payload and install it, with the Claude chat runtime:
- * twice the package's installed size. */
-export function spaceRefusal(freeKiB, installedSizeKiB) {
+ * twice the package's installed size. Answers `neededKiB`, and a `refusal`
+ * when the host's home has less free, or did not say how much. The install
+ * refuses with it; `--check` reports both. */
+export function installSpace(freeKiB, installedSizeKiB) {
   const neededKiB = 2 * installedSizeKiB;
-  if (freeKiB !== null && freeKiB >= neededKiB) return null;
+  if (freeKiB !== null && freeKiB >= neededKiB) return { neededKiB, refusal: null };
   const megabytes = (kibibytes) => Math.ceil(kibibytes / 1024);
   return {
-    code: "backend_install_disk_insufficient",
-    detail:
-      freeKiB === null
-        ? "the host did not report the free space in its home"
-        : `the host's home has ${megabytes(freeKiB)} MB free; installing needs ${megabytes(neededKiB)} MB`,
+    neededKiB,
+    refusal: {
+      code: "backend_install_disk_insufficient",
+      detail:
+        freeKiB === null
+          ? "the host did not report the free space in its home"
+          : `the host's home has ${megabytes(freeKiB)} MB free; installing needs ${megabytes(neededKiB)} MB`,
+    },
   };
 }
 
@@ -246,11 +275,12 @@ const INSTALL_STEPS = Object.freeze([
   },
   {
     // Only the last answer is printed, so the step reads as one activation.
+    // A run the client allowed to downgrade lets it replace a newer release.
     name: "activate",
     rollsBack: true,
     commands: [
       "tries=0",
-      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
+      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${2:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
       'printf %s "$answer"',
       "echo",
       '[ "$status" -eq 0 ]',
@@ -266,7 +296,8 @@ const INSTALL_STEPS = Object.freeze([
 /**
  * One line for `/bin/sh -c '…'`, which the host's login shell passes on
  * unchanged: no single quote, backslash or newline. The staging directory
- * lives under the home, not a possibly noexec /tmp. `$1` is the run's token.
+ * lives under the home, not a possibly noexec /tmp. `$1` is the run's token;
+ * `$2`, when present, allows the activation to downgrade.
  * What the install starts keeps no copy of the lock's descriptor.
  */
 export const HOST_INSTALL_SCRIPT = [
@@ -280,10 +311,11 @@ export const HOST_INSTALL_SCRIPT = [
   ...INSTALL_STEPS.flatMap((step) => [`echo "${STEP_MARKER}${step.name}"`, ...step.commands]),
 ].join("; ");
 
-/** The install for one run, by the token the client makes for it. */
-export function hostInstallCommand(token) {
+/** The install for one run, by the token the client makes for it. One the
+ * client allowed to downgrade activates even over a newer release. */
+export function hostInstallCommand(token, { allowDowngrade = false } = {}) {
   if (!RUN_TOKEN.test(token ?? "")) throw new Error("backend_install_run_invalid");
-  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token}`;
+  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token}${allowDowngrade ? " allow-downgrade" : ""}`;
 }
 
 /** Puts back every replaced path as the `backup` of run `token` kept it and
@@ -304,6 +336,21 @@ done < "$rollback/paths"
 rm -rf "$rollback"
 echo restored
 `;
+}
+
+/** Asks the host to let this user linger and prints `Linger=` as logind then
+ * has it, after what loginctl said. */
+export const HOST_LINGERING_SCRIPT = `# dure-backend-install lingering
+${ENABLE_LINGERING} 2>&1
+${LINGERING_STATE} 2>&1
+exit 0
+`;
+
+/** Whether the host lets this user linger now, as HOST_LINGERING_SCRIPT found
+ * it, and what it said when it does not. */
+export function hostLingering(stdout) {
+  const { facts, said } = factsAndSaid(stdout.toString("utf8").split("\n"));
+  return facts.Linger === "yes" ? { lingers: true, said: null } : { lingers: false, said };
 }
 
 /** After run `token`'s profile is pinned: its backup goes, then the start at
@@ -394,12 +441,8 @@ export function installedBuild(steps) {
 
 /** Whether the host starts its backend when it boots, as the `boot` step found it. */
 function hostBootService(steps) {
-  const lines = steps.get("boot") ?? [];
-  const isFact = (line) => /^[A-Za-z]+=/.test(line);
-  return bootServiceDependency(
-    parseHostFacts(lines.filter(isFact).join("\n")),
-    hostText(lines.filter((line) => !isFact(line)).join("\n"), { maxChars: MAX_QUOTED_CHARS }),
-  );
+  const { facts, said } = factsAndSaid(steps.get("boot") ?? []);
+  return bootServiceDependency(facts, said);
 }
 
 /** Every dependency the host still misses, from `dure doctor` with the fresher

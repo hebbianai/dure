@@ -117,8 +117,13 @@ export function providerAccountDirectoryName(account: AccountProfile): string {
   return slug;
 }
 
+/** A profile directory on an SSH Host, from its home. */
+export function remoteProfileDirectory(directoryName: string): string {
+  return `.dure/accounts/${directoryName}`;
+}
+
 export function remoteAccountDir(account: AccountProfile): string {
-  return `.dure/accounts/${providerAccountDirectoryName(account)}`;
+  return remoteProfileDirectory(providerAccountDirectoryName(account));
 }
 
 /** A provider whose accounts reach it only through Dure (`accountsThroughDure`)

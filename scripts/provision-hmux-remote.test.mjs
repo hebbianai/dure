@@ -20,6 +20,7 @@ import {
   planHostAction,
   quoteForRemoteShell,
   selectPrebuiltTriple,
+  settledHostOutcome,
 } from "./lib/hmux-remote-provisioning.mjs";
 import { processMemberSnapshots } from "./lib/process-identity.mjs";
 import { terminateOwnedProcessGroup } from "./qa/lib/owned-process-group.mjs";
@@ -1117,6 +1118,30 @@ describe("remote Hmux provisioning decisions", () => {
         probe: probe(["0.1.4+a"], "versions/0.1.4+a"),
       }),
     ).toMatchObject({ action: "refuse", reason: "unreadable-installed-build" });
+  });
+
+  // The installer leaves a newer release in `current`, so a run's outcome is
+  // read from `current` afterwards rather than from the plan made before it.
+  test("reports a newer current the installer kept instead of a change", () => {
+    expect(
+      settledHostOutcome("install", "0.1.4+a", probe(["0.1.4+a"], "versions/0.1.4+a")),
+    ).toBe("installed");
+    expect(
+      settledHostOutcome(
+        "activate",
+        "0.1.4+a",
+        probe(["0.1.4+a", "0.1.4+b"], "versions/0.1.4+a"),
+      ),
+    ).toBe("activated");
+    for (const action of ["install", "activate"]) {
+      expect(
+        settledHostOutcome(
+          action,
+          "0.1.4+a",
+          probe(["0.1.4+a", "0.2.0+b"], "versions/0.2.0+b"),
+        ),
+      ).toBe("kept-newer");
+    }
   });
 
   test("quotes values that reach the remote shell", () => {
