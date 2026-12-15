@@ -16,6 +16,7 @@ import {
 import { t } from "@/lib/i18n";
 import { reorder } from "@/lib/persistence/storeCollections";
 import type { AppStats } from "@/lib/settings/notifyPrefs";
+import { sshAgentLaunchFeatures } from "@/lib/settings/providerLaunchFeatures";
 import {
 	type AccountProfile,
 	type Agent,
@@ -50,14 +51,15 @@ interface AgentRegistrationActions {
 }
 
 /** Registration snapshots Projects, SSH Hosts, and launch credentials. */
-type AgentRegistryHostState = AgentRegistryStoreSlice & {
-	projects: Project[];
-	sshHosts: SshHostConfig[];
-	accounts: AccountProfile[];
-	activeAccounts: Partial<Record<Provider, string>>;
-	agentActivity: Record<string, AgentActivity>;
-	stats: AppStats;
-};
+type AgentRegistryHostState = AgentRegistryStoreSlice &
+	Parameters<typeof sshAgentLaunchFeatures>[2] & {
+		projects: Project[];
+		sshHosts: SshHostConfig[];
+		accounts: AccountProfile[];
+		activeAccounts: Partial<Record<Provider, string>>;
+		agentActivity: Record<string, AgentActivity>;
+		stats: AppStats;
+	};
 
 type SliceSet = (
 	updater: (
@@ -156,6 +158,7 @@ export function createAgentRegistrationActions(
 				terminalEnv,
 				credential: launchCredential,
 				skipPermissions,
+				...sshAgentLaunchFeatures(project, provider, get()),
 			});
 			return register(agent, project);
 		},
@@ -196,6 +199,7 @@ export function createAgentRegistrationActions(
 				credentialId: PROVIDERS[provider].configEnv
 					? get().activeAccounts[provider]
 					: undefined,
+				...sshAgentLaunchFeatures(project, provider, get()),
 			};
 			return register(agent, project);
 		},

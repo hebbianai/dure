@@ -26,6 +26,8 @@ mod replacement_failure;
 mod schedule_tests;
 #[path = "default_checkpoint/selected_account.rs"]
 mod selected_account;
+#[path = "default_checkpoint/slow_service_start.rs"]
+mod slow_service_start;
 #[cfg(target_os = "linux")]
 #[path = "../../backend-client/tests/support/sshd.rs"]
 mod sshd;
@@ -1048,11 +1050,11 @@ fn wait_for_fixture_marker(path: &Path, child: &mut Child, marker: &str) {
             return;
         }
         if let Some(status) = child.try_wait().unwrap() {
-            panic!("prepared source exited before {marker}: {status}");
+            panic!("the fixture process exited before {marker}: {status}");
         }
         assert!(
             Instant::now() < deadline,
-            "prepared source did not reach {marker}"
+            "the fixture process did not reach {marker}"
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -4129,24 +4131,28 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
         .as_bytes(),
     );
     let delayed_control_plane = root.join("delayed-control-plane");
+    let serve_started = root.join("delayed-serve-started");
     write_fixture_executable(
         &delayed_control_plane,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = serve ]; then sleep 5; fi\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = serve ]; then : > '{}'; sleep 5; fi\nexec '{}' \"$@\"\n",
+            serve_started.display(),
             env!("CARGO_BIN_EXE_dure-control-plane")
         )
         .as_bytes(),
     );
 
-    let interrupted = command_with_control_plane(
-        root,
-        &hmux,
-        &delayed_control_plane,
-        &["profiles", "list", "--json"],
-    );
-    assert_eq!(interrupted.status.code(), Some(2));
-    let interrupted: Value = serde_json::from_slice(&interrupted.stdout).unwrap();
-    assert_eq!(interrupted["error"]["code"], "recovering");
+    // The CLI stops while the staged service it started is still starting, as
+    // when the app that ran it quits. It would otherwise wait for it (#1976).
+    let mut interrupted = cli_command(root, &hmux, &["profiles", "list", "--json"])
+        .env("DURE_CONTROL_PLANE_BIN", &delayed_control_plane)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_fixture_marker(&serve_started, &mut interrupted, "its staged serve");
+    interrupted.kill().unwrap();
+    interrupted.wait().unwrap();
     let before_resume: Value =
         serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
     assert_eq!(

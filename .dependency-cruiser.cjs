@@ -26,14 +26,14 @@ module.exports = {
 		{
 			name: "invoke-outside-ipc",
 			comment:
-				"invoke 래퍼는 src/lib/ipc/ 소유 — 새 파일의 직접 @tauri-apps/api/core 임포트 금지",
+				"src/lib/ipc/ owns the invoke wrappers; a new file must not import @tauri-apps/api/core directly",
 			severity: "error",
 			from: { pathNot: ["^src/lib/ipc(\\.|/)"].concat(DIRECT_TAURI_CORE_DEBT) },
 			to: { path: "@tauri-apps/api/core" },
 		},
 		{
 			name: "lib-to-components",
-			comment: "로직(lib)은 표면(components)에 의존하지 않는다",
+			comment: "logic (lib) never depends on the surface (components)",
 			severity: "error",
 			from: { path: "^src/lib" },
 			to: { path: "^src/components" },
@@ -74,7 +74,7 @@ module.exports = {
 		{
 			name: "no-circular",
 			comment:
-				"순환 의존 금지 — 2026-08-01 도입 시 40개를 타입-leaf 추출 5건으로 전부 해소(40→25→0)하고 error로 동결. 새 순환은 즉시 게이트 실패다.",
+				"no circular dependencies: when the rule came in on 2026-08-01, five type-leaf extractions removed all 40 (40→25→0) and it became an error. A new cycle fails the gate at once.",
 			severity: "error",
 			from: {},
 			to: { circular: true },
@@ -98,7 +98,7 @@ module.exports = {
 			// domain meaning stays at the call site.
 			name: "common-tier-purity",
 			comment:
-				"common/ 컴포지트는 ui·lib 위에서만 조립한다 — 도메인 클러스터·store 임포트 금지",
+				"common/ composites build only on ui and lib; they must not import domain clusters or the store",
 			severity: "error",
 			from: { path: "^src/components/common/" },
 			to: {

@@ -404,8 +404,10 @@ GUI and is not required before `pnpm app:dev`.
 
 Install the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/)
 for your host. Windows requires the MSVC C++ tools and WebView2; Dure's bootstrap
-also expects Git Bash and the x86_64 MSVC Rust host. Linux requires the GTK,
-WebKitGTK and other packages checked by
+also expects Git for Windows with Git Bash on PATH and the x86_64 MSVC Rust host.
+[windows-desktop-doctor.mjs](scripts/qa/windows-desktop-doctor.mjs) checks the
+commands and the Rust host, not MSVC or WebView2, and says how to install what
+is missing. Linux requires the GTK, WebKitGTK and other packages checked by
 [linux-desktop-doctor.sh](scripts/qa/linux-desktop-doctor.sh).
 
 Complete the [shared setup](#development-installation), then run the doctor
@@ -423,11 +425,10 @@ pnpm app:linux:doctor
 
 The Linux doctor prints the missing commands/packages and its Ubuntu install
 command. A successful doctor verifies host prerequisites, not the complete
-native artifact supply. The pinned Ghostty proof builder currently
-requires a macOS ARM64 build host; a cold Windows/Linux desktop build needs the
-matching prepared proof. Windows packaging also consumes prepared Linux remote
-checkout helpers. Preserve the artifact receipts and digest checks when supplying
-these inputs. Once those inputs are prepared, run the matching
+native artifact supply. A Windows or Linux desktop build also needs native
+inputs that only a Mac with Apple silicon builds; see
+[without a Mac with Apple silicon](#without-a-mac-with-apple-silicon) for the
+prepared ones to use. Once those inputs are in place, run the matching
 `pnpm app:windows:verify` / `pnpm app:windows:build` commands. The build command
 creates the NSIS installer; it does not install it. The
 [Windows desktop workflow](.github/workflows/windows-desktop.yml) prepares the
@@ -447,15 +448,80 @@ runs the build), builds the AppImage and Debian packages, adds the CLI payload
 to both and restores the static executables that the AppImage tooling rewrites.
 It does not install them. The packaged desktop executable is `dure-desktop`;
 `dure` is the CLI the app installs into `~/.local/share/hebbian-ide-cli` on its first start, and `dure install --global` from there adds it to `~/.local/bin`. `pnpm app:linux:verify` still
-needs a Ghostty proof that a Linux host cannot prepare. A maintainer can get the
-same unsigned packages for any commit from the
-[Linux package workflow](.github/workflows/linux-desktop.yml) instead.
+needs a Ghostty proof that a Linux host cannot prepare. The
+[Linux package workflow](.github/workflows/linux-desktop.yml) builds the same
+unsigned packages, and the supply, for any commit.
 
 The source entrypoints do not yet constitute a verified standalone Windows/Linux
 bootstrap; report missing prerequisites with the target and commit. Use
 [the frontend in a browser](#frontend-in-a-browser) and the
 [public source checks](#checks-and-review) for frontend and shared-code contributions
 that do not require a native desktop build.
+
+### Without a Mac with Apple silicon
+
+Hmux links the Ghostty VT core, and only a Mac with Apple silicon builds its
+proof: [ensure-ghostty-vt-proof.mjs](scripts/ensure-ghostty-vt-proof.mjs)
+hash-checks a pinned Zig toolchain and, for Windows, a reviewed `rust-objcopy`,
+and both are macOS ARM64 executables. The Linux remote checkout helpers and the
+Linux desktop supply are built with that toolchain too:
+
+| Command | Without a Mac with Apple silicon |
+| --- | --- |
+| `pnpm app:windows:verify`, `pnpm app:windows:build` | On Windows x86_64, with a Windows supply |
+| `pnpm app:linux:build` | On Linux, with a Linux supply of the same commit |
+| `pnpm app:linux:verify` | Not on Linux yet |
+| `pnpm app:dev`, `pnpm build:app`, `node scripts/linux-desktop-supply.mjs supply` | Only on a Mac with Apple silicon |
+
+On another host, the step that prepares the proof stops and says which prepared
+input works there. The [Windows desktop workflow](.github/workflows/windows-desktop.yml)
+and the [Linux package workflow](.github/workflows/linux-desktop.yml) build
+these inputs on a hosted Mac and upload them as workflow artifacts, kept for 7
+days. The Windows workflow runs every night on `main`. Download an artifact with
+the [GitHub CLI](https://cli.github.com/), signed in to any GitHub account, into
+a folder outside your checkout:
+
+```sh
+# The Windows supply of the latest nightly run that passed, and the commit it built
+run=$(gh run list -R hebbianai/dure --workflow windows-desktop.yml --event schedule \
+  --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run view "$run" -R hebbianai/dure --json headSha --jq .headSha
+gh run download "$run" -R hebbianai/dure -n "windows-desktop-supply-$run" -D windows-supply
+```
+
+On Windows, in Git Bash, unpack its two archives into their own folders and name
+them in the build's environment, as the workflow's own build does:
+
+```sh
+mkdir ghostty-proof checkout-helper
+tar -xzf windows-supply/ghostty-proof.tar.gz -C ghostty-proof
+tar -xzf windows-supply/checkout-helper.tar.gz -C checkout-helper
+# pwd -W prints the folder as a Windows path (C:/...), which native programs read
+export HMUX_GHOSTTY_VT_PROOF_PREFIX="$(pwd -W)/ghostty-proof"
+export DURE_CHECKOUT_HELPER_ARTIFACT_ROOT="$(pwd -W)/checkout-helper"
+cd <your checkout>
+pnpm app:windows:verify
+```
+
+The checkout must be clean, so keep those folders outside it. Each input is
+checked against its receipt before it is used. The proof stays valid until the
+pinned Ghostty recipe changes. The checkout helpers are valid for the commit the
+run built and for a commit that changes only `src/`, `src-tauri/` or `docs/`
+after it, so start your branch from that commit.
+
+A Linux supply is valid only for the commit it was built from, which its
+`receipt.json` names as `sourceCommit`. A run of the Linux package workflow
+uploads it as `linux-packages-<run>-supply`, holding `linux-supply.tar.gz`,
+beside the finished packages. Unpack it, check out that commit cleanly and run
+`DURE_LINUX_SUPPLY_DIR=<folder> pnpm app:linux:build`. A run for a pull request
+builds the pull request merged into `main`, a commit you may not be able to
+fetch, so use a run started by hand for the commit you want.
+
+To build your own branch, enable Actions on your fork and start a workflow there,
+for example `gh workflow run windows-desktop.yml -R <owner>/dure --ref <branch>`
+or `gh workflow run linux-desktop.yml -R <owner>/dure --ref <branch>`. Both take a
+hosted macOS runner for their inputs. Frontend and shared-code checks need none
+of this. In your pull request, say which native checks you could not run.
 
 ### iOS and Android
 
@@ -469,13 +535,11 @@ pnpm verify:push:mobile-web
 
 This checks mobile lint, tests and its web build. For native development, follow
 [Tauri's mobile prerequisites](https://v2.tauri.app/start/prerequisites/#configure-for-mobile-targets):
-iOS needs macOS with full Xcode; Android needs its SDK/NDK and Java toolchain.
-Use your own signing/provisioning configuration. The checked-in iOS project
-contains the Dure bundle ID and team; for a fork, configure your own identifier
-and development team in Tauri and the native project. Select one native workflow:
+iOS needs macOS with full Xcode (phone releases are built with Xcode 27.2);
+Android needs its SDK/NDK and Java toolchain. Select one native workflow:
 
 ```sh
-# iOS device/simulator development through Tauri (macOS + Xcode)
+# iOS simulator or device through Tauri (macOS + Xcode)
 pnpm --dir mobile tauri ios dev
 ```
 
@@ -484,14 +548,48 @@ pnpm --dir mobile tauri ios dev
 pnpm --dir mobile android:dev
 ```
 
+#### iOS signing
+
+Start with the simulator: run `pnpm --dir mobile tauri ios dev` and pick one,
+or name it, as in `pnpm --dir mobile tauri ios dev 'iPhone 17'`. Xcode signs
+simulator builds to run locally, so Dure's checked-in team and App ID need no
+Apple account there. The project builds for arm64 only, so the simulator needs
+a Mac with Apple silicon.
+
+A physical iPhone needs your own team and App ID, because Dure's App ID and App
+Group belong to Dure's team. The app uses Push Notifications, which needs a
+paid Apple Developer Program membership. Sign in to Xcode with an Apple Account
+on that team and put both values in
+`mobile/src-tauri/gen/apple/Signing.local.xcconfig`, which git ignores:
+
+```text
+DURE_DEVELOPMENT_TEAM = ABCDE12345
+DURE_BUNDLE_IDENTIFIER = com.example.dure
+```
+
+Then run the app through the `ios:own-team` wrapper, which takes `dev`, `build`
+or `run` and Tauri's options after it:
+
+```sh
+pnpm --dir mobile ios:own-team dev 'My iPhone'
+```
+
+The notification service extension and the App Group (`group.` and your App ID)
+follow [Signing.xcconfig](mobile/src-tauri/gen/apple/Signing.xcconfig), and the
+wrapper gives Tauri the same team and App ID for the app itself. While the file
+exists, use the wrapper for the simulator too: plain `tauri ios` would give the
+app Dure's App ID again and the extension yours. Tauri writes the team and App
+ID into `project.pbxproj`; leave them out of commits. Dure's push service
+sends alerts for Dure's App ID only, so a build under another team gets none.
+
 The separate `pnpm --dir mobile ios:dev` wrapper builds a debug archive, verifies
 its push-signing configuration, installs it on a physical iPhone and launches it.
-It currently requires Dure's fixed `dev.hebbian.ide.mobile` App ID and a matching
-APNs provisioning profile, as checked by
+It requires Dure's fixed `dev.hebbian.ide.mobile` App ID and a matching APNs
+provisioning profile, as checked by
 [ios-push-signing.mjs](scripts/ios-push-signing.mjs). It is intended for maintainers
-with that provisioning; use the Tauri entrypoint above for a fork's configuration.
-With multiple iPhones connected, maintainers can select one with
-`pnpm --dir mobile ios:dev 'My iPhone'`.
+with that provisioning, and like `ios:build:app-store` it refuses to run while a
+`Signing.local.xcconfig` exists. With multiple iPhones connected, maintainers can
+select one with `pnpm --dir mobile ios:dev 'My iPhone'`.
 Native projects already exist under `mobile/src-tauri/gen/`; review generated
 project and signing changes before committing them.
 
@@ -613,6 +711,13 @@ principles apply to both human contributors and coding agents.
 - When changing shared code, inspect its real consumers and verify their behavior
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
+- Use English for new code comments, test names and everything scripts, gates
+  and the CLI print, error and assertion messages included. Existing Korean
+  comments can stay until you edit them. Korean text that a test or QA client
+  sends or compares is test data and stays.
+  [hangul-output.test.mjs](scripts/lib/hangul-output.test.mjs) refuses Korean
+  strings in the source of `scripts/` and `cli/`, and Korean output, thrown
+  errors, test titles and assertion messages in their tests and QA clients.
 
 ### Backend capabilities
 
@@ -677,8 +782,9 @@ pnpm verify:push:mobile-web
 pnpm hub-protocol:verify
 pnpm hub-client:verify
 pnpm team-qa:verify
-pnpm verify:push:hmux-core
 pnpm app:verify
+pnpm verify:push:rust-linux   # on Linux
+pnpm verify:push:hmux-core    # on a Mac with Apple silicon
 ```
 
 `verify:frontend` checks the dependency installation, [architecture
@@ -697,7 +803,14 @@ and the CLI link. It also lints the Windows Hmux runtime for
 Windows SDK. `app:verify` checks the generated extension contracts and formats,
 tests and lints the `crates/dure-app` workspace and its provider driver.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
-desktop crate in `src-tauri`. None of these commands proves a native app or live
+desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
+build the Ghostty core, so they need a Mac with Apple silicon.
+`verify:push:rust-linux` runs the part of them that needs no Mac on Linux,
+with the same script as the job `Rust lints on Linux`: it formats and lints the
+Hmux workspace without the Ghostty core, lints the desktop crate, and lints the
+Windows Hmux runtime and file writer when the `x86_64-pc-windows-msvc` target is
+installed. It needs the libraries that `pnpm app:linux:doctor` checks. None of
+these commands proves a native app or live
 provider workflow works. For Rust, terminal or process-lifecycle changes, also
 include the relevant crate checks and native smoke evidence. Runtime QA must use
 disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
@@ -742,7 +855,8 @@ jobs and the macOS part of the shared-protocol job run on its queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
 `macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
 formatting check and lints without a Mac, except for code that only macOS builds
-and what links the Ghostty core. It also reports what only Linux sees: mark code
+and what links the Ghostty core; `pnpm verify:push:rust-linux` runs the same
+script in a checkout. It also reports what only Linux sees: mark code
 that only macOS uses with
 `#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
 with `#[cfg(target_os = "macos")]`. Every pull request leaves its macOS checks
@@ -768,8 +882,9 @@ nice -n 10 pnpm verify:push:hmux-core  # hmux
 ```
 
 Say in the pull request's text which of them passed, and on which commit.
-Without a Mac, say so: its queue entry runs them, and a maintainer sets the
-label `ci: macos` when the change is particular to macOS.
+Without a Mac, run `pnpm verify:push:rust-linux` on Linux instead and say so:
+its queue entry runs the Mac checks, and a maintainer sets the label `ci: macos`
+when the change is particular to macOS.
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation

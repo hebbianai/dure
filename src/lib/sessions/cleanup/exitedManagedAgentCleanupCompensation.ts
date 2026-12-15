@@ -13,6 +13,7 @@ import {
 	type Provider,
 	type TerminalEnvironment,
 } from "@/types";
+import { parseLaunchFeatureNames } from "@/lib/settings/providerLaunchFeatures";
 
 export const EXITED_MANAGED_AGENT_COMPENSATION_STORAGE_KEY =
 	"dure:exited-managed-agent-cleanup-compensation:v1";
@@ -130,7 +131,14 @@ function cleanupAgent(value: unknown): CleanupAgent | undefined {
 		raw.accountId === null ? null : optionalString(raw.accountId);
 	const credentialId = optionalString(raw.credentialId);
 	const conversationId = optionalString(raw.conversationId);
+	// An SSH Agent's frozen launch features: a restored Agent sends its create
+	// again with the same ones, or Hmux would replace its running Host.
+	const launchFeatures =
+		raw.launchFeatures === undefined
+			? undefined
+			: parseLaunchFeatureNames(raw.launchFeatures);
 	if (
+		(raw.launchFeatures !== undefined && launchFeatures === undefined) ||
 		(raw.displayName !== undefined && displayName === undefined) ||
 		(raw.comment !== undefined && comment === undefined) ||
 		(raw.accountId !== undefined && accountId === undefined) ||
@@ -168,6 +176,7 @@ function cleanupAgent(value: unknown): CleanupAgent | undefined {
 			: {}),
 		...(credentialId !== undefined ? { credentialId } : {}),
 		...(conversationId !== undefined ? { conversationId } : {}),
+		...(launchFeatures !== undefined ? { launchFeatures } : {}),
 	} as CleanupAgent;
 }
 

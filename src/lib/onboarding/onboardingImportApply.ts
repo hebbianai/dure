@@ -20,6 +20,7 @@ import {
 import { serializeOnboardingImportLayout } from "@/lib/onboarding/onboardingImportLayout";
 import { providerSupportsExplicitResume } from "@/lib/agents/providers";
 import { safeOpaqueId } from "@/lib/payloadGuards";
+import { sshAgentLaunchFeatures } from "@/lib/settings/providerLaunchFeatures";
 import { useStore } from "@/store";
 import type { Agent, Project, Space } from "@/types";
 
@@ -286,6 +287,7 @@ export async function applyOnboardingImportDraft(
 				worktreePath: pane.cwd,
 				branch: "",
 				credential,
+				...sshAgentLaunchFeatures(project, pane.provider, state),
 			});
 			return {
 				draft: pane,

@@ -20,6 +20,9 @@ pub(super) trait Channel {
     fn read_stderr(&mut self, bytes: &mut [u8]) -> Result<Step<usize>, String>;
     fn close(&mut self) -> Result<Step<()>, String>;
     fn wait_close(&mut self) -> Result<Step<()>, String>;
+    /// Called while the work waits on the remote: lets the link carry a
+    /// keepalive when one is due. An error means the link is gone.
+    fn keep_alive(&mut self) -> Result<(), String>;
     fn exit_status(&self) -> i32;
 }
 
@@ -48,23 +51,31 @@ pub(super) fn execute(
 }
 
 fn complete(channel: &mut impl Channel, deadline: Instant) -> Result<(), String> {
-    drive_until_ready(|| channel.close(), deadline)?;
-    drive_until_ready(|| channel.wait_close(), deadline)
+    drive_until_ready(channel, Channel::close, deadline)?;
+    drive_until_ready(channel, Channel::wait_close, deadline)
 }
 
-fn drive_until_ready(
-    mut step: impl FnMut() -> Result<Step<()>, String>,
+fn drive_until_ready<C: Channel>(
+    channel: &mut C,
+    mut step: impl FnMut(&mut C) -> Result<Step<()>, String>,
     deadline: Instant,
 ) -> Result<(), String> {
     loop {
-        match step()? {
+        match step(channel)? {
             Step::Ready(()) => return Ok(()),
             Step::Pending if Instant::now() >= deadline => {
                 return Err(TIMEOUT_ERROR.to_string());
             }
-            Step::Pending => thread::sleep(IDLE_POLL_INTERVAL),
+            Step::Pending => idle(channel)?,
         }
     }
+}
+
+/// A wait between polls in which the link may carry a keepalive.
+fn idle(channel: &mut impl Channel) -> Result<(), String> {
+    channel.keep_alive()?;
+    thread::sleep(IDLE_POLL_INTERVAL);
+    Ok(())
 }
 
 fn exchange(
@@ -133,7 +144,7 @@ fn exchange(
             return Err(TIMEOUT_ERROR.to_string());
         }
         if !progressed {
-            thread::sleep(IDLE_POLL_INTERVAL);
+            idle(channel)?;
         }
     }
 }
@@ -179,6 +190,10 @@ mod tests {
         pending_writes: usize,
         pending_closes: usize,
         never_ready: bool,
+        keep_alive_count: usize,
+        /// The remote says nothing until the work has waited this many times.
+        quiet_waits: usize,
+        link_gone: Option<&'static str>,
     }
 
     impl ProbeChannel {
@@ -195,11 +210,14 @@ mod tests {
                 pending_writes: 0,
                 pending_closes: 0,
                 never_ready: false,
+                keep_alive_count: 0,
+                quiet_waits: 0,
+                link_gone: None,
             }
         }
 
         fn read_stream(&mut self, stderr: bool, buffer: &mut [u8]) -> Step<usize> {
-            if self.never_ready {
+            if self.never_ready || self.keep_alive_count < self.quiet_waits {
                 return Step::Pending;
             }
             let stream = if stderr {
@@ -270,6 +288,12 @@ mod tests {
         fn wait_close(&mut self) -> Result<Step<()>, String> {
             self.wait_close_count += 1;
             Ok(Step::Ready(()))
+        }
+
+        fn keep_alive(&mut self) -> Result<(), String> {
+            self.keep_alive_count += 1;
+            self.link_gone
+                .map_or(Ok(()), |error| Err(error.to_string()))
         }
 
         fn exit_status(&self) -> i32 {
@@ -368,5 +392,37 @@ mod tests {
         assert_eq!(error, TIMEOUT_ERROR);
         assert_eq!(channel.close_count, 1);
         assert_eq!(channel.wait_close_count, 0);
+    }
+
+    #[test]
+    fn a_quiet_remote_keeps_the_link_alive_while_the_work_waits() {
+        let mut channel = ProbeChannel::new(b"done", b"");
+        channel.quiet_waits = 3;
+
+        let output = execute(&mut channel, &[], 8, future_deadline()).unwrap();
+
+        assert_eq!(output.stdout, b"done");
+        assert_eq!(channel.keep_alive_count, 3, "one keepalive step per wait");
+    }
+
+    #[test]
+    fn a_link_that_is_gone_ends_the_work_at_its_first_wait() {
+        let mut channel = ProbeChannel::new(b"", b"");
+        channel.never_ready = true;
+        channel.link_gone = Some("keepalive: socket");
+
+        let error = execute(
+            &mut channel,
+            &[],
+            8,
+            Instant::now() + Duration::from_secs(30),
+        )
+        .unwrap_err();
+
+        assert_eq!(error, "keepalive: socket");
+        // One wait in the exchange and one while closing; neither polls on
+        // to the deadline.
+        assert_eq!(channel.keep_alive_count, 2);
+        assert_eq!(channel.close_count, 1, "close is still attempted");
     }
 }

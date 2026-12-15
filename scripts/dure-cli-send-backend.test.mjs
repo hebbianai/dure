@@ -125,6 +125,16 @@ describe("dure send --backend", () => {
     nothingSent(c);
   });
 
+  it("reports that refusal with --json as a failure that sent nothing", async () => {
+    const c = await command(["--backend", "nowhere", "worker", "hello", "--json"], {
+      named: { error: Object.assign(new Error("No backend profile nowhere"), { code: "backend_profile_not_found" }) },
+    });
+    expect(JSON.parse(c.printed)).toMatchObject({ apiVersion: "dure.send/v1", ok: false,
+      error: { code: "dure_send_backend_unavailable", deliveryState: "not_sent" } });
+    expect(c.failures).toEqual([expect.stringMatching(/^The backend cannot be used \(.+\): .+\. Nothing was sent\.$/)]);
+    nothingSent(c);
+  });
+
   it("keeps the sender's own Session for its own backend, and introduces nobody", async () => {
     const f = headless();
     const c = await command(["--backend", "local", "worker", "hello"], { f, named: f.backend, environment: CALLER_ENV });

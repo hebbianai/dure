@@ -93,6 +93,45 @@ async fn a_backend_that_does_not_host_answers_nothing() {
     }
 }
 
+/// The status names where this hub's alerts go, as the Dure home says at
+/// the time: the official service, also for a backend the CLI started, the
+/// one the home names, or that file when it cannot be used (#660). The file
+/// is no part of the hub's own folder: one written before the hub has an
+/// identity leaves the home absent, and turning the hub on keeps it.
+#[tokio::test]
+async fn the_status_names_the_push_service_the_dure_home_says() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_with(
+        dure_home.path(),
+        PushService::of_dure_home(dure_home.path()),
+    )
+    .await;
+    let status = || async { operation(&service, STATUS, json!({ "schemaVersion": 1 })).await };
+    assert_eq!(status().await["pushService"], json!({ "kind": "official" }));
+
+    let file = dure_home.path().join(dure_phone_hub::push::OVERRIDE_FILE);
+    let name = |body: &str| {
+        std::fs::write(&file, body).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    name(r#"{"hub_push_service_version": 1, "endpoint": "https://push.example.invalid/dure"}"#);
+    let custom = json!({ "kind": "custom", "origin": "https://push.example.invalid" });
+    let before = status().await;
+    assert_eq!(
+        (&before["home"], &before["pushService"]),
+        (&json!("absent"), &custom)
+    );
+    assert_eq!(turn_on(&service, &relay()).await["home"], "hosted");
+    assert_eq!(status().await["pushService"], custom);
+
+    name("{");
+    assert_eq!(
+        status().await["pushService"],
+        json!({ "kind": "unusable", "file": file.to_str().unwrap() })
+    );
+}
+
 /// Turning the hub on with no identity anywhere mints one, registers with
 /// the relay, and pairs, lists and revokes phones as their one writer.
 #[tokio::test]
@@ -107,8 +146,6 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     );
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
-    // A backend the CLI started reads no push service from its environment.
-    assert_eq!(status["pushService"], "none");
 
     let status = turn_on(&service, &relay).await;
     assert_eq!(status["home"], "hosted");
@@ -325,7 +362,7 @@ impl RecordedPush {
             send: Box::new(send),
         });
         let service =
-            PushService::reached_through(Some("https://push.invalid/v1/".into()), recorded.clone());
+            PushService::reached_through(Some("https://push.invalid/".into()), recorded.clone());
         (recorded, service)
     }
 
@@ -424,7 +461,10 @@ async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
     assert_eq!(push.take(), registered, "each phone was registered once");
 
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
-    assert_eq!(status["pushService"], "configured");
+    assert_eq!(
+        status["pushService"],
+        json!({ "kind": "custom", "origin": "https://push.invalid" })
+    );
     operation(&service, ALERT, done("1")).await;
     assert_eq!(push.take(), [alerted("aa", "1")]);
     operation(&service, ALERT, done("1")).await;

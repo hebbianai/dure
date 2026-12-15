@@ -1,6 +1,6 @@
-// 자동 생성 파일 — 편집 금지. 갱신: node scripts/themes/convert-schemes.mjs
-// upstream: mbadolato/iTerm2-Color-Schemes@171945cb5f1f (MIT) — 출처·라이선스는
-// scripts/themes/manifest.json, scripts/themes/UPSTREAM-LICENSE 참조.
+// Generated file; do not edit. Regenerate: node scripts/themes/convert-schemes.mjs
+// upstream: mbadolato/iTerm2-Color-Schemes@171945cb5f1f (MIT). Source and license:
+// scripts/themes/manifest.json, scripts/themes/UPSTREAM-LICENSE.
 import type { ThemeDefinition } from "./themeDefinition";
 
 export const BUNDLED_THEMES: ThemeDefinition[] = [

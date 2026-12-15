@@ -96,10 +96,3 @@ export function agentLaunchPlan(
 	}
 	return { kind: "agent-quick", provider, path };
 }
-
-/** Chip display only — path identity everywhere else stays absolute. */
-export function displayLaunchPath(path: string, home: string | null): string {
-	if (!home) return path;
-	if (path === home) return "~";
-	return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
-}
