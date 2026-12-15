@@ -64,8 +64,9 @@ returns the policy, the registered profile handles and this summary as
 registeredAccounts, where signedIn is true, false (signed out) or null (not
 known), agentRan is true, false or null (a backend that predates it), and
 usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
-resetsAtMs, pace}), otherWindows ({name, usedPercent, resetsAtMs, pace}) and
-resetWindows ({kind, name, resetAtMs}: a window of the last reading that has
+resetsAtMs, pace}), otherWindows ({name, usedPercent, resetsAtMs, pace}),
+groupWindows (a window over one group of models, such as Antigravity's:
+{group, window, usedPercent, resetsAtMs}) and resetWindows ({kind, name, resetAtMs}: a window of the last reading that has
 reset since, kind fiveHour, weekly, modelWeekly or other, name its model or
 window name), where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when
 the window resets first) or null. lastRenewal is the app's latest renewal of

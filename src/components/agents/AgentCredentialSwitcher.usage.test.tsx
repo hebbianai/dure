@@ -119,6 +119,50 @@ describe("pane account usage", () => {
 		},
 	);
 
+	it("sums an Antigravity account up by its tightest quota, in one line", async () => {
+		const now = Math.floor(Date.now() / 1000);
+		const bucket = (group: string, window: string, usedPercent: number) => ({
+			id: `${group}-${window}`,
+			name: "Quota",
+			group,
+			window,
+			usedPercent,
+			resetsAt: now + 3 * 86_400,
+		});
+		const agy = [{ id: "agy-work", name: "agy-work", provider: "antigravity" as const, dir: "/fixture/agy" }];
+		usageRecentMock.mockResolvedValue({
+			...report(),
+			antigravityAccountSnapshots: [
+				{
+					credentialId: "agy-work",
+					capturedAt: now,
+					attemptedAt: now,
+					error: null,
+					buckets: [
+						bucket("Gemini Models", "5h", 23),
+						bucket("Gemini Models", "weekly", 41),
+						bucket("Claude and GPT models", "weekly", 8),
+					],
+				},
+			],
+		});
+		render(
+			<AgentCredentialSwitcher
+				{...props}
+				provider="antigravity"
+				accounts={agy}
+				currentAccount={agy[0]}
+			/>,
+		);
+		openMenu();
+		const work = await screen.findByRole("menuitem", { name: /agy-work/ });
+		await waitFor(() =>
+			expect(work.textContent).toMatch(/Gemini Models · (Weekly|주간) · 41% · (resets in |3일)/),
+		);
+		expect(work.textContent).not.toContain("23%");
+		expect(work.textContent).not.toContain("Claude and GPT models");
+	});
+
 	it("leaves account selection usable when usage cannot be loaded", async () => {
 		usageRecentMock.mockRejectedValue(new Error("usage unavailable"));
 		render(<AgentCredentialSwitcher {...props} />);

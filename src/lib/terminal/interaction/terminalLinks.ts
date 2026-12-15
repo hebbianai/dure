@@ -38,8 +38,9 @@ export interface TerminalViewportLink {
 
 /** Where an activated link goes. A file opens in the file viewer on the
  * pane's backend, and an address that names the machine an SSH-backed pane
- * runs on opens in the Browser on that Host. Everything else goes to the
- * operating system. */
+ * runs on opens that Host's page in the Browser: on the backend that serves
+ * the Host, or on this computer through a forward of its port. Everything
+ * else goes to the operating system. */
 export type TerminalLinkDestination =
 	| { readonly kind: "external_url"; readonly url: string }
 	| {

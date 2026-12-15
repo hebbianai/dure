@@ -149,4 +149,7 @@ export const ssh: Record<string, string> = {
 	"ssh.ports.failure.unanswered": "마지막 연결 때 그곳의 포트 {port}에서 아무것도 응답하지 않았습니다.",
 	"ssh.ports.failure.prohibited": "이 호스트의 SSH 서버가 포워딩을 허용하지 않습니다.",
 	"ssh.ports.failure.other": "마지막 연결이 호스트에 닿지 못했습니다: {message}",
+	"ssh.ports.link.notListening": "지금 {host}에서 {port} 포트를 연 내 프로세스가 없습니다. 이 컴퓨터에서는 내 포트만 열립니다.",
+	"ssh.ports.link.failed": "{host}의 {port} 포트를 이 컴퓨터에서 열지 못했습니다: {message}",
+	"ssh.ports.link.failedNoReason": "{host}의 {port} 포트를 이 컴퓨터에서 열지 못했습니다.",
 };

@@ -107,11 +107,14 @@ export function CredentialAccountMenu({
 				{choices.map((account) => (
 					<DropdownMenuItem
 						key={account.id ?? "default"}
+						// The check and the tag sit on the account's name, however
+						// many usage lines follow it.
+						className="items-start"
 						disabled={disabled || loading}
 						title={disabledTitle}
 						onSelect={() => onSwitch(account.id)}
 					>
-						<span className="w-3 shrink-0">
+						<span className="flex h-4 w-3 shrink-0 items-center">
 							{pendingAccountId === account.id ? (
 								<Clock3 className="text-status-warn" />
 							) : (
@@ -125,7 +128,7 @@ export function CredentialAccountMenu({
 							limit={limit(account.id === null ? undefined : account)}
 						/>
 						{followsGlobal && currentAccountId === account.id && (
-							<span className="shrink-0 text-[10px] text-muted-foreground">
+							<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
 								{t("agents.account.global")}
 							</span>
 						)}

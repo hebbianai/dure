@@ -633,6 +633,11 @@ const handlers: Record<string, Handler> = {
     fail("unsupported_runtime", "The demo has no agent conversations.");
   },
   hub_unwatch: (): boolean => false,
+  // The demo's computers list no server keys, so the phone never answers one.
+  hub_ssh_key_answer: (args): never => {
+    hubState(str(args, "id"));
+    fail("hub_protocol", "The demo has no server keys to answer.");
+  },
   // The demo's approval lives in its terminal; its Chat never shows a card.
   hub_agent_approval_answer: (args): AgentPromptAnswer => {
     hubState(str(args, "id"));

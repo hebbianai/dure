@@ -5,7 +5,9 @@ import {
 	type CensusActions,
 	type CensusModel,
 } from "../src/censusView";
+import { keyAskKey } from "../src/homeKeyAsk";
 import { needsYouKey } from "../src/homeNeedsYou";
+import type { HubKeyAsk } from "../src/keyAskWire";
 import { nextHomeRests } from "../src/homeProjection";
 import { saveHomeViewOptions } from "../src/homeViewPreferences";
 import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
@@ -52,6 +54,9 @@ import { watchTextSize } from "../src/textSize";
 // `&swipe=<px>` holds the first result card that far into a swipe,
 // `&dismiss=all` closes every card with its close button, and `&demo` plays
 // a swipe back, a swipe out and a close for a recording.
+// `&keys=one|twice|both|unnamed|problem` has server keys wait on the person
+// (#1787): one to accept here, one the computer checks twice, both on two
+// computers, one with no label or asker, or one whose answer was refused.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 await applyQaStore(query);
@@ -85,6 +90,53 @@ const listing: CensusModel = ahead
 				.map((hub) => ({ ...hub, newerPhoneFeature: feature })),
 		}
 	: served;
+const keyScene = query.get("keys");
+const keyAsk = (patch: Partial<HubKeyAsk> = {}): HubKeyAsk => ({
+	host_id: "host-db",
+	host_label: "Build box (eu)",
+	name: "[db.example.internal]:2222",
+	key_type: "ssh-ed25519",
+	fingerprint: "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A",
+	since: "2026-12-15T03:01:00Z",
+	asked_by: "builder-2",
+	plain: true,
+	...patch,
+});
+const twice = keyAsk({
+	host_id: "host-gate",
+	host_label: "Gateway",
+	name: "gate.example.com",
+	key_type: "ecdsa-sha2-nistp256",
+	fingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+	since: "2026-12-15T02:58:00Z",
+	asked_by: "deploy-lead",
+	plain: false,
+});
+const keyHubs: CensusModel["hubs"] = keyScene
+	? [
+			{
+				...listing.hubs[0],
+				keyAsks:
+					keyScene === "twice"
+						? [twice]
+						: keyScene === "unnamed"
+							? [keyAsk({ host_label: null, asked_by: null })]
+							: [keyAsk()],
+			},
+			...listing.hubs.slice(1),
+			...(keyScene === "both"
+				? [
+						{
+							hubId: "studio",
+							hubLabel: "Studio Mac mini",
+							reachable: true,
+							sessions: [],
+							keyAsks: [twice],
+						},
+					]
+				: []),
+		]
+	: listing.hubs;
 const unreadable = query.get("unreadable");
 const outdated =
 	unreadable === "only"
@@ -98,6 +150,16 @@ const group = listing.layout.desktop_order[0];
 const opened = query.get("open");
 let model: CensusModel = {
 	...listing,
+	hubs: keyHubs,
+	keyAnswers:
+		keyScene === "problem"
+			? {
+					[keyAskKey({ hubId: listing.hubs[0].hubId, hubLabel: "", ask: keyAsk() })]: {
+						state: "failed",
+						problem: "home.keyAsk.notTrusted",
+					},
+				}
+			: {},
 	...(unreadable === "only" && { census: [], hubs: [] }),
 	unread: { awaiting: [], outdated },
 	// As a phone that has just read this listing once.
@@ -157,6 +219,14 @@ const actions: CensusActions = {
 				...model.approvalAnswers,
 				[needsYouKey(card)]: { attentionId, state: "sent" },
 			},
+		};
+		preserveHomeScroll(root, draw);
+	},
+	// As an answer that landed: the card leaves.
+	answerKey: (card) => {
+		model = {
+			...model,
+			keyAnswers: { ...model.keyAnswers, [keyAskKey(card)]: { state: "sent" } },
 		};
 		preserveHomeScroll(root, draw);
 	},
