@@ -1,0 +1,340 @@
+//! How many capability names one Hmux capability list may carry.
+//!
+//! A Host lists its capabilities in its discovery manifest, a client lists the
+//! ones it asks for in its hello, and the Host answers with the ones it
+//! selected. Hosts, clients and the readers between them update independently,
+//! and every reader refuses a list longer than its own limit. So a build
+//! accepts more than it lists itself, and it lists only as many as the oldest
+//! reader still in use accepts (CONTRIBUTING.md, "Hmux capabilities").
+
+use crate::Hello;
+use crate::discovery::{ManifestCommon, ManifestValidationError};
+use crate::validation::FrameValidationError;
+
+/// How many capabilities a reader accepts in a discovery manifest, a hello or
+/// a hello_ack. Readers before this limit accepted 64.
+pub const MAX_ACCEPTED_CAPABILITIES_V1: usize = 256;
+
+/// How many capabilities a list this build chooses may carry: the list a Host
+/// creates its session with, and the list a client asks for in its hello. It
+/// stays within what the oldest reader in use accepts. Raising it is a staged
+/// change: readers accept more first, and builds list more only once those
+/// readers are the oldest in use.
+pub const MAX_ADVERTISED_CAPABILITIES_V1: usize = 64;
+
+const _: () = assert!(
+    MAX_ADVERTISED_CAPABILITIES_V1 <= MAX_ACCEPTED_CAPABILITIES_V1,
+    "a build must accept every capability list it may advertise",
+);
+
+impl ManifestCommon {
+    /// Refuses a capability list longer than the oldest reader in use
+    /// accepts. A Host checks it when it creates a session, where a session's
+    /// list is chosen; every later manifest of that session keeps the list.
+    pub fn validate_advertised_capabilities(&self) -> Result<(), ManifestValidationError> {
+        let actual = self.capabilities.len();
+        if actual > MAX_ADVERTISED_CAPABILITIES_V1 {
+            return Err(ManifestValidationError::TooMany {
+                field: "capabilities",
+                actual,
+                maximum: MAX_ADVERTISED_CAPABILITIES_V1,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Hello {
+    /// Refuses a requested list longer than the oldest Host in use accepts.
+    /// A client checks it where it builds its hello. A hello_ack needs no
+    /// check: it selects from the list its client asked for.
+    pub fn validate_advertised_capabilities(&self) -> Result<(), FrameValidationError> {
+        let actual = self.requested_capabilities.len();
+        if actual > MAX_ADVERTISED_CAPABILITIES_V1 {
+            return Err(FrameValidationError::TooMany {
+                field: "hello.capabilities",
+                actual,
+                maximum: MAX_ADVERTISED_CAPABILITIES_V1,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discovery::{
+        ClaimLinkage, DiscoveryManifest, HostLifetimeIdentity, MANIFEST_SCHEMA_V1, ManifestLimits,
+        SessionClass, StartingManifest,
+    };
+    use crate::{
+        AttachMode, AuthorizationPosture, FrameBody, FrameCodec, FrameCodecError, FrameLimits,
+        HelloAck, LifecycleState, PROTOCOL_V1, ProcessProof, RuntimeContext, SessionFence,
+        VersionRange, WireFrame,
+    };
+
+    /// What every reader enforced before this module: the hello, hello_ack
+    /// and discovery manifest validators of releases that predate #2037.
+    const OLDER_READER_MAX_CAPABILITIES: usize = 64;
+
+    fn capabilities(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| format!("capability_{index}_v1"))
+            .collect()
+    }
+
+    fn older_frame_reader() -> FrameCodec {
+        FrameCodec::new(FrameLimits {
+            max_capabilities: OLDER_READER_MAX_CAPABILITIES,
+            ..FrameLimits::default()
+        })
+    }
+
+    fn older_manifest_reader() -> ManifestLimits {
+        ManifestLimits {
+            max_capabilities: OLDER_READER_MAX_CAPABILITIES,
+            ..ManifestLimits::default()
+        }
+    }
+
+    fn fence() -> SessionFence {
+        SessionFence {
+            workspace_id: "workspace".into(),
+            session_id: "session".into(),
+            runner_principal: "principal".into(),
+            runner_instance: "runner".into(),
+            channel_epoch: 1,
+            host_instance_id: "host".into(),
+            terminal_epoch: "terminal".into(),
+        }
+    }
+
+    fn hello(count: usize) -> Hello {
+        Hello {
+            supported_versions: VersionRange {
+                minimum: PROTOCOL_V1,
+                maximum: PROTOCOL_V1,
+            },
+            requested_capabilities: capabilities(count),
+            expected_fence: fence(),
+            requested_mode: AttachMode::Observer,
+            reconnect_cursor: None,
+            capability_token: "token".into(),
+            authorization_proof_reference: None,
+            initial_snapshot_profile: None,
+        }
+    }
+
+    fn hello_ack(count: usize) -> HelloAck {
+        HelloAck {
+            selected_version: PROTOCOL_V1,
+            selected_capabilities: capabilities(count),
+            actual_fence: fence(),
+            host_build_version: "host-build".into(),
+            lifecycle: LifecycleState::Observing,
+            host_process: ProcessProof {
+                process_id: 10,
+                start_marker: "host-start".into(),
+            },
+            provider_process: None,
+            earliest_retained_output_seq: 0,
+            current_output_seq: 0,
+            controller_generation: 0,
+            authorization_posture: AuthorizationPosture::DaemonAuthorized,
+        }
+    }
+
+    fn starting_manifest(count: usize) -> DiscoveryManifest {
+        DiscoveryManifest::Starting(StartingManifest {
+            common: ManifestCommon {
+                schema_version: MANIFEST_SCHEMA_V1,
+                host_build_version: "build".into(),
+                supported_protocol: VersionRange {
+                    minimum: PROTOCOL_V1,
+                    maximum: PROTOCOL_V1,
+                },
+                capabilities: capabilities(count),
+                lifetime: HostLifetimeIdentity {
+                    workspace_id: "workspace".into(),
+                    session_id: "session".into(),
+                    runner_principal: "principal".into(),
+                    runner_instance: "runner".into(),
+                    channel_epoch: 1,
+                },
+                host_instance_id: "host".into(),
+                provider_id: "codex".into(),
+                runtime_context: RuntimeContext::default(),
+                claim_linkage: ClaimLinkage {
+                    claim_id: None,
+                    kickoff_action_id: None,
+                },
+                host_process: ProcessProof {
+                    process_id: 10,
+                    start_marker: "host-start".into(),
+                },
+                created_unix_ms: 1,
+                session_class: SessionClass::Managed,
+                session_name: None,
+                retirement_policy: None,
+                launch_program: None,
+            },
+            starting_unix_ms: 1,
+        })
+    }
+
+    fn round_trip(codec: &FrameCodec, body: FrameBody) -> Result<FrameBody, FrameCodecError> {
+        let bytes = FrameCodec::new(FrameLimits::default()).encode(&WireFrame {
+            protocol_version: PROTOCOL_V1,
+            frame_id: 1,
+            body,
+        })?;
+        codec.decode(&bytes).map(|frame| frame.body)
+    }
+
+    fn refused_as_too_many(result: Result<FrameBody, FrameCodecError>, field: &str, count: usize) {
+        match result {
+            Err(FrameCodecError::Validation(FrameValidationError::TooMany {
+                field: refused,
+                actual,
+                maximum: OLDER_READER_MAX_CAPABILITIES,
+            })) if refused == field && actual == count => {}
+            other => panic!("expected the older reader to refuse {field}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_hello_and_its_ack_past_the_old_limit_reach_this_reader() {
+        let reader = FrameCodec::new(FrameLimits::default());
+        for count in [
+            OLDER_READER_MAX_CAPABILITIES + 1,
+            MAX_ACCEPTED_CAPABILITIES_V1,
+        ] {
+            assert_eq!(
+                round_trip(&reader, FrameBody::Hello(hello(count))).unwrap(),
+                FrameBody::Hello(hello(count)),
+            );
+            assert_eq!(
+                round_trip(&reader, FrameBody::HelloAck(hello_ack(count))).unwrap(),
+                FrameBody::HelloAck(hello_ack(count)),
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_reader_refuses_a_hello_or_ack_past_its_limit() {
+        let count = OLDER_READER_MAX_CAPABILITIES + 1;
+        let reader = older_frame_reader();
+        refused_as_too_many(
+            round_trip(&reader, FrameBody::Hello(hello(count))),
+            "hello.capabilities",
+            count,
+        );
+        refused_as_too_many(
+            round_trip(&reader, FrameBody::HelloAck(hello_ack(count))),
+            "hello_ack.capabilities",
+            count,
+        );
+        round_trip(
+            &reader,
+            FrameBody::Hello(hello(OLDER_READER_MAX_CAPABILITIES)),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn no_reader_accepts_more_than_its_limit() {
+        let count = MAX_ACCEPTED_CAPABILITIES_V1 + 1;
+        let frame = |body| WireFrame {
+            protocol_version: PROTOCOL_V1,
+            frame_id: 1,
+            body,
+        };
+        assert_eq!(
+            frame(FrameBody::Hello(hello(count))).validate(&FrameLimits::default()),
+            Err(FrameValidationError::TooMany {
+                field: "hello.capabilities",
+                actual: count,
+                maximum: MAX_ACCEPTED_CAPABILITIES_V1,
+            })
+        );
+        assert_eq!(
+            frame(FrameBody::HelloAck(hello_ack(count))).validate(&FrameLimits::default()),
+            Err(FrameValidationError::TooMany {
+                field: "hello_ack.capabilities",
+                actual: count,
+                maximum: MAX_ACCEPTED_CAPABILITIES_V1,
+            })
+        );
+        assert_eq!(
+            starting_manifest(count).validate(&ManifestLimits::default()),
+            Err(ManifestValidationError::TooMany {
+                field: "capabilities",
+                actual: count,
+                maximum: MAX_ACCEPTED_CAPABILITIES_V1,
+            })
+        );
+    }
+
+    #[test]
+    fn a_manifest_past_the_old_limit_reaches_this_reader_and_not_an_older_one() {
+        let count = OLDER_READER_MAX_CAPABILITIES + 1;
+        let manifest = starting_manifest(count);
+        let written = serde_json::to_vec(&manifest).unwrap();
+        let read = serde_json::from_slice::<DiscoveryManifest>(&written).unwrap();
+
+        read.validate(&ManifestLimits::default()).unwrap();
+        starting_manifest(MAX_ACCEPTED_CAPABILITIES_V1)
+            .validate(&ManifestLimits::default())
+            .unwrap();
+        assert_eq!(
+            read.validate(&older_manifest_reader()),
+            Err(ManifestValidationError::TooMany {
+                field: "capabilities",
+                actual: count,
+                maximum: OLDER_READER_MAX_CAPABILITIES,
+            })
+        );
+    }
+
+    #[test]
+    fn a_build_lists_no_more_than_the_oldest_reader_accepts() {
+        let fits = MAX_ADVERTISED_CAPABILITIES_V1;
+        let past = MAX_ADVERTISED_CAPABILITIES_V1 + 1;
+
+        hello(fits).validate_advertised_capabilities().unwrap();
+        starting_manifest(fits)
+            .common()
+            .validate_advertised_capabilities()
+            .unwrap();
+        assert_eq!(
+            hello(past).validate_advertised_capabilities(),
+            Err(FrameValidationError::TooMany {
+                field: "hello.capabilities",
+                actual: past,
+                maximum: MAX_ADVERTISED_CAPABILITIES_V1,
+            })
+        );
+        assert_eq!(
+            starting_manifest(past)
+                .common()
+                .validate_advertised_capabilities(),
+            Err(ManifestValidationError::TooMany {
+                field: "capabilities",
+                actual: past,
+                maximum: MAX_ADVERTISED_CAPABILITIES_V1,
+            })
+        );
+    }
+
+    #[test]
+    fn what_a_build_lists_today_is_what_older_readers_accept() {
+        // Raising the advertised limit past this is the second, later step of
+        // the staged change; its pull request names the oldest release that
+        // breaks and updates this test.
+        assert_eq!(
+            MAX_ADVERTISED_CAPABILITIES_V1,
+            OLDER_READER_MAX_CAPABILITIES
+        );
+    }
+}

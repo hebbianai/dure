@@ -744,6 +744,35 @@ independently, and every reader refuses a list longer than its own limit.
 - `scripts/backend-capability-limits.test.mjs` keeps 16 slots free and states
   the current limits.
 
+### Hmux capabilities
+
+A Hmux Host lists its capabilities in its discovery manifest, a client asks for
+some of them in its hello, and the Host answers with the ones it selected. Hosts,
+clients and the readers between them update independently, and every reader
+refuses a list longer than its own limit.
+
+- Both limits live in `hmux/crates/hmux-session-protocol/src/capability_limits.rs`.
+  Readers accept `MAX_ACCEPTED_CAPABILITIES_V1` in a manifest, a hello or a
+  hello_ack; readers that predate it accept 64. A build lists at most
+  `MAX_ADVERTISED_CAPABILITIES_V1`, which stays within what the oldest reader in
+  use accepts. A Host checks it when it creates a session, and a client when it
+  builds its hello. `every_unix_host_lists_no_more_than_older_readers_accept` in
+  `hmux-runtime` names the count for Unix Hosts, which list the most. The
+  desktop's remote catalog check (`src/lib/hmux/remote/remoteHmuxBroker.ts`)
+  accepts the same 256.
+- Raising the advertised limit is a staged change, as for backend capabilities.
+  The pull request that raises it names the oldest release that breaks and adds
+  the compatibility note to `scripts/lib/release-notes.mjs`.
+- Everything that reads a discovery root reads each Host's whole list: the
+  desktop app, the backend, the `hmux` CLI with its remote and phone gateways,
+  and the Hmux runtime's own broker and cleanup. A reader that refuses a
+  manifest acts as if that session were not there: it leaves it out of lists,
+  can't attach to it, lets a new standalone session take its name, and its
+  cleanup may remove the session once it has exited. A phone counts only its
+  hello_acks, which list no more than its own hello asked for.
+- Retiring a capability that no supported peer needs any more buys room without
+  a raise.
+
 ## Branches and releases
 
 Dure follows [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow):
