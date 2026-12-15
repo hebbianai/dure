@@ -1172,16 +1172,25 @@ describe("dure backend install --check", () => {
   });
 
   it("takes a range only from the bytes it asked for, of the asset the release recorded", async () => {
-    const bytes = payloadArchive();
-    for (const served of [`bytes 0-3/${bytes.length}`, `bytes 0-1/${bytes.length + 1}`]) {
-      const { run, server } = checker(linuxHost(), { bytes });
+    for (const served of [
+      (start, end, size) => `bytes ${start + 2}-${end + 2}/${size}`,
+      // The same bytes of another asset, as when the release's was replaced meanwhile.
+      (start, end, size) => `bytes ${start}-${end}/${size + 1}`,
+    ]) {
+      const { run, server } = checker(linuxHost());
       const fetchImpl = server.fetchImpl;
-      server.fetchImpl = async (url, init) =>
-        url.endsWith(PAYLOAD)
-          ? new Response(new Uint8Array([0x1f, 0x8b]), { status: 206, headers: { "Content-Range": served } })
-          : fetchImpl(url, init);
+      server.fetchImpl = async (url, init) => {
+        const response = await fetchImpl(url, init);
+        const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+        if (range === null) return response;
+        const [start, end, size] = range.slice(1).map(Number);
+        return new Response(await response.arrayBuffer(), {
+          status: 206,
+          headers: { "Content-Range": served(start, end, size) },
+        });
+      };
 
-      expect((await refusal(run())).code, served).toBe("release_download_failed");
+      expect((await refusal(run())).code).toBe("release_download_failed");
     }
   });
 });
