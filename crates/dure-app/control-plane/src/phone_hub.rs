@@ -33,10 +33,11 @@
 //! the toolchain this backend validated, and this backend's own chat agents
 //! (`chats.rs`), and it sends phone alerts (`alerts.rs`): the screen's, and
 //! those its own watch raises for this computer's terminal agents
-//! (`watch.rs`). On the rows no screen holds, its catalog shows what each of
-//! those agents' Hosts showed as the pass last read it: its state, its
-//! activity time and the approval it waits on, beside what recovery does
-//! for it (`live_states.rs`).
+//! (`watch.rs`). On the rows no screen holds, while a paired phone looks,
+//! its catalog shows what each of those agents' Hosts showed in the last two
+//! passes: its state and the approval it waits on, and when a turn the hub
+//! saw move ended or began. Beside them it says what recovery does for the
+//! agent, from recovery's records (`live_states.rs`).
 //!
 //! # The screen
 //!
@@ -132,10 +133,12 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 /// - `one_time_codes.v1`: it draws codes that register the phone that redeems
 ///   them, and takes back one nobody redeemed ([`DRAW_CODE`],
 ///   [`WITHDRAW_CODE`], #1407).
-/// - `live_states.v1`: the catalog gives each terminal agent's row no screen
-///   holds its state, its activity time and what recovery does for it, as
-///   the hub's pass read them, with the app open or closed
-///   (`live_states.rs`, #1246 S4). No request needs it.
+/// - `live_states.v1`: with the app open or closed, the catalog gives each
+///   terminal agent's row no screen holds its state, the time a turn the hub
+///   saw moved, and what recovery does for it, from the hub's recent
+///   readings of its Host and recovery's records (`live_states.rs`, #1246
+///   S4). It does while a paired phone takes alerts or asked for the
+///   catalog in the last day. No request needs it.
 pub(crate) const FEATURES: [&str; 5] = [
     "host.v1",
     "screen.v1",
@@ -908,6 +911,10 @@ impl PhoneHubService {
             kept.layout(),
             Arc::clone(&self.rows_clock),
         ));
+        // A phone that comes to look after a quiet stretch gets its rows
+        // read within the pass that starts now, not the next one.
+        let nudges = self.nudges.clone();
+        rows.wakes(Arc::new(move || nudges.pass_now()));
         let mut hosting = Hosting {
             team,
             switch: self.switch.read(&lock),

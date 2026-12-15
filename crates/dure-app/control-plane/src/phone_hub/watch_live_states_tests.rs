@@ -105,7 +105,8 @@ async fn a_phone_that_takes_alerts_gets_its_rows() {
 }
 
 /// A phone that takes no alerts but asked for the catalog in the last day
-/// widens the pass; one that asked longer ago, or never, does not.
+/// widens the pass; one that asked longer ago, or never, does not. Its ask
+/// after a quiet stretch has the pass read at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_that_asked_in_the_last_day_gets_its_rows() {
     let mut watched = Watched::hosting().await;
@@ -115,8 +116,14 @@ async fn a_phone_that_asked_in_the_last_day_gets_its_rows() {
     let mut live = watched.reader().await;
     watched.pass_of(&mut [&mut live]).await;
     assert!(watched.hosts.probes().is_empty(), "nobody asked yet");
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    assert!(!nudges.pass_asked());
 
     assert_eq!(watched.rows(&["a"]).await, [row("a", None)]);
+    assert!(
+        nudges.pass_asked(),
+        "the ask asks the pass to read at once, not at its next tick"
+    );
     watched.pass_of(&mut [&mut live]).await;
     assert_eq!(watched.hosts.probes(), [["a"]]);
     assert_eq!(watched.rows(&["a"]).await, [row("a", Some("working"))]);
