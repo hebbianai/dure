@@ -5,6 +5,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentGoalUpdateV1 } from "@/lib/agents/chat/agentConversationContract";
+import { goalDetailLine } from "@/lib/agents/chat/goalDetail";
 import { messageLang, t } from "@/lib/i18n";
 
 export function AgentGoalBar({
@@ -17,6 +18,7 @@ export function AgentGoalBar({
 	const pro = useInterfaceMode() === "pro";
 	const [draft, setDraft] = useState<AgentGoalUpdateV1>();
 	const goal = session.page?.goal;
+	const detail = goalDetailLine(goal?.detail);
 	const busy =
 		disabled ||
 		session.savingGoal ||
@@ -97,12 +99,12 @@ export function AgentGoalBar({
 					)
 				)}
 			</div>
-			{goal?.detail && (
+			{detail && (
 				<p
-					lang={messageLang(goal.detail)}
+					lang={"text" in detail ? messageLang(detail.text) : undefined}
 					className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap break-words text-muted-foreground"
 				>
-					{goal.detail}
+					{"key" in detail ? t(detail.key) : detail.text}
 				</p>
 			)}
 			{pro && draft && (

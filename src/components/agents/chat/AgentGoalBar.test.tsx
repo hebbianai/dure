@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
-import { setLang } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
 const mode = vi.hoisted(() => ({ pro: true }));
@@ -140,6 +140,39 @@ it.each(["complete", "failed"] as const)(
 		expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
 	},
 );
+it.each([
+	["permission_declined", "agents.goal.detail.permissionDeclined"],
+	["question_declined", "agents.goal.detail.questionDeclined"],
+])("words the stop %j instead of showing its code", (detail, key) => {
+	const session = fixture();
+	session.page!.goal = { ...session.page!.goal!, status: "paused", detail };
+	const { container } = render(<AgentGoalBar session={session} />);
+	expect(screen.getByText(t(key))).toBeTruthy();
+	expect(container.textContent).not.toContain(detail);
+});
+it("shows a written detail as written and no line for another code", () => {
+	const session = fixture();
+	session.page!.goal = {
+		...session.page!.goal!,
+		status: "paused",
+		detail: "Waiting for the release window",
+	};
+	const { container, rerender } = render(<AgentGoalBar session={session} />);
+	expect(screen.getByText("Waiting for the release window")).toBeTruthy();
+	const coded = {
+		...session,
+		page: {
+			...session.page!,
+			goal: {
+				...session.page!.goal!,
+				detail: "tool_canceled: commandExecution",
+			},
+		},
+	};
+	rerender(<AgentGoalBar session={coded} />);
+	expect(container.textContent).not.toContain("tool_canceled");
+	expect(container.textContent).not.toContain("commandExecution");
+});
 it("does not offer a new goal in Basic", () => {
 	mode.pro = false;
 	render(<AgentGoalBar session={chatComposerSessionFixture("codex")} />);
