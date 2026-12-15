@@ -71,11 +71,13 @@ function assertBuildDirection(sourceBuildId, targetBuildId) {
   }
 }
 
-// Several releases share one control-plane build, so the build alone lets an
-// older release replace a newer one. That only goes ahead when the caller
-// allows a downgrade. A side that is no release (a source or development
-// build) can't be ordered, and is not refused.
-function assertReleaseDirection(sourceDescriptor, targetControlPlaneIdentity) {
+// Several releases share one control-plane build, so within one build only the
+// release tells an older one from a newer; across builds the build order above
+// decides. An older release goes in only when the caller allows a downgrade. A
+// side that is no release (a source or development build) can't be ordered,
+// and is not refused.
+function assertReleaseDirection(sourceDescriptor, targetBuildId, targetControlPlaneIdentity) {
+  if (sourceDescriptor.buildId !== targetBuildId) return;
   const releases = {
     running: installedRelease(sourceDescriptor.controlPlaneIdentity?.executablePath),
     target: installedRelease(targetControlPlaneIdentity.executablePath),
@@ -485,7 +487,9 @@ export function ensureLocalBackendReplacementIntent({
     fail("local_backend_replacement_intent_conflict");
   }
   assertBuildDirection(sourceDescriptor.buildId ?? null, targetBuildId);
-  if (!allowDowngrade) assertReleaseDirection(sourceDescriptor, targetControlPlaneIdentity);
+  if (!allowDowngrade) {
+    assertReleaseDirection(sourceDescriptor, targetBuildId, targetControlPlaneIdentity);
+  }
   const target = targetEndpoint(
     sourceGeneration,
     targetBuildId,

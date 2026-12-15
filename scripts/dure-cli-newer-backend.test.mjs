@@ -757,6 +757,23 @@ describe("activating another release of the same build", () => {
     expect(staged(state)).toBe(true);
   }, 10_000);
 
+  // A stable install built from main can be a newer build whose package
+  // version still lags the last release: the build order decides.
+  it.each([["reconcile"], ["activate"]])("lets %s upgrade an older build whatever its release says", async (command) => {
+    const state = await releasesFixture(release("0.2.200"), release("0.2.100"));
+    state.descriptor.buildId = CONTROL_PLANE_BUILD_ID.replace(
+      /\/v(\d+)-/,
+      (_, sequence) => `/v${Number(sequence) - 1}-`,
+    );
+    state.writeDescriptor();
+
+    await expect(state.runCli("backend", command, "--json")).rejects.toMatchObject({
+      stderr: expect.stringContaining('"code":"recovering"'),
+    });
+
+    expect(staged(state)).toBe(true);
+  }, 10_000);
+
   it("takes --allow-downgrade only for an activation", async () => {
     const state = await releasesFixture(release("0.2.200"), release("0.2.100"));
 
