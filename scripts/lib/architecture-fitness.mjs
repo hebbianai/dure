@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { koreanTestTitles } from "./hangul-output.mjs";
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx"]);
 
@@ -124,7 +125,7 @@ function componentStoreCouplingByFile(root) {
 // (architecture-fitness-base.mjs) all read this list.
 export const GOD_FILE_ROOTS = ["src", "mobile/src", "scripts", "cli"];
 const GOD_FILE_EXTENSIONS = new Set([".ts", ".tsx", ".mjs"]);
-const GOD_FILE_TEST = /\.test\.(?:ts|tsx|mjs)$/;
+const TEST_SOURCE = /\.test\.(?:ts|tsx|mjs)$/;
 const GOD_FILE_LINE_THRESHOLD = 900;
 export const GOD_FILE_RATCHET_MINIMUM_REDUCTION = 25;
 // Where the code a god file may not gain usually belongs, by file; any other
@@ -180,7 +181,7 @@ export function isGodFileSource(filename) {
   return (
     GOD_FILE_ROOTS.some((sourceRoot) => filename.startsWith(`${sourceRoot}/`)) &&
     GOD_FILE_EXTENSIONS.has(path.extname(filename)) &&
-    !GOD_FILE_TEST.test(filename) &&
+    !TEST_SOURCE.test(filename) &&
     !GOD_FILE_EXEMPT.has(filename) &&
     !GOD_FILE_EXEMPT_PREFIXES.some((prefix) => filename.startsWith(prefix))
   );
@@ -232,6 +233,28 @@ function flatRootFileCounts(root) {
   return counts;
 }
 
+// Korean test titles are frozen (2026-12-15, #1915). Contributors read the
+// code in English, so a new test title is English. Each file's Korean titles on
+// that day are baseline debt: they may stay, but a file may not gain one, and a
+// file that had none may not start. Translating titles lowers the count, and
+// pnpm architecture:ratchet drops the allowance. scripts/ and cli/ allow none
+// at all (scripts/lib/hangul-output.test.mjs), so only these trees are counted.
+// What counts as a test title is decided in scripts/lib/hangul-output.mjs.
+const KOREAN_TEST_TITLE_ROOTS = ["src", "mobile/src"];
+
+function koreanTestTitlesByFile(root) {
+  const counts = {};
+  for (const sourceRoot of KOREAN_TEST_TITLE_ROOTS) {
+    for (const pathname of walk(path.join(root, sourceRoot)).sort()) {
+      const filename = relative(root, pathname);
+      if (!TEST_SOURCE.test(filename)) continue;
+      const titles = koreanTestTitles(fs.readFileSync(pathname, "utf8"), filename);
+      if (titles.length > 0) counts[filename] = titles.length;
+    }
+  }
+  return counts;
+}
+
 export function scanArchitecture(root) {
   return {
     flatRootFiles: flatRootFileCounts(root),
@@ -248,6 +271,7 @@ export function scanArchitecture(root) {
     godFileLines: godFileLinesByFile(root),
     barrelReexportExcess: barrelReexportExcessByFile(root),
     componentStoreCoupling: componentStoreCouplingByFile(root),
+    koreanTestTitles: koreanTestTitlesByFile(root),
   };
 }
 
@@ -308,6 +332,13 @@ const BASELINE_SECTIONS = Object.freeze([
     rule: "barrelReexportExcess",
     unit: "re-export(s) beyond the free budget of 2",
     advice: () => "split the module instead of growing a barrel",
+    allowance: EXACT_ALLOWANCE,
+  },
+  {
+    rule: "koreanTestTitles",
+    unit: "Korean test title(s)",
+    advice: () =>
+      "write the new test title in English (see Code design in CONTRIBUTING.md)",
     allowance: EXACT_ALLOWANCE,
   },
 ]);

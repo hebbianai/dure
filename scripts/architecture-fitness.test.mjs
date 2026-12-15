@@ -706,6 +706,82 @@ describe("architecture fitness baseline", () => {
     ).toBe(true);
   });
 
+  test("freezes Korean test titles per file in src/ and mobile/src/, and only titles", () => {
+    const root = temporaryDirectory();
+    const ADVICE =
+      "write the new test title in English (see Code design in CONTRIBUTING.md)";
+    write(
+      root,
+      "src/lib/feature/feature.test.ts",
+      [
+        'describe("한국어 묶음", () => {',
+        '  it("keeps an English title", () => expect(parse("한국어 입력")).toBe("한국어"));',
+        '  it.each([1, 2])("%s 번째 경우", (value) => expect(value).toBeTruthy());',
+        "});",
+      ].join("\n"),
+    );
+    write(
+      root,
+      "src/components/feature/Label.test.tsx",
+      'it("라벨을 그린다", () => render(<Label text="한국어" />));\n',
+    );
+    write(root, "mobile/src/feature.test.ts", 'test("휴대폰 화면", () => {});\n');
+    // Product source, scripts and English titles are other rules' business.
+    write(root, "src/lib/feature/feature.ts", 'export const label = "한국어";\n');
+    write(root, "scripts/feature.test.mjs", 'test("스크립트", () => {});\n');
+    write(root, "src/lib/feature/english.test.ts", 'it("stays English", () => expect("한국어").toBeTruthy());\n');
+    expect(scanArchitecture(root).koreanTestTitles).toEqual({
+      "src/components/feature/Label.test.tsx": 1,
+      "src/lib/feature/feature.test.ts": 2,
+      "mobile/src/feature.test.ts": 1,
+    });
+
+    const allowed = { schemaVersion: 1, koreanTestTitles: scanArchitecture(root).koreanTestTitles };
+    expect(evaluateArchitectureFitness(root, allowed)).toEqual([]);
+
+    // A Korean title added to a listed file, and the first one in a new file.
+    write(
+      root,
+      "src/lib/feature/feature.test.ts",
+      [
+        'describe("한국어 묶음", () => {',
+        '  it("keeps an English title", () => expect(parse("한국어 입력")).toBe("한국어"));',
+        '  it.each([1, 2])("%s 번째 경우", (value) => expect(value).toBeTruthy());',
+        '  it("새 제목", () => {});',
+        "});",
+      ].join("\n"),
+    );
+    write(root, "mobile/src/fresh.test.ts", 'describe("새 파일", () => {});\n');
+    expect(evaluateArchitectureFitness(root, allowed)).toEqual([
+      `koreanTestTitles: src/lib/feature/feature.test.ts has 3 Korean test title(s), baseline allows 2 — ${ADVICE}`,
+      `koreanTestTitles: mobile/src/fresh.test.ts has 1 Korean test title(s), baseline allows 0 — ${ADVICE}`,
+    ]);
+
+    // Translating a title leaves an allowance the ratchet lowers.
+    fs.rmSync(path.join(root, "mobile/src/fresh.test.ts"));
+    write(root, "mobile/src/feature.test.ts", 'test("phone screen", () => {});\n');
+    write(
+      root,
+      "src/lib/feature/feature.test.ts",
+      [
+        'describe("한국어 묶음", () => {',
+        '  it("keeps an English title", () => expect(parse("한국어 입력")).toBe("한국어"));',
+        '  it.each([1, 2])("case %s", (value) => expect(value).toBeTruthy());',
+        "});",
+      ].join("\n"),
+    );
+    expect(evaluateArchitectureFitness(root, allowed)).toEqual([
+      "koreanTestTitles: baseline allows 1 Korean test title(s) in mobile/src/feature.test.ts, which now has 0 — run pnpm architecture:ratchet to lower the stale allowance",
+      "koreanTestTitles: baseline allows 2 Korean test title(s) in src/lib/feature/feature.test.ts, which now has 1 — run pnpm architecture:ratchet to lower the stale allowance",
+    ]);
+    const plan = planArchitectureRatchet(root, allowed);
+    expect(plan.baseline.koreanTestTitles).toEqual({
+      "src/components/feature/Label.test.tsx": 1,
+      "src/lib/feature/feature.test.ts": 1,
+    });
+    expect(evaluateArchitectureFitness(root, plan.baseline)).toEqual([]);
+  });
+
   test("rejects versionless serializable extension DTOs", () => {
     const root = temporaryDirectory();
     write(

@@ -9,6 +9,9 @@
 // `OUTPUT_ONLY` says which files are tests or QA clients. In them, the places
 // that count as output are the rows of JS_SINKS and the statement starts of
 // LINE_SINK. To cover another kind of output, add a row there.
+//
+// The architecture fitness gate reads Korean test titles in src/ and mobile/src/
+// through koreanTestTitles, so both trees share one idea of a test title.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -27,6 +30,7 @@ const DATA_DIRECTORIES = new Set(["fixtures", "locales", "node_modules"]);
 const OUTPUT_ONLY = /(?:^|\/)scripts\/qa\/|\.test\.[^/]+$/;
 
 const TOOLING_STRING = "string in tooling source";
+const TEST_TITLE_SINK = "test title";
 
 const ALL = Symbol("all arguments");
 
@@ -47,7 +51,7 @@ const TEST_TITLE =
 const JS_SINKS = Object.freeze([
   { sink: "console output", callee: /^console\.(?:debug|error|info|log|trace|warn)$/, arguments: ALL },
   { sink: "stream write", callee: /(?:^|\.)(?:stderr|stdout)\.write$/, arguments: ALL },
-  { sink: "test title", callee: TEST_TITLE, arguments: [0] },
+  { sink: TEST_TITLE_SINK, callee: TEST_TITLE, arguments: [0] },
   // node:assert's message comes after the value(s) it checks.
   { sink: "assertion message", callee: /^assert(?:\.ok)?$/, arguments: [1] },
   { sink: "assertion message", callee: /^expect(?:\.soft)?$/, arguments: [1] },
@@ -234,6 +238,7 @@ function statements(source) {
 }
 
 function lineFindings(source, file) {
+  if (!HANGUL.test(source)) return [];
   const outputOnly = OUTPUT_ONLY.test(file);
   return statements(source).flatMap(({ line, code }) =>
     HANGUL.test(code) && (!outputOnly || LINE_SINK.test(code))
@@ -247,16 +252,19 @@ function lineFindings(source, file) {
   );
 }
 
-const javascript = (kind) => (source, file) => javascriptFindings(source, file, kind);
+const javascript = (kind) => (source, file) =>
+  HANGUL.test(source) ? javascriptFindings(source, file, kind) : [];
 
 /** How each kind of source file is read, by extension. */
 const READERS = Object.freeze({
   ".cjs": javascript(ts.ScriptKind.JS),
   ".js": javascript(ts.ScriptKind.JS),
+  ".jsx": javascript(ts.ScriptKind.JSX),
   ".mjs": javascript(ts.ScriptKind.JS),
   ".cts": javascript(ts.ScriptKind.TS),
   ".mts": javascript(ts.ScriptKind.TS),
   ".ts": javascript(ts.ScriptKind.TS),
+  ".tsx": javascript(ts.ScriptKind.TSX),
   ".ps1": lineFindings,
   ".py": lineFindings,
   ".sh": lineFindings,
@@ -270,6 +278,11 @@ function readerFor(file) {
 /** The Korean a contributor would read in one source file. */
 export function hangulOutputFindings(source, file) {
   return readerFor(file)?.(source, file) ?? [];
+}
+
+/** The Korean test titles in one source file, one finding per title line. */
+export function koreanTestTitles(source, file) {
+  return hangulOutputFindings(source, file).filter(({ sink }) => sink === TEST_TITLE_SINK);
 }
 
 function* sourceFiles(directory) {
