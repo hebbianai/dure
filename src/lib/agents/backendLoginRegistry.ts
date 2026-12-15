@@ -1,0 +1,147 @@
+import { useCallback, useEffect } from "react";
+import { create } from "zustand";
+import {
+	createAccountRecoveryClient,
+	type RecoverySettingsSnapshot,
+} from "@/lib/ipc/dureAccountRecovery";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { Provider } from "@/types";
+
+/**
+ * What this window last read of one backend's registered logins for one
+ * provider (`provider_recovery.get`): one entry per backend profile, provider
+ * and exact route, shared by every surface that offers those logins (an
+ * Agent's pane, its large window, the Work view, a shared conversation), so
+ * none offers a login another refuses (#1432). A menu that opens reads it
+ * again; with `observe`, the backend observes each login on its host as it
+ * answers, which asks the provider about every one.
+ */
+export type BackendLoginRegistry = Pick<
+	RecoverySettingsSnapshot,
+	"profiles" | "policy" | "logins"
+>;
+
+interface Entry {
+	readonly registry?: BackendLoginRegistry;
+	readonly loading: boolean;
+	readonly failed: boolean;
+	/** The read out now asks the backend to observe its logins. */
+	readonly observing: boolean;
+}
+
+const useEntries = create<Record<string, Entry>>(() => ({}));
+
+/** The read each entry is waiting for; an older one answering later is
+ * dropped. One read per entry and kind is out at a time. */
+const latest = new Map<string, number>();
+const inFlight = new Map<string, Promise<void>>();
+let reads = 0;
+
+interface Place {
+	profileId: string;
+	provider: Provider;
+	/** The exact route to read on; the profile's selected route without. */
+	routeAuthority?: DureBackendRouteAuthorityV1;
+}
+
+function entryKey({ profileId, provider, routeAuthority }: Place): string {
+	const route = routeAuthority
+		? `${routeAuthority.backend.id}:${routeAuthority.backend.generation}`
+		: "";
+	return `${profileId}\u0000${provider}\u0000${route}`;
+}
+
+const EMPTY: Entry = { loading: false, failed: false, observing: false };
+
+function patch(key: string, next: Partial<Entry>) {
+	useEntries.setState((entries) => ({
+		[key]: { ...(entries[key] ?? EMPTY), ...next },
+	}));
+}
+
+/** Reads one backend's logins into its entry; a read already out for the
+ * same entry and kind is shared. */
+function readBackendLogins(place: Place, observe: boolean): Promise<void> {
+	const key = entryKey(place);
+	const flight = `${key}\u0000${observe}`;
+	const running = inFlight.get(flight);
+	if (running) return running;
+	const read = ++reads;
+	latest.set(key, read);
+	patch(key, { loading: true, failed: false, observing: observe });
+	const done = createAccountRecoveryClient(place.profileId)
+		.get(place.provider, place.routeAuthority, { observeLogins: observe })
+		.then(
+			(snapshot) => {
+				if (latest.get(key) !== read) return;
+				patch(key, {
+					registry: {
+						profiles: snapshot.profiles,
+						policy: snapshot.policy,
+						logins: snapshot.logins,
+					},
+					loading: false,
+					observing: false,
+				});
+			},
+			() => {
+				if (latest.get(key) !== read) return;
+				patch(key, { loading: false, failed: true, observing: false });
+			},
+		)
+		.finally(() => inFlight.delete(flight));
+	inFlight.set(flight, done);
+	return done;
+}
+
+export interface BackendLogins {
+	/** The latest registry read; undefined until the first read answers. */
+	readonly registry?: BackendLoginRegistry;
+	/** Nothing is read yet: the first read is out, or failed. Once read, the
+	 * logins stay offered while a later read runs, and when it fails. */
+	readonly loading: boolean;
+	readonly failed: boolean;
+	/** The backend is observing the logins already offered. */
+	readonly observing: boolean;
+	retry(): void;
+}
+
+/**
+ * The registry of the backend `profileId` for `provider`, read once it is
+ * named and again each time `open` turns on, observed when `observe`.
+ * Nothing is read without a profile.
+ */
+export function useBackendLogins(
+	profileId: string | undefined,
+	provider: Provider,
+	{
+		routeAuthority,
+		open,
+		observe,
+	}: {
+		routeAuthority?: DureBackendRouteAuthorityV1;
+		open: boolean;
+		observe: boolean;
+	},
+): BackendLogins {
+	const place = profileId ? { profileId, provider, routeAuthority } : undefined;
+	const key = place && entryKey(place);
+	const entry = useEntries((entries) => (key ? entries[key] : undefined));
+	useEffect(() => {
+		if (!place || !key) return;
+		if (open || !useEntries.getState()[key]?.registry)
+			void readBackendLogins(place, open && observe);
+		// The route's identity is in `key`.
+	}, [key, open, observe]);
+	const retry = useCallback(() => {
+		if (place) void readBackendLogins(place, open && observe);
+	}, [key, open, observe]);
+	const known = entry?.registry !== undefined;
+	return {
+		registry: entry?.registry,
+		loading: !!key && !known && (entry?.loading ?? true),
+		failed: !known && (entry?.failed ?? false),
+		observing: known && (entry?.observing ?? false),
+		retry,
+	};
+}

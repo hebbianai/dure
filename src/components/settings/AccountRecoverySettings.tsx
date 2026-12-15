@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
+import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { supportsLimitResetContinuation } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { PROVIDERS, type Provider } from "@/types";
@@ -116,7 +117,15 @@ function RecoverySettings({
 							{t("settings.recovery.empty")}
 						</p>
 					)}
-					{options.map((account) => (
+					{options.map((choice) => {
+						const named = accountChoiceName(choice);
+						// Unnamed logins differ by their IDs, also to a screen reader.
+						const account = {
+							id: choice.id,
+							name: named.name,
+							label: named.id ? `${named.name} ${named.id}` : named.name,
+						};
+						return (
 						<div key={account.id} className="flex items-center gap-2 text-sm">
 							<label className="flex min-w-0 flex-1 items-center gap-2">
 								<input
@@ -132,6 +141,11 @@ function RecoverySettings({
 									}
 								/>
 								<span className="truncate">{account.name}</span>
+								{named.id && (
+									<span className="shrink-0 font-mono text-meta text-muted-foreground">
+										{named.id}
+									</span>
+								)}
 							</label>
 							{state.selected.includes(account.id) && (
 								<>
@@ -140,7 +154,7 @@ function RecoverySettings({
 										size="icon-xs"
 										disabled={busy || state.selected.indexOf(account.id) === 0}
 										aria-label={t("settings.recovery.moveUp", {
-											account: account.name,
+											account: account.label,
 										})}
 										onClick={() => move(account.id, -1)}
 									>
@@ -155,7 +169,7 @@ function RecoverySettings({
 												state.selected.length - 1
 										}
 										aria-label={t("settings.recovery.moveDown", {
-											account: account.name,
+											account: account.label,
 										})}
 										onClick={() => move(account.id, 1)}
 									>
@@ -164,7 +178,8 @@ function RecoverySettings({
 								</>
 							)}
 						</div>
-					))}
+						);
+					})}
 				</div>
 			)}
 			<p className="text-xs text-muted-foreground">

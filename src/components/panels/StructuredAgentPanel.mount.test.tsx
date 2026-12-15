@@ -125,15 +125,23 @@ vi.mock("@/lib/sessions/managed/managedConversationLaunch", () => ({
 	launchManagedConversationTargetInSibling: mocks.launchFreshConversation,
 	managedConversationLaunchFailureMessage: (error: unknown) => String(error),
 }));
+/** The remote backend's registry; every other read goes as it would. */
+const registry = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => {
+	const real =
+		await importOriginal<typeof import("@/lib/ipc/dureAccountRecovery")>();
+	return {
+		...real,
+		createAccountRecoveryClient: (
+			...args: Parameters<typeof real.createAccountRecoveryClient>
+		) => ({
+			...real.createAccountRecoveryClient(...args),
+			...(args[0] === "build-box" ? { get: registry.get } : {}),
+		}),
+	};
+});
 vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 	useWorkspaceRuntimeDesktopId: () => "desktop-1",
-}));
-vi.mock("@/components/panels/useRemoteAgentCredentialActions", () => ({
-	useRemoteAgentCredentialActions: () => ({
-		busy: false,
-		openRemoteLogin: vi.fn(),
-		copyAccountToHost: vi.fn(),
-	}),
 }));
 vi.mock("@/components/agents/useAgentPaneAttentionAck", () => ({
 	useAgentPaneAttentionAck: vi.fn(),
@@ -973,6 +981,81 @@ describe("StructuredAgentPanel mount", () => {
 		);
 
 		expect(mocks.chatProps?.attachmentsEnabled).toBe(false);
+	});
+
+	it("offers a remote backend's own logins and switches only to one of them (#1432)", async () => {
+		const switchCredential = vi.fn(async () => ({
+			kind: "completed" as const,
+			conversationId: null,
+		}));
+		registry.get.mockResolvedValue({
+			profiles: [
+				{
+					schemaVersion: 1,
+					providerId: "codex",
+					referenceId: "codex-work",
+					credentialGeneration: "generation-work",
+				},
+			],
+			policy: null,
+			logins: null,
+		});
+		mocks.project = {
+			id: "project-1",
+			name: "Remote Project",
+			path: "/srv/repo",
+			kind: "ssh",
+			sshHostId: "host-1",
+			isRepo: true,
+		};
+		mocks.accounts = [
+			{
+				id: "account-a",
+				provider: "codex",
+				name: "A",
+				dir: "/home/user/.dure/accounts/codex-a",
+			},
+		];
+		const remoteProfile = { ...profile, backendProfileId: "build-box" };
+		render(
+			<StructuredAgentPanel
+				agent={{
+					...agent,
+					interactionProfile: remoteProfile,
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "codex-work",
+						credential_generation: "generation-work",
+					},
+				}}
+				profile={remoteProfile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={switchCredential}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+
+		await vi.waitFor(() =>
+			expect(mocks.accountProps).toMatchObject({
+				accounts: [{ id: "codex-work", name: "work" }],
+				currentAccount: { id: "codex-work", name: "work" },
+				hostName: "build-box",
+			}),
+		);
+		// Nothing of this computer is offered on that host.
+		expect(mocks.accountProps?.onManageAccounts).toBeUndefined();
+		expect(mocks.accountProps?.hostActions).toBeUndefined();
+		const run = (command: Parameters<StructuredAgentPaneSurface["run"]>[0]) =>
+			mocks.published!.surface.run(command);
+		await expect(
+			run({ kind: "switch_account", accountId: "account-a" }),
+		).rejects.toThrow("credential_reference_unavailable");
+		await act(async () => {
+			await run({ kind: "switch_account", accountId: null });
+		});
+		expect(switchCredential).toHaveBeenCalledExactlyOnceWith("agent-1", null);
 	});
 
 	it("keeps account and terminal switches available while chat reconnects", () => {

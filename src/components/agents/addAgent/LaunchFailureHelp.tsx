@@ -25,7 +25,9 @@ export interface HostLaunch {
 }
 
 /** What a failed start asks of the person: signing the chosen account in on
- *  the Host, installing a missing CLI where the agent runs, or only why. The
+ *  a Host without a backend, where the app copied it (a Host's backend starts
+ *  on its own logins and copies nothing, #1432), installing a missing CLI
+ *  where the agent runs, or only why. The
  *  pane it opens must be usable, so it closes the dialog, except that
  *  installing for an agent already registered leaves it open for Try again. */
 export function LaunchFailureHelp({
@@ -78,12 +80,10 @@ export function LaunchFailureHelp({
     return (
       <div className="flex flex-col items-start gap-2" role="status">
         <p className="text-meta text-muted-foreground">
-          {t(
-            agentRegistered
-              ? "agents.add.remoteLoginRequired"
-              : "agents.add.hostLoginRequired",
-            { account: account.name, host: host.name },
-          )}
+          {t("agents.add.remoteLoginRequired", {
+            account: account.name,
+            host: host.name,
+          })}
         </p>
         <Button type="button" disabled={busy} onClick={() => void openLogin()}>
           {t("agents.account.loginOnHost")}

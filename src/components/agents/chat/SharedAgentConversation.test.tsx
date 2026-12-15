@@ -28,8 +28,18 @@ vi.mock("./useAgentChatSession", () => ({
 		return mocks.session;
 	},
 }));
+// The server's logins as read: the choices below stand for them.
+vi.mock("@/lib/agents/backendLoginRegistry", () => ({
+	useBackendLogins: () => ({
+		registry: { profiles: [], policy: null, logins: null },
+		loading: false,
+		failed: false,
+		observing: false,
+		retry: () => {},
+	}),
+}));
 vi.mock("@/lib/agents/chat/sharedConversationAccounts", () => ({
-	sharedConversationAccounts: mocks.accounts,
+	sharedConversationChoices: mocks.accounts,
 	switchSharedConversationAccount: mocks.switchAccount,
 }));
 vi.mock("@/lib/ipc", async (original) => ({
@@ -61,7 +71,7 @@ beforeEach(() => {
 	setLang("en");
 	useStore.setState({ accounts: [], terminalFontSize: 10 });
 	mocks.usage.mockResolvedValue(null);
-	mocks.accounts.mockResolvedValue({
+	mocks.accounts.mockReturnValue({
 		choices: [{ id: "work", name: "Team Work" }],
 		choiceOf: (id: string) => id,
 	});
@@ -180,7 +190,7 @@ it("marks and keeps the conversation's login when it runs on another ID of it", 
 		reference_id: "claude-work",
 		credential_generation: "generation-work",
 	};
-	mocks.accounts.mockResolvedValue({
+	mocks.accounts.mockReturnValue({
 		choices: [{ id: "work", name: "Team Work" }],
 		choiceOf: (id: string) => (id === "claude-work" ? "work" : id),
 	});

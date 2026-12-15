@@ -1,5 +1,7 @@
-import { Check, Clock3, Plus } from "lucide-react";
+import { Check, Clock3, Plus, RotateCw } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import {
 	DropdownMenu,
@@ -11,22 +13,47 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
 	AccountMenuLabel,
+	type AccountMenuLimit,
 	accountMenuLimit,
+	accountMenuLimitDescription,
 } from "@/components/usage/AccountMenuLabel";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
+import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
+import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
-import { providerAccountMeter } from "@/lib/usage/accountUsageMeter";
+import {
+	providerAccountMeter,
+	registeredLoginMeter,
+} from "@/lib/usage/accountUsageMeter";
 import { PROVIDERS, type Provider } from "@/types";
 
-export interface CredentialAccountChoice {
-	id: string;
-	name: string;
-	dir?: string;
+/** A row, the provider's default login (`id` null) among them. */
+type MenuRow = Omit<AccountChoice, "id"> & { id: string | null };
+
+/** The status line of a login a backend observed, when its windows say
+ * nothing: signed out, or nothing known yet. While the backend is still
+ * observing (`checking`), a row it has not answered for says so. */
+function loginStatus(
+	row: MenuRow,
+	limit: AccountMenuLimit | null,
+	checking: boolean,
+): string | undefined {
+	if (row.id === null) return undefined;
+	if (row.reading?.signedIn === false) return t("agents.status.signedOut");
+	if (row.reading)
+		return accountMenuLimitDescription(limit) === ""
+			? t("usage.account.notCheckedYet")
+			: undefined;
+	return checking ? t("common.checking") : undefined;
 }
 
 /** One account menu for pane and shared conversations. Runtime changes remain
- * with the caller; usage comes from the existing local collector only. */
+ * with the caller. A row a backend observed shows that reading, and always a
+ * status line; any other row's usage comes from this computer's collector,
+ * when `localUsage`. `addLogin` is the command that adds a login where the
+ * rows' logins live: offered when there are none, and under them when every
+ * one is signed out. */
 export function CredentialAccountMenu({
 	open,
 	onOpenChange,
@@ -41,6 +68,9 @@ export function CredentialAccountMenu({
 	disabled,
 	disabledTitle,
 	loading = false,
+	checking = false,
+	loadFailure,
+	addLogin,
 	header,
 	children,
 	onSwitch,
@@ -50,7 +80,7 @@ export function CredentialAccountMenu({
 	onOpenChange(open: boolean): void;
 	trigger: ReactElement;
 	provider: Provider;
-	accounts: readonly CredentialAccountChoice[];
+	accounts: readonly AccountChoice[];
 	currentAccountId: string | null;
 	pendingAccountId?: string | null;
 	followsGlobal?: boolean;
@@ -59,6 +89,11 @@ export function CredentialAccountMenu({
 	disabled: boolean;
 	disabledTitle?: string;
 	loading?: boolean;
+	/** The rows' backend is observing its logins. */
+	checking?: boolean;
+	/** The rows could not be read; the menu offers to read them again. */
+	loadFailure?: { message: string; retry(): void };
+	addLogin?: string;
 	header?: ReactNode;
 	children?: ReactNode;
 	onSwitch(id: string | null): void;
@@ -68,25 +103,36 @@ export function CredentialAccountMenu({
 	// Opening the menu lists the logins registered from the CLI too; the
 	// caller's `accounts` follow the app's account list.
 	useRegisteredAccountSync(open);
-	const limit = (account?: CredentialAccountChoice) => {
-		const nowSec = Date.now() / 1000;
-		return accountMenuLimit(
-			usage
-				? providerAccountMeter(
-						provider,
-						usage,
-						account?.id,
-						account?.dir,
-						nowSec,
-					)
-				: null,
-			nowSec,
-		);
-	};
-	const choices = [
+	const choices: MenuRow[] = [
 		{ id: null, name: t("agents.account.defaultCli") },
 		...accounts,
 	];
+	const limit = (account: MenuRow) => {
+		const nowSec = Date.now() / 1000;
+		return accountMenuLimit(
+			account.reading
+				? registeredLoginMeter(account.reading.usage, nowSec)
+				: usage
+					? providerAccountMeter(
+							provider,
+							usage,
+							account.id ?? undefined,
+							account.dir,
+							nowSec,
+						)
+					: null,
+			nowSec,
+		);
+	};
+	const settled = !loading && !loadFailure;
+	const addLoginLine =
+		addLogin && hostName && settled
+			? accounts.length === 0
+				? "empty"
+				: accounts.every((account) => account.reading?.signedIn === false)
+					? "footer"
+					: undefined
+			: undefined;
 	return (
 		<DropdownMenu open={open} onOpenChange={onOpenChange}>
 			<DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
@@ -94,6 +140,23 @@ export function CredentialAccountMenu({
 				align="end"
 				className="w-64 max-w-(--radix-dropdown-menu-content-available-width)"
 			>
+				{loadFailure && (
+					<>
+						<DropdownMenuLabel className="whitespace-normal text-xs text-destructive">
+							<KeepWhole text={loadFailure.message} name={hostName} />
+						</DropdownMenuLabel>
+						<DropdownMenuItem
+							onSelect={(event) => {
+								event.preventDefault();
+								loadFailure.retry();
+							}}
+						>
+							<RotateCw />
+							<span className="text-xs">{t("common.retry")}</span>
+						</DropdownMenuItem>
+						<DropdownMenuSeparator />
+					</>
+				)}
 				{header}
 				<DropdownMenuLabel className="text-[10px] text-muted-foreground">
 					{PROVIDERS[provider].label}
@@ -104,13 +167,19 @@ export function CredentialAccountMenu({
 						<LoadingRow />
 					</DropdownMenuLabel>
 				)}
-				{choices.map((account) => (
+				{choices.map((account) => {
+					const rowLimit = limit(account);
+					const named =
+						account.id === null
+							? { name: account.name }
+							: accountChoiceName({ ...account, id: account.id });
+					return (
 					<DropdownMenuItem
 						key={account.id ?? "default"}
 						// The check and the tag sit on the account's name, however
 						// many usage lines follow it.
 						className="items-start"
-						disabled={disabled || loading}
+						disabled={disabled || loading || !!loadFailure}
 						title={disabledTitle}
 						onSelect={() => onSwitch(account.id)}
 					>
@@ -124,8 +193,10 @@ export function CredentialAccountMenu({
 							)}
 						</span>
 						<AccountMenuLabel
-							label={account.name}
-							limit={limit(account.id === null ? undefined : account)}
+							label={named.name}
+							secondary={named.id}
+							limit={rowLimit}
+							detail={loginStatus(account, rowLimit, checking)}
 						/>
 						{followsGlobal && currentAccountId === account.id && (
 							<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
@@ -133,7 +204,29 @@ export function CredentialAccountMenu({
 							</span>
 						)}
 					</DropdownMenuItem>
-				))}
+					);
+				})}
+				{addLogin && addLoginLine && (
+					<>
+						{addLoginLine === "footer" && <DropdownMenuSeparator />}
+						<div
+							className={
+								addLoginLine === "empty"
+									? "flex flex-col gap-1.5 px-2 py-1.5 text-xs text-muted-foreground"
+									: "flex flex-col gap-1 px-2 py-1 text-meta text-muted-foreground"
+							}
+							data-selectable
+						>
+							<span className="whitespace-normal">
+								<KeepWhole
+									text={t("agents.account.addHostLogin", { host: hostName! })}
+									name={hostName}
+								/>
+							</span>
+							<CopyableCommand command={addLogin} wrap />
+						</div>
+					</>
+				)}
 				{children}
 				{onManageAccounts && (
 					<>

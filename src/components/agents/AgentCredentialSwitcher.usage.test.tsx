@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
+import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
 
 const { usageRecentMock } = vi.hoisted(() => ({ usageRecentMock: vi.fn() }));
@@ -35,8 +36,6 @@ const props = {
 	onSwitch: vi.fn(),
 	onApplyNow: vi.fn(),
 	onCancel: vi.fn(),
-	onRemoteLogin: vi.fn(),
-	onCopyToHost: vi.fn(),
 	onManageAccounts: vi.fn(),
 };
 const emptyUsage = {
@@ -118,6 +117,133 @@ describe("pane account usage", () => {
 			expect(usageRecentMock).not.toHaveBeenCalled();
 		},
 	);
+
+	it("shows what a remote backend observed of its logins, never this computer's readings (#1432)", async () => {
+		const nowMs = Date.now();
+		const window = (usedPercent: number) => ({
+			usedPercent,
+			resetsAtMs: nowMs + 2 * 3_600_000,
+		});
+		const usage = {
+			capturedAtMs: nowMs,
+			fiveHour: window(63),
+			weekly: null,
+			modelWeekly: [],
+			otherWindows: [],
+			groupWindows: [],
+			resetWindows: [],
+		};
+		render(
+			<AgentCredentialSwitcher
+				{...props}
+				hostName="build-box"
+				accounts={[
+					{ id: "work", name: "work", reading: { signedIn: true, usage } },
+					{ id: "home", name: "home", reading: { signedIn: false, usage: null } },
+				]}
+				currentAccount={undefined}
+			/>,
+		);
+		openMenu();
+		const work = await screen.findByRole("menuitem", { name: /work/ });
+		expect(within(work).getByText("63%")).toBeTruthy();
+		expect(
+			screen.getByRole("menuitem", { name: /home/ }).textContent,
+		).toContain(t("agents.status.signedOut"));
+		expect(usageRecentMock).not.toHaveBeenCalled();
+	});
+
+	describe("a remote backend's logins (#1432)", () => {
+		const remote = {
+			...props,
+			hostName: "build-box",
+			currentAccount: undefined,
+			addLogin: "dure accounts add codex --backend build-box",
+		};
+		const signedOut = { signedIn: false, usage: null };
+		const command = "dure accounts add codex --backend build-box";
+
+		it("names the next step when the backend has no login, as copyable text", async () => {
+			render(<AgentCredentialSwitcher {...remote} accounts={[]} />);
+			openMenu();
+			const menu = await screen.findByRole("menu");
+			expect(menu.textContent).toContain(
+				t("agents.account.addHostLogin", { host: "build-box" }),
+			);
+			expect(
+				within(menu).getByRole("button", {
+					name: t("onboarding.checklist.copyCommand", { command }),
+				}),
+			).toBeTruthy();
+		});
+
+		it("repeats it under the logins only while every one is signed out", async () => {
+			const view = render(
+				<AgentCredentialSwitcher
+					{...remote}
+					accounts={[{ id: "work", name: "work", reading: signedOut }]}
+				/>,
+			);
+			openMenu();
+			expect((await screen.findByRole("menu")).textContent).toContain(command);
+			view.rerender(
+				<AgentCredentialSwitcher
+					{...remote}
+					accounts={[
+						{ id: "work", name: "work", reading: signedOut },
+						{ id: "home", name: "home", reading: { signedIn: true, usage: null } },
+					]}
+				/>,
+			);
+			expect(screen.getByRole("menu").textContent).not.toContain(command);
+		});
+
+		it("gives every row a status line and never shows a bare ID as a name", async () => {
+			render(
+				<AgentCredentialSwitcher
+					{...remote}
+					accountsChecking
+					accounts={[
+						{ id: "acc-Hzk7OFil", name: "acc-Hzk7OFil", unnamed: true, reading: { signedIn: null, usage: null } },
+						{ id: "claude-new", name: "new" },
+					]}
+				/>,
+			);
+			openMenu();
+			const unnamed = await screen.findByRole("menuitem", {
+				name: new RegExp(t("agents.account.unnamedLogin")),
+			});
+			expect(unnamed.textContent).toContain("acc-Hzk7OFil");
+			expect(unnamed.textContent).toContain(t("usage.account.notCheckedYet"));
+			// Not observed yet while the backend is still checking.
+			expect(
+				screen.getByRole("menuitem", { name: /new/ }).textContent,
+			).toContain(t("common.checking"));
+		});
+
+		it("keeps the host's name whole when it can't be read, and offers to read it again", async () => {
+			const retry = vi.fn();
+			render(
+				<AgentCredentialSwitcher
+					{...remote}
+					accounts={[]}
+					accountsFailure={{ retry }}
+				/>,
+			);
+			openMenu();
+			const menu = await screen.findByRole("menu");
+			const host = within(menu).getByText("build-box", {
+				selector: ".whitespace-nowrap",
+			});
+			expect(host).toBeTruthy();
+			// The add-login line waits until the logins are read.
+			expect(menu.textContent).not.toContain(command);
+			fireEvent.click(
+				within(menu).getByRole("menuitem", { name: t("common.retry") }),
+			);
+			expect(retry).toHaveBeenCalledOnce();
+		});
+	});
 
 	it("sums an Antigravity account up by its tightest quota, in one line", async () => {
 		const now = Math.floor(Date.now() / 1000);

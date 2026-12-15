@@ -26,8 +26,6 @@ describe("AgentCredentialSwitcher", () => {
 			onSwitch: vi.fn(),
 			onApplyNow: vi.fn(),
 			onCancel: vi.fn(),
-			onRemoteLogin: vi.fn(),
-			onCopyToHost: vi.fn(),
 			onManageAccounts: vi.fn(),
 		};
 		const view = render(<AgentCredentialSwitcher {...props} />);
@@ -79,8 +77,6 @@ describe("AgentCredentialSwitcher", () => {
 			onSwitch: vi.fn(),
 			onApplyNow: vi.fn(),
 			onCancel: vi.fn(),
-			onRemoteLogin: vi.fn(),
-			onCopyToHost: vi.fn(),
 			onManageAccounts: vi.fn(),
 		};
 		const view = render(<AgentCredentialSwitcher {...props} />);
@@ -144,8 +140,7 @@ describe("AgentCredentialSwitcher", () => {
 				onSwitch={onSwitch}
 				onApplyNow={vi.fn()}
 				onCancel={vi.fn()}
-				onRemoteLogin={onRemoteLogin}
-				onCopyToHost={vi.fn()}
+				hostActions={{ account, login: onRemoteLogin, copy: vi.fn() }}
 				onManageAccounts={vi.fn()}
 			/>,
 		);
@@ -178,7 +173,6 @@ describe("AgentCredentialSwitcher", () => {
 				accounts={[
 					{
 						id: "acc-home",
-						provider: "antigravity",
 						name: "home",
 						dir: "/Users/a/.dure/accounts/antigravity-home",
 					},
@@ -190,8 +184,6 @@ describe("AgentCredentialSwitcher", () => {
 				onSwitch={vi.fn()}
 				onApplyNow={vi.fn()}
 				onCancel={vi.fn()}
-				onRemoteLogin={vi.fn()}
-				onCopyToHost={vi.fn()}
 				onManageAccounts={vi.fn()}
 			/>,
 		);
@@ -216,20 +208,17 @@ describe("AgentCredentialSwitcher", () => {
 				accounts={[
 					{
 						id: "account-current",
-						provider: "codex",
 						name: "develop.clink",
 						dir: "/credentials/develop",
 					},
 					{
 						id: "account-other",
-						provider: "codex",
 						name: "crispy0417",
 						dir: "/credentials/crispy",
 					},
 				]}
 				currentAccount={{
 					id: "account-current",
-					provider: "codex",
 					name: "develop.clink",
 					dir: "/credentials/develop",
 				}}
@@ -240,8 +229,6 @@ describe("AgentCredentialSwitcher", () => {
 				onSwitch={onSwitch}
 				onApplyNow={vi.fn()}
 				onCancel={vi.fn()}
-				onRemoteLogin={vi.fn()}
-				onCopyToHost={vi.fn()}
 				onManageAccounts={vi.fn()}
 			/>,
 		);
@@ -288,8 +275,6 @@ describe("AgentCredentialSwitcher", () => {
 				onSwitch={onSwitch}
 				onApplyNow={vi.fn()}
 				onCancel={vi.fn()}
-				onRemoteLogin={vi.fn()}
-				onCopyToHost={vi.fn()}
 				onManageAccounts={vi.fn()}
 			/>,
 		);
@@ -311,14 +296,12 @@ describe("AgentCredentialSwitcher", () => {
 				accounts={[
 					{
 						id: "account-1",
-						provider: "codex",
 						name: "crispy",
 						dir: "/credentials/crispy",
 					},
 				]}
 				currentAccount={{
 					id: "account-1",
-					provider: "codex",
 					name: "crispy",
 					dir: "/credentials/crispy",
 				}}
@@ -329,8 +312,6 @@ describe("AgentCredentialSwitcher", () => {
 				onSwitch={vi.fn()}
 				onApplyNow={vi.fn()}
 				onCancel={vi.fn()}
-				onRemoteLogin={vi.fn()}
-				onCopyToHost={vi.fn()}
 				onManageAccounts={vi.fn()}
 			/>,
 		);
@@ -358,8 +339,6 @@ describe("AgentCredentialSwitcher", () => {
 				onSwitch={vi.fn()}
 				onApplyNow={vi.fn()}
 				onCancel={vi.fn()}
-				onRemoteLogin={vi.fn()}
-				onCopyToHost={vi.fn()}
 				onManageAccounts={vi.fn()}
 			/>,
 		);
@@ -422,8 +401,6 @@ describe("AgentCredentialSwitcher", () => {
 					onSwitch={onSwitch}
 					onApplyNow={vi.fn()}
 					onCancel={vi.fn()}
-					onRemoteLogin={vi.fn()}
-					onCopyToHost={vi.fn()}
 					onManageAccounts={vi.fn()}
 				/>,
 			);
@@ -447,7 +424,7 @@ describe("AgentCredentialSwitcher", () => {
 		},
 	);
 
-	it("offers SSH recovery actions for the failed target account", async () => {
+	it("offers SSH recovery actions for the account they act on", async () => {
 		const current = {
 			id: "account-a",
 			provider: "codex" as const,
@@ -466,7 +443,6 @@ describe("AgentCredentialSwitcher", () => {
 				provider="codex"
 				accounts={[current, recovery]}
 				currentAccount={current}
-				recoveryAccount={recovery}
 				followsGlobal={false}
 				failure="credential unavailable"
 				hostName="build-host"
@@ -476,8 +452,7 @@ describe("AgentCredentialSwitcher", () => {
 				onSwitch={vi.fn()}
 				onApplyNow={vi.fn()}
 				onCancel={vi.fn()}
-				onRemoteLogin={onRemoteLogin}
-				onCopyToHost={vi.fn()}
+				hostActions={{ account: recovery, login: onRemoteLogin, copy: vi.fn() }}
 				onManageAccounts={vi.fn()}
 			/>,
 		);

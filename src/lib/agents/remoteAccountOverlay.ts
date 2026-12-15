@@ -82,7 +82,6 @@ export interface RemoteAccountLaunchPreflight {
 export interface RemoteAccountLaunchPreflightOptions {
 	requireCredential?: boolean;
 	remoteProfileDirectory?: string;
-	beforeOverlay?: () => Promise<void>;
 }
 
 /** Classify the existing adapter refusal, never a generic SSH/launch failure. */
@@ -116,11 +115,7 @@ export async function preflightRemoteAccountLaunch(
 	account?: AccountProfile,
 	options: RemoteAccountLaunchPreflightOptions = {},
 ): Promise<RemoteAccountLaunchPreflight> {
-	const {
-		requireCredential = true,
-		remoteProfileDirectory,
-		beforeOverlay,
-	} = options;
+	const { requireCredential = true, remoteProfileDirectory } = options;
 	const profileDirectory =
 		remoteProfileDirectory ?? (account ? remoteAccountDir(account) : undefined);
 	const needsVersion =
@@ -170,7 +165,6 @@ export async function preflightRemoteAccountLaunch(
 		return { version };
 	}
 	assertCredentialOverlayVersion(provider, version);
-	await beforeOverlay?.();
 	const overlay = await sshPrepareAccountOverlay(
 		hostToOpts(host),
 		provider,
@@ -186,14 +180,12 @@ export async function preflightRemoteAccountLaunch(
 		) {
 			throw error;
 		}
-		await beforeOverlay?.();
 		await sshCopyAccount(
 			hostToOpts(host),
 			provider,
 			account.dir,
 			profileDirectory,
 		);
-		await beforeOverlay?.();
 		return sshPrepareAccountOverlay(
 			hostToOpts(host),
 			provider,
