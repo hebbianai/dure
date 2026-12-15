@@ -510,10 +510,17 @@ test("v2: the challenge and alerts reach APNs as fixed text and identifiers, nev
       dure: { session: "managed_1", kind: "message", hub: hubA.hub, notice: message.notice },
     });
     assert.equal(en["notifications.push.messageBody"], "An agent sent you a message.");
+    // A command's message (`dure notify` outside an agent) names no agent:
+    // its own sentence, and nothing for the phone to look up.
+    const command = { kind: "message", eventId: "notify:n.fedcba9876543210fedcba9876543210" };
+    assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: command }))).status, 202);
+    assert.equal(delivered.length, 4);
+    assert.deepEqual(delivered[3].body, { aps: { alert: { title: "Dure", body: ko["notifications.push.commandMessageBody"] }, sound: "default" } });
+    assert.equal(en["notifications.push.commandMessageBody"], "A command sent you a message.");
     // A notice belongs to a message alone, even from the bound key.
     const misplaced = { ...approval("hmux:pane-1:7:attention:4"), notice: message.notice };
     assert.deepEqual(await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: misplaced })), { status: 403, body: { status: "refused" }, retryAfter: null });
-    assert.equal(delivered.length, 3);
+    assert.equal(delivered.length, 4);
   } finally {
     apnsSender.close();
     for (const session of sessions) session.destroy();
@@ -795,9 +802,8 @@ test("v2: after a burst of other alerts, a computer's approval still goes at onc
   await bind(post, sender, phone, now);
   const send = (event) => post("/v2/send", v2(now, "send", grantFor(phone, now), { event }));
   const done = (eventId) => ({ kind: "done", eventId, sessionId: "managed_1" });
-  const notice = (eventId) => ({ kind: "message", eventId, sessionId: "managed_1", notice: eventId });
   // Other alerts alone keep today's limit: a burst of 10, then one a minute.
-  for (let index = 0; index < 10; index++) assert.equal((await send(index % 2 ? notice(`n${index}`) : done(`d${index}`))).status, 202);
+  for (let index = 0; index < 10; index++) assert.equal((await send(done(`d${index}`))).status, 202);
   assert.deepEqual(await send(done("d10")), { status: 429, body: { status: "rate_limited" }, retryAfter: "60" });
   now.advance(60_000);
   assert.equal((await send(done("d10"))).status, 202);
@@ -807,6 +813,37 @@ test("v2: after a burst of other alerts, a computer's approval still goes at onc
   assert.deepEqual(await send(approval("a5")), { status: 429, body: { status: "rate_limited" }, retryAfter: "60" });
   assert.deepEqual(sender.sends.slice(-6).map(({ message }) => message.event.kind), ["done", "approval", "approval", "approval", "approval", "approval"]);
   assert.equal(sender.sends.length, 16);
+});
+
+test("v2: messages spend a bucket of their own, 100 a day per phone, and never what approvals and finished turns are sent from", async () => {
+  const now = clock();
+  const sender = recorder();
+  const post = await service({ sender, now, limits: { ...createLimits({ now }), tokenSends: createBuckets({ capacity: 52, refillMs: 24 * 3600_000, reserve: 50, now }) } });
+  const phone = phoneKey();
+  await bind(post, sender, phone, now);
+  const send = (event, by = hubA) => post("/v2/send", v2(now, "send", grantFor(phone, now, { by }), { by, event }));
+  const notice = (index) => ({ kind: "message", eventId: `notify:n.${index}`, sessionId: "managed_1", notice: `n.${index}` });
+  const command = (index) => ({ kind: "message", eventId: `notify:c.${index}` });
+  const done = (eventId) => ({ kind: "done", eventId, sessionId: "managed_1" });
+  const sentBefore = sender.sends.length;
+  // A hundred a day, from every computer of the phone, an agent's or a
+  // command's alike, past any computer's burst of other alerts.
+  for (let index = 0; index < 100; index++) {
+    const event = index % 3 === 0 ? command(index) : notice(index);
+    assert.equal((await send(event, index % 2 ? hubB : hubA)).status, 202, `message ${index}`);
+  }
+  assert.deepEqual(await send(notice(100), hubB), { status: 429, body: { status: "rate_limited" }, retryAfter: "864" });
+  assert.equal((await send(command(101))).status, 429);
+  // Approvals and finished turns kept every send they had.
+  assert.equal((await send(done("d0"))).status, 202);
+  assert.equal((await send(done("d1"))).status, 202);
+  assert.equal((await send(done("d2"))).status, 429, "the token's own budget, untouched by messages");
+  assert.equal((await send(approval("a0"))).status, 202);
+  assert.equal(sender.sends.length - sentBefore, 103);
+  // And once those are spent, a message still goes the next time its own
+  // bucket has room.
+  now.advance(864_000);
+  assert.equal((await send(notice(102))).status, 202);
 });
 
 test("pre-verification limits: repeated failures and registers from one client wait", async () => {
@@ -876,14 +913,14 @@ test("v1 lasts while an allowlist is set, padded or not; without one only v2 is 
     const post = await service({ sender, now, allowedHubs: [entry] });
     assert.equal((await post("/v1/register", legacy("register"))).status, 200, entry);
     assert.equal((await post("/v1/send", legacy("send"))).status, 202, entry);
-    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message"] } });
+    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message"], messagesPerPhonePerDay: 100 } });
   }
   const sender = recorder();
   const post = await service({ sender, now });
   assert.deepEqual(await post("/v1/register", legacy("register")), { status: 403, body: { status: "refused" }, retryAfter: null });
   assert.equal((await post("/v1/send", legacy("send"))).status, 403);
   assert.equal(sender.calls, 0);
-  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message"] } });
+  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message"], messagesPerPhonePerDay: 100 } });
   assert.throws(() => createPushServer({ sender, audiences: [AUDIENCE], allowedHubs: ["SHA256:short"] }), /fingerprint/);
 });
 

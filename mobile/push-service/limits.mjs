@@ -64,6 +64,9 @@ export function clientKey(address) {
   return `${all.slice(0, 4).map((group) => Number.parseInt(group, 16).toString(16)).join(":")}::/64`;
 }
 
+/** The messages one phone token is sent a day. */
+export const MESSAGES_PER_DAY = 100;
+
 /** Takes one token from every `[buckets, key, options]` or from none. */
 export function charge(...claims) {
   const delay = Math.max(0, ...claims.map(([buckets, key, options]) => buckets.check(key, options)));
@@ -99,5 +102,12 @@ export function createLimits({ now = Date.now } = {}) {
      */
     tokenSends: createBuckets({ capacity: 300, refillMs: DAY / 300, reserve: 50, now }),
     hubSends: createBuckets({ capacity: 10 + 5, refillMs: MINUTE, reserve: 5, now }),
+    /**
+     * Agents' and commands' messages (`dure notify`), per token: 100 a day,
+     * in a bucket of their own. They spend nothing above, so however many a
+     * computer sends, the phone's approvals and finished turns are not held
+     * back (#1246 S3).
+     */
+    tokenMessages: per(MESSAGES_PER_DAY, DAY),
   };
 }
