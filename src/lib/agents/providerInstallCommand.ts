@@ -21,30 +21,25 @@ export const SSH_HOST_PLATFORM: DesktopPlatform = "linux";
  * Reading the guide neither probes nor executes an installer. */
 export function providerInstallGuidanceForRun(
 	cause: unknown,
-	context: { provider: Provider; source: "local" | "ssh" } | undefined,
+	context: { provider: Provider; source: "local" | "ssh" } | null | undefined,
 	platform: DesktopPlatform = detectDesktopPlatform(),
 ): ProviderInstallCommand | undefined {
 	const failure = asRecord(cause);
-	if (context?.source === "ssh") {
-		// The Host's own preflight names a CLI its login shell cannot find.
-		if (
-			failure?.code !== "remote_provider_preflight_failed" ||
-			failure.reason !== "executable_not_found" ||
-			failure.provider !== context.provider
-		)
-			return undefined;
-		const command = providerInstallCommand(context.provider, SSH_HOST_PLATFORM);
-		return command ? { provider: context.provider, command } : undefined;
-	}
-	if (
-		context?.source !== "local" ||
-		platform === "unknown" ||
-		failure?.code !== "agent_spawn_provider_unavailable" ||
-		asRecord(failure.details)?.reasonCode !== "provider_executable_not_found"
-	)
-		return undefined;
-	const provider = context.provider;
-	const command = providerInstallCommand(provider, platform);
+	// The backend of the machine the agent starts on found no CLI there.
+	const backendMissesIt =
+		failure?.code === "agent_spawn_provider_unavailable" &&
+		asRecord(failure.details)?.reasonCode === "provider_executable_not_found";
+	// Nor did the login shell of an SSH Host the app starts it on itself.
+	const hostMissesIt =
+		context?.source === "ssh" &&
+		failure?.code === "remote_provider_preflight_failed" &&
+		failure.reason === "executable_not_found" &&
+		failure.provider === context.provider;
+	if (!context || !(backendMissesIt || hostMissesIt)) return undefined;
+	const { provider } = context;
+	const target = context.source === "ssh" ? SSH_HOST_PLATFORM : platform;
+	const command =
+		target === "unknown" ? undefined : providerInstallCommand(provider, target);
 	return command ? { provider, command } : undefined;
 }
 

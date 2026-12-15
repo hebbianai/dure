@@ -2,6 +2,8 @@ import { isRecord } from "@/lib/payloadGuards";
 import type { SshHostConfig } from "@/types";
 
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,511}$/;
+/** A login name may also start with an underscore. */
+const SSH_USER = /^[A-Za-z0-9_][A-Za-z0-9._:+-]{0,511}$/;
 
 export interface SshBackendPresentationTarget {
 	source: "ssh";
@@ -19,8 +21,9 @@ function token(
 	value: unknown,
 	label: string,
 	fail: PresentationTargetFailure,
+	pattern = SAFE_TOKEN,
 ): string {
-	if (typeof value !== "string" || !SAFE_TOKEN.test(value)) {
+	if (typeof value !== "string" || !pattern.test(value)) {
 		fail("invalid_request", `${label} is invalid`);
 	}
 	return value;
@@ -59,7 +62,7 @@ export function parseBackendPresentationTarget(
 		remote: {
 			host: token(value.remote.host, "remote.host", fail),
 			port: Number(port),
-			user: token(value.remote.user, "remote.user", fail),
+			user: token(value.remote.user, "remote.user", fail, SSH_USER),
 		},
 	};
 }
@@ -96,4 +99,16 @@ export function resolveBackendPresentationSshHost(
 		);
 	}
 	return matches[0];
+}
+
+/** The registered SSH Host a backend's runs are shown on; undefined for this
+ * computer's backend. */
+export function presentationSshHostId(
+	target: BackendPresentationTarget,
+	hosts: readonly SshHostConfig[],
+	fail: PresentationTargetFailure,
+): string | undefined {
+	return target.source === "ssh"
+		? resolveBackendPresentationSshHost(target, hosts, fail).id
+		: undefined;
 }

@@ -91,9 +91,12 @@ describe("backend compatibility watch", () => {
     const stop = startBackendCompatibilityWatch(60_000, observe);
     await vi.advanceTimersByTimeAsync(0);
     expect(observe).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenLastCalledWith(false);
     recheckBackends();
     await vi.advanceTimersByTimeAsync(0);
     expect(observe).toHaveBeenCalledTimes(2);
+    // Anew: a cached answer is what the caller doubts.
+    expect(observe).toHaveBeenLastCalledWith(true);
     stop();
     recheckBackends();
     await vi.advanceTimersByTimeAsync(0);

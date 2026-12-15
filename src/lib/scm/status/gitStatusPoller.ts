@@ -1,3 +1,4 @@
+import { agentSshHostId } from "@/lib/agents/agentHostReferences";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { type AgentDiffStat, agentDiffStat, gitStatus } from "@/lib/ipc";
@@ -17,7 +18,6 @@ import {
 	parseRemoteDiffStat,
 	remoteDiffStatCommand,
 } from "@/lib/scm/status/remoteDiffStat";
-import { bindingForAgent } from "@/lib/terminal/terminalBinding";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
@@ -91,11 +91,9 @@ function collectPollTargets(): PollTarget[] {
 		const branchUnknown = !(
 			state.gitStatuses[agent.id]?.branch?.trim() || agent.branch?.trim()
 		);
-		const binding = bindingForAgent(agent, state.projects);
-		const remote = binding?.source === "ssh";
-		const host = remote
-			? state.sshHosts.find((candidate) => candidate.id === binding.hostId)
-			: undefined;
+		const hostId = agentSshHostId(agent, state.projects);
+		const remote = hostId !== undefined;
+		const host = state.sshHosts.find((candidate) => candidate.id === hostId);
 		const key = remote
 			? `remote:${host?.id ?? `missing:${agent.projectId}`}:${agent.worktreePath}`
 			: `local:${agent.worktreePath}`;

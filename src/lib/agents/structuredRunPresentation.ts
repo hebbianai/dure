@@ -19,7 +19,7 @@ import {
 import { resolveRunPresentationProject } from "@/lib/agents/runPresentationProject";
 import {
 	type BackendPresentationTarget,
-	resolveBackendPresentationSshHost,
+	presentationSshHostId,
 } from "@/lib/cli/backendPresentationTarget";
 import type { CliManagedRunPresentationState } from "@/lib/cli/managedRunPresentationModel";
 import type { DureStructuredAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
@@ -80,18 +80,14 @@ async function resolvePresentationProject(
 	executionTarget: BackendPresentationTarget,
 	dependencies: StructuredRunPresentationDependencies,
 ) {
-	const hostId =
-		executionTarget.source === "ssh"
-			? resolveBackendPresentationSshHost(
-					executionTarget,
-					dependencies.readState().sshHosts,
-					fail,
-				).id
-			: undefined;
 	return resolveRunPresentationProject(
 		dependencies.readState().projects,
 		path,
-		hostId,
+		presentationSshHostId(
+			executionTarget,
+			dependencies.readState().sshHosts,
+			fail,
+		),
 		dependencies.ensureProject,
 		fail,
 	);
