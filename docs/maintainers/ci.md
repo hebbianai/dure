@@ -72,8 +72,8 @@ Windows program is compiled on a Windows runner with `pnpm app:windows:check`
 (a `cargo check` of src-tauri's Windows program) for every change the desktop
 checks would test, on the pull request too: the desktop checks build that code
 for macOS only, and its Windows program has its own module tree. Empty files
-stand in for the sidecars and the checkout helper, which tauri-build only
-checks for. Hmux and desktop checks run on macOS
+stand in for the sidecars, which tauri-build copies and the check never runs.
+Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
 Hmux programs the app bundles, CI's desktop checks build only the runtime, which

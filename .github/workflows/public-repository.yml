@@ -512,8 +512,10 @@ jobs:
   # only, and code that compiles there can still fail for Windows: the Windows
   # program has its own module tree (src-tauri/src/main.rs), as #2163 found.
   # Its dependencies need Windows' C and resource compilers, so no Mac or Linux
-  # runner can check it. It takes no Mac, so pull requests run it too; the
-  # installer build (windows-desktop.yml) runs only with the label `ci: macos`.
+  # runner can check it. Compile errors fail it; warnings don't, as the Windows
+  # program still has unused code. It takes no Mac, so pull requests run it
+  # too; the installer build (windows-desktop.yml) runs only with the label
+  # `ci: macos`.
   windows:
     name: Windows compile check
     needs: plan
@@ -544,15 +546,15 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
-      - name: Stand in for the sidecars and the checkout helper
-        # tauri-build only checks that the files tauri.windows.conf.json names
-        # exist. A compile check runs none of them.
+      - name: Stand in for the sidecars
+        # tauri-build copies the programs tauri.windows.conf.json names next to
+        # the app's own, so they must exist; a compile check runs none of them.
+        # Its checkout-helper resource folder is in the repository.
         run: |
-          New-Item -ItemType Directory -Force -Path src-tauri/binaries, src-tauri/resources/remote-git-checkout-helper | Out-Null
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           foreach ($program in "hmux", "hmux-runtime") {
             New-Item -ItemType File -Force -Path "src-tauri/binaries/$program-x86_64-pc-windows-msvc.exe" | Out-Null
           }
-          New-Item -ItemType File -Force -Path src-tauri/resources/remote-git-checkout-helper/.keep | Out-Null
       - name: Compile the desktop app's Windows program
         # In PowerShell, the default here: the vendored OpenSSL's build needs
         # Strawberry Perl, and Git Bash would put its own perl first.

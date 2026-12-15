@@ -270,6 +270,16 @@ describe("public CI main pushes", () => {
         reason: "main-cache-refill",
       });
     }
+    // The Windows compile check's cache refills on Windows alone: no Mac, no
+    // macOS turn, no other job.
+    expect(planPublicCi({ ...checked, staleMainCacheJobs: ["runWindowsChecks"] })).toMatchObject({
+      ...Object.fromEntries(refilled.map((job) => [job, false])),
+      runWindowsChecks: true,
+      runLinuxLints: false,
+      runMacosTurn: false,
+      macosInQueue: false,
+      reason: "main-cache-refill",
+    });
     // An unknown name adds nothing.
     expect(planPublicCi({ ...checked, staleMainCacheJobs: ["runCodeChecks", "nope"] })).toMatchObject({ reason: "checked-in-merge-queue" });
     // Pull requests and merge queue entries never fill main's caches.
@@ -861,7 +871,7 @@ describe("public CI workflow wiring", () => {
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
   });
 
-  it("compiles the desktop app's Windows program on Windows, standing in for the files tauri-build looks for", () => {
+  it("compiles the desktop app's Windows program on Windows, standing in for the sidecars tauri-build copies", () => {
     const job = workflow.jobs.windows;
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
@@ -884,14 +894,16 @@ describe("public CI workflow wiring", () => {
     const { bundle: windowsBundle } = JSON.parse(
       readFileSync(resolve(repositoryRoot, "src-tauri/tauri.windows.conf.json"), "utf8"),
     );
-    const standIn = job.steps.find((step) => step.name === "Stand in for the sidecars and the checkout helper").run;
+    const standIn = job.steps.find((step) => step.name === "Stand in for the sidecars").run;
     const programs = /foreach \(\$program in (.+)\)/.exec(standIn)[1].split(",").map((name) => name.trim().replaceAll('"', ""));
     expect(windowsBundle.externalBin.map((binary) => posix.basename(binary)).sort()).toEqual(programs.sort());
     for (const binary of windowsBundle.externalBin) {
       expect(standIn).toContain(`"src-tauri/${posix.dirname(binary)}/$program-x86_64-pc-windows-msvc.exe"`);
     }
+    // Its resource folders are in the repository, so they need none.
+    const tracked = execFileSync("git", ["ls-files", "src-tauri/resources"], { cwd: repositoryRoot, encoding: "utf8" });
     for (const folder of Object.keys(windowsBundle.resources)) {
-      expect(standIn).toContain(`src-tauri/${folder.replace(/\/$/, "")}`);
+      expect(tracked.split("\n").some((file) => file.startsWith(`src-tauri/${folder}`)), folder).toBe(true);
     }
   });
 
