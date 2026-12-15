@@ -64,11 +64,27 @@ function dureRuntime(environment) {
   return path.join(stableRoot(environment), "current", "bin", "node");
 }
 
+/** Whether every directory above the install root, links resolved, belongs to
+ * this user or to root and is writable by no one else unless it is sticky
+ * (as /tmp is): a user who could rename a parent could swap the runtime. */
+function trustedAncestors(root) {
+  const uid = process.getuid();
+  let directory = path.dirname(fs.realpathSync(root));
+  for (;;) {
+    const stat = fs.statSync(directory);
+    if (!stat.isDirectory() || (stat.uid !== uid && stat.uid !== 0)) return false;
+    if ((stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0) return false;
+    const parent = path.dirname(directory);
+    if (parent === directory) return true;
+    directory = parent;
+  }
+}
+
 /** Whether the runtime is laid out as the CLI's installer keeps it, and no
  * other user could have changed any step to it: the root, `versions`, the
  * version `current` names, its `bin` and `node` are this user's, none of them
- * writable by others, and `current` is a link to a version directly inside
- * `versions`. */
+ * writable by others, every directory above the root is trusted, and
+ * `current` is a link to a version directly inside `versions`. */
 function usableRuntime(environment) {
   const uid = process.getuid();
   const own = (stat, directory) => stat.uid === uid && (stat.mode & 0o022) === 0 &&
@@ -78,7 +94,7 @@ function usableRuntime(environment) {
     const versions = path.join(root, "versions");
     const current = path.join(root, "current");
     const link = fs.lstatSync(current);
-    if (!own(fs.lstatSync(root), true) || !own(fs.lstatSync(versions), true)
+    if (!own(fs.lstatSync(root), true) || !trustedAncestors(root) || !own(fs.lstatSync(versions), true)
       || !link.isSymbolicLink() || link.uid !== uid) return false;
     const target = fs.realpathSync(current);
     if (path.dirname(target) !== fs.realpathSync(versions)) return false;

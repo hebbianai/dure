@@ -480,6 +480,9 @@ test("a runtime another user could have changed, or one outside the CLI's layout
       fs.renameSync(root, `${root}-real`);
       fs.symlinkSync(`${root}-real`, root);
     },
+    // A parent another user could write to could swap the whole install.
+    "~/.local/share is writable by others": (root) => fs.chmodSync(path.dirname(root), 0o777),
+    "~/.local is writable by the group": (root) => fs.chmodSync(path.dirname(path.dirname(root)), 0o775),
   };
   for (const [label, tamper] of Object.entries(tamperings)) {
     const { home, control } = scratch(t, "dure-agy-runtime-tampered-");
@@ -488,6 +491,13 @@ test("a runtime another user could have changed, or one outside the CLI's layout
     assert.equal(server, false, label);
     assert.deepEqual(fs.readdirSync(path.join(home, ".gemini/config/plugins")), ["dure-lifecycle-v2"], label);
   }
+});
+
+test("a sticky shared parent, as /tmp is, still lets the runtime in", (t) => {
+  const { home, control } = scratch(t, "dure-agy-runtime-sticky-");
+  fs.chmodSync(path.join(home, ".local/share"), 0o1777);
+  const { server } = prepareAntigravityPlugin(control, { HOME: home });
+  assert.equal(server, true);
 });
 
 test("a server plugin that can't be set up leaves the hooks in, without an inbox", (t) => {
