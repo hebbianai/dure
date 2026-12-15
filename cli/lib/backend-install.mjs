@@ -55,8 +55,8 @@ import {
 // One computer at a time: the host holds a lock while it installs. A release
 // older than the one installed or running there is refused.
 //
-// `dure backend install --check` makes the same refusals without changing the
-// host or downloading the package: it reads the host and the package's first
+// `dure backend check` makes the same refusals without changing the host or
+// downloading the package: it reads the host and the package's first
 // bytes, and says how much room the install needs there and how much is free.
 
 const API_VERSION = "dure.backend-install/v1";

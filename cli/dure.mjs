@@ -507,7 +507,7 @@ async function cmdBackend(subcommand, opts) {
   }
   if (!hasCommand(BACKEND_COMMANDS, subcommand)) fail(unknownCommand(BACKEND_COMMANDS, subcommand));
   const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
-  const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
   if (Object.hasOwn(setup, subcommand)) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     const { backendReconcileRequest, runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");

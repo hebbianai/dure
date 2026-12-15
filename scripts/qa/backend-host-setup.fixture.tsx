@@ -86,13 +86,14 @@ function catalogEntry(profileId: string, hostOf: SshHostConfig, address = hostOf
 
 /** The confirmation's check, as each scene has it answer. */
 const CHECKS: Record<string, unknown> = {
-	"confirm-ready": { neededBytes: 1_060_481_024, freeBytes: 137_763_823_616, refusal: null },
+	// About 584 MiB: twice v0.2.131's backend payload and 64 MiB, #2268's rule.
+	"confirm-ready": { neededBytes: 612_368_384, freeBytes: 137_763_823_616, refusal: null },
 	"confirm-refused": {
-		neededBytes: 1_060_481_024,
+		neededBytes: 612_368_384,
 		freeBytes: 412_090_368,
 		refusal: {
 			code: "backend_install_disk_insufficient",
-			message: "that host does not have room for this release: the host's home has 393 MB free; installing needs 1012 MB",
+			message: "that host does not have room for this release: the host's home has 393 MB free; installing needs 584 MB",
 		},
 	},
 };
