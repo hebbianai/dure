@@ -96,8 +96,8 @@ pub use managed_broker::{
 pub use route::{
     ConnectCommand, Destination, HostKey, JumpHost, KnownHost, OnFile, OpenSsh, OtherHostKey,
     Place, PrintedConfig, ProxyStream, RejectedKey, RejectedKeyReport, RouteProcess, SavedHost,
-    ShownKey, SshRoute, Untrusted, filed_in, keys_of_one_machine, report_rejected_keys_to,
-    superseded_in_dure, trusted_fingerprints, trusted_keys, types_of,
+    ShownKey, SshRoute, Untrusted, filed_in, forget_known_host_lookups, keys_of_one_machine,
+    report_rejected_keys_to, superseded_in_dure, trusted_fingerprints, trusted_keys, types_of,
 };
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,

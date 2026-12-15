@@ -138,6 +138,11 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
                             "existing conversation prompt cannot wait before admission",
                         ));
                     }
+                    if value.hold_until_admitted {
+                        return Err(ProtocolError::InvalidRecord(
+                            "existing conversation prompt cannot be held for its start",
+                        ));
+                    }
                     validate_text(
                         &target.expected_provider_id,
                         1,

@@ -740,23 +740,15 @@ where
         Ok(held(&intent, InputState::Queued))
     }
 
-    /// Gives Dure's own input that waits in the queue new text, in its place,
-    /// and returns where it stands: still queued, or taken or withdrawn
-    /// before, when it keeps the text it had.
-    pub(crate) async fn revise_queued(
+    /// Tells the conversation's readers that Dure's notice that waits in its
+    /// queue says something new.
+    pub(crate) async fn announce_queue_change(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,
-        client_message_id: &dure_app::AgentClientMessageIdV1,
-        input: &str,
-    ) -> Result<InputState, AgentConversationApiErrorV1>
-    where
-        S: dure_app::AgentQueuedTurnStore,
-    {
-        let receipt = self
-            .service
-            .revise_queued_turn(interaction_session_id, client_message_id, input)
-            .await?;
-        Ok(InputState::of_queued(receipt.state))
+    ) {
+        self.service
+            .announce_queue_change(interaction_session_id)
+            .await;
     }
 
     async fn intent_state(

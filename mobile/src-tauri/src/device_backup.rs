@@ -7,8 +7,8 @@
 //!   holds). At every start: the configuration folder (in the App Group,
 //!   [`crate::shared_config`], or the app's own) and the WebView's storage
 //!   (`Library/WebKit`); the configuration folder again after a device reset
-//!   made it anew; and the push key's folder whenever a key is made there
-//!   ([`crate::push_key`]).
+//!   made it anew; and the push key's folder before anything is written
+//!   there ([`crate::push_key`]).
 //! - **Android:** the manifest's rules leave every domain out of cloud backup
 //!   and of a move to another phone (`res/xml/data_extraction_rules.xml`, and
 //!   `res/xml/backup_rules.xml` for Android 11 and older). Nothing runs here.

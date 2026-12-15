@@ -154,6 +154,25 @@ describe("Hmux input receipt parsing", () => {
 		},
 	);
 
+	it("parses a prompt the Host holds for the agent's start", () => {
+		const held = { terminalEpoch: "terminal-1", recordId: "9", held: true };
+		expect(parseHmuxInitialAgentPromptReceipt(held, "terminal-1")).toEqual(
+			held,
+		);
+	});
+
+	it.each([
+		{ held: false },
+		{ held: true, inputBaselineOutputSequence: "0" },
+		{ held: true, initialAgentRuntimeRevision: "3" },
+		{ held: true, terminalEpoch: "terminal-2" },
+	])("rejects a held prompt receipt that also claims a write", (patch) => {
+		const receipt = { terminalEpoch: "terminal-1", recordId: "9", ...patch };
+		expect(() =>
+			parseHmuxInitialAgentPromptReceipt(receipt, "terminal-1"),
+		).toThrow("hmux_initial_agent_prompt_receipt_invalid");
+	});
+
 	it.each([
 		{ terminalEpoch: "terminal-2" },
 		{ recordId: "0" },

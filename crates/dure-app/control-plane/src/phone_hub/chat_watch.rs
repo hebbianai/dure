@@ -18,7 +18,7 @@ use std::time::Duration;
 use dure_app::{AgentIdV1, AgentInteractionSessionIdV1, AgentTimelineEpochV1};
 use dure_app_sqlite::{AgentTimelineRowKey, SqliteDomainStore};
 use dure_phone_hub::attention::{Episode, EpisodeKind, Heard, Reading};
-use hmux_session_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
+use hmux_session_protocol::{AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle};
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 
@@ -203,6 +203,12 @@ pub(super) fn reading(activity: &AgentActivityV1) -> (Reading, Conversation) {
         attention_id: activity.attention_id.clone(),
         startup_gate: None,
         turn_completed_count: activity.turn_completed_sequence.parse().unwrap_or(0),
+        activity: match activity.activity {
+            "working" => AgentRuntimeActivity::Working,
+            _ => AgentRuntimeActivity::Waiting,
+        },
+        input_reason: None,
+        held_prompts: None,
     };
     (reading, conversation)
 }

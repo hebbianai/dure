@@ -18,11 +18,13 @@ pub(crate) use crate::structured_upstream::{
     IngressPermissions, StructuredUpstream, decode_upstream,
 };
 
+use std::sync::Arc;
+
 use super::super::{Result, ServerState, lock};
 use super::TerminalSurfaceProposalError;
 
 pub(crate) fn apply_input(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     client_id: u64,
     record_id: u64,
     record: &TerminalStateRecord,
@@ -98,7 +100,8 @@ pub(crate) fn apply_input(
         .as_ref()
         .and_then(ControllerInputEffect::from_non_resize_structured)
         .ok_or("structured PTY input lost its non-resize semantic effect")?;
-    let application = apply_pty_input(
+    let held_admission = admission.held_prompt_key().map(|_| admission.clone());
+    let mut application = apply_pty_input(
         state,
         PtyInput::Structured(intent),
         input_effect,
@@ -109,6 +112,16 @@ pub(crate) fn apply_input(
             record_id,
         }),
     )?;
+    if application.hold_started {
+        let admission = held_admission.ok_or("a held prompt lost its admission")?;
+        if crate::held_fresh_prompt::start_writer(state, intent.clone(), input_effect, &admission)
+            .is_err()
+        {
+            application.outcome = InputTransactionOutcome::NotWritten(
+                OperationReceiptReason::AgentRuntimeChanged,
+            );
+        }
+    }
     let receipt = match application.outcome {
         InputTransactionOutcome::Written => input_receipt::written(
             record_id,
@@ -334,6 +347,7 @@ mod tests {
                     intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
                         utf8: b"continue".to_vec(),
                         admission_wait_ms: 0,
+                        hold_until_admitted: false,
                         target,
                     })),
                 })),

@@ -20,11 +20,11 @@ use dure_app::{
     WorkflowSessionLaunchFutureV1, WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
 };
 use hmux_client::{
-    LocalSessionCatalog, LocalSessionObserver, ManagedCreateAdvanceResolution,
-    ManagedCreateFailureDisposition, ManagedSessionCreator, ObserverAttachOptions, ObserverEvent,
-    PresentationCheckpointPredecessor, ProviderConversationIdentitySeed, ProviderStateEnvironment,
-    SessionClass, SessionDescriptor, SessionFence, SessionLifecycle, SessionSelector,
-    TerminalSurfaceAttachment,
+    FreshAgentPromptDelivery, LocalSessionCatalog, LocalSessionObserver,
+    ManagedCreateAdvanceResolution, ManagedCreateFailureDisposition, ManagedSessionCreator,
+    ObserverAttachOptions, ObserverEvent, PresentationCheckpointPredecessor,
+    ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionClass, SessionDescriptor,
+    SessionFence, SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
 };
 
 #[cfg(test)]
@@ -89,8 +89,8 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
 pub(crate) type StartupGateReportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
-/// What the Host's agent state says about a prompt the launch command handed
-/// the provider.
+/// What the Host's agent state says about the provider's first prompt, whether
+/// the launch command carried it or the Host typed it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LaunchPromptObservation {
     /// The provider started a turn: it took the prompt up.
@@ -786,7 +786,6 @@ mod permission_tests {
             "--settings".into(),
             r#"{"hooks":{"SessionStart":[]}}"#.into(),
         ];
-        request.initial_prompt = Some("keep this prompt".into());
         request.provider_resume = WorkflowSessionResumePlanV1::from_arguments(
             Some(vec![
                 "--settings".into(),
@@ -806,7 +805,8 @@ mod permission_tests {
         assert!(memory.is_dir());
         assert!(!memory.starts_with(&profile));
         assert_eq!(settings["hooks"]["SessionStart"], serde_json::json!([]));
-        assert_eq!(managed.command().last().unwrap(), "keep this prompt");
+        // Claude's brief is typed once it is ready, never carried here (#865).
+        assert_eq!(managed.command().len(), 3);
         assert_eq!(managed.provider_state_environment(), &environment);
         let recipe = ManagedRehostSourceRecipe::from_create_request(&managed)
             .unwrap()
@@ -1341,17 +1341,31 @@ fn deliver_agent_prompt(
     let mut surface = TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence)
         .map_err(|error| prompt_failure(error.code(), false))?;
     let delivery = match &request.intent {
+        // A brief whose agent is not ready within the wait stays with the
+        // Host, which types it once the agent can take it; it is never sent
+        // again, so it reads as a write that may have happened.
         WorkflowPromptDeliveryIntentV1::FreshAgent => match agent_providers
             .prompt_target(&request.session.provider_id, None)
             .unwrap_or_default()
         {
-            AgentProviderPromptTargetV1::ProviderEvent => surface
-                .send_fresh_agent_prompt_confirmed(
+            AgentProviderPromptTargetV1::ProviderEvent => {
+                let delivered = surface.send_or_hold_fresh_agent_prompt_confirmed(
                     request.handoff.clone(),
                     PROMPT_DELIVERY_TIMEOUT,
-                ),
-            AgentProviderPromptTargetV1::ProcessObserved
-            | AgentProviderPromptTargetV1::LaunchArgument => surface
+                );
+                let _ = surface.detach();
+                return match delivered {
+                    Ok(FreshAgentPromptDelivery::Written(receipt)) => Ok(prompt_evidence(&receipt)),
+                    Ok(FreshAgentPromptDelivery::Held(_)) => {
+                        Err(prompt_failure(WORKFLOW_PROMPT_HELD_FOR_START, true))
+                    }
+                    Err(error) => Err(prompt_failure(
+                        error.code(),
+                        error.delivery_state() != "not_written",
+                    )),
+                };
+            }
+            AgentProviderPromptTargetV1::LaunchArgument => surface
                 .send_process_observed_fresh_agent_prompt_confirmed(
                     request.handoff.clone(),
                     PROMPT_DELIVERY_TIMEOUT,
@@ -1385,18 +1399,27 @@ fn deliver_agent_prompt(
     };
     let result = delivery
         .map_err(|error| prompt_failure(error.code(), error.delivery_state() != "not_written"))
-        .map(|receipt| {
-            WorkflowPromptDeliveryEvidenceV1::agent_prompt(
-                receipt.terminal_epoch(),
-                receipt.input().in_reply_to_record_id.to_string(),
-                receipt.input_baseline_output_sequence().to_string(),
-                receipt
-                    .admitted_agent_runtime_revision()
-                    .map(|revision| revision.to_string()),
-            )
-        });
+        .map(|receipt| prompt_evidence(&receipt));
     let _ = surface.detach();
     result
+}
+
+/// The failure code of a fresh brief the Host holds for the agent's start:
+/// nothing is written yet, the Host writes it once the agent can take it, and
+/// it must not be sent again.
+pub(crate) const WORKFLOW_PROMPT_HELD_FOR_START: &str = "workflow_prompt_held_for_start";
+
+fn prompt_evidence(
+    receipt: &hmux_client::TerminalAgentPromptReceipt,
+) -> WorkflowPromptDeliveryEvidenceV1 {
+    WorkflowPromptDeliveryEvidenceV1::agent_prompt(
+        receipt.terminal_epoch(),
+        receipt.input().in_reply_to_record_id.to_string(),
+        receipt.input_baseline_output_sequence().to_string(),
+        receipt
+            .admitted_agent_runtime_revision()
+            .map(|revision| revision.to_string()),
+    )
 }
 
 /// The Host's form of the distinct messages a wake counted behind the

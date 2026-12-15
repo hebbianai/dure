@@ -7,6 +7,7 @@ mod dialog_answer;
 mod dismissed_prompt;
 mod draft_resolution;
 mod emptied_line;
+mod held_brief;
 mod held_prompts;
 mod input_while_working;
 mod interrupt_request;

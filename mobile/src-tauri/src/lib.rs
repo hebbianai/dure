@@ -37,6 +37,7 @@ mod hub_transport;
 pub mod hub_watch;
 pub mod identity_store;
 pub mod install_source;
+mod key_slot;
 pub mod layout_store;
 mod networks;
 mod offline_pairing;
@@ -240,7 +241,8 @@ fn store_path(app: &AppHandle) -> Result<PathBuf, CommandError> {
 
 /// This install's push key folder ([`push_key::root_for`]): in the app's own
 /// sandbox, outside the configuration directory that may move into the App
-/// Group, so the notification service extension never holds the key.
+/// Group, so the notification service extension never holds the key's epoch,
+/// or the key itself where the platform has no credential store.
 fn push_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
     let error = |message: String| CommandError {
         code: "push_root_unavailable".to_string(),
@@ -3347,6 +3349,11 @@ pub fn run() {
                 }
                 if let Err(error) = identity_store::move_keys(&identities_dir(&root)) {
                     eprintln!("SSH keys stay in their files for now: {error}");
+                }
+            }
+            if let Ok(push) = push_root(app.handle()) {
+                if let Err(error) = push_key::move_key(&push) {
+                    eprintln!("This phone's alert key stays in its file for now: {error}");
                 }
             }
             Ok(())

@@ -1736,6 +1736,7 @@ fn agent_prompt_encoding_is_one_mode_aware_body_plus_submit_payload() {
                 intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
                     utf8: b"ship it".to_vec(),
                     admission_wait_ms: 0,
+                    hold_until_admitted: false,
                     target: Some(agent_prompt_input_intent::Target::FreshAgent(
                         FreshAgentPromptTarget {},
                     )),

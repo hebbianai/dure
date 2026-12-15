@@ -626,12 +626,18 @@ export interface HmuxInitialAgentPromptRequest {
 
 /** Proof of one Host-admitted fresh-agent prompt write. Numeric protocol
  * counters remain decimal strings across the IPC boundary. */
-export interface HmuxInitialAgentPromptReceipt {
-	terminalEpoch: string;
-	recordId: string;
-	inputBaselineOutputSequence: string;
-	initialAgentRuntimeRevision?: string;
-}
+/** The Host's proof of a fresh agent's first prompt: written to its PTY, or
+ * held because the agent was not ready within the wait. A held prompt is
+ * typed by the Host once the agent can take it, and must not be sent again. */
+export type HmuxInitialAgentPromptReceipt =
+	| {
+			terminalEpoch: string;
+			recordId: string;
+			inputBaselineOutputSequence: string;
+			initialAgentRuntimeRevision?: string;
+			held?: undefined;
+	  }
+	| { terminalEpoch: string; recordId: string; held: true };
 
 export interface ExecResult {
 	stdout: string;
