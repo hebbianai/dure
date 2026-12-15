@@ -1525,6 +1525,7 @@ version = "0.1.0"
 dependencies = [
  "agent-orchestration",
  "dure-app",
+ "log",
  "serde",
  "serde_json",
  "sha2 0.10.9",
