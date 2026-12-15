@@ -30,8 +30,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentSpawnParentV1,
-    AgentSpawnPreviewRequestV1, AgentTimelinePageV1, ChildResultNotifyV1, OperationIdV1,
+    AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentSpawnParentClientV1,
+    AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentTimelinePageV1,
+    CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1, ChildResultNotifyV1, ClientOutboxChildOutcomeV1,
+    ClientOutboxContentV1, ClientOutboxSenderV1, OperationIdV1, client_outbox_child_response,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -51,7 +53,7 @@ use crate::agent_final_response::{
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
-use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
+use crate::run_links::{ChildRuntime, RunParent, child_runtime, terminal_exited};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 const TICK: Duration = Duration::from_secs(5);
@@ -142,7 +144,7 @@ impl ChildResultDeliveries {
 struct LinkedChild {
     agent_id: AgentIdV1,
     name: String,
-    parent: ChildParent,
+    parent: RunParent,
     /// The marker of the last outcome the parent received.
     delivered: Option<String>,
     /// The marker of the last finished turn the parent received, which a
@@ -304,6 +306,20 @@ impl ChildOutcome {
         }
     }
 
+    /// The outcome as a computer's agent hears it through the client outbox.
+    fn on_the_wire(self) -> ClientOutboxChildOutcomeV1 {
+        match self {
+            Self::TurnCompleted => ClientOutboxChildOutcomeV1::TurnCompleted,
+            Self::InputRequired => ClientOutboxChildOutcomeV1::InputRequired,
+            Self::DialogOpen => ClientOutboxChildOutcomeV1::DialogOpen,
+            Self::HeldPrompts => ClientOutboxChildOutcomeV1::HeldPrompts,
+            Self::ApprovalRequired => ClientOutboxChildOutcomeV1::ApprovalRequired,
+            Self::Error => ClientOutboxChildOutcomeV1::Error,
+            Self::Exited | Self::SessionEnded => ClientOutboxChildOutcomeV1::Exited,
+            Self::Stopped => ClientOutboxChildOutcomeV1::Stopped,
+        }
+    }
+
     fn code(self) -> &'static str {
         match self {
             Self::TurnCompleted => "turn_completed",
@@ -351,45 +367,90 @@ async fn deliver_outcome(
     if !observed.outcome.reported_under(notify) {
         return Ok(());
     }
-    let Some(inbox) = AgentInbox::of(state, &child.parent).await? else {
+    if !tell(state, operation_id, child, &observed).await? {
         // The parent is gone; no later outcome can reach it.
         child.finished = true;
         return Ok(());
-    };
-    let final_response = match &observed.result {
-        Some(source) => source.read(state).await,
-        None => None,
-    };
-    let (title, description_markdown) = result_message(
-        &child.name,
-        &child.agent_id,
-        operation_id,
-        observed.outcome,
-        observed.interface,
-        final_response.as_deref(),
-    );
-    let ids = InboxMessageIds {
-        interaction_id: interaction_id(operation_id, &child.parent, &observed.marker),
-        input_id: input_id(operation_id, &child.parent, &observed.marker),
-    };
-    inbox
-        .deliver(
-            state,
-            InboxMessage {
-                ids,
-                title,
-                markdown: description_markdown,
-                from: None,
-                hearing: Hearing::NextStep,
-            },
-        )
-        .await?;
+    }
     if observed.outcome == ChildOutcome::TurnCompleted {
         child.heard_turn = Some(observed.marker.clone());
     }
     child.delivered = Some(observed.marker);
     child.finished = observed.outcome.ends_run();
     Ok(())
+}
+
+/// Tells the child's parent what it did: a parent here in its inbox, an
+/// agent of a computer through the client outbox. `false` when the parent
+/// here is gone.
+async fn tell(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    child: &LinkedChild,
+    observed: &ObservedOutcome,
+) -> Result<bool, BackendDispatchError> {
+    let answer = async {
+        match &observed.result {
+            Some(source) => source.read(state).await,
+            None => None,
+        }
+    };
+    match &child.parent {
+        RunParent::Here(parent) => {
+            let Some(inbox) = AgentInbox::of(state, parent).await? else {
+                return Ok(false);
+            };
+            let final_response = answer.await;
+            let (title, description_markdown) = result_message(
+                &child.name,
+                &child.agent_id,
+                operation_id,
+                observed.outcome,
+                observed.interface,
+                final_response.as_deref(),
+            );
+            let ids = InboxMessageIds {
+                interaction_id: interaction_id(operation_id, parent, &observed.marker),
+                input_id: input_id(operation_id, parent, &observed.marker),
+            };
+            inbox
+                .deliver(
+                    state,
+                    InboxMessage {
+                        ids,
+                        title,
+                        markdown: description_markdown,
+                        from: None,
+                        hearing: Hearing::NextStep,
+                    },
+                )
+                .await?;
+        }
+        // The computer writes every word its agent reads; the child sends
+        // only what it did and the start of its answer.
+        RunParent::Client(parent) => {
+            let response = answer.await.and_then(|answer| {
+                let (paragraph, _) = first_paragraph(
+                    &answer,
+                    CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1 - '…'.len_utf8(),
+                );
+                client_outbox_child_response(&paragraph)
+            });
+            crate::client_outbox::leave_child_result(
+                state,
+                &client_entry_id(operation_id, parent, &observed.marker),
+                parent,
+                &ClientOutboxSenderV1::of(child.agent_id.clone(), &child.name),
+                &ClientOutboxContentV1::ChildResult {
+                    operation_id: operation_id.clone(),
+                    outcome: observed.outcome.on_the_wire(),
+                    response,
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(true)
 }
 
 async fn observe_child(
@@ -733,6 +794,28 @@ pub(crate) fn input_id(operation_id: &OperationIdV1, parent: &ChildParent, marke
     )
 }
 
+/// One client-outbox entry per outcome and parent on a computer: the same
+/// outcome always maps to the same ID, so a restarted backend that sees it
+/// again doesn't leave it twice. 32 hex digits, as an entry ID is.
+pub(crate) fn client_entry_id(
+    operation_id: &OperationIdV1,
+    parent: &AgentSpawnParentClientV1,
+    marker: &str,
+) -> String {
+    let mut hash = Sha256::new();
+    for part in [
+        "client-outbox.child-result",
+        operation_id.as_str(),
+        parent.client_id.as_str(),
+        parent.agent_id.as_str(),
+        marker,
+    ] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    short_hex(&hash.finalize())
+}
+
 fn outcome_digest(operation_id: &OperationIdV1, parent: &ChildParent, marker: &str) -> String {
     let mut hash = Sha256::new();
     let mut part = |value: &str| {
@@ -809,7 +892,7 @@ pub(crate) fn result_message(
             }
         }
         let summary;
-        (summary, more) = first_paragraph(response);
+        (summary, more) = first_paragraph(response, SUMMARY_BYTES);
         body.push_str(if more {
             "\nFinal response, first paragraph:\n\n"
         } else {
@@ -864,7 +947,7 @@ pub(crate) fn result_message(
 
 /// The answer's first paragraph, cut to [`SUMMARY_BYTES`], and whether any
 /// of the answer was left out.
-fn first_paragraph(response: &str) -> (String, bool) {
+fn first_paragraph(response: &str, bytes: usize) -> (String, bool) {
     let mut end = response.len();
     let mut offset = 0;
     for line in response.split_inclusive('\n') {
@@ -875,7 +958,7 @@ fn first_paragraph(response: &str) -> (String, bool) {
         offset += line.len();
     }
     let paragraph = response[..end].trim_end();
-    let (shown, cut_short) = cut(paragraph, SUMMARY_BYTES);
+    let (shown, cut_short) = cut(paragraph, bytes);
     let mut summary = shown.trim_end().to_owned();
     if cut_short {
         summary.push('…');
@@ -1557,15 +1640,21 @@ mod tests {
     #[test]
     fn a_long_first_paragraph_is_cut_on_a_character_boundary() {
         // The cut falls inside the last two-byte character, so it ends before it.
-        let (summary, more) = first_paragraph(&format!("x{}", "é".repeat(SUMMARY_BYTES / 2)));
+        let (summary, more) = first_paragraph(
+            &format!("x{}", "é".repeat(SUMMARY_BYTES / 2)),
+            SUMMARY_BYTES,
+        );
         assert!(more);
         assert_eq!(summary, format!("x{}…", "é".repeat(SUMMARY_BYTES / 2 - 1)));
         // A paragraph ends at the first blank line, even one with spaces.
         assert_eq!(
-            first_paragraph("One\ntwo\n  \nthree"),
+            first_paragraph("One\ntwo\n  \nthree", SUMMARY_BYTES),
             ("One\ntwo".to_owned(), true)
         );
-        assert_eq!(first_paragraph("One\ntwo"), ("One\ntwo".to_owned(), false));
+        assert_eq!(
+            first_paragraph("One\ntwo", SUMMARY_BYTES),
+            ("One\ntwo".to_owned(), false)
+        );
         let agent = AgentIdV1::new("agent-1").unwrap();
         let operation = OperationIdV1::new("operation-1").unwrap();
         let (_, body) = result_message(
@@ -1609,10 +1698,10 @@ mod tests {
         let child = |id: &str| LinkedChild {
             agent_id: AgentIdV1::new(format!("agent-{id}")).unwrap(),
             name: id.into(),
-            parent: ChildParent::Session(AgentSpawnParentV1 {
+            parent: RunParent::Here(ChildParent::Session(AgentSpawnParentV1 {
                 session_id: "parent-session".into(),
                 workspace_id: "parent-workspace".into(),
-            }),
+            })),
             delivered: None,
             heard_turn: None,
             failures: 0,

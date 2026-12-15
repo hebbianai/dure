@@ -634,7 +634,7 @@ async fn a_consent_written_into_the_store_never_holds() {
         }
         state
             .store
-            .replace_client_link_consents(&written)
+            .replace_client_link_consents(&written, &[])
             .await
             .unwrap();
         assert!(!holds(&state, &forged.profile_id).await, "{forged:?}");
@@ -660,7 +660,7 @@ async fn a_consent_saved_from_before_a_change_never_holds_again() {
     assert!(holds(&state, "remote-b").await);
     state
         .store
-        .replace_client_link_consents(&before)
+        .replace_client_link_consents(&before, &[])
         .await
         .unwrap();
     assert!(!holds(&state, "remote-a").await);
@@ -679,7 +679,7 @@ async fn a_consent_saved_from_before_a_change_never_holds_again() {
     assert_eq!(removed["removed"], true);
     state
         .store
-        .replace_client_link_consents(&kept)
+        .replace_client_link_consents(&kept, &[])
         .await
         .unwrap();
     assert!(!holds(&state, "remote-a").await);
@@ -758,7 +758,7 @@ async fn a_consent_withdrawn_without_its_key_never_comes_back() {
     std::fs::write(&key, &kept).unwrap();
     state
         .store
-        .replace_client_link_consents(&saved)
+        .replace_client_link_consents(&saved, &[])
         .await
         .unwrap();
     assert_eq!(listed(&state).await["keyUsable"], false);
@@ -776,7 +776,7 @@ async fn a_consent_withdrawn_without_its_key_never_comes_back() {
     assert!(!holds(&state, "remote-a").await);
     state
         .store
-        .replace_client_link_consents(&saved)
+        .replace_client_link_consents(&saved, &[])
         .await
         .unwrap();
     assert!(!holds(&state, "remote-a").await);
@@ -825,7 +825,7 @@ async fn consents_lost_after_the_key_changed_are_said_lost() {
     pool.close().await;
     state
         .store
-        .replace_client_link_consents(&saved)
+        .replace_client_link_consents(&saved, &[])
         .await
         .unwrap();
     assert!(!holds(&state, "remote-a").await);
@@ -898,6 +898,11 @@ enum Remote {
     /// named `chat-coordinator` (its Agent ID), one for an agent that isn't
     /// here, and one this computer can't read; after them the remote waits.
     Carrying,
+    /// Three child results wait at sequences 1 to 3, from `agent-child-1`
+    /// for the Agent ID `chat-coordinator`: a finished turn and then the
+    /// exit of Run `operation-child-1`, and a finished turn of a Run this
+    /// computer never started; after them the remote waits.
+    Reporting,
 }
 
 /// The entry ID of the `n`th entry the carrying remote hands out.
@@ -918,6 +923,8 @@ struct RemoteLog {
     settled: Vec<(String, dure_app::ClientOutboxOutcomeV1)>,
     /// The next report fails, as a connection that drops does.
     fail_next_settle: bool,
+    /// The kinds each read accepted.
+    accepts: Vec<Vec<String>>,
 }
 
 struct FakeRemotes {
@@ -987,6 +994,11 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 .unwrap()
                 .reads
                 .push((self.profile_id.clone(), request.after_sequence));
+            self.log
+                .lock()
+                .unwrap()
+                .accepts
+                .push(request.accepts.clone());
             let mut cut_short = CutShort(Arc::clone(&self.log), false);
             let page = |entries: usize, next_sequence| dure_app::ClientOutboxPageV1 {
                 schema_version: 1,
@@ -1050,7 +1062,35 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                         more: false,
                     }
                 }
-                Remote::Carrying | Remote::Flooding => {
+                Remote::Reporting if request.after_sequence < 3 => {
+                    let result = |n: u64, operation: &str, outcome: &str| {
+                        json!({
+                            "schemaVersion": 1,
+                            "entryId": carried(n),
+                            "sequence": n,
+                            "clientId": request.client.client_id,
+                            "recipient": { "agentId": "chat-coordinator" },
+                            "sender": { "agentId": "agent-child-1", "name": "fix-12" },
+                            "content": {
+                                "kind": "child_result", "operationId": operation, "outcome": outcome
+                            },
+                            "createdAtMs": 1,
+                            "expiresAtMs": i64::MAX,
+                        })
+                    };
+                    dure_app::ClientOutboxPageV1 {
+                        schema_version: 1,
+                        epoch: "e".repeat(32),
+                        entries: vec![
+                            result(1, "operation-child-1", "turn_completed"),
+                            result(2, "operation-child-1", "exited"),
+                            result(3, "operation-never-started", "turn_completed"),
+                        ],
+                        next_sequence: 3,
+                        more: false,
+                    }
+                }
+                Remote::Carrying | Remote::Flooding | Remote::Reporting => {
                     tokio::time::sleep(Duration::from_millis(request.wait_ms)).await;
                     page(0, request.after_sequence)
                 }
@@ -1467,6 +1507,53 @@ async fn one_agent_holds_no_more_than_its_share() {
         ]
     );
     assert_eq!(state.client_links.state("remote-a").unwrap().held, 16);
+    keeper.abort();
+}
+
+/// A link reads children's results too: of a Run it recorded, only the
+/// latest held result is given, to the Run's parent, and the older one is
+/// reported as not delivered; a result of a Run this computer never started
+/// is reported as not delivered.
+#[tokio::test]
+async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
+    let (_root, state, log) = linked(Remote::Reporting).await;
+    let (chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    link_request(
+        &state,
+        "client_link.introduce",
+        json!({
+            "schemaVersion": 1,
+            "profileId": "remote-a",
+            "agent": { "agentId": chat.binding.agent_id },
+            "run": { "operationId": "operation-child-1", "agentId": "agent-child-1" },
+        }),
+    )
+    .await
+    .unwrap();
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| log.lock().unwrap().settled.len() == 3).await;
+    let mut settled = log.lock().unwrap().settled.clone();
+    settled.sort_by(|one, other| one.0.cmp(&other.0));
+    assert_eq!(
+        settled,
+        vec![
+            (carried(1), dure_app::ClientOutboxOutcomeV1::NotDelivered),
+            (carried(2), dure_app::ClientOutboxOutcomeV1::Delivered),
+            (carried(3), dure_app::ClientOutboxOutcomeV1::NotDelivered),
+        ]
+    );
+    assert!(
+        log.lock().unwrap().accepts[0]
+            .iter()
+            .any(|kind| kind == "child_result")
+    );
+    let queued = state
+        .store
+        .read_queued_agent_turns(&chat.binding.interaction_session_id, 0)
+        .await
+        .unwrap()
+        .inputs;
+    assert_eq!(queued.len(), 1);
     keeper.abort();
 }
 

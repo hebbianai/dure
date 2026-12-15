@@ -84,7 +84,7 @@ pub(crate) use introduce::{CLIENT, INTRODUCE};
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
 #[cfg(test)]
-pub(crate) use message::{EntryKey, frame, sender_label};
+pub(crate) use message::{EntryKey, Kind, frame, sender_label};
 
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
@@ -797,11 +797,16 @@ async fn change_consents(
         .await
         .map_err(|_| Changed::KeyUnavailable)?;
     let retired = keys.is_retired();
-    let mut consents = match stored.filter(|_| !retired) {
-        Some(key) => store
-            .client_link_consents()
-            .await
-            .map_err(|error| Changed::Failed(WIRE.store_error(error)))?
+    let rows = store
+        .client_link_consents()
+        .await
+        .map_err(|error| Changed::Failed(WIRE.store_error(error)))?;
+    let rows_for: Vec<String> = rows
+        .iter()
+        .map(|consent| consent.profile_id.clone())
+        .collect();
+    let mut consents: Vec<ClientLinkConsentV1> = match stored.filter(|_| !retired) {
+        Some(key) => rows
             .into_iter()
             .filter(|consent| sealed_under(&key, consent))
             .collect(),
@@ -815,7 +820,23 @@ async fn change_consents(
                 .any(|profile| profile.id == consent.profile_id)
         });
     }
+    let held: Vec<String> = consents
+        .iter()
+        .map(|consent| consent.profile_id.clone())
+        .collect();
     change(&mut consents);
+    // Every profile whose row stops standing for a consent that held, by
+    // this change or before it, has its recorded Runs forgotten with it: a
+    // consent given again starts from none.
+    let withdrawn: Vec<String> = rows_for
+        .into_iter()
+        .filter(|profile| {
+            !(held.contains(profile)
+                && consents
+                    .iter()
+                    .any(|consent| &consent.profile_id == profile))
+        })
+        .collect();
     let mut next = [0_u8; consent_key::KEY_BYTES];
     getrandom::fill(&mut next)
         .map_err(|_| Changed::Failed(BackendDispatchError::from("backend_entropy_unavailable")))?;
@@ -835,7 +856,10 @@ async fn change_consents(
     let kept = match swapped {
         Err(SwapError::Untouched) => return Err(Changed::KeyUnavailable),
         Err(SwapError::Gone) => false,
-        Ok(()) => store.replace_client_link_consents(&sealed).await.is_ok(),
+        Ok(()) => store
+            .replace_client_link_consents(&sealed, &withdrawn)
+            .await
+            .is_ok(),
     };
     if !kept {
         // The old key may be gone, or may come back if the swap didn't

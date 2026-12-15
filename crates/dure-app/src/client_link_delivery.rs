@@ -1,17 +1,21 @@
 //! What this computer does with the messages its links read from remote
 //! backends (#1799, slice 3c): the agents it introduced to each backend,
-//! which a consent of the `introduced` scope lets that backend reach, and
+//! which a consent of the `introduced` scope lets that backend reach, the
+//! Runs its agents started there, whose results it accepts (slice 4), and
 //! what became of each entry it read, kept until the remote can no longer
 //! hand that entry out again.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentIdV1, DomainStoreErrorV1};
+use crate::{AgentIdV1, DomainStoreErrorV1, OperationIdV1};
 use dure_app_protocol::valid_backend_profile_id;
 
 /// The most agents one profile has introduced; past it the oldest
 /// introduction is forgotten.
 pub const CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1: u32 = 256;
+
+/// The most Runs one profile has recorded; past it the oldest is forgotten.
+pub const CLIENT_LINK_MAX_RUNS_PER_PROFILE_V1: u32 = 256;
 
 /// The most agents one name finds: a full page means more may share it, and
 /// the name names none of them.
@@ -37,16 +41,37 @@ pub struct ClientLinkIntroductionV1 {
 impl ClientLinkIntroductionV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         profile_id(&self.profile_id)?;
-        if self.backend_id.is_empty()
-            || self.backend_id.len() > 128
-            || !self.backend_id.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-')
-            })
-        {
-            return Err(invalid("backendId", "must be a backend ID"));
-        }
+        backend_id(&self.backend_id)?;
         if self.introduced_at_ms < 0 {
             return Err(invalid("introducedAtMs", "must not be negative"));
+        }
+        Ok(())
+    }
+}
+
+/// A Run an agent of this computer started on the backend a profile
+/// reaches: its operation there, the agent that started it and the child
+/// agent it runs. This computer's CLI records it once that backend started
+/// the Run, never the remote. A child's result is delivered only for a Run
+/// recorded here, only from its child and only to its parent, by Agent ID.
+/// Withdrawing the profile's consent forgets its Runs.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkRunV1 {
+    pub profile_id: String,
+    pub backend_id: String,
+    pub operation_id: OperationIdV1,
+    pub parent_agent_id: AgentIdV1,
+    pub child_agent_id: AgentIdV1,
+    pub recorded_at_ms: i64,
+}
+
+impl ClientLinkRunV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        profile_id(&self.profile_id)?;
+        backend_id(&self.backend_id)?;
+        if self.recorded_at_ms < 0 {
+            return Err(invalid("recordedAtMs", "must not be negative"));
         }
         Ok(())
     }
@@ -92,6 +117,18 @@ impl ClientLinkDeliveryV1 {
         }
         Ok(())
     }
+}
+
+fn backend_id(value: &str) -> Result<(), DomainStoreErrorV1> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+    {
+        return Err(invalid("backendId", "must be a backend ID"));
+    }
+    Ok(())
 }
 
 fn profile_id(value: &str) -> Result<(), DomainStoreErrorV1> {

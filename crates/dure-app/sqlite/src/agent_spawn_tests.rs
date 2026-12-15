@@ -898,7 +898,7 @@ async fn durable_run_catalog_survives_reopen_and_pages_without_client_or_runtime
 }
 
 #[tokio::test]
-async fn runs_are_listed_by_their_recorded_parent_session_or_agent() {
+async fn runs_are_listed_by_their_recorded_parent_session_agent_or_client() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteDomainStore::open(database_path(&root)).await.unwrap();
     let linked = |id: &str| {
@@ -929,11 +929,27 @@ async fn runs_are_listed_by_their_recorded_parent_session_or_agent() {
         });
         create_agent_spawn_plan_v1(draft).unwrap()
     };
+    // An agent of a computer that uses this backend (#1799).
+    let client_linked = |id: &str| {
+        let mut draft = spawn_draft(
+            id,
+            id,
+            false,
+            &format!("agent-{id}"),
+            AgentSpawnWorktreePolicyV1::ProjectRoot,
+        );
+        draft.request.parent_client = Some(dure_app::AgentSpawnParentClientV1 {
+            client_id: "laptop-0123456789abcdef".into(),
+            agent_id: AgentIdV1::new("claude-1").unwrap(),
+        });
+        create_agent_spawn_plan_v1(draft).unwrap()
+    };
     for plan in [
         linked("child-a"),
         spawn_plan("unlinked", "unlinked", false),
         agent_linked("child-ab"),
         linked("child-b"),
+        client_linked("child-c-client"),
     ] {
         for event in successful_events(&plan) {
             store.append_agent_spawn_event(&event).await.unwrap();
@@ -951,7 +967,7 @@ async fn runs_are_listed_by_their_recorded_parent_session_or_agent() {
         .unwrap();
     assert_eq!(
         all.iter().map(OperationIdV1::as_str).collect::<Vec<_>>(),
-        ["child-a", "child-ab", "child-b"]
+        ["child-a", "child-ab", "child-b", "child-c-client"]
     );
     let first = store
         .parent_linked_agent_spawn_operations(None, 1)

@@ -86,7 +86,13 @@ describe("dure run introduces the agent only once the backend started the Run", 
     const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
       requestBackend: spawnBackend(), parent: CLIENT, introduce });
     expect(report.receipt.state).toBe("succeeded");
-    expect(introduce).toHaveBeenCalledWith({ profileId: "remote-a", caller: { agentId: CLIENT.agentId } });
+    expect(introduce).toHaveBeenCalledWith({
+      profileId: "remote-a",
+      caller: { agentId: CLIENT.agentId },
+      run: { operationId: report.receipt.operationId, agentId: report.receipt.plan.agentId },
+    });
+    expect(report.receipt.operationId).toBeTruthy();
+    expect(report.receipt.plan.agentId).toBeTruthy();
   });
 
   it("never for a Run the backend didn't start, or one with another parent", async () => {
@@ -109,6 +115,8 @@ describe("naming and introducing the calling agent through this computer's backe
     const request = vi.fn(async () => ({ result: { schemaVersion: 1, ...CLIENT } }));
     await expect(introduceCaller({ profileId: "remote-a", caller: { agentId: CLIENT.agentId } }, { backend: local(), request }))
       .resolves.toEqual(CLIENT);
+    const run = { operationId: "operation-child-1", agentId: "agent-child-1" };
+    await introduceCaller({ profileId: "remote-a", caller: { agentId: CLIENT.agentId }, run }, { backend: local(), request });
     await expect(identifyCaller({ caller: { agentId: CLIENT.agentId } }, { backend: local(), request }))
       .resolves.toEqual(CLIENT);
     expect(request.mock.calls.map((call) => call[1])).toEqual([
@@ -116,6 +124,11 @@ describe("naming and introducing the calling agent through this computer's backe
         operation: "client_link.introduce",
         requiredCapabilities: [CLIENT_LINK_CAPABILITY],
         body: { schemaVersion: 1, profileId: "remote-a", agent: { agentId: CLIENT.agentId } },
+      },
+      {
+        operation: "client_link.introduce",
+        requiredCapabilities: [CLIENT_LINK_CAPABILITY],
+        body: { schemaVersion: 1, profileId: "remote-a", agent: { agentId: CLIENT.agentId }, run },
       },
       {
         operation: "client_link.client",

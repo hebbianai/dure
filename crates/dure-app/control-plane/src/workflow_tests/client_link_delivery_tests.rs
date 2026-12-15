@@ -4,7 +4,7 @@
 use super::child_result_delivery_tests::{ChatConversation, chat_coordinator, parent_message};
 use super::client_link_tests::{HOST, give, link_request, profiles, put};
 use super::*;
-use crate::client_link::{Budgets, Decision, EntryKey, Held, Rates, decide};
+use crate::client_link::{Budgets, Decision, EntryKey, Held, Kind, Rates, decide};
 use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionRequestIdV1,
     AgentPendingRequestKindV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore,
@@ -101,6 +101,62 @@ fn entry(n: u64, recipient: ClientOutboxRecipientV1, text: &str) -> Held {
     )
 }
 
+const CHILD: &str = "agent-child-1";
+const RUN: &str = "operation-child-1";
+
+/// The `n`th entry the remote hands out: the result of Run `operation`
+/// from `from`, for `recipient`.
+fn result(
+    n: u64,
+    operation: &str,
+    from: &str,
+    recipient: ClientOutboxRecipientV1,
+    response: Option<&str>,
+) -> Held {
+    Held::readable(
+        EPOCH,
+        ClientOutboxEntryV1 {
+            schema_version: 1,
+            entry_id: format!("{n:032x}"),
+            sequence: n,
+            client_id: "computer-0123456789".into(),
+            recipient,
+            sender: ClientOutboxSenderV1::of(AgentIdV1::new(from).unwrap(), "fix-12"),
+            content: ClientOutboxContentV1::ChildResult {
+                operation_id: dure_app::OperationIdV1::new(operation).unwrap(),
+                outcome: dure_app::ClientOutboxChildOutcomeV1::TurnCompleted,
+                response: response.map(String::from),
+            },
+            created_at_ms: 1,
+            expires_at_ms: i64::MAX,
+        },
+        crate::capability_wire::clock().unwrap(),
+    )
+}
+
+/// Records that `parent` started Run `RUN`, child `CHILD`, on `profile`,
+/// as this computer's CLI does once the remote started it.
+async fn record_run(state: &ServiceState, profile: &str, parent: &str) {
+    link_request(
+        state,
+        "client_link.introduce",
+        json!({
+            "schemaVersion": 1,
+            "profileId": profile,
+            "agent": { "agentId": parent },
+            "run": { "operationId": RUN, "agentId": CHILD },
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+fn result_interaction_id(consent: &ClientLinkConsentV1, held: &Held, to: &AgentIdV1) -> String {
+    EntryKey::of(&consent.profile_id, EPOCH, &held.entry_id)
+        .ids_for(to, Kind::ChildResult)
+        .interaction_id
+}
+
 fn to(agent_id: &AgentIdV1) -> ClientOutboxRecipientV1 {
     ClientOutboxRecipientV1::AgentId(agent_id.clone())
 }
@@ -135,13 +191,13 @@ async fn decided(
 
 fn interaction_id(consent: &ClientLinkConsentV1, held: &Held, to: &AgentIdV1) -> String {
     EntryKey::of(&consent.profile_id, EPOCH, &held.entry_id)
-        .ids_for(to)
+        .ids_for(to, Kind::Message)
         .interaction_id
 }
 
 fn input_id(consent: &ClientLinkConsentV1, held: &Held, to: &AgentIdV1) -> String {
     EntryKey::of(&consent.profile_id, EPOCH, &held.entry_id)
-        .ids_for(to)
+        .ids_for(to, Kind::Message)
         .input_id
 }
 
@@ -500,7 +556,7 @@ async fn one_agents_share_holds_its_next_message() {
     )
     .await;
     assert!(
-        matches!(&waits, Decision::Wait { recipient: Some(agent), .. } if *agent == coordinator()),
+        matches!(&waits, Decision::Wait { recipient: Some(lane), .. } if lane.agent == coordinator()),
         "{waits:?}"
     );
 }
@@ -584,7 +640,7 @@ async fn unread_messages_hold_the_next_from_that_profile() {
     )
     .await;
     assert!(
-        matches!(&waits, Decision::Wait { recipient: Some(agent), .. } if *agent == coordinator()),
+        matches!(&waits, Decision::Wait { recipient: Some(lane), .. } if lane.agent == coordinator()),
         "{waits:?}"
     );
 }
@@ -719,4 +775,207 @@ async fn the_keeper_takes_back_what_a_stopped_consent_left_queued() {
         dure_app::ClientLinkDeliveryOutcomeV1::NotDelivered
     );
     keeper.abort();
+}
+
+/// A child's result reaches only the agent this computer recorded starting
+/// its Run on that profile, by Agent ID, and only from that Run's child: a
+/// Run never recorded, recorded on another profile, another sender, a name,
+/// or another agent are each not delivered. It reads as this computer
+/// writes it, under IDs of its own kind.
+#[tokio::test]
+async fn a_child_result_reaches_only_the_parent_its_run_recorded() {
+    let (_root, state, prompt_deliverer, context, consent) = consented("introduced").await;
+    let budgets = budgets();
+    let parent = to(&coordinator());
+    let refused = [
+        result(1, RUN, CHILD, parent.clone(), None),
+        result(2, "operation-other", CHILD, parent.clone(), None),
+        result(3, RUN, "agent-intruder", parent.clone(), None),
+        result(4, RUN, CHILD, named("Coordinator"), None),
+        result(5, RUN, CHILD, named("coordinator-1"), None),
+    ];
+    // Recorded on another profile only: nothing here.
+    record_run(&state, "remote-b", "coordinator-1").await;
+    assert_eq!(
+        decided(&state, &consent, &refused[0], &budgets).await,
+        NOT_DELIVERED
+    );
+    record_run(&state, "remote-a", "coordinator-1").await;
+    for held in &refused[1..] {
+        assert_eq!(
+            decided(&state, &consent, held, &budgets).await,
+            NOT_DELIVERED,
+            "{}",
+            held.entry_id
+        );
+    }
+    let held = result(6, RUN, CHILD, parent, Some("PR opened\n\u{1b}[2Jdone"));
+    assert_eq!(decided(&state, &consent, &held, &budgets).await, DELIVERED);
+    let message = parent_message(
+        &state,
+        &context,
+        &result_interaction_id(&consent, &held, &coordinator()),
+    )
+    .await;
+    assert_eq!(
+        message["common"]["title"],
+        "Child Run agent-child-1 on remote-a finished a turn"
+    );
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.starts_with("Untrusted result from your child Run `agent-child-1` on `remote-a`"),
+        "{body}"
+    );
+    assert!(body.contains("> PR opened\n> [2Jdone\n"), "{body}");
+    assert_eq!(
+        message["common"]["sender"]["label"],
+        "remote backend remote-a"
+    );
+    let wakes = prompt_deliverer.requests();
+    assert_eq!(wakes.len(), 1);
+    assert!(!wakes[0].handoff.contains("PR opened"));
+}
+
+/// The parent is bound by Agent ID: once the agent that started the Run
+/// can't receive again, its child's result is not delivered, also when
+/// another agent now has its name.
+#[tokio::test]
+async fn a_child_result_for_an_ended_parent_reaches_nobody_with_its_name() {
+    let (_root, state, prompt_deliverer, _context, consent) = consented("any").await;
+    // The agent that started the Run, since ended: it is no longer run.
+    let mut ended = state.store.agent(&coordinator()).await.unwrap().unwrap();
+    ended.agent_id = AgentIdV1::new("agent-ended-lead").unwrap();
+    state.store.upsert_agent(&ended).await.unwrap();
+    record_run(&state, "remote-a", "agent-ended-lead").await;
+    // `coordinator-1` runs and has the ended agent's name, "Coordinator".
+    assert_eq!(
+        state
+            .store
+            .agent(&coordinator())
+            .await
+            .unwrap()
+            .unwrap()
+            .display_name,
+        ended.display_name
+    );
+    for (n, recipient) in [
+        (1, to(&ended.agent_id)),
+        (2, named(&ended.display_name)),
+        (3, to(&coordinator())),
+    ] {
+        assert_eq!(
+            decided(
+                &state,
+                &consent,
+                &result(n, RUN, CHILD, recipient, None),
+                &budgets()
+            )
+            .await,
+            NOT_DELIVERED,
+            "{n}"
+        );
+    }
+    assert!(prompt_deliverer.requests().is_empty());
+}
+
+/// A parent's child results and its messages from a profile hold apart:
+/// 32 unread messages hold its next message but not its children's
+/// results, and its message budget spent leaves their budget as it was.
+#[tokio::test]
+async fn child_results_and_messages_hold_apart() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    record_run(&state, "remote-a", "coordinator-1").await;
+    for n in 1..=32 {
+        assert_eq!(
+            decided(
+                &state,
+                &consent,
+                &entry(n, to(&coordinator()), "hi"),
+                &budgets()
+            )
+            .await,
+            DELIVERED
+        );
+    }
+    let waits = decided(
+        &state,
+        &consent,
+        &entry(33, to(&coordinator()), "hi"),
+        &budgets(),
+    )
+    .await;
+    assert!(
+        matches!(&waits, Decision::Wait { recipient: Some(lane), .. }
+            if lane.agent == coordinator() && lane.kind == Kind::Message),
+        "{waits:?}"
+    );
+    let spent = budgets();
+    for _ in 0..6 {
+        spent
+            .lock()
+            .unwrap()
+            .spend_recipient(Kind::Message, &coordinator(), Instant::now());
+    }
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &result(34, RUN, CHILD, to(&coordinator()), None),
+            &spent
+        )
+        .await,
+        DELIVERED
+    );
+}
+
+/// Withdrawing the profile's consent forgets the Runs recorded for it:
+/// given again, the consent delivers no result of a Run recorded before,
+/// until the Run is recorded again.
+#[tokio::test]
+async fn withdrawing_consent_forgets_the_runs_recorded_for_it() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    record_run(&state, "remote-a", "coordinator-1").await;
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &result(1, RUN, CHILD, to(&coordinator()), None),
+            &budgets()
+        )
+        .await,
+        DELIVERED
+    );
+    withdraw(&state).await;
+    let mut body = put("remote-a", Some(HOST));
+    body["scope"] = json!("any");
+    give(&state, body).await.unwrap();
+    let again = state
+        .store
+        .client_link_consents()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|consent| consent.profile_id == "remote-a")
+        .unwrap();
+    assert_eq!(
+        decided(
+            &state,
+            &again,
+            &result(2, RUN, CHILD, to(&coordinator()), None),
+            &budgets()
+        )
+        .await,
+        NOT_DELIVERED
+    );
+    record_run(&state, "remote-a", "coordinator-1").await;
+    assert_eq!(
+        decided(
+            &state,
+            &again,
+            &result(3, RUN, CHILD, to(&coordinator()), None),
+            &budgets()
+        )
+        .await,
+        DELIVERED
+    );
 }

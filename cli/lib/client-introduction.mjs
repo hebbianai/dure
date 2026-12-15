@@ -11,7 +11,9 @@ import { CLIENT_LINK_CAPABILITY } from "./profile-messages-command.mjs";
 // a Run on such a backend, or sent a message to one of its agents, is
 // introduced to it (`client_link.introduce`), which a consent of the
 // `introduced` scope (dure profiles messages) then opens up to messages from
-// that backend's agents. Only this CLI introduces; a remote backend can't.
+// that backend's agents. A Run it started is recorded with it, so that its
+// child's results reach that agent. Only this CLI introduces; a remote
+// backend can't.
 
 /** Whether `backend` is a remote backend whose agents may message this
  * computer's agents: one reached over SSH that keeps a client outbox. */
@@ -39,10 +41,13 @@ export async function identifyCaller({ caller }, local = {}) {
 
 /** Introduces an agent of this computer to the backend `profileId` reaches,
  * only once that backend took something of the agent's: a Run it started, or
- * a message. `{ clientId, agentId }`, or undefined when this computer's
- * backend can't. */
-export async function introduceCaller({ profileId, caller }, local = {}) {
-  return askLocalBackend("client_link.introduce", { schemaVersion: 1, profileId, agent: caller }, local);
+ * a message. A Run's `{ operationId, agentId }` (its child) is recorded with
+ * it. `{ clientId, agentId }`, or undefined when this computer's backend
+ * can't. */
+export async function introduceCaller({ profileId, caller, run }, local = {}) {
+  return askLocalBackend("client_link.introduce", {
+    schemaVersion: 1, profileId, agent: caller, ...(run ? { run } : {}),
+  }, local);
 }
 
 async function askLocalBackend(operation, body, { backend = appBackendContext, request = performBackendProfileRequest } = {}) {

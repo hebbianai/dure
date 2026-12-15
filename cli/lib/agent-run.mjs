@@ -337,9 +337,14 @@ export async function collectAgentRun({
     verbose,
   });
   // The agent of this computer that started the Run is introduced to that
-  // backend only now that it started there (#1799).
+  // backend only now that it started there, with the Run, whose child's
+  // results it then hears (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
-    await introduce({ profileId: backend.profile.id, caller: { agentId: parent.agentId } });
+    await introduce({
+      profileId: backend.profile.id,
+      caller: { agentId: parent.agentId },
+      run: { operationId: report.receipt.operationId, agentId: report.receipt.plan.agentId },
+    });
   }
   return { report, presentationProject: presentationProject ?? null, interactionFallback };
 }

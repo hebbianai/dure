@@ -10,17 +10,18 @@
 //! where it stood and drops what it said.
 
 use dure_app::{
-    CLIENT_OUTBOX_ENTRY_TTL_MS_V1, CLIENT_OUTBOX_HAND_OUT_MARGIN_MS_V1,
+    AgentSpawnParentClientV1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, CLIENT_OUTBOX_HAND_OUT_MARGIN_MS_V1,
     CLIENT_OUTBOX_LINK_TTL_MS_V1, CLIENT_OUTBOX_MAX_CLIENTS_V1,
     CLIENT_OUTBOX_MAX_LISTED_CLIENTS_V1, CLIENT_OUTBOX_MAX_PAGE_BYTES_V1,
     CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1, CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1,
     CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1, CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1,
     CLIENT_OUTBOX_MAX_ROWS_PER_CLIENT_V1, CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1,
-    CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxEntryV1, ClientOutboxLinkedClientV1,
-    ClientOutboxPageV1, ClientOutboxReadRefusalV1, ClientOutboxReadRequestV1,
-    ClientOutboxRecipientV1, ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1,
-    ClientOutboxSenderV1, ClientOutboxSettleRequestV1, ClientOutboxSettleResultKindV1,
-    ClientOutboxSettleResultV1, ClientOutboxStateV1, ClientOutboxStatusV1, DomainStoreErrorV1,
+    CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxContentV1, ClientOutboxEntryV1,
+    ClientOutboxLinkedClientV1, ClientOutboxPageV1, ClientOutboxReadRefusalV1,
+    ClientOutboxReadRequestV1, ClientOutboxRecipientV1, ClientOutboxSendRefusalV1,
+    ClientOutboxSendRequestV1, ClientOutboxSenderV1, ClientOutboxSettleRequestV1,
+    ClientOutboxSettleResultKindV1, ClientOutboxSettleResultV1, ClientOutboxStateV1,
+    ClientOutboxStatusV1, DomainStoreErrorV1,
 };
 use sqlx::SqliteConnection;
 
@@ -327,6 +328,61 @@ async fn full(
             >= CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1)
 }
 
+/// Gives `entry` the outbox's next place and keeps it waiting, unless one
+/// more would pass a waiting bound. The caller commits.
+async fn queue(
+    connection: &mut SqliteConnection,
+    epoch_candidate: &str,
+    mut entry: ClientOutboxEntryV1,
+) -> Result<Result<ClientOutboxStatusV1, ClientOutboxSendRefusalV1>, DomainStoreErrorV1> {
+    let recipient = recipient_key(&entry.recipient);
+    if full(
+        connection,
+        &entry.client_id,
+        &recipient,
+        entry.sender.agent_id.as_str(),
+    )
+    .await?
+    {
+        return Ok(Err(ClientOutboxSendRefusalV1::Full));
+    }
+    let (_, sequence) = meta(connection, epoch_candidate).await?;
+    entry.sequence = u64::try_from(sequence).unwrap_or_default();
+    entry.validate()?;
+    let record = serde_json::to_string(&entry)
+        .map_err(|error| serialization("client outbox entry", error))?;
+    sqlx::query(
+        "INSERT INTO client_outbox_entries (entry_id, sequence, client_id, recipient_key, \
+        sender_agent_id, state, created_at_ms, expires_at_ms, settled_at_ms, record_json) \
+        VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, NULL, ?8)",
+    )
+    .bind(&entry.entry_id)
+    .bind(sequence)
+    .bind(&entry.client_id)
+    .bind(&recipient)
+    .bind(entry.sender.agent_id.as_str())
+    .bind(entry.created_at_ms)
+    .bind(entry.expires_at_ms)
+    .bind(&record)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("queue_client_outbox", error))?;
+    sqlx::query("UPDATE client_outbox_meta SET next_sequence = ?1 WHERE singleton = 1")
+        .bind(sequence + 1)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("queue_client_outbox", error))?;
+    Ok(Ok(ClientOutboxStatusV1 {
+        schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
+        entry_id: entry.entry_id,
+        client_id: entry.client_id,
+        state: ClientOutboxStateV1::Queued,
+        created_at_ms: entry.created_at_ms,
+        expires_at_ms: entry.expires_at_ms,
+        settled_at_ms: None,
+    }))
+}
+
 impl SqliteDomainStore {
     /// Leaves one entry for a linked computer: the one the request names, or
     /// the only one linked. `entry_id` and `epoch_candidate` are fresh random
@@ -358,22 +414,10 @@ impl SqliteDomainStore {
                 _ => return Ok(Err(ClientOutboxSendRefusalV1::ClientAmbiguous)),
             },
         };
-        let recipient = recipient_key(&request.recipient);
-        if full(
-            &mut transaction,
-            &client_id,
-            &recipient,
-            sender.agent_id.as_str(),
-        )
-        .await?
-        {
-            return Ok(Err(ClientOutboxSendRefusalV1::Full));
-        }
-        let (_, sequence) = meta(&mut transaction, epoch_candidate).await?;
         let entry = ClientOutboxEntryV1 {
             schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
             entry_id: entry_id.to_owned(),
-            sequence: u64::try_from(sequence).unwrap_or_default(),
+            sequence: 0,
             client_id,
             recipient: request.recipient.clone(),
             sender: sender.clone(),
@@ -381,43 +425,88 @@ impl SqliteDomainStore {
             created_at_ms: now_ms,
             expires_at_ms: now_ms.saturating_add(CLIENT_OUTBOX_ENTRY_TTL_MS_V1),
         };
-        entry.validate()?;
-        let record = serde_json::to_string(&entry)
-            .map_err(|error| serialization("client outbox entry", error))?;
+        let status = queue(&mut transaction, epoch_candidate, entry).await?;
+        if status.is_ok() {
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("client_outbox_send", error))?;
+        }
+        Ok(status)
+    }
+
+    /// Leaves the latest result of a Run an agent of `parent`'s computer
+    /// started here, from its child `sender`, for that agent. Only this
+    /// backend calls it; no agent sends a result. `entry_id` names the
+    /// outcome, so one already left, waiting or settled, is left as it is. A
+    /// result of the same Run still waiting is replaced: it settles
+    /// `expired`, so a Run has one waiting however often it changes. Refused
+    /// `ClientUnknown` while that computer isn't linked, since nothing reads
+    /// for it then.
+    pub async fn client_outbox_put_child_result(
+        &self,
+        entry_id: &str,
+        epoch_candidate: &str,
+        parent: &AgentSpawnParentClientV1,
+        sender: &ClientOutboxSenderV1,
+        content: &ClientOutboxContentV1,
+        now_ms: i64,
+    ) -> Result<Result<(), ClientOutboxSendRefusalV1>, DomainStoreErrorV1> {
+        let ClientOutboxContentV1::ChildResult { operation_id, .. } = content else {
+            return Err(DomainStoreErrorV1::InvalidRecord {
+                field: "content.kind",
+                reason: "must be a child's result".into(),
+            });
+        };
+        sender.validate()?;
+        nonnegative(now_ms)?;
+        let mut transaction = self
+            .begin_immediate_with_retry("client_outbox_put_child_result")
+            .await?;
+        tidy(&mut transaction, now_ms).await?;
+        let left: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM client_outbox_entries WHERE entry_id = ?1")
+                .bind(entry_id)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|error| map_sqlx("client_outbox_put_child_result", error))?;
+        if left > 0 {
+            return Ok(Ok(()));
+        }
+        if !is_linked(&mut transaction, &parent.client_id, now_ms).await? {
+            return Ok(Err(ClientOutboxSendRefusalV1::ClientUnknown));
+        }
         sqlx::query(
-            "INSERT INTO client_outbox_entries (entry_id, sequence, client_id, recipient_key, \
-            sender_agent_id, state, created_at_ms, expires_at_ms, settled_at_ms, record_json) \
-            VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, NULL, ?8)",
+            "UPDATE client_outbox_entries SET state = 'expired', settled_at_ms = ?3, \
+            record_json = NULL WHERE client_id = ?1 AND state = 'queued' \
+            AND json_extract(record_json, '$.content.kind') = 'child_result' \
+            AND json_extract(record_json, '$.content.operationId') = ?2",
         )
-        .bind(&entry.entry_id)
-        .bind(sequence)
-        .bind(&entry.client_id)
-        .bind(&recipient)
-        .bind(entry.sender.agent_id.as_str())
-        .bind(entry.created_at_ms)
-        .bind(entry.expires_at_ms)
-        .bind(&record)
+        .bind(&parent.client_id)
+        .bind(operation_id.as_str())
+        .bind(now_ms)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| map_sqlx("client_outbox_send", error))?;
-        sqlx::query("UPDATE client_outbox_meta SET next_sequence = ?1 WHERE singleton = 1")
-            .bind(sequence + 1)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| map_sqlx("client_outbox_send", error))?;
-        transaction
-            .commit()
-            .await
-            .map_err(|error| map_sqlx("client_outbox_send", error))?;
-        Ok(Ok(ClientOutboxStatusV1 {
+        .map_err(|error| map_sqlx("client_outbox_put_child_result", error))?;
+        let entry = ClientOutboxEntryV1 {
             schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
-            entry_id: entry.entry_id,
-            client_id: entry.client_id,
-            state: ClientOutboxStateV1::Queued,
-            created_at_ms: entry.created_at_ms,
-            expires_at_ms: entry.expires_at_ms,
-            settled_at_ms: None,
-        }))
+            entry_id: entry_id.to_owned(),
+            sequence: 0,
+            client_id: parent.client_id.clone(),
+            recipient: ClientOutboxRecipientV1::AgentId(parent.agent_id.clone()),
+            sender: sender.clone(),
+            content: content.clone(),
+            created_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(CLIENT_OUTBOX_ENTRY_TTL_MS_V1),
+        };
+        let status = queue(&mut transaction, epoch_candidate, entry).await?;
+        if status.is_ok() {
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("client_outbox_put_child_result", error))?;
+        }
+        Ok(status.map(|_| ()))
     }
 
     /// A computer's next page: its waiting entries after `afterSequence`, at
@@ -638,8 +727,8 @@ impl SqliteDomainStore {
 #[cfg(test)]
 mod tests {
     use dure_app::{
-        AgentIdV1, CURRENT_STORE_SCHEMA_VERSION, ClientOutboxClientV1, ClientOutboxContentV1,
-        ClientOutboxOutcomeV1, ClientOutboxSettlementV1, DomainStore,
+        AgentIdV1, CURRENT_STORE_SCHEMA_VERSION, ClientOutboxChildOutcomeV1, ClientOutboxClientV1,
+        ClientOutboxOutcomeV1, ClientOutboxSettlementV1, DomainStore, OperationIdV1,
     };
     use tempfile::TempDir;
 
@@ -751,6 +840,150 @@ mod tests {
             .await
             .unwrap()
             .map(|status| status.state)
+    }
+
+    fn result(operation: &str, outcome: ClientOutboxChildOutcomeV1) -> ClientOutboxContentV1 {
+        ClientOutboxContentV1::ChildResult {
+            operation_id: OperationIdV1::new(operation).unwrap(),
+            outcome,
+            response: None,
+        }
+    }
+
+    async fn put_result(
+        store: &SqliteDomainStore,
+        n: u32,
+        content: &ClientOutboxContentV1,
+        now: i64,
+    ) -> Result<(), ClientOutboxSendRefusalV1> {
+        let parent = AgentSpawnParentClientV1 {
+            client_id: LAPTOP.into(),
+            agent_id: AgentIdV1::new("claude-1").unwrap(),
+        };
+        store
+            .client_outbox_put_child_result(
+                &id(n),
+                "epoch-a",
+                &parent,
+                &sender("child-1"),
+                content,
+                now,
+            )
+            .await
+            .unwrap()
+    }
+
+    /// A child's result waits only for a linked computer, for the parent by
+    /// Agent ID, and a newer result of the same Run replaces the one still
+    /// waiting; another Run's stays. A reader that doesn't name the kind
+    /// never gets one: it settles `unsupported`.
+    #[tokio::test]
+    async fn a_child_result_waits_once_per_run_for_a_linked_computer() {
+        let (_root, store) = store().await;
+        let turn = result(
+            "operation-child-1",
+            ClientOutboxChildOutcomeV1::TurnCompleted,
+        );
+        assert_eq!(
+            put_result(&store, 1, &turn, HOUR).await,
+            Err(ClientOutboxSendRefusalV1::ClientUnknown)
+        );
+        read(&store, LAPTOP, 0, HOUR).await;
+        put_result(&store, 1, &turn, HOUR).await.unwrap();
+        let other = result(
+            "operation-child-2",
+            ClientOutboxChildOutcomeV1::InputRequired,
+        );
+        put_result(&store, 2, &other, HOUR).await.unwrap();
+        let exited = result("operation-child-1", ClientOutboxChildOutcomeV1::Exited);
+        put_result(&store, 3, &exited, HOUR).await.unwrap();
+        assert_eq!(
+            state(&store, 1, HOUR).await,
+            Some(ClientOutboxStateV1::Expired)
+        );
+        // An outcome already left, under the ID that names it, stays as it
+        // was: it neither comes back nor replaces the newer one.
+        put_result(&store, 1, &turn, HOUR).await.unwrap();
+        assert_eq!(
+            state(&store, 1, HOUR).await,
+            Some(ClientOutboxStateV1::Expired)
+        );
+        assert_eq!(
+            state(&store, 3, HOUR).await,
+            Some(ClientOutboxStateV1::Queued)
+        );
+        let page = store
+            .client_outbox_read(
+                &read_request(LAPTOP, 0, &["message", "child_result"]),
+                "epoch-a",
+                HOUR,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let handed = entries(&page);
+        assert_eq!(
+            handed
+                .iter()
+                .map(|entry| entry.entry_id.clone())
+                .collect::<Vec<_>>(),
+            [id(2), id(3)]
+        );
+        assert_eq!(
+            handed[1].recipient,
+            ClientOutboxRecipientV1::AgentId(AgentIdV1::new("claude-1").unwrap())
+        );
+        assert_eq!(handed[1].content, exited);
+        // A reader that accepts only messages: each settles `unsupported`.
+        assert!(read(&store, LAPTOP, 0, HOUR).await.entries.is_empty());
+        assert_eq!(
+            state(&store, 3, HOUR).await,
+            Some(ClientOutboxStateV1::Unsupported)
+        );
+        // Only a child's result goes this way.
+        assert!(
+            store
+                .client_outbox_put_child_result(
+                    &id(4),
+                    "epoch-a",
+                    &AgentSpawnParentClientV1 {
+                        client_id: LAPTOP.into(),
+                        agent_id: AgentIdV1::new("claude-1").unwrap(),
+                    },
+                    &sender("child-1"),
+                    &ClientOutboxContentV1::Message { text: "hi".into() },
+                    HOUR,
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    /// Results count toward the waiting bounds like messages, so a backend
+    /// with many children fills a computer no further than its agents can.
+    #[tokio::test]
+    async fn child_results_are_bounded_like_messages() {
+        let (_root, store) = store().await;
+        read(&store, LAPTOP, 0, HOUR).await;
+        for n in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1 {
+            let run = result(
+                &format!("operation-child-{n}"),
+                ClientOutboxChildOutcomeV1::TurnCompleted,
+            );
+            put_result(&store, n + 1, &run, HOUR).await.unwrap();
+        }
+        let past = result("operation-child-past", ClientOutboxChildOutcomeV1::Exited);
+        assert_eq!(
+            put_result(&store, 100, &past, HOUR).await,
+            Err(ClientOutboxSendRefusalV1::Full)
+        );
+        // A newer result of a Run that waits replaces it, so it still fits.
+        let again = result("operation-child-0", ClientOutboxChildOutcomeV1::Exited);
+        put_result(&store, 101, &again, HOUR).await.unwrap();
+        assert_eq!(
+            state(&store, 1, HOUR).await,
+            Some(ClientOutboxStateV1::Expired)
+        );
     }
 
     #[tokio::test]
