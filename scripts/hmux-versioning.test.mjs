@@ -902,6 +902,20 @@ describe("a Host's Hmux store shared by several computers", { timeout: 30_000 },
     expect(storeLink(host, "current")).toBe("versions/0.2.140+app");
   });
 
+  // `pnpm dev` stages the worktree's own build into its channel and then
+  // checks that `current` runs it, whatever release a branch switch left there.
+  test("a build from this checkout becomes current over a newer release", () => {
+    const host = temporaryDirectory();
+    installRelease(host, "99.0.0+newer", "99.0.0");
+
+    const installed = installFixture(host, "0.0.1+checkout", "cli", "runtime");
+
+    expect(fs.readlinkSync(path.join(installed.installRoot, "current"))).toBe(
+      "versions/0.0.1+checkout",
+    );
+    expect(storeLink(host, "previous")).toBe("versions/99.0.0+newer");
+  });
+
   test("a current that names no comparable release is replaced", () => {
     const host = temporaryDirectory();
     fs.mkdirSync(path.join(host, "install/versions"), { recursive: true });
@@ -937,6 +951,18 @@ describe("a Host's Hmux store shared by several computers", { timeout: 30_000 },
       "0.2.124+e",
     ]);
     expect(storeLink(host, "previous")).toBe("versions/0.2.123+d");
+  });
+
+  test("a removal an earlier install could not finish is finished", () => {
+    const host = temporaryDirectory();
+    installRelease(host, "0.2.130+first", "0.2.130");
+    const leftover = path.join(host, "install/.remove.Ab12Cd/0.2.100+half");
+    fs.mkdirSync(path.join(leftover, "bin"), { recursive: true });
+
+    installRelease(host, "0.2.131+second", "0.2.131");
+
+    expect(fs.existsSync(path.dirname(leftover))).toBe(false);
+    expect(installedBuilds(host)).toEqual(["0.2.130+first", "0.2.131+second"]);
   });
 
   test("an older computer's build stays while a process runs from it", async () => {

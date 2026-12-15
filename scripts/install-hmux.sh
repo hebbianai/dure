@@ -620,24 +620,38 @@ hmux_prune_unused_versions() {
       continue
     fi
     # Moved out of `versions/` first, so a removal that stops halfway never
-    # leaves a broken folder under a build id an install would refuse.
-    hmux_removal=$(mktemp -d "$hmux_install_root/.remove.XXXXXX")
-    mv "$hmux_candidate" "$hmux_removal/"
-    rm -rf "${hmux_removal:?}" ||
-      echo "Could not finish removing an unused Hmux build in $hmux_removal" >&2
-    echo "Removed unused Hmux build $hmux_candidate_build"
+    # leaves a broken folder under a build id an install would refuse. The
+    # install itself is done by now; a removal that fails only says so.
+    if hmux_removal=$(mktemp -d "$hmux_install_root/.remove.XXXXXX") &&
+      mv "$hmux_candidate" "$hmux_removal/"; then
+      echo "Removed unused Hmux build $hmux_candidate_build"
+    else
+      echo "Could not remove unused Hmux build $hmux_candidate_build" >&2
+    fi
   done
 }
 
-# `current` moves only to the same or a newer release. Computers carrying
-# different releases share one Host, and when an older one moved `current`
-# back on every visit the two flipped it forever. An older computer's build is
-# installed beside the newer one and its sessions start from that folder, so
-# leaving `current` alone costs it nothing. A `current` without a comparable
-# release is replaced, as before.
+# Removal folders hold only builds already taken out of `versions/`.
+hmux_finish_removals() {
+  for hmux_removal in "$hmux_install_root"/.remove.*; do
+    if [ -d "$hmux_removal" ] && [ ! -L "$hmux_removal" ]; then
+      rm -rf "$hmux_removal" ||
+        echo "Could not finish removing $hmux_removal" >&2
+    fi
+  done
+}
+
+# A prebuilt tree moves `current` only to the same or a newer release. Prebuilt
+# trees are what computers send from their bundles, several computers share
+# one Host, and when an older one moved `current` back on every visit the two
+# flipped it forever. An older computer's build is installed beside the newer
+# one and its sessions start from that folder; the newer `current` serves its
+# other commands through version negotiation. A `current` without a comparable
+# release is replaced, as before. A build from this checkout is the one the
+# person installing it asked to run, so it always becomes current.
 hmux_current_build=$(hmux_linked_build current)
 hmux_current_release=
-if [ -n "$hmux_current_build" ]; then
+if [ -n "$hmux_prebuilt_directory" ] && [ -n "$hmux_current_build" ]; then
   hmux_current_release=$(read_hmux_manifest_field \
     "$hmux_versions_directory/$hmux_current_build/install.json" packageVersion 2>/dev/null) || :
 fi
@@ -668,5 +682,6 @@ else
 fi
 echo "  command: $hmux_command_directory/hmux${hmux_suffix}"
 hmux_prune_unused_versions
+hmux_finish_removals
 cleanup_hmux_install
 trap - EXIT HUP INT TERM

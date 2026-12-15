@@ -36,14 +36,15 @@ pub(crate) enum ProvisionOutcome {
     /// 올려서 설치했다.
     Installed,
     /// This build is on the box and this app's sessions start from its own
-    /// version folder, but `current` stays on the newer release another
-    /// computer installed: the installer never moves it to an older one.
+    /// version folder, but `current` answers with another build: the
+    /// installer keeps a newer release there instead of moving it back.
     KeptNewer,
 }
 
 /// What a full installer run did. The plan was read before the installer took
-/// the box's install lock; the build `current` answers with afterwards is the
-/// one that says whether a newer release kept it.
+/// the box's install lock, so the build `current` answers with afterwards
+/// decides: another build means the installer kept a newer release (or,
+/// rarely, another computer moved `current` in the moment since).
 fn settled_outcome(
     plan: InstallPlan,
     build_id: &str,
