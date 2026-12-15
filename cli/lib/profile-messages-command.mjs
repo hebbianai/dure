@@ -25,57 +25,14 @@ import { appBackendContext } from "./backend-query-context.mjs";
 import { loadBackendProfiles } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { formatSubcommandHelp } from "./command-help.mjs";
+import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 
 export const CLIENT_LINK_CAPABILITY = "client_link.v1";
 
-export const PROFILE_MESSAGES_HELP = `dure profiles messages <ID>                     Show your consent to messages from agents on that backend
-dure profiles messages <ID> on [--scope any]    Give it
-dure profiles messages <ID> off                 Withdraw it
-dure profiles messages <A> relay <B>            Show your consent to relays from agents on A to agents on B
-dure profiles messages <A> relay <B> on         Give it
-dure profiles messages <A> relay <B> off        Withdraw it
-
-Records your consent that agents on the backend profile <ID> reaches may leave
-messages for agents on this computer: by default only for the agents this
-computer introduced to that backend (one that started a Run there with dure
-run, or sent a message there with dure send --backend), with --scope any for
-any of yours. This computer's backend keeps the
-consent, and it holds only while the profile points at the same host, port and
-user and pins the same host key. While it holds, this computer's backend reads
-the messages left for it there and puts each in the inbox of the agent it
-names, as untrusted text from that backend's agent: it answers and approves
-nothing. A Chat agent gets one only in a turn of its own, once no question or
-approval waits for an answer. That backend may deliver 20 messages at once,
-then one every 5 seconds and 500 a day; each of your agents gets at most 6 a
-minute and 30 an hour from it. Withdrawing consent takes back the messages that
-still wait to start a Chat agent's turn.
-On a Mac, this computer's backend asks you itself, at the system's prompt
-(Touch ID or your password), naming the server's host, port and user, which of
-your agents it opens up, and a code this command shows you once the prompt is
-showing. Confirm only a prompt with that code. There an agent can't give consent through Dure's API
-or CLI, and with nobody logged in at the screen nobody can. On Linux and
-Windows, give it here in an interactive terminal outside any agent, by typing
-the host. An agent that talks to the backend itself can send the host
-too, so that only slows a hijacked local agent down. Anyone may withdraw
-consent. Neither way stops a program running as you that rewrites Dure's own
-files, reads its key file, or replaces its keychain item.
-
-A relay lets agents on backend A message agents on backend B through this
-computer, one way: B to A is a relay of its own. It is given as consent is
-given, at this Mac's prompt or by typing B's host, only while messages from
-both A and B are on, and only between two backends, never two profiles of one.
-An agent on A sends with dure send --to-client --via <B> <agent-id>; this
-computer passes it to that agent through B's own delivery, as untrusted text
-that names the agent on A, which answers and approves nothing. A relay from A
-to B may pass 20 messages at once, then one every 5 seconds and 500 a day; each
-agent on B gets at most 6 a minute and 30 an hour through relays. While B can't
-take one, this computer holds it for at most an hour from each time it reads
-it, and at most 16 relays from A at once; past either, it is reported to A as
-not delivered, as is what is held when B or the relay is withdrawn. Withdrawing
-A stops reading A: what A holds waits there until it expires, or until A is
-turned on again, when it is reported not delivered. A relay reaches an agent at
-most once while B's record of it lasts: this computer keeps what became of it as
-soon as B answers, and B finds one it was given before.`;
+/** The refusal of arguments `messages` doesn't take: its help. */
+const usageRefusal = () =>
+  refusal(formatSubcommandHelp(PROFILES_COMMANDS, "messages"), "profile_messages_usage");
 
 function refusal(message, code) {
   return Object.assign(new Error(message), { code });
@@ -92,7 +49,7 @@ export function parseProfileMessagesArgs(rest) {
     const [, relayTo, action, ...extra] = others;
     if (!profileId || !relayTo || relayTo.startsWith("-") || relayTo === profileId || extra.length > 0 ||
       !["on", "off", undefined].includes(action)) {
-      throw refusal(`Usage:\n${PROFILE_MESSAGES_HELP}`, "profile_messages_usage");
+      throw usageRefusal();
     }
     return { profileId, action: action ?? "show", relayTo };
   }
@@ -101,7 +58,7 @@ export function parseProfileMessagesArgs(rest) {
   const words = others.filter((_, index) => scopeAt < 0 || (index !== scopeAt && index !== scopeAt + 1));
   if (!profileId || words.length > 1 || !["on", "off", undefined].includes(words[0]) ||
     !["introduced", "any"].includes(scope) || (scopeAt >= 0 && words[0] !== "on")) {
-    throw refusal(`Usage:\n${PROFILE_MESSAGES_HELP}`, "profile_messages_usage");
+    throw usageRefusal();
   }
   return { profileId, action: words[0] ?? "show", scope };
 }
@@ -431,6 +388,8 @@ async function askAtTheTerminal(question) {
  * the exit code. */
 export async function runProfileMessagesCommand(rest, { fail }) {
   try {
+    // Arguments it doesn't take are refused before any backend or profile is read.
+    parseProfileMessagesArgs(rest);
     return await runProfileMessages(rest, {
       backend: await appBackendContext(),
       profiles: loadBackendProfiles().profiles,

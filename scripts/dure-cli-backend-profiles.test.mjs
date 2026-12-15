@@ -1062,7 +1062,7 @@ describe("Dure backend profiles", () => {
     const root = temporaryRoot();
     const help = runCli(root, ["profiles", "help"]);
     expect(help.status, help.stderr).toBe(0);
-    expect(help.stdout).toContain("<list|show|resolve|test>");
+    expect(help.stdout).toContain("dure profiles test [ID | --backend ID] [--json]");
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
     expect(existsSync(join(root, "server.json"))).toBe(false);
   });

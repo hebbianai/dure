@@ -81,8 +81,8 @@ import {
 import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
-import { APP_SSH_HOST_ID_SOURCE } from "./lib/app-ssh-hosts.mjs";
-import { BACKEND_COMMANDS, BACKEND_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/backend-commands-help.mjs";
+import { BACKEND_COMMANDS, BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/backend-commands-help.mjs";
+import { PROFILES_COMMANDS } from "./lib/profiles-commands-help.mjs";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./lib/command-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
@@ -3982,8 +3982,7 @@ ${BACKEND_COMMANDS_HELP}
   dure diagnostics [--json] [--check] [--require app,hmux,path,cli]
                                       Check CLI/app compatibility; show channel and session-preserving recovery
                                       Live backend/session health requires the reported read-only checks
-  dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]
-                                      Inspect, select and test backend profiles independently of the app
+${PROFILES_COMMANDS_HELP}
 
 ${SERVER_SETUP_HELP}
 
@@ -4072,8 +4071,6 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n       dure profiles remove <ID> [--json]\n       dure profiles messages <ID> [on [--scope any] | off]\n${APP_SSH_HOST_ID_SOURCE}`;
-
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
   const commands = await import("./lib/backend-setup-command.mjs");
@@ -4093,29 +4090,23 @@ async function cmdProfiles(opts) {
   const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }] = await Promise.all([
     import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs")]);
   const [action, profileId] = opts.rest;
-  if (
-    !action ||
-    action === "help" ||
-    action === "-h" ||
-    action === "--help"
-  ) {
-    process.stdout.write(`${PROFILES_USAGE}\n`);
+  const help = commandGroupHelp(PROFILES_COMMANDS, opts.rest);
+  if (help !== undefined) {
+    process.stdout.write(`${help}\n`);
     return;
   }
+  if (!hasCommand(PROFILES_COMMANDS, action)) fail(unknownCommand(PROFILES_COMMANDS, action));
   if (action === "add" || action === "remove") return await cmdBackendSetup(action === "add" ? "runProfilesAddCommand" : "runProfilesRemoveCommand", opts);
   if (action === "messages") {
     const { runProfileMessagesCommand } = await import("./lib/profile-messages-command.mjs");
     process.exitCode = await runProfileMessagesCommand(opts.rest.slice(1), { fail });
     return;
   }
-  if (!new Set(["list", "show", "resolve", "test"]).has(action)) {
-    fail(`Usage: ${PROFILES_USAGE}`);
-  }
-  if (action === "show" && !profileId) {
-    fail("Usage: dure profiles show <ID> [--json]");
-  }
+  // A subcommand the table lists but nothing here runs is refused, never run as another.
+  if (!new Set(["list", "show", "resolve", "test"]).has(action)) fail(unknownCommand(PROFILES_COMMANDS, action));
+  if (action === "show" && !profileId) fail(`Usage: ${commandUsage(PROFILES_COMMANDS, "show")}`);
   if (opts.rest.length > (new Set(["show", "test"]).has(action) ? 2 : 1)) {
-    fail("Too many backend profile arguments.");
+    fail(`Usage: ${commandUsage(PROFILES_COMMANDS, action)}`);
   }
   if (opts.backendSpecified && !new Set(["resolve", "test"]).has(action)) {
     fail("--backend is only supported by dure profiles resolve/test.");
