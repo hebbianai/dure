@@ -3,7 +3,8 @@
 // maintainer's push to main, every pull request and every merge queue entry is
 // planned from its complete change; any code scope retains all existing public
 // suites, and the Rust workspace jobs (Hmux, app core, the desktop app, the
-// relay and the shared protocol) run when a scope their gate verifies changes.
+// relay, the shared protocol and the phone) run when a scope their gate
+// verifies changes.
 // A change that selects no job on a hosted macOS runner does not wait for one.
 // This adapter does not invent a second path classifier.
 //
@@ -73,6 +74,10 @@ export const RUST_JOB_SCOPES = Object.freeze({
   // The wire format the desktop and the phone share, its client and the team
   // scenarios that speak it: one job on Linux, Windows and macOS.
   runSharedProtocolChecks: Object.freeze(["hub-client", "hub-protocol", "team-qa"]),
+  // The phone's native crate (mobile/src-tauri) and every crate it links:
+  // tested and linted on Linux, and compiled for iOS on macOS, whose SDK only a
+  // Mac has. A change that builds for the computer can still fail there (#2101).
+  runMobileRustChecks: Object.freeze(["mobile-rust"]),
 });
 // The jobs above that use a hosted macOS runner. Their turn is asked for only
 // when one of them is selected: a change that needs none would otherwise wait
@@ -81,10 +86,11 @@ export const HOSTED_MACOS_JOBS = Object.freeze([
   "runHmuxChecks",
   "runDesktopChecks",
   "runSharedProtocolChecks",
+  "runMobileRustChecks",
 ]);
-// The one of them that also runs on Linux and Windows. Without a turn it leaves
-// out only its macOS part.
-export const PARTLY_MACOS_JOBS = Object.freeze(["runSharedProtocolChecks"]);
+// The ones of them that also run on Linux, or on Linux and Windows. Without a
+// turn they leave out only their macOS part.
+export const PARTLY_MACOS_JOBS = Object.freeze(["runSharedProtocolChecks", "runMobileRustChecks"]);
 // The ones whose code the linux-lints job checks on Linux.
 export const LINUX_LINTED_JOBS = Object.freeze(["runHmuxChecks", "runDesktopChecks"]);
 const PLAN_KEYS = Object.freeze([
@@ -111,6 +117,7 @@ const CODE_RESULTS = Object.freeze({
   MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
   LINUX_LINTS_RESULT: "RUN_LINUX_LINTS",
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
+  MOBILE_RUST_RESULT: "RUN_MOBILE_RUST_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
