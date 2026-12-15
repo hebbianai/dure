@@ -963,9 +963,13 @@ impl PhoneHubService {
         let Ok(notice_id) = PushId::try_from(notice.id.to_string()) else {
             return PhonePart::NotSent("no_agent");
         };
-        self.notices
-            .store
-            .keep(notice.id, notice.text, notice.server, key, Instant::now());
+        self.notices.store.keep(
+            notice.id,
+            notice.text,
+            notice.server,
+            subject.as_str(),
+            Instant::now(),
+        );
         let alert = Alert {
             event_id: format!("notify:{}", notice.id),
             about: Some(Subject {
