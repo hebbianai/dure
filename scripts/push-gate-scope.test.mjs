@@ -178,6 +178,28 @@ describe("push-gate-scope", () => {
     ).toEqual(["frontend", "sampler"]);
   });
 
+  it("gives the sampler scope to what the sampler's own tests build, and not to what links it", () => {
+    // Its workspace: the crate and its agent provider member, with their
+    // manifests and the one lockfile.
+    for (const path of [
+      "crates/hebbian-process-sampler/Cargo.toml",
+      "crates/hebbian-process-sampler/Cargo.lock",
+      "crates/hebbian-process-sampler/agent-provider/Cargo.toml",
+    ]) {
+      expect(classifyChangedPaths([path]), path).toContain("sampler");
+    }
+    // Crates that link the sampler build it without its tests.
+    for (const path of [
+      "hmux/crates/hmux-host/src/lib.rs",
+      "hmux/crates/hmux-session-protocol/src/lib.rs",
+      "crates/dure-app/src/lib.rs",
+      "src-tauri/src/lib.rs",
+      "mobile/src-tauri/src/lib.rs",
+    ]) {
+      expect(classifyChangedPaths([path]), path).not.toContain("sampler");
+    }
+  });
+
   // The hub wire format is the one definition both halves link. Gating only its
   // own tests would let a field-order change land green and fail on a desk, with
   // a phone in hand — which is the failure this crate exists to prevent.

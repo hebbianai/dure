@@ -56,6 +56,7 @@ jobs:
       run_shared_protocol_checks: ${{ steps.plan.outputs.run_shared_protocol_checks }}
       run_mobile_rust_checks: ${{ steps.plan.outputs.run_mobile_rust_checks }}
       run_windows_checks: ${{ steps.plan.outputs.run_windows_checks }}
+      run_sampler_checks: ${{ steps.plan.outputs.run_sampler_checks }}
       run_macos_turn: ${{ steps.plan.outputs.run_macos_turn }}
       macos_in_queue: ${{ steps.plan.outputs.macos_in_queue }}
       run_linux_lints: ${{ steps.plan.outputs.run_linux_lints }}
@@ -560,6 +561,40 @@ jobs:
         # Strawberry Perl, and Git Bash would put its own perl first.
         run: pnpm app:windows:check
 
+  # The process sampler's own formatting, tests and lints
+  # (crates/hebbian-process-sampler and its agent provider crate). Hmux, the
+  # app core and the desktop app link it without its tests. They start real
+  # processes (/bin/sh, sleep, ps) and need nothing else installed. It takes no
+  # Mac, so pull requests run it too. Its census code differs on macOS, so the
+  # desktop checks also run its tests there; a pull request leaves them to its
+  # merge queue entry.
+  sampler:
+    name: Sampler checks (${{ matrix.os }})
+    needs: plan
+    if: ${{ needs.plan.outputs.run_sampler_checks == 'true' }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    # One of its tests waits 31 seconds by design. It keeps no Rust cache: its
+    # lockfile has 31 small packages.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Format, test and lint the process sampler
+        # The gate `pnpm verify:push:sampler` runs.
+        run: pnpm sampler:verify
+
   hmux:
     name: Hmux checks
     needs: [plan, macos-turn]
@@ -788,6 +823,13 @@ jobs:
         with:
           path: hmux/target/agent-tools-build
           key: ${{ steps.runtime-build-cache.outputs.cache-primary-key }}
+      - name: Test the process sampler on macOS
+        # The sampler checks run its tests on Linux; its census code differs
+        # here. A step of this job, which runs on a hosted Mac anyway, instead
+        # of a job that takes another. The plan selects this job whenever it
+        # selects the sampler.
+        if: needs.plan.outputs.run_sampler_checks == 'true'
+        run: pnpm sampler:test
 
   relay:
     name: Relay checks
@@ -841,6 +883,7 @@ jobs:
       - shared-protocol
       - mobile-rust
       - windows
+      - sampler
       - hmux
       - app
       - desktop
@@ -871,6 +914,7 @@ jobs:
           RUN_SHARED_PROTOCOL_CHECKS: ${{ needs.plan.outputs.run_shared_protocol_checks }}
           RUN_MOBILE_RUST_CHECKS: ${{ needs.plan.outputs.run_mobile_rust_checks }}
           RUN_WINDOWS_CHECKS: ${{ needs.plan.outputs.run_windows_checks }}
+          RUN_SAMPLER_CHECKS: ${{ needs.plan.outputs.run_sampler_checks }}
           RUN_MACOS_TURN: ${{ needs.plan.outputs.run_macos_turn }}
           MACOS_IN_QUEUE: ${{ needs.plan.outputs.macos_in_queue }}
           RUN_LINUX_LINTS: ${{ needs.plan.outputs.run_linux_lints }}
@@ -885,6 +929,7 @@ jobs:
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}
           MOBILE_RUST_RESULT: ${{ needs.mobile-rust.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
+          SAMPLER_RESULT: ${{ needs.sampler.result }}
           HMUX_RESULT: ${{ needs.hmux.result }}
           APP_RESULT: ${{ needs.app.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}

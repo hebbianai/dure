@@ -33,6 +33,8 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Shared protocol | `pnpm hub-protocol:verify`, `pnpm hub-client:verify`, `pnpm team-qa:verify` | CI | Untested | CI | CI |
 | Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
 | Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
+| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | No |
+| Process sampler tests | `pnpm sampler:test` | CI | Untested | CI | No |
 | Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | No | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
@@ -945,7 +947,8 @@ first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
 | `verify:push:mobile-rust` | Phone Rust checks | Runs on Linux; on macOS in the merge queue | The commands you ran |
 | `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Rust lints on Linux | The lints run; the Hmux checks run in the merge queue | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
 | `verify:push:desktop` | Desktop checks, Windows compile check, Rust lints on Linux | The lints and the Windows compile check run; the desktop checks run in the merge queue | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
-| `verify:push:process`, `verify:push:sampler`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
+| `verify:push:sampler` | Sampler checks, Desktop checks, Rust lints on Linux | The sampler checks and the lints run; the desktop checks, which also test the sampler on macOS, run in the merge queue | The commands you ran |
+| `verify:push:process`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
 
 Every code change also runs the jobs of the second row. They leave out parts
 of some suites. `verify:push:tooling` and `verify:push:qa-tooling` start with
@@ -959,8 +962,8 @@ the schema they also leave out. They don't build Hmux for iOS, as
 suites, run it yourself and say so.
 
 A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
-jobs and the macOS parts of the shared-protocol and phone Rust jobs run on its
-queue entry, on
+jobs, the desktop job's tests of the process sampler and the macOS parts of the
+shared-protocol and phone Rust jobs run on its queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
 `macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
 formatting check and lints without a Mac, except for code that only macOS builds
@@ -999,8 +1002,8 @@ runs.
 
 The required `Public repository checks` result requires successful
 classification and documentation checks, plus every selected frontend, script,
-mobile web, dependency advisory, Linux lint, shared-protocol, phone Rust, Hmux,
-app core, desktop and relay check. A failed
+mobile web, dependency advisory, Linux lint, shared-protocol, phone Rust,
+Windows compile, sampler, Hmux, app core, desktop and relay check. A failed
 classification or an unexpectedly skipped, failed or cancelled required job
 cannot pass this result. A newer update to the same pull request cancels its
 older run, and that cancelled run fails this result.
