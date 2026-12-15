@@ -490,10 +490,6 @@ mod keychain {
         }
     }
 
-    /// The App Group the app and its notification service extension share
-    /// ([`crate::shared_config::APP_GROUP`]), used as a keychain access group.
-    const SHARED_GROUP: &str = crate::shared_config::APP_GROUP;
-
     pub struct Keychain;
 
     /// A framework constant as a CFString.
@@ -526,7 +522,11 @@ mod keychain {
             (synchronizable, CFBoolean::false_value().as_CFType()),
         ];
         if kind == CredentialKind::ComputerToken {
-            pairs.push((group, CFString::new(SHARED_GROUP).as_CFType()));
+            // The App Group the app and its notification service extension
+            // share ([`crate::shared_config::app_group`]), as a keychain
+            // access group.
+            let shared = crate::shared_config::app_group();
+            pairs.push((group, CFString::new(shared).as_CFType()));
         }
         if let Some(name) = name {
             pairs.push((account, CFString::new(name).as_CFType()));

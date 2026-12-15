@@ -535,13 +535,11 @@ pnpm verify:push:mobile-web
 
 This checks mobile lint, tests and its web build. For native development, follow
 [Tauri's mobile prerequisites](https://v2.tauri.app/start/prerequisites/#configure-for-mobile-targets):
-iOS needs macOS with full Xcode; Android needs its SDK/NDK and Java toolchain.
-Use your own signing/provisioning configuration. The checked-in iOS project
-contains the Dure bundle ID and team; for a fork, configure your own identifier
-and development team in Tauri and the native project. Select one native workflow:
+iOS needs macOS with full Xcode (phone releases are built with Xcode 27.2);
+Android needs its SDK/NDK and Java toolchain. Select one native workflow:
 
 ```sh
-# iOS device/simulator development through Tauri (macOS + Xcode)
+# iOS simulator or device through Tauri (macOS + Xcode)
 pnpm --dir mobile tauri ios dev
 ```
 
@@ -550,14 +548,48 @@ pnpm --dir mobile tauri ios dev
 pnpm --dir mobile android:dev
 ```
 
+#### iOS signing
+
+Start with the simulator: run `pnpm --dir mobile tauri ios dev` and pick one,
+or name it, as in `pnpm --dir mobile tauri ios dev 'iPhone 17'`. Xcode signs
+simulator builds to run locally, so Dure's checked-in team and App ID need no
+Apple account there. The project builds for arm64 only, so the simulator needs
+a Mac with Apple silicon.
+
+A physical iPhone needs your own team and App ID, because Dure's App ID and App
+Group belong to Dure's team. The app uses Push Notifications, which needs a
+paid Apple Developer Program membership. Sign in to Xcode with an Apple Account
+on that team and put both values in
+`mobile/src-tauri/gen/apple/Signing.local.xcconfig`, which git ignores:
+
+```text
+DURE_DEVELOPMENT_TEAM = ABCDE12345
+DURE_BUNDLE_IDENTIFIER = com.example.dure
+```
+
+Then run the app through the `ios:own-team` wrapper, which takes `dev`, `build`
+or `run` and Tauri's options after it:
+
+```sh
+pnpm --dir mobile ios:own-team dev 'My iPhone'
+```
+
+The notification service extension and the App Group (`group.` and your App ID)
+follow [Signing.xcconfig](mobile/src-tauri/gen/apple/Signing.xcconfig), and the
+wrapper gives Tauri the same team and App ID for the app itself. While the file
+exists, use the wrapper for the simulator too: plain `tauri ios` would give the
+app Dure's App ID again and the extension yours. Tauri writes the team and App
+ID into `project.pbxproj`; leave them out of commits. Dure's push service
+sends alerts for Dure's App ID only, so a build under another team gets none.
+
 The separate `pnpm --dir mobile ios:dev` wrapper builds a debug archive, verifies
 its push-signing configuration, installs it on a physical iPhone and launches it.
-It currently requires Dure's fixed `dev.hebbian.ide.mobile` App ID and a matching
-APNs provisioning profile, as checked by
+It requires Dure's fixed `dev.hebbian.ide.mobile` App ID and a matching APNs
+provisioning profile, as checked by
 [ios-push-signing.mjs](scripts/ios-push-signing.mjs). It is intended for maintainers
-with that provisioning; use the Tauri entrypoint above for a fork's configuration.
-With multiple iPhones connected, maintainers can select one with
-`pnpm --dir mobile ios:dev 'My iPhone'`.
+with that provisioning, and like `ios:build:app-store` it refuses to run while a
+`Signing.local.xcconfig` exists. With multiple iPhones connected, maintainers can
+select one with `pnpm --dir mobile ios:dev 'My iPhone'`.
 Native projects already exist under `mobile/src-tauri/gen/`; review generated
 project and signing changes before committing them.
 
