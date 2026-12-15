@@ -327,7 +327,7 @@ describe("showBackendNotice", () => {
 			await showBackendNotice(SERVER, notice(sender), sent);
 			return sent;
 		};
-		// A command's: no phone takes one yet, so it would only spend budget.
+		// A command's: its push would name no server, so it is not relayed.
 		// Its desktop title names the server.
 		const command = await relayedFor(null);
 		expect(command.relay).not.toHaveBeenCalled();
