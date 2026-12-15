@@ -185,7 +185,7 @@ async fn put_response(state: &Arc<ServiceState>, id: &str, revision: u64, status
             "status": status, "detail": null })).await
 }
 
-async fn put(state: &Arc<ServiceState>, id: &str, revision: u64, status: &str) -> Value {
+pub(super) async fn put(state: &Arc<ServiceState>, id: &str, revision: u64, status: &str) -> Value {
     let response = put_response(state, id, revision, status).await;
     assert_eq!(response["kind"], BACKEND_RESPONSE_KIND, "{response}");
     response["result"]["goal"].clone()
@@ -689,6 +689,25 @@ async fn person_declines(state: &ServiceState, id: &str) {
         })
         .await
         .unwrap();
+    person_answers_no(
+        state,
+        interaction_session_id,
+        runtime,
+        request_id,
+        client_message_id,
+    )
+    .await;
+}
+
+/// Dure delivers the person's "no" to the request `request_id` that waits in
+/// the conversation `interaction_session_id`.
+pub(super) async fn person_answers_no(
+    state: &ServiceState,
+    interaction_session_id: AgentInteractionSessionIdV1,
+    runtime: AgentProviderRuntimeFenceV1,
+    request_id: dure_app::AgentInteractionRequestIdV1,
+    client_message_id: dure_app::AgentClientMessageIdV1,
+) {
     let intent = dure_app::AgentPendingAnswerIntentV1 {
         schema_version: 1,
         interaction_session_id,
@@ -731,7 +750,12 @@ async fn the_agents_goal_tool_keeps_a_persons_decline_and_the_apps_resume_lifts_
 }
 
 /// The agent `id` sets its goal `status` at `revision` through its goal tool.
-async fn agent_puts(state: &Arc<ServiceState>, id: &str, revision: u64, status: &str) -> Value {
+pub(super) async fn agent_puts(
+    state: &Arc<ServiceState>,
+    id: &str,
+    revision: u64,
+    status: &str,
+) -> Value {
     let response = request_over_test_connection(
         Arc::clone(state),
         "orchestration.invoke",
@@ -853,12 +877,14 @@ async fn inbox_message(state: &Arc<ServiceState>, id: &str) {
     assert!(started.is_some());
 }
 
+/// What the backend's own hub carries reaches the goal rule with the mark it
+/// was given. The whole way from a paired phone is
+/// `phone_hub_chat_tests::the_persons_message_from_their_phone_lifts_their_pause_and_an_inbox_one_does_not`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_phone_message_through_the_hub_lifts_the_persons_pause_and_an_agents_does_not() {
+async fn the_backends_hub_carries_the_mark_it_is_given_to_the_goal_rule() {
     // A pause the person caused, by declining or by their Pause; then the
-    // person's message from their phone, the same request with no mark (what
-    // the hub carries for anyone else), or an agent's or a scheduled run's
-    // message through the backend's inbox.
+    // person's message the hub marks, the same request with no mark, or an
+    // agent's or a scheduled run's message through the backend's inbox.
     for cause in ["decline", "pause"] {
         for (message, lifted) in [("phone", true), ("unmarked", false), ("inbox", false)] {
             let (_root, state, _) = goal_fixture(None, false).await;

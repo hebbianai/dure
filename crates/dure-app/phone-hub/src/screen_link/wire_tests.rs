@@ -265,7 +265,7 @@ fn a_request_stream_carries_one_question() {
 /// The person's mark on a phone's message rides only a chat request (#2239).
 /// An older screen reads the frame without it, and a frame without it is
 /// unmarked. The link's other requests ignore it, and a mark this build
-/// doesn't know fails the frame.
+/// doesn't know reads as none: the message still arrives, unmarked.
 #[test]
 fn only_a_chat_request_carries_the_persons_mark() {
     let marked = json!({
@@ -293,8 +293,10 @@ fn only_a_chat_request_carries_the_persons_mark() {
     let older: OlderChatRequest = serde_json::from_value(marked.clone()).unwrap();
     assert_eq!(older.operation, "agent_conversation.start_turn");
     let mut unknown = marked;
-    unknown["input_origin"] = json!("agent");
-    assert!(serde_json::from_value::<ChatRequest>(unknown).is_err());
+    unknown["input_origin"] = json!("later");
+    let read: ChatRequest = serde_json::from_value(unknown).unwrap();
+    assert_eq!(read.input_origin, None);
+    assert_eq!(read.operation, "agent_conversation.start_turn");
 
     let with_mark = |mut frame: Value| {
         frame["input_origin"] = json!("person");
