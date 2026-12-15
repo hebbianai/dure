@@ -633,7 +633,7 @@ async fn person_message(store: &SqliteDomainStore, sequence: i64) {
 }
 
 #[tokio::test]
-async fn an_agent_setting_its_goal_active_does_not_lift_a_persons_decline() {
+async fn no_change_of_the_agents_lifts_a_persons_decline() {
     let declined = Segment {
         answered: Some((AgentPendingRequestKindV1::Permission, "deny")),
         tool: Some((
@@ -642,27 +642,42 @@ async fn an_agent_setting_its_goal_active_does_not_lift_a_persons_decline() {
             "Error: Denied by user",
         )),
     };
-    // After the decline paused the goal.
-    let root = TempDir::new().unwrap();
-    let (store, started) = after_completed_segment(&root, declined).await;
-    assert!(!started);
-    let paused = store
-        .agent_goal(&goal_request().agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let kept = put_goal_as(&store, AgentGoalWriter::Agent, 2, AgentGoalStatusV1::Active).await;
-    assert_eq!(kept.status, AgentGoalStatusV1::Paused);
-    assert_eq!(kept.detail.as_deref(), Some("permission_declined"));
-    assert_eq!(kept.activation_cursor, paused.activation_cursor);
-    assert_eq!(kept.revision, 3);
-    assert!(
-        store
-            .prepare_agent_goal_turn(&continuation(&store, 3, "after-agent-put").await)
+    // After the decline paused the goal, whatever the agent asks: noting
+    // that it waits, finishing, or setting it active, also after one of those.
+    for statuses in [
+        vec![AgentGoalStatusV1::Active],
+        vec![AgentGoalStatusV1::Paused, AgentGoalStatusV1::Active],
+        vec![AgentGoalStatusV1::Complete, AgentGoalStatusV1::Active],
+        vec![AgentGoalStatusV1::Failed, AgentGoalStatusV1::Active],
+    ] {
+        let root = TempDir::new().unwrap();
+        let (store, started) = after_completed_segment(&root, declined.clone()).await;
+        assert!(!started);
+        let paused = store
+            .agent_goal(&goal_request().agent_id)
             .await
             .unwrap()
-            .is_none()
-    );
+            .unwrap();
+        let mut revision = paused.revision;
+        for status in &statuses {
+            let kept = put_goal_as(&store, AgentGoalWriter::Agent, revision, *status).await;
+            revision = kept.revision;
+            assert_eq!(kept.status, AgentGoalStatusV1::Paused, "{statuses:?}");
+            assert_eq!(
+                kept.detail.as_deref(),
+                Some("permission_declined"),
+                "the decline names its kind, not the command the agent would retry"
+            );
+            assert_eq!(kept.activation_cursor, paused.activation_cursor);
+        }
+        assert!(
+            store
+                .prepare_agent_goal_turn(&continuation(&store, revision, "after-agent").await)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     // In the turn that holds the decline, before any goal step reads it.
     let root = TempDir::new().unwrap();
@@ -670,11 +685,7 @@ async fn an_agent_setting_its_goal_active_does_not_lift_a_persons_decline() {
     answer_in_segment(&store, 1, AgentPendingRequestKindV1::Permission, "deny").await;
     let kept = put_goal_as(&store, AgentGoalWriter::Agent, 1, AgentGoalStatusV1::Active).await;
     assert_eq!(kept.status, AgentGoalStatusV1::Paused);
-    assert_eq!(
-        kept.detail.as_deref(),
-        Some("permission_declined"),
-        "the decline names its kind, not the command the agent would retry"
-    );
+    assert_eq!(kept.detail.as_deref(), Some("permission_declined"));
     store
         .apply_agent_provider_event(&finish(
             "segment",
@@ -690,8 +701,11 @@ async fn an_agent_setting_its_goal_active_does_not_lift_a_persons_decline() {
             .unwrap()
             .is_none()
     );
+}
 
-    // An agent's change on a goal no person paused behaves as before.
+#[tokio::test]
+async fn an_agents_change_without_a_governing_decline_behaves_as_before() {
+    // A goal no person paused: the agent pauses and resumes it itself.
     let root = TempDir::new().unwrap();
     let (store, _) = after_completed_segment(&root, Segment::default()).await;
     let paused = put_goal_as(&store, AgentGoalWriter::Agent, 1, AgentGoalStatusV1::Paused).await;
@@ -699,65 +713,55 @@ async fn an_agent_setting_its_goal_active_does_not_lift_a_persons_decline() {
     assert_eq!(paused.status, AgentGoalStatusV1::Paused);
     assert_eq!(resumed.status, AgentGoalStatusV1::Active);
     assert_eq!(resumed.detail.as_deref(), Some("Retrying touch qa-file"));
+
+    // A goal that was complete when the person declined: the agent's next
+    // goal is a new one.
+    let root = TempDir::new().unwrap();
+    let store = goal_segment_running(&root.path().join("store.sqlite")).await;
+    let complete = put_goal_as(
+        &store,
+        AgentGoalWriter::Agent,
+        1,
+        AgentGoalStatusV1::Complete,
+    )
+    .await;
+    answer_in_segment(&store, 1, AgentPendingRequestKindV1::Permission, "deny").await;
+    let next = put_goal_as(
+        &store,
+        AgentGoalWriter::Agent,
+        complete.revision,
+        AgentGoalStatusV1::Active,
+    )
+    .await;
+    assert_eq!(next.status, AgentGoalStatusV1::Active);
 }
 
 #[tokio::test]
-async fn a_persons_resume_or_new_message_lifts_their_decline() {
+async fn only_a_persons_resume_lifts_their_decline() {
     let declined = Segment {
         answered: Some((AgentPendingRequestKindV1::Permission, "deny")),
         ..Segment::default()
     };
-    // Resume in the app.
     let root = TempDir::new().unwrap();
-    let (store, _) = after_completed_segment(&root, declined.clone()).await;
+    let (store, _) = after_completed_segment(&root, declined).await;
+    // A new message in the conversation doesn't by itself: Dure can't tell
+    // the person's from a teammate's, a resend's or its own warning's.
+    person_message(&store, 3).await;
+    let kept = put_goal_as(&store, AgentGoalWriter::Agent, 2, AgentGoalStatusV1::Active).await;
+    assert_eq!(kept.status, AgentGoalStatusV1::Paused);
+    // Resume in the app.
     let resumed = put_goal_as(
         &store,
         AgentGoalWriter::Person,
-        2,
+        kept.revision,
         AgentGoalStatusV1::Active,
     )
     .await;
     assert_eq!(resumed.status, AgentGoalStatusV1::Active);
+    assert_eq!(resumed.detail.as_deref(), Some("Retrying touch qa-file"));
     assert!(
         store
-            .prepare_agent_goal_turn(&continuation(&store, 3, "resumed").await)
-            .await
-            .unwrap()
-            .is_some()
-    );
-
-    // The person's own new message after the goal paused: the agent may then
-    // set it active again.
-    let root = TempDir::new().unwrap();
-    let (store, _) = after_completed_segment(&root, declined).await;
-    person_message(&store, 3).await;
-    let resumed = put_goal_as(&store, AgentGoalWriter::Agent, 2, AgentGoalStatusV1::Active).await;
-    assert_eq!(resumed.status, AgentGoalStatusV1::Active);
-    assert!(
-        store
-            .prepare_agent_goal_turn(&continuation(&store, 3, "after-message").await)
-            .await
-            .unwrap()
-            .is_some()
-    );
-
-    // The person's new message came before the goal step read the decline:
-    // the goal continues after it.
-    let root = TempDir::new().unwrap();
-    let store = goal_segment_running(&root.path().join("store.sqlite")).await;
-    answer_in_segment(&store, 1, AgentPendingRequestKindV1::Permission, "deny").await;
-    store
-        .apply_agent_provider_event(&finish(
-            "segment",
-            2,
-            AgentTimelineLifecycleStateV1::TurnCompleted,
-        ))
-        .await
-        .unwrap();
-    person_message(&store, 3).await;
-    assert!(
-        store
-            .prepare_agent_goal_turn(&continuation(&store, 1, "after-person").await)
+            .prepare_agent_goal_turn(&continuation(&store, resumed.revision, "resumed").await)
             .await
             .unwrap()
             .is_some()

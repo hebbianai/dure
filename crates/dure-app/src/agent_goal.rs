@@ -103,9 +103,9 @@ pub trait AgentGoalStore: Send + Sync {
         agent_id: &'a AgentIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentGoalRecordV1>>;
 
-    /// Records `request` from `writer`. An agent's change that sets the goal
-    /// active while a person's decline since the goal was set still stands
-    /// leaves the goal paused by that decline.
+    /// Records `request` from `writer`. While a request a person declined
+    /// since the goal was set governs an unfinished goal, an agent's change
+    /// leaves the goal paused by that decline; a person's change lifts it.
     fn put_agent_goal<'a>(
         &'a self,
         request: &'a AgentGoalPutRequestV1,

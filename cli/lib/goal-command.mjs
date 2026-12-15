@@ -82,14 +82,16 @@ export function parseGoalCommand(args) {
   };
 }
 
-/** The backend request `command` makes. A goal change from an agent's own
- * tool shell goes the route the agents' goal tool takes, so the backend reads
- * it as the agent's: an agent's change doesn't lift a pause a person caused
- * by declining. */
+/** The backend request `command` makes. A goal change from a process that
+ * says it runs for an agent (its tool shell, or a Session an agent runs in)
+ * goes the route the agents' goal tool takes, so the backend reads it as the
+ * agent's: an agent's change doesn't lift a pause a person caused by
+ * declining. A person's shell outside Dure takes a person's route; a person
+ * in a Dure terminal resumes such a goal from the app. */
 function goalBackendRequest(command, environment = process.env) {
   const operation =
     command.action === "show" ? "agent_goal.get" : "agent_goal.put";
-  if (command.action === "put" && callerClaim(environment)?.agentId) {
+  if (command.action === "put" && callerClaim(environment)) {
     return {
       operation: "orchestration.invoke",
       body: createOrchestrationRequest({ method: operation, body: command.body }),

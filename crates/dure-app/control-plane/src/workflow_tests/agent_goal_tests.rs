@@ -638,6 +638,95 @@ async fn explicit_goal_continues_after_a_successful_segment_without_another_huma
     assert_eq!(mcp_read["result"]["receipt"], read["result"]);
 }
 
+/// A person declines a request in the conversation of the agent `id`.
+async fn person_declines(state: &ServiceState, id: &str) {
+    let interaction_session_id =
+        AgentInteractionSessionIdV1::new(format!("conversation-{id}")).unwrap();
+    let runtime = AgentProviderRuntimeFenceV1 {
+        runtime_generation: format!("runtime-{id}"),
+        provider_epoch: "epoch-1".into(),
+    };
+    let request_id = dure_app::AgentInteractionRequestIdV1::new("permission-1").unwrap();
+    let client_message_id = dure_app::AgentClientMessageIdV1::new("input-declined").unwrap();
+    state
+        .store
+        .apply_agent_provider_event(&AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: interaction_session_id.clone(),
+            event: AgentProviderEventIdentityV1 {
+                runtime: runtime.clone(),
+                sequence: 1,
+            },
+            source_fingerprint: "declined-request".into(),
+            recorded_at_ms: now_ms().unwrap(),
+            mutations: vec![AgentTimelineMutationV1::PutPending {
+                request: dure_app::AgentPendingRequestDraftV1 {
+                    request_id: request_id.clone(),
+                    kind: dure_app::AgentPendingRequestKindV1::Permission,
+                    turn_id: None,
+                    client_message_id: client_message_id.clone(),
+                    payload: json!({ "toolName": "Bash" }),
+                    created_at_ms: now_ms().unwrap(),
+                },
+            }],
+        })
+        .await
+        .unwrap();
+    let intent = dure_app::AgentPendingAnswerIntentV1 {
+        schema_version: 1,
+        interaction_session_id,
+        runtime,
+        request_id,
+        client_message_id,
+        idempotency_key: "person-declines".into(),
+        answer: json!({ "decision": "deny" }),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    state
+        .store
+        .prepare_agent_pending_answer(&intent)
+        .await
+        .unwrap();
+    state
+        .store
+        .complete_agent_pending_answer(&dure_app::AgentCompletePendingAnswerV1 {
+            schema_version: 1,
+            idempotency_key: intent.idempotency_key,
+            state: dure_app::AgentPendingAnswerStateV1::Succeeded,
+            provider_receipt: Some(json!({ "delivered": true })),
+            updated_at_ms: now_ms().unwrap(),
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_agents_goal_tool_keeps_a_persons_decline_and_the_apps_resume_lifts_it() {
+    let (_root, state, _) = goal_fixture(None, false).await;
+    put(&state, "goal-b", 0, "active").await;
+    person_declines(&state, "goal-b").await;
+    let agent = request_over_test_connection(
+        Arc::clone(&state),
+        "orchestration.invoke",
+        "orchestration.invoke",
+        json!({
+            "apiVersion": "dure.orchestration/v1", "method": "agent_goal.put",
+            "body": {
+                "schemaVersion": 1, "agentId": "goal-b", "expectedRevision": 1,
+                "idempotencyKey": "agent-keeps-going", "objective": "Finish both segments and check the result",
+                "status": "active", "detail": null,
+            },
+        }),
+    )
+    .await;
+    let kept = &agent["result"]["receipt"]["goal"];
+    assert_eq!(kept["status"], "paused", "{agent}");
+    assert_eq!(kept["detail"], "permission_declined");
+    let resumed = put(&state, "goal-b", 2, "active").await;
+    assert_eq!(resumed["status"], "active");
+    assert_eq!(resumed["detail"], Value::Null);
+}
+
 #[tokio::test]
 async fn goal_conflicts_are_terminal_without_replacing_current_state_or_accepted_receipts() {
     let (_root, state, _) = goal_fixture(None, false).await;

@@ -60,7 +60,10 @@ describe("explicit goal commands", () => {
     expect(JSON.parse(output.mock.calls[0][0]).goal.revision).toBe(4);
   });
 
-  it("sends a change from an agent's own tool shell the agents' route", async () => {
+  it.each([
+    ["an agent's own tool shell", { DURE_AGENT_ID: "agent-1" }],
+    ["a Session an agent runs in", { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" }],
+  ])("sends a change from %s the agents' route", async (_, environment) => {
     // The backend reads it as the agent's change, as from its goal tool: it
     // doesn't lift a pause a person caused by declining.
     const goal = { ...body, revision: 4 };
@@ -77,7 +80,7 @@ describe("explicit goal commands", () => {
         resolveBackend: async () => ({ profile: { id: "team" } }),
         requestBackend,
         output,
-        environment: { DURE_AGENT_ID: "agent-1" },
+        environment,
       }),
     ).toBe(true);
     expect(requestBackend).toHaveBeenCalledExactlyOnceWith(
