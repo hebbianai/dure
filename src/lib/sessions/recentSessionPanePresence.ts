@@ -1,3 +1,4 @@
+import { agentRunsWhere } from "@/lib/agents/agentHostReferences";
 import type { RecentSessionDragPayload } from "@/lib/sessions/recentSessionDrag";
 import type { RecentWorkItem } from "@/lib/sessions/recentWork";
 import type { Agent, Project } from "@/types";
@@ -18,17 +19,7 @@ export function recentSessionAgentExecutionMatches(
 	) {
 		return false;
 	}
-	const binding = agent.runtimeBinding;
-	if (binding) {
-		return (
-			binding.source === payload.executionLocation &&
-			binding.hostId ===
-				(payload.executionLocation === "local" ? "local" : payload.hostId)
-		);
-	}
-	return payload.executionLocation === "local"
-		? project?.kind === "local"
-		: project?.kind === "ssh" && project.sshHostId === payload.hostId;
+	return agentRunsWhere(agent, project ? [project] : [], payload);
 }
 
 /** Which Space shows each recent session in a pane right now, keyed by the

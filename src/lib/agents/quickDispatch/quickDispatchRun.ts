@@ -8,10 +8,10 @@
 
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
-	type CanonicalAddAgentPresentationResult,
 	type CanonicalAddAgentRunPolicy,
 	type CanonicalRunPaneTarget,
-	runCanonicalAddAgentPresenting,
+	prepareCanonicalAddAgentRun,
+	runPreparedCanonicalAddAgentPresenting,
 	shouldRetryCanonicalAddAgentAction,
 	supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
@@ -23,6 +23,7 @@ import { resolveAgentLaunchCredential } from "@/lib/agents/agentLaunchCredential
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
 import { resolveQuickDispatchBaseRef } from "@/lib/agents/quickDispatch/quickDispatchBaseRef";
 import {
+	claimQuickDispatchStart,
 	completeQuickDispatchIntent,
 	failQuickDispatchIntent,
 	pinQuickDispatchIntentResolution,
@@ -117,11 +118,11 @@ export interface QuickDispatchRunDependencies {
 	 *  presentation time. `null` (no space resolvable) means the run projects
 	 *  into the store only and the agent lands in the Spaces unopened list. */
 	resolvePaneTarget: () => CanonicalRunPaneTarget | null;
-	runCanonical: (
-		input: CanonicalAddAgentRunPolicy,
-		paneTarget: CanonicalRunPaneTarget | null,
-	) => Promise<CanonicalAddAgentPresentationResult | null>;
-	/** For an SSH Host without a backend, where the app starts the agent. */
+	/** Null when the app starts the agent itself, with `runRemote`. */
+	prepareCanonical: typeof prepareCanonicalAddAgentRun;
+	/** Returns who the first attempt found starts the agent. */
+	claimStart: typeof claimQuickDispatchStart;
+	runPreparedCanonical: typeof runPreparedCanonicalAddAgentPresenting;
 	runRemote: typeof runRemoteQuickDispatch;
 	/** Live stage reporting for the launcher's progress pill. Best-effort
 	 *  presentation only — the pipeline guards every call, so a throwing
@@ -192,7 +193,9 @@ const defaultDependencies: QuickDispatchRunDependencies = {
 		return probeSetupCommand((p) => host ? listRemoteDir(host, p, true) : listDir(p, true), project.path);
 	},
 	resolvePaneTarget: resolveActiveSpacePaneTarget,
-	runCanonical: runCanonicalAddAgentPresenting,
+	prepareCanonical: prepareCanonicalAddAgentRun,
+	claimStart: claimQuickDispatchStart,
+	runPreparedCanonical: runPreparedCanonicalAddAgentPresenting,
 	runRemote: runRemoteQuickDispatch,
 	progress: (intent, stage) =>
 		publishQuickDispatchProgress({ intentId: intent.intentId, stage }),
@@ -385,17 +388,33 @@ export async function runQuickDispatch(
 		// time must end as a visible failure, never a forever-pending row.
 		let spawnedAgentId: string | undefined;
 		// An agent the app began before its Host had a backend stays the app's.
-		const begunByApp = deps
-			.readState()
-			.agents.some(({ id }) => id === quickDispatchAgentId(intent.intentId));
+		const begunByApp =
+			intent.startedBy === "app" ||
+			deps
+				.readState()
+				.agents.some(({ id }) => id === quickDispatchAgentId(intent.intentId));
 		for (let attempt = 1; ; attempt += 1) {
 			try {
-				const presented = begunByApp
+				const prepared = begunByApp
 					? null
-					: await deps.runCanonical(runPolicy, paneTarget);
-				spawnedAgentId = presented
-					? presented.run?.agentId
-					: (await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)).id;
+					: await deps.prepareCanonical(runPolicy);
+				const starter = deps.claimStart(
+					intent.intentId,
+					prepared ? "backend" : "app",
+				);
+				if (starter === "app") {
+					spawnedAgentId = (
+						await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)
+					).id;
+				} else if (prepared) {
+					spawnedAgentId = (
+						await deps.runPreparedCanonical(prepared, paneTarget)
+					).run?.agentId;
+				} else {
+					// The backend may hold a Run of this dispatch, and the Host no
+					// longer leads to one backend.
+					throw new QuickDispatchError("quick_dispatch_target_changed");
+				}
 				break;
 			} catch (cause) {
 				if (

@@ -116,10 +116,16 @@ async function resumeRemoteConversationOwner(
 ): Promise<Agent> {
 	// A history action explicitly continues this create ledger. Client activity
 	// cannot distinguish a live Host from a lost reply or an exited generation.
-	const { agent: resumed } = await advanceRemoteManagedAgentRuntime(
-		agent,
-		REMOTE_BOOTSTRAP_GEOMETRY,
-	);
+	// A Chat agent has no such ledger: its backend continues it from its pane.
+	const resumed =
+		agent.interactionProfile?.kind === "structured_protocol"
+			? agent
+			: (
+					await advanceRemoteManagedAgentRuntime(
+						agent,
+						REMOTE_BOOTSTRAP_GEOMETRY,
+					)
+				).agent;
 	const state = useStore.getState();
 	const existing = agentPaneLocations(
 		state.layouts,

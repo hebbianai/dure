@@ -83,9 +83,16 @@ export interface QuickDispatchIntentV1 {
 	/** Final wrapped setup command. Undefined means a legacy unresolved record;
 	 * null means the exact decision was to run no setup command. */
 	resolvedSetupCommand?: string | null;
+	/** Who starts the agent, written before anything starts. An attempt that
+	 * finds otherwise would start a second one. */
+	startedBy?: QuickDispatchStarter;
 	state: "pending" | "failed";
 	failure?: QuickDispatchIntentFailureV1;
 }
+
+/** The backend of the project's computer, or the app itself over its SSH
+ * Host's Hmux. */
+export type QuickDispatchStarter = "backend" | "app";
 
 export interface NewQuickDispatchIntent {
 	promptText: string;
@@ -222,6 +229,7 @@ function validIntent(value: unknown): value is QuickDispatchIntentV1 {
 		...(candidate.resolvedSetupCommand === undefined
 			? []
 			: ["resolvedSetupCommand"]),
+		...(candidate.startedBy === undefined ? [] : ["startedBy"]),
 		...(candidate.failure === undefined ? [] : ["failure"]),
 	];
 	// F3: promptText alone may be empty exactly when at least one attachment
@@ -278,6 +286,9 @@ function validIntent(value: unknown): value is QuickDispatchIntentV1 {
 		(candidate.useWorktree === undefined ||
 			typeof candidate.useWorktree === "boolean") &&
 		resolutionValid &&
+		(candidate.startedBy === undefined ||
+			candidate.startedBy === "backend" ||
+			candidate.startedBy === "app") &&
 		(candidate.state === "pending" || candidate.state === "failed") &&
 		(candidate.state === "pending"
 			? candidate.failure === undefined
@@ -478,4 +489,24 @@ export function pinQuickDispatchIntentResolution(
 		storage,
 	);
 	return pinned;
+}
+
+/** First-writer authority for who starts the agent: the first attempt's
+ * answer, which every later one gets too. */
+export function claimQuickDispatchStart(
+	intentId: string,
+	starter: QuickDispatchStarter,
+	storage = browserStorage(),
+): QuickDispatchStarter {
+	const intents = loadIntents(storage);
+	const current = intents.find((intent) => intent.intentId === intentId);
+	if (!current) throw new Error("quick_dispatch_intent_not_found");
+	if (current.startedBy) return current.startedBy;
+	saveIntents(
+		intents.map((intent) =>
+			intent.intentId === intentId ? { ...intent, startedBy: starter } : intent,
+		),
+		storage,
+	);
+	return starter;
 }

@@ -657,6 +657,10 @@ export function AddAgentBody({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // A retry continues what was sent, so nothing may suggest it goes elsewhere.
+  const retained = directCreationRef.current ?? canonicalActionRef.current;
+  const choicesLocked = busy || retained !== null;
+
   return (
     // Columns stretch to the taller one: the rail draws the divider as its own
     // right border, so with items-start it only reached as far as its host
@@ -664,7 +668,7 @@ export function AddAgentBody({
     // 2026-09-08). Stretching also lets the rail's flex-1 list push "add SSH
     // host" to the bottom, where the comp (2256:29014) keeps it.
     <div className="flex w-full items-stretch">
-      <fieldset className="contents" disabled={busy || Boolean(directCreationRef.current)}>
+      <fieldset className="contents" disabled={choicesLocked}>
         <HostRail
           hosts={form.hosts}
           selectedHostId={form.hostId}
@@ -674,7 +678,7 @@ export function AddAgentBody({
       </fieldset>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-col gap-6 px-6 py-4">
-          <fieldset className="contents" disabled={busy || Boolean(directCreationRef.current)}>
+          <fieldset className="contents" disabled={choicesLocked}>
           <LocationSection
             projects={form.hostProjects}
             selected={project}
@@ -848,7 +852,7 @@ export function AddAgentBody({
           >
             {busy
               ? t("agents.add.creating")
-              : t(directCreationRef.current || canonicalActionRef.current ? "common.retry" : "agents.add.submit")}
+              : t(retained ? "common.retry" : "agents.add.submit")}
             <span className="flex items-center gap-1">
               <CommandIcon className="size-3" />
               <CornerDownLeft className="size-3" />

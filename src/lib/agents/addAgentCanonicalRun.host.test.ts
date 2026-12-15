@@ -307,6 +307,41 @@ describe("a new agent in an SSH project", () => {
 		);
 	});
 
+	it("doesn't blame the Host when this computer's own backend is down", async () => {
+		const failure = Object.assign(new Error("local backend is not running"), {
+			code: "backend_transport_unavailable",
+		});
+		mocks.ensureDefaults.mockRejectedValue(failure);
+
+		await expect(prepareCanonicalAddAgentRun(policy)).rejects.toBe(failure);
+		expect(mocks.recheckBackends).not.toHaveBeenCalled();
+	});
+
+	it("leaves a launch no backend takes to the app, unless the Host's backend can't be used", async () => {
+		const account: AccountProfile = {
+			id: "account-kimi",
+			name: "kimi",
+			provider: "kimi",
+			dir: "/home/me/.dure/accounts/kimi",
+		};
+		const unsupported = {
+			...policy,
+			provider: "kimi" as const,
+			accountId: account.id,
+			account,
+		};
+		await expect(prepareCanonicalAddAgentRun(unsupported)).resolves.toBeNull();
+
+		mocks.hostRoute.mockRejectedValue(
+			Object.assign(new Error("exit 255"), {
+				code: "backend_transport_ssh_failed",
+			}),
+		);
+		await expect(prepareCanonicalAddAgentRun(unsupported)).rejects.toThrow(
+			t("agents.hostBackend.unreachable", { host: host.name }),
+		);
+	});
+
 	it("passes on a failure that isn't about reaching the backend", async () => {
 		const failure = Object.assign(new Error("no claude there"), {
 			code: "agent_spawn_provider_unavailable",

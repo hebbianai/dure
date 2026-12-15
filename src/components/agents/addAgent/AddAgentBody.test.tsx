@@ -940,6 +940,29 @@ describe("an SSH Host with a Dure backend", () => {
 		expect(addAgent).not.toHaveBeenCalled();
 	});
 
+	it("retries a Run whose outcome is unknown where it was sent, with the choices locked until then", async () => {
+		let lost = true;
+		spawn = (operation) => {
+			if (!lost || operation === "agent_spawn.preview") return undefined;
+			if (operation === "agent_spawn.status") lost = false;
+			throw { code: "backend_transport_timeout", message: "response lost" };
+		};
+		const onClose = vi.fn();
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+		await waitForSubmitEnabled();
+		fireEvent.click(submitButton());
+
+		const retry = await screen.findByRole("button", { name: new RegExp(t("common.retry")) });
+		await waitFor(() => expect(retry).toHaveProperty("disabled", false));
+		const thisComputer = screen.getByRole("button", { name: new RegExp(`^${t("common.local")}`) });
+		expect(thisComputer.closest("fieldset")).toHaveProperty("disabled", true);
+
+		fireEvent.click(retry);
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		for (const { route } of requests)
+			expect(route).toMatchObject({ authority: { profileId: "build" } });
+	});
+
 	it("offers to sign a chosen account in on the Host, with nothing started yet", async () => {
 		overlay = async () => {
 			throw new Error("remote_credential_unavailable: remote profile has no credential");

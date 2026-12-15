@@ -40,6 +40,8 @@ const intent = {
 };
 
 function makeDeps() {
+	/** What a backend runs: the policy a prepared Run was made from. */
+	const runCanonical = vi.fn().mockResolvedValue({});
 	return {
 		// Typed so a test can reassign it with real accounts or uiPrefs.
 		readState: (): ReturnType<QuickDispatchRunDependencies["readState"]> => ({
@@ -63,7 +65,11 @@ function makeDeps() {
 			spaceId: "space-1",
 			windowLabel: "main",
 		})),
-		runCanonical: vi.fn().mockResolvedValue({}),
+		prepareCanonical: vi.fn(async (input: unknown) => ({ input }) as { input: unknown } | null),
+		runCanonical,
+		runPreparedCanonical: (prepared: { input: unknown }, paneTarget: unknown) =>
+			runCanonical(prepared.input, paneTarget),
+		claimStart: vi.fn((_intentId: string, starter: "backend" | "app") => starter),
 		runRemote: vi.fn().mockResolvedValue({ id: "remote-agent" }),
 		progress: vi.fn(),
 		complete: vi.fn(),
@@ -801,7 +807,7 @@ describe("SSH dispatch pipeline", () => {
  it.each([false, true])("dispatches on SSH with all choices (worktree=%s)", async (useWorktree) => {
   const deps = makeDeps();
   // The Host has no backend.
-  deps.runCanonical.mockResolvedValue(null);
+  deps.prepareCanonical.mockResolvedValue(null);
   deps.readState = () => ({ projects: [remote], agents: [], accounts: [codexWork], sshHosts: [host], uiPrefs: { defaultAgentPane: "terminal" } });
   await runQuickDispatch({ ...intent, providerId: "codex", accountId: codexWork.id, permissionOverride: "auto_edit", useWorktree, remoteTarget }, deps as never);
   expect(deps.fail).not.toHaveBeenCalled();
@@ -832,13 +838,45 @@ describe("SSH dispatch pipeline", () => {
   expect(deps.complete).toHaveBeenCalledWith(intent.intentId);
 
   const unreachable = makeDeps();
-  unreachable.runCanonical.mockRejectedValue(Object.assign(new Error("can't be reached"), { code: "backend_transport_ssh_failed" }));
+  unreachable.prepareCanonical.mockRejectedValue(Object.assign(new Error("can't be reached"), { code: "backend_transport_ssh_failed" }));
   unreachable.readState = deps.readState;
   await runQuickDispatch({ ...intent, remoteTarget }, unreachable as never);
   expect(unreachable.fail).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({ code: "backend_transport_ssh_failed" }));
 
   expect(deps.runRemote).not.toHaveBeenCalled();
   expect(unreachable.runRemote).not.toHaveBeenCalled();
+ });
+ it("never starts a second agent when the Host's profile changes after the backend took the Run", async () => {
+  const lost = Object.assign(new Error("outcome unknown"), { details: { retry: "same_intent" } });
+  const states = { projects: [remote], agents: [], accounts: [], sshHosts: [host] };
+
+  // Within one run: the second attempt finds no single profile for the Host.
+  const deps = makeDeps();
+  let claimed: "backend" | "app" | undefined;
+  deps.claimStart.mockImplementation((_intentId, starter) => (claimed ??= starter));
+  deps.readState = () => states;
+  deps.runCanonical.mockRejectedValue(lost);
+  deps.prepareCanonical.mockImplementationOnce(async (input) => ({ input })).mockResolvedValue(null);
+  await runQuickDispatch({ ...intent, remoteTarget }, deps as never);
+
+  // After a restart: the journal remembers.
+  const resumed = makeDeps();
+  resumed.claimStart.mockReturnValue("backend");
+  resumed.readState = () => states;
+  resumed.prepareCanonical.mockResolvedValue(null);
+  await runQuickDispatch({ ...intent, remoteTarget, startedBy: "backend" }, resumed as never);
+
+  for (const { fail, runRemote } of [deps, resumed]) {
+   expect(fail).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({ code: "quick_dispatch_target_changed" }));
+   expect(runRemote).not.toHaveBeenCalled();
+  }
+ });
+ it("leaves a dispatch the app took to the app before its agent is registered", async () => {
+  const deps = makeDeps();
+  deps.readState = () => ({ projects: [remote], agents: [], accounts: [], sshHosts: [host] });
+  await runQuickDispatch({ ...intent, remoteTarget, startedBy: "app" }, deps as never);
+  expect(deps.prepareCanonical).not.toHaveBeenCalled();
+  expect(deps.runRemote).toHaveBeenCalledOnce();
  });
  it("finishes an agent the app had begun, even when the Host has a backend by now", async () => {
   const deps = makeDeps();

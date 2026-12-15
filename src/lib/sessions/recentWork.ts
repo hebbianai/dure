@@ -1,3 +1,4 @@
+import { agentRunsWhere } from "@/lib/agents/agentHostReferences";
 import type {
 	ProviderConversationRecord,
 	ProviderConversationTurn,
@@ -104,27 +105,6 @@ function isLive(activity: AgentActivity | undefined): boolean {
 	return activity !== "exited";
 }
 
-function agentLocationMatches(
-	entry: RecentWorkConversation,
-	agent: Agent,
-	projects: readonly Project[],
-): boolean {
-	const binding = agent.runtimeBinding;
-	if (!binding) {
-		return (
-			entry.executionLocation === "local" &&
-			projects.some(
-				(project) => project.id === agent.projectId && project.kind === "local",
-			)
-		);
-	}
-	return (
-		binding.source === entry.executionLocation &&
-		binding.hostId ===
-			(entry.executionLocation === "local" ? "local" : entry.hostId)
-	);
-}
-
 function findLiveOwner(
 	agents: readonly Agent[],
 	projects: readonly Project[],
@@ -135,7 +115,7 @@ function findLiveOwner(
 		(agent) =>
 			agent.provider === entry.provider &&
 			agent.conversationId?.trim() === entry.id &&
-			agentLocationMatches(entry, agent, projects) &&
+			agentRunsWhere(agent, projects, entry) &&
 			isLive(activity[agent.id]),
 	);
 }
@@ -150,7 +130,7 @@ function findManagedOwnerCandidate(
 		(agent) =>
 			agent.provider === entry.provider &&
 			agent.conversationId?.trim() === entry.id &&
-			agentLocationMatches(entry, agent, projects) &&
+			agentRunsWhere(agent, projects, entry) &&
 			agent.runtimeBinding?.runtime === "hmux_managed_v1" &&
 			agent.runtimeBinding.source === "local" &&
 			agent.runtimeBinding.hostId === "local",
@@ -258,7 +238,7 @@ function knownWorkspaceRoot(
 	const candidates = [
 		entry.repositoryRoot,
 		...agents
-			.filter((agent) => agentLocationMatches(entry, agent, projects))
+			.filter((agent) => agentRunsWhere(agent, projects, entry))
 			.map((agent) => agent.worktreePath),
 		...projects
 			.filter((project) =>

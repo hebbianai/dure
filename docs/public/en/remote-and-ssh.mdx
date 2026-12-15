@@ -22,12 +22,14 @@ SSH access and provider authentication are separate. Check the remote working fo
 
 ## When the server runs a Dure backend
 
-If you [added a backend](/en/cli-and-automation#add-a-remote-backend) for the SSH host, new agents in its projects run on that backend, as agents on your computer run on yours. They can open as Chat, they keep working while your computer is off, and `dure ls --all-backends` lists them. Your **Default agent pane** and permission settings apply there too.
+If you [added a backend](/en/cli-and-automation#add-a-remote-backend) for the SSH host, the agents you start in its projects from this app run on that backend, as agents on your computer run on yours. They can open as Chat, they keep working while your computer is off, and `dure ls --all-backends` lists them. Your **Default agent pane** and permission settings apply there too.
 
-- If that backend can't be reached, was replaced or is too old, Dure names the server and starts nothing. **Settings → Backends** shows the state and the fix.
+- If that backend can't be reached, was replaced or is too old, Dure names the server and the reason, and starts nothing. **Settings → Backends** shows the state and the fix.
 - Chat there doesn't take attached files yet. To send files, open the agent as a terminal.
 - These agents use the `gh` sign-in on the server, not the desktop connection described below.
-- A host that more than one backend profile reaches starts agents as a host without a backend does.
+- Code Mode in your settings doesn't apply there.
+- These agents still start as on a host without a backend: forks, agents you start from your phone, and agents with a chosen account of a provider other than Claude Code or Codex.
+- So do all agents on a host that more than one backend profile reaches, or that is in Dure twice with the same address, port and user.
 
 ## Send files to the remote agent
 

@@ -562,4 +562,26 @@ describe("recent session projection", () => {
 				.map((item) => item.action.kind),
 		).toEqual(["focus", "needs_registration_decision"]);
 	});
+
+	it("focuses a live Chat agent on its project's Host", () => {
+		const chat = agent("chat", "claude", "chat-id");
+		chat.runtimeBinding = undefined;
+		chat.projectId = "remote-project";
+		const result = projectRecentWork({
+			entries: [
+				conversation("chat-id", "Chat", NOW, "/srv/a", "claude", {
+					executionLocation: "ssh",
+					hostId: "host-a",
+				}),
+			],
+			agents: [chat],
+			projects: [
+				{ ...localProject, id: "remote-project", kind: "ssh", sshHostId: "host-a" },
+			],
+			activity: { chat: "waiting" },
+			nowSeconds: NOW,
+		});
+
+		expect(result.groups[0]?.items[0]?.action.kind).toBe("focus");
+	});
 });

@@ -226,9 +226,9 @@ async function runPermissionOverride(
 async function buildCanonicalRunRequest(
 	input: CanonicalAddAgentRunPolicy,
 	routeAuthority: DureBackendRouteAuthorityV1,
+	permissionOverride: DureAgentRunPermissionOverrideV1 | undefined,
 ) {
 	const executionProfile = await prepareRunCredential(input, routeAuthority);
-	const permissionOverride = await runPermissionOverride(input, routeAuthority);
 	const worktree = await resolveCanonicalWorktree(input);
 	return {
 		projectPath: input.project.path,
@@ -268,24 +268,29 @@ export interface PreparedCanonicalAddAgentRun {
 
 /** Prepares a new agent's Run on the backend that runs its project's agents.
  * Null when the app starts this agent itself: its SSH Host has no backend, or
- * the launch is one no backend takes. */
+ * the launch is one no backend takes. A Host whose backend can't be used
+ * rejects either way. */
 export async function prepareCanonicalAddAgentRun(
 	input: CanonicalAddAgentRunPolicy,
 ): Promise<PreparedCanonicalAddAgentRun | null> {
-	if (!supportsCanonicalAddAgentRun(input)) return null;
+	const supported = supportsCanonicalAddAgentRun(input);
+	if (!supported && input.project.kind === "local") return null;
 	// Own the submitted values before route or credential resolution can yield.
 	input = structuredClone(input);
-	return onHostBackend(projectSshHost(input.project), async () => {
-		const routeAuthority =
-			input.existingWorkspace?.routeAuthority ??
-			(await resolveProjectBackend(input.project));
-		if (!routeAuthority) return null;
-		return {
-			input,
-			routeAuthority,
-			request: await buildCanonicalRunRequest(input, routeAuthority),
-		};
-	});
+	const host = projectSshHost(input.project);
+	const routeAuthority =
+		input.existingWorkspace?.routeAuthority ??
+		(await onHostBackend(host, () => resolveProjectBackend(input.project)));
+	if (!routeAuthority || !supported) return null;
+	// Asks this computer's backend, whose failure is not the Host's.
+	const permission = await runPermissionOverride(input, routeAuthority);
+	return {
+		input,
+		routeAuthority,
+		request: await onHostBackend(host, () =>
+			buildCanonicalRunRequest(input, routeAuthority, permission),
+		),
+	};
 }
 
 function errorCode(cause: unknown): string | undefined {
