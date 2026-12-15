@@ -187,7 +187,26 @@ function ensureHome(environment) {
   return root;
 }
 
+// The backend and this CLI publish an owner file by renaming a whole new file
+// over the old one. The rename changes the replaced file's ctime, so a read that
+// overlaps it fails the identity re-check although both files are whole: a
+// backend publishing its descriptor right after this CLI restarted it did that.
+// The path is opened and checked again, and a change on every attempt is still
+// refused.
+const OWNER_FILE_READ_ATTEMPTS = 3;
+const ownerFileChanged = Symbol("owner file changed while it was read");
+
 export function readOwnerFile(path, maximum) {
+  for (let attempt = 1; ; attempt += 1) {
+    const text = readOwnerFileOnce(path, maximum);
+    if (text !== ownerFileChanged) return text;
+    if (attempt === OWNER_FILE_READ_ATTEMPTS) {
+      fail("local_backend_descriptor_changed");
+    }
+  }
+}
+
+function readOwnerFileOnce(path, maximum) {
   let descriptor;
   try {
     descriptor = openSync(
@@ -207,11 +226,7 @@ export function readOwnerFile(path, maximum) {
     ) {
       fail("local_backend_descriptor_unsafe");
     }
-    const text = readVerifiedDescriptorText(descriptor, stat);
-    if (text === null) {
-      fail("local_backend_descriptor_changed");
-    }
-    return text;
+    return readVerifiedDescriptorText(descriptor, stat) ?? ownerFileChanged;
   } catch (error) {
     if (error instanceof LocalBackendError) throw error;
     if (error?.code === "ENOENT") return null;
