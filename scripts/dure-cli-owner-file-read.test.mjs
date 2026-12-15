@@ -6,16 +6,18 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readVerifiedDescriptorText } from "../cli/lib/fd-verified-read.mjs";
 import { readOwnerFile } from "../cli/lib/local-backend.mjs";
 
-// A backend publishes its descriptor, and the CLI its other owner files, by
-// renaming a whole new file over the old one. A read that overlaps the rename
-// must return a whole file, the old or the new, instead of reporting that the
-// file changed while it was read (#2089).
+// A backend publishes its descriptor, and the CLI its other owner files, whole:
+// here a new file renamed over the old one, as the backend does. A read that
+// overlaps it must return a whole file, the old or the new, instead of reporting
+// that the file changed while it was read (#2089).
 describe("reading an owner file while a publisher replaces it", () => {
   const realReadSync = fs.readSync;
+  const realOpenSync = fs.openSync;
   const cleanups = [];
 
   afterEach(() => {
     fs.readSync = realReadSync;
+    fs.openSync = realOpenSync;
     syncBuiltinESMExports();
     while (cleanups.length > 0) cleanups.pop()();
   });
@@ -26,6 +28,9 @@ describe("reading an owner file while a publisher replaces it", () => {
     chmodSync(root, 0o700);
     const path = join(root, "control-plane.json");
     writeFileSync(path, content, { mode: 0o600 });
+    // Before Linux 6.13 a ctime moves once per clock tick, so a replacement in
+    // the tick that wrote the fixture could keep its ctime. Let a tick pass.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     return path;
   }
 
@@ -75,7 +80,13 @@ describe("reading an owner file while a publisher replaces it", () => {
 
   it("still refuses a file that changes during every attempt", () => {
     const path = ownerFile(content);
-    const published = publishDuringReads(path, Array.from({ length: 20 }, () => content));
+    publishDuringReads(path, Array.from({ length: 20 }, () => content));
+    let attempts = 0;
+    fs.openSync = function countOpens(...args) {
+      if (args[0] === path) attempts += 1;
+      return realOpenSync.apply(this, args);
+    };
+    syncBuiltinESMExports();
     let failure;
     try {
       readOwnerFile(path, 16 * 1024);
@@ -83,8 +94,7 @@ describe("reading an owner file while a publisher replaces it", () => {
       failure = error;
     }
     expect(failure?.code).toBe("local_backend_descriptor_changed");
-    // Three attempts, each replaced while it read; it gives up instead of spinning.
-    expect(published()).toBeGreaterThanOrEqual(3);
-    expect(published()).toBeLessThan(20);
+    // It gives up after three attempts, each replaced while it read, instead of spinning.
+    expect(attempts).toBe(3);
   });
 });

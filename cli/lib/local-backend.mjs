@@ -187,12 +187,12 @@ function ensureHome(environment) {
   return root;
 }
 
-// The backend and this CLI publish an owner file by renaming a whole new file
-// over the old one. The rename changes the replaced file's ctime, so a read that
-// overlaps it fails the identity re-check although both files are whole: a
-// backend publishing its descriptor right after this CLI restarted it did that.
-// The path is opened and checked again, and a change on every attempt is still
-// refused.
+// The backend and this CLI publish an owner file whole: a new file renamed over
+// the old one, or linked into place before its temporary name is removed. Either
+// changes the file's ctime, so a read that overlaps it fails the identity
+// re-check although every file it could see is whole, as when a backend this
+// CLI just restarted publishes its descriptor. The path is opened and checked
+// again, and a change during every attempt is still refused.
 const OWNER_FILE_READ_ATTEMPTS = 3;
 const ownerFileChanged = Symbol("owner file changed while it was read");
 
