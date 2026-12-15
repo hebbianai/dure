@@ -454,7 +454,10 @@ describe("dure backend install", () => {
   const data = Buffer.from("the package's data.tar.gz");
   const bytes = debPackage(data);
 
-  function machine(host, { fetchImpl, signer, allowDowngrade } = {}) {
+  const TRUSTED = { ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } };
+  const UNTRUSTED = { ...HOST, trust: { state: "untrusted", advice: "Dure stopped trusting its key." } };
+
+  function machine(host, { fetchImpl, signer, allowDowngrade, lookupHost = async () => TRUSTED } = {}) {
     const root = scratch("dure-backend-install-");
     writeFileSync(
       join(root, "backend-profiles.json"),
@@ -480,7 +483,7 @@ describe("dure backend install", () => {
           {
             environment,
             loadCatalog: async () => loadBackendProfiles({ environment }),
-            lookupHost: async () => ({ ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } }),
+            lookupHost,
             sshExchange: host.sshExchange,
             packageVersion: VERSION,
             allowDowngrade,
@@ -701,6 +704,61 @@ describe("dure backend install", () => {
 
     expect(report.readiness).toEqual({ checked: false, missing: [], incomplete: "timeout" });
     expect(formatBackendInstallReport(report)).toContain("Run dure backend install again to finish.");
+    expect(profiles()).toEqual(["other", "vm-1"]);
+  });
+
+  it("streams nothing once the app stops trusting the host's key after the host was read", async () => {
+    const host = linuxHost();
+    const { run, profiles } = machine(host, {
+      lookupHost: async () => (host.calls.includes("facts") ? UNTRUSTED : TRUSTED),
+    });
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_profiles_add_host_key_unknown");
+    expect(error.message).toContain("Dure stopped trusting its key.");
+    expect(host.calls).toEqual(["facts"]);
+    expect(host.streamed).toEqual([]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("restores nothing over a key the app stopped trusting during the install", async () => {
+    const host = linuxHost({
+      install: () => ({
+        kind: "nonzero",
+        code: 1,
+        stdout: Buffer.from(`${STEP} extract\n${STEP} backup\n${STEP} install\n${STEP} activate\nfailed\n`),
+      }),
+    });
+    const { run, profiles } = machine(host, {
+      lookupHost: async () => (host.calls.includes("install") ? UNTRUSTED : TRUSTED),
+    });
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_failed");
+    expect(error.message).toContain(
+      "Restoring the host's previous Dure commands was not tried (backend_profiles_add_host_key_unknown); " +
+        "run dure backend activate there.",
+    );
+    expect(host.calls).toEqual(["facts", "install"]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("keeps the pinned install, unchecked, when the app stops trusting the key after the pin", async () => {
+    const host = linuxHost();
+    const { run, profiles } = machine(host, {
+      lookupHost: async () => (profiles().includes("vm-1") ? UNTRUSTED : TRUSTED),
+    });
+
+    const report = await run();
+
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping"]);
+    expect(report.readiness).toEqual({
+      checked: false,
+      missing: [],
+      incomplete: "backend_profiles_add_host_key_unknown",
+    });
     expect(profiles()).toEqual(["other", "vm-1"]);
   });
 
