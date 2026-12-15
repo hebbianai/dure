@@ -181,20 +181,20 @@ describe("dure notify", () => {
     expect(requests).toEqual([]);
   });
 
-  // A watcher on a server that runs only the backend (#1297): the person
-  // learns why nothing arrived and where that is tracked, before and after.
-  it("says a backend-only host cannot reach the person yet and names the issue", async () => {
+  // A server's backend takes messages now (#1297): the help says how they
+  // reach the person from there, and a host with neither an app nor such a
+  // backend says what to do.
+  it("says how a server's messages reach the person, and what to do on a host with neither", async () => {
     const { root, run } = await fixture();
     unlinkSync(join(root, ".dure/server.json"));
-    const issue = "https://github.com/hebbianai/dure/issues/1297";
     const help = await run(["--help"]);
-    expect(help.stdout).toContain("host that runs only the Dure backend");
-    expect(help.stdout).toContain(issue);
+    expect(help.stdout).toContain("On a\nserver or SSH host it reaches the person");
+    expect(help.stdout).toContain("paired phones get it too");
+    expect(help.stdout).not.toContain("issues/1297");
     const result = await run(["Disk almost full"]);
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("host that runs only the Dure backend");
-    expect(result.stderr).toContain("your phone");
-    expect(result.stderr).toContain(issue);
+    expect(result.stderr).toContain("no Dure backend that takes messages");
+    expect(result.stderr).toContain("Update Dure on this host");
   });
 });
 

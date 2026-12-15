@@ -27,25 +27,28 @@ const BACKEND_MAY_HAVE_ACTED = new Set([
 const MAX_CODE_POINTS = 280;
 const MAX_SESSION_ID_LENGTH = 512;
 /** Where reaching the person from a host without the app is tracked. */
-const BACKEND_HOST_ISSUE = "https://github.com/hebbianai/dure/issues/1297";
-
 const NOTIFY_HELP = `dure notify <message...> [--json]
 
-Show the person one short message as a desktop notification from the running
-Dure app on this computer. Inside an agent's pane it is titled with that agent
-and project, and clicking it opens the agent; anywhere else it is titled
-"Message from a command". The phone does not receive these messages yet, and
-from a host that runs only the Dure backend, such as a server or an SSH host,
-nothing reaches the person yet: ${BACKEND_HOST_ISSUE}
+Send the person one short message through this host's Dure backend. The Dure
+app shows it as a desktop notification, and paired phones get it too. Inside
+an agent's pane it is titled with that agent and project, and clicking it
+opens the agent; anywhere else it is titled "Message from a command". On a
+server or SSH host it reaches the person while the Dure app on their computer
+has an agent there, and an agent's message reaches their phones through that
+computer.
 
 Words are joined with spaces. The message is 1 to 280 characters; line breaks
 are kept, and other control characters, invisible characters and characters that
 reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
-and at most 30 an hour. While 256 senders have each sent within the hour, a new
-sender waits. Settings > Notifications > Messages from agents turns them off.
+and at most 30 an hour; a computer at most 6 at once, then 1 a minute, and 100 a
+day. While 256 senders have each sent within the hour, a new sender waits. A
+phone takes at most 100 messages a day, and 10 at once from one computer, then 1
+a minute. Settings > Notifications > Messages from agents turns them off, on the
+desktop and the phones.
 
-Exit 0 when the message was shown, 1 when nothing was shown (notifications
-off, rate limited, failed, or no running app), 2 for a usage error.
+Exit 0 when the message was shown or queued for a phone, 1 when it reached
+neither (notifications off, rate limited, failed, or nothing to show it), 2 for
+a usage error.
 --json prints the receipt; put -- before a message that starts with -.`;
 
 /** The app's admission rules, checked first so a mistake is reported at
@@ -243,10 +246,8 @@ export async function runNotifyCommand(args, {
   }
   if (!descriptor) {
     refuse("client_unavailable",
-      "No running Dure app was found on this computer, so nothing was shown. dure notify shows " +
-      "messages through the Dure app on the same computer; from a host that runs only the Dure " +
-      "backend, such as a server or an SSH host, it cannot reach your other computers or your " +
-      `phone yet: ${BACKEND_HOST_ISSUE}`);
+      "No running Dure app was found on this computer, and this host has no Dure backend that " +
+      "takes messages, so nothing was shown. Update Dure on this host, or start the Dure app.");
     return 1;
   }
   if (!Array.isArray(descriptor.capabilities) || !descriptor.capabilities.includes(NOTIFY_CAPABILITY)) {

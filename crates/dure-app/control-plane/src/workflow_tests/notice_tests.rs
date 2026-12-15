@@ -12,8 +12,7 @@ const LEAD: &str = "lead-agent";
 const LEAD_SESSION: &str = "lead-session";
 const WORKSPACE: &str = "lead-workspace";
 
-/// A backend whose notices are on, as `DURE_QA_NOTICES=1` turns them on in a
-/// debug build.
+/// A backend whose notices are on, as every build's are.
 async fn backend() -> (TempDir, Arc<ServiceState>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
@@ -127,9 +126,10 @@ async fn a_backend_with_no_hub_home_admits_feeds_and_takes_receipts() {
     assert_eq!(result["notice"], id);
     assert_eq!(result["agent"], Value::Null);
     assert_eq!(result["desktop"], json!({ "status": "shown" }));
+    // No hub here, so no phone, a command's notice as an agent's.
     assert_eq!(
         result["phone"],
-        json!({ "status": "not_sent", "reason": "no_agent" })
+        json!({ "status": "not_sent", "reason": "no_phone" })
     );
 
     // No app: the desktop part says so at once.
@@ -209,13 +209,8 @@ async fn the_sender_is_the_agent_this_backend_binds() {
             }
             None => assert_eq!(result["agent"], Value::Null, "{claim}"),
         }
-        // No hub here: an agent's notice reaches no phone.
-        let reason = if agent.is_some() {
-            "no_phone"
-        } else {
-            "no_agent"
-        };
-        assert_eq!(result["phone"]["reason"], reason, "{claim}");
+        // No hub here: no notice reaches a phone, an agent's or a command's.
+        assert_eq!(result["phone"]["reason"], "no_phone", "{claim}");
     }
     let refused = notify(
         &state,
@@ -273,8 +268,8 @@ async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() 
     )
     .await;
     assert_ne!(other["result"]["status"], "rate_limited");
-    // A command's notice reaches no phone, so it charges nothing, even over
-    // a spent budget.
+    // A relayed notice that names no agent of its server is not relayed to
+    // the phones, so it charges nothing, even over a spent budget.
     let command = notify(&state, relayed("build box", "n.remote-5", None)).await;
     assert_eq!(
         command["result"]["phone"],

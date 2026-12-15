@@ -334,7 +334,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.wiring.deployed": "Implantado",
 	"settings.notifications.event.terminalBell.desc": "Um terminal em segundo plano emitiu um caractere de sino.",
 	"settings.notifications.event.agentMessage.title": "Mensagens dos agentes",
-	"settings.notifications.event.agentMessage.desc": "Um agente ou um comando envia uma mensagem para você com dure notify. Ela aparece mesmo quando você está vendo o painel desse agente.",
+	"settings.notifications.event.agentMessage.desc": "Um agente ou um comando envia uma mensagem para você com dure notify. Ela aparece mesmo quando você está vendo o painel desse agente, e chega também ao seu telefone.",
 	"settings.notifications.event.teamMessages.title": "Mensagens diretas e menções",
 	"settings.notifications.event.teamMessages.desc": "Um colega envia uma mensagem direta para você ou menciona você em um canal.",
 	"settings.notifications.event.managedAgentDone.title": "Turnos concluídos de agentes que outro agente gerencia",

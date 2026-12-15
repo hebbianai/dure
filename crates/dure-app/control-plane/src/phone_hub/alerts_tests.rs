@@ -1472,20 +1472,34 @@ async fn messages_from_agents_off_holds_every_notice() {
     );
 }
 
-/// The push service takes a notice only about an agent, so one about none is
-/// never sent: each such send would be refused, and count against this
-/// computer's address.
+/// A command's notice names no agent. It goes to the phones that take
+/// messages as the push service's own sentence, without its notice id: the
+/// service refuses an id without an agent, and no phone could read it (#1246
+/// S3 PR 10).
 #[tokio::test]
-async fn a_notice_about_no_agent_is_not_sent() {
+async fn a_command_s_notice_is_sent_without_an_agent_or_its_id() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
-    let alone = Alert {
+    let command = Alert {
         about: None,
         ..notice("1")
     };
-    assert!(matches!(hub.notify(&owner, alone).await, Raised::Failed(_)));
-    assert_eq!(hub.service.take(), []);
+    assert_eq!(
+        serde_json::to_value(command.push_event()).unwrap(),
+        serde_json::json!({ "kind": "message", "eventId": "notify:n.1" })
+    );
+    assert_eq!(
+        hub.notify(&owner, command.clone()).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(hub.service.take(), [sent("aa", &command)]);
+    // An agent's names both.
+    let event = serde_json::to_value(notice("2").push_event()).unwrap();
+    assert!(
+        event.get("sessionId").is_some() && event["notice"] == "n.2",
+        "{event}"
+    );
 }
 
 /// A `Retry-After` of zero waits the backoff, and phones asked to wait

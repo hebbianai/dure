@@ -2,8 +2,8 @@
 //! notice, names its sender, tells the person's subscribed apps and hands the
 //! paired phones a `message` alert. Design: #1246 comment 7657441771.
 //!
-//! - **Dark.** Until [`FEATURE`] is listed, every operation answers as a
-//!   backend from before it. A debug build lists it with [`QA_VARIABLE`].
+//! - **On in every build** (PR 10): `phone_hub.status` lists [`FEATURE`].
+//!   A backend from before it answers each operation as unsupported.
 //! - **Admission** charges the sender's budget, the hub's pace and the hub's
 //!   day together or not at all. The day's count is the only thing written: a
 //!   number and the UTC date, beside the backend's own state ([`DAY_FILE`]),
@@ -49,9 +49,6 @@ pub(crate) const OPERATIONS: [&str; 2] = [NOTIFY, RECEIPT];
 /// What `phone_hub.status` lists while this backend takes notices.
 pub(crate) const FEATURE: &str = "notices.v1";
 
-/// Turns the notices on in a debug build, for the QA runners.
-const QA_VARIABLE: &str = "DURE_QA_NOTICES";
-
 const TOPIC: &str = "phone_hub.notices";
 /// A notice's text is at most this long before its code points are counted.
 const MAX_TEXT_BYTES: usize = 1_120;
@@ -86,12 +83,10 @@ const DESKTOP_REASONS: [&str; 10] = [
     "dispatch-failed",
 ];
 
-/// Whether this build takes notices.
+/// Whether this build takes notices: every build does (#1246 S3 PR 10).
 pub(crate) fn offered() -> bool {
-    // Tests turn them on by hand, whatever the environment says.
-    cfg!(debug_assertions)
-        && !cfg!(test)
-        && std::env::var_os(QA_VARIABLE).is_some_and(|set| set == "1")
+    // Tests turn them on by hand.
+    !cfg!(test)
 }
 
 /// Everything the backend keeps of notices, in memory but for the day's count.
@@ -963,19 +958,23 @@ impl PhoneHubService {
         let Ok(notice_id) = PushId::try_from(notice.id.to_string()) else {
             return PhonePart::NotSent("no_agent");
         };
-        // Only the phones it is pushed to may read it.
-        self.notices.store.keep(
-            notice.id,
-            notice.text,
-            notice.server,
-            subject.as_str(),
-            phones,
-            Instant::now(),
-        );
+        // A command's notice reaches the phones as the push service's own
+        // sentence, with nothing for them to read: only an agent's is kept,
+        // and only for the phones it is pushed to.
+        if let Some(subject) = &subject {
+            self.notices.store.keep(
+                notice.id,
+                notice.text,
+                notice.server,
+                subject.as_str(),
+                phones,
+                Instant::now(),
+            );
+        }
         let alert = Alert {
             event_id: format!("notify:{}", notice.id),
-            about: Some(Subject {
-                key: subject,
+            about: subject.map(|key| Subject {
+                key,
                 provider: notice.sender.and_then(|sender| sender.provider.clone()),
             }),
             occasion: Occasion::Notice(notice_id),
@@ -1010,17 +1009,17 @@ impl PhoneHubService {
         &self,
         key: Option<&str>,
         agent_id: Option<&str>,
-    ) -> Result<(Alerting, PushId, Vec<String>), PhonePart> {
-        let Some(key) = key else {
-            return Err(PhonePart::NotSent("no_agent"));
-        };
+    ) -> Result<(Alerting, Option<PushId>, Vec<String>), PhonePart> {
         let Some(alerting) = self.alerting() else {
             return Err(PhonePart::NotSent("no_phone"));
         };
         if !alerting.owner.rules().agent_messages {
             return Err(PhonePart::NotSent("off"));
         }
-        if super::watch::muted(&alerting.layout.get(), key, agent_id.unwrap_or(key)) {
+        // A command has no seat to mute: the switch above holds it.
+        if let Some(key) = key
+            && super::watch::muted(&alerting.layout.get(), key, agent_id.unwrap_or(key))
+        {
             return Err(PhonePart::NotSent("muted"));
         }
         if !alerting.push.configured() {
@@ -1044,8 +1043,10 @@ impl PhoneHubService {
         if !takers.iter().any(|device| device.alerted().is_some()) {
             return Err(PhonePart::NotSent("not_registered"));
         }
-        let Ok(subject) = PushId::try_from(key.to_string()) else {
-            return Err(PhonePart::NotSent("no_agent"));
+        let subject = match key.map(|key| PushId::try_from(key.to_string())) {
+            Some(Ok(subject)) => Some(subject),
+            Some(Err(_)) => return Err(PhonePart::NotSent("no_agent")),
+            None => None,
         };
         let phones = takers.into_iter().map(|device| device.device_id).collect();
         Ok((alerting, subject, phones))

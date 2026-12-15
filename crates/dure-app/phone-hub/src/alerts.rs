@@ -181,7 +181,9 @@ impl Alert {
         let (approval, reply, notice) = match &self.occasion {
             Occasion::Approval { answer } => (answer.clone(), None, None),
             Occasion::TurnFinished { reply } => (None, reply.clone(), None),
-            Occasion::Notice(notice) => (None, None, Some(notice.clone())),
+            // Only an agent's notice is kept for its phones to read: a
+            // command's has nothing to look up.
+            Occasion::Notice(notice) => (None, None, self.about.as_ref().map(|_| notice.clone())),
             Occasion::Question | Occasion::SignIn => (None, None, None),
         };
         PushEvent::new(

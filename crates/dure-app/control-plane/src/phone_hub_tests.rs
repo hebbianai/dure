@@ -2066,7 +2066,31 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert_eq!(to_phones(&service, "n.1", None), NotSent("no_agent"));
+    // A command's notice goes out as the service's own sentence: no agent, and
+    // nothing kept for a phone to read.
+    push.take();
+    assert_eq!(to_phones(&service, "n.0", None), Queued);
+    let command = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(sent) = push.take().into_iter().find(|sent| sent.event.is_some()) {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the command's message went out");
+    assert_eq!(
+        command.event,
+        Some(json!({ "kind": "message", "eventId": "notify:n.0" }))
+    );
+    assert_eq!(
+        service
+            .notices
+            .store
+            .answer("n.0", &phone, std::time::Instant::now()),
+        dure_hub_protocol::notice::HubNoticeAnswer::gone()
+    );
     // The person muted the agent, by its seat.
     alerting.layout.set(SidebarLayout {
         placements: [(

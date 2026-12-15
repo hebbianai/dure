@@ -22,7 +22,7 @@ export const en: Record<string, string> = {
   "notifications.push.commandMessageBody": "A command sent you a message.",
   "notifications.push.messageVia": "via {server}",
   "notifications.push.setupBody": "Dure alerts are on for this iPhone.",
-  "notifications.push.description": "Receive approval and completion alerts even when Dure is closed. The paired computer must be running Dure.",
+  "notifications.push.description": "Receive approvals, finished turns and agents' messages even when Dure is closed. The paired computer must be running Dure.",
   "notifications.push.syncing": "Updating push notifications…",
   "notifications.push.registered": "Push registration saved on the paired computer.",
   "notifications.push.failed": "Push notifications are not ready. {detail}",

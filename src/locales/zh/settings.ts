@@ -333,7 +333,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.wiring.deployed": "已部署",
 	"settings.notifications.event.terminalBell.desc": "后台终端发出了响铃字符。",
 	"settings.notifications.event.agentMessage.title": "来自代理的消息",
-	"settings.notifications.event.agentMessage.desc": "代理或命令通过 dure notify 向你发送消息。即使你正在查看该代理的窗格，也会显示。",
+	"settings.notifications.event.agentMessage.desc": "代理或命令通过 dure notify 向你发送消息。即使你正在查看该代理的窗格，也会显示，并且也会送达你的手机。",
 	"settings.notifications.event.teamMessages.title": "私信和提及",
 	"settings.notifications.event.teamMessages.desc": "队友给你发私信，或在频道中提及你。",
 	"settings.notifications.event.managedAgentDone.title": "由其他代理管理的代理完成回合",

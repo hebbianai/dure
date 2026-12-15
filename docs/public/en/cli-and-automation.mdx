@@ -86,15 +86,15 @@ Every `dure send` to that agent then goes to its durable inbox, as `dure send --
 
 ## Get a message from an agent
 
-An agent, or any command you run, can send you a desktop notification:
+An agent, or any command you run, can send you a message:
 
 ```sh
 dure notify "Release notes are ready for review"
 ```
 
-From an agent's pane the notification is titled with that agent and its project, and clicking it opens the agent on macOS. From anywhere else it is titled "Message from a command". A message is up to 280 characters. Each sender can send 3 at once, then 1 every 20 seconds, and at most 30 an hour. While 256 senders have each sent within the hour, a new sender waits. Turn them off with **Settings → Notifications → Messages from agents**, or for one agent with **Mute notifications** in its menu. The command exits 1 when nothing was shown, and `--json` prints what happened. Messages don't reach your phone yet.
+From an agent's pane the desktop notification is titled with that agent and its project, and clicking it opens the agent on macOS. From anywhere else it is titled "Message from a command". Your paired iPhone gets it too: an agent's message shows its words under the agent's name, and a command's reads "A command sent you a message." A message is up to 280 characters. Each sender can send 3 at once, then 1 every 20 seconds, and at most 30 an hour, and a computer at most 6 at once, then 1 a minute, and 100 a day. While 256 senders have each sent within the hour, a new sender waits. A phone takes at most 100 messages a day from all your computers, and 10 at once from one of them, then 1 a minute: past that, a message still shows on the desktop but reaches the phone late or not at all. Turn them off with **Settings → Notifications → Messages from agents**, which stops them on your phone too, or for one agent with **Mute notifications** in its menu. A phone set to **Approvals only** gets none. The command exits 1 when the message reached neither the desktop nor a phone, and `--json` prints what happened.
 
-The sender is self-declared: as with `dure send`, any program running as your user can send a message as one of your agents. Agents on SSH or remote hosts can't reach the app and get an error saying it isn't running.
+The sender is self-declared: as with `dure send`, any program running as your user can send a message as one of your agents. On a server or SSH host, a message reaches your desktop while Dure on your computer has an agent on that host, and an agent's message reaches your phone through your computer, which names the server ("via build box"). With no agent of yours there, nothing shows it and the command exits 1.
 
 ## Move between agents from a terminal
 
