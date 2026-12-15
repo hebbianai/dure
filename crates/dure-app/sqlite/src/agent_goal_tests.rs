@@ -4,6 +4,9 @@ use dure_app::{
     AgentGoalWriter,
 };
 
+#[path = "agent_person_input_tests.rs"]
+mod person_inputs;
+
 #[tokio::test]
 async fn accepted_human_queue_precedes_an_automatic_goal_turn() {
     use dure_app::AgentQueuedTurnStore;
@@ -13,7 +16,7 @@ async fn accepted_human_queue_precedes_an_automatic_goal_turn() {
         .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 101)
         .await
         .unwrap();
-    store.enqueue_agent_turn(&start_turn()).await.unwrap();
+    store.enqueue_agent_turn(&start_turn(), None).await.unwrap();
     let next = continuation(&store, 1, "automatic").await;
     assert!(
         store
@@ -210,7 +213,10 @@ async fn changed_directions_and_human_input_win_before_a_continuation_claim() {
         "replay does not replace newer intent"
     );
     let racing = continuation(&store, 2, "racing-input").await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     assert!(
         store
             .prepare_agent_goal_turn(&racing)
@@ -309,10 +315,21 @@ async fn answer_in_segment(
     kind: AgentPendingRequestKindV1,
     decision: &str,
 ) {
-    let client_message_id = AgentClientMessageIdV1::new("input-segment").unwrap();
+    answer_in_turn(store, "segment", sequence, kind, decision).await;
+}
+
+/// [`answer_in_segment`] in the turn `turn`, whose input is `input-{turn}`.
+async fn answer_in_turn(
+    store: &SqliteDomainStore,
+    turn: &str,
+    sequence: i64,
+    kind: AgentPendingRequestKindV1,
+    decision: &str,
+) {
+    let client_message_id = AgentClientMessageIdV1::new(format!("input-{turn}")).unwrap();
     let request = AgentPendingRequestDraftV1 {
         kind,
-        turn_id: Some(AgentTurnIdV1::new("segment").unwrap()),
+        turn_id: Some(AgentTurnIdV1::new(turn).unwrap()),
         client_message_id: client_message_id.clone(),
         payload: json!({ "toolName": "Bash", "input": {"command": "touch qa-file"} }),
         ..pending_request()
@@ -611,15 +628,19 @@ async fn put_goal_as(
         .unwrap()
 }
 
-/// A person's new message, delivered as the turn `person`, and its end.
+/// A new message no client marked as the person's, delivered as the turn
+/// `person`, and its end.
 async fn person_message(store: &SqliteDomainStore, sequence: i64) {
     store
-        .record_agent_turn_intent(&AgentStartTurnIntentV1 {
-            turn_id: AgentTurnIdV1::new("person").unwrap(),
-            client_message_id: AgentClientMessageIdV1::new("input-person").unwrap(),
-            input: "Write it to the other folder instead.".into(),
-            ..start_turn()
-        })
+        .record_agent_turn_intent(
+            &AgentStartTurnIntentV1 {
+                turn_id: AgentTurnIdV1::new("person").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("input-person").unwrap(),
+                input: "Write it to the other folder instead.".into(),
+                ..start_turn()
+            },
+            None,
+        )
         .await
         .unwrap();
     store
@@ -744,8 +765,8 @@ async fn only_a_persons_resume_lifts_their_decline() {
     };
     let root = TempDir::new().unwrap();
     let (store, _) = after_completed_segment(&root, declined).await;
-    // A new message in the conversation doesn't by itself: Dure can't tell
-    // the person's from a teammate's, a resend's or its own warning's.
+    // A new message no client marked as the person's doesn't: a teammate's,
+    // a resend's or Dure's own warning's (`person_inputs`).
     person_message(&store, 3).await;
     let kept = put_goal_as(&store, AgentGoalWriter::Agent, 2, AgentGoalStatusV1::Active).await;
     assert_eq!(kept.status, AgentGoalStatusV1::Paused);
@@ -1100,7 +1121,10 @@ async fn schema_47_migration_retains_the_existing_conversation_and_accepts_an_ex
     let root = TempDir::new().unwrap();
     let file = root.path().join("store.sqlite");
     let store = provision(&file).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     let before = tail(&store).await;
     store.close().await;
     let mut connection = SqliteConnection::connect_with(&writable_connect_options(&file))

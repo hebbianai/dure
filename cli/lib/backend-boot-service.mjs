@@ -15,6 +15,8 @@
 //   agents run builds.
 // - Restart: a slow boot can outlast the time activation waits for the backend.
 
+import { ENABLE_LINGERING, LINGERING_FIX_COMMAND, LINGERING_STATE } from "./host-lingering.mjs";
+
 const SERVICE = "dure-backend.service";
 
 /**
@@ -68,8 +70,8 @@ if [ "\${system:-offline}" != offline ]; then
   cat > "$units/${SERVICE}" <<'UNIT'
 ${UNIT}
 UNIT
-  [ -L "$enabled" ] && loginctl enable-linger "$(id -un)" </dev/null
-  loginctl show-user "$(id -un)" --property=Linger </dev/null
+  [ -L "$enabled" ] && ${ENABLE_LINGERING}
+  ${LINGERING_STATE}
   tries=0
   until user_systemctl daemon-reload 2>/dev/null || [ "$tries" -ge 10 ]; do
     tries=$((tries + 1))
@@ -94,9 +96,8 @@ const OBSTACLES = Object.freeze({
     guidance: "Its dure-backend service is not enabled. Run systemctl --user enable dure-backend there.",
   },
   lingering_off: {
-    fixCommand: "sudo loginctl enable-linger $USER",
-    guidance:
-      "That host runs this user's services only during a login. Run sudo loginctl enable-linger $USER there once; the service is already set up.",
+    fixCommand: LINGERING_FIX_COMMAND,
+    guidance: `That host runs this user's services only during a login. Run ${LINGERING_FIX_COMMAND} there once; the service is already set up.`,
   },
   not_started: {
     fixCommand: "systemctl --user status dure-backend",

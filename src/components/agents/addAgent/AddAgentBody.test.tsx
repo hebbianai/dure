@@ -872,25 +872,37 @@ describe("an SSH Host with a Dure backend", () => {
 		...repo, id: "remote-repo", kind: "ssh", sshHostId: host.id, path: "/srv/repo",
 	};
 	let spawn: (operation: string) => unknown;
-	let overlay: () => Promise<unknown>;
 	let requests: Array<{ operation: string; route: unknown; body: Record<string, unknown> }>;
+	/** The logins the Host's backend registered; a throw is a failed read. */
+	let registered: () => string[];
+	/** The logins it observed signed out, when asked to observe them. */
+	let signedOut: string[];
+	/** Until it settles, the Host has not said whether a backend runs it. */
+	let profilesAnswered: Promise<void>;
+	/** A backend of its own for each test: what a window read of one stays. */
+	let profileId = "";
+	let backends = 0;
 
 	beforeEach(() => {
 		requests = [];
 		spawn = () => undefined;
-		overlay = async () => ({});
-		const hostBackend = createAgentRunBackendFixture({ projectId: repo.id, profileId: "build" });
+		registered = () => [];
+		signedOut = [];
+		profilesAnswered = Promise.resolve();
+		profileId = `build-${++backends}`;
+		const hostBackend = createAgentRunBackendFixture({ projectId: repo.id, profileId });
 		const localInvoke = invokeMock.getMockImplementation()!;
 		invokeMock.mockImplementation(async (command, args) => {
 			const request = args as { operation?: string; route?: { profileId?: string; authority?: { profileId: string } }; body?: Record<string, unknown> };
 			if (command === "dure_backend_profiles") {
-				return { schemaVersion: 1, profiles: [testDureBackendProfile("build", "ssh")] };
+				await profilesAnswered;
+				return { schemaVersion: 1, profiles: [testDureBackendProfile(profileId, "ssh")] };
 			}
 			if (command === "ssh_exec_once") {
 				return { stdout: `${"e".repeat(40)}\n`, stderr: "", code: 0 };
 			}
 			const profile = request?.route?.profileId ?? request?.route?.authority?.profileId;
-			if (command === "dure_backend_route_assert" && profile === "build") {
+			if (command === "dure_backend_route_assert" && profile === profileId) {
 				return hostBackend.invokeCommand(command, args as never);
 			}
 			if (command === "dure_backend_request" && request.operation?.startsWith("agent_spawn.")) {
@@ -898,13 +910,28 @@ describe("an SSH Host with a Dure backend", () => {
 				const answer = await spawn(request.operation);
 				return answer ?? hostBackend.invokeCommand(command, args as never);
 			}
+			if (command === "dure_backend_request" && request.operation === "provider_recovery.get" && profile === profileId) {
+				const routeAuthority = testDureBackendRouteAuthority("dure-local", "generation-1", profileId);
+				const providerId = request.body?.providerId as string;
+				return {
+					schemaVersion: 1, backendId: "dure-local", backendGeneration: "generation-1", routeAuthority,
+					result: {
+						schemaVersion: 1, policy: null,
+						profiles: registered().map((referenceId) => ({
+							schemaVersion: 1, providerId, referenceId, credentialGeneration: `generation-${referenceId}`,
+						})),
+						...(request.body?.observeLogins
+							? { logins: signedOut.map((referenceId) => ({ credentialGeneration: `generation-${referenceId}`, signedIn: false })) }
+							: {}),
+					},
+				};
+			}
 			if (request?.operation === "provider_credential_profile.register") {
 				const local = await localInvoke(command, args) as object;
-				return { ...local, routeAuthority: testDureBackendRouteAuthority("dure-local", "generation-1", "build") };
+				return { ...local, routeAuthority: testDureBackendRouteAuthority("dure-local", "generation-1", profileId) };
 			}
 			return localInvoke(command, args);
 		});
-		mocks.preflightRemoteAccountLaunch.mockImplementation(() => overlay());
 		mocks.ensureProjectForPath.mockResolvedValue(project);
 		mocks.listRemoteDir.mockResolvedValue([{ name: "pnpm-lock.yaml", isDir: false }]);
 		useStore.setState({ projects: [project], sshHosts: [host], agents: [], activeAccounts: {} });
@@ -919,7 +946,7 @@ describe("an SSH Host with a Dure backend", () => {
 
 		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 		const preview = requests.find(({ operation }) => operation === "agent_spawn.preview")!;
-		expect(preview.route).toMatchObject({ kind: "exact", authority: { profileId: "build" } });
+		expect(preview.route).toMatchObject({ kind: "exact", authority: { profileId } });
 		expect(preview.body).toMatchObject({ projectPath: project.path });
 		expect(preview.body).not.toHaveProperty("setupCommand");
 		expect(addAgent).not.toHaveBeenCalled();
@@ -994,30 +1021,102 @@ describe("an SSH Host with a Dure backend", () => {
 		fireEvent.click(retry);
 		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 		for (const { route } of requests)
-			expect(route).toMatchObject({ authority: { profileId: "build" } });
+			expect(route).toMatchObject({ authority: { profileId } });
 	});
 
-	it("offers to sign a chosen account in on the Host, with nothing started yet", async () => {
-		overlay = async () => {
-			throw new Error("remote_credential_unavailable: remote profile has no credential");
-		};
-		mocks.prepareRemoteAccountLogin.mockResolvedValue("remote-login-command");
-		useStore.setState({ activeAccounts: { codex: codexWork.id } });
+	it("starts on a login that Host's backend registered, copying nothing to it (#1432)", async () => {
+		// The same folder name here and on the Host: the Host's own login wins.
+		const shared = { ...claudeWork, id: "claude-work" };
+		registered = () => ["claude-work"];
+		useStore.setState({ accounts: [shared], activeAccounts: { claude: shared.id } });
 		const onClose = vi.fn();
-		renderBody({ initialHostId: host.id, initialProvider: "codex", onClose });
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
 		await waitForSubmitEnabled();
-		fireEvent.click(submitButton());
-
-		await screen.findByText(t("agents.add.hostLoginRequired", { account: codexWork.name, host: host.name }));
-		fireEvent.click(screen.getByRole("button", { name: t("agents.account.loginOnHost") }));
-		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-		expect(mocks.prepareRemoteAccountLogin).toHaveBeenCalledWith(host, project.path, codexWork);
-		expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(
-			expect.anything(),
-			expect.objectContaining({ kind: "ssh", hostId: host.id, cwd: project.path, commandLine: "remote-login-command" }),
+		await waitFor(() =>
+			expect(invokeMock).toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({ operation: "provider_recovery.get" })),
 		);
+		await act(async () => { fireEvent.click(submitButton()); });
+
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		const preview = requests.find(({ operation }) => operation === "agent_spawn.preview")!;
+		expect(preview.body).toMatchObject({
+			executionProfile: { kind: "credential_reference", reference_id: "claude-work", credential_generation: "generation-claude-work" },
+		});
+		expect(mocks.preflightRemoteAccountLaunch).not.toHaveBeenCalled();
+		expect(invokeMock).not.toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({ operation: "provider_credential_profile.register" }));
+	});
+
+	it("waits for the Host to say whether a backend runs it before offering accounts or starting", async () => {
+		let answer!: () => void;
+		profilesAnswered = new Promise((resolve) => {
+			answer = resolve;
+		});
+		useStore.setState({ activeAccounts: { claude: claudeWork.id } });
+		const onClose = vi.fn();
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+		await screen.findByRole("button", { name: t("common.advanced") });
+		// Nothing of this computer's is offered meanwhile, and nothing starts.
+		expect(submitButton().disabled).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: t("common.advanced") }));
+		expect(
+			screen.getByRole("combobox", { name: t("agents.account.credential") }).textContent,
+		).toBe(t("agents.account.defaultCli"));
+		await act(async () => answer());
+		await waitForSubmitEnabled();
+		await act(async () => { fireEvent.click(submitButton()); });
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 		expect(addAgent).not.toHaveBeenCalled();
-		expect(requests).toEqual([]);
+		expect(mocks.preflightRemoteAccountLaunch).not.toHaveBeenCalled();
+		expect(requests.some(({ operation }) => operation === "agent_spawn.preview")).toBe(true);
+	});
+
+	it("never preselects a login that backend found signed out", async () => {
+		const shared = { ...claudeWork, id: "claude-work" };
+		registered = () => ["claude-work"];
+		signedOut = ["claude-work"];
+		useStore.setState({ accounts: [shared], activeAccounts: { claude: shared.id } });
+		const onClose = vi.fn();
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+		// Opening the choice observes the backend's logins.
+		fireEvent.click(await screen.findByRole("button", { name: t("common.advanced") }));
+		await waitFor(() =>
+			expect(screen.getByRole("combobox", { name: t("agents.account.credential") }).textContent)
+				.toBe(t("agents.account.defaultCli")),
+		);
+		await waitForSubmitEnabled();
+		await act(async () => { fireEvent.click(submitButton()); });
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		const preview = requests.find(({ operation }) => operation === "agent_spawn.preview")!;
+		expect(preview.body).toMatchObject({ executionProfile: { kind: "provider_default" } });
+	});
+
+	it("offers none of this computer's accounts there, and names the command that adds a login", async () => {
+		useStore.setState({ activeAccounts: { codex: codexWork.id } });
+		renderBody({ initialHostId: host.id, initialProvider: "codex" });
+		fireEvent.click(await screen.findByRole("button", { name: t("common.advanced") }));
+		// The Host's name is kept on one line inside the sentence.
+		await waitFor(() =>
+			expect(document.body.textContent).toContain(t("agents.account.addHostLogin", { host: host.name })),
+		);
+		const command = `dure accounts add codex --backend ${profileId}`;
+		expect(screen.getByRole("button", { name: t("onboarding.checklist.copyCommand", { command }) })).toBeTruthy();
+		expect(screen.queryByText(codexWork.name)).toBeNull();
+	});
+
+	it("says when that backend's logins can't be read, and reads them again", async () => {
+		let unreadable = true;
+		registered = () => {
+			if (unreadable) throw { code: "backend_transport_timeout", message: "no answer" };
+			return [];
+		};
+		renderBody({ initialHostId: host.id, initialProvider: "codex" });
+		fireEvent.click(await screen.findByRole("button", { name: t("common.advanced") }));
+		const shown = (text: string) =>
+			waitFor(() => expect(document.body.textContent).toContain(text));
+		await shown(t("agents.account.hostLoginsFailed", { host: host.name }));
+		unreadable = false;
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		await shown(t("agents.account.addHostLogin", { host: host.name }));
 	});
 
 	it("installs a CLI that backend misses on the Host, in a pane the closed dialog leaves usable", async () => {

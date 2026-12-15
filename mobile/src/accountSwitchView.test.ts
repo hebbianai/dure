@@ -42,6 +42,43 @@ beforeEach(() => {
 });
 
 describe("renderAccountSheet", () => {
+  it("names a login nothing names in the phone's own words, with its id, over the computer's label", () => {
+    const host = renderAccountSheet(
+      {
+        session: "claude-2",
+        computer: "Laptop",
+        stage: {
+          kind: "ready",
+          accounts: [
+            ...ACCOUNTS,
+            {
+              account_id: "acc-Hzk7OFil",
+              label: "Unnamed login · acc-Hzk7OFil",
+              unnamed: true,
+              current: false,
+              pending: false,
+            },
+            {
+              account_id: "acc-a-very-long-registry-id",
+              unnamed: true,
+              current: false,
+              pending: false,
+            },
+          ],
+        },
+      },
+      actions(),
+    );
+    const name = (id: string) =>
+      host.querySelector(`[data-account="${id}"] .account-sheet__name`)?.textContent;
+    expect(name("acc-Hzk7OFil")).toBe(t("account.unnamed", { id: "acc-Hzk7OFil" }));
+    expect(name("acc-a-very-long-registry-id")).toBe(
+      t("account.unnamed", { id: "acc-a-very-…" }),
+    );
+    // A named login keeps the computer's label.
+    expect(name("acct-work")).toBe("Work");
+  });
+
   it("shows the current account with its usage, apart from the ones to switch to", () => {
     const host = renderAccountSheet(
       { session: "claude-2", computer: "Laptop", stage: { kind: "ready", accounts: ACCOUNTS } },

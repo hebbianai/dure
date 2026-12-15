@@ -14,7 +14,6 @@ const presentation: StructuredAgentPanePresentationV1 = {
 	accountMovesLocked: false,
 	accountBusy: false,
 	accountFailure: "Usage limit reached",
-	recoveryAccountId: "account-2",
 	runtimeSwitchLocked: false,
 	runtimeSwitchBusy: false,
 	newConversation: true,
@@ -53,7 +52,7 @@ describe("structured Agent pane presentation", () => {
 			{ ...presentation, schemaVersion: 2 },
 			{ ...presentation, inputLocked: "no" },
 			{ ...presentation, accountFailure: "x".repeat(4_097) },
-			{ ...presentation, recoveryAccountId: "" },
+			{ ...presentation, accountFailure: 7 },
 			{ ...presentation, recovery: { ...presentation.recovery, signIn: 1 } },
 			{
 				...presentation,
@@ -166,8 +165,6 @@ describe("structured Agent pane commands", () => {
 		for (const command of [
 			{ kind: "switch_account", accountId: null },
 			{ kind: "switch_account", accountId: "account-2" },
-			{ kind: "remote_login", accountId: "account-2" },
-			{ kind: "copy_to_host", accountId: "account-2" },
 			{ kind: "switch_to_terminal", sourceStopPolicy: "preserve" },
 			{
 				kind: "switch_to_terminal",
@@ -190,7 +187,8 @@ describe("structured Agent pane commands", () => {
 			{ kind: "delete_agent" },
 			{ kind: "new_conversation", target: "fresh" },
 			{ kind: "switch_account" },
-			{ kind: "remote_login", accountId: null },
+			{ kind: "remote_login", accountId: "account-2" },
+			{ kind: "copy_to_host", accountId: "account-2" },
 			{ kind: "switch_to_terminal", sourceStopPolicy: "force" },
 			{
 				kind: "switch_to_terminal",

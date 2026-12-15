@@ -104,18 +104,20 @@ async fn pass(
     Ok(notice.parts.into_values().collect())
 }
 
-/// Serves one agent conversation operation for a client, a read in `form`.
-/// Whichever client stopped a turn, what Dure's notices it dropped gave the
-/// parent waits again ([`requeue_dropped`]).
+/// Serves one agent conversation operation for a client, a read in `form`
+/// and turn input from the route `origin` names. Whichever client stopped a
+/// turn, what Dure's notices it dropped gave the parent waits again
+/// ([`requeue_dropped`]).
 pub(crate) async fn serve(
     state: &ServiceState,
     operation: &str,
     body: &serde_json::Value,
     form: ReadForm,
+    origin: Option<dure_app::AgentInputOriginV1>,
 ) -> Option<Result<serde_json::Value, AgentConversationApiErrorV1>> {
     let result = state
         .agent_conversations
-        .dispatch_as(operation, body, form)
+        .dispatch_as(operation, body, form, origin)
         .await?;
     if operation == INTERRUPT_TURN_OPERATION
         && let Ok(interrupted) = &result

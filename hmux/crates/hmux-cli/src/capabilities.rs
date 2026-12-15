@@ -1,11 +1,11 @@
 //! Stable capability identifiers this CLI publishes for automation.
 
-#[cfg(unix)]
-use crate::standalone_create_operation;
 use crate::{
     CLI_BUILD_ID, exact_probe_batch, managed_rehost_execution, managed_rehost_identity,
     managed_rehost_observation, runtime_status, semantic_input, semantic_keys,
 };
+#[cfg(unix)]
+use crate::{build_prune, standalone_create_operation};
 
 /// Every published capability, once. An entry gated to a platform is
 /// published only on that platform.
@@ -31,6 +31,8 @@ pub(crate) const CLI_CAPABILITIES: &[&str] = &[
     "local_state_gc_all_eligible_v1",
     #[cfg(unix)]
     "local_state_doctor_v1",
+    #[cfg(unix)]
+    build_prune::CAPABILITY,
     "generation_fenced_kill_v1",
     "managed_generation_fenced_kill_v1",
     "managed_rehost_exact_fence_v1",
@@ -157,6 +159,7 @@ mod tests {
             "local_state_gc_v1",
             "local_state_gc_all_eligible_v1",
             "local_state_doctor_v1",
+            "installed_build_prune_v1",
             "session_file_route_v1",
             "exited_session_cleanup_v1",
             "process_generation_probe_v1",

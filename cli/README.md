@@ -349,8 +349,12 @@ backend activated in the user's login shell, whose environment it keeps. If acti
 build, the host's previous Dure commands are put back. Once the profile is pinned
 it sets up the systemd user service `dure-backend`, which starts the backend when
 the host boots. That needs lingering for the host user, which the install asks for
-without root. It then downloads the Claude chat runtime and lists what is not ready
-yet, from `dure doctor` on the host; if the host will not start its backend at boot,
+without root. On a host that ends a user's processes at logout (logind's
+`KillUserProcesses`), the backend needs lingering to outlive the install's SSH
+login, so there the install asks for it before the activation and, where the host
+refuses it, installs nothing and names `sudo loginctl enable-linger $USER`. It
+then downloads the Claude chat runtime and lists what is not ready yet, from
+`dure doctor` on the host; if the host will not start its backend at boot,
 that is listed too (`start-at-boot` with `--json`), with the command to run there.
 Setting up or stopping the service leaves a running backend and its agents alone,
 and a service you disable stays disabled. Run the install again after an update to move the host to the

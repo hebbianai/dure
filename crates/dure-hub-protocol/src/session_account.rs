@@ -37,12 +37,13 @@
 //! Like `launch_offer`, so a phone that meets a desktop speaking another
 //! version of this document loses this sheet only, not the session list.
 //!
-//! # Why separate limits and `agent_ran` did not change the version
+//! # Why separate limits, `agent_ran` and `unnamed` did not change the version
 //!
-//! Both are optional beside `usage`. A phone built before them ignores the
-//! fields and still draws the headline. A desktop built before them sends
-//! none, which reads as "no separate limit in use" and "not known whether an
-//! agent ran". Neither side claims anything the other did not say.
+//! Each is optional beside `usage`. A phone built before them ignores the
+//! fields and still draws the headline, and an unnamed login by the label
+//! the desktop wrote for it. A desktop built before them sends none, which
+//! reads as "no separate limit in use", "not known whether an agent ran" and
+//! "named by its label". Neither side claims anything the other did not say.
 
 use crate::frame::{self, FrameError};
 use serde::{Deserialize, Serialize};
@@ -130,6 +131,12 @@ pub struct SessionAccountChoice {
     /// default account, which has no registered id. Absent never means "no".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_ran: Option<bool>,
+    /// Nothing names this login (no account name, policy or folder name), so
+    /// the phone names it in its own language with its id; `label` then says
+    /// the same in the desktop's language, for a phone that predates this.
+    /// Absent is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unnamed: bool,
 }
 
 /// What the desktop did with the question.
@@ -261,6 +268,7 @@ mod tests {
                 usage: None,
                 separate_limits: Vec::new(),
                 agent_ran: None,
+                unnamed: false,
             },
             SessionAccountChoice {
                 account_id: Some("account-work".to_string()),
@@ -287,6 +295,7 @@ mod tests {
                     },
                 ],
                 agent_ran: Some(true),
+                unnamed: false,
             },
             SessionAccountChoice {
                 account_id: Some("account-spare".to_string()),
@@ -300,6 +309,7 @@ mod tests {
                 }),
                 separate_limits: Vec::new(),
                 agent_ran: Some(false),
+                unnamed: true,
             },
         ]
     }
@@ -322,6 +332,27 @@ mod tests {
         assert!(value.get("usage").is_none());
         assert!(value.get("separate_limits").is_none());
         assert!(value.get("agent_ran").is_none());
+        assert!(value.get("unnamed").is_none());
+    }
+
+    /// An unnamed login says so; a named one leaves the field out, which an
+    /// older phone and a newer one both read as named.
+    #[test]
+    fn only_an_unnamed_login_carries_the_mark() {
+        let [_, named, unnamed] = <[_; 3]>::try_from(choices()).expect("three");
+        assert!(
+            serde_json::to_value(&named)
+                .expect("to value")
+                .get("unnamed")
+                .is_none()
+        );
+        assert_eq!(
+            serde_json::to_value(&unnamed).expect("to value")["unnamed"],
+            serde_json::json!(true)
+        );
+        let older: SessionAccountChoice =
+            serde_json::from_str(r#"{"account_id":"a","label":"A"}"#).expect("parse");
+        assert!(!older.unnamed);
     }
 
     /// A model's own weekly window crosses with the provider's name for it,
@@ -480,6 +511,8 @@ mod tests {
                     })
                     .collect(),
                 agent_ran: Some(index % 2 == 0),
+                // The mark costs bytes on every row at worst.
+                unnamed: true,
             })
             .collect();
         let framed = encode(&HubSessionAccountResult::answered(

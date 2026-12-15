@@ -101,6 +101,58 @@ it("reads account choices against the conversation's exact server route", async 
 	});
 });
 
+it("asks a backend to observe every login only when told, and reads what it observed", async () => {
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(envelope({ policy: null, profiles: [profile] }))
+		.mockResolvedValueOnce(
+			envelope({
+				policy: null,
+				profiles: [profile],
+				logins: [
+					{ credentialGeneration: "generation-a", signedIn: true, usage: null },
+				],
+			}),
+		);
+	const client = createAccountRecoveryClient("team", invoke);
+
+	await expect(client.get("codex", authority)).resolves.toMatchObject({
+		logins: null,
+	});
+	const observed = await client.get("codex", authority, {
+		observeLogins: true,
+	});
+
+	expect(invoke.mock.calls.map(([, request]) => request.body)).toEqual([
+		{ schemaVersion: 1, providerId: "codex" },
+		{ schemaVersion: 1, providerId: "codex", observeLogins: true },
+	]);
+	expect(observed.logins).toEqual(
+		new Map([["generation-a", { signedIn: true, usage: null }]]),
+	);
+});
+
+it("reads without observing logins from a backend that predates it", async () => {
+	const invoke = vi
+		.fn()
+		.mockRejectedValueOnce({
+			code: "backend_transport_profile_capability_missing",
+			message: "missing",
+			details: { capability: "account_recovery.login_observation.v1" },
+		})
+		.mockResolvedValueOnce(envelope({ policy: null, profiles: [profile] }));
+
+	await expect(
+		createAccountRecoveryClient("team", invoke).get("codex", authority, {
+			observeLogins: true,
+		}),
+	).resolves.toMatchObject({ profiles: [profile], logins: null });
+	expect(invoke.mock.calls[1]?.[1]).toMatchObject({
+		body: { schemaVersion: 1, providerId: "codex" },
+	});
+	expect(invoke.mock.calls[1]?.[1].body).not.toHaveProperty("observeLogins");
+});
+
 it("lists the backend's recovery waits and rejects a malformed one", async () => {
 	const wait = {
 		agentId: "agent-1",

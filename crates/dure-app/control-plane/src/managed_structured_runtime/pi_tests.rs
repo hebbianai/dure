@@ -200,7 +200,7 @@ fn live_pi_opens_a_long_terminal_conversation_in_chat() {
                 "Continue after the Terminal history.",
             );
             service
-                .start_turn(bridge(&manager, &binding).await.as_ref(), &intent)
+                .start_turn(bridge(&manager, &binding).await.as_ref(), &intent, None)
                 .await
                 .unwrap();
             wait_completed(&service, &binding, &intent.turn_id).await;
@@ -614,7 +614,7 @@ async fn exercise(
             "한글 입력\nDURE_PI_ALLOCATE keep the exact Pi conversation",
         );
         service
-            .start_turn(bridge(&manager, &binding).await.as_ref(), &warmup)
+            .start_turn(bridge(&manager, &binding).await.as_ref(), &warmup, None)
             .await
             .unwrap();
         let allocating = admit(&store, &binding, &settings("fixture/model-b", "high"), 99).await;
@@ -663,7 +663,10 @@ async fn exercise(
                 &format!("pi-block-{index}"),
                 &format!("DURE_PI_BLOCK_{index}"),
             );
-            service.start_turn(commands.as_ref(), &turn).await.unwrap();
+            service
+                .start_turn(commands.as_ref(), &turn, None)
+                .await
+                .unwrap();
             let transition = admit(&store, &binding, &next, index).await;
             let error = manager.stop_replacement(&transition).await.unwrap_err();
             assert_eq!(error.kind, ErrorKind::SourceBusy);
@@ -690,13 +693,16 @@ async fn exercise(
             release(index).await;
             wait_completed(&service, &binding, &turn.turn_id).await;
             // A repeated canonical input must never ask the model twice.
-            service.start_turn(commands.as_ref(), &turn).await.unwrap();
+            service
+                .start_turn(commands.as_ref(), &turn, None)
+                .await
+                .unwrap();
             binding = replace(&manager, &service, &store, &binding, &next, &transition).await;
         }
         let commands = bridge(&manager, &binding).await;
         let question = turn_intent(&binding, "pi-question", "DURE_PI_QUESTION");
         service
-            .start_turn(commands.as_ref(), &question)
+            .start_turn(commands.as_ref(), &question, None)
             .await
             .unwrap();
         let pending = timeout(Duration::from_secs(10), async {
@@ -731,7 +737,10 @@ async fn exercise(
         // fits without its input, so the turn completes on the same live
         // connection, and the reconnect below seeds it again from Pi.
         let large = turn_intent(&binding, "pi-large-write", "DURE_PI_LARGE_WRITE");
-        service.start_turn(commands.as_ref(), &large).await.unwrap();
+        service
+            .start_turn(commands.as_ref(), &large, None)
+            .await
+            .unwrap();
         wait_completed(&service, &binding, &large.turn_id).await;
         assert!(commands.is_connected());
         assert_eq!(
@@ -749,7 +758,7 @@ async fn exercise(
         }));
         let offline = turn_intent(&binding, "pi-offline", "DURE_PI_BLOCK_3");
         service
-            .start_turn(bridge(&manager, &binding).await.as_ref(), &offline)
+            .start_turn(bridge(&manager, &binding).await.as_ref(), &offline, None)
             .await
             .unwrap();
     } else {
@@ -759,7 +768,7 @@ async fn exercise(
             "Continue the same Pi conversation after reconnect.",
         );
         service
-            .start_turn(bridge(&manager, &binding).await.as_ref(), &turn)
+            .start_turn(bridge(&manager, &binding).await.as_ref(), &turn, None)
             .await
             .unwrap();
         wait_completed(&service, &binding, &turn.turn_id).await;

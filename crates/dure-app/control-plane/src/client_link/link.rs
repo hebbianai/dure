@@ -1093,7 +1093,7 @@ impl ProfileLink {
     ) -> Result<serde_json::Value, LinkFailure> {
         let id = request_id().map_err(|_| LinkFailure::Local)?;
         let body = serde_json::to_value(body).map_err(|_| LinkFailure::Local)?;
-        let source = serialize_request(&self.selected, &id, operation, &body, &self.required)
+        let source = serialize_request(&self.selected, &id, operation, &body, &self.required, None)
             .map_err(|_| LinkFailure::Local)?;
         let deadline = Instant::now() + wait + READ_SLACK;
         let answer = self

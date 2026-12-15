@@ -4,7 +4,7 @@ use std::io;
 use std::sync::{Arc, RwLock};
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInteractionBindingV1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1,
     AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1, AgentTimelineReadRequestV1,
     AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
@@ -46,6 +46,20 @@ pub const INTERRUPT_TURN_OPERATION: &str = "agent_conversation.interrupt_turn";
 /// Reads and subscriptions that show Dure's notices typed (#1795).
 pub const READ_V8_CAPABILITY: &str = "agent_conversation.read.v8";
 pub const SUBSCRIBE_V8_CAPABILITY: &str = "agent_conversation.subscribe.v8";
+
+/// Whether a request for `operation` that requires `required_capabilities`
+/// may carry the person's mark (`inputOrigin`): turn input the conversation
+/// admits, from a client that knows this backend reads the mark. Any other
+/// request with it is refused, an agent's route among them (the
+/// orchestration tools, a linked computer's relay).
+pub fn takes_input_origin(operation: &str, required_capabilities: &[String]) -> bool {
+    matches!(
+        operation,
+        START_TURN_OPERATION | STEER_TURN_OPERATION | ENQUEUE_TURN_OPERATION
+    ) && required_capabilities
+        .iter()
+        .any(|capability| capability == dure_app::AGENT_PERSON_INPUT_CAPABILITY_V1)
+}
 
 /// The form of a conversation read a client asked for: its page, its
 /// subscription and a read of its queue. A client that names v8 sees Dure's
@@ -397,7 +411,8 @@ where
         }
     }
 
-    /// Answers one operation, a read in the form v7 answers it.
+    /// Answers one operation, a read in the form v7 answers it, and turn
+    /// input as no route's in particular.
     pub async fn dispatch(
         &self,
         operation: &str,
@@ -406,15 +421,17 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        self.dispatch_as(operation, body, ReadForm::V7).await
+        self.dispatch_as(operation, body, ReadForm::V7, None).await
     }
 
-    /// Answers one operation, a read in the form the client asked for.
+    /// Answers one operation, a read in the form the client asked for, and
+    /// turn input as coming on the route `origin` names.
     pub async fn dispatch_as(
         &self,
         operation: &str,
         body: &Value,
         form: ReadForm,
+        origin: Option<AgentInputOriginV1>,
     ) -> Option<Result<Value, AgentConversationApiErrorV1>>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -425,10 +442,10 @@ where
             READ_OPERATION => Some(self.read(body, form).await),
             READ_QUEUE_OPERATION => Some(self.read_queue(body, form).await),
             INSPECT_INPUT_OPERATION => Some(self.inspect_input(body).await),
-            START_TURN_OPERATION => Some(self.start_turn(body).await),
+            START_TURN_OPERATION => Some(self.start_turn(body, origin).await),
             CONTINUE_TURN_OPERATION => Some(self.continue_turn(body).await),
-            STEER_TURN_OPERATION => Some(self.steer_turn(body).await),
-            ENQUEUE_TURN_OPERATION => Some(self.enqueue_turn(body).await),
+            STEER_TURN_OPERATION => Some(self.steer_turn(body, origin).await),
+            ENQUEUE_TURN_OPERATION => Some(self.enqueue_turn(body, origin).await),
             CANCEL_QUEUED_TURN_OPERATION => Some(self.cancel_queued_turn(body).await),
             ANSWER_PENDING_OPERATION => Some(self.answer_pending(body).await),
             INTERRUPT_TURN_OPERATION => Some(self.interrupt_turn(body).await),
@@ -593,10 +610,14 @@ where
         Ok(json!({ "schemaVersion": 1, "read": read }))
     }
 
-    async fn start_turn(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1> {
+    async fn start_turn(
+        &self,
+        body: &Value,
+        origin: Option<AgentInputOriginV1>,
+    ) -> Result<Value, AgentConversationApiErrorV1> {
         let intent: AgentStartTurnIntentV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let receipt = self.start_turn_intent(&intent).await?;
+        let receipt = self.start_turn_intent(&intent, origin).await?;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 
@@ -616,13 +637,17 @@ where
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 
-    async fn enqueue_turn(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1>
+    async fn enqueue_turn(
+        &self,
+        body: &Value,
+        origin: Option<AgentInputOriginV1>,
+    ) -> Result<Value, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         let intent: AgentStartTurnIntentV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let receipt = self.service.enqueue_turn(&intent).await?;
+        let receipt = self.service.enqueue_turn(&intent, origin).await?;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 
@@ -644,7 +669,7 @@ where
         if self.intent_state(intent).await? != InputState::Undelivered {
             return Ok(());
         }
-        match self.service.enqueue_turn(intent).await {
+        match self.service.enqueue_turn(intent, None).await {
             Ok(_) => Ok(()),
             // Queued meanwhile under the same ID.
             Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
@@ -707,7 +732,10 @@ where
                 ..intent.clone()
             };
             if let Ok(commands) = self.commands(&intent.interaction_session_id).await {
-                let _ = self.service.steer_turn(commands.as_ref(), &steer).await;
+                let _ = self
+                    .service
+                    .steer_turn(commands.as_ref(), &steer, None)
+                    .await;
             }
         }
         self.intent_state(intent).await
@@ -736,7 +764,7 @@ where
             }
             state => return Ok(held(intent, state)),
         };
-        self.service.enqueue_turn(&intent).await?;
+        self.service.enqueue_turn(&intent, None).await?;
         Ok(held(&intent, InputState::Queued))
     }
 
@@ -876,25 +904,33 @@ where
     pub(crate) async fn start_turn_intent(
         &self,
         intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationApiErrorV1> {
         intent
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
         let commands = self.commands(&intent.interaction_session_id).await?;
         self.service
-            .start_turn(commands.as_ref(), intent)
+            .start_turn(commands.as_ref(), intent, origin)
             .await
             .map_err(Into::into)
     }
 
-    async fn steer_turn(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1> {
+    async fn steer_turn(
+        &self,
+        body: &Value,
+        origin: Option<AgentInputOriginV1>,
+    ) -> Result<Value, AgentConversationApiErrorV1> {
         let intent: AgentStartTurnIntentV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
         intent
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
         let commands = self.commands(&intent.interaction_session_id).await?;
-        let receipt = self.service.steer_turn(commands.as_ref(), &intent).await?;
+        let receipt = self
+            .service
+            .steer_turn(commands.as_ref(), &intent, origin)
+            .await?;
         // A provider without a mid-turn channel is refused before anything
         // is recorded now; an older backend recorded the refusal, and a
         // client replaying that steer still learns to queue instead.
@@ -1394,15 +1430,18 @@ mod tests {
         );
 
         let refused = api
-            .enqueue_turn(&json!({
-                "schemaVersion": 1,
-                "interactionSessionId": "interaction-1",
-                "runtime": {"runtimeGeneration": "runtime-1", "providerEpoch": "provider-1"},
-                "turnId": "turn-1",
-                "clientMessageId": "message-1",
-                "input": "are you still there?",
-                "requestedAtMs": 2,
-            }))
+            .enqueue_turn(
+                &json!({
+                    "schemaVersion": 1,
+                    "interactionSessionId": "interaction-1",
+                    "runtime": {"runtimeGeneration": "runtime-1", "providerEpoch": "provider-1"},
+                    "turnId": "turn-1",
+                    "clientMessageId": "message-1",
+                    "input": "are you still there?",
+                    "requestedAtMs": 2,
+                }),
+                None,
+            )
             .await
             .unwrap_err();
 

@@ -178,16 +178,17 @@ pub use domain_store::{
     WorkspaceRecordV1, fold_operation_events,
 };
 pub use dure_app_protocol::{
-    GIT_CHECKOUT_SCHEMA_VERSION_V1, GIT_CHECKOUT_USE_SCHEMA_VERSION_V1,
-    GitCheckoutCaptureRequestV1, GitCheckoutCreationReservationV1, GitCheckoutInstanceV1,
-    GitCheckoutLocationV1, GitCheckoutReferenceV1, GitCheckoutRegistrationV1,
-    GitCheckoutRemovalOutcomeV1, GitCheckoutRemovalPermitV1, GitCheckoutRemovalPolicyV1,
-    GitCheckoutRemovalReceiptV1, GitCheckoutRemovalRequestV1, GitCheckoutUseActionV1,
-    GitCheckoutUseClaimV1, GitCheckoutUseOutcomeV1, GitCheckoutUsePhaseV1,
-    GitCheckoutUsePhysicalRemovalRequestV1, GitCheckoutUseReceiptV1, GitCheckoutUseRequestV1,
-    GitCheckoutUseRevisionV1, MAX_ACCEPTED_BACKEND_CAPABILITIES_V1,
-    MAX_ADVERTISED_BACKEND_CAPABILITIES_V1, MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1,
-    MAX_GIT_CHECKOUT_USE_PATH_BYTES_V1, MAX_GIT_CHECKOUT_USE_REVISION_V1,
+    AGENT_PERSON_INPUT_CAPABILITY_V1, AgentInputOriginV1, GIT_CHECKOUT_SCHEMA_VERSION_V1,
+    GIT_CHECKOUT_USE_SCHEMA_VERSION_V1, GitCheckoutCaptureRequestV1,
+    GitCheckoutCreationReservationV1, GitCheckoutInstanceV1, GitCheckoutLocationV1,
+    GitCheckoutReferenceV1, GitCheckoutRegistrationV1, GitCheckoutRemovalOutcomeV1,
+    GitCheckoutRemovalPermitV1, GitCheckoutRemovalPolicyV1, GitCheckoutRemovalReceiptV1,
+    GitCheckoutRemovalRequestV1, GitCheckoutUseActionV1, GitCheckoutUseClaimV1,
+    GitCheckoutUseOutcomeV1, GitCheckoutUsePhaseV1, GitCheckoutUsePhysicalRemovalRequestV1,
+    GitCheckoutUseReceiptV1, GitCheckoutUseRequestV1, GitCheckoutUseRevisionV1,
+    MAX_ACCEPTED_BACKEND_CAPABILITIES_V1, MAX_ADVERTISED_BACKEND_CAPABILITIES_V1,
+    MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1, MAX_GIT_CHECKOUT_USE_PATH_BYTES_V1,
+    MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use issue_tracker::{
     ISSUE_TRACKER_QUERY_LIMIT_V1, ISSUE_TRACKER_SCHEMA_VERSION_V1,

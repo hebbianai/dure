@@ -104,7 +104,6 @@ describe("agent runtime repair credential preparation", () => {
 				},
 			}),
 			accounts,
-			sshHosts: [],
 		});
 
 		expect(preparation?.targetCredentialId).toBe("account-a");
@@ -124,7 +123,6 @@ describe("agent runtime repair credential preparation", () => {
 			projectionContext: projectionContext(),
 			agent: routeLessAgent,
 			accounts,
-			sshHosts: [],
 		});
 
 		expect(preparation?.targetCredentialId).toBe("account-a");
@@ -140,7 +138,6 @@ describe("agent runtime repair credential preparation", () => {
 			required,
 			agent: agentFixture(),
 			accounts,
-			sshHosts: [],
 		});
 
 		expect(preparation.targetCredentialId).toBe("account-missing");

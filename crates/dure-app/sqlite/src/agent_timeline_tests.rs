@@ -45,7 +45,7 @@ async fn canceled_effect_completion_rolls_back_before_reusing_its_connection() {
     let path = root.path().join("cancel-completion.sqlite");
     let mut store = provision(&path).await;
     let intent = start_turn();
-    store.record_agent_turn_intent(&intent).await.unwrap();
+    store.record_agent_turn_intent(&intent, None).await.unwrap();
     store.pool.close().await;
     store.pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -94,7 +94,7 @@ async fn canceled_effect_completion_rolls_back_before_reusing_its_connection() {
     drop(connection);
 
     // A canceled acknowledgment remains uncertain and cannot poison the next write.
-    let replay = store.record_agent_turn_intent(&intent).await.unwrap();
+    let replay = store.record_agent_turn_intent(&intent, None).await.unwrap();
     assert_eq!(replay.state, AgentTurnEffectStateV1::Uncertain);
     assert!(!replay.newly_prepared);
 }
@@ -355,13 +355,16 @@ async fn durable_replay_survives_reopen_and_exact_provider_duplicates_do_not_res
             .created_at_ms,
         100
     );
-    let first = store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    let first = store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     assert!(first.newly_prepared);
     assert_eq!(first.state, AgentTurnEffectStateV1::Prepared);
     let mut retried_intent = start_turn();
     retried_intent.requested_at_ms = 999;
     let retry = store
-        .record_agent_turn_intent(&retried_intent)
+        .record_agent_turn_intent(&retried_intent, None)
         .await
         .unwrap();
     assert!(!retry.newly_prepared);
@@ -420,7 +423,10 @@ async fn durable_replay_survives_reopen_and_exact_provider_duplicates_do_not_res
 async fn bounded_tail_reports_the_active_turn_after_its_start_row_is_trimmed() {
     let temp_dir = TempDir::new().unwrap();
     let store = provision(&temp_dir.path().join("domain.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
 
     for sequence in 1..=128 {
         store
@@ -531,7 +537,7 @@ async fn active_turn_ends_at_the_runtime_session_boundary() {
         .await
         .unwrap();
     spawned
-        .record_agent_turn_intent(&start_turn())
+        .record_agent_turn_intent(&start_turn(), None)
         .await
         .unwrap();
     spawned
@@ -570,7 +576,9 @@ async fn active_turn_ends_at_the_runtime_session_boundary() {
     ))
     .await
     .unwrap();
-    warm.record_agent_turn_intent(&start_turn()).await.unwrap();
+    warm.record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     warm.apply_agent_provider_event(&provider_event(
         2,
         vec![session_lifecycle(
@@ -664,7 +672,10 @@ async fn a_session_starts_once_while_the_timeline_reads_as_running() {
 async fn history_reconciliation_atomically_extends_and_finishes_live_assistant_text() {
     let temp_dir = TempDir::new().unwrap();
     let store = provision(&temp_dir.path().join("domain.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     let fragment = |text: &str, observed_at_ms| AgentTimelineTextFragmentV1 {
         stream_id: AgentTimelineStreamIdV1::new("assistant-message-1-block-0").unwrap(),
         item_id: AgentTimelineItemIdV1::new("assistant-item-1-block-0").unwrap(),
@@ -719,7 +730,10 @@ async fn history_reconciliation_atomically_extends_and_finishes_live_assistant_t
 async fn pending_snapshots_converge_and_runtime_replacement_fences_stale_answers_and_events() {
     let temp_dir = TempDir::new().unwrap();
     let store = provision(&temp_dir.path().join("domain.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     store
         .apply_agent_provider_event(&provider_event(
             1,
@@ -789,7 +803,7 @@ async fn pending_snapshots_converge_and_runtime_replacement_fences_stale_answers
     );
     assert_eq!(
         store
-            .record_agent_turn_intent(&start_turn())
+            .record_agent_turn_intent(&start_turn(), None)
             .await
             .unwrap()
             .state,
@@ -1566,7 +1580,10 @@ async fn history_reconciliation_rejects_visible_content_and_rolls_back_item_conf
 async fn before_pages_advance_from_the_oldest_returned_row_without_overlap() {
     let temp_dir = TempDir::new().unwrap();
     let store = provision(&temp_dir.path().join("domain.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     for sequence in 1..=4 {
         store
             .apply_agent_provider_event(&provider_event(
@@ -2163,8 +2180,8 @@ async fn concurrent_clients_cannot_replace_the_active_turn() {
     second.client_message_id = AgentClientMessageIdV1::new("client-message-2").unwrap();
     second.input = "Another teammate's request".into();
     let (left, right) = tokio::join!(
-        first_client.record_agent_turn_intent(&first),
-        second_client.record_agent_turn_intent(&second),
+        first_client.record_agent_turn_intent(&first, None),
+        second_client.record_agent_turn_intent(&second, None),
     );
     assert_eq!(usize::from(left.is_ok()) + usize::from(right.is_ok()), 1);
     let (winner, loser, failure) = match left {
@@ -2180,7 +2197,7 @@ async fn concurrent_clients_cannot_replace_the_active_turn() {
     assert_eq!(page.active_turn.as_ref().unwrap().turn_id, winner.turn_id);
     assert_eq!(
         first_client
-            .record_agent_turn_intent(winner)
+            .record_agent_turn_intent(winner, None)
             .await
             .unwrap()
             .state,
@@ -2207,7 +2224,7 @@ async fn concurrent_clients_cannot_replace_the_active_turn() {
         .unwrap();
     assert!(
         second_client
-            .record_agent_turn_intent(loser)
+            .record_agent_turn_intent(loser, None)
             .await
             .unwrap()
             .newly_prepared
@@ -2223,7 +2240,7 @@ async fn idle_conversation_cannot_record_a_steer() {
     let temp_dir = TempDir::new().unwrap();
     let store = provision(&temp_dir.path().join("domain.sqlite")).await;
     assert!(matches!(
-        store.record_agent_steer_intent(&start_turn()).await,
+        store.record_agent_steer_intent(&start_turn(), None).await,
         Err(DomainStoreErrorV1::IdentityConflict { .. }),
     ));
     assert!(tail(&store).await.rows.is_empty());
@@ -2233,12 +2250,15 @@ async fn idle_conversation_cannot_record_a_steer() {
 async fn steer_cannot_record_input_for_another_active_turn() {
     let temp_dir = TempDir::new().unwrap();
     let store = provision(&temp_dir.path().join("domain.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     let mut stale = start_turn();
     stale.turn_id = AgentTurnIdV1::new("stale-turn").unwrap();
     stale.client_message_id = AgentClientMessageIdV1::new("stale-steer").unwrap();
     assert!(matches!(
-        store.record_agent_steer_intent(&stale).await,
+        store.record_agent_steer_intent(&stale, None).await,
         Err(DomainStoreErrorV1::IdentityConflict { .. }),
     ));
     let page = tail(&store).await;
@@ -2250,7 +2270,10 @@ async fn steer_cannot_record_input_for_another_active_turn() {
 async fn steer_intent_appends_one_user_row_under_the_running_turn() {
     let temp_dir = TempDir::new().unwrap();
     let store = provision(&temp_dir.path().join("domain.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     let baseline = tail(&store).await;
     let lifecycle_rows = |page: &dure_app::AgentTimelinePageV1| {
         page.rows
@@ -2263,7 +2286,7 @@ async fn steer_intent_appends_one_user_row_under_the_running_turn() {
     steer.client_message_id = AgentClientMessageIdV1::new("client-steer-1").unwrap();
     steer.input = "also cover the tests".into();
     steer.requested_at_ms = 150;
-    let receipt = store.record_agent_steer_intent(&steer).await.unwrap();
+    let receipt = store.record_agent_steer_intent(&steer, None).await.unwrap();
     assert!(receipt.newly_prepared);
     assert_eq!(receipt.state, AgentTurnEffectStateV1::Prepared);
 
@@ -2289,7 +2312,10 @@ async fn steer_intent_appends_one_user_row_under_the_running_turn() {
 
     let mut replay = steer.clone();
     replay.requested_at_ms = 999;
-    let retry = store.record_agent_steer_intent(&replay).await.unwrap();
+    let retry = store
+        .record_agent_steer_intent(&replay, None)
+        .await
+        .unwrap();
     assert!(!retry.newly_prepared);
     assert_eq!(retry.state, AgentTurnEffectStateV1::Uncertain);
     assert_eq!(retry.intent.requested_at_ms, 150);
@@ -2298,7 +2324,7 @@ async fn steer_intent_appends_one_user_row_under_the_running_turn() {
     let mut conflicting = steer.clone();
     conflicting.input = "a different steer body".into();
     assert!(matches!(
-        store.record_agent_steer_intent(&conflicting).await,
+        store.record_agent_steer_intent(&conflicting, None).await,
         Err(DomainStoreErrorV1::IdempotencyConflict { .. })
     ));
 
@@ -2315,13 +2341,16 @@ async fn steer_intent_appends_one_user_row_under_the_running_turn() {
         .unwrap();
     let settled = tail(&store).await;
     assert!(settled.active_turn.is_none());
-    let receipt = store.record_agent_steer_intent(&replay).await.unwrap();
+    let receipt = store
+        .record_agent_steer_intent(&replay, None)
+        .await
+        .unwrap();
     assert!(!receipt.newly_prepared);
     assert_eq!(receipt.intent, steer);
     let mut late = steer.clone();
     late.client_message_id = AgentClientMessageIdV1::new("late-steer").unwrap();
     assert!(matches!(
-        store.record_agent_steer_intent(&late).await,
+        store.record_agent_steer_intent(&late, None).await,
         Err(DomainStoreErrorV1::IdentityConflict { .. }),
     ));
     assert_eq!(tail(&store).await.rows, settled.rows);
@@ -2331,7 +2360,10 @@ async fn steer_intent_appends_one_user_row_under_the_running_turn() {
 async fn runtime_replacement_converges_open_turns_with_a_terminal_row() {
     let temp_dir = TempDir::new().unwrap();
     let store = provision(&temp_dir.path().join("domain.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     let before = tail(&store).await;
 
     let replacement_request = AgentRuntimeReplacementV1 {
@@ -2385,7 +2417,10 @@ async fn runtime_replacement_converges_open_turns_with_a_terminal_row() {
 async fn runtime_replacement_leaves_finished_turns_alone() {
     let temp_dir = TempDir::new().unwrap();
     let store = provision(&temp_dir.path().join("domain.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     store
         .apply_agent_provider_event(&provider_event(
             1,

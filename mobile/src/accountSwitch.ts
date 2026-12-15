@@ -50,9 +50,21 @@ export function accountHub(sessionId: string, hubs: readonly HubSessions[]): Acc
   return undefined;
 }
 
-/** An account's name; the default account has none of its own. */
-export function accountName(label: string | null | undefined): string {
-  const named = label?.trim();
+/** The most of an unnamed login's id its name shows. */
+const SHORT_ID_CHARACTERS = 12;
+
+/** An account's name: the default account has none of its own, and a login
+ * nothing names is called so, with its id. */
+export function accountName(
+  account: Pick<SessionAccountChoice, "label" | "account_id" | "unnamed">,
+): string {
+  const id = account.account_id;
+  if (account.unnamed && id) {
+    return t("account.unnamed", {
+      id: id.length > SHORT_ID_CHARACTERS ? `${id.slice(0, SHORT_ID_CHARACTERS - 1)}…` : id,
+    });
+  }
+  const named = account.label?.trim();
   return named ? named : t("account.default");
 }
 
@@ -63,9 +75,9 @@ export function accountName(label: string | null | undefined): string {
 export function accountSummaryText(session: HubProbeSession): string | undefined {
   const account = session.presentation?.account;
   if (!account) return undefined;
-  const current = accountName(account.label);
+  const current = accountName(account);
   return account.pending
-    ? t("account.summaryPending", { current, next: accountName(account.pending.label) })
+    ? t("account.summaryPending", { current, next: accountName(account.pending) })
     : current;
 }
 

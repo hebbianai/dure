@@ -3,7 +3,7 @@ use super::*;
 use crate::local_discovery::SecurityViolation;
 use crate::local_discovery::{
     ClaimLinkage, ExitedManifest, HostLifetimeIdentity, LocalEndpoint, LocalEndpointKind,
-    ManifestCommon, ManifestValidationError, SessionClass, SessionLookupKey,
+    ManifestCommon, ManifestValidationError, SessionClass, SessionLookupKey, SessionRecord,
     SessionRetirementPolicy, StaleDiscoveryReason,
 };
 use crate::local_protocol::{
@@ -1055,6 +1055,80 @@ fn list_sessions_reports_ready_and_exited_and_skips_starting_and_carries_class()
         ready.manifest.common().session_name.as_deref(),
         Some("ready-shell")
     );
+}
+
+#[test]
+fn session_records_include_starting_and_misplaced_sessions_and_name_unreadable_ones() {
+    let temp = TempDir::new().unwrap();
+    let root = DiscoveryRoot::create(temp.path().join("hmux")).unwrap();
+    publish_named_session(
+        &root,
+        "session_ready",
+        "host-ready",
+        NamedSessionLifecycle::Ready {
+            session_name: None,
+            session_class: SessionClass::Managed,
+        },
+    );
+    publish_named_session(
+        &root,
+        "session_exited",
+        "host-exited",
+        NamedSessionLifecycle::Exited,
+    );
+    publish_named_session(
+        &root,
+        "session_starting",
+        "host-starting",
+        NamedSessionLifecycle::StartingOnly,
+    );
+    let damaged = root
+        .session(DiscoveryKey::new("workspace", "session_damaged", "runner-1", 4).unwrap())
+        .unwrap();
+    let mut manifest = private_storage::open_new_file(&damaged.manifest_path()).unwrap();
+    manifest.write_all(b"{not-json").unwrap();
+    manifest.sync_all().unwrap();
+    // A session folder without a manifest was retired or never published.
+    root.session(DiscoveryKey::new("workspace", "session_empty", "runner-1", 4).unwrap())
+        .unwrap();
+    // A readable manifest copied under a folder that is not its own.
+    let ready_manifest = fs::read(
+        root.session(DiscoveryKey::new("workspace", "session_ready", "runner-1", 4).unwrap())
+            .unwrap()
+            .manifest_path(),
+    )
+    .unwrap();
+    let misplaced = root
+        .session(DiscoveryKey::new("workspace", "session_copy", "runner-1", 4).unwrap())
+        .unwrap();
+    let mut copy = private_storage::open_new_file(&misplaced.manifest_path()).unwrap();
+    copy.write_all(&ready_manifest).unwrap();
+    copy.sync_all().unwrap();
+
+    let mut sessions = Vec::new();
+    let mut misplaced_builds = Vec::new();
+    let mut unreadable = Vec::new();
+    root.visit_session_records(|record| match record {
+        SessionRecord::Session(session) => sessions.push(session.key.session_id().to_string()),
+        SessionRecord::Misplaced { path, manifest } => {
+            misplaced_builds.push((path, manifest.common().host_build_version.clone()));
+        }
+        SessionRecord::Unreadable(path) => unreadable.push(path),
+    })
+    .unwrap();
+    sessions.sort();
+
+    assert_eq!(
+        sessions,
+        ["session_exited", "session_ready", "session_starting"]
+    );
+    assert_eq!(
+        misplaced_builds,
+        [(misplaced.path().to_path_buf(), "build-v1".to_string())]
+    );
+    assert_eq!(unreadable, [damaged.path().to_path_buf()]);
+    // The ordinary listing keeps its meaning: no Starting session, no debris.
+    assert_eq!(root.list_sessions().unwrap().len(), 2);
 }
 
 #[test]

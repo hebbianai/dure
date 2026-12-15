@@ -100,10 +100,13 @@ In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops
 which no job sets. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
-Pull requests that change the Linux packaging path also run the
+Pull requests that change the Linux packaging path, or the fake provider its
+smoke starts an agent from, also run the
 [Linux package workflow](../../.github/workflows/linux-desktop.yml): it builds the
 AppImage and Debian packages for x86_64 and arm64 and starts each AppImage under
-a virtual display. It is not part of `Public repository checks`.
+a virtual display. It is not part of `Public repository checks`. It also
+builds `main` every night, opening an issue when that fails: most changes that
+can break the packages' smoke run none of it before a release.
 
 ## macOS checks on a pull request
 
