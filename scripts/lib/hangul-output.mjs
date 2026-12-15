@@ -51,6 +51,8 @@ const TEST_TITLE =
 const JS_SINKS = Object.freeze([
   { sink: "console output", callee: /^console\.(?:debug|error|info|log|trace|warn)$/, arguments: ALL },
   { sink: "stream write", callee: /(?:^|\.)(?:stderr|stdout)\.write$/, arguments: ALL },
+  // Only a title written in the call is read, not one held in a variable or
+  // filled in from a table row (`it.each(rows)("$name")`).
   { sink: TEST_TITLE_SINK, callee: TEST_TITLE, arguments: [0] },
   // node:assert's message comes after the value(s) it checks.
   { sink: "assertion message", callee: /^assert(?:\.ok)?$/, arguments: [1] },
@@ -252,8 +254,10 @@ function lineFindings(source, file) {
   );
 }
 
+// A string holds Korean only through a Korean character or a `\u` escape, so a
+// file with neither is not parsed.
 const javascript = (kind) => (source, file) =>
-  HANGUL.test(source) ? javascriptFindings(source, file, kind) : [];
+  HANGUL.test(source) || source.includes("\\u") ? javascriptFindings(source, file, kind) : [];
 
 /** How each kind of source file is read, by extension. */
 const READERS = Object.freeze({

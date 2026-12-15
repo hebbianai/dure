@@ -191,6 +191,13 @@ describe("hangulOutputFindings in tests and QA clients", () => {
 });
 
 describe("hangulOutputFindings", () => {
+  it("reads Korean written as escapes", () => {
+    expect(sinks('export const label = "\\uD55C\\uAE00";', "scripts/x.mjs")).toEqual([
+      "1 string in tooling source",
+    ]);
+    expect(sinks('it("\\u{D55C} title", () => {});', "scripts/x.test.mjs")).toEqual(["1 test title"]);
+  });
+
   it("ignores files it does not read", () => {
     expect(sinks('console.log("완료");', "scripts/notes.md")).toEqual([]);
   });

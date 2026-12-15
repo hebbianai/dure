@@ -1003,7 +1003,8 @@ shrinks. When a change removes debt the baseline lists, run
 Test titles in `src` and `mobile/src` are English. The baseline lists the test
 files that still have Korean titles, with how many. A listed file may not gain
 one, and any other test file may not have one. When you translate titles in a
-listed file, run `pnpm architecture:ratchet`.
+listed file, run `pnpm architecture:ratchet`. When you move or split a listed
+file, move its entry, or divide its count, to the new paths in the baseline.
 
 A hand-written source file over 900 lines (`.ts`, `.tsx` or `.mjs` under `src`,
 `mobile/src`, `scripts` or `cli`, tests excluded) is debt the baseline lists,

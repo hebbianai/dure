@@ -709,7 +709,7 @@ describe("architecture fitness baseline", () => {
   test("freezes Korean test titles per file in src/ and mobile/src/, and only titles", () => {
     const root = temporaryDirectory();
     const ADVICE =
-      "write the new test title in English (see Code design in CONTRIBUTING.md)";
+      "write the new test title in English; a listed test file that moves or splits takes its baseline entry along (see Architecture fitness in CONTRIBUTING.md)";
     write(
       root,
       "src/lib/feature/feature.test.ts",

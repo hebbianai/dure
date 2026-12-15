@@ -338,7 +338,7 @@ const BASELINE_SECTIONS = Object.freeze([
     rule: "koreanTestTitles",
     unit: "Korean test title(s)",
     advice: () =>
-      "write the new test title in English (see Code design in CONTRIBUTING.md)",
+      "write the new test title in English; a listed test file that moves or splits takes its baseline entry along (see Architecture fitness in CONTRIBUTING.md)",
     allowance: EXACT_ALLOWANCE,
   },
 ]);
