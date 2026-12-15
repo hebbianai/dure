@@ -717,8 +717,12 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
                 fixture.launch(None),
                 "{mode}"
             );
+            // The probe gives up 5 s after its request, and the timeout
+            // fixture would hold it for 30 s. Well under 30 s shows it gave
+            // up instead of waiting; a loaded runner stretches the 5 s, so the
+            // bound is not 5 s plus a little (#1844).
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(8),
+                started.elapsed() < std::time::Duration::from_secs(25),
                 "{mode}"
             );
             for name in ["query-pid", "query-child-pid"] {
