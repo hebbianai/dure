@@ -14,6 +14,8 @@ import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, sel
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
+import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
+import { introduceCaller } from "./run-parent.mjs";
 
 export function defaultAgentRunName(providerId, idempotencyKey) {
   const suffix = createHash("sha256")
@@ -219,6 +221,7 @@ export async function collectAgentRun({
   notify,
   noRecovery = false,
   verbose = false,
+  introduce = introduceCaller,
 } = {}) {
   const startedAt = Date.now();
   const failed = (action, code, details = {}) => {
@@ -333,6 +336,11 @@ export async function collectAgentRun({
     requestBackend,
     verbose,
   });
+  // The agent of this computer that started the Run is introduced to that
+  // backend only now that it started there (#1799).
+  if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
+    await introduce({ profileId: backend.profile.id, caller: { agentId: parent.agentId } });
+  }
   return { report, presentationProject: presentationProject ?? null, interactionFallback };
 }
 

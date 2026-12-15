@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { backendRefusalCode } from "./backend-transport-error.mjs";
 import { agentInputOutcome, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -27,8 +29,8 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 /** The backend's own refusals of a write, apart from those the turn-boundary
  * rule settles: it did nothing, so the same send may be repeated. Any other
  * failure of a write may have delivered it. */
-const REFUSALS = new Set(["agent_conversation_not_found", "agent_conversation_request_invalid", "recovering",
-  "backend_busy"]);
+const REFUSALS = new Set(["agent_conversation_not_found", "agent_conversation_request_invalid",
+  ...BACKEND_ADMISSION_REFUSALS]);
 
 /** A request to the backend that owns a conversation, as every read and
  * write of one makes it: `(operation, body, capability?)` → its result. */
@@ -37,12 +39,6 @@ export function conversationRequest({ backend, requestBackend = performBackendPr
     requestId: randomUUID(), operation, requiredCapabilities: [capability], body,
   }, { ...backend.transportOptions, maxResponseBytes: MAX_RESPONSE_BYTES,
     ...(deadlineMs === undefined ? {} : { deadlineMs }), ...(signal === undefined ? {} : { signal }) })).result;
-}
-
-function remoteCode(error) {
-  return error instanceof BackendTransportError && error.code === "backend_transport_remote_error"
-    ? error.details?.code
-    : undefined;
 }
 
 /** The input's IDs, the same for every send with the same idempotency key, so
@@ -106,7 +102,7 @@ export async function sendChatInput({
       return await call(operation, body, capability);
     } catch (error) {
       throw new SendFailure("chat_conversation_unreadable",
-        `Could not read the conversation of ${agentId} (${remoteCode(error) ?? error?.code ?? "request_failed"}). ` +
+        `Could not read the conversation of ${agentId} (${backendRefusalCode(error) ?? error?.code ?? "request_failed"}). ` +
         "Nothing was sent.", { cause: error });
     }
   };
@@ -143,7 +139,7 @@ export async function sendChatInput({
   };
 
   const unconfirmed = (error) => new SendFailure("chat_input_uncertain",
-    `Dure could not confirm the message to ${agentId} (${remoteCode(error) ?? error?.code ?? "request_failed"}); ` +
+    `Dure could not confirm the message to ${agentId} (${backendRefusalCode(error) ?? error?.code ?? "request_failed"}); ` +
     `delivery is uncertain and was not retried. ${uncertainNext()}`, { deliveryState: OUTCOME_UNKNOWN, cause: error });
   // A read after a write that may have delivered it leaves the outcome unknown.
   const readAfterWrite = async (operation, body) => {
@@ -172,7 +168,7 @@ export async function sendChatInput({
     try {
       return delivery({ kind, receipt: (await call(operation, intent))?.receipt }, messageIds);
     } catch (error) {
-      const code = remoteCode(error);
+      const code = backendRefusalCode(error);
       if (REFUSALS.has(code) || isTurnBoundaryRefusal(code)) return { refused: code };
       throw unconfirmed(error);
     }

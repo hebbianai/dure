@@ -256,6 +256,17 @@ describe("agent spawn query contract", () => {
     expect(formatAgentSpawnQuery(report)).not.toContain("undefined");
   });
 
+  it("says what a refused account login means instead of a bare backend refusal", () => {
+    const refused = (remoteCode) => formatAgentSpawnQuery({ kind: "dure.agent_spawn.error",
+      error: { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" } });
+    expect(refused("provider_account_login_exposed")).toBe("Dure agent spawn unavailable: " +
+      "provider_account_login_exposed\nThe account's sign-in can be read by other users of this computer, so " +
+      "Dure won't start the provider with it. Sign the account in again with dure accounts add, or remove it " +
+      "with dure accounts remove.");
+    expect(refused("provider_credential_profile_unavailable")).toBe("Dure agent spawn unavailable: " +
+      "provider_credential_profile_unavailable\nthe backend rejected the request");
+  });
+
   it("presents a completed structured Run through the provider-neutral client route", async () => {
     const requests = [];
     const value = succeededStructuredReceipt();

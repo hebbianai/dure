@@ -292,6 +292,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           protocol_minor: 0,
           withheld_over_relay: ["shared_terminal_input"],
           limitations: [{ kind: "read_only", message: "읽기 전용" }],
+          install_source: installSource,
         });
       case "device_identity_status":
         return Promise.resolve({
@@ -800,6 +801,8 @@ function hubProbeAnswer(): Promise<unknown> {
 let hubNewerPhoneFeature: number | undefined;
 /** The version Apple's lookup lists for Dure, or an offline phone without one. */
 let appStoreVersion: string | undefined;
+/** Where the phone's native half says this copy of Dure came from. */
+let installSource: "app_store" | "testflight" | "unknown" = "app_store";
 /** What `hub_open` fails with while `hubUnreachable`. */
 let hubOpenError: unknown = new Error("연결하지 못했습니다");
 let releaseHubOpen: (() => void) | undefined;
@@ -1081,6 +1084,7 @@ beforeEach(() => {
   hubOpenError = new Error("연결하지 못했습니다");
   hubNewerPhoneFeature = undefined;
   appStoreVersion = undefined;
+  installSource = "app_store";
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     if (appStoreVersion === undefined || !String(input).startsWith("https://itunes.apple.com/lookup?"))
       throw new TypeError("offline");
@@ -5486,9 +5490,24 @@ describe("페어링한 컴퓨터", () => {
       vi.useRealTimers();
     }
 
-    expect(phoneUpdateSource().newer).toBe("99.0");
+    expect(phoneUpdateSource().store?.newer).toBe("99.0");
     expect(terminalInput(root)).toBe(field);
     expect(document.activeElement).toBe(field);
+  });
+
+  it("sends a TestFlight build to TestFlight, without waiting for the App Store", async () => {
+    hubRows = [hubRow()];
+    hubNewerPhoneFeature = 2;
+    installSource = "testflight";
+    appStoreVersion = "99.0";
+    const root = await launch();
+
+    pick(root, ".phone-update__update").click();
+    await settle();
+    expect(openedUrls).toEqual(["https://beta.itunes.apple.com/v1/app/6813029287"]);
+    pick(root, ".home__settings").click();
+    await settle();
+    expect(root.querySelector('.settings__row[data-row="update"]')).toBeNull();
   });
 
   it("offers the update in Settings only while the store lists a newer phone", async () => {

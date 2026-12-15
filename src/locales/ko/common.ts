@@ -70,6 +70,7 @@ export const common: Record<string, string> = {
 	"common.location": "위치",
 	"common.login": "로그인",
 	"common.loginWithName": "로그인 · {name}",
+	"common.removeWithName": "제거 · {name}",
 	"common.name": "이름",
 	"common.newConversation": "새 대화",
 	"common.newDesktop": "새 데스크탑",

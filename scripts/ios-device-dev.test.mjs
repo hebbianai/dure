@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { builtApplication, selectPhysicalDevice, scrubTauriEnvironment } from "./ios-device-dev.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  builtApplication,
+  refuseSigningOverride,
+  SIGNING_OVERRIDE,
+  selectPhysicalDevice,
+  scrubTauriEnvironment,
+} from "./ios-device-dev.mjs";
 
 test("selects the only available physical iPhone", () => {
   const selected = selectPhysicalDevice([
@@ -53,4 +62,16 @@ test("finds the archive's one app bundle whatever productName calls it", () => {
     () => builtApplication("/archive/Products/Applications", ["A.app", "B.app"]),
     /found 2: A.app, B.app/,
   );
+});
+
+test("Dure's own builds refuse to run beside a signing override", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ios-signing-override-"));
+  try {
+    refuseSigningOverride(root);
+    fs.mkdirSync(path.dirname(path.join(root, SIGNING_OVERRIDE)), { recursive: true });
+    fs.writeFileSync(path.join(root, SIGNING_OVERRIDE), "DURE_DEVELOPMENT_TEAM = ABCDE12345\n");
+    assert.throws(() => refuseSigningOverride(root), /Signing\.local\.xcconfig signs the notification service extension for another team/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
