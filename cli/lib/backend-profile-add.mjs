@@ -9,6 +9,7 @@ import {
 } from "./app-control-client.mjs";
 import { appRootDirectory, ensureAppRoot } from "./app-control-location.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
+import { isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   assertDestinationAvailable,
   catalogSource,
@@ -369,12 +370,13 @@ async function probeBackendIdentity(draft, { run, request }) {
  * Open one registered app host for `step` under the profile `profileId` will
  * become. Every refusal that needs no connection happens first, and nothing is
  * written until the step calls `host.pin()`, which verifies the backend now
- * running there and persists its profile. `host.run(command, input, options)`
- * runs one SSH command with the host's checked trust and credentials. The app
- * is asked for the Host's keys again before every connection: once they
- * change, nothing more is dialled. `pinHostKeys` has the app pin them as the
- * profile's copy (`pinAppSshHostKeys`); where it resolves null, an app before
- * that, this CLI writes the copy and asks again on each side of the write.
+ * running there and persists its profile, linked to that Host.
+ * `host.run(command, input, options)` runs one SSH command with the host's
+ * checked trust and credentials. The app is asked for the Host's keys again
+ * before every connection: once they change, nothing more is dialled.
+ * `pinHostKeys` has the app pin them as the profile's copy
+ * (`pinAppSshHostKeys`); where it resolves null, an app before that, this CLI
+ * writes the copy and asks again on each side of the write.
  */
 export async function withRegisteredSshHost(
   { profileId, hostId },
@@ -389,6 +391,7 @@ export async function withRegisteredSshHost(
   step,
 ) {
   parseProfileId(profileId);
+  if (!isDureSshHostIdV1(hostId)) fail("backend_profiles_add_host_invalid");
   const catalogPath = resolveBackendProfilesPath({ environment });
   const root = dirname(catalogPath);
   assertAppKeepsTheCopies(root, environment, homeDirectory);
@@ -454,10 +457,11 @@ export async function withRegisteredSshHost(
       run: dials.run,
       pin: async () => {
         const verified = await probeBackendIdentity(draft, dials);
-        const { profile, replaced } = await persistProfile(root, catalogPath, verified, {
+        const { profile, replaced, hostLinked } = await persistProfile(root, catalogPath, verified, {
           knownHosts,
           keyPath,
           alias,
+          hostId,
           pin,
         });
         return {
@@ -465,6 +469,7 @@ export async function withRegisteredSshHost(
           apiVersion: API_VERSION,
           kind: "dure.backend_profiles.add",
           hostId,
+          hostLinked,
           replaced,
           profile: projectBackendProfile(profile),
         };
@@ -585,10 +590,19 @@ export function formatBackendProfileRepinReport(report) {
   ].join("\n");
 }
 
+/** The line a report adds when the profile was written but its Host's link
+ * was not. */
+export function hostLinkLines(report) {
+  return report.hostLinked === false
+    ? [`  not recorded as the backend of SSH host ${report.hostId}: it is found by its address`]
+    : [];
+}
+
 export function formatBackendProfileAddReport(report) {
   const { id, expected } = report.profile;
   return [
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id} for SSH host ${report.hostId}`,
+    ...hostLinkLines(report),
     `  backend: ${expected.backendId}@${expected.generation}`,
     `  capabilities: ${expected.capabilities.length}`,
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,

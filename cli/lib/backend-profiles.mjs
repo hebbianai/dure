@@ -85,6 +85,7 @@ const MESSAGES = Object.freeze({
     "the keys Dure trusts for that SSH host changed while Dure connected to it",
   backend_profiles_add_home_mismatch:
     "a key you stop trusting in the Dure app would not leave a profile kept here",
+  backend_profiles_add_host_invalid: "that is not an SSH host ID the Dure app makes",
   backend_profiles_add_host_key_unknown: "no key is trusted for that SSH host",
   backend_profiles_add_key_unavailable:
     "that SSH host's key file is missing or is not an owner-only regular file",
@@ -611,13 +612,18 @@ export function reachesSshDestination(transport, { host, port, user }) {
 }
 
 /** The profiles that reach an app SSH host, as `dure profiles add` and
- * `dure backend install` pin it. Like the app's route owner, a caller treats
- * the host as served only when exactly one does: an older profile for the
- * same host can name a backend generation that has since been replaced. */
-export function backendProfilesForSshHost(catalog, host) {
-  return catalog.profiles.filter((profile) =>
+ * `dure backend install` pin it: the one pinned for that Host when `links`
+ * (`readBackendHostLinks`) records one, otherwise those pinned before Hosts
+ * were recorded, never one pinned for another Host at the same address. Like
+ * the app's route owner, a caller treats the host as served only when
+ * exactly one does: an older profile for the same host can name a backend
+ * generation that has since been replaced. */
+export function backendProfilesForSshHost(catalog, host, links = new Map()) {
+  const reaching = catalog.profiles.filter((profile) =>
     reachesSshDestination(profile.transport, host),
   );
+  const pinned = reaching.filter((profile) => links.get(profile.id)?.hostId === host.id);
+  return pinned.length > 0 ? pinned : reaching.filter((profile) => !links.has(profile.id));
 }
 
 function failUnknownSelector(code, selector) {

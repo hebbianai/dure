@@ -5,6 +5,10 @@ const WIRE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/;
 const SLUG = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 // Backend profile IDs use the slug grammar today but are their own identity.
 const BACKEND_PROFILE_ID = SLUG;
+// An SSH Host ID as the app makes them (src-tauri ssh/accepted.rs
+// `valid_host_id`): one registered from an SSH config alias carries the alias
+// in hex, and aliases run to 512 bytes. Never one that reads as an option.
+const SSH_HOST_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,2047}$/;
 
 export function isDureDomainIdV1(value) {
   return typeof value === "string" && DOMAIN_ID.test(value);
@@ -25,4 +29,8 @@ export function isDureSlugV1(value) {
 
 export function isDureBackendProfileIdV1(value) {
   return typeof value === "string" && BACKEND_PROFILE_ID.test(value);
+}
+
+export function isDureSshHostIdV1(value) {
+  return typeof value === "string" && SSH_HOST_ID.test(value);
 }

@@ -13,6 +13,12 @@ import {
   resolveBackendProfilesPath,
 } from "./backend-profiles.mjs";
 import {
+  BACKEND_HOST_LINKS_FILE,
+  backendHostLinksSource,
+  readBackendHostLinkCatalog,
+  relinkBackendHost,
+} from "./backend-host-links.mjs";
+import {
   BACKEND_SSH_REFERENCES_FILE,
   BACKEND_SSH_REFERENCES_KIND,
   BACKEND_SSH_REFERENCES_SCHEMA_VERSION,
@@ -33,7 +39,8 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 // The files an SSH backend profile is kept in, beside the profile catalog:
 // its entry in backend-profiles.json, its references in
 // backend-ssh-references.json, the alias it follows in
-// backend-ssh-routes.json, and the host keys it pins in
+// backend-ssh-routes.json, the app SSH Host it is the backend of in
+// backend-hosts.json, and the host keys it pins in
 // backend-ssh/<ID>.known_hosts. `dure profiles add` writes them and
 // `dure profiles remove` takes them out. Each file is read as an owner-only
 // file and replaced by a rename only while it still holds what was read.
@@ -117,6 +124,54 @@ function writeSshRoute(root, profileId, alias) {
   else routes.set(profileId, alias);
   replaceOwnerStateFile(path, backendSshRoutesSource(routes), source);
   return true;
+}
+
+const HOST_LINK_CHANGE_ATTEMPTS = 5;
+
+/**
+ * Applies `change` (links → links) to the catalog in Dure home `root` and
+ * writes the result back when it differs. Another CLI may write the file at
+ * the same time: a write that finds the file changed since it was read starts
+ * again from what is there, and one that finds `change` undone after its own
+ * write applies it again. `change` must therefore change nothing the second
+ * time it is applied. Answers whether it wrote.
+ */
+export function changeBackendHostLinks(root, change) {
+  const path = join(root, BACKEND_HOST_LINKS_FILE);
+  let wrote = false;
+  for (let attempt = 0; ; attempt += 1) {
+    const { source, links } = readBackendHostLinkCatalog(root);
+    const next = backendHostLinksSource(change(links));
+    if (next === backendHostLinksSource(links)) return wrote;
+    if (attempt === HOST_LINK_CHANGE_ATTEMPTS) {
+      // Still undone: another writer keeps taking it back.
+      const error = new Error("backend-hosts.json kept changing while it was written");
+      error.code = "local_backend_catalog_changed";
+      throw error;
+    }
+    try {
+      replaceOwnerStateFile(path, next, source);
+      wrote = true;
+    } catch (error) {
+      if (error?.code !== "local_backend_catalog_changed") throw error;
+    }
+  }
+}
+
+/** Record that profile `profileId` is the backend of app SSH Host `hostId`,
+ * or of none when that is undefined. The link only names which profile is a
+ * Host's backend, and a profile without one is found by its address, so a
+ * catalog that can't be read or written fails nothing else: answers whether
+ * the link now holds (`linked`) and whether this changed it. */
+function writeHostLink(root, profileId, hostId) {
+  try {
+    const changed = changeBackendHostLinks(root, (links) =>
+      relinkBackendHost(links, profileId, hostId),
+    );
+    return { linked: true, changed };
+  } catch {
+    return { linked: false, changed: false };
+  }
 }
 
 export function writeProfile(catalogPath, profile) {
@@ -221,17 +276,19 @@ function sayingWhatIsPinned(root, catalogPath, profileId, error) {
 }
 
 /** Trust material and the route land before the profile, so a reader never
- * finds a profile whose references are missing. `pin(path)` puts the copy of
- * `knownHosts` at `path`: the app writes it, or for an app before that this
- * CLI does (`pinKnownHosts`); nothing else is written when it refuses. Once
- * the profile is written, its copy is read once more: a key Dure stopped
- * trusting since has left it, and the add says what the profile pins rather
- * than reporting it added. */
+ * finds a profile whose references are missing; the link to `hostId`, the
+ * app SSH Host the profile was pinned for, lands after it, and `hostLinked`
+ * says whether it did. `pin(path)` puts the copy of `knownHosts` at `path`:
+ * the app writes it, or for an app before that this CLI does
+ * (`pinKnownHosts`); nothing else is written when it refuses. Once the
+ * profile is written, its copy is read once more: a key Dure stopped trusting
+ * since has left it, and the add says what the profile pins rather than
+ * reporting it added. */
 export async function persistProfile(
   root,
   catalogPath,
   profile,
-  { knownHosts, keyPath, alias, pin },
+  { knownHosts, keyPath, alias, hostId, pin },
 ) {
   const knownHostsPath = pinnedKnownHostsPath(root, profile.id);
   try {
@@ -250,12 +307,15 @@ export async function persistProfile(
   });
   writeSshRoute(root, profile.id, alias);
   const written = writeProfile(catalogPath, profile);
+  // After the profile: a refused profile write takes no Host's link away,
+  // and a profile written without its link is found by its address.
+  const hostLinked = writeHostLink(root, profile.id, hostId).linked;
   if (readOwnerFile(knownHostsPath, MAX_KNOWN_HOSTS_BYTES) !== knownHosts) {
     fail("backend_profiles_add_host_key_changed", {
       detail: pinnedNow(root, catalogPath, profile.id),
     });
   }
-  return written;
+  return { ...written, hostLinked };
 }
 
 /** Take profile `profileId`'s entry out of the catalog. The last one takes
@@ -296,7 +356,7 @@ function removePinnedCopy(path) {
 /**
  * Take the SSH profile `profileId` out of this computer's backend profiles,
  * with everything kept for it beside them: its references, the alias it
- * follows and the host keys it pinned. The profile goes first, so a reader
+ * follows, its link to an app SSH Host and the host keys it pinned. The profile goes first, so a reader
  * never finds a profile whose references are missing, and running it again
  * finishes a removal cut short. Only Dure's own copy of the keys is deleted:
  * a key file or known_hosts a reference names elsewhere stays where it is.
@@ -315,6 +375,8 @@ export function removeSshProfile(profileId, { environment = process.env } = {}) 
     ),
     route: writeSshRoute(root, profileId, undefined),
     pinnedKeys: removePinnedCopy(pinnedKnownHostsPath(root, profileId)),
+    // Last, and never in the way: a link left behind names no profile.
+    hostLink: writeHostLink(root, profileId, undefined).changed,
   };
   if (!Object.values(removed).includes(true)) fail("backend_profiles_selection_not_found");
   return removed;
