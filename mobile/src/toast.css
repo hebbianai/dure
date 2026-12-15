@@ -65,16 +65,16 @@
 }
 
 .toast__title {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
   font-weight: 500;
   overflow-wrap: anywhere;
 }
 
 .toast__detail {
   color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: calc(11 * var(--type));
+  line-height: 1.364;
   overflow-wrap: anywhere;
 }
 

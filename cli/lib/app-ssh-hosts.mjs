@@ -44,8 +44,9 @@ The returned host.id works with --host here and with dure profiles add and dure 
 An alias imports ~/.ssh/config. Explicit destinations use a key file or normal SSH authentication.
 registration.trust says whether the server's host key is trusted: known, unknown, changed or
 unchecked, with the fingerprint it showed to a handshake that logs in to nothing. Its advice is
-for the person, with their one-time command for an unknown key. Host key checks a registered
-host the same way and prints trust.
+for the person, with their one-time command for an unknown key. An unknown key also waits on a
+card in the app, where the person accepts or declines it; trust.ask says whether it is waiting or
+declined. Host key checks a registered host the same way and prints trust.
 --fingerprint SHA256:... trusts the server's key if it is exactly that one, nothing is on file
 for it, and Dure has never checked, connected to or shown that host on this computer. Pass one
 the person or the server's provider gave, on the first host add: afterwards, and for a
@@ -61,6 +62,12 @@ const GIVEN_OUTCOMES = new Set([
 const UPDATE_FOR_KEY_CHECK = "This Dure app does not check a host's key when it adds it; update it.";
 const ASK_THE_PERSON =
   "  Ask the person to do this. A fingerprint Dure printed is never taken from --fingerprint.";
+/** What a card in the app asking about the key means, by its state. */
+const KEY_ASK_LINES = Object.freeze({
+  waiting: "  A card in the Dure app asks the person to accept or decline this key. " +
+    "Run dure client host key with this host's ID to see the answer.",
+  declined: "  The person declined this key in the Dure app. Only they can ask again, from the host's row.",
+});
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
 /** The key check a receipt carries, or `unchecked` from an app that sent none
@@ -188,7 +195,9 @@ function trustLines(trust) {
       : `  Host key ${trust.state}${key}: ${printable(trust.advice)}`,
     ...(typeof trust.detail === "string" ? [`  The route said: ${JSON.stringify(printable(trust.detail))}`] : []),
     ...(trust.given ? [`${taken ? "✓" : "✗"} --fingerprint ${printable(trust.given.outcome)}: ${printable(trust.given.advice)}`] : []),
-    ...(trust.state === "unknown" || trust.state === "changed" ? [ASK_THE_PERSON] : []),
+    ...(trust.state === "unknown" && Object.hasOwn(KEY_ASK_LINES, trust.ask?.state)
+      ? [KEY_ASK_LINES[trust.ask.state]]
+      : trust.state === "unknown" || trust.state === "changed" ? [ASK_THE_PERSON] : []),
   ];
 }
 

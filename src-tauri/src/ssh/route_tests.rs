@@ -1904,3 +1904,152 @@ fn a_changed_key_kept_only_by_dure_names_a_config_that_keeps_no_keys() {
     let parts = serde_json::to_value(ssh_host_refusal(refused.clone())).unwrap();
     assert_eq!((&parts["reason"], &parts["keepsKeys"]), (&json!("changed"), &json!(false)), "{parts}");
 }
+
+/// What a check for the registered Host `host-1` answers, with its card.
+fn checked(lab: &Lab, opts: &SshOptions) -> serde_json::Value {
+    serde_json::to_value(lab.local().check_key(&question_for_host(opts, "host-1"))).unwrap()
+}
+
+/// A person's answer on the card about `fingerprint` for `host-1`.
+fn answered(lab: &Lab, opts: &SshOptions, fingerprint: &str, accept: bool) -> serde_json::Value {
+    serde_json::to_value(lab.local().answer_key_ask(&question_for_host(opts, "host-1"), fingerprint, accept))
+        .unwrap()
+}
+
+/// An unknown key of a registered Host waits on a card. Accepting it there
+/// keeps exactly that key in Dure's own known_hosts, for every connection,
+/// and the person's own files stay as they were.
+#[test]
+fn a_key_a_person_accepts_on_the_card_is_trusted_by_every_connection() {
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let opts = lab.direct();
+    let shown = lab.pin("host_key");
+    let before = persons_files(&lab);
+
+    let unknown = checked(&lab, &opts);
+    assert_eq!((&unknown["state"], &unknown["ask"]["state"]), (&json!("unknown"), &json!("waiting")), "{unknown}");
+    // A check without a registered Host asks nothing.
+    let unasked = serde_json::to_value(lab.local().check_key(&question(&opts))).unwrap();
+    assert!(unasked.get("ask").is_none(), "{unasked}");
+    let asks = lab.dure_keys().key_asks().unwrap();
+    assert_eq!(asks.len(), 1);
+    assert_eq!((asks[0].name.as_str(), asks[0].host_id.as_str(), asks[0].fingerprint.as_str()), (name.as_str(), "host-1", shown.as_str()));
+    // Checked again, the same key keeps its card as it was.
+    assert_eq!(checked(&lab, &opts)["ask"], unknown["ask"]);
+
+    // An answer about another key is not this card's.
+    assert_eq!(answered(&lab, &opts, &lab.pin("other_key"), true)["outcome"], "stale");
+    let accepted = answered(&lab, &opts, &shown, true);
+    assert_eq!(accepted["outcome"], "accepted", "{accepted}");
+    let kept = std::fs::read_to_string(lab.dure_known_hosts()).unwrap();
+    let blob = lab.key_line("host_key").split_whitespace().nth(1).unwrap().to_string();
+    assert!(
+        kept.starts_with(&format!("{name} ssh-ed25519 {blob} accepted-in-dure via=app at=")) && kept.ends_with(" host=host-1\n"),
+        "{kept}"
+    );
+    assert!(lab.dure_keys().key_asks().unwrap().is_empty());
+    assert_eq!(lab.dure_keys().accepted().unwrap()[0].via, "app");
+    assert_eq!(checked(&lab, &opts)["state"], "known");
+    assert_eq!(lab.run(&opts).unwrap(), "routed");
+    // Answered again, the card is gone.
+    assert_eq!(answered(&lab, &opts, &shown, true)["outcome"], "stale");
+    assert_eq!(persons_files(&lab), before);
+    assert_eq!(lab.logins(), 1, "only the connection logged in");
+}
+
+/// A decline holds for its key: a later check shows no new card for it, and
+/// a fingerprint given for it is refused. The person asks again from the
+/// Host's row.
+#[test]
+fn a_declined_key_asks_no_more_until_the_person_asks_again() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    let shown = lab.pin("host_key");
+    lab.start_app();
+    checked(&lab, &opts);
+    assert_eq!(answered(&lab, &opts, &shown, false)["outcome"], "declined");
+    let again = checked(&lab, &opts);
+    assert_eq!((&again["state"], &again["ask"]["state"]), (&json!("unknown"), &json!("declined")), "{again}");
+    let refused = given(&lab, &opts, &shown);
+    assert_eq!((&refused["given"]["outcome"], &refused["ask"]["state"]), (&json!("shownBefore"), &json!("declined")), "{refused}");
+    // Declined, it can't be accepted.
+    assert_eq!(answered(&lab, &opts, &shown, true)["outcome"], "stale");
+    assert!(!lab.dure_known_hosts().exists());
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    assert!(lab.dure_keys().lock().unwrap().ask_again("host-1", &name, &shown).unwrap());
+    assert_eq!(checked(&lab, &opts)["ask"]["state"], "waiting");
+    assert_eq!(answered(&lab, &opts, &shown, true)["outcome"], "accepted");
+}
+
+/// A fingerprint given that the server's key doesn't match puts the key on a
+/// card that names the fingerprint given.
+#[test]
+fn a_fingerprint_that_doesnt_match_puts_the_key_on_a_card_that_names_it() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    let mismatch = given(&lab, &opts, &lab.pin("other_key"));
+    assert_eq!((&mismatch["given"]["outcome"], &mismatch["ask"]["state"]), (&json!("mismatch"), &json!("waiting")), "{mismatch}");
+    let asks = lab.dure_keys().key_asks().unwrap();
+    assert_eq!(asks[0].fingerprint, lab.pin("host_key"));
+    assert_eq!(
+        serde_json::to_value(&asks[0].earlier).unwrap(),
+        json!([{ "fingerprint": lab.pin("other_key"), "how": "given" }])
+    );
+}
+
+/// The card's key is judged again, with the files as they are, before it is
+/// written: one the person trusted meanwhile is not added again, and one that
+/// another key on file now stops is not written.
+#[test]
+fn a_card_answered_after_the_persons_files_changed_writes_nothing() {
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let opts = lab.direct();
+    checked(&lab, &opts);
+    lab.trust(&[(&name, "host_key")]);
+    assert_eq!(answered(&lab, &opts, &lab.pin("host_key"), true)["outcome"], "alreadyTrusted");
+    assert!(lab.dure_keys().key_asks().unwrap().is_empty());
+
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let opts = lab.direct();
+    checked(&lab, &opts);
+    lab.trust(&[(&name, "other_key")]);
+    let answer = answered(&lab, &opts, &lab.pin("host_key"), true);
+    assert_eq!(answer["outcome"], "notUnknown", "{answer}");
+    assert!(!lab.dure_known_hosts().exists());
+    assert!(lab.dure_keys().key_asks().unwrap().is_empty());
+}
+
+/// A card answered after its Host's settings sent it to another known_hosts
+/// name is stale, and nothing is written under either name.
+#[test]
+fn a_card_for_a_host_now_looked_up_under_another_name_is_stale() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    checked(&lab, &opts);
+    // The same server, saved under another address: its key is looked up
+    // under `[localhost]:<port>` now.
+    let elsewhere = lab.options("localhost", lab.port, &current_username(), None);
+    let answer = serde_json::to_value(
+        lab.local().answer_key_ask(&question_for_host(&elsewhere, "host-1"), &lab.pin("host_key"), true),
+    )
+    .unwrap();
+    assert_eq!(answer["outcome"], "stale", "{answer}");
+    assert!(!lab.dure_known_hosts().exists());
+    assert!(lab.dure_keys().key_asks().unwrap().is_empty());
+}
+
+/// Removing a Host ends the card it waits on, and a card standing when its
+/// Host went writes nothing.
+#[test]
+fn a_removed_hosts_card_is_gone_and_writes_nothing() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    checked(&lab, &opts);
+    lab.dure_keys().forget_removed_host("host-1").unwrap();
+    assert!(lab.dure_keys().key_asks().unwrap().is_empty());
+    assert!(checked(&lab, &opts).get("ask").is_none());
+    assert!(!lab.dure_known_hosts().exists());
+}

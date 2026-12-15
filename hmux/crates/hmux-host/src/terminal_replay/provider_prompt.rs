@@ -228,7 +228,8 @@ impl ProviderPrompt {
     /// `asked`, reported at `now`, waits for its dialog. So does a raised
     /// prompt that this leaves unsure: the dialog on the terminal may be
     /// either's. An approval that says nothing of itself, beside a raised one,
-    /// is the provider's own notice of that.
+    /// is the provider's own notice of that. One that names only its dialog,
+    /// such as Claude Code's plan review, is its own.
     fn wait(&mut self, asked: ReportedPrompt, until: Option<Instant>, now: Instant) {
         if let PromptEpisode::Open {
             prompt: Some(raised),
@@ -409,7 +410,7 @@ impl TerminalReplay {
             .map_or_else(
                 || {
                     // Nothing says the request's dialog is on the terminal.
-                    let request = report.request().map(PromptRequest::unshown);
+                    let request = report.request().and_then(PromptRequest::unshown);
                     (report.clone().asking(request), None)
                 },
                 |(seen, prompt)| (seen, Some(prompt)),

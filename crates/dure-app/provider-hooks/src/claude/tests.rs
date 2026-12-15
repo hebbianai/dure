@@ -434,7 +434,6 @@ fn prompts_that_are_not_plain_approvals_carry_no_request() {
     assert_eq!(question.approval_request, None);
     assert_eq!(question.question_request, None);
     for fields in [
-        serde_json::json!({ "tool_name": "ExitPlanMode", "tool_input": { "plan": "p" } }),
         serde_json::json!({ "tool_input": { "command": "ls" } }),
         serde_json::json!({ "tool_name": "x".repeat(129), "tool_input": { "command": "ls" } }),
         serde_json::json!({ "tool_name": "Bash\u{7}", "tool_input": { "command": "ls" } }),
@@ -443,6 +442,20 @@ fn prompts_that_are_not_plain_approvals_carry_no_request() {
         assert_eq!(report.attention, AgentRuntimeAttention::ApprovalRequired);
         assert_eq!(report.approval_request, None);
     }
+}
+
+/// The plan review waits for the person like any approval, by the dialog it
+/// is asked in alone.
+#[test]
+fn the_plan_review_is_reported_by_its_dialog() {
+    let report =
+        permission_report(serde_json::json!({ "tool_name": "ExitPlanMode", "tool_input": {} }));
+    assert_eq!(report.attention, AgentRuntimeAttention::ApprovalRequired);
+    let request = report.approval_request.unwrap();
+    assert_eq!(request.tool_name, "ExitPlanMode");
+    let dialog = request.dialog.unwrap();
+    assert_eq!(dialog.name, "approve plan");
+    assert!(dialog.terminal_only);
 }
 
 #[test]

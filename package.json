@@ -5,7 +5,7 @@
   "version": "0.2.124",
   "packageManager": "pnpm@10.34.5",
   "engines": {
-    "node": "24.15.0"
+    "node": ">=24.15.0 <25"
   },
   "type": "module",
   "scripts": {
@@ -34,6 +34,8 @@
     "test:src": "vitest run --project src",
     "test:scripts": "node scripts/run-changed-script-tests.mjs --all",
     "docs:check-downloads": "node scripts/check-public-docs-downloads.mjs",
+    "i18n:add": "node scripts/i18n.mjs add",
+    "i18n:remove": "node scripts/i18n.mjs remove",
     "terminal-state-protocol:provision": "corepack pnpm install --frozen-lockfile && rustup toolchain install 1.85.0 --profile minimal --component rustfmt --component clippy",
     "terminal-state-protocol:generate": "node -e 'require(\"node:fs\").rmSync(\"src/contracts/generated/terminalState\", { recursive: true, force: true })' && cargo +1.85.0 run --locked --manifest-path hmux/Cargo.toml -p terminal-state-protocol-codegen --bin generate-terminal-state-protocol && cargo +1.85.0 run --locked --manifest-path hmux/Cargo.toml -p terminal-state-protocol-codegen --features fixtures --bin generate-terminal-state-fixtures && (cd hmux/crates/terminal-state-protocol && ../../../node_modules/.bin/buf lint && ../../../node_modules/.bin/buf breaking schema --against compat/previous/schema && ../../../node_modules/.bin/buf generate --template buf.gen.yaml --output ../../../src/contracts/generated/terminalState) && biome check --write src/contracts/generated/terminalState",
     "terminal-state-protocol:check": "node -e 'const fs=require(\"node:fs\"); for (const path of [\"hmux/crates/terminal-state-protocol/.generated-check\", \"src/contracts/generated/terminalStateCheck\"]) fs.rmSync(path, { recursive: true, force: true })' && task_generated=hmux/crates/terminal-state-protocol/.generated-check && task_typescript=src/contracts/generated/terminalStateCheck && cargo +1.85.0 run --locked --quiet --manifest-path hmux/Cargo.toml -p terminal-state-protocol-codegen --bin generate-terminal-state-protocol -- \"$task_generated/rust\" && cargo +1.85.0 run --locked --quiet --manifest-path hmux/Cargo.toml -p terminal-state-protocol-codegen --features fixtures --bin generate-terminal-state-fixtures -- \"$task_generated/fixtures\" && node hmux/crates/terminal-state-protocol/tools/check_previous_release.mjs && (cd hmux/crates/terminal-state-protocol && ../../../node_modules/.bin/buf lint && ../../../node_modules/.bin/buf breaking schema --against compat/previous/schema && ../../../node_modules/.bin/buf generate --template buf.gen.yaml --output ../../../\"$task_typescript\") && biome check --write --vcs-enabled=false \"$task_typescript\" && node hmux/crates/terminal-state-protocol/tools/check_generated.mjs \"$task_generated/rust/generated.rs\" hmux/crates/terminal-state-protocol/src/generated.rs \"$task_generated/rust/generated\" hmux/crates/terminal-state-protocol/src/generated \"$task_generated/fixtures\" hmux/crates/terminal-state-protocol/fixtures \"$task_typescript\" src/contracts/generated/terminalState",
@@ -60,6 +62,7 @@
     "verify:push:terminal-state-protocol": "corepack pnpm terminal-state-protocol:provision && corepack pnpm terminal-state-protocol:check && cargo +1.85.0 fmt --manifest-path hmux/Cargo.toml -p terminal-state-protocol -p terminal-state-protocol-codegen -- --check && cargo +1.85.0 test --locked --manifest-path hmux/Cargo.toml -p terminal-state-protocol -p terminal-state-protocol-codegen && cargo +1.85.0 clippy --locked --manifest-path hmux/Cargo.toml -p terminal-state-protocol -p terminal-state-protocol-codegen --all-targets -- -D warnings && corepack pnpm architecture:check && corepack pnpm typecheck && corepack pnpm exec biome check src/contracts/terminalStateProtocol.ts src/contracts/generated/terminalState src/lib/terminal/protocol src/lib/terminal/state && corepack pnpm exec vitest run --project src src/lib/terminal/protocol src/lib/terminal/state",
     "verify:push:hmux-mobile-compat": "pnpm hmux:mobile",
     "verify:push:desktop": "node scripts/stage-mobile-runtime.mjs && pnpm vitest run scripts/linux-desktop-contract.test.mjs src/lib/workspace/window/windows.test.ts && pnpm hmux:runtime:stage:dev && cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime && cargo test --locked --manifest-path crates/dure-app/backend-client/Cargo.toml && cargo test --locked --manifest-path crates/dure-app/presence/Cargo.toml && cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings && pnpm desktop:windows",
+    "desktop:verify:ci": "node scripts/stage-mobile-runtime.mjs && pnpm vitest run scripts/linux-desktop-contract.test.mjs src/lib/workspace/window/windows.test.ts && pnpm hmux:runtime:stage:dev:runtime-only && cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime && cargo test --locked --manifest-path crates/dure-app/backend-client/Cargo.toml && cargo test --locked --manifest-path crates/dure-app/presence/Cargo.toml && cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings && pnpm desktop:windows",
     "verify:push:mobile-web": "node scripts/run-with-build-storage.mjs frontend -- corepack pnpm verify:push:mobile-web:implementation",
     "verify:push:mobile-web:implementation": "corepack pnpm --dir mobile install --frozen-lockfile && corepack pnpm --dir mobile lint && corepack pnpm --dir mobile test && corepack pnpm --dir mobile build",
     "verify:push:mobile-rust": "node scripts/run-with-build-storage.mjs mobile -- corepack pnpm verify:push:mobile-rust:implementation",
@@ -68,7 +71,6 @@
     "verify:changed": "node scripts/verify-changed.mjs",
     "verify:frontend": "node scripts/run-with-build-storage.mjs frontend -- corepack pnpm verify:frontend:implementation",
     "verify:frontend:implementation": "pnpm verify:dependencies && pnpm architecture:check && pnpm design:coverage:check && pnpm design:coverage:test && pnpm typecheck && pnpm lint && pnpm depcruise && pnpm knip && pnpm test:src && pnpm test:frontend-contracts && pnpm build:frontend",
-    "hooks:install": "git config core.hooksPath .githooks && git config worktree.useRelativePaths true",
     "worktree:sync": "node scripts/sync-worktree.mjs",
     "worktree:wip": "node scripts/worktree-wip.mjs",
     "preview": "vite preview",
@@ -206,6 +208,7 @@
     "test:computer-input": "node scripts/run-with-build-storage.mjs qa -- node scripts/qa/computer-input-smoke.mjs",
     "test:diffpane": "sh scripts/qa/diffpane-smoke.sh",
     "hmux:runtime:stage:dev": "sh scripts/stage-hmux-runtime.sh debug",
+    "hmux:runtime:stage:dev:runtime-only": "HMUX_STAGE_RUNTIME_ONLY=1 sh scripts/stage-hmux-runtime.sh debug",
     "hmux:runtime:stage:release": "sh scripts/stage-hmux-runtime.sh release",
     "hmux:remote:stage:dev": "sh scripts/stage-hmux-remote-resources.sh debug",
     "hmux:remote:stage:release": "sh scripts/stage-hmux-remote-resources.sh release",

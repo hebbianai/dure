@@ -61,7 +61,9 @@ Then follow the [development installation](#development-installation) and
 
 ## Development installation
 
-Start with Git, the exact Node version in [.node-version](.node-version), and
+Start with Git, Node 24 (24.15.0 or a later 24 release installs the
+dependencies and runs the checks; the development app, CI and app packaging use
+exactly the version in [.node-version](.node-version)), and
 [rustup](https://rustup.rs/). Use the host prerequisites in the
 [platform sections below](#platforms) before launching a native app.
 [package.json](package.json) pins pnpm; Corepack selects that version.
@@ -76,14 +78,19 @@ git clone https://github.com/hebbianai/dure.git
 cd dure
 corepack enable
 pnpm install --frozen-lockfile
-pnpm hooks:install
+git config worktree.useRelativePaths true
 rustup show active-toolchain
 ```
+
+`worktree.useRelativePaths` (Git 2.48 or later) links the worktrees of this
+checkout, such as those under `.worktrees/`, with relative paths, so they keep
+working when the checkout moves or is mounted at another path. The repository
+installs no Git hooks; run the [checks](#checks-and-review) yourself.
 
 If `corepack` is unavailable, install it with `npm install --global corepack`,
 then retry `corepack enable`; see the
 [Corepack installation guide](https://github.com/nodejs/corepack#how-to-install).
-Check `node --version` against `.node-version` and `pnpm --version` against
+Check `node --version` against `engines` and `pnpm --version` against
 `packageManager` in `package.json`. Run Rust commands inside this checkout so
 rustup uses its pinned toolchain.
 
@@ -262,7 +269,8 @@ xcode-select --install
 Use the [official Node macOS binary](https://nodejs.org/download/release/)
 matching `.node-version` for app packaging; the bundled executable must depend
 only on macOS system libraries (on Linux, the official Node Linux binary, which
-links only the C and C++ runtime). Complete the [shared setup](#development-installation).
+links only the C and C++ runtime). `pnpm build:app` checks the Node it runs
+with before it builds and says which download to use. Complete the [shared setup](#development-installation).
 Install and sign in to a supported coding-agent CLI to use agents in the app;
 provider accounts and subscriptions are your own.
 
@@ -551,11 +559,42 @@ language are also welcome. Do not claim availability for unreleased source,
 platforms or features. The user documentation in [docs/public/](docs/public/) has
 its own four languages, described in its [README](docs/public/README.md).
 
-App text is different: each message ID needs an entry in all seven catalogs in
-[src/locales/](src/locales/), or the frontend tests fail, and phone text goes in
+App text is different: English is enough, as
+[Changing UI text](#changing-ui-text) describes. Desktop text goes in
+[src/locales/](src/locales/) and phone text in
 [mobile/src/locales/](mobile/src/locales/). Follow the
 [writing rules](design/WRITING.md), and name in the pull request any language
 whose entries need a check by a native speaker.
+
+## Changing UI text
+
+The app's words live in translation catalogs, not in components. English is
+canonical, and it is the only language a pull request needs: maintainers add
+the other six after merge, and until then the app shows the English text.
+
+- Show text with `t()` and a semantic ID: dotted lowerCamel segments named
+  after the feature, such as `t("agents.heldPrompts.send")`. Values fill
+  placeholders: `t("agents.chat.draftMovePending", { name })` with `{name}` in
+  the text. Never use English sentences or Korean text as a key.
+- Add an ID with `pnpm i18n:add <id> "<English text>"`. It writes the entry
+  into the file under `src/locales/en/` that holds the ID's nearest neighbours
+  and lists the ID in `src/locales/pending-translations.json`, which the checks
+  accept in place of the other six catalogs. When no file has an ID with the
+  same first segment yet, name one with `--file src/locales/en/<file>.ts`.
+- Edit an entry's English in its file to reword it. When the meaning changes,
+  add a new ID instead and remove the old one, so no language keeps the old
+  meaning.
+- Remove an ID nothing uses any more with `pnpm i18n:remove <id>`. It deletes
+  the ID from all seven catalogs and from the pending list.
+- The phone app keeps its English and Korean in `mobile/src/locales/`; add
+  `--phone` to either command.
+- Check the catalogs with `pnpm exec vitest run --project src src/locales`, and
+  the phone's with `pnpm --dir mobile exec vitest run src/locales`. A failure
+  names the file to edit and the command to run.
+
+If you write one of the other languages, add its entries in the same pull
+request. An ID stays in the pending list until every language has it; the check
+tells you when to take it out.
 
 ## Code design
 
@@ -778,7 +817,10 @@ cancelled. Mobile web, app core and relay
 checks run on Linux, and the shared desktop/mobile protocol and the hub client
 that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux and the desktop's Hmux runtime sidecar link. These jobs use hosted runners with read-only repository permissions; they do
+terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
+Hmux programs the app bundles, CI's desktop checks build only the runtime, which
+some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
+with a program that fails the job if a check runs it. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path also run the
