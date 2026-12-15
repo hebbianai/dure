@@ -13,20 +13,24 @@ import {
 } from "@/lib/interactions/inboxWakePresentation";
 import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
 
-/** Who sent a message and its title, in what is left of one line. */
+/** Who sent a message and its title, on one line. The sender is never cut:
+ * the title gives way first, and a sender wider than the room the line has
+ * left wraps. */
 function MessageLine({ message }: { message: InboxMessagePresentation }) {
+	const title = (
+		<span lang={messageLang(message.title)} className="min-w-0 truncate">
+			{message.title}
+		</span>
+	);
+	if (!message.sender) return title;
 	return (
-		<>
-			{message.sender && (
-				<span className="max-w-[50%] shrink-0 truncate">
-					{t("agents.chat.inbox.from", { sender: message.sender })}
-				</span>
-			)}
-			{message.sender && <ChatSystemSeparator />}
-			<span lang={messageLang(message.title)} className="min-w-0 truncate">
-				{message.title}
+		<span className="grid min-w-0 grid-cols-[fit-content(100%)_auto_minmax(0,1fr)] items-center gap-1">
+			<span className="break-words" data-inbox-sender>
+				{t("agents.chat.inbox.from", { sender: message.sender })}
 			</span>
-		</>
+			<ChatSystemSeparator />
+			{title}
+		</span>
 	);
 }
 

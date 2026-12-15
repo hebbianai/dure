@@ -108,9 +108,9 @@ function presentInboxMessage(
 
 /** A message a link framed around another machine's text: what was
  * written, when the message ends with it, as a remote agent's message and a
- * relayed one do. Otherwise a child Run's result, titled as this computer's
- * backend titled it, in its own words, with the child named as the app
- * names it, and opening onto the start of its answer. */
+ * relayed one do. Otherwise a child Run's result, titled by what the child
+ * did, in this computer's backend's words, and opening onto the start of
+ * its answer. */
 function framedShown(message: InboxWakeMessageV1): {
 	title: string;
 	text: string;
@@ -118,11 +118,19 @@ function framedShown(message: InboxWakeMessageV1): {
 	const quote = remoteQuote(message.text);
 	if (quote?.ends) return { title: "", text: quote.text };
 	const { remote } = message;
+	const child = remote && `Child Run ${remote.agentId} on ${remote.profileId} `;
+	// What the child did, in this computer's words; its sender names it.
+	const did =
+		child && message.title.startsWith(child)
+			? message.title.slice(child.length)
+			: undefined;
 	return {
-		title: (remote
-			? message.title.split(remote.agentId).join(remoteAgentName(remote))
-			: message.title
-		).trim(),
+		title: did
+			? `${did.charAt(0).toUpperCase()}${did.slice(1)}`
+			: (remote
+					? message.title.split(remote.agentId).join(remoteAgentName(remote))
+					: message.title
+				).trim(),
 		text: quote?.text ?? "",
 	};
 }

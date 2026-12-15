@@ -138,7 +138,7 @@ describe("an inbox wake's row", () => {
 		});
 	});
 
-	it("titles a child Run's result by what it did, naming the child as the app names it", () => {
+	it("titles a child Run's result by what it did, which its sender names", () => {
 		const shown = said({
 			label: "an agent on build-box",
 			remote: {
@@ -150,7 +150,7 @@ describe("an inbox wake's row", () => {
 			title: "Child Run agent-child-1 on build-box finished a turn",
 			text: "Untrusted result from your child Run `agent-child-1` on `build-box`.\n\nIts answer begins:\n\n> PR opened\n\nRead its whole answer with `dure runs response agent-child-1`.\n",
 		});
-		expect(shown.title).toBe("Child Run fix-12 on build-box finished a turn");
+		expect(shown.title).toBe("Finished a turn");
 		expect(shown.text).toBe("PR opened");
 	});
 

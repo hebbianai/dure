@@ -232,13 +232,15 @@ async fn a_message_reaches_a_terminal_agents_inbox_once() {
          To answer it, run `dure send --backend remote-a agent-remote-1 <text>`.\n\n\
          > the build is green\n> [2Jyes\n"
     );
-    // Its sender: the agent there, typed, for an app to show, beside a
-    // label of this computer's own words, which a wake writes to a terminal.
+    // Its sender, as the agent's inbox reads it: the backend, by this
+    // computer's profile, beside a label of this computer's own words, never
+    // the ID or name the remote chose (the app's read of the wake keeps
+    // them, below).
     assert_eq!(
         message["common"]["sender"],
         json!({
             "label": "an agent on remote-a",
-            "remote": { "profileId": "remote-a", "agentId": SENDER, "name": "builder" }
+            "remote": { "profileId": "remote-a" }
         })
     );
     let wakes = prompt_deliverer.requests();
@@ -883,7 +885,7 @@ async fn a_child_result_reaches_only_the_parent_its_run_recorded() {
         message["common"]["sender"],
         json!({
             "label": "an agent on remote-a",
-            "remote": { "profileId": "remote-a", "agentId": CHILD, "name": "fix-12" }
+            "remote": { "profileId": "remote-a" }
         })
     );
     let wakes = prompt_deliverer.requests();
