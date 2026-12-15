@@ -29,7 +29,16 @@ pub fn app_has_used(root: &Path) -> io::Result<bool> {
         Err(error) => return Err(error),
     };
     for channel in channels {
-        if exists(&channel?.path().join(APP_INSTANCE_LOCK))? {
+        let channel = channel?;
+        // A file the system or a person put there is no channel's folder.
+        let named = channel
+            .file_name()
+            .to_str()
+            .is_some_and(dure_app::is_app_channel_name_v1);
+        if named
+            && channel.file_type()?.is_dir()
+            && exists(&channel.path().join(APP_INSTANCE_LOCK))?
+        {
             return Ok(true);
         }
     }
@@ -58,6 +67,7 @@ mod tests {
         assert!(!app_has_used(root.path()).unwrap());
         std::fs::write(root.path().join("backend-profiles.json"), "{}").unwrap();
         std::fs::create_dir_all(root.path().join(CHANNELS).join("beta")).unwrap();
+        std::fs::write(root.path().join(CHANNELS).join(".DS_Store"), "").unwrap();
         assert!(!app_has_used(root.path()).unwrap());
 
         std::fs::write(

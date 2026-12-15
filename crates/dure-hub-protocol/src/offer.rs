@@ -180,18 +180,20 @@ pub struct HubOffer {
 }
 
 impl HubOffer {
-    /// The scheme this code is written in.
+    /// The scheme this code is written in: a full Host's own hub's, by the
+    /// account it names, or else its grant's.
     fn scheme(&self) -> &'static str {
-        if self.host.is_empty() {
-            self.grant.scheme()
-        } else {
+        if self.host.machine.is_some() {
             PAIRING_SCHEME_V5
+        } else {
+            self.grant.scheme()
         }
     }
 }
 
-/// What a `dure-hub:5` code carries beyond a computer's code (#2247). Each
-/// field is absent from a computer's code.
+/// What a `dure-hub:5` code carries beyond a computer's code (#2247). A
+/// computer's code never names an account; the other fields a later one may
+/// carry too.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HostPairing {
     /// The fields the code was written with ([`HOST_PAIRING_FIELDS`]). A later
@@ -209,12 +211,6 @@ pub struct HostPairing {
     /// remove it here too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawn_by: Option<String>,
-}
-
-impl HostPairing {
-    fn is_empty(&self) -> bool {
-        self.field_version.is_none() && self.machine.is_none() && self.drawn_by.is_none()
-    }
 }
 
 /// The account a full Host's hub runs as, as the computer that drew its code
@@ -347,7 +343,7 @@ pub fn decode(text: &str) -> Result<HubOffer, OfferError> {
     }
     if scheme == PAIRING_SCHEME_V5 {
         validate_host(&offer)?;
-    } else if !offer.host.is_empty() {
+    } else if offer.host.machine.is_some() {
         // The phone would read a computer's rows as one account's.
         return Err(OfferError::Malformed(
             "Only a server's code names the account it runs as",
@@ -753,7 +749,8 @@ mod tests {
     }
 
     /// A computer's code that named an account would have the phone read the
-    /// computer's rows as that account's.
+    /// computer's rows as that account's. Its other fields a later computer's
+    /// code may carry too, and this build reads such a code as before.
     #[test]
     fn a_computers_code_names_no_account() {
         for (scheme, computer) in [
@@ -761,21 +758,24 @@ mod tests {
             (PAIRING_SCHEME_V4, one_time()),
         ] {
             let mut body = serde_json::to_value(&computer).expect("a value");
-            for (field, value) in serde_json::to_value(hosts().host)
-                .expect("a value")
-                .as_object()
-                .expect("an object")
-            {
-                let mut named = body.clone();
-                named[field] = value.clone();
-                assert!(
-                    matches!(decode(&code(scheme, &named)), Err(OfferError::Malformed(_))),
-                    "{scheme} {field}"
-                );
-            }
-            // A field this build does not know is still a later build's.
+            let mut named = body.clone();
+            named["machine"] = serde_json::to_value(hosts().host.machine).expect("a value");
+            assert!(
+                matches!(decode(&code(scheme, &named)), Err(OfferError::Malformed(_))),
+                "{scheme}"
+            );
+            body["field_version"] = 2.into();
+            body["drawn_by"] = offer().fingerprint.into();
             body["a_later_field"] = 1.into();
-            assert_eq!(decode(&code(scheme, &body)), Ok(computer));
+            let later = HubOffer {
+                host: HostPairing {
+                    field_version: Some(2),
+                    machine: None,
+                    drawn_by: Some(offer().fingerprint),
+                },
+                ..computer
+            };
+            assert_eq!(decode(&code(scheme, &body)), Ok(later));
         }
     }
 

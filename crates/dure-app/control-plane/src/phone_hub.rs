@@ -96,7 +96,7 @@ use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
-use home::{Adoption, HomeOwner, HomeState, HostRecord, HostedIdentity, HubHome};
+use home::{Adoption, HomeOwner, HomeState, HostedIdentity, HubHome};
 use kept_layout::KeptLayout;
 pub(crate) use live_states::LiveStates;
 use local_box::NudgedConversations;
@@ -208,6 +208,8 @@ const HOST_HOME: &str = "phone_hub_home_is_a_host_hub";
 const CODES_ONLY: &str = "phone_hub_pairs_by_code";
 /// Refused: alert choices told to a hub that its screen tells them.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
+/// Refused: turning a full Host's own hub off, whose link follows its phones.
+const NO_SWITCH: &str = "phone_hub_host_hub_has_no_switch";
 
 /// The most muted agents one request names.
 const MOST_MUTED: usize = 4_096;
@@ -371,23 +373,32 @@ impl Hosting {
     fn read(&mut self, home: &HubHome) {
         self.state = home.state(&self.lock);
         self.retired = home.retired(&self.lock);
-        let screen = self
-            .owner()
-            .and_then(|owner| owner.screen_channel().map(str::to_string));
-        self.screen.link.set_owner(screen);
+        self.screen.link.set_owner(self.screen_channel());
     }
 
-    /// Whose home this is, once it has a record.
-    fn owner(&self) -> Option<HomeOwner> {
+    /// Whose home this is, as its record names it, also for a copy.
+    fn owner(&self) -> Option<&HomeOwner> {
         match &self.state {
-            HomeState::Hosted(identity) => identity.record.as_ref().map(HostRecord::owner),
+            HomeState::Hosted(identity) => identity.owner.as_ref(),
+            HomeState::Absent | HomeState::Broken(_) => None,
+        }
+    }
+
+    /// The app channel whose app may attach as the screen: the owner of a
+    /// home that is no copy, and only an app's.
+    fn screen_channel(&self) -> Option<String> {
+        match &self.state {
+            HomeState::Hosted(identity) => identity
+                .record
+                .as_ref()
+                .and_then(|record| record.owner().screen_channel().map(str::to_string)),
             HomeState::Absent | HomeState::Broken(_) => None,
         }
     }
 
     /// Whether this is a full Host's own hub (#2247).
     fn is_host(&self) -> bool {
-        self.owner().is_some_and(|owner| owner.is_host())
+        self.owner().is_some_and(HomeOwner::is_host)
     }
 
     /// Whether the relay link should run now. An app's home's runs while
@@ -675,6 +686,10 @@ impl PhoneHubService {
             ENABLE => self.enable(hosting, body).await,
             DISABLE => {
                 expect_schema(body)?;
+                // Its link follows its phones: no screen turns it on again.
+                if hosting.is_host() {
+                    return Err(BackendDispatchError::from(NO_SWITCH));
+                }
                 hosting.stop_link().await;
                 // Without a record there is no relay to forget. A copy has
                 // none, and only turning the hub on may make it a home.
@@ -779,6 +794,9 @@ impl PhoneHubService {
                     .codes
                     .draw(request.label)
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                // A full Host's own hub that nobody reached for a while has
+                // no link: the code names the relay it registers with now.
+                self.start_wanted_link(hosting);
                 let mut answer = computer(hosting, identity);
                 answer["deviceId"] = json!(code.device_id);
                 answer["secret"] = json!(code.secret);
@@ -1104,8 +1122,8 @@ impl PhoneHubService {
             hosting.wanted_until = Some(Instant::now() + pairing_codes::CODE_LIFETIME);
         }
         let identity = hosted(hosting)?;
-        if let Some(record) = &identity.record
-            && record.owner().is_host() != owner.is_host()
+        if let Some(recorded) = &identity.owner
+            && recorded.is_host() != owner.is_host()
         {
             return Err(BackendDispatchError::from(if owner.is_host() {
                 APP_HOME
@@ -1131,8 +1149,8 @@ impl PhoneHubService {
 
     /// Whether a full Host's own hub may begin here. Not in a Dure home an
     /// app has used: that app may hold an identity its phones already trust,
-    /// and pairs them itself. A home whose record names its owner is compared
-    /// with the request instead.
+    /// and pairs them itself. A home whose record names its owner, a copy's
+    /// too, is compared with the request instead.
     fn host_hub_may_begin(&self, hosting: &Hosting) -> Result<(), BackendDispatchError> {
         if hosting.owner().is_some() {
             return Ok(());
@@ -1316,9 +1334,7 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
         // only what this device founded at one of these.
         "retiredFingerprints": hosting.retired,
         "serverId": identity.map(|identity| identity.server_id.clone()),
-        "ownerChannel": hosting
-            .owner()
-            .and_then(|owner| owner.screen_channel().map(str::to_string)),
+        "ownerChannel": hosting.screen_channel(),
         // A full Host's own hub (#2247): no app is its screen.
         "hostHub": hosting.is_host(),
         "screen": hosting.screen.status(),

@@ -3,7 +3,19 @@
 //! while a phone is paired or may pair.
 
 use super::*;
+use crate::phone_hub::notices::{PhoneNotice, PhonePart, Sender};
 use dure_hub_protocol::redemption::KnownAs;
+
+/// A copy of `dure_home`'s hub home, in a Dure home of its own.
+fn copied(dure_home: &Path) -> tempfile::TempDir {
+    let copy = tempfile::tempdir().unwrap();
+    let directory = crate::ensure_owner_subdirectory(copy.path(), "phone-hub").unwrap();
+    for file in std::fs::read_dir(dure_home.join("phone-hub")).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), directory.join(file.file_name())).unwrap();
+    }
+    copy
+}
 
 /// Turn `hub` on as a full Host's own hub at `relay`, as a computer does
 /// over SSH, and wait for the relay to take it.
@@ -100,6 +112,10 @@ async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
         )
         .await,
         CODES_ONLY
+    );
+    assert_eq!(
+        refused(&service, DISABLE, json!({ "schemaVersion": 1 })).await,
+        NO_SWITCH
     );
 
     let code = draw(&service).await;
@@ -224,6 +240,18 @@ async fn a_hosts_own_hubs_link_runs_only_while_a_phone_may_reach_it() {
     paced(&service).await;
     assert!(!link_runs(&service).await);
     assert_eq!(status_of(&service).await["relay"]["running"], false);
+    // A code drawn now names the relay the hub registers with again.
+    let code = draw(&service).await;
+    assert_eq!(code["relayEndpoint"], relay);
+    assert!(link_runs(&service).await);
+    wait_registered(&service).await;
+    operation(
+        &service,
+        WITHDRAW_CODE,
+        json!({ "schemaVersion": 1, "deviceId": code["deviceId"] }),
+    )
+    .await;
+    assert!(!link_runs(&service).await);
 
     turn_on_host(&service, &relay).await;
     let code = draw(&service).await;
@@ -332,7 +360,77 @@ async fn a_hosts_own_hub_takes_the_persons_choices_from_a_computer() {
     );
     assert!(alerting.muted("session-1", "agent-1"));
     assert!(!alerting.muted("session-2", "agent-2"));
+    // An agent's notice is held as the watch's alerts are.
+    let from = |agent: &str| Sender {
+        agent_id: AgentIdV1::new(agent).unwrap(),
+        key: format!("session-of-{agent}"),
+        name: "Builder".into(),
+        project: None,
+        provider: None,
+    };
+    let notice = |sender: &Sender| {
+        restarted.notice_to_phones(PhoneNotice {
+            id: "notice-1",
+            text: "Done",
+            server: None,
+            key: Some(&sender.key),
+            sender: Some(sender),
+        })
+    };
+    assert_eq!(notice(&from("agent-1")), PhonePart::NotSent("muted"));
+    assert_eq!(
+        notice(&from("agent-2")),
+        PhonePart::NotSent("no_push_service")
+    );
     operation(&restarted, ALERT_RULES, choices(&[])).await;
     assert!(!alerting.muted("session-1", "agent-1"));
     restarted.shutdown().await;
+}
+
+/// A copied or restored home names no relay route of its own until it is
+/// turned on there, and then only as the kind of home it was: an app's
+/// copied identity never becomes a Host's, with its phones, nor the other
+/// way round. A copy of a Host's own hub keeps its rules meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copied_home_is_turned_on_only_as_the_kind_it_was() {
+    let relay = relay();
+    let host = json!({ "schemaVersion": 1, "relayEndpoint": relay, "host": true });
+    let app = json!({ "schemaVersion": 1, "relayEndpoint": relay, "ownerChannel": "stable" });
+
+    let apps = tempfile::tempdir().unwrap();
+    let original = hosting(apps.path()).await;
+    turn_on(&original, &relay).await;
+    original.shutdown().await;
+    let copy = copied(apps.path());
+    let service = hosting(copy.path()).await;
+    assert_eq!(refused(&service, ENABLE, host.clone()).await, APP_HOME);
+    service.shutdown().await;
+
+    let hosts = tempfile::tempdir().unwrap();
+    let original = hosting(hosts.path()).await;
+    turn_on_host(&original, &relay).await;
+    original.shutdown().await;
+    let copy = copied(hosts.path());
+    let service = hosting(copy.path()).await;
+    assert_eq!(status_of(&service).await["home"], "copied");
+    assert_eq!(
+        refused(
+            &service,
+            PAIR,
+            json!({ "schemaVersion": 1, "label": "phone" })
+        )
+        .await,
+        CODES_ONLY
+    );
+    assert_eq!(
+        refused(&service, DISABLE, json!({ "schemaVersion": 1 })).await,
+        NO_SWITCH
+    );
+    assert_eq!(refused(&service, ENABLE, app).await, HOST_HOME);
+    let status = operation(&service, ENABLE, host).await;
+    assert_eq!(
+        (status["home"].clone(), status["hostHub"].clone()),
+        (json!("hosted"), json!(true))
+    );
+    service.shutdown().await;
 }

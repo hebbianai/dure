@@ -148,13 +148,9 @@ impl HomeOwner {
         matches!(self, Self::Host)
     }
 
-    /// The home of the app channel `channel`, when it has a channel's shape.
+    /// The home of the app channel `channel`, when it is a channel's name.
     pub(crate) fn app(channel: String) -> Option<Self> {
-        let shaped = (1..=64).contains(&channel.len())
-            && channel
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
-        shaped.then_some(Self::App(channel))
+        dure_app::is_app_channel_name_v1(&channel).then_some(Self::App(channel))
     }
 }
 
@@ -210,6 +206,9 @@ pub(crate) struct HostedIdentity {
     pub(crate) record: Option<HostRecord>,
     /// The record was written elsewhere: this home is a copy.
     pub(crate) copied: bool,
+    /// Whose home its record names, also for a copy: a copy is turned on
+    /// only as the kind of home it was.
+    pub(crate) owner: Option<HomeOwner>,
 }
 
 /// What the home holds.
@@ -559,6 +558,7 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
         certificate: Arc::new(certificate),
         server_id,
         registry,
+        owner: record.as_ref().map(HostRecord::owner),
         record: record.filter(|_| !copied),
         copied,
     })

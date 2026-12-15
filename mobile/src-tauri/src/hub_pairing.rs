@@ -22,12 +22,26 @@ use crate::hub_conversation::client_error;
 use crate::hub_store::{self, HubEntry};
 use crate::{connect_to, CommandError, HubProbe};
 use base64::Engine as _;
-use dure_hub_protocol::offer::{HubOffer, OfferGrant};
+use dure_hub_protocol::offer::{HubOffer, OfferError, OfferGrant};
 use dure_hub_protocol::redemption::RedemptionId;
 use ring::hmac;
 use ring::rand::SystemRandom;
 use std::path::Path;
 use std::sync::OnceLock;
+
+/// The code `scanned`, as this phone pairs with it.
+///
+/// A full Host's own hub's code (`offer::PAIRING_SCHEME_V5`, #2247) reads as
+/// a code for a newer app, as on every phone before it, until this phone
+/// tells that Host's rows from the computer's by the account the code names.
+/// Paired as a computer, it would list the Host's agents twice.
+pub(crate) fn read_code(scanned: &str) -> Result<HubOffer, OfferError> {
+    let offer = dure_hub_protocol::offer::decode(scanned)?;
+    if offer.host.machine.is_some() {
+        return Err(OfferError::NewerVersion);
+    }
+    Ok(offer)
+}
 
 /// Pairs with the computer that drew `offer` and returns its session list.
 /// The computer is saved in this phone's list at `store`, under `guard`, which

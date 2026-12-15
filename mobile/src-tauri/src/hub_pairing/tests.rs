@@ -455,3 +455,28 @@ fn a_redemption_is_named_once_per_code_and_computer() {
     let written = first.as_str().expect("text");
     assert_eq!(written.len(), 43, "32 bytes: as hard to guess as a token");
 }
+
+/// A full Host's own hub's code needs a phone that tells that Host's rows
+/// from a computer's (#2247): this one says it needs a newer app, as every
+/// phone before it, rather than pairing with it as a computer.
+#[test]
+fn a_hosts_own_code_reads_as_one_for_a_newer_app() {
+    let hub = TestHub::start();
+    let computers = hub.one_time_code();
+    let hosts = HubOffer {
+        direct_pairing_payload: None,
+        host: offer::HostPairing {
+            field_version: Some(offer::HOST_PAIRING_FIELDS),
+            machine: Some(offer::HostMachine {
+                user: "dev".into(),
+                host_key_fingerprints: vec![fingerprint::of_der(b"an ssh host key")],
+            }),
+            drawn_by: None,
+        },
+        ..computers.clone()
+    };
+    let scanned = offer::encode(&hosts);
+    assert!(scanned.starts_with(offer::PAIRING_SCHEME_V5), "{scanned}");
+    assert_eq!(read_code(&scanned), Err(OfferError::NewerVersion));
+    assert_eq!(read_code(&offer::encode(&computers)), Ok(computers));
+}
