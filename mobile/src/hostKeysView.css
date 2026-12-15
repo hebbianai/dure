@@ -38,8 +38,8 @@
   background: var(--glass-pane);
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
   overflow-wrap: anywhere;
   word-break: break-all;
   white-space: pre-wrap;
@@ -111,8 +111,8 @@
   background: var(--glass-pane);
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12 * var(--type));
+  line-height: 1.3334;
   resize: vertical;
   appearance: none;
 }

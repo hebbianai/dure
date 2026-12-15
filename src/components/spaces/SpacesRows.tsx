@@ -284,13 +284,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
     space.agentId && visibleFields.includes("gitStatus") ? (
       <AgentDiffBadge
         agentId={space.agentId}
-        // The diff window reads a local worktree; a remote row
-        // keeps its counters but does not launch it.
-        onClick={
-          space.hostId
-            ? undefined
-            : () => menuHandlers.onViewDiff(space.key)
-        }
+        onClick={() => menuHandlers.onViewDiff(space.key)}
       />
     ) : undefined;
   // Outside the focus button so it can carry its author in a tooltip; a click
@@ -522,7 +516,6 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
   displayState,
   unread,
   projectName,
-  remote,
   detail,
   conversation,
   onOpen,
@@ -535,8 +528,6 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
   displayState: AgentDisplayState;
   unread: boolean;
   projectName: string;
-  /** SSH worktree: the diff badge stays an indicator, never a launcher. */
-  remote: boolean;
   detail: string;
   conversation?: ProviderConversationRecord;
   onOpen: (agent: Agent) => void;
@@ -696,7 +687,7 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
               visibleFields.includes("gitStatus") ? (
                 <AgentDiffBadge
                   agentId={agent.id}
-                  onClick={remote ? undefined : () => onViewDiff(agent)}
+                  onClick={() => onViewDiff(agent)}
                 />
               ) : undefined
             }

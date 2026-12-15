@@ -13,7 +13,7 @@ function run(rest, overrides = {}) {
     result: {
       "client_link.consents": { asks: overrides.asks ?? "terminal", consents: overrides.consents ?? [] },
       "client_link.consent.ask": { askId: "a".repeat(32), code: "0377" },
-      "client_link.consent.wait": { ...consent, grantedVia: "presence" },
+      "client_link.consent.wait": { consent: { ...consent, grantedVia: "presence" }, othersDropped: false },
     }[operation] ?? { removed: true },
   }));
   const result = runProfileMessages(rest, {
@@ -47,18 +47,31 @@ describe("dure profiles messages", () => {
     }
   });
 
-  it("says whether a consent holds, that nothing reads messages yet, and withdraws it from anywhere", async () => {
+  it("says whether a consent holds, what its link does, that nothing delivers yet, and withdraws it from anywhere", async () => {
     const shown = run(["build-box"], { consents: [{ consent, holds: true }] });
     await shown.result;
     expect(shown.output.join("")).toBe(
       "Consent to messages from agents on build-box for the agents this computer introduced to it, given at a " +
-      `terminal on ${new Date(consent.grantedAtMs).toISOString()}. Nothing reads that backend's messages yet.\n`);
+      `terminal on ${new Date(consent.grantedAtMs).toISOString()}. Not linked yet. Nothing delivers that backend's ` +
+      "messages yet.\n");
+    const linked = run(["build-box"], { consents: [{ consent, holds: true,
+      link: { phase: "reading", lastReadAtMs: Date.UTC(2026, 11, 14, 1), readUndelivered: 1, failuresInARow: 0 } }] });
+    await linked.result;
+    expect(linked.output.join("")).toMatch(/Linked: last read 2026-12-14T01:00:00\.000Z; 1 message read there since the link began\. Nothing delivers/);
+    const parked = run(["build-box"], { consents: [{ consent, holds: true,
+      link: { phase: "parked", lastFailure: "stale", failuresInARow: 1, readUndelivered: 0 } }] });
+    await parked.result;
+    expect(parked.output.join("")).toMatch(/Not linked: that backend didn't match its profile; if it was updated since the profile was added, add the profile again\. It tries again in a few minutes, or when a consent changes\./);
+    const retrying = run(["build-box"], { consents: [{ consent, holds: true,
+      link: { phase: "retrying", lastFailure: "unreachable", failuresInARow: 3, readUndelivered: 0 } }] });
+    await retrying.result;
+    expect(retrying.output.join("")).toMatch(/Not linked now: that backend couldn't be reached \(3 in a row\)\. It tries again by itself\./);
     const prompted = run(["build-box"], { consents: [{ consent: { ...consent, grantedVia: "presence" }, holds: true }] });
     await prompted.result;
     expect(prompted.output.join("")).toMatch(/given at this Mac's prompt/);
     const stale = run(["build-box"], { consents: [{ consent, holds: false }] });
     await stale.result;
-    expect(stale.output.join("")).toMatch(/no\s+longer holds: the profile now points elsewhere or pins another host key, or it was given at a terminal/);
+    expect(stale.output.join("")).toMatch(/no\s+longer holds: the profile now points elsewhere or pins another host key, it was given at a terminal and this Mac takes consent only at its prompt, or it wasn't sealed by this computer's backend\./);
     const none = run(["build-box"]);
     await none.result;
     expect(none.output.join("")).toBe("No consent to messages from agents on build-box.\n");
@@ -86,7 +99,7 @@ describe("dure profiles messages", () => {
       "Confirm this Mac's prompt only if it shows code 0377, and cancel any other. " +
       "Nothing changes until you confirm.\n" +
       "Consent to messages from agents on build-box for any of your agents is recorded. " +
-      "Nothing reads that backend's messages yet.\n");
+      "Nothing delivers that backend's messages yet.\n");
   });
 
   it("elsewhere turns it on only for a person at a terminal who typed the host", async () => {
@@ -95,7 +108,7 @@ describe("dure profiles messages", () => {
     expect(puts(on.request)[0][1].body).toEqual({ schemaVersion: 1, profileId: "build-box", scope: "any", typedHost: "build.example.test" });
     expect(on.output.join("")).toBe(
       "Consent to messages from agents on build-box for any of your agents is recorded. " +
-      "Nothing reads that backend's messages yet.\n");
+      "Nothing delivers that backend's messages yet.\n");
     for (const [overrides, code] of [
       [{ environment: { DURE_AGENT_ID: "agent-1" } }, "profile_messages_inside_agent"],
       [{ environment: { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" } }, "profile_messages_inside_agent"],
@@ -119,6 +132,7 @@ describe("dure profiles messages", () => {
       ["client_link_profile_unavailable", "profile_messages_profile_unavailable"],
       ["client_link_request_invalid", "profile_messages_request_invalid"],
       ["client_link_store_failed", "profile_messages_store_failed"],
+      ["client_link_key_unavailable", "profile_messages_key_unavailable"],
       ["backend_operation_unsupported", "profile_messages_refused"],
     ]) {
       // Refused before any prompt showed: no code, and nothing to confirm.
@@ -162,6 +176,32 @@ describe("dure profiles messages", () => {
     await expect(lost.result).rejects.toMatchObject({ code: "profile_messages_outcome_unknown", message: unknown });
   });
 
+  it("says plainly when a new key left no consent holding", async () => {
+    const dropped = "This computer's backend replaced its consent key and couldn't keep the consents under the new one: " +
+      "your consents no longer hold. Give them again.";
+    const atTerminal = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => {
+      if (operation === "client_link.consents") return { result: { asks: "terminal", consents: [] } };
+      throw new BackendTransportError("backend_transport_remote_error", { details: { code: "client_link_consents_dropped" } });
+    }) });
+    await expect(atTerminal.result).rejects.toMatchObject({ code: "profile_messages_consents_dropped", message: dropped });
+    const afterPrompt = run(["build-box", "on"], { request: refusing("client_link.consent.wait", "client_link_consents_dropped") });
+    await expect(afterPrompt.result).rejects.toMatchObject({ code: "profile_messages_consents_dropped", message: dropped });
+    const withdrawn = run(["build-box", "off"], { request: vi.fn(async () => ({ result: { removed: true, othersStopped: true } })) });
+    await withdrawn.result;
+    expect(withdrawn.output.join("")).toBe("Withdrawn. Your other consents no longer hold; give them again once this " +
+      "computer's backend can read its consent key.\n");
+    const restarted = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => ({
+      result: operation === "client_link.consents" ? { asks: "terminal", consents: [] } : { consent, othersDropped: true },
+    })) });
+    await restarted.result;
+    expect(restarted.output.join("")).toMatch(/is recorded\. Nothing delivers that backend's messages yet\.\nYour other consents were dropped; give them again\.\n$/);
+    const unkeyed = run(["build-box"], { request: vi.fn(async () => ({
+      result: { asks: "terminal", keyUsable: false, consents: [{ consent, holds: false }] },
+    })) });
+    await unkeyed.result;
+    expect(unkeyed.output.join("")).toMatch(/no\s+longer holds: this computer's backend has no consent key it can use now, so no consent holds\./);
+  });
+
   it("says a prompt declined at once closed, not that none opened", async () => {
     const instant = run(["build-box", "on"], { request: refusing("client_link.consent.ask", "client_link_consent_declined") });
     await expect(instant.result).rejects.toMatchObject({
@@ -198,16 +238,18 @@ describe("dure profiles messages", () => {
     expect(garbled.output).toEqual([]);
   });
 
-  it("says plainly what consent doesn't stop, and that nothing reads messages yet", () => {
+  it("says plainly what consent doesn't stop, and that nothing delivers messages yet", () => {
     const help = PROFILE_MESSAGES_HELP.replace(/\s+/g, " ");
     for (const sentence of [
-      "Nothing reads a remote backend's messages yet, so no message arrives because of it.",
+      "While it holds, this computer's backend reads the messages left for it there, but nothing delivers them yet, " +
+        "so no message arrives because of it.",
       "at the system's prompt (Touch ID or your password), naming the server's host, port and user, which of " +
         "your agents it opens up, and a code this command shows you once the prompt is showing. Confirm only a " +
         "prompt with that code.",
       "There an agent can't give consent through Dure's API or CLI, and with nobody logged in at the screen nobody can.",
       "An agent that talks to the backend itself can send the host too, so that only slows a hijacked local agent down.",
-      "Neither way stops a program running as you that rewrites Dure's own files.",
+      "Neither way stops a program running as you that rewrites Dure's own files, reads its key file, or replaces " +
+        "its keychain item.",
     ]) {
       expect(help).toContain(sentence);
     }

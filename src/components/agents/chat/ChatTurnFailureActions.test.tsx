@@ -15,6 +15,7 @@ import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import { currentLang, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
+import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
 
 const mocks = vi.hoisted(() => ({
@@ -368,20 +369,24 @@ describe("a failed turn's actions", () => {
 		expect(value.send).not.toHaveBeenCalled();
 	});
 
+	const runtimeOutdated = () =>
+		failedSession(
+			failedTurns({
+				reason: "provider_error",
+				cause: {
+					error: "unknown",
+					status: 400,
+					requiredRuntimeVersion: "2.1.290",
+				},
+				words: TOO_NEW,
+			}),
+		);
+
 	it("name Dure's runtime for a model it is too old for, and offer another model or an update", () => {
 		render(
 			<AgentChatSurface
-				session={failedSession(
-					failedTurns({
-						reason: "provider_error",
-						cause: {
-							error: "unknown",
-							status: 400,
-							requiredRuntimeVersion: "2.1.290",
-						},
-						words: TOO_NEW,
-					}),
-				)}
+				session={runtimeOutdated()}
+				launchSelection={agentLaunchSelectionFixture()}
 			/>,
 		);
 		expect(
@@ -389,8 +394,7 @@ describe("a failed turn's actions", () => {
 		).toBeTruthy();
 		// Claude's own words stay beneath it, as Claude wrote them.
 		expect(screen.getByText(TOO_NEW)).toBeTruthy();
-		// Basic mode folds the model pill; the failure brings it back, and its
-		// action opens the composer's picker.
+		// Its action opens the composer's model picker.
 		fireEvent.click(button(t("agents.chat.recovery.chooseModel"))!);
 		expect(screen.getByRole("option", { name: "QA" })).toBeTruthy();
 		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
@@ -398,5 +402,19 @@ describe("a failed turn's actions", () => {
 		// The model picker's own update check: Settings > General reports it.
 		fireEvent.click(button(t("settings.general.appUpdates.check"))!);
 		expect(mocks.checkForAppUpdatesInSettings).toHaveBeenCalledOnce();
+	});
+
+	it("offer no model where the surface does not own the Agent's launch selection", () => {
+		// The large window, the Work view and a shared conversation: nothing
+		// there could apply a model choice.
+		render(<AgentChatSurface session={runtimeOutdated()} />);
+		expect(
+			screen.getByText(t("agents.chat.turnFailure.runtimeOutdated")),
+		).toBeTruthy();
+		expect(button(t("agents.chat.recovery.chooseModel"))).toBeNull();
+		expect(
+			screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
+		).toBeNull();
+		expect(button(t("settings.general.appUpdates.check"))).toBeTruthy();
 	});
 });

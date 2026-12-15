@@ -627,6 +627,15 @@ pub enum HubRequest {
     TeamJoinV1 {
         organization_id: String,
     },
+    /// Read the text of a notice (`dure notify`) a `message` alert named, by
+    /// its id. Answered with one `notice::HubNoticeAnswer` frame: the text,
+    /// or `gone` for a notice this computer no longer keeps or never had.
+    ///
+    /// A computer that predates it, or keeps no notices, reads it as
+    /// [`Self::Unsupported`] and closes the connection.
+    NoticeV1 {
+        notice: String,
+    },
     /// 이 노트북이 모르는 요청.
     ///
     /// # 왜 갈래가 하나 더 있는가

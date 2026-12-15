@@ -2,7 +2,6 @@ import {
 	type MouseEvent,
 	type ReactElement,
 	type ReactNode,
-	useEffect,
 	useId,
 	useMemo,
 	useRef,
@@ -16,6 +15,7 @@ import {
 } from "@/components/agents/chat/PendingQuestionSummary";
 import { ActivityDot } from "@/components/agents/StatusBits";
 import { CodeBlock } from "@/components/common/CodeBlock";
+import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
@@ -340,13 +340,6 @@ interface AgentPendingRequestCardProps {
 	stack?: readonly string[];
 }
 
-/** How long a card takes no answer once it is new or has moved: a press that
- * comes sooner was meant for what stood there before. */
-const NEW_CARD_HOLD_MS = 500;
-
-/** No click still belongs to a press that began longer ago. */
-const PRESS_MS = 5_000;
-
 /** A pending request and its answers. Each request has a card of its own, so
  * a press answers the request it began on. */
 export function AgentPendingRequestCard(props: AgentPendingRequestCardProps) {
@@ -363,25 +356,6 @@ export function AgentPendingRequestCard(props: AgentPendingRequestCardProps) {
 	);
 }
 
-/** Whether the card has stood in its place, with the answers it offers now,
- * long enough for a press on it to be its own: an answer that appears moves
- * the others under the pointer. */
-function useStoodAWhile(
-	stack: readonly string[] | undefined,
-	answers: unknown,
-): boolean {
-	const place = JSON.stringify([stack ?? [], answers]);
-	const [stoodIn, setStoodIn] = useState<string>();
-	useEffect(() => {
-		const timer = setTimeout(() => setStoodIn(place), NEW_CARD_HOLD_MS);
-		return () => {
-			clearTimeout(timer);
-			setStoodIn(undefined);
-		};
-	}, [place]);
-	return stoodIn === place;
-}
-
 function RequestCard({
 	pending,
 	busy,
@@ -393,26 +367,12 @@ function RequestCard({
 	alwaysRule,
 	stack,
 }: AgentPendingRequestCardProps) {
-	const held = !useStoodAWhile(stack, [
-		permissionDecisions,
-		alwaysRule ?? null,
-	]);
-	// The last press on this card, and whether the card was held as it began.
-	const press = useRef<{ readonly held: boolean; readonly at: number }>(
-		undefined,
+	const { held, answers, pressHandlers, pressBeganHeld } = useHeldAnswers(
+		stack,
+		[permissionDecisions, alwaysRule ?? null],
 	);
-	const begin = () => {
-		press.current = { held, at: performance.now() };
-	};
 	const onAnswer = (answer: unknown, click?: { readonly detail: number }) => {
-		const last =
-			press.current && performance.now() - press.current.at < PRESS_MS
-				? press.current
-				: undefined;
-		press.current = undefined;
-		// Assistive technology clicks without a pointer or a key.
-		const began = last ? !last.held : !(click && click.detail > 0);
-		if (began && !held && !busy) give(answer);
+		if (answers(click) && !busy) give(answer);
 	};
 	const headingId = useId();
 	const [detailsExpanded, setDetailsExpanded] = useState(false);
@@ -454,19 +414,7 @@ function RequestCard({
 	);
 	return (
 		<section
-			onPointerDownCapture={begin}
-			onPointerCancelCapture={() => {
-				press.current = undefined;
-			}}
-			onKeyDownCapture={(event) => {
-				if (event.key !== "Enter" && event.key !== " ") return;
-				// A typed blank is no press. Enter is one anywhere: it submits.
-				if (event.key === " " && !(event.target as Element).closest("button"))
-					return;
-				if (!event.repeat) begin();
-				// A key held down answers once, not every card that follows.
-				else if (event.key === "Enter") event.preventDefault();
-			}}
+			{...pressHandlers}
 			aria-labelledby={
 				pending.request.kind === "permission" || questions
 					? headingId
@@ -552,7 +500,7 @@ function RequestCard({
 					held={held}
 					onAnswer={onAnswer}
 					onOptionClick={(click) => {
-						if (click.detail === 0 || !press.current?.held) return;
+						if (click.detail === 0 || !pressBeganHeld()) return;
 						click.preventDefault();
 						click.stopPropagation();
 					}}

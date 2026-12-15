@@ -335,6 +335,6 @@ fn main() {
     }
     if let Err(error) = result {
         eprintln!("dure-control-plane: {error}");
-        std::process::exit(1);
+        std::process::exit(error.exit_status());
     }
 }

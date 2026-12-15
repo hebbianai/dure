@@ -14,6 +14,7 @@ const WINDOWS_FEATURES: &[&str] = &[
     "ssh.host-trust-v1",
     "ssh.host-given-key-v1",
     "ssh.host-accepted-keys-v1",
+    "ssh.host-key-asks-v1",
     "hmux.terminal-state-binary-v1",
     "hmux.standalone-terminal-surface-v1",
     "hmux.standalone-command-v1",
@@ -222,8 +223,13 @@ fn ssh_exec_once(
     opts: crate::ssh::SshOptions,
     cmd: String,
     stdin: Option<String>,
+    budget: Option<crate::ssh::ExecBudgetName>,
 ) -> Result<crate::ssh::ExecResult, String> {
-    crate::ssh::exec_once_with_stdin(&opts, &cmd, stdin.as_deref())
+    let budget = budget.map_or(
+        crate::ssh::ExecBudget::DEFAULT,
+        crate::ssh::ExecBudgetName::budget,
+    );
+    crate::ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
 }
 
 #[tauri::command(async)]
@@ -399,6 +405,10 @@ pub fn run() {
             crate::ssh::accepted::listing::ssh_dure_accepted_keys,
             crate::ssh::accepted::listing::ssh_host_key_withdraw,
             crate::ssh::accepted::listing::ssh_host_keys_forget,
+            crate::ssh::accepted::listing::ssh_host_registered,
+            crate::ssh::accepted::asks::ssh_host_key_asks,
+            crate::ssh::accepted::asks::ssh_host_key_ask_again,
+            crate::ssh::trust::ssh_host_key_answer,
             gh_exec,
             write_agent_registry,
             hebbian_read,

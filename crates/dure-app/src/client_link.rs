@@ -1,7 +1,7 @@
 //! The person's consent that a remote backend may reach this computer's
 //! agents (#1799). The computer's backend keeps one consent per backend
-//! profile. Nothing reads a remote backend's client outbox yet; the link
-//! that will (#1799) reads only while the consent holds.
+//! profile, and links to that backend's client outbox only while it holds.
+//! Nothing delivers what the link reads yet (#1799).
 //!
 //! A consent names what it was given for: the profile, the host, port and
 //! user it points at, and the host key it pins. A profile that now points
@@ -9,10 +9,18 @@
 //! person gave it: at the system's prompt, which the backend showed itself,
 //! or at a terminal, on Linux and Windows.
 //!
+//! Each consent carries a MAC under the backend's consent key, replaced at
+//! every change, so a row written into the backend's store by hand, or saved
+//! from before a change and written back, doesn't hold. A release-signed
+//! backend on macOS keeps the key in the login keychain, which only that
+//! build reads without the system asking. Every other build keeps it in a
+//! file any program running as the person can read, so there the MAC only
+//! stops a row written without reading the key.
+//!
 //! At the prompt, consent stops an agent from turning this on through
 //! Dure's API and CLI; at a terminal it only slows one down. Neither stops
-//! code running as the same user that rewrites Dure's own files, the
-//! backend's store among them.
+//! code running as the same user that rewrites Dure's own files, reads its
+//! key file, or deletes its keychain item and plants another.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +32,8 @@ pub const CLIENT_LINK_SCHEMA_VERSION_V1: u16 = 1;
 pub const CLIENT_LINK_CAPABILITY_V1: &str = "client_link.v1";
 
 const MAX_HOST_BYTES: usize = 253;
+const MAX_ENDPOINT_BYTES: usize = 1024;
+const MAX_BACKEND_ID_BYTES: usize = 128;
 /// How long prompts pause after one ends: after a pass, or after one
 /// refusal. Each further refusal in a row doubles it, up to the longest.
 pub const CLIENT_LINK_FIRST_PAUSE_MS: i64 = 30_000;
@@ -52,13 +62,18 @@ pub enum ClientLinkGrantedViaV1 {
     Terminal,
 }
 
-/// Where a profile points.
+/// Where a profile points: the SSH host, port and user the person is shown,
+/// and what the link dials through them, the backend's endpoint there, and
+/// the backend the profile expects to find.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientLinkDestinationV1 {
     pub host: String,
     pub port: u16,
     pub user: String,
+    /// `tcp <host>:<port>` or `unix <path>`, as the profile names it.
+    pub endpoint: String,
+    pub backend_id: String,
 }
 
 /// One consent, as this backend keeps it.
@@ -75,9 +90,44 @@ pub struct ClientLinkConsentV1 {
     pub scope: ClientLinkScopeV1,
     pub granted_via: ClientLinkGrantedViaV1,
     pub granted_at_ms: i64,
+    /// HMAC-SHA256 of [`Self::sealed_fields`] under the backend's consent
+    /// key, in hex. A row without a valid one never holds.
+    #[serde(default)]
+    pub mac: String,
+}
+
+/// What a consent's MAC covers, in a fixed order with its own label, so
+/// that no other record's bytes can pass for it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SealedFieldsV1<'a> {
+    kind: &'static str,
+    consent_id: &'a str,
+    profile_id: &'a str,
+    destination: &'a ClientLinkDestinationV1,
+    host_key_pin: &'a str,
+    scope: ClientLinkScopeV1,
+    granted_via: ClientLinkGrantedViaV1,
+    granted_at_ms: i64,
 }
 
 impl ClientLinkConsentV1 {
+    /// The bytes its MAC covers: every field but the MAC itself.
+    #[must_use]
+    pub fn sealed_fields(&self) -> Vec<u8> {
+        serde_json::to_vec(&SealedFieldsV1 {
+            kind: "dure.client_link.consent.v1",
+            consent_id: &self.consent_id,
+            profile_id: &self.profile_id,
+            destination: &self.destination,
+            host_key_pin: &self.host_key_pin,
+            scope: self.scope,
+            granted_via: self.granted_via,
+            granted_at_ms: self.granted_at_ms,
+        })
+        .expect("a consent's fields serialize")
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
             return Err(invalid("schemaVersion", "unsupported"));
@@ -88,6 +138,9 @@ impl ClientLinkConsentV1 {
         hex("hostKeyPin", &self.host_key_pin, 64)?;
         if self.granted_at_ms < 0 {
             return Err(invalid("grantedAtMs", "must be nonnegative"));
+        }
+        if !self.mac.is_empty() {
+            hex("mac", &self.mac, 64)?;
         }
         Ok(())
     }
@@ -102,10 +155,18 @@ impl ClientLinkConsentV1 {
 
 impl ClientLinkDestinationV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
-        if !valid_ssh_host(&self.host) || !valid_ssh_user(&self.user) || self.port == 0 {
+        let named = |value: &str, longest: usize| {
+            !value.is_empty() && value.len() <= longest && !value.chars().any(char::is_control)
+        };
+        if !valid_ssh_host(&self.host)
+            || !valid_ssh_user(&self.user)
+            || self.port == 0
+            || !named(&self.endpoint, MAX_ENDPOINT_BYTES)
+            || !named(&self.backend_id, MAX_BACKEND_ID_BYTES)
+        {
             return Err(invalid(
                 "destination",
-                "must name an SSH host, port and user",
+                "must name an SSH host, port and user, an endpoint and a backend",
             ));
         }
         Ok(())
@@ -308,12 +369,50 @@ mod tests {
                 host: "build.example.test".into(),
                 port: 22,
                 user: "runner".into(),
+                endpoint: "tcp 127.0.0.1:4681".into(),
+                backend_id: "backend-1".into(),
             },
             host_key_pin: "a".repeat(64),
             scope: ClientLinkScopeV1::Introduced,
             granted_via: ClientLinkGrantedViaV1::Terminal,
             granted_at_ms: 1,
+            mac: String::new(),
         }
+    }
+
+    /// Changing any field but the MAC changes what the MAC covers; a row
+    /// from before MACs reads with none.
+    #[test]
+    fn the_mac_covers_every_field() {
+        let sealed = consent().sealed_fields();
+        let changes: [fn(&mut ClientLinkConsentV1); 11] = [
+            |c| c.consent_id = "1".repeat(32),
+            |c| c.profile_id = "gpu-box".into(),
+            |c| c.destination.host = "other.example.test".into(),
+            |c| c.destination.port = 2222,
+            |c| c.destination.user = "someone".into(),
+            |c| c.destination.endpoint = "unix /run/other.sock".into(),
+            |c| c.destination.backend_id = "backend-2".into(),
+            |c| c.host_key_pin = "b".repeat(64),
+            |c| c.scope = ClientLinkScopeV1::Any,
+            |c| c.granted_via = ClientLinkGrantedViaV1::Presence,
+            |c| c.granted_at_ms = 2,
+        ];
+        for change in changes {
+            let mut changed = consent();
+            change(&mut changed);
+            assert_ne!(changed.sealed_fields(), sealed);
+        }
+        let mut sealed_again = consent();
+        sealed_again.mac = "c".repeat(64);
+        sealed_again.validate().unwrap();
+        assert_eq!(sealed_again.sealed_fields(), sealed);
+        sealed_again.mac = "not hex".into();
+        assert!(sealed_again.validate().is_err());
+        let mut older = serde_json::to_value(consent()).unwrap();
+        older.as_object_mut().unwrap().remove("mac");
+        let older: ClientLinkConsentV1 = serde_json::from_value(older).unwrap();
+        assert!(older.mac.is_empty());
     }
 
     #[test]

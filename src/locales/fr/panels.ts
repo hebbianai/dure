@@ -144,7 +144,6 @@ export const panels: Record<string, string> = {
 	"panels.diff.fileList.resize": "Redimensionner la liste des fichiers",
 	"panels.diff.fileList.show": "Afficher la liste des fichiers",
 	"panels.diff.inlineView": "Vue en ligne",
-	"panels.diff.localOnly": "Le pane Diff est pour l'instant réservé aux worktrees locaux (les remotes SSH ne sont pas pris en charge)",
 	"panels.diff.noChangesVsBase": "Aucune différence avec la branche de base",
 	"panels.diff.noWorkingDirectory": "Aucun répertoire de travail disponible pour le Diff",
 	"panels.diff.sideBySideView": "Vue côte à côte",

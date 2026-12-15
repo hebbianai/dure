@@ -91,8 +91,10 @@ const MESSAGES = Object.freeze({
   backend_profiles_add_profile_exists:
     "that backend profile ID already points to a different destination",
   backend_profiles_add_ssh_failed: "could not connect to that SSH host",
+  backend_profiles_repin_other_backend:
+    "that host now runs another backend than the one this profile pins",
   backend_profiles_update_not_ssh:
-    "dure backend update updates a backend that a profile reaches over SSH with its own known_hosts file",
+    "dure backend update and dure backend repin work on a backend that a profile reaches over SSH with its own known_hosts file",
 });
 
 export const BACKEND_SETUP_GUIDE =
@@ -109,6 +111,8 @@ const NEXT_STEPS = Object.freeze({
     `computer, run \`dure backend activate\`, then retry. Steps: ${BACKEND_SETUP_GUIDE}`,
   backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
+  backend_profiles_repin_other_backend:
+    "If you trust it, add this profile again with `dure profiles add` with the same ID and --host",
 });
 
 export class BackendProfileError extends Error {

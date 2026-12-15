@@ -10,7 +10,13 @@
 //! - `client_link.consent.remove`: withdraws it, from anywhere.
 //!
 //! Either way this backend reads where the profile points and which host
-//! key it pins itself, and keeps both with the consent.
+//! key it pins itself, and keeps both with the consent, sealed with its
+//! consent key ([`ConsentKeys`]). Every change to the consents seals the
+//! ones left under a new key, so a row written into the store by hand, or
+//! one saved from before a change and written back, doesn't hold. Where the
+//! key is a file (every build but a release-signed one on macOS), any
+//! program running as the person can read it, so there the seal only stops
+//! a row written without reading it.
 //! - `client_link.consents`: how this backend asks, every consent, and
 //!   whether it honours each now.
 //!
@@ -35,8 +41,8 @@
 //!
 //! On macOS consent stops an agent from turning this on through Dure's API
 //! and CLI. Neither way stops code running as the same user that rewrites
-//! Dure's own files, the backend's store among them; nothing inside Dure
-//! can.
+//! Dure's own files, reads its key file, or deletes its keychain item and
+//! plants another; nothing inside Dure can.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -51,12 +57,22 @@ use dure_app::{
 };
 use dure_backend_client::{ProfileTransport, RuntimeConfig, read_catalog, selected_profile};
 use dure_presence::{Languages, Phrases, PresenceError, fill};
+use hmac::{Hmac, Mac as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::Sha256;
 use tokio::sync::watch;
 
 use crate::capability_wire::{CapabilityWire, clock, random_id};
 use crate::{BackendDispatchError, ServiceState, SqliteDomainStore};
+
+mod consent_key;
+mod link;
+pub(crate) use consent_key::ConsentKeys;
+use consent_key::{Key, KeyError, SwapError};
+#[cfg(test)]
+pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
+pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
 
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
@@ -115,13 +131,37 @@ struct Ask {
     answer: watch::Receiver<Option<Answer>>,
 }
 
-/// What became of an ask: the consent the person gave, or why there is
-/// none.
-type Answer = Result<ClientLinkConsentV1, Unanswered>;
+/// What became of an ask: the consent the person gave, and whether keeping
+/// it dropped the others, or why there is none.
+type Answer = Result<Recorded, Unanswered>;
+
+/// A consent kept, and whether keeping it ended a retired key's
+/// retirement, which dropped every other consent.
+#[derive(Clone, Debug)]
+struct Recorded {
+    consent: ClientLinkConsentV1,
+    others_dropped: bool,
+}
+
+impl Recorded {
+    fn encode(&self) -> Value {
+        json!({
+            "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+            "consent": self.consent,
+            "othersDropped": self.others_dropped,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Unanswered {
     Prompt(PresenceError),
+    /// The person passed, and the consent couldn't be sealed: its key, kept
+    /// in that place, can't be used now.
+    KeyUnavailable(&'static str),
+    /// The person passed, and the old key was retired, but the consents
+    /// couldn't be kept under the new one: none holds now.
+    Dropped,
     /// The person passed, and the consent couldn't be recorded.
     NotRecorded,
 }
@@ -130,6 +170,8 @@ impl Unanswered {
     fn error(self) -> BackendDispatchError {
         match self {
             Self::Prompt(error) => refused(error),
+            Self::KeyUnavailable(place) => key_unavailable(place),
+            Self::Dropped => consents_dropped(),
             Self::NotRecorded => BackendDispatchError::terminal("client_link_store_failed")
                 .with_message("the person passed the prompt, and the consent couldn't be recorded"),
         }
@@ -200,6 +242,15 @@ impl Prompt {
             .validate()
             .map_err(|error| WIRE.store_error(error))?;
         let (destination, host_key_pin) = profile_now(state, &request.profile_id)?;
+        // A consent that can't be sealed isn't asked for: the person's pass
+        // and the pause it costs would be spent for nothing.
+        on_the_key(
+            &state.consent_keys,
+            ConsentKeys::stored,
+            Err(KeyError::Unavailable),
+        )
+        .await
+        .map_err(|_| key_unavailable(state.consent_keys.place()))?;
         let Ok(open) = Arc::clone(&self.open).try_lock_owned() else {
             return Err(refused(PresenceError::Busy));
         };
@@ -218,6 +269,8 @@ impl Prompt {
         let asker = Arc::clone(&self.asker);
         let store = Arc::clone(&state.store);
         let home = state.home.clone();
+        let keys = state.consent_keys.clone();
+        let links = Arc::clone(&state.client_links);
         let consent = ClientLinkConsentV1 {
             schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
             consent_id: random_id()?,
@@ -227,6 +280,7 @@ impl Prompt {
             scope: request.scope,
             granted_via: ClientLinkGrantedViaV1::Presence,
             granted_at_ms: now,
+            mac: String::new(),
         };
         tokio::spawn(async move {
             let _open = open;
@@ -261,15 +315,21 @@ impl Prompt {
                 Ok(()) => record(
                     &store,
                     &home,
+                    &keys,
                     ClientLinkConsentV1 {
                         granted_at_ms: ended_at,
                         ..consent
                     },
                 )
                 .await
-                .map_err(|_| Unanswered::NotRecorded),
+                .map_err(|error| match error {
+                    Changed::KeyUnavailable => Unanswered::KeyUnavailable(keys.place()),
+                    Changed::Dropped => Unanswered::Dropped,
+                    Changed::Failed(_) => Unanswered::NotRecorded,
+                }),
                 Err(error) => Err(Unanswered::Prompt(error)),
             };
+            links.consents_changed();
             let _ = tell.send(Some(answer));
         });
         let mut early = answer;
@@ -335,7 +395,7 @@ impl Prompt {
             .flatten()
             .unwrap_or(Err(Unanswered::Prompt(PresenceError::Unavailable)));
         match answered {
-            Ok(consent) => WIRE.encode(&consent),
+            Ok(recorded) => Ok(recorded.encode()),
             Err(unanswered) => Err(unanswered.error()),
         }
     }
@@ -460,30 +520,34 @@ pub(crate) async fn invoke(
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
-            forget_removed_profiles(&state.store, &state.home)
-                .await
-                .map_err(|error| WIRE.store_error(error))?;
-            let removed = state
-                .store
-                .remove_client_link_consent(&request.profile_id)
-                .await
-                .map_err(|error| WIRE.store_error(error))?;
-            Ok(json!({ "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1, "removed": removed }))
+            let withdrawn = withdraw(state, &request.profile_id).await;
+            state.client_links.consents_changed();
+            let withdrawn = withdrawn?;
+            Ok(json!({
+                "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+                "removed": withdrawn.removed,
+                "othersStopped": withdrawn.others_stopped,
+            }))
         }
         CONSENTS => {
             let request: BareBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
-            let consents = consents(state)
-                .await?
+            let (consents, key) = consents(state).await?;
+            let key_usable = key.is_some();
+            let consents = consents
                 .into_iter()
                 .map(|consent| {
-                    let holds = honours(state, &consent);
-                    json!({ "consent": consent, "holds": holds })
+                    let holds = honours(state, key.as_ref(), &consent);
+                    let link = state.client_links.state(&consent.profile_id);
+                    json!({ "consent": consent, "holds": holds, "link": link })
                 })
                 .collect::<Vec<_>>();
             Ok(json!({
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "asks": state.consent_asking.name(),
+                // Whether consents can hold now at all: not while the key
+                // is retired, missing or can't be read.
+                "keyUsable": key_usable,
                 "consents": consents,
             }))
         }
@@ -491,19 +555,24 @@ pub(crate) async fn invoke(
     }
 }
 
-/// Whether this backend honours `consent` now: it was given in a way this
-/// backend takes, and the profile still points where it did and pins what
-/// it did. The link that will read remote outboxes reads only under
-/// consent this backend honours.
+/// Whether this backend honours `consent` now: it is sealed under this
+/// backend's consent key, `key`, it was given in a way this backend takes,
+/// and the profile still points where it did and pins what it did. A link
+/// reads a remote outbox only under consent this backend honours.
 /// A backend that shows the prompt, on macOS, honours only consent given at
 /// its prompt: a terminal's can have come from an agent that sent the host
 /// itself.
-pub(crate) fn honours(state: &ServiceState, consent: &ClientLinkConsentV1) -> bool {
+pub(crate) fn honours(
+    state: &ServiceState,
+    key: Option<&Key>,
+    consent: &ClientLinkConsentV1,
+) -> bool {
     let taken = match state.consent_asking {
         ConsentAsking::Presence(_) => consent.granted_via == ClientLinkGrantedViaV1::Presence,
         ConsentAsking::Terminal => true,
     };
-    taken
+    key.is_some_and(|key| sealed_under(key, consent))
+        && taken
         && profile_now(state, &consent.profile_id)
             .is_ok_and(|(destination, pin)| consent.holds_for(&destination, &pin))
 }
@@ -536,22 +605,277 @@ async fn put(
         scope: request.scope,
         granted_via: ClientLinkGrantedViaV1::Terminal,
         granted_at_ms: clock()?,
+        mac: String::new(),
     };
-    let consent = record(&state.store, &state.home, consent)
-        .await
-        .map_err(|error| WIRE.store_error(error))?;
-    WIRE.encode(&consent)
+    let consent = record(&state.store, &state.home, &state.consent_keys, consent).await;
+    state.client_links.consents_changed();
+    let consent = consent.map_err(|error| error.into_error(&state.consent_keys))?;
+    Ok(consent.encode())
 }
 
-/// Keeps `consent`, after forgetting the consents of removed profiles.
+/// Changes to the consents in this process, one at a time: each reads the
+/// key, seals the result under a new one and puts that in place.
+static CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Why a change to the consents wasn't made.
+enum Changed {
+    /// The key can't be read or replaced now; nothing changed.
+    KeyUnavailable,
+    /// The old key was retired, and the consents couldn't be kept under the
+    /// new one: none holds now.
+    Dropped,
+    Failed(BackendDispatchError),
+}
+
+impl Changed {
+    fn into_error(self, keys: &ConsentKeys) -> BackendDispatchError {
+        match self {
+            Self::KeyUnavailable => key_unavailable(keys.place()),
+            Self::Dropped => consents_dropped(),
+            Self::Failed(error) => error,
+        }
+    }
+}
+
+fn key_unavailable(place: &str) -> BackendDispatchError {
+    BackendDispatchError::terminal("client_link_key_unavailable").with_message(&format!(
+        "this backend can't read or keep the key it seals consent with, in {place}; nothing \
+         changed"
+    ))
+}
+
+fn consents_dropped() -> BackendDispatchError {
+    BackendDispatchError::terminal("client_link_consents_dropped").with_message(
+        "this backend retired its consent key and couldn't keep the consents under a new one: \
+         none holds now, and each must be given again",
+    )
+}
+
+/// Runs a blocking call on the key away from the request threads.
+async fn on_the_key<T: Send + 'static>(
+    keys: &ConsentKeys,
+    call: impl FnOnce(&ConsentKeys) -> T + Send + 'static,
+    failed: T,
+) -> T {
+    let keys = keys.clone();
+    tokio::task::spawn_blocking(move || call(&keys))
+        .await
+        .unwrap_or(failed)
+}
+
+/// The key consents are sealed under now: `None` when none was made, it was
+/// taken away, or it is retired.
+async fn read_key(keys: &ConsentKeys) -> Result<Option<Key>, BackendDispatchError> {
+    on_the_key(keys, ConsentKeys::usable, Err(KeyError::Unavailable))
+        .await
+        .map_err(|_| key_unavailable(keys.place()))
+}
+
+/// Changes the consents, and returns them with the key they are sealed
+/// under. It keeps the consents sealed under the key now, of profiles the
+/// catalog still has, applies `change`, and seals the result under a new
+/// key. The new key takes the old one's place first, only if the old one is
+/// still the one read; then the rows are kept, and a retired key is
+/// reinstated. An interruption anywhere leaves nothing holding: the old key
+/// never verifies anything again, so a row saved from before the change and
+/// written back never holds.
+async fn change_consents(
+    store: &SqliteDomainStore,
+    home: &Path,
+    keys: &ConsentKeys,
+    change: impl FnOnce(&mut Vec<ClientLinkConsentV1>),
+) -> Result<Change, Changed> {
+    let _one = CHANGES.lock().await;
+    let stored = on_the_key(keys, ConsentKeys::stored, Err(KeyError::Unavailable))
+        .await
+        .map_err(|_| Changed::KeyUnavailable)?;
+    let retired = keys.is_retired();
+    let mut consents = match stored.filter(|_| !retired) {
+        Some(key) => store
+            .client_link_consents()
+            .await
+            .map_err(|error| Changed::Failed(WIRE.store_error(error)))?
+            .into_iter()
+            .filter(|consent| sealed_under(&key, consent))
+            .collect(),
+        None => Vec::new(),
+    };
+    if let Ok(catalog) = read_catalog(home) {
+        consents.retain(|consent| {
+            catalog
+                .profiles
+                .iter()
+                .any(|profile| profile.id == consent.profile_id)
+        });
+    }
+    change(&mut consents);
+    let mut next = [0_u8; consent_key::KEY_BYTES];
+    getrandom::fill(&mut next)
+        .map_err(|_| Changed::Failed(BackendDispatchError::from("backend_entropy_unavailable")))?;
+    let sealed: Vec<_> = consents
+        .into_iter()
+        .map(|consent| ClientLinkConsentV1 {
+            mac: seal(&next, &consent),
+            ..consent
+        })
+        .collect();
+    let swapped = on_the_key(
+        keys,
+        move |keys| keys.swap(stored.as_ref(), &next),
+        Err(SwapError::Untouched),
+    )
+    .await;
+    let kept = match swapped {
+        Err(SwapError::Untouched) => return Err(Changed::KeyUnavailable),
+        Err(SwapError::Gone) => false,
+        Ok(()) => store.replace_client_link_consents(&sealed).await.is_ok(),
+    };
+    if !kept {
+        // The old key may be gone, or may come back if the swap didn't
+        // reach the disk: retire it, so nothing from before holds either way.
+        on_the_key(keys, ConsentKeys::retire, Err(KeyError::Unavailable))
+            .await
+            .ok();
+        return Err(Changed::Dropped);
+    }
+    if retired {
+        on_the_key(keys, ConsentKeys::reinstate, Err(KeyError::Unavailable))
+            .await
+            .map_err(|_| Changed::Dropped)?;
+    }
+    Ok(Change {
+        consents: sealed,
+        key: next,
+        ended_retirement: retired,
+    })
+}
+
+/// A change made: the consents now, the key they are sealed under, and
+/// whether it ended a retirement, which dropped every consent from before.
+struct Change {
+    consents: Vec<ClientLinkConsentV1>,
+    key: Key,
+    ended_retirement: bool,
+}
+
+/// Keeps `consent` in place of any earlier one for its profile.
 async fn record(
     store: &SqliteDomainStore,
     home: &Path,
+    keys: &ConsentKeys,
     consent: ClientLinkConsentV1,
-) -> Result<ClientLinkConsentV1, dure_app::DomainStoreErrorV1> {
-    forget_removed_profiles(store, home).await?;
-    store.put_client_link_consent(&consent).await?;
-    Ok(consent)
+) -> Result<Recorded, Changed> {
+    let profile_id = consent.profile_id.clone();
+    let change = change_consents(store, home, keys, |consents| {
+        consents.retain(|kept| kept.profile_id != profile_id);
+        consents.push(consent);
+    })
+    .await?;
+    let others_dropped = change.ended_retirement;
+    change
+        .consents
+        .into_iter()
+        .find(|kept| kept.profile_id == profile_id)
+        .map(|consent| Recorded {
+            consent,
+            others_dropped,
+        })
+        .ok_or_else(|| {
+            // The profile was removed while the person answered.
+            Changed::Failed(
+                BackendDispatchError::terminal("client_link_profile_unavailable")
+                    .with_message("this computer has no usable backend profile with that ID"),
+            )
+        })
+}
+
+/// What a withdrawal did: whether there was a consent, and whether the
+/// others stopped holding with it.
+struct Withdrawn {
+    removed: bool,
+    others_stopped: bool,
+}
+
+/// Withdraws the consent for `profile_id`, from anywhere. Without a usable
+/// key, the key is retired first, so that no consent holds until the next
+/// change replaces it and a saved copy of this one can't come back. Once it
+/// is retired the withdrawal holds, and every other consent has stopped,
+/// whatever becomes of the row, which is taken out on its own.
+async fn withdraw(
+    state: &ServiceState,
+    profile_id: &str,
+) -> Result<Withdrawn, BackendDispatchError> {
+    let had = state
+        .store
+        .client_link_consents()
+        .await
+        .map_err(|error| WIRE.store_error(error))?
+        .iter()
+        .any(|consent| consent.profile_id == profile_id);
+    let keys = &state.consent_keys;
+    let stopped = Withdrawn {
+        removed: had,
+        others_stopped: true,
+    };
+    match change_consents(&state.store, &state.home, keys, |consents| {
+        consents.retain(|consent| consent.profile_id != profile_id);
+    })
+    .await
+    {
+        Ok(change) => Ok(Withdrawn {
+            removed: had,
+            others_stopped: change.ended_retirement,
+        }),
+        Err(Changed::Dropped) => {
+            let _ = state.store.remove_client_link_consent(profile_id).await;
+            Ok(stopped)
+        }
+        Err(Changed::KeyUnavailable) => {
+            let _one = CHANGES.lock().await;
+            let retired = on_the_key(keys, ConsentKeys::retire, Err(KeyError::Unavailable))
+                .await
+                .is_ok()
+                || keys.is_retired();
+            if !retired {
+                return Err(key_unavailable(keys.place()));
+            }
+            let _ = state.store.remove_client_link_consent(profile_id).await;
+            Ok(stopped)
+        }
+        Err(Changed::Failed(error)) => Err(error),
+    }
+}
+
+/// The MAC of `consent`'s fields under `key`, in hex.
+fn seal(key: &Key, consent: &ClientLinkConsentV1) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(&consent.sealed_fields());
+    let mut sealed = String::with_capacity(64);
+    for byte in mac.finalize().into_bytes() {
+        let _ = write!(sealed, "{byte:02x}");
+    }
+    sealed
+}
+
+/// Whether `consent` carries the MAC of its fields under `key`, compared in
+/// constant time.
+fn sealed_under(key: &Key, consent: &ClientLinkConsentV1) -> bool {
+    let Some(given) = hex_bytes(&consent.mac) else {
+        return false;
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(&consent.sealed_fields());
+    mac.verify_slice(&given).is_ok()
+}
+
+fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect()
 }
 
 /// Why the prompt gave no consent.
@@ -572,42 +896,50 @@ fn refused(error: PresenceError) -> BackendDispatchError {
     }
 }
 
-/// Every consent, after forgetting those of removed profiles: what every
-/// reader of consents reads.
-async fn consents(state: &ServiceState) -> Result<Vec<ClientLinkConsentV1>, BackendDispatchError> {
-    forget_removed_profiles(&state.store, &state.home)
-        .await
-        .map_err(|error| WIRE.store_error(error))?;
-    state
+/// Every consent, after forgetting those of removed profiles, which takes a
+/// change, with the key to check them under: what every reader of consents
+/// reads.
+async fn consents(
+    state: &ServiceState,
+) -> Result<(Vec<ClientLinkConsentV1>, Option<Key>), BackendDispatchError> {
+    let key = read_key(&state.consent_keys).await.ok().flatten();
+    let rows = state
         .store
         .client_link_consents()
         .await
-        .map_err(|error| WIRE.store_error(error))
-}
-
-/// Forgets the consents of profiles the catalog no longer has, whenever
-/// consents are read, given or withdrawn. A profile added again under the
-/// same ID then starts without one, and the consents stay within the
-/// catalog's bound on profiles.
-async fn forget_removed_profiles(
-    store: &SqliteDomainStore,
-    home: &Path,
-) -> Result<(), dure_app::DomainStoreErrorV1> {
-    let Ok(catalog) = read_catalog(home) else {
-        return Ok(());
+        .map_err(|error| WIRE.store_error(error))?;
+    let Ok(catalog) = read_catalog(&state.home) else {
+        return Ok((rows, key));
     };
-    for consent in store.client_link_consents().await? {
-        if !catalog
+    let removed = |consent: &ClientLinkConsentV1| {
+        !catalog
             .profiles
             .iter()
             .any(|profile| profile.id == consent.profile_id)
-        {
-            store
-                .remove_client_link_consent(&consent.profile_id)
-                .await?;
-        }
+    };
+    if key.is_none() || !rows.iter().any(removed) {
+        return Ok((rows, key));
     }
-    Ok(())
+    let change = change_consents(&state.store, &state.home, &state.consent_keys, |_| {})
+        .await
+        .map_err(|error| error.into_error(&state.consent_keys))?;
+    state.client_links.consents_changed();
+    Ok((change.consents, Some(change.key)))
+}
+
+/// The consents that hold now, read without changing anything: what the
+/// links read. A removed profile's consent doesn't hold, so it needs no
+/// forgetting here.
+pub(crate) async fn holding_consents(state: &ServiceState) -> Vec<ClientLinkConsentV1> {
+    let Ok(Some(key)) = read_key(&state.consent_keys).await else {
+        return Vec::new();
+    };
+    let Ok(rows) = state.store.client_link_consents().await else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter(|consent| honours(state, Some(&key), consent))
+        .collect()
 }
 
 /// Where an SSH profile points now and the digest of the host-key material
@@ -622,27 +954,49 @@ fn profile_now(
     };
     let selected = selected_profile(&state.home, &RuntimeConfig::default(), Some(profile_id))
         .map_err(unavailable)?;
+    pointed(&selected).ok_or_else(|| {
+        BackendDispatchError::terminal("client_link_profile_not_remote")
+            .with_message("consent is for a remote backend reached over SSH")
+    })
+}
+
+/// Where a selected SSH profile points (the host, port and user, the
+/// backend's endpoint there and the backend it expects), and the digest of
+/// the host-key material it pins; `None` for a profile that isn't SSH.
+fn pointed(
+    selected: &dure_backend_client::SelectedProfile,
+) -> Option<(ClientLinkDestinationV1, String)> {
     let (
         ProfileTransport::Ssh {
-            host, port, user, ..
+            host,
+            port,
+            user,
+            endpoint,
+            ..
         },
         Some(references),
     ) = (&selected.profile.transport, &selected.ssh_references)
     else {
-        return Err(
-            BackendDispatchError::terminal("client_link_profile_not_remote")
-                .with_message("consent is for a remote backend reached over SSH"),
-        );
+        return None;
+    };
+    let endpoint = match endpoint {
+        dure_backend_client::ProfileEndpoint::Tcp { host, port } => format!("tcp {host}:{port}"),
+        dure_backend_client::ProfileEndpoint::UnixSocket { path } => {
+            format!("unix {}", path.display())
+        }
+        dure_backend_client::ProfileEndpoint::WindowsNamedPipe { name } => format!("pipe {name}"),
     };
     let mut pin = String::with_capacity(64);
     for byte in references.known_hosts_file.digest {
         let _ = write!(pin, "{byte:02x}");
     }
-    Ok((
+    Some((
         ClientLinkDestinationV1 {
             host: host.clone(),
             port: *port,
             user: user.clone(),
+            endpoint,
+            backend_id: selected.profile.expected.backend_id.clone(),
         },
         pin,
     ))
@@ -659,6 +1013,46 @@ mod tests {
             host: "build.example.test".into(),
             port: 2222,
             user: "runner".into(),
+            endpoint: "tcp 127.0.0.1:4681".into(),
+            backend_id: "backend-1".into(),
+        }
+    }
+
+    /// A seal verifies under its own key only, and only for the fields it
+    /// was made over.
+    #[test]
+    fn a_seal_holds_under_its_key_for_its_fields() {
+        let consent = ClientLinkConsentV1 {
+            schema_version: 1,
+            consent_id: "0".repeat(32),
+            profile_id: "build-box".into(),
+            destination: destination(),
+            host_key_pin: "a".repeat(64),
+            scope: ClientLinkScopeV1::Introduced,
+            granted_via: ClientLinkGrantedViaV1::Presence,
+            granted_at_ms: 1,
+            mac: String::new(),
+        };
+        let key = [7_u8; 32];
+        let sealed = ClientLinkConsentV1 {
+            mac: seal(&key, &consent),
+            ..consent.clone()
+        };
+        sealed.validate().unwrap();
+        assert!(sealed_under(&key, &sealed));
+        assert!(!sealed_under(&[8_u8; 32], &sealed));
+        assert!(!sealed_under(&key, &consent));
+        let widened = ClientLinkConsentV1 {
+            scope: ClientLinkScopeV1::Any,
+            ..sealed.clone()
+        };
+        assert!(!sealed_under(&key, &widened));
+        for broken in ["zz".repeat(32), "0".repeat(63), sealed.mac[..62].to_owned()] {
+            let broken = ClientLinkConsentV1 {
+                mac: broken,
+                ..sealed.clone()
+            };
+            assert!(!sealed_under(&key, &broken));
         }
     }
 
@@ -745,6 +1139,7 @@ mod tests {
             host: "h".repeat(253),
             port: 65_535,
             user: "u".repeat(64),
+            ..destination()
         };
         assert!(dure_backend_client::valid_ssh_host(&longest.host));
         assert!(dure_backend_client::valid_ssh_user(&longest.user));

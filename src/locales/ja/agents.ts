@@ -132,7 +132,7 @@ export const agents: Record<string, string> = {
 	"agents.remove.confirmationUpdated": "削除対象の情報が変わりました。更新された対象を確認し、もう一度削除を選んでください。",
 	"agents.remove.worktreeAlreadyAbsent": "ワークツリーはすでに存在しません。選択したエージェントとセッションのみ削除します。",
 	"agents.add.installationGuide": "インストールガイド",
-	"agents.add.installationGuideHint": "このコマンドをコピーしてローカルのターミナルで実行し、ここで再試行してください。同じリクエストを維持するには、このダイアログを開いたままにしてください。",
+	"agents.add.installationGuideHint": "「インストール」を押すと、このコマンドがターミナル pane で実行され、このダイアログは閉じます。同じリクエストを維持するには、コマンドをコピーしてローカルのターミナルで実行し、ここで再試行してください。",
 	"agents.account.switchInProgress": "アカウントを切り替え中…",
 	"agents.chat.draftMovePending": "{name} の下書きの移動を確認中です。",
 	"agents.chat.draftMoveCheck": "移動を確認",

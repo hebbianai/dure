@@ -7,8 +7,8 @@ use serde_json::Value;
 use dure_app::{ProviderIdV1, ProviderPermissionModeV1, shell_words};
 use dure_provider_adapter::{
     NativeProviderConversationReference, native_provider_accepts_input_while_working,
-    native_provider_launch_plan, native_provider_permission_arguments,
-    reviewed_native_provider_ids,
+    native_provider_launch_features, native_provider_launch_plan,
+    native_provider_permission_arguments, reviewed_native_provider_ids,
 };
 
 /// One generated file under `src/contracts/generated` and its content.
@@ -29,6 +29,10 @@ const PROJECTIONS: &[Projection] = &[
     Projection {
         file: "providerDefaultLaunchArguments.json",
         value: default_launch_arguments,
+    },
+    Projection {
+        file: "providerLaunchFeatures.json",
+        value: launch_features,
     },
 ];
 
@@ -92,6 +96,17 @@ fn default_launch_arguments() -> Value {
         })
         .collect::<BTreeMap<_, _>>();
     serde_json::to_value(providers).expect("serialize default launch arguments")
+}
+
+/// The launch features each provider offers, for the providers that offer any.
+fn launch_features() -> Value {
+    let providers = reviewed_providers()
+        .filter_map(|(id, provider)| {
+            let features = native_provider_launch_features(&provider).collect::<Vec<_>>();
+            (!features.is_empty()).then_some((id, features))
+        })
+        .collect::<BTreeMap<_, _>>();
+    serde_json::to_value(providers).expect("serialize launch features")
 }
 
 /// The providers whose prompt takes typed input while a turn runs, and the

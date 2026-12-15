@@ -379,9 +379,7 @@ async fn workflow_graph_agent_waits_for_exact_report_and_resumes_without_launchi
                 expected_revision: 0,
                 defaults: BTreeMap::from([(
                     ProviderIdV1::new("codex").unwrap(),
-                    ProviderLaunchDefaultV1 {
-                        permission_mode: ProviderLaunchPermissionModeV1::BypassApprovals,
-                    },
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::BypassApprovals),
                 )]),
             },
             1,

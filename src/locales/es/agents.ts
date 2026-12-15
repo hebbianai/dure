@@ -131,7 +131,7 @@ export const agents: Record<string, string> = {
 	"agents.remove.confirmationUpdated": "Los detalles de eliminación cambiaron. Revisa el destino actualizado y vuelve a elegir Eliminar.",
 	"agents.remove.worktreeAlreadyAbsent": "El árbol de trabajo ya no existe. Solo se eliminarán el agente seleccionado y su sesión.",
 	"agents.add.installationGuide": "Guía de instalación",
-	"agents.add.installationGuideHint": "Copia y ejecuta este comando en una terminal local y vuelve a intentarlo aquí. Mantén este diálogo abierto para conservar la misma solicitud.",
+	"agents.add.installationGuideHint": "Instalar ejecuta este comando en un pane de terminal y cierra este diálogo. Para conservar esta solicitud, copia el comando, ejecútalo en una terminal local y vuelve a intentarlo aquí.",
 	"agents.account.switchInProgress": "Cambiando de cuenta…",
 	"agents.chat.draftMovePending": "El traslado del borrador de {name} está pendiente.",
 	"agents.chat.draftMoveCheck": "Comprobar traslado",

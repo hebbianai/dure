@@ -587,9 +587,56 @@ fn bounded_command_rejects_output_pressure_and_stall() {
     assert!(missing.observed.request_bytes.lock().unwrap().is_empty());
 }
 
+/// The keys pinned for a host under the name `HostKeyAlias` gives them,
+/// written as a profile's own owner-only known_hosts file.
+fn pinned_under(directory: &std::path::Path, name: &str, key: &str) -> std::path::PathBuf {
+    let path = directory.join("known_hosts");
+    std::fs::write(&path, format!("{name} {key}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    path
+}
+
+#[test]
+fn keys_pinned_under_another_address_of_the_host_admit_it_by_that_name() {
+    // A profile saved at 192.0.2.1:2222 dials the address its alias leads to
+    // now (here the loopback server) and finds its pins under the saved name.
+    let fixture = start(Behaviour::BoundedCommand);
+    let directory = tempfile::tempdir().unwrap();
+    let known_hosts = pinned_under(
+        directory.path(),
+        "[192.0.2.1]:2222",
+        &fixture.host_public_key,
+    );
+    let trust = HostKeyPolicy::from_known_hosts_entry("[192.0.2.1]:2222", &known_hosts).unwrap();
+    let mut config = config_trusting(&fixture, trust);
+    config.command = "read-only-preflight".to_string();
+    let output = execute_bounded_over_ssh(config, Duration::from_secs(2)).unwrap();
+    assert_eq!(output.exit_status, 0);
+
+    // A server with another key at that address is refused before it runs anything.
+    let stranger = start(Behaviour::BoundedCommand);
+    let trust = HostKeyPolicy::from_known_hosts_entry("[192.0.2.1]:2222", &known_hosts).unwrap();
+    let mut config = config_trusting(&stranger, trust);
+    config.command = "read-only-preflight".to_string();
+    let error = execute_bounded_over_ssh(config, Duration::from_secs(2)).unwrap_err();
+    assert_eq!(error.code(), "hmux_ssh_host_key_rejected");
+    assert!(stranger.observed.exec_command.lock().unwrap().is_none());
+
+    // The dialled address itself names no key in that file.
+    let error =
+        HostKeyPolicy::from_known_hosts_file("127.0.0.1", fixture.port, &known_hosts).unwrap_err();
+    assert_eq!(error.code(), "hmux_ssh_host_trust_unavailable");
+}
+
 struct Fixture {
     port: u16,
     host_fingerprint: String,
+    /// The host key as a known_hosts line writes it, without a name.
+    host_public_key: String,
     client_key: String,
     observed: Observed,
 }
@@ -600,11 +647,26 @@ fn start(behaviour: Behaviour) -> Fixture {
 }
 
 fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
+    let connections = if matches!(behaviour, Behaviour::CatalogWithShippedSessionFacts) {
+        2
+    } else {
+        1
+    };
+    serve(behaviour, delays, connections)
+}
+
+/// Serves `connections` connections, each until its client hangs up, at the
+/// same time as a real sshd would.
+fn serve(behaviour: Behaviour, delays: GatewayDelays, connections: usize) -> Fixture {
     let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
     let host_fingerprint = host_key
         .public_key()
         .fingerprint(HashAlg::Sha256)
         .to_string();
+    let host_public_key = host_key
+        .public_key()
+        .to_openssh()
+        .expect("host key encodes");
     let client_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("client key");
     let client_pem = client_key
         .to_openssh(ssh_key::LineEnding::LF)
@@ -650,13 +712,8 @@ fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
                     observed: server_observed,
                     delays,
                 };
-                let connection_count =
-                    if matches!(behaviour, Behaviour::CatalogWithShippedSessionFacts) {
-                        2
-                    } else {
-                        1
-                    };
-                for _ in 0..connection_count {
+                let mut sessions = tokio::task::JoinSet::new();
+                for _ in 0..connections {
                     let (stream, _peer) = listener.accept().await.expect("expected connection");
                     let session =
                         russh::server::run_stream(config.clone(), stream, server.new_client(None))
@@ -664,8 +721,11 @@ fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
                             .expect("server session");
                     // Runs until the client hangs up, which is what keeps the
                     // channel alive for the duration of the test.
-                    let _ = session.await;
+                    sessions.spawn(async move {
+                        let _ = session.await;
+                    });
                 }
+                while sessions.join_next().await.is_some() {}
             });
         })
         .expect("server thread");
@@ -673,12 +733,17 @@ fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
     Fixture {
         port: port.recv().expect("the server reports its port"),
         host_fingerprint,
+        host_public_key,
         client_key: client_pem,
         observed,
     }
 }
 
 fn config_for(fixture: &Fixture, pinned: &str) -> SshExecConfig {
+    config_trusting(fixture, HostKeyPolicy::pinned([pinned.to_string()]))
+}
+
+fn config_trusting(fixture: &Fixture, trust: HostKeyPolicy) -> SshExecConfig {
     let mut config = SshExecConfig::new(
         SshEndpoint {
             host: "127.0.0.1".to_string(),
@@ -689,7 +754,7 @@ fn config_for(fixture: &Fixture, pinned: &str) -> SshExecConfig {
             openssh_pem: fixture.client_key.clone(),
             passphrase: None,
         },
-        HostKeyPolicy::pinned([pinned.to_string()]),
+        trust,
     );
     config.connect_timeout = Duration::from_secs(20);
     config
@@ -763,6 +828,29 @@ fn channels_to_the_same_box_share_one_connection() {
         .expect("not a clean close");
     assert_eq!(decoded.frame(), &frame);
     assert_eq!(fixture.observed.connections.load(Ordering::Acquire), 1);
+}
+
+/// A pooled connection is reused only for the key it authenticated with: a
+/// second key to the same user on the same box opens its own connection.
+#[test]
+fn a_second_key_to_the_same_user_and_box_gets_its_own_connection() {
+    let fixture = serve(Behaviour::Echo, GatewayDelays::default(), 2);
+    let config = config_for(&fixture, &fixture.host_fingerprint);
+    let other_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("other key");
+    let mut other = config.clone();
+    other.authentication = SshAuthentication::PrivateKey {
+        openssh_pem: other_key
+            .to_openssh(ssh_key::LineEnding::LF)
+            .expect("other key encodes")
+            .to_string(),
+        passphrase: None,
+    };
+
+    let _first = SshExecDialer::open_halves(config.clone()).expect("first key's channel");
+    let _again = SshExecDialer::open_halves(config).expect("first key's second channel");
+    assert_eq!(fixture.observed.connections.load(Ordering::Acquire), 1);
+    let _second = SshExecDialer::open_halves(other).expect("second key's channel");
+    assert_eq!(fixture.observed.connections.load(Ordering::Acquire), 2);
 }
 
 #[test]

@@ -50,6 +50,40 @@ const SUPPORTED_TARGETS = new Set([
 const REPOSITORY_ROOT = fs.realpathSync(
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
 );
+// Only a Mac with Apple silicon builds a proof: the pinned Zig and the reviewed
+// rust-objcopy are macOS ARM64 executables. Another host uses what a workflow
+// prepared on a hosted Mac, where one does (#1916), keyed by platform and arch.
+const LINUX_SUPPLY =
+  "On Linux, a package takes its Hmux programs from the supply that the Linux desktop packages workflow prepares: download a run's linux-packages-<run>-supply artifact, check out the commit its receipt.json names and run DURE_LINUX_SUPPLY_DIR=<unpacked folder> pnpm app:linux:build.";
+const PREPARED_ELSEWHERE = {
+  "win32 x64":
+    "On Windows, use the proof and checkout helpers that the Windows desktop installer workflow prepares: download a run's windows-desktop-supply-<run> artifact, unpack ghostty-proof.tar.gz and checkout-helper.tar.gz into two folders, and set HMUX_GHOSTTY_VT_PROOF_PREFIX and DURE_CHECKOUT_HELPER_ARTIFACT_ROOT to them.",
+  "linux x64": LINUX_SUPPLY,
+  "linux arm64": LINUX_SUPPLY,
+};
+const NOTHING_PREPARED =
+  "Nothing prepared elsewhere stands in for it on this host yet: build on a Mac with Apple silicon, or say in your pull request which native checks you could not run.";
+const SETUP_GUIDE = 'See "Without a Mac with Apple silicon" in CONTRIBUTING.md.';
+const PLATFORM_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
+const ARCH_NAMES = { arm64: "arm64", x64: "x86_64" };
+
+export function buildsGhosttyProof({ platform, arch }) {
+  return platform === "darwin" && arch === "arm64";
+}
+
+function withPreparedElsewhere(reason, { platform, arch }) {
+  if (buildsGhosttyProof({ platform, arch })) return reason;
+  return [reason, PREPARED_ELSEWHERE[`${platform} ${arch}`] ?? NOTHING_PREPARED, SETUP_GUIDE].join("\n");
+}
+
+/** Why this host cannot build `subject`, and what it uses instead. */
+export function builtOnlyOnAppleSilicon({ subject, platform, arch }) {
+  const host = `${PLATFORM_NAMES[platform] ?? platform} ${ARCH_NAMES[arch] ?? arch}`;
+  return withPreparedElsewhere(
+    `Only a Mac with Apple silicon builds ${subject}, and this host is ${host}.`,
+    { platform, arch },
+  );
+}
 
 function sha256File(file) {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
@@ -398,14 +432,23 @@ export function ensureGhosttyVtProof({
   target,
 }) {
   if (!SUPPORTED_TARGETS.has(target)) {
-    throw new Error(`unsupported Hmux Host target ${target}`);
+    throw new Error(
+      withPreparedElsewhere(
+        `unsupported Hmux Host target ${target}: Ghostty VT proofs exist for ${[...SUPPORTED_TARGETS].join(", ")}.`,
+        { platform, arch },
+      ),
+    );
   }
   const cacheRoot = defaultCacheRoot(environment, platform);
   const cached = cachedArtifact(cacheRoot, target);
   if (cached) return cached;
-  if (platform !== "darwin" || arch !== "arm64") {
+  if (!buildsGhosttyProof({ platform, arch })) {
     throw new Error(
-      "automatic Ghostty VT preparation currently requires the macOS ARM64 build host",
+      builtOnlyOnAppleSilicon({
+        subject: `the Ghostty VT proof for ${target}`,
+        platform,
+        arch,
+      }),
     );
   }
   const inputs = prepareInputs(

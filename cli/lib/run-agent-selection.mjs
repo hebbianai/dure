@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { agentDisplayName, agentMayRunOn, agentSelector, matchingAgents } from "./client-registry.mjs";
+import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -180,9 +181,11 @@ export function liveAgentsInCallerProject({ backend, requestBackend, environment
   };
 }
 
-/** A runtime label for choosing between candidates, not proof of liveness. */
+/** A runtime label for choosing between candidates, not proof of liveness.
+ * A runtime that hibernated reads `dormant`, as dure runtime get says. */
 export function runtimeStateLabel(observation) {
   if (!observation?.state) return "unavailable";
+  if (agentRuntimeWakeTarget(observation)) return "dormant";
   return ["closed", "transitioning"].includes(observation.state) && typeof observation.stage === "string"
     ? `${observation.state}:${observation.stage}` : observation.state;
 }

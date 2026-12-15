@@ -26,9 +26,6 @@
  */
 export const MENU_GAP = 8;
 
-/** The card's width in the spec, fixed rather than the row's. */
-export const MENU_WIDTH = 262;
-
 /**
  * How far the card is held off either edge.
  *
@@ -42,6 +39,16 @@ export const MENU_INSET = 12;
 export interface MenuAnchor {
   readonly top: number;
   readonly left: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * The card as laid out. Its width is the spec's 262 at the standard Text
+ * Sizes and grows at the accessibility ones (`sessionRowMenu.css`), so it is
+ * measured rather than assumed.
+ */
+export interface MenuSize {
   readonly width: number;
   readonly height: number;
 }
@@ -62,7 +69,7 @@ export interface MenuPlacement {
 }
 
 /**
- * Place a card of `menuHeight` against `anchor`.
+ * Place a card of `menu`'s size against `anchor`.
  *
  * Below the row by default, above it when below would run past the safe area,
  * and — when the row is tall enough that neither side holds the card — on
@@ -70,23 +77,23 @@ export interface MenuPlacement {
  */
 export function placeRowMenu(
   anchor: MenuAnchor,
-  menuHeight: number,
+  menu: MenuSize,
   viewport: MenuViewport,
 ): MenuPlacement {
   const floor = viewport.height - viewport.safeBottom;
   const under = anchor.top + anchor.height + MENU_GAP;
-  const over = anchor.top - MENU_GAP - menuHeight;
+  const over = anchor.top - MENU_GAP - menu.height;
   const roomUnder = floor - under;
   const roomOver = anchor.top - MENU_GAP - viewport.safeTop;
   // Below unless the card overruns the floor and there is more room over the
   // row than under it — one that fits above but not below is already on the
   // roomier side. A tie goes below, which is where the spec draws it.
-  const above = menuHeight > roomUnder && roomOver > roomUnder;
+  const above = menu.height > roomUnder && roomOver > roomUnder;
   return {
-    top: clamp(above ? over : under, viewport.safeTop, floor - menuHeight),
-    // The card keeps the spec's width, so how far right it may start is set by
-    // that width and not by how wide the row happens to be.
-    left: clamp(anchor.left, MENU_INSET, viewport.width - MENU_WIDTH - MENU_INSET),
+    top: clamp(above ? over : under, viewport.safeTop, floor - menu.height),
+    // How far right the card may start is set by its own width, not by how
+    // wide the row happens to be.
+    left: clamp(anchor.left, MENU_INSET, viewport.width - menu.width - MENU_INSET),
     above,
   };
 }

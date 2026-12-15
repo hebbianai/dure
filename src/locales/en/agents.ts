@@ -131,7 +131,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.remove.confirmationUpdated": "Removal details changed. Review the updated target and choose Remove again.",
 	"agents.remove.worktreeAlreadyAbsent": "The worktree is already absent. Only the selected agent and its session will be removed.",
 	"agents.add.installationGuide": "Installation guide",
-	"agents.add.installationGuideHint": "Copy and run this command in a local terminal, then retry here. Keep this dialog open to retain the same request.",
+	"agents.add.installationGuideHint": "Install runs this command in a terminal pane and closes this dialog. To keep this request, copy the command, run it in a local terminal, then retry here.",
 	"agents.account.switchInProgress": "Switching account…",
 	"agents.chat.draftMovePending": "Draft move pending for {name}.",
 	"agents.chat.draftMoveCheck": "Check move",

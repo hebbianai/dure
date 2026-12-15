@@ -2,6 +2,7 @@ import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
 	dureBackendCapabilityMissing,
+	dureBackendReplaced,
 	dureBackendUnreachable,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
@@ -11,12 +12,14 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 /** What a backend says about its release: `reported` with its version,
  * `unreported` when it answers but predates the report, `unreachable` when
- * the app got no answer from it, `unknown` when its answer could not be
- * read. */
+ * the app got no answer from it, `replaced` when another generation of it
+ * runs there now and the profile must be pinned again, `unknown` when its
+ * answer could not be read. */
 export type DureBackendReleaseObservation =
 	| { readonly state: "reported"; readonly version: string }
 	| { readonly state: "unreported" }
 	| { readonly state: "unreachable" }
+	| { readonly state: "replaced" }
 	| { readonly state: "unknown" };
 
 const BACKEND_RELEASE_CAPABILITY = "backend.release.v1";
@@ -28,6 +31,9 @@ const UNKNOWN: DureBackendReleaseObservation = Object.freeze({
 const UNREACHABLE: DureBackendReleaseObservation = Object.freeze({
 	state: "unreachable",
 });
+const REPLACED: DureBackendReleaseObservation = Object.freeze({
+	state: "replaced",
+});
 
 function releaseVersion(result: Record<string, unknown>): string | undefined {
 	return Object.keys(result).length === 2 &&
@@ -37,11 +43,13 @@ function releaseVersion(result: Record<string, unknown>): string | undefined {
 		: undefined;
 }
 
-/** A request that failed: unreachable, or answered in a way not read here. */
+/** A request that failed: unreachable, replaced, or answered in a way not
+ * read here. */
 export function failedReleaseObservation(
 	error: unknown,
 ): DureBackendReleaseObservation {
-	return dureBackendUnreachable(error) ? UNREACHABLE : UNKNOWN;
+	if (dureBackendUnreachable(error)) return UNREACHABLE;
+	return dureBackendReplaced(error) ? REPLACED : UNKNOWN;
 }
 
 /** Asks the backend at `authority` once; never throws.

@@ -54,7 +54,6 @@ describe("AgentPanelWindowActions", () => {
 			<AgentPanelWindowActions
 				agent={agent()}
 				project={{ ...project, isRepo: false }}
-				showDiff
 			/>,
 		);
 		expect(screen.queryAllByRole("button")).toHaveLength(0);
@@ -66,7 +65,6 @@ describe("AgentPanelWindowActions", () => {
 			<AgentPanelWindowActions
 				agent={agent()}
 				project={{ ...project, isRepo: false }}
-				showDiff
 			/>,
 		);
 		expect(screen.queryAllByRole("button")).toHaveLength(0);
@@ -91,7 +89,7 @@ describe("AgentPanelWindowActions", () => {
 		(status) => {
 			mocks.gitAvailability.mockReturnValue({ state: { status } });
 			render(
-				<AgentPanelWindowActions agent={agent()} project={project} showDiff />,
+				<AgentPanelWindowActions agent={agent()} project={project} />,
 			);
 			expect(screen.queryAllByRole("button")).toHaveLength(0);
 		},
@@ -99,7 +97,7 @@ describe("AgentPanelWindowActions", () => {
 
 	it("hides controls on a Git read failure and restores them after a successful observation", () => {
 		render(
-			<AgentPanelWindowActions agent={agent()} project={project} showDiff />,
+			<AgentPanelWindowActions agent={agent()} project={project} />,
 		);
 		act(() =>
 			useStore
@@ -133,7 +131,7 @@ describe("AgentPanelWindowActions", () => {
 			untracked: 0,
 		});
 		render(
-			<AgentPanelWindowActions agent={agent()} project={project} showDiff />,
+			<AgentPanelWindowActions agent={agent()} project={project} />,
 		);
 		expect(screen.queryAllByRole("button")).toHaveLength(0);
 	});
@@ -143,18 +141,17 @@ describe("AgentPanelWindowActions", () => {
 			<AgentPanelWindowActions
 				agent={agent()}
 				project={{ ...project, kind: "ssh", sshHostId: "remote-1" }}
-				showDiff={false}
 			/>,
 		);
 		expect(mocks.gitAvailability).toHaveBeenCalledWith("remote-1", true);
-		fireEvent.click(screen.getByRole("button"));
+		fireEvent.click(screen.getAllByRole("button")[1]);
 		expect(mocks.openSourceControlWindow).toHaveBeenCalledOnce();
 	});
 
 	it("keeps diff and source-control launchers in the secondary toolbar", () => {
 		const target = agent();
 		render(
-			<AgentPanelWindowActions agent={target} project={project} showDiff />,
+			<AgentPanelWindowActions agent={target} project={project} />,
 		);
 
 		const buttons = screen.getAllByRole("button");
@@ -185,7 +182,7 @@ describe("AgentPanelWindowActions", () => {
 		});
 
 		render(
-			<AgentPanelWindowActions agent={agent()} project={project} showDiff />,
+			<AgentPanelWindowActions agent={agent()} project={project} />,
 		);
 
 		const diff = screen.getByRole("button", { name: /C2 W3/ });
@@ -199,7 +196,7 @@ describe("AgentPanelWindowActions", () => {
 		expect(mocks.openSourceControlWindow).toHaveBeenCalledOnce();
 	});
 
-	it("shows SSH worktree counters as an indicator when the diff window is unavailable", () => {
+	it("opens the diff window of an SSH worktree with its counters, like a local one", () => {
 		useDiffBadges.setState({
 			badges: {
 				"agent-1": {
@@ -219,29 +216,27 @@ describe("AgentPanelWindowActions", () => {
 			<AgentPanelWindowActions
 				agent={agent()}
 				project={{ ...project, kind: "ssh", sshHostId: "remote-1" }}
-				showDiff={false}
 			/>,
 		);
 
 		const diff = screen.getByRole("button", { name: /W91/ });
 		expect(diff.textContent).toBe("W91");
-		expect(diff.getAttribute("aria-label")).not.toContain("window");
-		// Not `disabled`: the hover bubble is the only place the counters are
-		// explained, and a disabled control cannot open it.
-		expect(diff.hasAttribute("disabled")).toBe(false);
+		expect(diff.getAttribute("aria-label")).toContain("diff");
 		fireEvent.click(diff);
-		expect(mocks.openAgentDiffWindow).not.toHaveBeenCalled();
+		expect(mocks.openAgentDiffWindow).toHaveBeenCalledWith("agent-1", "UI polish");
 		expect(screen.getByRole("button", { name: /↓59/ }).textContent).toBe("↓59");
 	});
 
-	it("hides the diff launcher on SSH panes that carry no badge", () => {
+	it("offers the diff window on an SSH pane before its first badge arrives", () => {
 		render(
 			<AgentPanelWindowActions
 				agent={agent()}
 				project={{ ...project, kind: "ssh", sshHostId: "remote-1" }}
-				showDiff={false}
 			/>,
 		);
-		expect(screen.getAllByRole("button")).toHaveLength(1);
+		const buttons = screen.getAllByRole("button");
+		expect(buttons).toHaveLength(2);
+		fireEvent.click(buttons[0]);
+		expect(mocks.openAgentDiffWindow).toHaveBeenCalledWith("agent-1", "UI polish");
 	});
 });

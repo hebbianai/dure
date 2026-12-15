@@ -10,10 +10,10 @@
 use dure_app::{
     AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
     AgentInteractionRequestIdV1, AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseStateV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineStore, DomainStoreErrorV1,
+    AgentRuntimeCloseStateV1, AgentTimelineCursorV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineStore, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
@@ -367,6 +367,37 @@ pub(crate) async fn read_tail(
                 && page.binding.runtime == binding.runtime =>
         {
             Some(*page)
+        }
+        _ => None,
+    })
+}
+
+/// The newest finished turn of the binding's conversation, however far back
+/// it is, for a reading whose tail holds none: a long turn since, or one a
+/// resume lost, leaves it behind the tail. `None` when no turn has finished,
+/// or the conversation moved to another runtime.
+pub(crate) async fn completed_turn_behind(
+    store: &SqliteDomainStore,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Option<CompletedTurn>, DomainStoreErrorV1> {
+    let Some(sequence) = latest_turn_completed(store, binding).await? else {
+        return Ok(None);
+    };
+    let read = store
+        .read_agent_timeline(&AgentTimelineReadRequestV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            direction: AgentTimelineReadDirectionV1::Before,
+            cursor: Some(AgentTimelineCursorV1 {
+                epoch: binding.timeline_epoch.clone(),
+                sequence: sequence + 1,
+            }),
+            limit: OUTCOME_TAIL_ROWS,
+        })
+        .await?;
+    Ok(match read {
+        AgentTimelineReadV1::Page { page } if page.binding.runtime == binding.runtime => {
+            completed_turn(&page)
         }
         _ => None,
     })

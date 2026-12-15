@@ -2,9 +2,9 @@ use super::*;
 use dure_app::{AgentProviderSessionLaunchPlanV1, AgentProviderSessionLaunchRequestV1};
 use dure_provider_adapter::cli_channel::agent_command_directory;
 use dure_provider_adapter::{
-    merge_native_provider_launch_settings, native_provider_launch_settings,
-    native_provider_moved_account_settings, native_provider_project_move,
-    native_provider_session_launch_plan,
+    merge_native_provider_launch_settings, native_provider_launch_feature_settings,
+    native_provider_launch_settings, native_provider_moved_account_settings,
+    native_provider_project_move, native_provider_session_launch_plan,
 };
 use dure_provider_profile::claude_settings;
 
@@ -42,9 +42,10 @@ fn native_session_plan(
 }
 
 /// The runtime integration a launch carries, with the provider settings the
-/// launch itself adds (Claude's `ultracode`, or a moved conversation's). They
-/// join the settings document the integration publishes, because Claude reads
-/// one `--settings` per launch and a second one would drop the managed hooks.
+/// launch itself adds (Claude's `ultracode`, a moved conversation's, or the
+/// environment of its launch features). They join the settings document the
+/// integration publishes, because Claude reads one `--settings` per launch
+/// and a second one would drop the managed hooks.
 fn launch_integration(
     source: &dyn ProviderRuntimeIntegrationSource,
     provider_id: &ProviderIdV1,
@@ -180,6 +181,10 @@ impl BundledAgentProvider {
                 native_provider_moved_account_settings(request.provider_id),
             );
         }
+        merge_native_provider_launch_settings(
+            &mut settings,
+            native_provider_launch_feature_settings(request.provider_id, request.launch_features),
+        );
         let integration =
             launch_integration(self.integrations.as_ref(), request.provider_id, settings)?;
         let mut plan = native_session_plan(request, project_directory)?;
@@ -276,20 +281,24 @@ impl AgentProviderImplementation for BundledAgentProvider {
 }
 
 impl NativeAgentProviders {
-    /// The channel integration a native launch carries. Pi, Gemini and Qwen
-    /// Code need theirs, as in the app; OpenClaude's, OpenCode's and Kilo
-    /// Code's only report activity, so their launches proceed without one
-    /// that is missing or no longer matches its publication.
+    /// The channel integration a native launch carries. A provider that
+    /// needs its integration (`managed_hook_integration_required_v1`) stops
+    /// without it, as in the app; the others' only report activity, so their
+    /// launches proceed without one that is missing or no longer matches its
+    /// publication.
     fn native_integration(
         &self,
         provider_id: &ProviderIdV1,
     ) -> Result<Option<ProviderRuntimeIntegrationV1>, ExtensionFailureCodeV1> {
-        match provider_id.as_str() {
-            "pi" | "gemini" | "qwen-code" => self.integrations.integration(provider_id).map(Some),
-            "openclaude" | "opencode" | "kilocode" => {
-                Ok(self.integrations.integration(provider_id).ok())
-            }
-            _ => Ok(None),
+        let provider = provider_id.as_str();
+        if !dure_app::MANAGED_HOOK_PROVIDERS_V1.contains(&provider) {
+            return Ok(None);
+        }
+        let integration = self.integrations.integration(provider_id);
+        if dure_app::managed_hook_integration_required_v1(provider) {
+            integration.map(Some)
+        } else {
+            Ok(integration.ok())
         }
     }
 

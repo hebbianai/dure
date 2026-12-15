@@ -2,7 +2,9 @@
 //! agents (#1799): one row per backend profile, and the pause between the
 //! prompts that ask for them.
 
-use dure_app::{ClientLinkConsentV1, ClientLinkPromptPauseV1, DomainStoreErrorV1};
+use dure_app::{
+    ClientLinkConsentV1, ClientLinkPromptPauseV1, ClientOutboxClientV1, DomainStoreErrorV1,
+};
 
 use crate::SqliteDomainStore;
 use crate::error::{map_sqlx, serialization};
@@ -11,6 +13,14 @@ pub(crate) const CREATE_CONSENTS: &str = r#"
 CREATE TABLE IF NOT EXISTS client_link_consents (
     profile_id TEXT PRIMARY KEY NOT NULL,
     record_json TEXT NOT NULL
+)
+"#;
+
+pub(crate) const CREATE_CLIENT: &str = r#"
+CREATE TABLE IF NOT EXISTS client_link_client (
+    id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+    client_id TEXT NOT NULL,
+    label TEXT NOT NULL
 )
 "#;
 
@@ -23,38 +33,85 @@ CREATE TABLE IF NOT EXISTS client_link_prompt_pause (
 "#;
 
 impl SqliteDomainStore {
-    /// Records `consent` for its profile, replacing any earlier one.
-    pub async fn put_client_link_consent(
+    /// Makes `consents` the whole set, in one transaction: the backend seals
+    /// them all again under a new key whenever one changes.
+    pub async fn replace_client_link_consents(
         &self,
-        consent: &ClientLinkConsentV1,
+        consents: &[ClientLinkConsentV1],
     ) -> Result<(), DomainStoreErrorV1> {
-        consent.validate()?;
-        let record = serde_json::to_string(consent)
-            .map_err(|error| serialization("client link consent", error))?;
-        sqlx::query(
-            "INSERT INTO client_link_consents (profile_id, record_json) VALUES (?1, ?2) \
-            ON CONFLICT (profile_id) DO UPDATE SET record_json = excluded.record_json",
-        )
-        .bind(&consent.profile_id)
-        .bind(record)
-        .execute(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("put_client_link_consent", error))?;
-        Ok(())
+        let mut records = Vec::with_capacity(consents.len());
+        for consent in consents {
+            consent.validate()?;
+            records.push((
+                consent.profile_id.as_str(),
+                serde_json::to_string(consent)
+                    .map_err(|error| serialization("client link consent", error))?,
+            ));
+        }
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx("replace_client_link_consents", error))?;
+        sqlx::query("DELETE FROM client_link_consents")
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx("replace_client_link_consents", error))?;
+        for (profile_id, record) in records {
+            sqlx::query(
+                "INSERT INTO client_link_consents (profile_id, record_json) VALUES (?1, ?2)",
+            )
+            .bind(profile_id)
+            .bind(record)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx("replace_client_link_consents", error))?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(|error| map_sqlx("replace_client_link_consents", error))
     }
 
-    /// Withdraws the consent for `profile_id`; whether there was one.
+    /// Takes out `profile_id`'s row alone, whatever the others hold: a
+    /// withdrawal once the key is retired.
     pub async fn remove_client_link_consent(
         &self,
         profile_id: &str,
-    ) -> Result<bool, DomainStoreErrorV1> {
-        let removed = sqlx::query("DELETE FROM client_link_consents WHERE profile_id = ?1")
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query("DELETE FROM client_link_consents WHERE profile_id = ?1")
             .bind(profile_id)
             .execute(&self.pool)
             .await
-            .map_err(|error| map_sqlx("remove_client_link_consent", error))?
-            .rows_affected();
-        Ok(removed > 0)
+            .map_err(|error| map_sqlx("remove_client_link_consent", error))?;
+        Ok(())
+    }
+
+    /// This computer as the remote backends it links to know it: kept the
+    /// first time it is asked for, as `candidate`, and the same ever after.
+    pub async fn client_link_client(
+        &self,
+        candidate: &ClientOutboxClientV1,
+    ) -> Result<ClientOutboxClientV1, DomainStoreErrorV1> {
+        candidate.validate()?;
+        sqlx::query(
+            "INSERT INTO client_link_client (id, client_id, label) VALUES (1, ?1, ?2) \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&candidate.client_id)
+        .bind(&candidate.label)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("keep_client_link_client", error))?;
+        let (client_id, label) = sqlx::query_as::<_, (String, String)>(
+            "SELECT client_id, label FROM client_link_client WHERE id = 1",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_client", error))?;
+        let kept = ClientOutboxClientV1 { client_id, label };
+        kept.validate()?;
+        Ok(kept)
     }
 
     /// The pause between prompts, once a prompt has been shown.
@@ -106,22 +163,29 @@ impl SqliteDomainStore {
         Ok(replaced == 1)
     }
 
-    /// Every consent, by profile.
+    /// Every consent, by profile. A row this store didn't write, whose
+    /// record doesn't read or names another profile than the one it is kept
+    /// under, is left out, so that one such row never stops the person from
+    /// reading or withdrawing the others.
     pub async fn client_link_consents(
         &self,
     ) -> Result<Vec<ClientLinkConsentV1>, DomainStoreErrorV1> {
-        sqlx::query_scalar::<_, String>(
-            "SELECT record_json FROM client_link_consents ORDER BY profile_id LIMIT 64",
+        let rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT profile_id, record_json FROM client_link_consents ORDER BY profile_id LIMIT 64",
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(|error| map_sqlx("read_client_link_consents", error))?
-        .iter()
-        .map(|record| {
-            serde_json::from_str(record)
-                .map_err(|error| serialization("client link consent", error))
-        })
-        .collect()
+        .map_err(|error| map_sqlx("read_client_link_consents", error))?;
+        let mut consents = Vec::with_capacity(rows.len());
+        for (profile_id, record) in rows {
+            let Ok(consent) = serde_json::from_str::<ClientLinkConsentV1>(&record) else {
+                continue;
+            };
+            if consent.profile_id == profile_id {
+                consents.push(consent);
+            }
+        }
+        Ok(consents)
     }
 }
 
@@ -144,38 +208,84 @@ mod tests {
                 host: "build.example.test".into(),
                 port: 22,
                 user: "runner".into(),
+                endpoint: "tcp 127.0.0.1:4681".into(),
+                backend_id: "backend-1".into(),
             },
             host_key_pin: "a".repeat(64),
             scope,
             granted_via: ClientLinkGrantedViaV1::Terminal,
             granted_at_ms: 1,
+            mac: String::new(),
         }
     }
 
     #[tokio::test]
-    async fn one_consent_per_profile_is_kept_replaced_and_withdrawn() {
+    async fn the_consents_are_replaced_as_a_whole() {
         let root = TempDir::new().unwrap();
         let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
             .await
             .unwrap();
         store
-            .put_client_link_consent(&consent("build-box", ClientLinkScopeV1::Introduced))
-            .await
-            .unwrap();
-        store
-            .put_client_link_consent(&consent("build-box", ClientLinkScopeV1::Any))
-            .await
-            .unwrap();
-        store
-            .put_client_link_consent(&consent("gpu-box", ClientLinkScopeV1::Introduced))
+            .replace_client_link_consents(&[
+                consent("build-box", ClientLinkScopeV1::Any),
+                consent("gpu-box", ClientLinkScopeV1::Introduced),
+            ])
             .await
             .unwrap();
         let consents = store.client_link_consents().await.unwrap();
         assert_eq!(consents.len(), 2);
         assert_eq!(consents[0].scope, ClientLinkScopeV1::Any);
-        assert!(store.remove_client_link_consent("build-box").await.unwrap());
-        assert!(!store.remove_client_link_consent("build-box").await.unwrap());
+        store
+            .replace_client_link_consents(&[consent("gpu-box", ClientLinkScopeV1::Any)])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.client_link_consents().await.unwrap(),
+            vec![consent("gpu-box", ClientLinkScopeV1::Any)]
+        );
+        // A row copied under another profile's key is left out.
+        let copied = serde_json::to_string(&consent("gpu-box", ClientLinkScopeV1::Any)).unwrap();
+        sqlx::query("INSERT INTO client_link_consents (profile_id, record_json) VALUES ('zz', ?1)")
+            .bind(copied)
+            .execute(&store.pool)
+            .await
+            .unwrap();
         assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
+        store.remove_client_link_consent("zz").await.unwrap();
+        assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
+        // So is a row that doesn't read.
+        sqlx::query(
+            "INSERT INTO client_link_consents (profile_id, record_json) VALUES ('yy', 'nonsense')",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
+        store.replace_client_link_consents(&[]).await.unwrap();
+        assert!(store.client_link_consents().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn this_computer_is_kept_once() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let first = ClientOutboxClientV1 {
+            client_id: "a".repeat(32),
+            label: "this computer 3fa2".into(),
+        };
+        let second = ClientOutboxClientV1 {
+            client_id: "b".repeat(32),
+            label: "this computer 0000".into(),
+        };
+        assert_eq!(store.client_link_client(&first).await.unwrap(), first);
+        assert_eq!(store.client_link_client(&second).await.unwrap(), first);
+        let unnamed = ClientOutboxClientV1 {
+            label: String::new(),
+            ..second
+        };
+        assert!(store.client_link_client(&unnamed).await.is_err());
     }
 
     #[tokio::test]
@@ -225,13 +335,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_sixty_eight_gains_consents_and_the_prompt_pause() {
+    async fn schema_sixty_eight_gains_consents_the_prompt_pause_and_this_computer() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
         for statement in [
             "DROP TABLE client_link_consents",
             "DROP TABLE client_link_prompt_pause",
+            "DROP TABLE client_link_client",
             "UPDATE store_metadata SET schema_version = 68",
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
@@ -243,7 +354,7 @@ mod tests {
             CURRENT_STORE_SCHEMA_VERSION
         );
         migrated
-            .put_client_link_consent(&consent("build-box", ClientLinkScopeV1::Any))
+            .replace_client_link_consents(&[consent("build-box", ClientLinkScopeV1::Any)])
             .await
             .unwrap();
         assert!(

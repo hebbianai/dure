@@ -11,8 +11,10 @@ in the repository and commands defined in [package.json](package.json).
 - Keep changes focused on the requested behavior. Read the existing implementation,
   its callers and tests before editing.
 - Work in your own task checkout. Preserve other contributors' uncommitted work
-  and commits. For concurrent work, record the agent, branch, worktree and bounded
-  scope on the related issue before editing shared files.
+  and commits. Agents that maintainers run record the agent, branch, worktree and
+  bounded scope on the related issue before editing shared files. An outside
+  contributor's agent posts no coordination comments on public issues; the person
+  [claims the issue](CONTRIBUTING.md#find-work) themselves.
 - Follow the [branch and PR workflow](CONTRIBUTING.md#branches-and-releases) and
   [merge policy](CONTRIBUTING.md#checks-and-review). Review the complete diff and
   run `git diff --check` before submitting. Never force-push or rewrite `main`.
@@ -36,7 +38,10 @@ in the repository and commands defined in [package.json](package.json).
 - English is canonical product copy. Use the client's existing translation
   system and semantic keys. Desktop copy uses `t()` and all seven locales in
   [src/locales/](src/locales/); mobile changes must update the locales supported
-  by [mobile/src/locales/](mobile/src/locales/). Do not add a parallel fallback.
+  by [mobile/src/locales/](mobile/src/locales/). Copy you cannot translate goes
+  in English through `pnpm i18n:add`, which lists it for maintainers to
+  translate ([Changing UI text](CONTRIBUTING.md#changing-ui-text)). Do not add a
+  parallel fallback.
 - Code and behavioral tests define implementation contracts. Keep plans,
   decisions and handoffs on the related issue rather than adding duplicate
   architecture or task-status catalogs.
