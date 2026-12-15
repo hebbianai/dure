@@ -231,6 +231,18 @@ export interface SignedOutSwitch {
 	stoppedAttentionId?: string;
 }
 
+/** A native terminal Agent whose model's quota group ran out (#1925), which
+ * nothing continues by itself: the Host's error episode (`terminalEpoch`,
+ * `attentionId`) the account's usage reading made a limit, and when the group
+ * runs again (Unix ms). The backend lists it until then, or until the
+ * episode ends. Shown, never acted on. */
+export interface RecoveryLimitReached {
+	agentId: string;
+	terminalEpoch: string;
+	attentionId: string;
+	resetsAtMs: number;
+}
+
 /** Why recovery keeps an Agent on its own account: a person pinned it
  * there, its registered account is not on the recovery list, or every other
  * allowed account belongs to another organization. */
@@ -256,6 +268,10 @@ export interface RecoveryWaits {
 	 * pinned ones, and those on an account not on the recovery list. Absent
 	 * from a backend that predates it, where only a pin keeps an Agent. */
 	kept?: string[];
+	/** Every terminal Agent a quota group's limit stopped that nothing
+	 * continues by itself, until the group runs again. Absent or empty from
+	 * a backend that predates the list. */
+	limitsReached?: RecoveryLimitReached[];
 }
 
 /** The organization a provider reports for a login (Claude's organization,
@@ -444,6 +460,33 @@ export function parseSignedOutSwitches(
 		});
 	}
 	return switches;
+}
+
+/** A backend's `limitsReached`: empty when a backend that predates the list
+ * omits it, `undefined` when it is not a list. An entry without its shape is
+ * left out on its own, and fields a newer backend adds are ignored. */
+export function parseRecoveryLimitsReached(
+	value: unknown,
+): RecoveryLimitReached[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	return value.flatMap((entry) => {
+		const limit = asRecord(entry);
+		return limit &&
+			isDureDomainIdV1(limit.agentId) &&
+			nonEmptyString(limit.terminalEpoch) &&
+			nonEmptyString(limit.attentionId) &&
+			nonNegativeInteger(limit.resetsAtMs)
+			? [
+					{
+						agentId: limit.agentId,
+						terminalEpoch: limit.terminalEpoch,
+						attentionId: limit.attentionId,
+						resetsAtMs: limit.resetsAtMs,
+					},
+				]
+			: [];
+	});
 }
 
 function optionalNonEmptyString(value: unknown): boolean {

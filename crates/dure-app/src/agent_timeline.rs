@@ -389,20 +389,11 @@ pub use conversation_summary::{
     AgentConversationSummaryV1,
 };
 
-/// The provider evidence kind a runtime records in a failed turn, before its
-/// failure, with `{"error": <provider error class> | null, "status": <HTTP
-/// status> | null}`: the provider's own class for the failure and the HTTP
-/// status of the request that failed, plus `"requiredRuntimeVersion"` when
-/// the provider refused the model for the runtime Dure pinned, naming the
-/// version it needs. The provider's words follow as the
-/// turn's [`AGENT_PROVIDER_ERROR_CODE_V1`] error row, which every reader
-/// shows as is; a reader that knows this kind leads with its own sentence for
-/// the cause and shows those words beneath it.
-pub const AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1: &str = "turn_failure_cause";
-
-/// The error row code for what the provider itself said about a failure, in
-/// its own words.
-pub const AGENT_PROVIDER_ERROR_CODE_V1: &str = "provider_assistant_error";
+mod turn_failure_cause;
+pub use turn_failure_cause::{
+    AGENT_PROVIDER_ERROR_CODE_V1, AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1,
+    AgentTurnFailureCauseV1,
+};
 
 /// Why a turn ended in `TurnFailed`. Every provider bridge writes it as the
 /// lifecycle `detail` token, so every consumer parses one closed vocabulary

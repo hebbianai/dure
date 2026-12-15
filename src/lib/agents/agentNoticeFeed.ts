@@ -28,6 +28,7 @@ import {
 	subscribeDureAgentNotices,
 } from "@/lib/ipc/dureAgentNotices";
 import {
+	agentNoticeAdmit,
 	agentNoticeReceipt,
 	relayAgentNotice,
 	shownServerName,
@@ -110,6 +111,7 @@ export async function noticeServerName(
 }
 
 interface ShowNoticeDependencies {
+	admit: typeof agentNoticeAdmit;
 	notify: typeof notifyAgentEvent;
 	answer: typeof agentNoticeReceipt;
 	relay: typeof relayAgentNotice;
@@ -118,6 +120,7 @@ interface ShowNoticeDependencies {
 }
 
 const defaultDependencies: ShowNoticeDependencies = {
+	admit: agentNoticeAdmit,
 	notify: notifyAgentEvent,
 	answer: agentNoticeReceipt,
 	relay: relayAgentNotice,
@@ -190,14 +193,41 @@ async function relayToPhones(
 	}
 }
 
+/** The sender the app's own admission charges a server's notices to: one
+ * budget for each backend other than this computer's. */
+function serverNoticeSender(profileId: string): string {
+	return `server:${profileId}`;
+}
+
 /** Shows one notice of the backend `profileId`, tells that backend what the
  * desktop did with it under the subscriber its feed named, and hands a
- * server agent's notice to this computer's phones meanwhile. */
+ * server agent's notice to this computer's phones meanwhile.
+ *
+ * A backend other than this computer's own is checked with the app's own
+ * rules and budget first (`agent_notice_admit`): the shared text rules, and
+ * one sender's budget for the whole server. One it refuses is not shown or
+ * handed on, and is answered as rate-limited. */
 export async function showBackendNotice(
 	profileId: string,
 	notice: DureAgentNoticeV1,
 	dependencies: ShowNoticeDependencies = defaultDependencies,
 ): Promise<void> {
+	if (profileId !== LOCAL_PROFILE) {
+		const admission = await dependencies
+			.admit(serverNoticeSender(profileId), notice.text)
+			.catch(() => null);
+		if (admission?.outcome !== "admitted") {
+			await dependencies
+				.answer(profileId, {
+					notice: notice.id,
+					subscriber: notice.subscriber,
+					status: "not_sent",
+					reason: "rate_limited",
+				})
+				.catch(() => {});
+			return;
+		}
+	}
 	const server =
 		profileId === LOCAL_PROFILE
 			? null

@@ -4,6 +4,7 @@ import {
 	serializeWorkViewState,
 	WORK_VIEW_DEFAULT,
 	withFoldOpen,
+	withManagerRowOpen,
 	withoutColumn,
 	withPinMoved,
 	workColumnActions,
@@ -19,6 +20,7 @@ describe("workViewState", () => {
 			depth: "all" as const,
 			grouping: "none" as const,
 			openFolds: ["results-today", "ended:project:p-app"],
+			managerRowsOpen: { "lead-app": false, "shell:space-1:pane": true },
 			managedOpen: false,
 			pinned: ["lead-app", "lead-api"],
 		};
@@ -36,6 +38,7 @@ describe("workViewState", () => {
 			depth: "top",
 			grouping: "project",
 			openFolds: [],
+			managerRowsOpen: {},
 			managedOpen: true,
 			pinned: [],
 		});
@@ -73,13 +76,24 @@ describe("workViewState", () => {
 						depth: "deep",
 						grouping: "none",
 						openFolds: "results-today",
+						managerRowsOpen: { lead: true, "": true, worker: "yes", other: false },
 						managedOpen: "no",
 						pinned: ["a", "", 7, "a", "b"],
 					},
 					version: 1,
 				}),
 			),
-		).toEqual({ ...WORK_VIEW_DEFAULT, grouping: "none", pinned: ["a", "b"] });
+		).toEqual({
+			...WORK_VIEW_DEFAULT,
+			grouping: "none",
+			managerRowsOpen: { lead: true, other: false },
+			pinned: ["a", "b"],
+		});
+		expect(
+			parseWorkViewState(
+				JSON.stringify({ state: { managerRowsOpen: ["lead"] }, version: 1 }),
+			).managerRowsOpen,
+		).toEqual({});
 	});
 
 	it("saves only when something it keeps changed", () => {
@@ -165,6 +179,42 @@ describe("withFoldOpen", () => {
 			...WORK_VIEW_DEFAULT,
 			openFolds: [RESULTS_TODAY_FOLD_KEY],
 		});
+	});
+});
+
+describe("withManagerRowOpen", () => {
+	const listManagers = new Set(["lead", "sub-lead"]);
+	it("keeps the person's choice for each manager's row, open or closed", () => {
+		const closed = withManagerRowOpen({}, "lead", false, listManagers);
+		expect(closed).toEqual({ lead: false });
+		expect(withManagerRowOpen(closed, "sub-lead", true, listManagers)).toEqual({
+			lead: false,
+			"sub-lead": true,
+		});
+	});
+
+	it("forgets a choice for a row that no longer manages agents", () => {
+		expect(
+			withManagerRowOpen({ gone: true, lead: false }, "sub-lead", true, listManagers),
+		).toEqual({ lead: false, "sub-lead": true });
+	});
+
+	it("saves a choice made through the store, and a chosen depth clears them all", () => {
+		const save = vi.fn();
+		const store = createWorkViewStore(WORK_VIEW_DEFAULT, save);
+		store.getState().setManagerRowOpen("lead", false, listManagers);
+		expect(save).toHaveBeenLastCalledWith({
+			...WORK_VIEW_DEFAULT,
+			managerRowsOpen: { lead: false },
+		});
+		store.getState().setDepth("all");
+		expect(store.getState().managerRowsOpen).toEqual({});
+		store.getState().setManagerRowOpen("lead", false, listManagers);
+		// Choosing the depth already chosen changes nothing.
+		save.mockClear();
+		store.getState().setDepth("all");
+		expect(store.getState().managerRowsOpen).toEqual({ lead: false });
+		expect(save).not.toHaveBeenCalled();
 	});
 });
 

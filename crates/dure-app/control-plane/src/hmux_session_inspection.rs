@@ -223,6 +223,15 @@ impl HmuxSessionInspection {
         })
     }
 
+    /// The provider's turn settled on an error whose reporter named no
+    /// reason the Host knows, such as agy's (#1925), and no typed input is
+    /// pending. Only another fact, such as the login's usage reading, can say
+    /// why.
+    pub(crate) fn settled_untyped_error(&self) -> bool {
+        self.settled_error_state()
+            .is_some_and(AgentRuntimeState::is_untyped_error)
+    }
+
     /// Why the provider's turn cannot go on, when it settled on an error
     /// whose typed reason the Host negotiated or stopped at a sign-in the
     /// Host negotiated, and no typed input is pending. Recovery acts on that
@@ -510,6 +519,25 @@ impl AgentRuntimeState {
             && self.attention == AgentRuntimeAttention::InputRequired
             && self.startup_gate.as_deref()
                 == Some(hmux_session_protocol::AgentStartupGate::Login.as_str())
+    }
+
+    /// The provider's turn settled on an error with no background work, and
+    /// its reporter named no reason this backend knows (`turn_failure`).
+    pub(crate) fn settled_untyped_error(&self) -> Option<&str> {
+        (self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.activity == AgentRuntimeActivity::Waiting
+            && self.attention == AgentRuntimeAttention::Error
+            && !self.background_work
+            && self.is_untyped_error())
+        .then_some(self.attention_id.as_deref())
+        .flatten()
+    }
+
+    fn is_untyped_error(&self) -> bool {
+        self.turn_failure
+            .as_deref()
+            .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
+            .is_none()
     }
 
     /// Why the provider's turn cannot go on without someone, from the

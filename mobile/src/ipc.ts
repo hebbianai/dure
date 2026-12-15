@@ -9,9 +9,8 @@ import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
-import type { AgentChatItem } from "./agentChatItemWire";
 import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
-import type { AgentChatPending } from "./agentChatPendingWire";
+import type { AgentChatTimeline } from "./agentChatTimelineWire";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -248,23 +247,6 @@ type AgentChatRefusal =
   | "rejected"
   | "unavailable"
   | "unknown";
-
-/** Rust `AgentChatTimeline`. */
-export interface AgentChatTimeline {
-  provider_id: string;
-  items: AgentChatItem[];
-  /** Older rows exist: read them with this as `before`. */
-  older?: number | null;
-  history_complete: boolean;
-  /** The newest timeline position. */
-  latest: number;
-  /** The running turn. `held`: the agent has not taken up its own message yet. */
-  turn?: { turn_id: string; held?: boolean } | null;
-  /** What the agent is writing in the running turn. */
-  live_text?: string | null;
-  pending: AgentChatPending[];
-  queued: { preview: string }[];
-}
 
 /** Rust `HubAgentChatTimelineResult`. A refusal is an answer, not an error. */
 export interface AgentChatTimelineAnswer {
