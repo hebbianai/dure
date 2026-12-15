@@ -1152,6 +1152,12 @@ fn remote_managed_create_request(
         )
     })
     .and_then(|create| create.with_terminal_environment(request.terminal_environment.clone()))
+    .and_then(|create| {
+        create.with_first_run_prompts(crate::launch_features::first_run_prompts(
+            &request.provider_id,
+            &request.launch_features,
+        ))
+    })
     .map_err(|error| format!("remote_hmux_managed_request_invalid: {error}"))?;
     match conversation_identity {
         Some(conversation_identity) => create

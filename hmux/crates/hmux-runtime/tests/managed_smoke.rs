@@ -4741,6 +4741,17 @@ impl UnixAgentPromptFixture {
     /// Started through `runtime`, such as a wrapper that hands the Host its
     /// test hooks.
     fn with_runtime(label: &str, provider_script: &str, runtime: &std::path::Path) -> Self {
+        Self::with_launch(label, provider_script, runtime, "codex", |request| request)
+    }
+
+    /// Started as `provider_id`, with `launch` adding to the create request.
+    fn with_launch(
+        label: &str,
+        provider_script: &str,
+        runtime: &std::path::Path,
+        provider_id: &str,
+        launch: impl FnOnce(ManagedCreateRequest) -> ManagedCreateRequest,
+    ) -> Self {
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
         let received_prompt = state.path().join("received-prompt");
@@ -4750,12 +4761,12 @@ impl UnixAgentPromptFixture {
         let workspace_id = format!("workspace-agent-prompt-{label}");
         let created = ManagedSessionCreator::new(&runtime)
             .with_discovery_root(&discovery_root)
-            .create(
+            .create(launch(
                 ManagedCreateRequest::new(
                     format!("agent-prompt-{label}-create"),
                     session_id,
                     workspace_id,
-                    "codex",
+                    provider_id,
                     PermissionMode::Default,
                     &cwd,
                     vec![
@@ -4769,7 +4780,7 @@ impl UnixAgentPromptFixture {
                     80,
                 )
                 .unwrap(),
-            )
+            ))
             .unwrap();
         let descriptor = created.session().descriptor();
         let expected_fence = SessionFence {

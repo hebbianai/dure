@@ -130,6 +130,12 @@ pub(super) fn prepare_managed_create_request(
         .with_required_managed_stop_request_version(MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION)
         .and_then(|request| request.with_terminal_environment(terminal_environment))
         .and_then(|request| request.with_terminal_default_colors(terminal_default_colors))
+        .and_then(|request| {
+            request.with_first_run_prompts(crate::launch_features::first_run_prompts(
+                &provider_id,
+                &launch_features,
+            ))
+        })
         .map_err(|error| error.to_string())?;
     let request = match rehost_recipe {
         Some(recipe) => request

@@ -1428,6 +1428,7 @@ dependencies = [
  "dure-presence",
  "dure-private-files",
  "dure-provider-adapter",
+ "dure-provider-hooks",
  "dure-provider-profile",
  "dure-relay",
  "dure-session-runtime",

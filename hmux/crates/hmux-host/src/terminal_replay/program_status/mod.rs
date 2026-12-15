@@ -360,8 +360,7 @@ impl TerminalReplay {
     /// work also ends a confirmation of a sign-in the person answered.
     /// Nothing the provider reported changes, so semantic idle age stays put,
     /// unless the program shows the provider's own question or approval or
-    /// is past it (`follow_provider_prompt`), or past a first-run prompt the
-    /// launcher predicted (`end_first_run_prompt`).
+    /// is past it (`follow_provider_prompt`).
     pub(super) fn program_status_changed(
         &mut self,
         dialog_closed: bool,
@@ -370,12 +369,16 @@ impl TerminalReplay {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
-        let ended_first_run_prompt = self.end_first_run_prompt(now)?;
+        // The program reports its status only past a first-run question it
+        // shows before it reports anything.
+        if self.program_state().is_some() {
+            self.end_first_run_prompt();
+        }
         // The fold that raises a prompt or ends its episode publishes the
         // program's records with it.
         let projection = match self.follow_provider_prompt(dialog_closed, now)? {
             Some(projection) => Some(projection),
-            None => self.republish_presentation(now)?.or(ended_first_run_prompt),
+            None => self.republish_presentation(now)?,
         };
         if self.program_rests() {
             self.acknowledge_controller_submit(InputAcknowledgement::ProgramAtRest);

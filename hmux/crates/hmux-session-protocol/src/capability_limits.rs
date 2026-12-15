@@ -33,6 +33,9 @@ pub const RETIRED_CAPABILITIES_V1: &[&str] = &[
     "provider_runtime_environment_v1",
     "ordered_snapshot_refresh_v1",
     crate::LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+    // A launcher's tagged first-run prompt report (#2171), which the Host's
+    // own `first_run_prompt` wait replaced before any release relied on it.
+    "agent_state_report_first_run_prompt_v1",
 ];
 
 const _: () = assert!(

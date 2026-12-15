@@ -78,6 +78,16 @@ fn features_of(answer: &Value, provider: &ProviderIdV1) -> LaunchFeatures {
         .unwrap_or_default()
 }
 
+/// The launch features of `provider_id` that its provider asks about once
+/// before it turns them on: what a managed create names as its first-run
+/// prompts, so the Host waits on the person while the provider is behind one.
+pub(crate) fn first_run_prompts(provider_id: &str, features: &LaunchFeatures) -> Vec<String> {
+    dure_provider_hooks::first_run_prompt::first_run_prompts(
+        provider_id,
+        features.iter().map(ProviderLaunchFeatureIdV1::as_str),
+    )
+}
+
 /// The answer a later launch `launch_id` gets without a backend.
 #[cfg(all(test, unix))]
 pub(crate) fn remember(launch_id: &str, features: LaunchFeatures) {
@@ -101,6 +111,17 @@ mod tests {
         entry.features = features.iter().map(|name| feature(name)).collect();
         let document = ProviderLaunchDefaultsV1::new(3, BTreeMap::from([(claude, entry)])).unwrap();
         json!({ "schemaVersion": 1, "document": document })
+    }
+
+    #[test]
+    fn code_mode_is_a_first_run_prompt_of_claude_alone() {
+        let code_mode = LaunchFeatures::from([feature("experimental_code_mode")]);
+        assert_eq!(
+            first_run_prompts("claude", &code_mode),
+            ["experimental_code_mode"]
+        );
+        assert!(first_run_prompts("claude", &LaunchFeatures::new()).is_empty());
+        assert!(first_run_prompts("codex", &code_mode).is_empty());
     }
 
     #[test]

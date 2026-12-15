@@ -956,54 +956,14 @@ impl TerminalReplay {
     /// Whether a report says the provider moved past the gate it is stopped
     /// at now. A report naming any other gate, or arriving while no gate is
     /// current, resolves nothing: an approval, a question or an error is
-    /// not a gate, and outlives it. A predicted first-run prompt holds the
-    /// provider before it reports anything, so any report of its own, such
-    /// as its session start, is past it.
+    /// not a gate, and outlives it.
     pub(super) fn resolves_current_startup_gate(
         &self,
         report: &AgentStateReportObservation,
     ) -> bool {
-        let current = self.agent_startup_gate();
         report
             .resolved_startup_gate
-            .is_some_and(|gate| current == Some(gate))
-            || (current == Some(AgentStartupGate::FirstRunPrompt)
-                && report.startup_gate != Some(AgentStartupGate::FirstRunPrompt))
-    }
-
-    /// Whether the provider has said anything of its own in this terminal:
-    /// a report the Host folded, or its program status. A first-run prompt
-    /// it shows before either cannot hold it any more, so a launcher's
-    /// prediction of one that arrives now is out of date.
-    pub(super) fn provider_has_spoken(&self) -> bool {
-        self.program_state().is_some()
-            || self
-                .agent_runtime_state
-                .as_ref()
-                .is_some_and(|state| state.source == AgentRuntimeStateSource::ProviderEvent)
-    }
-
-    /// Ends the predicted first-run prompt once the program reports its own
-    /// status, which it shows only past that prompt, as the provider's own
-    /// report would end it.
-    pub(super) fn end_first_run_prompt(
-        &mut self,
-        now: Instant,
-    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        if self.agent_startup_gate() != Some(AgentStartupGate::FirstRunPrompt)
-            || self.program_state().is_none()
-        {
-            return Ok(None);
-        }
-        let Some(source) = self.agent_runtime_state.as_ref().map(|state| state.source) else {
-            return Ok(None);
-        };
-        self.fold_agent_runtime_observation(
-            AgentRuntimeObservation::waiting(source),
-            false,
-            false,
-            now,
-        )
+            .is_some_and(|gate| self.agent_startup_gate() == Some(gate))
     }
 
     /// Whether a report says only that the running provider signed in,
@@ -1084,6 +1044,7 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
         self.person_answered_dialog(now);
+        self.end_first_run_prompt();
         let provider_reports_turns = self.pending_turn_completion.is_some()
             || self.agent_runtime_state.as_ref().is_some_and(|state| {
                 matches!(

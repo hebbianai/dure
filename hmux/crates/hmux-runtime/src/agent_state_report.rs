@@ -31,7 +31,6 @@ pub(crate) struct Permissions {
     pub(crate) question_request: bool,
     pub(crate) turn_failure: bool,
     pub(crate) startup_gate_resolved: bool,
-    pub(crate) first_run_prompt: bool,
 }
 
 pub(crate) struct Application {
@@ -117,15 +116,6 @@ pub(crate) fn apply(
             ErrorCode::UnsupportedCapability,
             "agent state report turn failure was not negotiated",
             Some(hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY),
-        );
-    }
-    if report.startup_gate == Some(hmux_host::local_protocol::AgentStartupGate::FirstRunPrompt)
-        && !permissions.first_run_prompt
-    {
-        return error(
-            ErrorCode::UnsupportedCapability,
-            "agent state report first-run prompt was not negotiated",
-            Some(hmux_host::local_protocol::AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY),
         );
     }
     if report.resolved_startup_gate.is_some() && !permissions.startup_gate_resolved {
@@ -392,7 +382,6 @@ mod tests {
             question_request: false,
             turn_failure: false,
             startup_gate_resolved: false,
-            first_run_prompt: false,
         };
         let report = AgentStateReport {
             progress: None,
@@ -489,7 +478,6 @@ mod tests {
             question_request: false,
             turn_failure: false,
             startup_gate_resolved: false,
-            first_run_prompt: false,
         };
         let request = AgentQuestionRequest {
             questions: vec![AgentQuestion {
@@ -578,7 +566,6 @@ mod tests {
             question_request: false,
             turn_failure: false,
             startup_gate_resolved: false,
-            first_run_prompt: false,
         };
         let report = |request_id: &str,
                       attention,
@@ -670,89 +657,5 @@ mod tests {
             state.input_reason,
             Some(hmux_host::local_protocol::AgentInputReason::TerminalDialog)
         );
-    }
-
-    /// A launcher's predicted first-run prompt is refused by name while not
-    /// negotiated, and once negotiated stands as a plain `input_required`
-    /// that readers of any age decode.
-    #[test]
-    fn a_first_run_prompt_is_refused_by_name_until_negotiated_and_never_published() {
-        let mut host = SessionHost::new(
-            fence(),
-            ProcessProof {
-                process_id: 11,
-                start_marker: "provider-start".into(),
-            },
-            24,
-            80,
-            TerminalReplayLimits::default(),
-            2,
-        )
-        .unwrap();
-        let permissions = Permissions {
-            progress: false,
-            report: true,
-            completion_id: false,
-            causality: false,
-            observation_fence: false,
-            conversation_identity: false,
-            fenced_conversation_identity: false,
-            identity_only_conversation: false,
-            conversation_continuation: false,
-            background_work: false,
-            startup_gate: true,
-            approval_request: false,
-            question_request: false,
-            turn_failure: false,
-            startup_gate_resolved: false,
-            first_run_prompt: false,
-        };
-        let report = AgentStateReport {
-            progress: None,
-            request_id: "first-run".into(),
-            identity_only: false,
-            activity: AgentRuntimeActivity::Waiting,
-            attention: AgentRuntimeAttention::InputRequired,
-            turn_completed: false,
-            turn_completion_id: None,
-            causality: None,
-            working_ttl_ms: None,
-            conversation_identity: None,
-            expected_observation: None,
-            background_work: false,
-            scheduled_only: false,
-            startup_gate: Some(AgentStartupGate::FirstRunPrompt),
-            approval_request: None,
-            question_request: None,
-            turn_failure: None,
-            resolved_startup_gate: None,
-        };
-        let refused = apply(&mut host, &fence(), "claude", permissions, report.clone());
-        let FrameBody::Error(error) = refused.response else {
-            panic!("an unnegotiated first-run prompt must be refused");
-        };
-        assert_eq!(error.code, ErrorCode::UnsupportedCapability);
-        assert_eq!(
-            error.required_capability.as_deref(),
-            Some(hmux_host::local_protocol::AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY)
-        );
-
-        apply(
-            &mut host,
-            &fence(),
-            "claude",
-            Permissions {
-                first_run_prompt: true,
-                ..permissions
-            },
-            report,
-        );
-        let state = host
-            .current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)
-            .unwrap()
-            .agent_runtime_state
-            .unwrap();
-        assert_eq!(state.attention, AgentRuntimeAttention::InputRequired);
-        assert_eq!(state.startup_gate, None);
     }
 }
