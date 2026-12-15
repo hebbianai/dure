@@ -957,13 +957,14 @@ describe("public CI workflow wiring", () => {
   it("checks the desktop app in CI with the local gate's commands, staging the Hmux runtime alone", () => {
     const local = packageScripts["verify:push:desktop"].split(" && ");
     expect(local).toContain("pnpm hmux:runtime:stage:dev");
-    // CI builds the dure crate's tests without debug info: on the 3-core macOS
+    // CI builds the dure crate's tests without debug info. On the 3-core macOS
     // runner that took its unit-test build from 251 s to 147 s (#1598). Panic
     // messages keep their file and line; only backtraces of dure frames lose
     // line numbers (docs/maintainers/ci.md says how to get them back). The
     // local gate keeps full debug info for a person's debugger.
     const desktopTests = "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime";
-    const withoutDebugInfo = "--config profile.dev.package.dure.debug=false --config profile.test.package.dure.debug=false";
+    // cargo test builds every unit with the test profile.
+    const withoutDebugInfo = "--config profile.test.package.dure.debug=false";
     expect(local).toContain(desktopTests);
     expect(packageScripts["desktop:verify:ci"].split(" && ")).toEqual(
       local.map((command) =>
