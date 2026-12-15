@@ -23,7 +23,7 @@ it.skipIf(process.platform === "win32").each(["unset", "empty", "portable"])(
     writeFileSync(join(version, "install.json"), JSON.stringify({ schemaVersion: 1, buildId }), { mode: 0o600 });
     writeFileSync(join(root, "scripts", "run-dev-app.mjs"), `
 import { appRoot } from ${JSON.stringify(new URL("./dure-home.mjs", import.meta.url).href)};
-import { defaultDiscoveryRoots } from ${JSON.stringify(new URL("./hmux-version-gc.mjs", import.meta.url).href)};
+import { defaultDiscoveryRoots } from ${JSON.stringify(new URL("./hmux-discovery-roots.mjs", import.meta.url).href)};
 process.stdout.write(JSON.stringify({
   home: process.env.HOME,
   dureHome: process.env.DURE_HOME ?? null,

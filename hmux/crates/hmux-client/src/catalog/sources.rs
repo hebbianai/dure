@@ -13,6 +13,22 @@ impl LocalSessionCatalog {
             .chain(self.read_only_discovery_roots.iter().map(PathBuf::as_path))
     }
 
+    /// Visit every session record of every configured root, Starting sessions
+    /// and records this build cannot read included. See
+    /// [`DiscoveryRoot::visit_session_records`] for what counts as a record.
+    pub fn visit_session_records(
+        &self,
+        mut observe: impl FnMut(hmux_host::local_discovery::SessionRecord),
+    ) -> Result<(), ClientError> {
+        for path in self.discovery_paths() {
+            let Some(root) = Self::open_path_if_present(path)? else {
+                continue;
+            };
+            root.visit_session_records(&mut observe)?;
+        }
+        Ok(())
+    }
+
     /// Follow an exact completed runtime edge without changing the caller's
     /// creation namespace or dropping its legacy lookup roots. This is derived
     /// observation scope, not another configured discovery root or stop permit.

@@ -1,92 +1,64 @@
 #!/usr/bin/env node
 
+// `pnpm hmux:prune`: preview, or with --apply remove, the Hmux builds nothing
+// uses any more. The store's own current CLI does it (`hmux builds prune`),
+// so what counts as in use has one owner, the same one the installer calls.
+// Arguments go to that command unchanged; `hmux builds prune --help` lists
+// them.
+
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import process from "node:process";
-import {
-  applyVersionPrune,
-  defaultDiscoveryRoots,
-  planVersionPrune,
-} from "./lib/hmux-version-gc.mjs";
 
-function usage() {
-  console.error(
-    "usage: prune-hmux-versions.mjs [--apply] [--retain N] [--max-versions N] [--max-bytes N] [--install-root PATH] [--discovery-root PATH]",
-  );
-}
+const PRUNE_CAPABILITY = "installed_build_prune_v1";
 
-let apply = false;
-let retain = 2;
-let maxVersions = 32;
-let maxTotalBytes = 512 * 1024 * 1024;
-let installRoot = process.env.HMUX_INSTALL_ROOT;
-if (!installRoot && process.env.HOME) {
-  installRoot = path.join(process.env.HOME, ".local/share/hmux");
-}
-let discoveryRoots;
-function nextValue(index, option) {
-  const value = process.argv[index + 1];
-  if (!value) {
-    throw new Error(`${option} requires a value`);
-  }
-  return value;
-}
-
-try {
-  for (let index = 2; index < process.argv.length; index += 1) {
-    const argument = process.argv[index];
-    if (argument === "--apply") {
-      apply = true;
-    } else if (argument === "--retain") {
-      retain = Number(nextValue(index, argument));
-      index += 1;
-    } else if (argument === "--max-versions") {
-      maxVersions = Number(nextValue(index, argument));
-      index += 1;
-    } else if (argument === "--max-bytes") {
-      maxTotalBytes = Number(nextValue(index, argument));
-      index += 1;
-    } else if (argument === "--install-root") {
-      installRoot = nextValue(index, argument);
-      index += 1;
-    } else if (argument === "--discovery-root") {
-      if (discoveryRoots) {
-        throw new Error("--discovery-root may be specified only once");
-      }
-      discoveryRoots = [path.resolve(nextValue(index, argument))];
-      index += 1;
-    } else {
-      usage();
-      process.exit(2);
+function namedInstallRoot(argv) {
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === "--install-root") return argv[index + 1];
+    if (argv[index].startsWith("--install-root=")) {
+      return argv[index].slice("--install-root=".length);
     }
   }
+  return undefined;
+}
 
-  if (!installRoot) {
-    console.error("HMUX_INSTALL_ROOT or HOME is required");
-    process.exit(1);
-  }
-  discoveryRoots ??= defaultDiscoveryRoots();
-
-  const plan = planVersionPrune({
-    installRoot,
-    discoveryRoots: [...new Set(discoveryRoots)],
-    retain,
-    maxVersions,
-    maxTotalBytes,
-  });
-  const removed = apply ? applyVersionPrune(plan) : [];
-  console.log(
-    JSON.stringify(
-      {
-        ok: true,
-        mode: apply ? "applied" : "dry_run",
-        ...plan,
-        removed,
-      },
-      null,
-      2,
-    ),
-  );
-} catch (error) {
-  console.error(`hmux version prune failed: ${error.message}`);
+const argv = process.argv.slice(2);
+const named = namedInstallRoot(argv);
+const installRoot =
+  named ||
+  process.env.HMUX_INSTALL_ROOT ||
+  (process.env.HOME && path.join(process.env.HOME, ".local/share/hmux"));
+if (!installRoot) {
+  console.error("hmux:prune: HMUX_INSTALL_ROOT or HOME is required");
   process.exit(1);
 }
+const cli = path.join(
+  installRoot,
+  "current/bin",
+  process.platform === "win32" ? "hmux.exe" : "hmux",
+);
+const capabilities = spawnSync(cli, ["capabilities"], { encoding: "utf8" });
+if (capabilities.error?.code === "ENOENT") {
+  console.error(`hmux:prune: ${installRoot} has no current Hmux build`);
+  process.exit(1);
+}
+if (
+  capabilities.status !== 0 ||
+  !capabilities.stdout.split("\n").includes(PRUNE_CAPABILITY)
+) {
+  console.error(
+    `hmux:prune: ${cli} cannot prune builds; install a newer Hmux with pnpm hmux:install`,
+  );
+  process.exit(1);
+}
+const prune = spawnSync(
+  cli,
+  [
+    "builds",
+    "prune",
+    ...(named ? [] : ["--install-root", installRoot]),
+    ...argv,
+  ],
+  { stdio: "inherit" },
+);
+process.exit(prune.status ?? 1);

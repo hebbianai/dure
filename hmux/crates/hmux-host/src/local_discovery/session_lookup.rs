@@ -16,6 +16,17 @@ pub struct DiscoveredSession {
     pub discovery_path: PathBuf,
 }
 
+/// One session folder of a complete census, as [`DiscoveryRoot::visit_session_records`]
+/// reports it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SessionRecord {
+    /// A session whose manifest this build read, a Starting one included.
+    Session(Box<DiscoveredSession>),
+    /// A session folder whose manifest exists but cannot be read by this build:
+    /// damaged, or written by a newer build in a form this one does not know.
+    Unreadable(PathBuf),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExitedSessionCensus {
     pub sessions: Vec<DiscoveredSession>,
@@ -182,6 +193,27 @@ pub(super) fn visit_sessions(
     })
 }
 
+pub(super) fn visit_session_records(
+    root: &DiscoveryRoot,
+    mut observe: impl FnMut(SessionRecord),
+) -> Result<(), DiscoveryError> {
+    walk_session_folders(root, |slot| {
+        match slot {
+            SessionSlot::Folder(session_path) => {
+                match read_session_folder(root, session_path, true) {
+                    Ok(SessionFolder::Listed(session)) => observe(SessionRecord::Session(session)),
+                    Ok(SessionFolder::Unreadable) | Err(_) => {
+                        observe(SessionRecord::Unreadable(session_path.to_path_buf()));
+                    }
+                    Ok(SessionFolder::Empty | SessionFolder::NotListed) => {}
+                }
+            }
+            SessionSlot::Unreadable(path) => observe(SessionRecord::Unreadable(path.to_path_buf())),
+        }
+        Ok(())
+    })
+}
+
 /// Find only sessions with one exact human-facing name.
 ///
 /// The complete catalog result limit is intentionally unrelated to this
@@ -279,6 +311,36 @@ fn scan_sessions_with_starting(
     include_starting: bool,
     mut observe: impl FnMut(DiscoveredSession) -> Result<(), DiscoveryError>,
 ) -> Result<(), DiscoveryError> {
+    walk_session_folders(root, |slot| {
+        // A stale, missing, or per-entry insecure session is tolerated
+        // (skipped) so the census stays truthful about the sessions that
+        // are actually attachable. Only name-ownership lookups include
+        // Starting sessions; general listings keep the original meaning.
+        if let SessionSlot::Folder(session_path) = slot {
+            if let Ok(SessionFolder::Listed(session)) =
+                read_session_folder(root, session_path, include_starting)
+            {
+                observe(*session)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// One place a session can be: a session folder, or a workspace or entry the
+/// walk could not look into.
+enum SessionSlot<'a> {
+    Folder(&'a Path),
+    Unreadable(&'a Path),
+}
+
+/// Walk every `w_*/s_*` session folder within the census scan bound. Entries
+/// that are not session folders are passed over; a workspace or entry the walk
+/// cannot look into is reported, and the caller decides whether that matters.
+fn walk_session_folders(
+    root: &DiscoveryRoot,
+    mut visit: impl FnMut(SessionSlot<'_>) -> Result<(), DiscoveryError>,
+) -> Result<(), DiscoveryError> {
     let root_path = root.path();
     private_storage::validate_directory(root_path)?;
     let workspace_entries = match fs::read_dir(root_path) {
@@ -299,6 +361,7 @@ fn scan_sessions_with_starting(
             // A census cannot attribute an iterator error to a trustworthy
             // workspace identity. Treat it like other per-entry debris so one
             // damaged directory slot cannot blind unrelated valid sessions.
+            visit(SessionSlot::Unreadable(root_path))?;
             continue;
         };
         let workspace_path = workspace_entry.path();
@@ -309,11 +372,15 @@ fn scan_sessions_with_starting(
         // before read_dir can follow it; a non-conforming entry is skipped, not
         // fatal, so one hostile directory cannot blind the whole census.
         if private_storage::validate_directory(&workspace_path).is_err() {
+            visit(SessionSlot::Unreadable(&workspace_path))?;
             continue;
         }
         let session_entries = match fs::read_dir(&workspace_path) {
             Ok(entries) => entries,
-            Err(_) => continue,
+            Err(_) => {
+                visit(SessionSlot::Unreadable(&workspace_path))?;
+                continue;
+            }
         };
         for session_entry in session_entries {
             scanned_entries = scanned_entries.saturating_add(1);
@@ -323,18 +390,12 @@ fn scan_sessions_with_starting(
                 });
             }
             let Ok(session_entry) = session_entry else {
+                visit(SessionSlot::Unreadable(&workspace_path))?;
                 continue;
             };
             let session_path = session_entry.path();
-            if !has_component_prefix(&session_path, "s_") {
-                continue;
-            }
-            // A stale, missing, or per-entry insecure session is tolerated
-            // (skipped) so the census stays truthful about the sessions that
-            // are actually attachable. Only name-ownership lookups include
-            // Starting sessions; general listings keep the original meaning.
-            if let Ok(Some(session)) = read_listed_session(root, &session_path, include_starting) {
-                observe(session)?;
+            if has_component_prefix(&session_path, "s_") {
+                visit(SessionSlot::Folder(&session_path))?;
             }
         }
     }
@@ -360,27 +421,39 @@ fn compare_session_to_key(session: &DiscoveredSession, key: &DiscoveryKey) -> st
         ))
 }
 
-fn read_listed_session(
+/// What one session folder holds, for a census.
+enum SessionFolder {
+    Listed(Box<DiscoveredSession>),
+    /// No manifest: a retired session (archived tombstone) or one not yet
+    /// published.
+    Empty,
+    /// A manifest this build cannot read: truncated, oversized, relabeled, or
+    /// in a form a newer build writes.
+    Unreadable,
+    /// A readable manifest the census leaves out: a Starting one it was not
+    /// asked for, or one copied under a folder that is not its own.
+    NotListed,
+}
+
+fn read_session_folder(
     root: &DiscoveryRoot,
     session_path: &Path,
     include_starting: bool,
-) -> Result<Option<DiscoveredSession>, DiscoveryError> {
+) -> Result<SessionFolder, DiscoveryError> {
     // Same ancestor validation find_unique performs before trusting the path.
     validate_lookup_ancestors(root.path(), session_path)?;
     let manifest_path = session_path.join("manifest.json");
     if !private_storage::path_entry_exists(&manifest_path)? {
-        // A retired (archived tombstone) or not-yet-written session; nothing
-        // attachable lives here, so exclude it from the census.
-        return Ok(None);
+        return Ok(SessionFolder::Empty);
     }
     let manifest = match read_current_manifest_at(&manifest_path, root.limits()) {
         Ok(manifest) => manifest,
         // A truncated, oversized, or relabeled manifest is stale debris in a
         // census context, not a hard failure.
-        Err(_) => return Ok(None),
+        Err(_) => return Ok(SessionFolder::Unreadable),
     };
     if !include_starting && matches!(manifest, DiscoveryManifest::Starting(_)) {
-        return Ok(None);
+        return Ok(SessionFolder::NotListed);
     }
     // Path-identity fence: the manifest's own lifetime must resolve back to this
     // exact discovery path, exactly as read_candidate enforces, so a manifest
@@ -392,16 +465,16 @@ fn read_listed_session(
         &lifetime.runner_instance,
         lifetime.channel_epoch,
     ) else {
-        return Ok(None);
+        return Ok(SessionFolder::NotListed);
     };
     if root.path().join(key.relative_path()) != session_path {
-        return Ok(None);
+        return Ok(SessionFolder::NotListed);
     }
-    Ok(Some(DiscoveredSession {
+    Ok(SessionFolder::Listed(Box::new(DiscoveredSession {
         key,
         manifest,
         discovery_path: session_path.to_path_buf(),
-    }))
+    })))
 }
 
 fn has_component_prefix(path: &Path, prefix: &str) -> bool {

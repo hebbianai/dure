@@ -12,6 +12,8 @@ macro_rules! cli_println {
 }
 
 mod attach_recovery;
+#[cfg(unix)]
+mod build_prune;
 mod capabilities;
 mod command_bridge;
 mod command_bridge_executable;
@@ -131,6 +133,13 @@ enum Command {
     /// Preview or apply bounded cleanup of retired or abandoned local state.
     #[cfg(unix)]
     Gc(local_state_gc::GcArgs),
+
+    /// Inspect the Hmux builds installed in a store.
+    #[cfg(unix)]
+    Builds {
+        #[command(subcommand)]
+        command: build_prune::BuildsCommand,
+    },
 
     /// Inspect local session liveness and cleanup candidates without mutation.
     #[cfg(unix)]
@@ -349,6 +358,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Doctor(args) => doctor::execute(args, &catalog()?, json),
         #[cfg(unix)]
         Command::Gc(args) => local_state_gc::execute(args, &catalog()?, json),
+        #[cfg(unix)]
+        Command::Builds { command } => build_prune::execute(command, &catalog()?, json),
         #[cfg(unix)]
         Command::Process { command } => process_inspection::execute(command, json),
         Command::New(args) => {
