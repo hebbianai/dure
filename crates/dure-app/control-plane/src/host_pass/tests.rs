@@ -154,26 +154,43 @@ impl FakeHosts {
 
     /// The Host of `name` answers healthy with `runtime` as its agent's state.
     pub(crate) fn show(&mut self, name: &str, runtime: Value) {
-        let mut result = json!({
-            "sessionId": format!("{name}-session"),
-            "workspaceId": format!("{name}-workspace"),
-            "liveness": "alive",
-            "status": "healthy",
-            "runnerPrincipal": format!("{name}-runner"),
-            "runnerInstance": format!("{name}-instance"),
-            "channelEpoch": "1",
-            "hostInstanceId": format!("{name}-host"),
-            "terminalEpoch": format!("{name}-terminal"),
-            "outputSequence": "9",
-        });
-        result["agentRuntimeState"] = runtime;
-        self.answer(name, result);
+        self.answer(name, healthy(name, runtime));
     }
 
     /// The Host of `name` answers with `result` as its probe result.
     pub(crate) fn answer(&mut self, name: &str, result: Value) {
-        self.shown.insert(name.into(), result);
+        self.answer_each([(name.to_owned(), result)]);
+    }
+
+    /// Each Host named answers with its probe result.
+    fn answer_each(&mut self, results: impl IntoIterator<Item = (String, Value)>) {
+        self.shown.extend(results);
         self.write();
+    }
+
+    /// `name` resumes: a new Host generation replaces the one its checkpoint
+    /// named, as Resume and rehost publish it.
+    async fn resume(&self, name: &str) {
+        let agent_id = AgentIdV1::new(name).unwrap();
+        let store = &self.state.store;
+        let current = store
+            .agent_checkpoint_binding_authority(&agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                binding: SessionBindingRecordV1 {
+                    binding_generation: current.binding.binding_generation + 1,
+                    ..current.binding.clone()
+                },
+                host_instance_id: format!("{name}-host-resumed"),
+                terminal_epoch: format!("{name}-terminal-resumed"),
+                updated_at_ms: current.updated_at_ms + 1,
+                ..current
+            })
+            .await
+            .unwrap();
     }
 
     /// The Host of `name` no longer answers.
@@ -262,6 +279,37 @@ impl FakeHosts {
             })
             .collect()
     }
+}
+
+/// The probe result for the Host of `name` with `status`, of the generation
+/// its checkpoint names. A session with no Host record names none.
+fn probed(name: &str, status: &str) -> Value {
+    let mut result = json!({
+        "sessionId": format!("{name}-session"),
+        "workspaceId": format!("{name}-workspace"),
+        "liveness": if status == "healthy" { "alive" } else { "dead" },
+        "status": status,
+    });
+    if status != "not_found" {
+        for (key, value) in [
+            ("runnerPrincipal", format!("{name}-runner")),
+            ("runnerInstance", format!("{name}-instance")),
+            ("channelEpoch", "1".to_owned()),
+            ("hostInstanceId", format!("{name}-host")),
+            ("terminalEpoch", format!("{name}-terminal")),
+        ] {
+            result[key] = value.into();
+        }
+    }
+    result
+}
+
+/// The Host of `name` healthy, with `runtime` as its agent's state.
+fn healthy(name: &str, runtime: Value) -> Value {
+    let mut result = probed(name, "healthy");
+    result["outputSequence"] = "9".into();
+    result["agentRuntimeState"] = runtime;
+    result
 }
 
 /// An agent state at rest, at revision `revision`.
@@ -749,4 +797,108 @@ async fn no_working_agent_is_kept_without_a_reader_that_reads_it_between() {
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(recovery.last(), (true, names(&["a"])));
     assert!(pass.working.is_empty());
+}
+
+/// The Agents each probe batch since the last call asked for, in Agent order:
+/// the pass rotates where it begins.
+fn probed_in_order(hosts: &FakeHosts) -> Vec<Vec<String>> {
+    let mut probes = hosts.probes();
+    for batch in &mut probes {
+        batch.sort();
+    }
+    probes
+}
+
+/// A Host gone for good archives its Agent, and the next pass probes it no
+/// more: no Host record for its session, or its exact generation exited. A
+/// Host whose record is stale, that the batch did not reach, or whose record
+/// names another generation is probed again. Resume publishes a new
+/// generation, which the next pass probes at once.
+#[tokio::test]
+async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        hosts.add(name, OTHER).await;
+    }
+    let mut replaced = probed("f", "exited");
+    replaced["terminalEpoch"] = "f-terminal-earlier".into();
+    hosts.answer_each([
+        ("a".to_owned(), healthy("a", resting(1))),
+        ("b".to_owned(), probed("b", "not_found")),
+        ("c".to_owned(), probed("c", "exited")),
+        ("d".to_owned(), probed("d", "stale_transport")),
+        ("e".to_owned(), probed("e", "unprobed")),
+        ("f".to_owned(), replaced),
+    ]);
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    let mut read = async |pass: &mut HostPass, recorder: &mut Recorder| {
+        pass.read(&hosts.state, &mut [recorder as &mut dyn HostReader])
+            .await
+            .unwrap();
+    };
+    read(&mut pass, &mut recorder).await;
+    assert_eq!(
+        probed_in_order(&hosts),
+        vec![names(&["a", "b", "c", "d", "e", "f"])]
+    );
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+    read(&mut pass, &mut recorder).await;
+    assert_eq!(probed_in_order(&hosts), vec![names(&["a", "d", "e", "f"])]);
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+
+    hosts.resume("b").await;
+    read(&mut pass, &mut recorder).await;
+    assert_eq!(
+        probed_in_order(&hosts),
+        vec![names(&["a", "b", "d", "e", "f"])]
+    );
+    // Nothing else is changed: the archived Agent's runtime reads as before.
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(
+            &hosts.state.store,
+            &AgentIdV1::new("c").unwrap()
+        )
+        .await
+        .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
+    ));
+}
+
+/// The computer in #2175, as fixture Agents: of 809 open native terminal
+/// Agents, 572 have no Host record and 120 a record of a generation that
+/// exited, 70 Hosts are stale and 47 healthy. The first pass probes all of
+/// them in 7 batches; every later one only the 117 whose Host may still
+/// answer, in one.
+#[tokio::test]
+async fn archived_agents_leave_the_probe_batches() {
+    let mut hosts = FakeHosts::new().await;
+    let mut results = Vec::new();
+    for (count, status) in [
+        (572, "not_found"),
+        (120, "exited"),
+        (70, "stale_transport"),
+        (47, "healthy"),
+    ] {
+        for index in 0..count {
+            let name = format!("{status}-{index:03}");
+            hosts.add(&name, OTHER).await;
+            let result = match status {
+                "healthy" => healthy(&name, resting(1)),
+                _ => probed(&name, status),
+            };
+            results.push((name, result));
+        }
+    }
+    hosts.answer_each(results);
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    let sizes = |probes: Vec<Vec<String>>| probes.iter().map(Vec::len).collect::<Vec<_>>();
+    for expected in [vec![128, 128, 128, 128, 128, 128, 41], vec![117], vec![117]] {
+        pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+            .await
+            .unwrap();
+        assert_eq!(sizes(hosts.probes()), expected);
+        assert_eq!(recorder.last().1.len(), 47);
+    }
 }

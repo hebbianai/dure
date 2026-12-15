@@ -2214,6 +2214,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_link_delivery::CREATE_ALL[4],
     crate::client_link_delivery::CREATE_RUNS,
     crate::client_outbox::CREATE_CHILD_RUNS,
+    crate::agent_runtime_host_absence::CREATE_ABSENCES,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3531,6 +3532,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::client_outbox::CREATE_CHILD_RUNS,
                     ],
                     "migrate_v72_to_v73",
+                )
+                .await?;
+            }
+            73 => {
+                // The Host pass records that an Agent's exact Host generation
+                // is gone, which archives it out of the live listings (#2175).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    73,
+                    74,
+                    &[crate::agent_runtime_host_absence::CREATE_ABSENCES],
+                    "migrate_v73_to_v74",
                 )
                 .await?;
             }

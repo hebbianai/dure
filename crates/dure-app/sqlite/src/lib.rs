@@ -1,8 +1,10 @@
 //! SQLite-backed durable application state.
 //!
 //! This adapter persists domain identity and operation history. It deliberately
-//! does not persist PTY bytes, terminal epochs or sequences, controller leases,
-//! process liveness, or any other live Hmux runtime fact.
+//! does not persist PTY bytes, terminal sequences, controller leases, process
+//! liveness, or any other live Hmux runtime fact. The one Host fact it keeps is
+//! that an exact Host generation is gone, which never reverses
+//! (`agent_runtime_host_absence`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -42,6 +44,7 @@ mod agent_recovery_pin;
 mod agent_runtime_checkout;
 mod agent_runtime_close;
 mod agent_runtime_dispatch;
+mod agent_runtime_host_absence;
 mod agent_runtime_rehost;
 mod agent_runtime_removal;
 mod agent_runtime_transition;
@@ -82,6 +85,7 @@ mod workflow_graph;
 mod workspace_catalog;
 
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
+pub use agent_runtime_host_absence::{AGENT_HOST_ABSENCE_HOLDS_MS, AgentHostVerdictV1};
 pub use agent_spawn::AgentSpawnListing;
 pub use agent_timeline::AgentTimelineRowKey;
 pub use session_checkout::SessionCheckoutAdmission;

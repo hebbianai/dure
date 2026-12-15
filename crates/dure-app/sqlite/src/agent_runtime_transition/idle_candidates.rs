@@ -1,7 +1,8 @@
 use dure_app::{AgentIdV1, DomainStoreErrorV1};
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 use crate::SqliteDomainStore;
+use crate::agent_runtime_host_absence::{fresh_since, live};
 use crate::error::{corrupt_row, map_sqlx, storage};
 
 impl SqliteDomainStore {
@@ -28,18 +29,24 @@ impl SqliteDomainStore {
         Ok((records, partial))
     }
 
-    /// Candidate enumeration only. Neither selection nor absence from a page
-    /// proves runtime liveness, inactivity, or permission to stop a session.
+    /// Candidate enumeration only: the open native terminal Agents at
+    /// `now_ms`, leaving out the stopped ones and those whose Host is gone
+    /// (`agent_runtime_host_absence`). Neither selection nor absence from a
+    /// page proves runtime liveness, inactivity, or permission to stop a
+    /// session.
     pub async fn agent_runtime_native_candidates(
         &self,
         after: Option<&AgentIdV1>,
+        now_ms: i64,
     ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
-        let rows = sqlx::query(
-            "SELECT agent_id FROM agent_runtime_selections \
+        let live = live("?2");
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT agent_id FROM agent_runtime_selections AS selections \
              WHERE interaction_profile = 'native_cli' AND (?1 IS NULL OR agent_id > ?1) \
-             ORDER BY agent_id LIMIT 64",
-        )
+             AND {live} ORDER BY agent_id LIMIT 64"
+        )))
         .bind(after.map(AgentIdV1::as_str))
+        .bind(fresh_since(now_ms))
         .fetch_all(&self.pool)
         .await
         .map_err(|error| map_sqlx("read_runtime_idle_candidates", error))?;

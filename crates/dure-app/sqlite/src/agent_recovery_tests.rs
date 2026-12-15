@@ -1,5 +1,6 @@
 use super::*;
 use crate::provider_credential_profiles::{RegisteredAccounts, RegisteredLogin};
+use crate::{AGENT_HOST_ABSENCE_HOLDS_MS, AgentHostVerdictV1};
 use dure_app::{
     AgentCompleteTurnEffectV1, AgentInteractionProfileV1, AgentProviderConversationPlanV1,
     AgentQueuedTurnStore, AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
@@ -1531,7 +1532,7 @@ mod native {
     /// whether it has an unfinished attempt.
     async fn candidates(store: &SqliteDomainStore) -> Vec<(AgentIdV1, bool)> {
         store
-            .agent_native_recovery_candidates(None, 128)
+            .agent_native_recovery_candidates(None, 128, NOW_MS)
             .await
             .unwrap()
             .into_iter()
@@ -1661,7 +1662,7 @@ mod native {
         after: Option<&AgentIdV1>,
     ) -> Vec<(AgentIdV1, bool, bool)> {
         store
-            .agent_native_terminal_agents(after, 128)
+            .agent_native_terminal_agents(after, 128, NOW_MS)
             .await
             .unwrap()
             .into_iter()
@@ -1763,6 +1764,200 @@ mod native {
             terminal_agents(&store, None).await,
             vec![(other, false, false)]
         );
+    }
+
+    /// When the listings read the store, in the tests of this module.
+    const NOW_MS: i64 = 10 * AGENT_HOST_ABSENCE_HOLDS_MS;
+
+    /// Records that `authority`'s Host generation is gone, read at `at_ms`.
+    async fn host_gone(
+        store: &SqliteDomainStore,
+        authority: &AgentCheckpointBindingAuthorityV1,
+        verdict: AgentHostVerdictV1,
+        at_ms: i64,
+    ) {
+        store
+            .record_agent_host_absences(&[(authority, verdict)], at_ms)
+            .await
+            .unwrap();
+    }
+
+    /// The Agents the live listings hold at `now_ms`: recovery's candidates,
+    /// the wider list and the idle candidates.
+    async fn live(store: &SqliteDomainStore, now_ms: i64) -> [Vec<AgentIdV1>; 3] {
+        [
+            store
+                .agent_native_recovery_candidates(None, 128, now_ms)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|candidate| candidate.agent_id)
+                .collect(),
+            store
+                .agent_native_terminal_agents(None, 128, now_ms)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|agent| agent.agent_id)
+                .collect(),
+            store
+                .agent_runtime_native_candidates(None, now_ms)
+                .await
+                .unwrap(),
+        ]
+    }
+
+    /// An Agent whose Host generation is gone leaves every live listing for
+    /// a day, and its record, checkpoint and selection stay as they were.
+    /// After the day the Host pass reads it again; a Host still gone renews
+    /// it.
+    #[tokio::test]
+    async fn an_agent_whose_host_is_gone_leaves_the_live_listings_for_a_day() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("host-gone.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let everyone = || [vec![agent()], vec![agent()], vec![agent()]];
+        let nobody = || [Vec::new(), Vec::new(), Vec::new()];
+        assert_eq!(live(&store, NOW_MS).await, everyone());
+
+        host_gone(&store, &authority(), AgentHostVerdictV1::NotFound, NOW_MS).await;
+        assert_eq!(live(&store, NOW_MS).await, nobody());
+        let held = NOW_MS + AGENT_HOST_ABSENCE_HOLDS_MS;
+        assert_eq!(live(&store, held).await, nobody());
+        assert_eq!(live(&store, held + 1).await, everyone());
+        assert_eq!(
+            store
+                .agent_checkpoint_binding_authority(&agent())
+                .await
+                .unwrap(),
+            Some(authority())
+        );
+        assert_eq!(
+            store
+                .agent_runtime_selection(&agent())
+                .await
+                .unwrap()
+                .unwrap(),
+            selection(AgentInteractionProfileV1::NativeCli)
+        );
+
+        host_gone(&store, &authority(), AgentHostVerdictV1::Exited, held + 1).await;
+        assert_eq!(live(&store, held + 1).await, nobody());
+        assert_eq!(
+            live(&store, held + AGENT_HOST_ABSENCE_HOLDS_MS).await,
+            nobody()
+        );
+    }
+
+    /// An absence names one exact Host generation. One read for a generation
+    /// the store has moved on from records nothing, and Resume, which
+    /// publishes a new generation, lists the Agent again at once.
+    #[tokio::test]
+    async fn an_absence_names_one_host_generation() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("host-generation.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let everyone = || [vec![agent()], vec![agent()], vec![agent()]];
+        for older in [
+            AgentCheckpointBindingAuthorityV1 {
+                terminal_epoch: "terminal-epoch-0".into(),
+                ..authority()
+            },
+            AgentCheckpointBindingAuthorityV1 {
+                host_instance_id: "host-instance-0".into(),
+                ..authority()
+            },
+            AgentCheckpointBindingAuthorityV1 {
+                binding: SessionBindingRecordV1 {
+                    session_id: "hmux-session-0".into(),
+                    ..authority().binding
+                },
+                ..authority()
+            },
+        ] {
+            host_gone(&store, &older, AgentHostVerdictV1::NotFound, NOW_MS).await;
+            assert_eq!(live(&store, NOW_MS).await, everyone());
+        }
+
+        host_gone(&store, &authority(), AgentHostVerdictV1::NotFound, NOW_MS).await;
+        assert_eq!(
+            live(&store, NOW_MS).await,
+            [Vec::new(), Vec::new(), Vec::new()]
+        );
+        let resumed = AgentCheckpointBindingAuthorityV1 {
+            binding: SessionBindingRecordV1 {
+                binding_generation: 2,
+                ..authority().binding
+            },
+            terminal_epoch: "terminal-epoch-2".into(),
+            host_instance_id: "host-instance-2".into(),
+            updated_at_ms: 400,
+            ..authority()
+        };
+        store
+            .upsert_agent_checkpoint_binding_authority(&resumed)
+            .await
+            .unwrap();
+        assert_eq!(live(&store, NOW_MS).await, everyone());
+    }
+
+    /// Recovery still owns an unfinished attempt of an Agent whose Host is
+    /// gone, so it stays a candidate.
+    #[tokio::test]
+    async fn an_unfinished_attempt_stays_listed_when_its_host_is_gone() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("host-gone-attempt.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let sign_out = failure(
+            AgentTurnFailureReasonV1::AuthenticationFailed,
+            "attention-3",
+        );
+        prepare_native(&store, &sign_out).await.unwrap();
+        host_gone(&store, &authority(), AgentHostVerdictV1::NotFound, NOW_MS).await;
+        assert_eq!(candidates(&store).await, vec![(agent(), true)]);
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(agent(), true, true)]
+        );
+        assert_eq!(
+            store
+                .agent_runtime_native_candidates(None, NOW_MS)
+                .await
+                .unwrap(),
+            Vec::<AgentIdV1>::new()
+        );
+    }
+
+    /// The idle candidates leave out a stopped Agent, as the other live
+    /// listings do.
+    #[tokio::test]
+    async fn the_idle_candidates_leave_out_stopped_agents() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("idle-stopped.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let idle = || store.agent_runtime_native_candidates(None, NOW_MS);
+        assert_eq!(idle().await.unwrap(), vec![agent()]);
+        let source = selection(AgentInteractionProfileV1::NativeCli);
+        let close = admit_close(&store, &source, "close").await;
+        assert_eq!(idle().await.unwrap(), Vec::<AgentIdV1>::new());
+        settle_close(&store, close, AgentRuntimeCloseAdvanceV1::Stopped).await;
+        assert_eq!(idle().await.unwrap(), Vec::<AgentIdV1>::new());
     }
 
     #[tokio::test]
@@ -1873,7 +2068,7 @@ mod native {
         };
         assert_eq!(
             store
-                .agent_native_recovery_candidates(None, 128)
+                .agent_native_recovery_candidates(None, 128, NOW_MS)
                 .await
                 .unwrap(),
             candidate(false)
@@ -1895,7 +2090,7 @@ mod native {
         );
         assert_eq!(
             store
-                .agent_native_recovery_candidates(None, 128)
+                .agent_native_recovery_candidates(None, 128, NOW_MS)
                 .await
                 .unwrap(),
             candidate(true)
@@ -2526,7 +2721,7 @@ mod native {
                 .contains(&agent())
         );
         let candidates = store
-            .agent_native_recovery_candidates(None, 128)
+            .agent_native_recovery_candidates(None, 128, NOW_MS)
             .await
             .unwrap();
         assert_eq!(
@@ -2602,7 +2797,7 @@ mod native {
         );
         assert!(
             store
-                .agent_native_recovery_candidates(None, 128)
+                .agent_native_recovery_candidates(None, 128, NOW_MS)
                 .await
                 .unwrap()
                 .iter()
