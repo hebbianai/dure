@@ -615,8 +615,10 @@ impl DeviceClient {
 
     /// The messages of `conversation`, top-level ones and replies alike, in
     /// their order, checked: each reply under the message at its root's
-    /// number, as a thread's are, and the rest as the timeline's. A host that
-    /// does not offer the read refuses it by its feature.
+    /// number, as a thread's are, and the rest as the timeline's. No root
+    /// comes with the page: a window draws replies under the root it was
+    /// given only from a thread read. A host that does not offer the read
+    /// refuses it by its feature.
     pub fn all_messages(
         &self,
         kept: &Kept,

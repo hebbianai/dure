@@ -151,19 +151,21 @@ fn a_conversations_messages_show_with_each_reply_checked_under_its_root() {
     let later = signed(&organization, &general, head, 6, "later", None);
     let lost = signed(&organization, &general, head, 2, "gone", None);
     let orphan = signed(&organization, &general, head, 7, "to it", Some(&lost));
+    // A reply to a message the page holds: that one is its root.
+    let under_later = signed(&organization, &general, head, 8, "re", Some(&later));
     host.then(opens(
         3,
-        messages_page(vec![reply.clone(), later.clone(), orphan]),
+        messages_page(vec![reply.clone(), later.clone(), orphan, under_later]),
     ));
-    // Each root, as the timeline has it, once for its replies, by number:
-    // the message at 2 is no longer there.
+    // Each other root, as the timeline has it, once for its replies, by
+    // number: the message at 2 is no longer there.
     host.then(opens(4, messages_page(Vec::new())));
     host.then(opens(5, messages_page(vec![root.clone()])));
     let read = client
         .all_messages(kept, &general.id, Range::Latest, 50)
         .unwrap()
         .document;
-    assert_eq!(numbers(&read), [5, 6]);
+    assert_eq!(numbers(&read), [5, 6, 8]);
     assert_eq!((read.checked.dropped, read.checked.missing), (1, Some(7)));
     assert_eq!(read.root, None);
     assert!(read.more);

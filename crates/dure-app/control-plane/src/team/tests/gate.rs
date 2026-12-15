@@ -547,6 +547,7 @@ const SHORT_OF_SOME: &[&str] = &[
     "limits.v1",
     "moderation.v1",
     "conversations.members.v1",
+    "messages.read.v1",
 ];
 
 /// A frame that relies on what this host does not offer is refused before

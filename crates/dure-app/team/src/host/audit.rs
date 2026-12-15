@@ -587,6 +587,7 @@ mod tests {
             let requires = match document["read"].as_str().expect("a name") {
                 "conversations" | "timeline" | "granted" => Some("conversations.read.v1"),
                 "thread" => Some("threads.v1"),
+                "messages" => Some("messages.read.v1"),
                 "members" => Some("members.v1"),
                 "pending_joins" => Some("join.v1"),
                 "watch" => Some("watch.v1"),
@@ -753,6 +754,10 @@ mod tests {
             ),
             (
                 json!({"read": "thread", "conversation": there, "root": 1, "range": latest, "limit": 1}),
+                recorded("conversation.read", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"read": "messages", "conversation": there, "range": latest, "limit": 1}),
                 recorded("conversation.read", "plans", Kept::OthersOnce),
             ),
             (

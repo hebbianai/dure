@@ -155,6 +155,11 @@ fn someone_who_waits_is_answered_hello_and_their_reveal_and_nothing_else() {
             range: Range::Latest,
             limit: 1,
         },
+        Query::Messages {
+            conversation: general(),
+            range: Range::Latest,
+            limit: 1,
+        },
         search(None),
         search(Some(general())),
         Query::Notifications,

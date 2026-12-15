@@ -10,7 +10,7 @@
 //! host left as an owner's take-down leaves one, with nothing of it, is shown
 //! as removed: where it was, naming no one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use dure_team::conversation::{Conversation, ConversationKind, Message, Range};
 use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
@@ -272,8 +272,10 @@ impl DeviceClient {
     /// from any of its places, as a watch page's are: the log read on once
     /// for them all, each reply under the message at its root's number and
     /// the rest at the top level, and what the memory learns saved once. A
-    /// reply with nothing at its root's number is not shown. The page claims
-    /// no span it was read over.
+    /// root the page holds at the top level is the host's word as much as
+    /// one fetched, so only the others are fetched. A reply with nothing at
+    /// its root's number is not shown. The page claims no span it was read
+    /// over.
     pub(super) fn check_anywhere(
         &self,
         kept: &Kept,
@@ -286,6 +288,15 @@ impl DeviceClient {
         };
         let seqs = numbers(&messages);
         let (conflict, mut said) = self.read_on_for(kept, &messages)?;
+        // What a root fetched would be: a top-level message of this
+        // conversation at the root's number.
+        let in_page: HashMap<u64, Message> = messages
+            .iter()
+            .filter(|message| {
+                message.thread_root.is_none() && message.conversation == conversation.id
+            })
+            .map(|message| (message.seq, message.clone()))
+            .collect();
         // Each place's messages, with where each is in the page.
         let mut places: BTreeMap<Option<u64>, Vec<(usize, Message)>> = BTreeMap::new();
         for (at, message) in messages.into_iter().enumerate() {
@@ -298,10 +309,16 @@ impl DeviceClient {
         for (thread, messages) in places {
             let root = match thread {
                 Some(seq) => {
-                    let (root, fetched) = self
-                        .root(kept, conversation, seq)
-                        .map_err(|failed| told(failed, said))?;
-                    said = heard(said, fetched);
+                    let root = match in_page.get(&seq) {
+                        Some(root) => Some(root.clone()),
+                        None => {
+                            let (root, fetched) = self
+                                .root(kept, conversation, seq)
+                                .map_err(|failed| told(failed, said))?;
+                            said = heard(said, fetched);
+                            root
+                        }
+                    };
                     // Nothing to check the replies under: none is shown.
                     let Some(root) = root else { continue };
                     Some(root)
