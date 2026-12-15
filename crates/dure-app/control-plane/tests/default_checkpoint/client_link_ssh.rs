@@ -1,0 +1,692 @@
+//! #1799 end to end over real SSH: an agent on a remote backend leaves a
+//! message for an agent on the computer that uses that backend. The
+//! computer's backend reads it through its backend profile, puts it in its
+//! agent's inbox, and settles it on the remote.
+//!
+//! Two backends of this build serve two disposable homes, started as the CLI
+//! starts them. A private `sshd` on loopback plays the remote machine
+//! (`backend-client/tests/support/sshd.rs`): the profile asks for
+//! `~/.local/bin/dure-control-plane gateway`, and its `ForceCommand` runs
+//! this build's `gateway` with the same arguments. The computer's backend
+//! runs the system's `ssh` with `-F /dev/null` and the profile's own
+//! known-hosts file and key, so the account's own `~/.ssh` is never used.
+//! `sshd` runs that command through the account's login shell with the
+//! account's own HOME, so the shell's startup files run there; it never
+//! runs `~/.ssh/rc`. Linux only: the person consents there by typing the
+//! host.
+
+use super::sshd::{Machine, current_username, keygen};
+use super::*;
+
+use dure_app::AgentRuntimeTransitionStore as _;
+
+/// The agent on the remote that sends, and the one here that receives.
+const SENDER: &str = "agent-remote-1";
+const RECIPIENT: &str = "agent-here-1";
+/// The managed Session `write_session_query_fixture` shows, which the
+/// recipient runs in, with the generation that fixture reports.
+const SESSION: &str = "session-remote-1";
+const WORKSPACE: &str = "workspace-remote-1";
+const PROFILE: &str = "build-box";
+/// Send to inbox, at the 95th percentile (#1799 plan).
+const PROMPT: Duration = Duration::from_secs(3);
+
+/// A backend of this build on a home of its own, started as the CLI starts it.
+fn backend_home(lab: &Path, name: &str, hmux: impl FnOnce(&Path) -> PathBuf) -> (PathBuf, PathBuf) {
+    let root = lab.join(name);
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let hmux = hmux(&root);
+    let started = output_with_recovery(&mut cli_command(
+        &root,
+        &hmux,
+        &["profiles", "list", "--json"],
+    ));
+    assert!(
+        started.status.success(),
+        "{name}: stdout={} stderr={}",
+        String::from_utf8_lossy(&started.stdout),
+        String::from_utf8_lossy(&started.stderr)
+    );
+    (root, hmux)
+}
+
+/// What `operation` answers, or the refusal's code.
+fn ask(root: &Path, operation: &str, capabilities: &[&str], body: Value) -> Result<Value, String> {
+    let response = backend_request(root, &read_descriptor(root), operation, capabilities, body);
+    match response.get("result") {
+        Some(result) if !result.is_null() => Ok(result.clone()),
+        _ => Err(response["error"]["code"]
+            .as_str()
+            .map_or_else(|| response.to_string(), str::to_owned)),
+    }
+}
+
+fn seed_agent(runtime: &tokio::runtime::Runtime, root: &Path, agent: &str, workspace: &str) {
+    let database = root.join("backend/application-state.sqlite3");
+    runtime.block_on(async {
+        let store = SqliteDomainStore::open(&database).await.unwrap();
+        let project_id = ProjectIdV1::new("project-lab").unwrap();
+        let workspace_id = WorkspaceIdV1::new(workspace).unwrap();
+        store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: project_id.clone(),
+                root_path: repository_root().to_string_lossy().into_owned(),
+                display_name: "Lab".into(),
+                created_at_ms: 10,
+                updated_at_ms: 10,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: workspace_id.clone(),
+                project_id,
+                root_path: repository_root().to_string_lossy().into_owned(),
+                base_commit_sha: None,
+                created_at_ms: 20,
+                updated_at_ms: 20,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: AgentIdV1::new(agent).unwrap(),
+                workspace_id,
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                display_name: format!("{agent} display"),
+                created_at_ms: 30,
+                updated_at_ms: 30,
+            })
+            .await
+            .unwrap();
+        store.close().await;
+    });
+}
+
+/// The recipient: an Agent this computer's backend runs in a terminal, in
+/// the managed Session the Hmux fixture shows, with a Run on that Session so
+/// that its inbox takes Messages.
+fn seed_recipient(runtime: &tokio::runtime::Runtime, root: &Path) {
+    seed_agent(runtime, root, RECIPIENT, WORKSPACE);
+    let stop_fence = json!({
+        "runnerPrincipal": "remote-runner",
+        "runnerInstance": "remote-runner-1",
+        "channelEpoch": "4",
+        "hostInstanceId": "remote-host-1",
+        "terminalEpoch": "remote-terminal-1"
+    });
+    ask(
+        root,
+        "agent_checkpoint.binding.ensure",
+        &["agent_checkpoint.binding.ensure"],
+        json!({
+            "schemaVersion": 1,
+            "agentId": RECIPIENT,
+            "sessionId": SESSION,
+            "workspaceId": WORKSPACE,
+            "displayName": "Recipient",
+            "worktreePath": repository_root(),
+            "stopFence": stop_fence,
+        }),
+    )
+    .unwrap();
+    let database = root.join("backend/application-state.sqlite3");
+    runtime.block_on(async {
+        let store = SqliteDomainStore::open(&database).await.unwrap();
+        let agent = AgentIdV1::new(RECIPIENT).unwrap();
+        let authority = store
+            .agent_checkpoint_binding_authority(&agent)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .converge_agent_checkpoint_provider_conversation(&authority, "recipient-conversation")
+            .await
+            .unwrap();
+        store
+            .initialize_agent_runtime_selection(&dure_app::AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id: agent,
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                interaction_profile: dure_app::AgentInteractionProfileV1::NativeCli,
+                execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
+                permission_mode: dure_app::ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store.close().await;
+    });
+    let mut session = stop_fence;
+    session["sessionId"] = json!(SESSION);
+    session["workspaceId"] = json!(WORKSPACE);
+    session["providerId"] = json!("codex");
+    ask(
+        root,
+        "orchestration.invoke",
+        &["orchestration.invoke"],
+        json!({
+            "apiVersion": "dure.orchestration/v1",
+            "method": "run.create",
+            "body": {
+                "schemaVersion": 1,
+                "workflowKindRef": "workflow.existing-session-reporting",
+                "task": {
+                    "summary": "Take messages",
+                    "instructions": "Read the inbox."
+                },
+                "session": session,
+                "integrationReceipt": {
+                    "installRootRef": "install-codex-fixture",
+                    "version": "fixture-v1",
+                    "digest": "a".repeat(64),
+                    "channel": "test",
+                    "capabilities": [
+                        "event_cursor_v1",
+                        "idempotent_delivery_receipt_v1",
+                        "interaction_message_v1",
+                        "interaction_decision_v1",
+                        "mcp_stdio_v1"
+                    ]
+                },
+                "runtimeRef": "runtime.hmux",
+                "targetReference": "orchestration.current-session",
+                "idempotencyKey": "client-link-lab-run",
+                "createdAtMs": 1_050
+            }
+        }),
+    )
+    .unwrap();
+}
+
+/// Adds profile `build-box`, which reaches the remote through `machine`, to
+/// the computer's catalog, as `dure profiles add` writes one for a backend
+/// that advertises `outbox` (`client_outbox.v1`, which an older one lacks).
+fn add_profile(computer: &Path, lab: &Path, machine: &Machine, remote: &Descriptor, outbox: bool) {
+    let known_hosts = computer.join("build-box.known_hosts");
+    fs::write(
+        &known_hosts,
+        format!("[127.0.0.1]:{} {}\n", machine.port, machine.host_key),
+    )
+    .unwrap();
+    let identity = computer.join("build-box.key");
+    fs::copy(lab.join("client_key"), &identity).unwrap();
+    for file in [&known_hosts, &identity] {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let capabilities: Vec<&str> = [
+        "backend.connection.persistent",
+        "backend.transport.ssh_gateway",
+    ]
+    .into_iter()
+    .chain(outbox.then_some("client_outbox.v1"))
+    .collect();
+    let catalog_path = computer.join("backend-profiles.json");
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
+    catalog["profiles"].as_array_mut().unwrap().push(json!({
+        "id": PROFILE,
+        "default": false,
+        "transport": {
+            "kind": "ssh",
+            "host": "127.0.0.1",
+            "port": machine.port,
+            "user": current_username(),
+            "endpoint": { "kind": "unix_socket", "path": remote.socket_path },
+            "connectTimeoutMs": 5_000
+        },
+        "auth": { "kind": "identity_file", "reference": "credential-profile:build-box" },
+        "trust": { "kind": "known_hosts", "reference": "known-hosts-profile:build-box" },
+        "expected": {
+            "backendId": remote.backend_id,
+            "generation": remote.generation,
+            "protocol": {
+                "minimum": { "major": 1, "minor": 0 },
+                "maximum": { "major": 1, "minor": 0 }
+            },
+            "capabilities": capabilities
+        },
+        "deadlineMs": 10_000
+    }));
+    fs::write(&catalog_path, format!("{catalog}\n")).unwrap();
+    let references_path = computer.join("backend-ssh-references.json");
+    let mut references: Value = fs::read(&references_path)
+        .ok()
+        .and_then(|source| serde_json::from_slice(&source).ok())
+        .unwrap_or_else(|| {
+            json!({ "schemaVersion": 1, "kind": "dure.backend_ssh_references", "references": [] })
+        });
+    let list = references["references"].as_array_mut().unwrap();
+    list.push(json!({
+        "reference": "known-hosts-profile:build-box",
+        "kind": "known_hosts_file",
+        "path": known_hosts,
+    }));
+    list.push(json!({
+        "reference": "credential-profile:build-box",
+        "kind": "identity_file",
+        "path": identity,
+    }));
+    fs::write(&references_path, format!("{references}\n")).unwrap();
+    for file in [&catalog_path, &references_path] {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+/// Polls `read` until it answers `Some`, or fails after `limit`.
+fn until<T>(limit: Duration, what: &str, mut read: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(value) = read() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Leaves a message on the remote from its agent, as `dure send --to-client`
+/// does there: its entry ID.
+fn send(remote: &Path, recipient: &str, text: &str) -> String {
+    let sent = ask(
+        remote,
+        "client_outbox.send",
+        &["client_outbox.v1"],
+        json!({
+            "schemaVersion": 1,
+            "recipient": { "agentId": recipient },
+            "content": { "kind": "message", "text": text },
+            "sender": { "agentId": SENDER }
+        }),
+    )
+    .unwrap();
+    sent["entryId"].as_str().unwrap().to_owned()
+}
+
+/// The state of entry `entry` on the remote now.
+fn state_of(remote: &Path, entry: &str) -> String {
+    ask(
+        remote,
+        "client_outbox.status",
+        &["client_outbox.v1"],
+        json!({ "schemaVersion": 1, "entryId": entry }),
+    )
+    .unwrap()["state"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The entry's state on the remote, once it is no longer queued.
+fn settled(remote: &Path, entry: &str, limit: Duration) -> (String, Duration) {
+    let started = Instant::now();
+    let state = until(limit, "the entry to settle", || {
+        let state = state_of(remote, entry);
+        (state != "queued").then_some(state)
+    });
+    (state, started.elapsed())
+}
+
+/// Both backends, the remote machine between them, and the computer's
+/// profile of the remote. Each test has its own.
+struct Lab {
+    runtime: tokio::runtime::Runtime,
+    machine: Machine,
+    remote: PathBuf,
+    computer: PathBuf,
+    computer_hmux: PathBuf,
+    _stop_on_failure: StopOnFailure,
+    // Last, so that the sshd log is still there when a failure prints it.
+    _temporary: tempfile::TempDir,
+}
+
+/// Kills the backend that `root`'s descriptor names, only while that process
+/// still serves `root`: a process ID above 1 whose command line has
+/// `--home <root>`. The descriptor, when it did.
+fn kill_backend(root: &Path) -> Option<Descriptor> {
+    let source = fs::read(root.join("backend/control-plane.json")).ok()?;
+    let descriptor: Descriptor = serde_json::from_slice(&source).ok()?;
+    if descriptor.process_id <= 1 {
+        return None;
+    }
+    let command_line = fs::read(format!("/proc/{}/cmdline", descriptor.process_id)).ok()?;
+    let arguments: Vec<&[u8]> = command_line.split(|byte| *byte == 0).collect();
+    let home = root.as_os_str().as_bytes();
+    if !arguments
+        .windows(2)
+        .any(|pair| pair[0] == b"--home" && pair[1] == home)
+    {
+        return None;
+    }
+    // SAFETY: a process that serves this lab's own home.
+    unsafe { libc::kill(descriptor.process_id, libc::SIGKILL) };
+    Some(descriptor)
+}
+
+/// When a test fails, stops each backend the lab started (`kill_backend`).
+/// It exists before the first backend starts.
+struct StopOnFailure([PathBuf; 2]);
+
+impl Drop for StopOnFailure {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            for root in &self.0 {
+                kill_backend(root);
+            }
+        }
+    }
+}
+
+impl Lab {
+    fn start(outbox: bool) -> Self {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-client-link-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let lab = temporary.path().to_owned();
+        let stop_on_failure = StopOnFailure([lab.join("remote"), lab.join("computer")]);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (remote, _) = backend_home(&lab, "remote", |root| {
+            let hmux = root.join("hmux");
+            write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
+            hmux
+        });
+        seed_agent(&runtime, &remote, SENDER, "workspace-remote-sender");
+        let (computer, computer_hmux) = backend_home(&lab, "computer", |root| {
+            write_provider_runtime_integration_fixture(root);
+            write_session_query_fixture(root)
+        });
+        seed_recipient(&runtime, &computer);
+        keygen(&lab.join("client_key"));
+        fs::copy(lab.join("client_key.pub"), lab.join("authorized_keys")).unwrap();
+        let gateway = lab.join("gateway");
+        write_fixture_executable(
+            &gateway,
+            format!(
+                "#!/bin/sh\nset -f\nset -- $SSH_ORIGINAL_COMMAND\nshift\nexec '{}' \"$@\"\n",
+                env!("CARGO_BIN_EXE_dure-control-plane")
+            )
+            .as_bytes(),
+        );
+        let machine = Machine::start(
+            &lab,
+            "remote",
+            &format!("ForceCommand {}\n", gateway.display()),
+        );
+        add_profile(&computer, &lab, &machine, &read_descriptor(&remote), outbox);
+        Self {
+            runtime,
+            machine,
+            remote,
+            computer,
+            computer_hmux,
+            _stop_on_failure: stop_on_failure,
+            _temporary: temporary,
+        }
+    }
+
+    /// The person consents, as at a terminal on Linux: by typing the host.
+    fn consent(&self) {
+        let consented = ask(
+            &self.computer,
+            "client_link.consent.put",
+            &["client_link.v1"],
+            json!({ "schemaVersion": 1, "profileId": PROFILE, "scope": "any", "typedHost": "127.0.0.1" }),
+        )
+        .unwrap();
+        assert_eq!(consented["consent"]["profileId"], PROFILE, "{consented}");
+    }
+
+    fn withdraw(&self) {
+        let withdrawn = ask(
+            &self.computer,
+            "client_link.consent.remove",
+            &["client_link.v1"],
+            json!({ "schemaVersion": 1, "profileId": PROFILE }),
+        )
+        .unwrap();
+        assert_eq!(withdrawn["removed"], true, "{withdrawn}");
+    }
+
+    /// The link to the remote, as `dure profiles messages` shows it.
+    fn link(&self) -> Value {
+        let consents = ask(
+            &self.computer,
+            "client_link.consents",
+            &["client_link.v1"],
+            json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        consents["consents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["consent"]["profileId"] == PROFILE)
+            .map_or(Value::Null, |entry| entry["link"].clone())
+    }
+
+    /// Waits until the remote takes messages for this computer, which it
+    /// does once the computer's link read there.
+    fn linked(&self) {
+        until(Duration::from_secs(20), "the link's first read", || {
+            let clients = ask(
+                &self.remote,
+                "client_outbox.clients",
+                &["client_outbox.v1"],
+                json!({ "schemaVersion": 1 }),
+            )
+            .unwrap();
+            (!clients["clients"].as_array().unwrap().is_empty()).then_some(())
+        });
+    }
+
+    /// The Messages the computer's backend opened for messages from the
+    /// remote, by interaction ID: how many, not to whom or what they say.
+    fn delivered_messages(&self) -> Vec<String> {
+        let database = self.computer.join("backend/application-state.sqlite3");
+        self.runtime.block_on(async {
+            let mut connection =
+                SqliteConnection::connect(&format!("sqlite://{}?mode=ro", database.display()))
+                    .await
+                    .unwrap();
+            let rows: Vec<(String,)> = sqlx::query_as(
+                "SELECT interaction_id FROM workflow_interactions \
+                 WHERE interaction_id LIKE 'message.client-link.%' ORDER BY interaction_id",
+            )
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+            rows.into_iter().map(|(id,)| id).collect()
+        })
+    }
+
+    /// Asks both backends to stop (`backend.shutdown`), and waits for each
+    /// up to 15 s. A computer whose link is reading has taken more than the 3 s
+    /// `stop_owned_service` allows (#1799), which this lab doesn't test.
+    fn stop(self) {
+        for root in [&self.computer, &self.remote] {
+            let descriptor = read_descriptor(root);
+            let response = backend_request(
+                root,
+                &descriptor,
+                "backend.shutdown",
+                &[],
+                shutdown_body(&descriptor),
+            );
+            assert_eq!(response["result"]["status"], "stopping", "{response}");
+            let started = Instant::now();
+            until(Duration::from_secs(15), "the backend to exit", || {
+                // SAFETY: signal 0 only asks whether the process still runs.
+                (unsafe { libc::kill(descriptor.process_id, 0) } != 0).then_some(())
+            });
+            eprintln!("{} stopped in {:?}", root.display(), started.elapsed());
+        }
+    }
+}
+
+#[test]
+fn a_message_from_an_agent_on_a_remote_backend_reaches_an_agent_here_over_ssh() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    lab.consent();
+    lab.linked();
+
+    // Every message settles delivered, each within 3 s: the plan bounds the
+    // 95th percentile, and this checks the slowest of five.
+    let mut latencies = Vec::new();
+    for n in 0..5 {
+        let entry = send(&lab.remote, RECIPIENT, &format!("the build is green ({n})"));
+        let (state, latency) = settled(&lab.remote, &entry, Duration::from_secs(20));
+        assert_eq!(state, "delivered", "entry {n}");
+        latencies.push(latency);
+    }
+    latencies.sort();
+    eprintln!("send to inbox: {latencies:?}");
+    assert!(latencies[latencies.len() - 1] < PROMPT, "{latencies:?}");
+    assert_eq!(lab.delivered_messages().len(), 5);
+
+    // An agent this computer doesn't have gets nothing, and the remote
+    // learns that it was not delivered.
+    let entry = send(&lab.remote, "agent-nowhere", "is anyone there");
+    assert_eq!(
+        settled(&lab.remote, &entry, Duration::from_secs(20)).0,
+        "not_delivered"
+    );
+    assert_eq!(lab.link()["delivered"], 5, "{}", lab.link());
+    assert_eq!(lab.link()["notDelivered"], 1, "{}", lab.link());
+    lab.stop();
+}
+
+/// Off means off: a message left after the person withdrew consent stays
+/// queued on the remote, and nothing reaches the inbox, until they consent
+/// again.
+#[test]
+fn a_message_waits_on_the_remote_while_consent_is_withdrawn() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    lab.consent();
+    lab.linked();
+    let before = send(&lab.remote, RECIPIENT, "before");
+    assert_eq!(
+        settled(&lab.remote, &before, Duration::from_secs(20)).0,
+        "delivered"
+    );
+
+    lab.withdraw();
+    let during = send(&lab.remote, RECIPIENT, "while withdrawn");
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(state_of(&lab.remote, &during), "queued");
+    assert_eq!(lab.delivered_messages().len(), 1);
+
+    lab.consent();
+    assert_eq!(
+        settled(&lab.remote, &during, Duration::from_secs(20)).0,
+        "delivered"
+    );
+    assert_eq!(lab.delivered_messages().len(), 2);
+    lab.stop();
+}
+
+/// A computer whose backend is killed picks up where it left off once the
+/// CLI starts it again on its own home: what arrived while it was down is
+/// read over SSH again and delivered, and what it had settled stays settled,
+/// one Message each. The exact moment between delivering and settling is
+/// tested at the link's seam (`client_link_delivery_tests`), where a test
+/// can hold it.
+#[test]
+fn a_computer_killed_and_started_again_delivers_what_arrived_meanwhile() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    lab.consent();
+    lab.linked();
+    let first = send(&lab.remote, RECIPIENT, "message 0");
+    assert_eq!(
+        settled(&lab.remote, &first, Duration::from_secs(20)).0,
+        "delivered"
+    );
+    let killed = kill_backend(&lab.computer).expect("the computer's backend serves its home");
+    wait_owned_service_exit(&killed);
+
+    // The recipient's budget is six a minute.
+    let meanwhile: Vec<String> = (1..6)
+        .map(|n| send(&lab.remote, RECIPIENT, &format!("message {n}")))
+        .collect();
+    thread::sleep(Duration::from_secs(1));
+    for entry in &meanwhile {
+        assert_eq!(state_of(&lab.remote, entry), "queued");
+    }
+    let started = output_with_recovery(&mut cli_command(
+        &lab.computer,
+        &lab.computer_hmux,
+        &["backend", "reconcile", "--json"],
+    ));
+    assert!(
+        started.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&started.stdout),
+        String::from_utf8_lossy(&started.stderr)
+    );
+    for entry in &meanwhile {
+        assert_eq!(
+            settled(&lab.remote, entry, Duration::from_secs(30)).0,
+            "delivered"
+        );
+    }
+    assert_eq!(state_of(&lab.remote, &first), "delivered");
+    let delivered = lab.delivered_messages();
+    assert_eq!(delivered.len(), 6, "{delivered:?}");
+    lab.stop();
+}
+
+/// A flood from the remote spends the profile's budget: 20 at once, then one
+/// every 5 seconds, and a page, read whole, may take it into debt. Reading
+/// waits while nothing is left. However the 22 entries are paged (16 at
+/// most), reading them and one more spends 23 from a burst of 20, so the
+/// last is read three refills, at least 10 seconds, after the flood began.
+#[test]
+fn a_flood_from_the_remote_holds_later_reads_to_the_profiles_budget() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    lab.consent();
+    lab.linked();
+    let began = Instant::now();
+    let flood: Vec<String> = (0..22)
+        .map(|n| send(&lab.remote, "agent-nowhere", &format!("flood {n}")))
+        .collect();
+    for entry in &flood {
+        assert_eq!(
+            settled(&lab.remote, entry, Duration::from_secs(30)).0,
+            "not_delivered"
+        );
+    }
+    let after = send(&lab.remote, "agent-nowhere", "after the flood");
+    let (state, _) = settled(&lab.remote, &after, Duration::from_secs(40));
+    let waited = began.elapsed();
+    eprintln!("the message after the flood settled {waited:?} after the flood began");
+    assert_eq!(state, "not_delivered");
+    assert!(waited >= Duration::from_secs(10), "{waited:?}");
+    lab.stop();
+}
+
+/// A profile of a remote that predates the client outbox, which names no
+/// `client_outbox.v1`, parks the link before it connects. This is the
+/// computer's own check of the profile; an older remote's answer to a read
+/// is tested at the link's seam.
+#[test]
+fn an_older_remote_is_never_read() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(false);
+    lab.consent();
+    let link = until(Duration::from_secs(20), "the link to stop", || {
+        let link = lab.link();
+        (link["lastFailure"] == "unsupported").then_some(link)
+    });
+    assert_eq!(link["phase"], "parked", "{link}");
+    assert_eq!(lab.machine.logins(), "", "nothing logged in");
+    lab.stop();
+}
