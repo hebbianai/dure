@@ -17,7 +17,7 @@ import {
 import { checksTableProblems } from "./lib/checks-table.mjs";
 import { contributorDocProblems } from "./lib/contributor-docs.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { PUSH_GATE_SCRIPTS } from "./lib/push-gate-contract.mjs";
+import { PUSH_GATE_SCRIPTS, scriptForPushGateScope } from "./lib/push-gate-contract.mjs";
 import { classifyChangedPaths } from "./lib/push-gate-scope.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -64,6 +64,9 @@ const problems = contributorDocProblems({
     file: "CONTRIBUTING.md",
     markdown: read("CONTRIBUTING.md"),
     suiteScripts: PUSH_GATE_SCRIPTS,
+    everyScopeScripts: Object.fromEntries(
+      Object.keys(PUSH_GATE_SCRIPTS).map((scope) => [scope, scriptForPushGateScope(scope, true)]),
+    ),
     packageScripts: packageScripts["."],
     plan: {
       rustJobScopes: RUST_JOB_SCOPES,
