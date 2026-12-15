@@ -291,25 +291,64 @@ pub struct AgentConversationApi<S> {
 
 /// Where Dure's own input for an agent stands ([`AgentConversationApi::deliver_input`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum InputState {
+pub(crate) enum InputState {
     Undelivered,
-    /// Queued, or taken into a turn.
-    Delivered,
+    /// Waiting in the queue for the next turn.
+    Queued,
+    /// Taken into a turn: steered into a running one, or started one from
+    /// the queue.
+    Taken,
+    /// Withdrawn from the queue before a turn took it.
+    Canceled,
     /// Recorded as a steer that its provider refused.
     SteerRefused,
+}
+
+impl InputState {
+    fn of_queued(state: dure_app::AgentQueuedTurnStateV1) -> Self {
+        match state {
+            dure_app::AgentQueuedTurnStateV1::Queued => Self::Queued,
+            dure_app::AgentQueuedTurnStateV1::Dispatched => Self::Taken,
+            dure_app::AgentQueuedTurnStateV1::Canceled => Self::Canceled,
+        }
+    }
+}
+
+/// Where input [`AgentConversationApi::queue_unsteered`] queued is now:
+/// under its own ID, or under the second one it was queued under after its
+/// provider refused the steer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct HeldInput {
+    pub(crate) client_message_id: dure_app::AgentClientMessageIdV1,
+    pub(crate) state: InputState,
+}
+
+fn held(intent: &AgentStartTurnIntentV1, state: InputState) -> HeldInput {
+    HeldInput {
+        client_message_id: intent.client_message_id.clone(),
+        state,
+    }
 }
 
 /// The second ID input takes into the queue after its steer was refused.
 fn refused_steer_requeue(
     intent: &AgentStartTurnIntentV1,
 ) -> Result<AgentStartTurnIntentV1, AgentConversationApiErrorV1> {
-    let id = format!("{}-queued", intent.client_message_id.as_str());
+    let id = refused_steer_requeue_id(&intent.client_message_id)?;
     let invalid = |_| AgentConversationApiErrorV1::RequestInvalid;
     Ok(AgentStartTurnIntentV1 {
-        turn_id: dure_app::AgentTurnIdV1::new(id.clone()).map_err(invalid)?,
-        client_message_id: dure_app::AgentClientMessageIdV1::new(id).map_err(invalid)?,
+        turn_id: dure_app::AgentTurnIdV1::new(id.as_str()).map_err(invalid)?,
+        client_message_id: id,
         ..intent.clone()
     })
+}
+
+/// The ID input is queued under after its provider refused it as a steer.
+pub(crate) fn refused_steer_requeue_id(
+    id: &dure_app::AgentClientMessageIdV1,
+) -> Result<dure_app::AgentClientMessageIdV1, AgentConversationApiErrorV1> {
+    dure_app::AgentClientMessageIdV1::new(format!("{}-queued", id.as_str()))
+        .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)
 }
 
 impl<S> AgentConversationApi<S>
@@ -552,7 +591,7 @@ where
         intent
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        if self.input_state(intent).await? != InputState::Undelivered {
+        if self.intent_state(intent).await? != InputState::Undelivered {
             return Ok(());
         }
         match self.service.enqueue_turn(intent).await {
@@ -577,14 +616,13 @@ where
         Ok(())
     }
 
-    /// Delivers input Dure writes for the agent itself, such as a child
-    /// Run's result, so the agent hears it at its next step: into the
-    /// running turn, which the provider takes up at its next tool step, or,
-    /// while no turn runs or the running one can't take it, into the queue
-    /// that starts the next turn. `intent` is the turn it would start. Its
-    /// input ID is the idempotency key: input already delivered is not
-    /// delivered again. A steer the provider refused stays in the timeline
-    /// without reaching the agent, so the input is queued under a second ID.
+    /// Delivers input Dure writes for the agent itself, such as the low disk
+    /// warning, so the agent hears it at its next step: into the running
+    /// turn, which the provider takes up at its next tool step, or, while no
+    /// turn runs or the running one can't take it, into the queue that
+    /// starts the next turn. `intent` is the turn it would start. Its input
+    /// ID is the idempotency key: input already delivered is not delivered
+    /// again.
     pub(crate) async fn deliver_input(
         &self,
         intent: &AgentStartTurnIntentV1,
@@ -592,15 +630,28 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
+        let steered = self.steer_input(intent).await?;
+        self.queue_unsteered(intent, steered).await.map(|_| ())
+    }
+
+    /// Steers Dure's own input into the turn the conversation runs now, if
+    /// any, and returns where the input stands: taken when the provider took
+    /// it. What the steer left in the store decides: a steer refused before
+    /// it was recorded (the turn just ended, no runtime, a provider that
+    /// takes nothing mid-turn) leaves the input undelivered.
+    pub(crate) async fn steer_input(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+    ) -> Result<InputState, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
         intent
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        if self.input_state(intent).await? == InputState::Undelivered
+        if self.intent_state(intent).await? == InputState::Undelivered
             && let Some(turn_id) = self.running_turn(intent).await?
         {
-            // What the steer left in the store decides what follows. A steer
-            // refused before it was recorded (the turn just ended, no
-            // runtime) leaves the input undelivered, for the queue.
             let steer = AgentStartTurnIntentV1 {
                 turn_id,
                 ..intent.clone()
@@ -609,24 +660,71 @@ where
                 let _ = self.service.steer_turn(commands.as_ref(), &steer).await;
             }
         }
-        let intent = match self.input_state(intent).await? {
-            InputState::Delivered => return Ok(()),
+        self.intent_state(intent).await
+    }
+
+    /// Queues Dure's own input that no running turn took ([`Self::steer_input`]
+    /// says where it stands): under its own ID, or, after its provider
+    /// refused the steer, which stays in the timeline without reaching the
+    /// agent, under a second one.
+    pub(crate) async fn queue_unsteered(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        steered: InputState,
+    ) -> Result<HeldInput, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        let intent = match steered {
             InputState::Undelivered => intent.clone(),
             InputState::SteerRefused => {
                 let queued = refused_steer_requeue(intent)?;
-                if self.input_state(&queued).await? != InputState::Undelivered {
-                    return Ok(());
+                match self.intent_state(&queued).await? {
+                    InputState::Undelivered => queued,
+                    state => return Ok(held(&queued, state)),
                 }
-                queued
             }
+            state => return Ok(held(intent, state)),
         };
         self.service.enqueue_turn(&intent).await?;
-        Ok(())
+        Ok(held(&intent, InputState::Queued))
     }
 
-    async fn input_state(
+    /// Gives Dure's own input that waits in the queue new text, in its place,
+    /// and returns where it stands: still queued, or taken or withdrawn
+    /// before, when it keeps the text it had.
+    pub(crate) async fn revise_queued(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+        client_message_id: &dure_app::AgentClientMessageIdV1,
+        input: &str,
+    ) -> Result<InputState, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        let receipt = self
+            .service
+            .revise_queued_turn(interaction_session_id, client_message_id, input)
+            .await?;
+        Ok(InputState::of_queued(receipt.state))
+    }
+
+    async fn intent_state(
         &self,
         intent: &AgentStartTurnIntentV1,
+    ) -> Result<InputState, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        self.input_state(&intent.interaction_session_id, &intent.client_message_id)
+            .await
+    }
+
+    /// Where the conversation's input with this ID stands.
+    pub(crate) async fn input_state(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+        client_message_id: &dure_app::AgentClientMessageIdV1,
     ) -> Result<InputState, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -635,8 +733,8 @@ where
             .service
             .inspect_input(&dure_app::AgentInputReadRequestV1 {
                 schema_version: 1,
-                interaction_session_id: intent.interaction_session_id.clone(),
-                client_message_id: intent.client_message_id.clone(),
+                interaction_session_id: interaction_session_id.clone(),
+                client_message_id: client_message_id.clone(),
             })
             .await?;
         Ok(match receipt {
@@ -646,7 +744,10 @@ where
             {
                 InputState::SteerRefused
             }
-            Some(_) => InputState::Delivered,
+            Some(dure_app::AgentInputReceiptV1::Turn { .. }) => InputState::Taken,
+            Some(dure_app::AgentInputReceiptV1::Queued { receipt }) => {
+                InputState::of_queued(receipt.state)
+            }
         })
     }
 

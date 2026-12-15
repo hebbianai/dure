@@ -102,7 +102,7 @@ Until a request is proven to come from the bound key, every refusal is a bare
 | `429 rate_limited` (with `Retry-After`), `429 busy` | A limit below, or 16 deliveries in flight. |
 | `502 unavailable`, `503 unavailable`, `503 capacity` | APNs failed, the binding could not be written, or the store is full. |
 
-`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message"]}`,
+`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message"],"messagesPerPhonePerDay":100}`,
 with `api` `[2]` once the allowlist is unset. Fly's check reads only the status
 code.
 
@@ -123,7 +123,9 @@ agent:
 `message` is an agent's `dure notify`. Its text stays on the computer: the
 service only sees `notice`, the opaque id the computer keeps the text under,
 for the phone to ask that computer for the text. A `notice` on another kind,
-or without an agent, is refused. A phone set to approvals only gets
+or without an agent, is refused. A `message` without an agent is a command's
+`dure notify` and reads "A command sent you a message.", with nothing for the
+phone to look up. A phone set to approvals only gets
 `200 filtered` for every kind but `approval`.
 
 An alert offers Allow once only when it shows the whole request. The service
@@ -150,6 +152,15 @@ alerts a day of which the last 50 are kept for approvals; per binding and
 computer a burst of 10 alerts refilling one a minute, plus 5 kept for
 approvals. Other alerts never spend what is kept for approvals, so a burst of
 them cannot hold an approval back, and a refill restores that reserve first.
+A `message` spends none of those, only buckets of its own: per token 100 a day
+from all the phone's computers, one more every 864 s, and per binding and
+computer a burst of 10 refilling one a minute. So messages never hold back an
+approval, a question or a finished turn, and those still go once the messages
+are spent. A computer's own backend admits a computer's notices at 6 at once,
+then one a minute, so it does not reach that burst. A notice the service
+refuses for a while (`429` with `Retry-After`) is tried again by the computer
+for 5 minutes; one past the phone's 100 a day waits longer than that and is
+dropped.
 The numbers live in [`limits.mjs`](../../mobile/push-service/limits.mjs).
 
 ## Configuration

@@ -22,6 +22,7 @@ mod agent_spawn;
 mod agent_timeline;
 mod backend_observation;
 mod browser_profile;
+mod child_result_notice;
 mod child_result_policy;
 mod client_link;
 mod client_link_delivery;
@@ -131,6 +132,7 @@ pub use browser_profile::{
     BrowserProfileIdV1, BrowserProfileRecordV1, BrowserProfileScopeV1, BrowserProfileSpecV1,
     BrowserProfileStateV1, BrowserProfileStore, BrowserProfileUserAgentModeV1,
 };
+pub use child_result_notice::*;
 pub use child_result_policy::*;
 pub use client_link::*;
 pub use client_link_delivery::*;

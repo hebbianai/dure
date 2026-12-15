@@ -40,6 +40,8 @@ dure wait --children any --json                 # the first child settles
 
 A child settles when it has finished a turn and is idle, needs input or approval, exited, or its launch failed. The JSON lists each child with its state; exit 1 means a settled child needs action. `dure runs show <agent>` shows a Run's parent. Pass `--no-parent` to start an unlinked Run, or `--parent <agent>` to link a Run to another agent on the same backend. Children on the chat runtime are followed through their conversation. To wait for one agent's next finished turn, on either runtime, run `dure wait <agent-id>`.
 
+A Chat agent that started Runs hears what each child did at its next step, in the turn it is running. When no turn can take it, what its children did waits in its queue as one message that starts its next turn. Each child is in it once, with its newest outcome, and a child that is working again leaves it.
+
 An agent that already exists, such as one started from the app or before Dure recorded parents, can be shown under another agent of its project the same way **Move under** in the Work view does it:
 
 ```sh
@@ -153,6 +155,8 @@ To run agents on another computer over SSH, start a Dure backend there and pin i
 4. Register each project on that backend with `dure projects register <project-id> --path <absolute path on the host> --backend <ID>`.
 
 To set up a backend on a Linux computer (x86_64 or ARM64 with a 64-bit userland and glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12) that you registered as an SSH host in the app, run `dure backend install <ID> --host <HOST>` from your computer. It first reads the host without changing it and refuses one it cannot set up: another system, musl or an older glibc, a 32-bit userland, too little free space in the home, or a newer Dure release than yours (`--allow-downgrade` installs yours anyway). It installs the Dure release your computer runs: it downloads that release's Linux package, checks it against the digest the release recorded and Dure's release signature, installs the Dure CLI in the host user's home without root and starts its backend. If the new backend does not start, it puts back the Dure commands that were on the host. On a host that runs systemd, the backend also starts again when the host restarts, without anyone logging in. Some hosts let only an administrator allow that; the command then says so, and `sudo loginctl enable-linger $USER` on the host allows it. It then adds the backend profile `<ID>`, like `dure profiles add`, downloads the Claude chat runtime on the host, and lists what is not ready yet there with the command to run. With a provider's CLI installed on that host, such as `claude`, `codex`, `pi` or `gemini`, that provider also runs there in a terminal session (`dure run --runtime terminal`): the backend sets up each provider's terminal integration when it starts. On the host itself, `dure backend prepare` downloads the Claude chat runtime again if that step failed, and `dure doctor` shows what is missing.
+
+To stop using a backend, run `dure profiles remove <ID>`. It removes the profile and the host keys it pinned, and changes nothing on the host. When you stop trusting a server's key in the app, or remove its SSH host, each profile pinned to that key stops connecting until you add it again with `dure profiles add`. Terminals already attached through it stay open until they close.
 
 ## Select a remote backend
 

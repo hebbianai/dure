@@ -832,6 +832,7 @@ dure client host ports HOST_ID --forward 3000  # open one here; --stop 3000 ends
 # host add prints registration.host.id, the host ID. Then, as needed:
 dure backend install db --host HOST_ID       # Linux: install this release's backend there as profile db
 dure profiles add db --host HOST_ID          # pin a Dure backend already running there
+dure profiles remove db                      # remove that profile and the keys it pinned
 dure client project add /srv/app --host HOST_ID
 dure client pane create --host HOST_ID       # a terminal on that host
 ```
@@ -911,6 +912,13 @@ another key there is refused. A profile added before this follows nothing until
 `profiles add` runs again with the same ID and `--host`. A failed connection
 names the `user@host:port` it dialled, the alias it came from and how ssh
 exited.
+When the person stops trusting a key accepted in Dure, or removes or
+re-addresses its host, every profile pinned to that key loses it and stops
+connecting; the app's own connections to it close at once, and a terminal
+already attached through it stays open until it closes. Once the person
+has accepted a key for the host again, `profiles add` with the same ID and
+`--host` pins it. `dure profiles remove ID` removes a profile and the keys it
+pinned; it needs no app and never touches the host.
 
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and

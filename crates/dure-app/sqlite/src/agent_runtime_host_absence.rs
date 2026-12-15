@@ -179,13 +179,13 @@ mod tests {
     use crate::SqliteDomainStore;
 
     #[tokio::test]
-    async fn schema_seventy_three_gains_host_absences() {
+    async fn schema_seventy_four_gains_host_absences() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
         for statement in [
             "DROP TABLE agent_runtime_host_absences",
-            "UPDATE store_metadata SET schema_version = 73",
+            "UPDATE store_metadata SET schema_version = 74",
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
         }

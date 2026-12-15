@@ -282,6 +282,13 @@ pub const AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY: &str = "agent_runtime_sign_in_g
 /// send the plain waiting report to Hosts that do not select it.
 pub const AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY: &str =
     "agent_state_report_startup_gate_resolved_v1";
+/// Lets a launcher report the `first_run_prompt` startup gate: a question the
+/// provider shows before it reports anything, which the launcher read from
+/// provider state. The provider's next report or first program status ends
+/// it. Reporters send Hosts that do not select it the plain `input_required`
+/// report, which a later turn ends.
+pub const AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY: &str =
+    "agent_state_report_first_run_prompt_v1";
 /// Lets a reporter carry what a provider asks the person to approve: the
 /// tool, a bounded summary of its input and the answers offered. The Host
 /// projects it beside `approval_required` for observers that answer the

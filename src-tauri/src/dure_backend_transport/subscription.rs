@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tauri::{Manager, State, WebviewWindow};
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast, oneshot};
 use tokio::time::Instant;
 
 use super::{
@@ -18,6 +18,9 @@ use super::{
 
 const SUBSCRIBE_OPERATION: &str = "agent_conversation.subscribe";
 const MAX_SUBSCRIPTIONS: usize = 64;
+/// Notices of profiles whose pinned host key was taken back that a worker
+/// may be behind by. One further behind connects again, as if named.
+const MAX_WITHDRAWAL_NOTICES: usize = 16;
 
 /// A subscription that watches every Agent of one backend. Each is one row:
 /// its operation, the capability that admits it, its topic, and what a
@@ -253,9 +256,44 @@ pub(super) struct ActiveSubscription {
     cancel: oneshot::Sender<()>,
 }
 
-#[derive(Default)]
 pub(super) struct ActiveSubscriptions {
     entries: StdMutex<BTreeMap<String, ActiveSubscription>>,
+    /// The profiles whose pinned host key was taken back
+    /// ([`connect_again_without_withdrawn_keys`]).
+    withdrawn: broadcast::Sender<Arc<[String]>>,
+}
+
+impl Default for ActiveSubscriptions {
+    fn default() -> Self {
+        Self {
+            entries: StdMutex::default(),
+            withdrawn: broadcast::channel(MAX_WITHDRAWAL_NOTICES).0,
+        }
+    }
+}
+
+/// Each subscription to one of `profile_ids`, whose pinned host key was
+/// taken back, connects again with the profile as it is now. One its copy
+/// no longer lets connect ends, and its subscriber is told why.
+pub(super) fn connect_again_without_withdrawn_keys(
+    subscriptions: &ActiveSubscriptions,
+    profile_ids: &[String],
+) {
+    // No receiver: no subscription is open.
+    let _ = subscriptions.withdrawn.send(Arc::from(profile_ids));
+}
+
+/// Whether a withdrawal `notice` names `profile_id`. One a worker fell
+/// behind on may have, so it counts.
+fn withdrawn_from(
+    notice: &Result<Arc<[String]>, broadcast::error::RecvError>,
+    profile_id: &str,
+) -> bool {
+    match notice {
+        Ok(profile_ids) => profile_ids.iter().any(|withdrawn| withdrawn == profile_id),
+        Err(broadcast::error::RecvError::Lagged(_)) => true,
+        Err(broadcast::error::RecvError::Closed) => false,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -531,113 +569,35 @@ struct SubscriptionWorker {
     kind: SubscriptionKind,
     channel: Box<dyn SubscriptionSink>,
     cancel: oneshot::Receiver<()>,
+    withdrawn: broadcast::Receiver<Arc<[String]>>,
     subscriptions: Weak<ActiveSubscriptions>,
     recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle,
 }
 
 impl SubscriptionWorker {
     async fn run(mut self) {
-        if self.reconnect_on_start {
-            let mut next_authority = match resolve_following_subscription_authority(
-                &self.root,
-                &self.config,
-                &self.route,
-                &self.request_id,
-                &self.kind,
-                &self.body,
-                &self.authority.selected,
-            ) {
-                Ok(authority) => authority,
-                Err(error) => {
-                    send_terminal_error(self.channel.as_ref(), &self.subscription_id, &error);
-                    self.finish().await;
-                    return;
-                }
-            };
-            let connected =
-                match connect_subscription(&next_authority, &self.config, &self.request_id).await {
-                    Err(error)
-                        if super::local_liveness_failure(&next_authority.selected, &error) =>
-                    {
-                        let Some(ticket) = self
-                            .recovery
-                            .begin_recovery(&next_authority.selected.profile)
-                        else {
-                            send_terminal_error(
-                                self.channel.as_ref(),
-                                &self.subscription_id,
-                                &error,
-                            );
-                            self.finish().await;
-                            return;
-                        };
-                        let recovered = tokio::select! {
-                            _ = &mut self.cancel => None,
-                            recovered = self.recovery.wait_for_recovery(&ticket) => Some(recovered),
-                        };
-                        let Some(recovered) = recovered else {
-                            self.finish().await;
-                            return;
-                        };
-                        if let Err(error) = recovered {
-                            send_terminal_error(
-                                self.channel.as_ref(),
-                                &self.subscription_id,
-                                &super::coordinator_error(error),
-                            );
-                            self.finish().await;
-                            return;
-                        }
-                        next_authority = match resolve_following_subscription_authority(
-                            &self.root,
-                            &self.config,
-                            &self.route,
-                            &self.request_id,
-                            &self.kind,
-                            &self.body,
-                            &self.authority.selected,
-                        ) {
-                            Ok(authority) => authority,
-                            Err(error) => {
-                                send_terminal_error(
-                                    self.channel.as_ref(),
-                                    &self.subscription_id,
-                                    &error,
-                                );
-                                self.finish().await;
-                                return;
-                            }
-                        };
-                        connect_subscription(&next_authority, &self.config, &self.request_id).await
-                    }
-                    result => result,
-                };
-            match connected {
-                Ok((connection, seed)) => {
-                    let stale = std::mem::replace(&mut self.connection, connection);
-                    self.authority = next_authority;
-                    let sent = self.channel.deliver(self.kind.reconnected(
-                        &seed,
-                        &self.request_id,
-                        &self.subscription_id,
-                    ));
-                    stale.close().await;
-                    if !sent {
-                        self.finish().await;
-                        return;
-                    }
-                }
-                Err(error) => {
-                    send_terminal_error(self.channel.as_ref(), &self.subscription_id, &error);
-                    self.finish().await;
-                    return;
-                }
-            }
+        if self.reconnect_on_start && !self.connect_again().await {
+            self.finish().await;
+            return;
         }
         'events: loop {
-            let frame = tokio::select! {
+            let next = tokio::select! {
                 _ = &mut self.cancel => break,
-                frame = self.connection.read_frame() => frame,
+                notice = self.withdrawn.recv() => Err(notice),
+                frame = self.connection.read_frame() => Ok(frame),
+            };
+            let frame = match next {
+                Ok(frame) => frame,
+                Err(Err(broadcast::error::RecvError::Closed)) => break,
+                Err(notice) => {
+                    if !withdrawn_from(&notice, &self.authority.selected.profile.id) {
+                        continue;
+                    }
+                    if self.connect_again().await {
+                        continue;
+                    }
+                    break;
+                }
             };
             let message = match frame.and_then(|source| {
                 subscription_event(
@@ -718,6 +678,90 @@ impl SubscriptionWorker {
         self.finish().await;
     }
 
+    /// Connects again with the profile as it is now and tells the
+    /// subscriber to read again, as a reconnect does. A local backend that is
+    /// gone is recovered first. Where it can't connect, the subscriber is told
+    /// why. Answers whether the subscription goes on.
+    async fn connect_again(&mut self) -> bool {
+        let mut next_authority = match resolve_following_subscription_authority(
+            &self.root,
+            &self.config,
+            &self.route,
+            &self.request_id,
+            &self.kind,
+            &self.body,
+            &self.authority.selected,
+        ) {
+            Ok(authority) => authority,
+            Err(error) => {
+                send_terminal_error(self.channel.as_ref(), &self.subscription_id, &error);
+                return false;
+            }
+        };
+        let connected = match connect_subscription(&next_authority, &self.config, &self.request_id)
+            .await
+        {
+            Err(error) if super::local_liveness_failure(&next_authority.selected, &error) => {
+                let Some(ticket) = self
+                    .recovery
+                    .begin_recovery(&next_authority.selected.profile)
+                else {
+                    send_terminal_error(self.channel.as_ref(), &self.subscription_id, &error);
+                    return false;
+                };
+                let recovered = tokio::select! {
+                    _ = &mut self.cancel => None,
+                    recovered = self.recovery.wait_for_recovery(&ticket) => Some(recovered),
+                };
+                let Some(recovered) = recovered else {
+                    return false;
+                };
+                if let Err(error) = recovered {
+                    send_terminal_error(
+                        self.channel.as_ref(),
+                        &self.subscription_id,
+                        &super::coordinator_error(error),
+                    );
+                    return false;
+                }
+                next_authority = match resolve_following_subscription_authority(
+                    &self.root,
+                    &self.config,
+                    &self.route,
+                    &self.request_id,
+                    &self.kind,
+                    &self.body,
+                    &self.authority.selected,
+                ) {
+                    Ok(authority) => authority,
+                    Err(error) => {
+                        send_terminal_error(self.channel.as_ref(), &self.subscription_id, &error);
+                        return false;
+                    }
+                };
+                connect_subscription(&next_authority, &self.config, &self.request_id).await
+            }
+            result => result,
+        };
+        match connected {
+            Ok((connection, seed)) => {
+                let stale = std::mem::replace(&mut self.connection, connection);
+                self.authority = next_authority;
+                let sent = self.channel.deliver(self.kind.reconnected(
+                    &seed,
+                    &self.request_id,
+                    &self.subscription_id,
+                ));
+                stale.close().await;
+                sent
+            }
+            Err(error) => {
+                send_terminal_error(self.channel.as_ref(), &self.subscription_id, &error);
+                false
+            }
+        }
+    }
+
     async fn finish(self) {
         self.connection.close().await;
         if let Some(subscriptions) = self.subscriptions.upgrade() {
@@ -743,6 +787,8 @@ async fn open_subscription(
     }
     let SubscriptionRequest { kind, body } = request;
     let request_id = request_id()?;
+    // Before it connects, so a key taken back while it opens reaches it.
+    let withdrawn = state.subscriptions.withdrawn.subscribe();
     let mut authority =
         resolve_subscription_authority(root, &state.config, route, &request_id, &kind, &body)?;
     let cancel = reserve(&state.subscriptions, subscription_id, owner, &request_id)?;
@@ -824,6 +870,7 @@ async fn open_subscription(
         kind,
         channel: Box::new(channel),
         cancel,
+        withdrawn,
         subscriptions,
         recovery: state.recovery.clone(),
     }
@@ -1658,6 +1705,159 @@ mod tests {
         let request_ids = server.await.unwrap();
         assert_eq!(request_ids.len(), 2);
         assert_eq!(request_ids[0], request_ids[1]);
+    }
+
+    /// A window subscription to the local fixture profile at `root`, with
+    /// what its channel receives.
+    async fn subscribed_window(
+        root: &Path,
+        state: &DureBackendTransportState,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+        let (event_sender, events) = tokio::sync::mpsc::unbounded_channel();
+        open_subscription(
+            root,
+            state,
+            &DureBackendRouteV1::Selected {
+                profile_id: Some("local".into()),
+            },
+            "subscription-1",
+            "window-1",
+            SubscriptionRequest::new(
+                SUBSCRIBE_OPERATION,
+                json!({ "schemaVersion": 1, "interactionSessionId": "interaction-1" }),
+            )
+            .unwrap(),
+            Channel::new(move |body| {
+                if let InvokeResponseBody::Json(source) = body {
+                    let _ = event_sender.send(serde_json::from_str::<Value>(&source)?);
+                }
+                Ok(())
+            }),
+        )
+        .await
+        .unwrap();
+        events
+    }
+
+    /// A key taken back from a profile's pinned copy reaches its open
+    /// subscriptions: each connects again with the profile as it is now.
+    /// Another profile's withdrawal leaves it alone.
+    #[tokio::test]
+    async fn a_withdrawal_from_its_profile_makes_a_subscription_connect_again() {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-subscription-withdrawn-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket_path = root.join("backend.sock");
+        let catalog = local_catalog(&socket_path, "generation-1");
+        write_owner_file(
+            &root.join("backend-profiles.json"),
+            format!("{catalog}\n").as_bytes(),
+            false,
+        );
+        let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
+        let (accepted, mut accepts) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let request_id = request["requestId"].as_str().unwrap().to_string();
+                stream
+                    .get_mut()
+                    .write_all(&initial_response(&request_id, "generation-1"))
+                    .await
+                    .unwrap();
+                accepted.send(()).unwrap();
+                held.push(stream);
+            }
+            held
+        });
+        let state = DureBackendTransportState::default();
+        let mut events = subscribed_window(root, &state).await;
+        accepts.recv().await.unwrap();
+
+        connect_again_without_withdrawn_keys(&state.subscriptions, &["remote-a".into()]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), accepts.recv())
+                .await
+                .is_err(),
+            "another profile's withdrawal connected it again"
+        );
+
+        connect_again_without_withdrawn_keys(&state.subscriptions, &["local".into()]);
+        tokio::time::timeout(Duration::from_secs(5), accepts.recv())
+            .await
+            .expect("the subscription connects again")
+            .unwrap();
+        let reset = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reset["event"]["topic"], "agent_conversation.reset_required");
+        assert_eq!(state.cancel_window_subscriptions("window-1"), 1);
+        drop(server.await.unwrap());
+    }
+
+    /// One whose profile can't connect any more ends, and says why.
+    #[tokio::test]
+    async fn a_subscription_whose_profile_no_longer_connects_ends_with_why() {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-subscription-refused-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket_path = root.join("backend.sock");
+        let catalog = local_catalog(&socket_path, "generation-1");
+        write_owner_file(
+            &root.join("backend-profiles.json"),
+            format!("{catalog}\n").as_bytes(),
+            false,
+        );
+        let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let request_id = request["requestId"].as_str().unwrap().to_string();
+            stream
+                .get_mut()
+                .write_all(&initial_response(&request_id, "generation-1"))
+                .await
+                .unwrap();
+            // Nothing answers there any more.
+            drop(listener);
+            stream
+        });
+        let state = DureBackendTransportState::default();
+        let mut events = subscribed_window(root, &state).await;
+        let held = server.await.unwrap();
+        std::fs::remove_file(&socket_path).unwrap();
+
+        connect_again_without_withdrawn_keys(&state.subscriptions, &["local".into()]);
+
+        let ended = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ended["kind"], "error");
+        assert_eq!(ended["subscriptionId"], "subscription-1");
+        for _ in 0..50 {
+            if state.subscriptions.entries.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(state.subscriptions.entries.lock().unwrap().is_empty());
+        drop(held);
     }
 
     #[tokio::test]

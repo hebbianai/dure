@@ -18,6 +18,8 @@ const BODY = {
   input: "notifications.push.inputBody",
   message: "notifications.push.messageBody",
 };
+/** A message that names no agent came from a command (`dure notify` outside one). */
+const COMMAND_MESSAGE_BODY = "notifications.push.commandMessageBody";
 /** 400 reasons that mean the token can never be delivered in that environment. */
 const TOKEN_REFUSALS = ["BadDeviceToken", "DeviceTokenNotForTopic"];
 const ENDPOINTS = {
@@ -141,7 +143,10 @@ export function createApnsSender({ key, keyId, teamId, openConnection = connect,
       const category = approval ? APPROVAL_CATEGORY : reply ? REPLY_CATEGORY : undefined;
       const body = JSON.stringify({
         aps: {
-          alert: { title: "Dure", body: catalog[BODY[event.kind]] },
+          alert: {
+            title: "Dure",
+            body: catalog[event.kind === "message" && !event.sessionId ? COMMAND_MESSAGE_BODY : BODY[event.kind]],
+          },
           sound: "default",
           ...(category ? { category } : {}),
           ...(event.sessionId ? { "mutable-content": 1 } : {}),

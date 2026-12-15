@@ -233,9 +233,13 @@ function AcceptedKeyFacts({
 			</p>
 			{accepted.pinnedByProfiles.length > 0 && (
 				<p className="text-meta text-muted-foreground">
-					{t("ssh.acceptedKey.profiles", {
-						profiles: accepted.pinnedByProfiles.join(", "),
-					})}
+					{accepted.pinnedByProfiles.length === 1
+						? t("ssh.acceptedKey.profiles.one", {
+								profile: accepted.pinnedByProfiles[0],
+							})
+						: t("ssh.acceptedKey.profiles.other", {
+								profiles: accepted.pinnedByProfiles.join(", "),
+							})}
 				</p>
 			)}
 			<ErrorText className="text-meta">{failure}</ErrorText>

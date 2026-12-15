@@ -406,6 +406,46 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         })
     }
 
+    fn revise_queued_agent_turn<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        message: &'a AgentClientMessageIdV1,
+        input: &'a str,
+    ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
+        Box::pin(async move {
+            let mut tx = self
+                .pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|error| map_sqlx("revise_queued_turn", error))?;
+            let mut receipt = receipt_on(&mut tx, session, message)
+                .await?
+                .ok_or_else(|| DomainStoreErrorV1::NotFound {
+                    entity: "agent_queued_turn",
+                    id: message.to_string(),
+                })?;
+            if receipt.state != AgentQueuedTurnStateV1::Queued || receipt.intent.input == input {
+                return Ok(receipt);
+            }
+            receipt.intent.input = input.into();
+            receipt.intent.validate()?;
+            sqlx::query(
+                "UPDATE agent_queued_turns SET record_json = ?3 \
+                 WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+            )
+            .bind(session.as_str())
+            .bind(message.as_str())
+            .bind(encode(&receipt)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| map_sqlx("revise_queued_turn", error))?;
+            tx.commit()
+                .await
+                .map_err(|error| map_sqlx("revise_queued_turn", error))?;
+            Ok(receipt)
+        })
+    }
+
     fn read_queued_agent_turns<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,

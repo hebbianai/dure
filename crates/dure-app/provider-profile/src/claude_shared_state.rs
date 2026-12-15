@@ -48,6 +48,24 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
     }
     Ok(false)
 }
+
+/// What Claude Code writes when a person answers its one-time Code Mode prompt
+/// with "Yes, turn on Code Mode" (2.1.346). It asks again at every start until
+/// both are true; "No" writes nothing.
+const CODE_MODE_CONSENT_KEYS: &[&str] = &[
+    "codeModeCaveatsAcceptedV1",
+    "codeModeAutoModeCaveatAcceptedV1",
+];
+
+/// Observe whether a person already turned Code Mode on at Claude's own
+/// prompt, without answering it or rewriting provider state.
+pub(crate) fn code_mode_consented(config: &Path) -> Result<bool, String> {
+    let source = read_source("launch-feature-consent".into(), config.to_path_buf())?;
+    Ok(CODE_MODE_CONSENT_KEYS
+        .iter()
+        .all(|key| source.document.get(*key) == Some(&Value::Bool(true))))
+}
+
 const PROJECT_FIELDS: &[&str] = &[
     "disabledMcpjsonServers",
     "enabledMcpjsonServers",
