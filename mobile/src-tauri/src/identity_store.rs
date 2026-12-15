@@ -15,9 +15,11 @@
 //! That is a deliberate, temporary trade and it is written into the product,
 //! not just into this comment: [`crate::device_identity`] still reports
 //! `NotProvisioned`, and the pairing and SSH key screens say both where the
-//! key is kept and that it is a software key (`sshKey.storage` in the phone's
-//! catalogs). A screen that passed a software key off as hardware-backed is
-//! the specific outcome this module refuses to produce.
+//! key is kept and that it is a software key (`mobile/src/sshKeyNotice.ts`).
+//! They name the phone's own store and leave out the plain file, which a
+//! phone reaches only when its store fails. A screen that passed a software
+//! key off as hardware-backed is the specific outcome this module refuses to
+//! produce.
 //!
 //! The real answer — a Secure Enclave / Keystore-bound `ecdsa-sha2-nistp256`
 //! key that russh signs through, behind a Tauri mobile plugin that does not

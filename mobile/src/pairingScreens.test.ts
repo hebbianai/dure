@@ -15,6 +15,7 @@ import {
   renderPaste,
   renderScan,
 } from "./pairingScreens";
+import { sshKeyStorageNotice } from "./sshKeyNotice";
 
 const FINGERPRINT = "SHA256:krpKSjgWfSmiaJCRvXm2jSibE95Y4/hDhN2FJDsr3Wk";
 
@@ -122,8 +123,8 @@ describe("paste", () => {
     );
 
     const notice = host.querySelector(".pair-warning")?.textContent;
-    expect(notice).toBe(t("sshKey.storage"));
-    expect(notice).toMatch(/Keychain.*Keystore.*plain file.*software key/);
+    expect(notice).toBe(sshKeyStorageNotice());
+    expect(notice).toMatch(/software key/);
   });
 
   it("cannot be submitted twice while it is working", () => {

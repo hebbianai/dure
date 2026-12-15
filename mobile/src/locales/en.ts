@@ -168,8 +168,10 @@ export const en: Record<string, string> = {
   "pairing.error.notCode": "This is not an hmux pairing code",
   "pairing.notice.listUnread": "{computer} is paired. Dure keeps trying to load its sessions",
   "pairing.notice.paired": "{computer} is paired.",
-  "sshKey.storage":
-    "The private key stays on this device: in the Keychain on iPhone, in a file sealed with a Keystore key on Android, and in a plain file only where neither is available. It is a software key, not one held in the Secure Enclave or the Keystore.",
+  "sshKey.storage.iphone":
+    "The private key stays on this device, in the Keychain. It's a software key, not one held in the Secure Enclave.",
+  "sshKey.storage.android":
+    "The private key stays on this device, in a file sealed with a Keystore key. It's a software key, not one held in the Keystore.",
   "home.awaiting.one": "Waiting for {computer}",
   "home.awaiting.many": "Waiting for {count} computers",
   "home.awaiting.body": "Dure keeps trying. Sessions appear here as soon as they load.",

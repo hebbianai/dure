@@ -66,8 +66,8 @@ pub enum Limitation {
     /// depends on the controller lease, which has no TTL, heartbeat or renew —
     /// and a backgrounded phone is exactly the client that would strand one.
     ReadOnly,
-    /// The SSH private key is an ordinary file in app storage, not a Secure
-    /// Enclave / Keystore key. See `identity_store` and `device_identity`.
+    /// The SSH private key is a software key, not a Secure Enclave / Keystore
+    /// key, wherever `identity_store` keeps it. See `device_identity`.
     SoftwareKey,
     /// The gateway mints no scoped grant, so `Hello.capability_token` carries
     /// a placeholder and the SSH key is the whole of the authority — nothing
@@ -97,16 +97,18 @@ pub enum Limitation {
 }
 
 impl Limitation {
-    /// Korean is the UI source language for this repo. No screen shows these
-    /// now; one that does adds their English to `mobile/src/locales/en.ts`,
-    /// keyed by the Korean text.
+    /// What a screen passes to `t()`: a message ID in the phone's catalogs
+    /// (`mobile/src/locales/`), or Korean UI source text. No screen shows these
+    /// now; one that does adds the English of a Korean one to
+    /// `mobile/src/locales/en.ts`, keyed by the Korean text.
+    /// [`Self::SoftwareKey`] is the message the pairing and SSH key screens
+    /// show on this platform (`mobile/src/sshKeyNotice.ts`), so the three
+    /// cannot disagree about where the key is kept.
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
             Self::ReadOnly => "읽기 전용입니다 — 입력은 아직 연결되지 않았습니다",
-            Self::SoftwareKey => {
-                "SSH 개인키가 앱 저장소에 평문으로 저장됩니다 — 하드웨어 보관이 아닙니다"
-            }
+            Self::SoftwareKey => SOFTWARE_KEY_MESSAGE,
             Self::NoScopedGrant => {
                 "게이트웨이가 범위 제한 권한을 발급하지 않습니다 — SSH 키가 유일한 권한입니다"
             }
@@ -117,6 +119,13 @@ impl Limitation {
         }
     }
 }
+
+/// This platform's sentence about its SSH key store, by catalog ID.
+const SOFTWARE_KEY_MESSAGE: &str = if cfg!(target_os = "android") {
+    "sshKey.storage.android"
+} else {
+    "sshKey.storage.iphone"
+};
 
 /// Everything this build still cannot do, in the order it matters to a user.
 ///
@@ -210,6 +219,19 @@ mod tests {
             assert!(limitation_reports(writable)
                 .iter()
                 .all(|entry| !entry.message.is_empty()));
+        }
+    }
+
+    /// The software-key message is the one the key screens show, so it must
+    /// be an ID both phone catalogs carry.
+    #[test]
+    fn the_software_key_message_is_in_both_phone_catalogs() {
+        let id = format!("\"{}\":", Limitation::SoftwareKey.message());
+        for catalog in [
+            include_str!("../../src/locales/en.ts"),
+            include_str!("../../src/locales/ko.ts"),
+        ] {
+            assert!(catalog.contains(&id), "{id} is not in a phone catalog");
         }
     }
 }

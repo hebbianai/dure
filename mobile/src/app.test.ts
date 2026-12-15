@@ -13,6 +13,7 @@ import type { RemoteSession } from "./sessions";
 import { HELP_URL } from "./openExternal";
 import { phoneUpdateSource } from "./appStore";
 import { HOLD_DELAY_MS } from "./pressHold";
+import { sshKeyStorageNotice } from "./sshKeyNotice";
 import { PAD_COLS, PAD_TEXT } from "./spaceTrackpad";
 import { TERMINAL_KEYS } from "./terminalKeys";
 import {
@@ -1824,7 +1825,7 @@ describe("페어링", () => {
   it("the pairing screen says where the key is kept", async () => {
     const root = await openPairing();
 
-    expect(root.querySelector(".pair-warning")?.textContent).toBe(t("sshKey.storage"));
+    expect(root.querySelector(".pair-warning")?.textContent).toBe(sshKeyStorageNotice());
   });
 });
 
@@ -6922,7 +6923,7 @@ describe("설정 › 호스트", () => {
     await settle();
 
     expect(root.querySelector(".host-keys")).not.toBeNull();
-    expect(pick(root, ".host-keys .banner--warn").textContent).toBe(t("sshKey.storage"));
+    expect(pick(root, ".host-keys .banner--warn").textContent).toBe(sshKeyStorageNotice());
     expect(root.querySelectorAll("textarea")).toHaveLength(2);
     expect(pick(root, ".host-keys__public-key").textContent).toBe(PUBLIC_KEY_LINE);
   });

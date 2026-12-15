@@ -32,6 +32,7 @@ import { element, glyph, loader } from "./dom";
 import { placeLine } from "./hubs";
 import { t } from "./i18n";
 import { dureWordmark } from "./logo";
+import { sshKeyStorageNotice } from "./sshKeyNotice";
 import type { Notice } from "./toast";
 
 /** A 20px glyph inside a 32px tap target — every top-bar icon in the mockups. */
@@ -280,8 +281,8 @@ export function renderPaste(model: PasteModel, actions: PasteActions): HTMLEleme
 
   // Not passing a software key off as hardware-backed is part of the point of
   // this screen, and the mockup gives the sentence its own box. The SSH key
-  // screen says the same, from the same message.
-  form.append(element("p", "pair-warning", t("sshKey.storage")));
+  // screen says the same (`sshKeyNotice.ts`).
+  form.append(element("p", "pair-warning", sshKeyStorageNotice()));
   body.append(form);
 
   const submit = solidButton(

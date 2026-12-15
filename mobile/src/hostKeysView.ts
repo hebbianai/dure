@@ -15,6 +15,7 @@ import { type HostKeysModel, canSave } from "./hostKeys";
 import { renderHostSettingsHeader } from "./hostSettingsView";
 import { t } from "./i18n";
 import type { KeyRole } from "./ipc";
+import { sshKeyStorageNotice } from "./sshKeyNotice";
 import "./hostKeysView.css";
 
 export type { HostKeysModel } from "./hostKeys";
@@ -128,7 +129,7 @@ export function renderHostKeysScreen(
 
   // Where the key is kept, and that it is a software key: not passing a
   // software key off as hardware-backed is the point of this screen.
-  body.append(element("p", "banner banner--warn host-keys__warning", t("sshKey.storage")));
+  body.append(element("p", "banner banner--warn host-keys__warning", sshKeyStorageNotice()));
   if (model.paired) {
     body.append(
       element(

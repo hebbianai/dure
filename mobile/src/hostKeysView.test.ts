@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EMPTY_HOST_KEYS_DRAFT } from "./hostKeys";
 import { type HostKeysActions, type HostKeysModel, renderHostKeysScreen } from "./hostKeysView";
 import { t } from "./i18n";
+import { sshKeyStorageNotice } from "./sshKeyNotice";
 
 const PUBLIC_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGxvbmcgZW5vdWdoIHRvIHdyYXAgb24gYSBwaG9uZQ dure-mobile";
@@ -64,7 +65,7 @@ describe("renderHostKeysScreen", () => {
 
   it("says where the private key is kept, beside both key slots", () => {
     const screen = renderHostKeysScreen(model(), noActions);
-    expect(screen.querySelector(".banner--warn")?.textContent).toBe(t("sshKey.storage"));
+    expect(screen.querySelector(".banner--warn")?.textContent).toBe(sshKeyStorageNotice());
     expect(textareas(screen)).toHaveLength(2);
     const status = [...screen.querySelectorAll(".host-keys__stored")].map(
       (node) => node.textContent,
