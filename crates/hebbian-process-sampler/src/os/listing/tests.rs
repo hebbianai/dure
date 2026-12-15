@@ -6,8 +6,9 @@ use std::process::{Child, Command};
 struct Running(Child);
 
 impl Running {
-    /// `program` itself: `spawn` returns once it has replaced the forked
-    /// child, so its name never changes while a test reads it.
+    /// `program` itself. std's spawn returns once the program has replaced
+    /// the forked child, so its name stays the same unless it execs again:
+    /// use it for a program that doesn't, such as `sleep`, not `/bin/sh`.
     fn program(program: &str, arguments: &[&str]) -> Self {
         Self(Command::new(program).args(arguments).spawn().unwrap())
     }
