@@ -96,7 +96,9 @@ describe("BackendMessages", () => {
 	});
 
 	it("says what a consent that holds opens up, how it was given and what its link did, and turns it off", async () => {
-		vi.mocked(removeClientLinkConsent).mockResolvedValue(undefined);
+		vi.mocked(removeClientLinkConsent).mockResolvedValue({
+			othersStopped: false,
+		});
 		const onChanged = show(consents("presence", [given]));
 		expect(
 			screen.getByText(t("settings.backends.messages.on.introduced")),
@@ -141,13 +143,13 @@ describe("BackendMessages", () => {
 	});
 
 	it("on a Mac, asks at the system's prompt and shows the code only once it shows", async () => {
-		let answer: () => void = () => {};
+		let answer: (given: { othersDropped: boolean }) => void = () => {};
 		vi.mocked(askClientLinkConsent).mockResolvedValue({
 			askId: "a".repeat(32),
 			code: "4821",
 		});
 		vi.mocked(waitClientLinkConsent).mockImplementation(
-			() => new Promise<void>((resolve) => (answer = resolve)),
+			() => new Promise((resolve) => (answer = resolve)),
 		);
 		const onChanged = show(consents("presence"));
 		fireEvent.click(
@@ -174,7 +176,7 @@ describe("BackendMessages", () => {
 				t("settings.backends.messages.presence.code", { code: "4821" }),
 			),
 		).toBeTruthy();
-		await act(async () => answer());
+		await act(async () => answer({ othersDropped: false }));
 		await waitFor(() => expect(onChanged).toHaveBeenCalled());
 	});
 
@@ -204,19 +206,62 @@ describe("BackendMessages", () => {
 		expect(
 			screen.getByText(t("settings.backends.messages.failed.declined")),
 		).toBeTruthy();
-		vi.mocked(waitClientLinkConsent).mockRejectedValueOnce(
-			refused("backend_transport_timeout"),
+		// Only the answers `dure profiles messages` reads as the prompt's end
+		// say nothing changed; any other may leave the prompt open.
+		for (const code of [
+			"backend_transport_timeout",
+			"client_link_consent_busy",
+		]) {
+			vi.mocked(waitClientLinkConsent).mockRejectedValueOnce(refused(code));
+			await go();
+			expect(
+				screen.getByText(
+					t("settings.backends.messages.failed.outcomeUnknown", {
+						code: "4821",
+					}),
+				),
+			).toBeTruthy();
+		}
+	});
+
+	it("on a Mac, says no prompt opened from here when the ask fails, and that a prompt declined at once closed", async () => {
+		show(consents("presence"));
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.backends.messages.turnOn"),
+			}),
+		);
+		const go = () =>
+			act(async () =>
+				fireEvent.click(
+					screen.getByRole("button", {
+						name: t("settings.backends.messages.presence.continue"),
+					}),
+				),
+			);
+		vi.mocked(askClientLinkConsent).mockRejectedValueOnce(
+			refused("client_link_consent_paused"),
 		);
 		await go();
 		expect(
 			screen.getByText(
-				t("settings.backends.messages.failed.outcomeUnknown", { code: "4821" }),
+				`${t("settings.backends.messages.failed.paused")} ${t("settings.backends.messages.failed.noPrompt")}`,
 			),
 		).toBeTruthy();
+		vi.mocked(askClientLinkConsent).mockRejectedValueOnce(
+			refused("client_link_consent_declined"),
+		);
+		await go();
+		expect(
+			screen.getByText(t("settings.backends.messages.failed.closedAtOnce")),
+		).toBeTruthy();
+		expect(waitClientLinkConsent).not.toHaveBeenCalled();
 	});
 
 	it("elsewhere, gives it only with the host typed, as the CLI asks", async () => {
-		vi.mocked(putClientLinkConsent).mockResolvedValue(undefined);
+		vi.mocked(putClientLinkConsent).mockResolvedValue({
+			othersDropped: true,
+		});
 		const onChanged = show(consents("terminal"));
 		fireEvent.click(
 			screen.getByRole("button", {
@@ -252,5 +297,9 @@ describe("BackendMessages", () => {
 			"build.example.test",
 		);
 		await waitFor(() => expect(onChanged).toHaveBeenCalled());
+		// Keeping it ended a retired key's retirement, as the backend said.
+		expect(
+			screen.getByText(t("settings.backends.messages.othersDropped")),
+		).toBeTruthy();
 	});
 });

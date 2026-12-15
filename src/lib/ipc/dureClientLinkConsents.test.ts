@@ -109,14 +109,19 @@ describe("consent requests", () => {
 		).resolves.toEqual({ askId: "a".repeat(32), code: "4821" });
 	});
 
-	it("sends the host as the person typed it, for the backend to check", async () => {
-		const invoke = answer({ schemaVersion: 1 });
-		await putClientLinkConsent(
-			"build-box",
-			"any",
-			"build.example.test",
-			invoke,
-		);
+	it("sends the host as the person typed it, for the backend to check, and says whether the others were dropped", async () => {
+		await expect(
+			putClientLinkConsent(
+				"build-box",
+				"any",
+				"build.example.test",
+				answer({ schemaVersion: 1, consent }),
+			),
+		).rejects.toMatchObject({ code: "client_link_response_invalid" });
+		const invoke = answer({ schemaVersion: 1, consent, othersDropped: true });
+		await expect(
+			putClientLinkConsent("build-box", "any", "build.example.test", invoke),
+		).resolves.toEqual({ othersDropped: true });
 		expect(invoke.mock.calls[0][1]).toMatchObject({
 			operation: "client_link.consent.put",
 			body: {

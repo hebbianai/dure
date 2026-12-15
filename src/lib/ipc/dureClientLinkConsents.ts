@@ -214,16 +214,25 @@ export async function askClientLinkConsent(
 	return { askId, code };
 }
 
+/** Whether keeping a consent dropped every other one: it ends a retired
+ * consent key's retirement. */
+function recorded(result: unknown): { readonly othersDropped: boolean } {
+	const othersDropped = asRecord(result)?.othersDropped;
+	if (typeof othersDropped !== "boolean") throw invalid();
+	return { othersDropped };
+}
+
 /** macOS: waits for the person's answer at the prompt `askId` showed. */
 export async function waitClientLinkConsent(
 	askId: string,
 	invokeCommand?: DureBackendInvoke,
-): Promise<void> {
-	await requester(invokeCommand)(
+): Promise<{ readonly othersDropped: boolean }> {
+	const response = await requester(invokeCommand)(
 		"client_link.consent.wait",
 		{ schemaVersion: 1, askId },
 		{ kind: "complete_selected_snapshot" },
 	);
+	return recorded(response.result);
 }
 
 /** Linux and Windows: gives consent with the profile's host, as the person
@@ -233,24 +242,29 @@ export async function putClientLinkConsent(
 	scope: ClientLinkScope,
 	typedHost: string,
 	invokeCommand?: DureBackendInvoke,
-): Promise<void> {
-	await requester(invokeCommand)(
+): Promise<{ readonly othersDropped: boolean }> {
+	const response = await requester(invokeCommand)(
 		"client_link.consent.put",
 		{ schemaVersion: 1, profileId, scope, typedHost },
 		{ kind: "complete_selected_snapshot" },
 	);
+	return recorded(response.result);
 }
 
 /** Withdraws the consent, from anywhere: nothing more from there reaches
  * an agent here, and what waits as a Chat agent's queued input is taken
- * back. */
+ * back. `othersStopped`: the backend couldn't read its consent key, so the
+ * other consents no longer hold either. */
 export async function removeClientLinkConsent(
 	profileId: string,
 	invokeCommand?: DureBackendInvoke,
-): Promise<void> {
-	await requester(invokeCommand)(
+): Promise<{ readonly othersStopped: boolean }> {
+	const response = await requester(invokeCommand)(
 		"client_link.consent.remove",
 		{ schemaVersion: 1, profileId },
 		{ kind: "complete_selected_snapshot" },
 	);
+	const othersStopped = asRecord(response.result)?.othersStopped;
+	if (typeof othersStopped !== "boolean") throw invalid();
+	return { othersStopped };
 }

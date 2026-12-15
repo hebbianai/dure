@@ -73,11 +73,33 @@ const REFUSALS: Readonly<Record<string, string>> = {
 	client_link_store_failed: "store",
 };
 
+/** The answers after a prompt showed after which nothing can have
+ * changed, as `dure profiles messages` reads them. */
+const KNOWN_ENDINGS: ReadonlySet<string> = new Set([
+	"client_link_consent_declined",
+	"client_link_consent_unavailable",
+	"client_link_store_failed",
+	"client_link_key_unavailable",
+	"client_link_consents_dropped",
+]);
+
+function codeOf(error: unknown): string | undefined {
+	return error instanceof DureBackendRequestError ? error.code : undefined;
+}
+
 function refusalText(error: unknown): string {
-	const code =
-		error instanceof DureBackendRequestError ? error.code : undefined;
+	const code = codeOf(error);
 	const key = (code && REFUSALS[code]) ?? "other";
 	return t(`settings.backends.messages.failed.${key}`);
+}
+
+/** Why no prompt opened. A prompt the person or the system declined at
+ * once did show, briefly; any other prompt on the screen is not this one. */
+function beforeAnyPromptText(error: unknown): string {
+	if (codeOf(error) === "client_link_consent_declined") {
+		return t("settings.backends.messages.failed.closedAtOnce");
+	}
+	return `${refusalText(error)} ${t("settings.backends.messages.failed.noPrompt")}`;
 }
 
 function linkText(link: ClientLinkStateV1 | undefined): string {
@@ -114,6 +136,8 @@ export function BackendMessages({
 	const [asking, setAsking] = useState(false);
 	const [turningOff, setTurningOff] = useState(false);
 	const [error, setError] = useState<string>();
+	// What a change did to this backend's other consents.
+	const [notice, setNotice] = useState<string>();
 	if (consents === undefined) return null;
 	if (consents === null) {
 		return (
@@ -131,8 +155,14 @@ export function BackendMessages({
 	const turnOff = async () => {
 		setTurningOff(true);
 		setError(undefined);
+		setNotice(undefined);
 		try {
-			await removeClientLinkConsent(backend.profileId);
+			const { othersStopped } = await removeClientLinkConsent(
+				backend.profileId,
+			);
+			if (othersStopped) {
+				setNotice(t("settings.backends.messages.othersStopped"));
+			}
 			await onChanged();
 		} catch (failure) {
 			setError(refusalText(failure));
@@ -186,14 +216,25 @@ export function BackendMessages({
 				</div>
 			</div>
 			{error && <ErrorText>{error}</ErrorText>}
+			{notice && (
+				<p role="status" className="text-xs text-status-warn">
+					{notice}
+				</p>
+			)}
 			{asking && (
 				<TurnOnDialog
 					backend={backend}
 					asks={consents.asks}
 					onClose={() => setAsking(false)}
 					onRefresh={onChanged}
-					onGiven={async () => {
+					onGiven={async ({ othersDropped }) => {
 						setAsking(false);
+						setError(undefined);
+						setNotice(
+							othersDropped
+								? t("settings.backends.messages.othersDropped")
+								: undefined,
+						);
 						await onChanged();
 					}}
 				/>
@@ -240,7 +281,7 @@ function TurnOnDialog({
 	/** Reads the consents again, the dialog staying open. */
 	onRefresh: () => Promise<void>;
 	/** The consent was given: the dialog closes. */
-	onGiven: () => Promise<void>;
+	onGiven: (recorded: { readonly othersDropped: boolean }) => Promise<void>;
 }) {
 	const [scope, setScope] = useState<ClientLinkScope>("introduced");
 	const [typed, setTyped] = useState("");
@@ -256,20 +297,20 @@ function TurnOnDialog({
 		try {
 			asked = await askClientLinkConsent(backend.profileId, scope);
 		} catch (failure) {
-			setError(refusalText(failure));
+			setError(beforeAnyPromptText(failure));
 			setStep({ kind: "choose" });
 			return;
 		}
 		setStep({ kind: "prompt", code: asked.code });
+		let given: { readonly othersDropped: boolean };
 		try {
-			await waitClientLinkConsent(asked.askId);
+			given = await waitClientLinkConsent(asked.askId);
 		} catch (failure) {
-			const code =
-				failure instanceof DureBackendRequestError ? failure.code : undefined;
+			const code = codeOf(failure);
 			// Unless the backend said how the prompt ended, it may still be
 			// open: confirming it still records the consent.
 			setError(
-				code && REFUSALS[code]
+				code && KNOWN_ENDINGS.has(code)
 					? refusalText(failure)
 					: t("settings.backends.messages.failed.outcomeUnknown", {
 							code: asked.code,
@@ -280,7 +321,7 @@ function TurnOnDialog({
 			await onRefresh().catch(() => undefined);
 			return;
 		}
-		await onGiven();
+		await onGiven(given);
 	};
 	const giveWithTheHost = async () => {
 		setError(undefined);
@@ -290,14 +331,19 @@ function TurnOnDialog({
 			return;
 		}
 		setStep({ kind: "giving" });
+		let given: { readonly othersDropped: boolean };
 		try {
-			await putClientLinkConsent(backend.profileId, scope, typed.trim());
+			given = await putClientLinkConsent(
+				backend.profileId,
+				scope,
+				typed.trim(),
+			);
 		} catch (failure) {
 			setError(refusalText(failure));
 			setStep({ kind: "choose" });
 			return;
 		}
-		await onGiven();
+		await onGiven(given);
 	};
 	return (
 		<Dialog
