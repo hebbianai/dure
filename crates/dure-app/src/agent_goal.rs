@@ -73,7 +73,8 @@ impl AgentGoalPutRequestV1 {
 /// Who a goal change comes from, as the route it arrived on says: the agents'
 /// own goal tool, or a client a person uses (the app, `dure goal` in a
 /// person's shell). Like the `dure send` header, it names no authenticated
-/// identity. Only a person lifts a pause a person caused by declining.
+/// identity. Only a person lifts a pause a person caused: their own Pause, or
+/// a request they declined.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentGoalWriter {
     Person,
@@ -103,9 +104,10 @@ pub trait AgentGoalStore: Send + Sync {
         agent_id: &'a AgentIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentGoalRecordV1>>;
 
-    /// Records `request` from `writer`. While a request a person declined
-    /// since the goal was set governs an unfinished goal, an agent's change
-    /// leaves the goal paused by that decline; a person's change lifts it.
+    /// Records `request` from `writer`. While a person's pause holds the goal
+    /// (their own Pause, or a request they declined since the goal was set),
+    /// an agent's change leaves the goal paused as the person left it; a
+    /// person's change lifts it.
     fn put_agent_goal<'a>(
         &'a self,
         request: &'a AgentGoalPutRequestV1,

@@ -768,6 +768,185 @@ async fn only_a_persons_resume_lifts_their_decline() {
     );
 }
 
+/// `writer` sets the goal `status` at `revision` with no detail, as the app's
+/// Pause and Resume do.
+async fn set_goal(
+    store: &SqliteDomainStore,
+    writer: AgentGoalWriter,
+    revision: u64,
+    status: AgentGoalStatusV1,
+) -> dure_app::AgentGoalRecordV1 {
+    store
+        .put_agent_goal(
+            &AgentGoalPutRequestV1 {
+                expected_revision: revision,
+                idempotency_key: format!("set-{writer:?}-{revision}"),
+                status,
+                ..goal_request()
+            },
+            writer,
+            150,
+        )
+        .await
+        .unwrap()
+}
+
+/// The goal's pauser row: the revision it names and who paused it.
+async fn pauser(store: &SqliteDomainStore) -> Option<(i64, String)> {
+    sqlx::query_as("SELECT revision, paused_by FROM agent_goal_pausers WHERE agent_id = ?1")
+        .bind(goal_request().agent_id.as_str())
+        .fetch_optional(&store.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_cannot_resume_a_persons_pause_and_can_resume_its_own() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("store.sqlite")).await;
+    store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 110)
+        .await
+        .unwrap();
+    let paused = set_goal(
+        &store,
+        AgentGoalWriter::Person,
+        1,
+        AgentGoalStatusV1::Paused,
+    )
+    .await;
+    assert_eq!(pauser(&store).await, Some((2, "person".into())));
+    // Each change of the agent's is a new revision; the person's row moves to
+    // it in the same transaction, and the goal stays as the person left it.
+    let mut revision = paused.revision;
+    for status in [
+        AgentGoalStatusV1::Active,
+        AgentGoalStatusV1::Complete,
+        AgentGoalStatusV1::Failed,
+        AgentGoalStatusV1::Active,
+    ] {
+        let kept = put_goal_as(&store, AgentGoalWriter::Agent, revision, status).await;
+        revision = kept.revision;
+        assert_eq!(kept.status, AgentGoalStatusV1::Paused, "{status:?}");
+        assert_eq!(kept.detail, None, "the person's pause keeps its own detail");
+        assert_eq!(kept.objective, goal_request().objective);
+        assert_eq!(
+            pauser(&store).await,
+            Some((revision as i64, "person".into()))
+        );
+    }
+    assert!(
+        store
+            .prepare_agent_goal_turn(&continuation(&store, revision, "after-agent").await)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // The person resumes it.
+    let resumed = set_goal(
+        &store,
+        AgentGoalWriter::Person,
+        revision,
+        AgentGoalStatusV1::Active,
+    )
+    .await;
+    assert_eq!(resumed.status, AgentGoalStatusV1::Active);
+    assert_eq!(pauser(&store).await, None);
+    // A pause the agent made itself, it can resume.
+    let own = set_goal(
+        &store,
+        AgentGoalWriter::Agent,
+        resumed.revision,
+        AgentGoalStatusV1::Paused,
+    )
+    .await;
+    assert_eq!(
+        pauser(&store).await,
+        Some((own.revision as i64, "agent".into()))
+    );
+    let resumed = set_goal(
+        &store,
+        AgentGoalWriter::Agent,
+        own.revision,
+        AgentGoalStatusV1::Active,
+    )
+    .await;
+    assert_eq!(resumed.status, AgentGoalStatusV1::Active);
+    assert_eq!(pauser(&store).await, None);
+    assert!(
+        store
+            .prepare_agent_goal_turn(&continuation(&store, resumed.revision, "own-resume").await)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_pauser_row_of_another_revision_holds_nothing() {
+    // A goal an older host changed without the table: its row names an older
+    // revision, so the goal reads as no one's pause, as before the table.
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("store.sqlite")).await;
+    store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 110)
+        .await
+        .unwrap();
+    set_goal(
+        &store,
+        AgentGoalWriter::Person,
+        1,
+        AgentGoalStatusV1::Paused,
+    )
+    .await;
+    sqlx::query("UPDATE agent_goals SET record_json = json_set(record_json, '$.revision', 3)")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let resumed = set_goal(&store, AgentGoalWriter::Agent, 3, AgentGoalStatusV1::Active).await;
+    assert_eq!(resumed.status, AgentGoalStatusV1::Active);
+    assert_eq!(pauser(&store).await, None);
+}
+
+#[tokio::test]
+async fn schema_seventy_six_gains_goal_pausers_and_drops_them_with_the_goal() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("store.sqlite");
+    let store = provision(&path).await;
+    for statement in [
+        "DROP TABLE agent_goal_pausers",
+        "UPDATE store_metadata SET schema_version = 76",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.schema_info().schema_version,
+        dure_app::CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(store.schema_info().min_reader_version, 53);
+    store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 110)
+        .await
+        .unwrap();
+    set_goal(
+        &store,
+        AgentGoalWriter::Person,
+        1,
+        AgentGoalStatusV1::Paused,
+    )
+    .await;
+    let kept = set_goal(&store, AgentGoalWriter::Agent, 2, AgentGoalStatusV1::Active).await;
+    assert_eq!(kept.status, AgentGoalStatusV1::Paused);
+    sqlx::query("DELETE FROM agent_goals WHERE agent_id = ?1")
+        .bind(goal_request().agent_id.as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(pauser(&store).await, None);
+}
+
 #[tokio::test]
 async fn failed_or_canceled_segments_require_an_explicit_resume_even_after_reopen() {
     for (state, expected, detail) in [
