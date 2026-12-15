@@ -254,28 +254,105 @@ impl SidebarLayout {
 /// disk instead, since no screen will send it again until the app opens.
 #[derive(Default)]
 pub struct LayoutState {
-    layout: Mutex<SidebarLayout>,
+    layout: Mutex<Current>,
+}
+
+#[derive(Default)]
+struct Current {
+    layout: SidebarLayout,
+    /// The attached screen published it: its rows are the screen's, whole.
+    /// A kept layout, or one set where no screen takes rows over, is not.
+    published: bool,
+    /// How many layouts a screen published here, ever.
+    publishes: u64,
+}
+
+/// The rows the attached screen holds at one moment: those its published
+/// layout seats. Each is the screen's, whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScreenRows {
+    seated: std::collections::HashSet<String>,
+}
+
+impl ScreenRows {
+    #[must_use]
+    pub fn holds(&self, session_id: &str) -> bool {
+        self.seated.contains(session_id)
+    }
+}
+
+/// Whether the screen holds one row, and how many layouts a screen published
+/// so far: a reader that sees that count move knows a screen may have held
+/// the row in between, though it holds none now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenHold {
+    pub holds: bool,
+    pub publishes: u64,
 }
 
 impl LayoutState {
     pub fn set(&self, layout: SidebarLayout) {
         if let Ok(mut current) = self.layout.lock() {
-            *current = layout;
+            current.layout = layout;
+            current.published = false;
         }
+    }
+
+    /// The attached screen published `layout`: from now on, until a kept
+    /// layout is [`set`](Self::set) again, the rows it seats are its own.
+    pub fn publish(&self, layout: SidebarLayout) {
+        if let Ok(mut current) = self.layout.lock() {
+            current.layout = layout;
+            current.published = true;
+            current.publishes += 1;
+        }
+    }
+
+    /// How the screen stands on the row of `session_id` now.
+    #[must_use]
+    pub fn screen_hold(&self, session_id: &str) -> ScreenHold {
+        self.layout
+            .lock()
+            .map(|current| ScreenHold {
+                holds: current.published && current.layout.placements.contains_key(session_id),
+                publishes: current.publishes,
+            })
+            .unwrap_or(ScreenHold {
+                holds: false,
+                publishes: 0,
+            })
+    }
+
+    /// The layout, with the rows the screen holds in it, read at once: a
+    /// catalog presents and serves by the same moment.
+    #[must_use]
+    pub fn get_with_screen(&self) -> (SidebarLayout, ScreenRows) {
+        self.layout
+            .lock()
+            .map(|current| {
+                let seated = if current.published {
+                    current.layout.placements.keys().cloned().collect()
+                } else {
+                    std::collections::HashSet::new()
+                };
+                (current.layout.clone(), ScreenRows { seated })
+            })
+            .unwrap_or_default()
     }
 
     #[must_use]
     pub fn get(&self) -> SidebarLayout {
         self.layout
             .lock()
-            .map(|layout| layout.clone())
+            .map(|current| current.layout.clone())
             .unwrap_or_default()
     }
 
     #[must_use]
     pub fn remote_host(&self, box_id: &str) -> Option<RemoteHost> {
-        self.layout.lock().ok().and_then(|layout| {
-            layout
+        self.layout.lock().ok().and_then(|current| {
+            current
+                .layout
                 .remote_hosts
                 .iter()
                 .find(|host| host.id == box_id)
