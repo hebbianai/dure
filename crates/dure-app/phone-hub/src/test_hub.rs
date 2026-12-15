@@ -97,6 +97,11 @@ impl TestHub {
         &self.registry
     }
 
+    /// The paired phone's device id.
+    pub fn phone_id(&self) -> &str {
+        &self.phone.device_id
+    }
+
     /// The paired phone's device token.
     pub fn token(&self) -> &str {
         &self.phone.token

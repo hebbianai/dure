@@ -24,7 +24,10 @@
 //! A child is observed on whichever runtime it runs on now: a terminal child
 //! through its Host, a chat child through its committed conversation. A chat
 //! conversation is read again only after it changed, so an idle chat child
-//! costs no reads.
+//! costs no reads. A terminal child's Host is inspected again only after the
+//! Host pass read it showing another outcome or could not read it
+//! ([`host_reads`]), so a child costs no Hmux process of its own while the
+//! pass reads the same outcome.
 //!
 //! A parent that asks where its children stand (`agent_spawn.children`) is
 //! answered from the same reading ([`settlement`]), so waiting for a child
@@ -33,11 +36,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentSpawnParentClientV1,
-    AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentTimelinePageV1,
-    CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1, ChildOutcomeV1, ChildResultNoticeV1,
-    ChildResultNotifyV1, ClientOutboxContentV1, ClientOutboxSenderV1, OperationIdV1,
-    client_outbox_child_response,
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
+    AgentSpawnPreviewRequestV1, AgentTimelinePageV1, CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1,
+    ChildOutcomeV1, ChildResultNoticeV1, ChildResultNotifyV1, ClientOutboxContentV1,
+    ClientOutboxSenderV1, OperationIdV1, client_outbox_child_response,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -61,6 +64,10 @@ use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspectio
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
+mod host_reads;
+pub(crate) use host_reads::ChildHosts;
+use host_reads::Due;
+
 const TICK: Duration = Duration::from_secs(5);
 const RETRY_BASE_MS: i64 = 5_000;
 const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
@@ -78,7 +85,10 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut deliveries = ChildResultDeliveries::new(&state);
     loop {
-        interval.tick().await;
+        tokio::select! {
+            _ = interval.tick() => {}
+            () = state.child_hosts.became_due() => {}
+        }
         if !state.is_mutation_authority() {
             continue;
         }
@@ -145,6 +155,35 @@ impl ChildResultDeliveries {
             }
         }
     }
+
+    /// Forgets the inspection of every terminal child whose next inspection
+    /// is due, by what the Host pass read of its Host.
+    fn forget_changed_terminals(&mut self, state: &ServiceState) {
+        let due = state.child_hosts.take_due();
+        for child in self.children.values_mut() {
+            if match &due {
+                Due::Every => true,
+                Due::These(due) => due.contains(&child.agent_id),
+            } {
+                child.terminal = None;
+            }
+        }
+    }
+
+    /// Tells the Host pass which terminal children's inspections are kept,
+    /// so it reads their Hosts. A finished child is observed no more.
+    fn hold_terminals(&self, state: &ServiceState) {
+        state.child_hosts.hold(
+            self.children
+                .values()
+                .filter(|child| !child.finished)
+                .filter_map(|child| {
+                    let reading = child.terminal.as_ref()?;
+                    Some((child.agent_id.clone(), reading.inspection.clone()))
+                })
+                .collect(),
+        );
+    }
 }
 
 struct LinkedChild {
@@ -166,6 +205,9 @@ struct LinkedChild {
     /// The last reading of the child's chat conversation, kept until the
     /// conversation changes.
     conversation: Option<ConversationReading>,
+    /// The last exact inspection of the child's terminal Host, kept until the
+    /// Host pass reads that Host showing another outcome or cannot read it.
+    terminal: Option<TerminalReading>,
 }
 
 impl LinkedChild {
@@ -203,6 +245,12 @@ struct ConversationReading {
     observation: Observation,
 }
 
+struct TerminalReading {
+    /// The Host generation it inspected.
+    authority: AgentCheckpointBindingAuthorityV1,
+    inspection: HmuxSessionInspection,
+}
+
 /// Who started a Run, as its request records it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ChildParent {
@@ -237,6 +285,18 @@ pub(crate) async fn tick(
 ) -> Result<(), BackendDispatchError> {
     refresh_children(state, deliveries).await?;
     deliveries.forget_changed_conversations();
+    deliveries.forget_changed_terminals(state);
+    let delivered = deliver_outcomes(state, deliveries).await;
+    deliveries.hold_terminals(state);
+    delivered
+}
+
+/// Hands each child's newest outcome to its parent, and each Chat parent's
+/// changes to its notice, a conversation at a time.
+async fn deliver_outcomes(
+    state: &ServiceState,
+    deliveries: &mut ChildResultDeliveries,
+) -> Result<(), BackendDispatchError> {
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
     for (operation_id, child) in &mut deliveries.children {
@@ -395,6 +455,7 @@ async fn refresh_children(
             retry_at_ms: 0,
             finished: false,
             conversation: None,
+            terminal: None,
         });
         if let Some(part) = part {
             child.take_in(&part);
@@ -453,6 +514,7 @@ async fn deliver_outcome(
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
     // A parent that hears nothing needs no observation of the child.
     if notify == ChildResultNotifyV1::None {
+        child.terminal = None;
         return Ok(nothing(child));
     }
     let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
@@ -595,6 +657,8 @@ async fn observe_child(
     child: &mut LinkedChild,
     turns_reported: bool,
 ) -> Result<Observation, BackendDispatchError> {
+    // An inspection is kept only while the child runs on the Host it read.
+    let held = child.terminal.take();
     let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
         ChildRuntime::Terminal(selection, authority) => (selection, authority),
         ChildRuntime::Chat(binding) => return observe_chat_child(state, child, &binding).await,
@@ -613,10 +677,21 @@ async fn observe_child(
         // one between runtimes reports once it settles.
         ChildRuntime::Gone | ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
-    let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
-        return Ok(Observation::Unknown);
+    let inspection = match held.filter(|held| held.authority == authority) {
+        Some(held) => held.inspection,
+        None => match inspect_terminal(state, &selection, &authority).await? {
+            Some(inspection) => inspection,
+            None => return Ok(Observation::Unknown),
+        },
     };
-    let Some(outcome) = classify(&inspection) else {
+    let inspection = &child
+        .terminal
+        .insert(TerminalReading {
+            authority: authority.clone(),
+            inspection,
+        })
+        .inspection;
+    let Some(outcome) = classify(inspection) else {
         // A Host that reports no response state says nothing either way.
         return Ok(if inspection.agent_runtime_state.is_some() {
             Observation::Working
@@ -627,12 +702,12 @@ async fn observe_child(
     let outcome = heard_first(
         outcome,
         &authority.terminal_epoch,
-        &inspection,
+        inspection,
         child.heard_turn.as_deref(),
         turns_reported,
     );
     let count = inspection.turn_completed_count().unwrap_or(0);
-    let marker = outcome_marker(outcome, &authority.terminal_epoch, &inspection);
+    let marker = outcome_marker(outcome, &authority.terminal_epoch, inspection);
     // Only an answered turn has a final response; a pending question or
     // approval is the provider's prompt, not its result.
     let answered = matches!(
@@ -640,7 +715,7 @@ async fn observe_child(
         ChildOutcomeV1::TurnCompleted | ChildOutcomeV1::Exited
     ) && count > 0;
     let result = answered
-        .then(|| terminal_source(&selection, &authority, Some(&inspection)))
+        .then(|| terminal_source(&selection, &authority, Some(inspection)))
         .flatten();
     Ok(Observation::Outcome(ObservedOutcome {
         outcome,
@@ -832,6 +907,14 @@ fn chat_outcome(
         ),
         result,
     })
+}
+
+/// The outcome a terminal child's Host shows, by its marker, before
+/// [`heard_first`] puts an unheard turn ahead of it. Two inspections that
+/// show the same one tell a parent nothing new.
+fn shown_outcome(inspection: &HmuxSessionInspection) -> Option<String> {
+    classify(inspection)
+        .map(|outcome| outcome_marker(outcome, &inspection.terminal_epoch, inspection))
 }
 
 /// The outcome the Host reports, if any. Working, starting and background
@@ -1848,6 +1931,7 @@ mod tests {
                 interaction_session_id: session(id),
                 observation: Observation::Working,
             }),
+            terminal: None,
         };
         let (sender, changes) = broadcast::channel(2);
         let mut deliveries = ChildResultDeliveries {

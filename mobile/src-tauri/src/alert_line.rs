@@ -79,6 +79,28 @@ pub(crate) fn first_line(text: &str) -> Option<String> {
     })
 }
 
+/// A notice's words as its alert shows them: each line cleaned as
+/// [`first_line`] cleans one, the line feeds kept, a run of empty lines kept
+/// to one, cut to [`MAX_DETAIL_CHARS`]. None when no line has text.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn notice_body(text: &str) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut gap = false;
+    for line in text.lines() {
+        match first_line(line) {
+            Some(line) => {
+                if gap && !lines.is_empty() {
+                    lines.push(String::new());
+                }
+                gap = false;
+                lines.push(line);
+            }
+            None => gap = true,
+        }
+    }
+    (!lines.is_empty()).then(|| clip(&lines.join("\n")))
+}
+
 fn clip(text: &str) -> String {
     if text.chars().count() <= MAX_DETAIL_CHARS {
         return text.to_string();
@@ -99,6 +121,30 @@ mod tests {
         );
         assert_eq!(first_line(" \n\u{200B}\n"), None);
         let long = first_line(&"word ".repeat(100)).unwrap();
+        assert_eq!(long.chars().count(), MAX_DETAIL_CHARS);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_notice_keeps_its_lines_without_controls_or_unseen_characters() {
+        assert_eq!(
+            notice_body(
+                "\n\nBuild done.\n\n\n  Tests:\t 12   passed\u{200B}\r\nnext \u{202E}step\n\n"
+            )
+            .as_deref(),
+            Some("Build done.\n\nTests: 12 passed\nnext step")
+        );
+        assert_eq!(notice_body("one line").as_deref(), Some("one line"));
+        assert_eq!(notice_body(" \n\u{200B}\n\t"), None);
+        for character in unseen() {
+            assert_eq!(
+                notice_body(&format!("a{character}b\nc")).as_deref(),
+                Some("ab\nc"),
+                "U+{:04X}",
+                u32::from(character)
+            );
+        }
+        let long = notice_body(&"word\n".repeat(100)).unwrap();
         assert_eq!(long.chars().count(), MAX_DETAIL_CHARS);
         assert!(long.ends_with('…'));
     }

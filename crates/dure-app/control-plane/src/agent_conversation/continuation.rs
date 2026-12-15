@@ -270,13 +270,15 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
     // Native terminal failures live in their Hosts, not in conversation
     // notifications; recovery's reader of the Host pass wakes the same owner
     // for them. The phone hub's watch reads the same pass for its alerts,
-    // and nudges it through the hub.
+    // and nudges it through the hub. Child-result delivery reads it for the
+    // terminal children it keeps an inspection of.
     let (native_wake, mut native_failures) = mpsc::unbounded_channel();
     let pass = tokio::spawn(host_pass::run(
         Arc::clone(&state),
         vec![
             Box::new(agent_recovery::NativeFailures::new(native_wake)),
             Box::new(phone_hub::AlertWatch::new(&state)),
+            Box::new(state.child_hosts.reader()),
         ],
         state.phone_hub.nudges(),
     ));

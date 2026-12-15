@@ -465,6 +465,20 @@ pub(crate) struct AgentRuntimeState {
 }
 
 impl AgentRuntimeState {
+    /// Whether this state is one the Host of `terminal_epoch` may publish:
+    /// its own generation, canonical counts, and an attention ID exactly
+    /// while attention is open.
+    pub(crate) fn is_well_formed(&self, terminal_epoch: &str) -> bool {
+        self.terminal_epoch == terminal_epoch
+            && canonical_positive_u64(&self.revision).is_some()
+            && canonical_u64(&self.turn_completed_count).is_some()
+            && canonical_u64(&self.observed_through_output_seq).is_some()
+            && match self.attention {
+                AgentRuntimeAttention::None => self.attention_id.is_none(),
+                _ => self.attention_id.as_deref().is_some_and(valid_token),
+            }
+    }
+
     fn turn_completed_count(&self) -> u64 {
         canonical_u64(&self.turn_completed_count)
             .expect("validated Hmux runtime state must retain a canonical completion count")
@@ -598,19 +612,10 @@ fn parse_exact_hmux_session_with_lifecycle(
     }
     if session.agent_runtime_state.as_ref().is_some_and(|state| {
         let output_seq = canonical_u64(&session.output_seq);
-        state.terminal_epoch != session.terminal_epoch
-            || canonical_positive_u64(&state.revision).is_none()
-            || canonical_u64(&state.turn_completed_count).is_none()
+        !state.is_well_formed(&session.terminal_epoch)
             || canonical_u64(&state.observed_through_output_seq)
                 .zip(output_seq)
                 .is_none_or(|(observed, output)| observed > output)
-            || match state.attention {
-                AgentRuntimeAttention::None => state.attention_id.is_some(),
-                _ => state
-                    .attention_id
-                    .as_deref()
-                    .is_none_or(|id| !valid_token(id)),
-            }
     }) {
         return Err(HmuxSessionInspectionFailure::AgentRuntimeStateMismatch);
     }
