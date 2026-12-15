@@ -57,6 +57,92 @@ On supported Macs, Lima uses [Apple virtualization](https://lima-vm.io/docs/conf
 Private provisioning logs are written beside `LIMA_HOME` in a sibling directory
 named `<LIMA_HOME directory name>-dure-logs`. Default: `~/.lima-dure-logs`.
 
+## Use a Docker container
+
+Install Docker, Git, OpenSSH and Python 3 on this computer. The recipe
+publishes the SSH port on this computer's loopback address, so it does not work
+with a Docker engine on another machine. Save the
+[Docker recipe](https://github.com/hebbianai/dure/blob/main/docs/public/examples/docker/docker.sh)
+as `.dure/docker.sh` and its [manifest](/examples/docker/dure.environments.json)
+as `dure.environments.json`. From the project root, run:
+
+~~~bash
+mkdir -p .dure
+curl -fsSL https://raw.githubusercontent.com/hebbianai/dure/main/docs/public/examples/docker/docker.sh -o .dure/docker.sh
+curl -fsSL https://docs.dureai.dev/examples/docker/dure.environments.json -o dure.environments.json
+~~~
+
+The recipe builds a small Ubuntu 24.04 image with an SSH server, tagged
+`dure-environment-ssh:ubuntu-24.04`, and starts one container per environment
+with its SSH port published on a pinned loopback port. It copies the committed
+`HEAD` into `/home/dure/project`, as the Lima recipe does, and mounts no host
+directories. Each environment gets its own SSH key, kept in its private working
+directory, and its own SSH host key, made when the container first starts.
+Suspend stops the container and resume starts it again. Destroy removes the
+container and its key; the image stays for the next environment, and
+`docker image rm dure-environment-ssh:ubuntu-24.04` removes it. Private logs
+are written to `~/.dure-docker-logs`.
+
+## Use a machine you reach over SSH
+
+To work on a machine you already have, such as a build server, save the
+[SSH host recipe](https://github.com/hebbianai/dure/blob/main/docs/public/examples/ssh-host/ssh-host.sh)
+as `.dure/ssh-host.sh` and its [manifest](/examples/ssh-host/dure.environments.json)
+as `dure.environments.json`, then set `HOST`, `PORT`, `USER` and, if you use a
+key file, `KEY_PATH` at the top of the script. Connect once with `ssh` yourself
+first, so its host key is in your `known_hosts`. This computer needs Git,
+OpenSSH and Python 3; the machine needs Git.
+
+Each environment is a directory named from its ID under
+`~/dure-environments` on that machine, with the committed `HEAD` in its
+`project` folder. Destroy deletes only that directory. The recipe has no
+suspend or resume: the machine is yours to start and stop. Private logs are
+written to `~/.dure-ssh-host-logs`.
+
+## What costs money
+
+These recipes run on your own computer or a machine you already have. Adapted
+to a cloud provider, each step changes what you pay for:
+
+| Step | With a cloud provider |
+| --- | --- |
+| `create` | Starts billed resources: compute, disk, and often a public address. |
+| `suspend` | Stops compute charges in most providers; disk and reserved addresses stay billed. |
+| `resume` | Starts compute charges again. |
+| `destroy` | Ends the charges, once the provider has deleted everything the recipe created. |
+
+A machine you reach over SSH costs the same whether or not Dure uses it;
+the SSH host recipe creates only a directory there. A check with
+`dure environment doctor --provision` runs `create` and `destroy`, so it is
+billed for the time between them.
+
+## Check a recipe
+
+From the project root, check the recipe file without running any script:
+
+~~~sh
+dure environment doctor --project "$PWD"
+~~~
+
+It reports each recipe the local backend finds, or what breaks the contract
+below. To check one recipe end to end, add `--provision`:
+
+~~~sh
+dure environment doctor --project "$PWD" --recipe docker --provision
+~~~
+
+The check runs `create` through the local backend, as **Prepare environment**
+does, reports whether create returned a valid result, logs in over SSH with the
+returned details and looks for the project root, then runs `destroy`. Destroy
+also runs when create or the login fails, and when you press Ctrl-C; press it a
+second time to leave the environment as it is. A login check keeps the guest's
+host key in a file of its own, never in your `known_hosts`. When create returned
+a `keyPath`, it offers only that key, without your SSH config; otherwise your
+SSH agent and config decide. **Settings → VM environments** lists the
+check's environment as `Doctor check (<recipe id>)`, like any other.
+`--json` prints the steps as one JSON report; the command exits with status 2
+when a step fails.
+
 ## Recipe contract
 
 Create `dure.environments.json` at your project root:
@@ -151,6 +237,7 @@ per local backend; destroyed records preserve retry identity.
 
 ~~~sh
 dure environment recipes --project /absolute/repo
+dure environment doctor --project /absolute/repo [--recipe my-vm] [--provision] [--json]
 dure environment create --project /absolute/repo --recipe my-vm \
   --digest sha256:DIGEST_FROM_RECIPES --name task-42 --request-id task-42-vm
 dure environment list
@@ -159,7 +246,8 @@ dure environment resume --id ENVIRONMENT_ID --revision CURRENT_REVISION
 dure environment destroy --id ENVIRONMENT_ID --revision CURRENT_REVISION
 ~~~
 
-Commands target the local backend and return JSON. Creation acknowledges a
+Commands target the local backend and return JSON; `doctor` prints a line per
+step unless given `--json`. Creation acknowledges a
 pending record; use `list` to observe completion. Preserve the returned
 `requestId` when retrying after a lost acknowledgement. Read the latest revision
 before a lifecycle change.
