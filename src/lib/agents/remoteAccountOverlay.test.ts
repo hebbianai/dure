@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +22,8 @@ import {
 	preflightRemoteAccountLaunch,
 	prepareRemoteAccountLogin,
 } from "@/lib/agents/remoteAccountOverlay";
-import type { AccountProfile, SshHostConfig } from "@/types";
+import { t } from "@/lib/i18n";
+import { type AccountProfile, PROVIDERS, type SshHostConfig } from "@/types";
 
 const host: SshHostConfig = {
 	id: "host-1",
@@ -83,6 +84,116 @@ describe("remote account launch preflight", () => {
 			}
 		},
 	);
+
+	/** Run the Host check in a real /bin/sh with a bare PATH. The login shell
+	 *  is a stand-in that reads no profile, so this Mac's own installs stay out. */
+	function checkOnHost(home: string) {
+		const shell = join(home, "login-shell");
+		writeFileSync(shell, '#!/bin/sh\n[ "$1" = -lc ] || exit 99\nexec /bin/sh -c "$2"\n', {
+			mode: 0o700,
+		});
+		mocks.sshExecOnce.mockImplementation(async (_host, command) => {
+			const run = spawnSync("/bin/sh", ["-c", command], {
+				encoding: "utf8",
+				env: { HOME: home, SHELL: shell, PATH: "/usr/bin:/bin" },
+			});
+			return { code: run.status ?? -1, stdout: run.stdout, stderr: run.stderr };
+		});
+	}
+
+	it.skipIf(process.platform === "win32")(
+		"names a CLI the Host cannot find, in words, apart from login-shell output",
+		async () => {
+			const home = mkdtempSync(join(tmpdir(), "dure-remote-provider-"));
+			try {
+				checkOnHost(home);
+				const failure = await preflightRemoteAccountLaunch(
+					host,
+					"codex",
+					home,
+				).catch((error: unknown) => error);
+				expect(failure).toMatchObject({
+					code: "remote_provider_preflight_failed",
+					reason: "executable_not_found",
+					provider: "codex",
+					status: 127,
+				});
+				expect((failure as Error).message).toBe(
+					t("agents.remote.cliNotFound", {
+						provider: PROVIDERS.codex.label,
+						host: host.name,
+						command: "codex",
+					}),
+				);
+				expect(mocks.sshPrepareAccountOverlay).not.toHaveBeenCalled();
+			} finally {
+				rmSync(home, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"still names a missing CLI when nvm is there but selects no Node",
+		async () => {
+			const home = mkdtempSync(join(tmpdir(), "dure-remote-provider-"));
+			try {
+				mkdirSync(join(home, ".nvm"));
+				// nvm with no Node installed: `nvm use` fails without a word.
+				writeFileSync(join(home, ".nvm/nvm.sh"), "nvm() { return 3; }\n");
+				checkOnHost(home);
+				await expect(
+					preflightRemoteAccountLaunch(host, "codex", home),
+				).rejects.toMatchObject({ reason: "executable_not_found", status: 127 });
+			} finally {
+				rmSync(home, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"keeps a missing project folder apart from a missing CLI",
+		async () => {
+			const home = mkdtempSync(join(tmpdir(), "dure-remote-provider-"));
+			try {
+				checkOnHost(home);
+				const failure = await preflightRemoteAccountLaunch(
+					host,
+					"codex",
+					join(home, "gone"),
+				).catch((error: unknown) => error);
+				expect(failure).toMatchObject({
+					code: "remote_provider_preflight_failed",
+					reason: "cwd_unavailable",
+					status: 1,
+				});
+				// The shell's own cd error stays; the check's line does not.
+				expect((failure as Error).message).toContain("gone");
+				expect((failure as Error).message).not.toContain("dure.remote-preflight");
+			} finally {
+				rmSync(home, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("reads a reason only from a whole line the check printed", async () => {
+		mocks.sshExecOnce.mockResolvedValue({
+			code: 1,
+			stdout: "motd: dure.remote-preflight.v1:executable_not_found today\n",
+			stderr: "profile failed",
+		});
+		const failure = await preflightRemoteAccountLaunch(
+			host,
+			"claude",
+			"/srv/repo",
+		).catch((error: unknown) => error);
+		expect(failure).toMatchObject({
+			code: "remote_provider_preflight_failed",
+			reason: undefined,
+		});
+		expect((failure as Error).message).toBe(
+			"motd: dure.remote-preflight.v1:executable_not_found today\n\nprofile failed",
+		);
+	});
 
 	it.each(["claude", "codex"] as const)(
 		"provisions the selected %s credential before returning a ready overlay",

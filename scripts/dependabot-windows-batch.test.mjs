@@ -186,42 +186,41 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
       expect(reports({ event_name: "schedule" }, "success")).toBe(false);
       expect(reports({ event_name: "schedule", repository: "someone/dure" }, "failure")).toBe(false);
       expect(report.needs).toEqual(["plan", "macos-turn", "supply", "build"]);
-      expect(report.permissions).toEqual({ issues: "write" });
+      expect(report.permissions).toEqual({ contents: "read", issues: "write" });
       for (const [name, job] of Object.entries(windows.jobs)) {
         if (name !== "report") expect(JSON.stringify(job.permissions ?? {}), name).not.toContain("write");
       }
     });
 
     it("opens one issue and then comments on it", () => {
-      const [step] = report.steps;
+      // The nightly runs of main share the step (report-failed-night.yml).
+      expect(report.uses).toBe("./.github/workflows/report-failed-night.yml");
+      expect(report.with.body).toContain("/actions/runs/${{ github.run_id }}");
+      expect(report.with.body).toContain('only with the label "ci: macos"');
+      const reporter = workflow("report-failed-night.yml");
+      expect(Object.keys(reporter.on)).toEqual(["workflow_call"]);
+      expect(reporter.jobs.report.permissions).toEqual({ issues: "write" });
+      const [step] = reporter.jobs.report.steps;
+      expect(step.env).toMatchObject({ TITLE: "${{ inputs.title }}", BODY: "${{ inputs.body }}" });
       const calls = join(folder, "calls");
-      const run = (open, missingLabel = false) => {
+      const run = (open) => {
         writeFileSync(calls, "");
-        const refuse = missingLabel ? `case "$*" in "issue create"*--label*) exit 1;; esac\n` : "";
-        writeFileSync(join(folder, "gh"), `#!/bin/sh\necho "$@" >> "${calls}"\n${refuse}[ "$1" != api ] || printf '%s' '${open}'\n`, { mode: 0o755 });
+        writeFileSync(join(folder, "gh"), `#!/bin/sh\necho "$@" >> "${calls}"\n[ "$1" != api ] || printf '%s' '${open}'\n`, { mode: 0o755 });
         const result = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], {
-          env: { ...process.env, PATH: `${folder}:${process.env.PATH}`, GH_REPO: repository, TITLE: step.env.TITLE, RUN_URL: "https://example.invalid/run/1", GITHUB_SHA: "abc" },
+          env: { ...process.env, PATH: `${folder}:${process.env.PATH}`, GH_REPO: repository, TITLE: report.with.title, BODY: "The [run](https://example.invalid/run/1) failed." },
           encoding: "utf8",
         });
         expect(result.status, result.stderr).toBe(0);
         return readFileSync(calls, "utf8");
       };
       const first = run("");
-      expect(first).toContain(`issue create --title ${step.env.TITLE} --body`);
+      expect(first).toContain(`issue create --title ${report.with.title} --body`);
       expect(first).toContain("https://example.invalid/run/1");
-      // Labelled, so it shows up with the other Windows defects.
-      expect(first).toContain("--label bug --label platform:windows");
-      expect(first).toContain('only with the label "ci: macos"');
       // A stranger's issue of the same title doesn't count.
       expect(first).toContain(`api repos/${repository}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100 --jq`);
       const next = run("12");
       expect(next).toContain("issue comment 12 --body");
       expect(next).not.toContain("issue create");
-      // A missing label doesn't keep the issue from opening.
-      const unlabelled = run("", true).split("\n").filter((line) => line.startsWith("issue create"));
-      expect(unlabelled).toHaveLength(2);
-      expect(unlabelled[0]).toContain("--label bug");
-      expect(unlabelled[1]).not.toContain("--label");
     });
   });
 

@@ -36,12 +36,12 @@ updates. Ordinary bugs and feature requests belong in
 
 Advisories against third-party packages are tracked in the repository, not
 answered case by case. The public CI workflow's **Dependency advisories** job
-([`.github/workflows/public-repository.yml`](.github/workflows/public-repository.yml))
+([`.github/workflows/dependency-advisories.yml`](.github/workflows/dependency-advisories.yml))
 runs `cargo audit` against the shipped Cargo lockfiles (`src-tauri`,
-`crates/dure-app`, `hmux` and `mobile/src-tauri`) on every code change. It also
-runs `pnpm audit --prod` against the npm trees of the product (the repository
-root, `mobile/` and the control-plane claude driver) and fails on a critical or
-high finding in their `dependencies`. An advisory that does not apply, or that
+`crates/dure-app`, `hmux` and `mobile/src-tauri`) on every code change, and on
+`main` every night. It also runs `pnpm audit --prod` against the npm trees of
+the product (the repository root, `mobile/` and the control-plane claude
+driver) and fails on a critical or high finding in their `dependencies`. An advisory that does not apply, or that
 has no fix yet, is ignored there per lockfile, by id, next to its reason.
 [Dependabot](.github/dependabot.yml) opens weekly, grouped update pull requests
 for npm, Cargo and GitHub Actions, and the repository's Dependabot alerts list

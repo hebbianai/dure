@@ -300,7 +300,12 @@ it.each([
 		} else expect(mocks.send).not.toHaveBeenCalled();
 		if (replaced) {
 			expect(result.code).not.toBe(0);
-			expect(result.stdout).toBe("");
+			// The app's refusal does not say whether anything was written.
+			expect(JSON.parse(result.stdout)).toMatchObject({
+				apiVersion: "dure.send/v1",
+				ok: false,
+				error: { code: "pane_changed", deliveryState: "outcome_unknown" },
+			});
 			expect(result.stderr).toContain("recipient changed");
 			expect(useStore.getState().chatDrafts).toBe(draftsBefore);
 			expect(mocks.send).not.toHaveBeenCalled();

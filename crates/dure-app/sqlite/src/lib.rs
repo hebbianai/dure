@@ -53,6 +53,7 @@ mod checkpoint_bindings;
 mod checkpoints;
 mod child_result_policies;
 mod client_link_consents;
+mod client_link_delivery;
 mod client_outbox;
 mod client_views;
 mod conversation_account;

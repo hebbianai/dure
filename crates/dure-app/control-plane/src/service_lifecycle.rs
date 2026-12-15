@@ -672,7 +672,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             &options.home,
             hmux_identity.clone(),
             dure_agent_transcripts::TranscriptLocations::from_environment(),
-            dure_phone_hub::push::PushService::from_environment(),
+            dure_phone_hub::push::PushService::of_dure_home(&options.home),
             backend_root,
             &descriptor.generation,
         ),
@@ -711,6 +711,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         consent_keys: crate::client_link::ConsentKeys::of_this_build(&root),
         client_links: Arc::new(crate::client_link::Links::new(
             crate::client_link::LinkTiming::STANDARD,
+            crate::client_link::Rates::STANDARD,
         )),
         remote_outboxes: Arc::new(crate::client_link::SshOutboxes),
         store,

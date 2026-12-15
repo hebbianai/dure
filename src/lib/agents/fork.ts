@@ -24,6 +24,8 @@ import {
 	sshExecOnce,
 	sshListConversations,
 } from "@/lib/ipc";
+import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
+import { sshAgentLaunchFeatures } from "@/lib/settings/providerLaunchFeatures";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
 
@@ -202,6 +204,10 @@ export async function forkAgent(
 		started = true;
 	}
 
+	// An SSH Agent keeps the launch features turned on when it is registered.
+	if (project.kind === "ssh") {
+		await ensureProviderLaunchDefaultsProjection().catch(() => undefined);
+	}
 	const id = `agent-${nanoid(8)}`;
 	const agent: Agent = {
 		id,
@@ -224,6 +230,7 @@ export async function forkAgent(
 			provider === src.provider ? (inheritedCredentialId ?? null) : undefined,
 		credentialId: inheritedCredentialId,
 		conversationId,
+		...sshAgentLaunchFeatures(project, provider, useStore.getState()),
 	};
 	const registered = await registerAgentDurably(agent, project);
 	useStore.setState((state) => ({

@@ -17,6 +17,7 @@
     "tauri": "tauri",
     "ios:init": "tauri ios init",
     "ios:dev": "node ../scripts/ios-device-dev.mjs",
+    "ios:own-team": "node ../scripts/ios-own-team.mjs",
     "ios:build:app-store": "node ../scripts/ios-app-store-build.mjs",
     "android:init": "tauri android init",
     "android:dev": "tauri android dev"

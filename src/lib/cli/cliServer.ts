@@ -92,6 +92,7 @@ import { dispatchCliUnopenedAgentVisibility } from "@/lib/cli/cliUnopenedAgentVi
 import { dispatchCliAgentManagerChoice } from "@/lib/cli/cliAgentManagerChoice";
 import { openLocalFilePane } from "@/lib/files/localFilePane";
 import { presentLocalFile } from "@/lib/files/localFilePresentation";
+import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 
 const cliDesktopPaneDependencies = {
   openFile: openLocalFilePane,
@@ -666,6 +667,10 @@ async function spawnAgentInternal(opts: {
     if (reused) return { agent: reused, reused: true };
   }
 
+  // An SSH Agent keeps the launch features turned on when it is registered.
+  if (project.kind === "ssh") {
+    await ensureProviderLaunchDefaultsProjection().catch(() => undefined);
+  }
   const agent = await addAgent({
     projectId: project.id,
     name,

@@ -38,10 +38,11 @@ use hmux_session_protocol::{
 };
 use hmux_session_protocol::{
     AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AttachMode,
-    DEFAULT_MAX_FRAME_BYTES, Detach, FrameBody, FrameCodec, FrameLimits, Hello, HelloAck,
-    LifecycleState, PROTOCOL_V1, ProcessProof, RECONNECT_RESUME_CAPABILITY, ReconnectCursor,
-    ReplayGap, STANDALONE_TERMINATION_CAPABILITY, ScreenSnapshot, ScreenSnapshotProfile,
-    SessionFence, UNPRESENTED_CREATION_ABANDON_CAPABILITY, VersionRange, WireFrame,
+    DEFAULT_MAX_FRAME_BYTES, Detach, FrameBody, FrameCodec, FrameCodecError, FrameLimits, Hello,
+    HelloAck, LifecycleState, PROTOCOL_V1, ProcessProof, RECONNECT_RESUME_CAPABILITY,
+    ReconnectCursor, ReplayGap, STANDALONE_TERMINATION_CAPABILITY, ScreenSnapshot,
+    ScreenSnapshotProfile, SessionFence, UNPRESENTED_CREATION_ABANDON_CAPABILITY, VersionRange,
+    WireFrame,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -2594,25 +2595,31 @@ fn complete_attach(
 
     let capability_profile = attach_capability_profile(&options);
     let codec = FrameCodec::new(FrameLimits::default());
+    let hello = Hello {
+        supported_versions: VersionRange {
+            minimum: PROTOCOL_V1,
+            maximum: PROTOCOL_V1,
+        },
+        requested_capabilities: capability_profile.requested.clone(),
+        expected_fence: expected_fence.clone(),
+        requested_mode: match options.role {
+            LocalAttachRole::Controller => AttachMode::Controller,
+            LocalAttachRole::Observer | LocalAttachRole::SharedWriter => AttachMode::Observer,
+        },
+        reconnect_cursor: options.reconnect_cursor.clone(),
+        capability_token: attach_secret,
+        authorization_proof_reference: options.authorization_proof_reference,
+        initial_snapshot_profile: options.initial_snapshot_profile,
+    };
+    // Hosts accept more than a client asks for, so this build asks only for
+    // what the oldest Host in use accepts.
+    hello
+        .validate_advertised_capabilities()
+        .map_err(FrameCodecError::Validation)?;
     let hello = codec.encode(&WireFrame {
         protocol_version: PROTOCOL_V1,
         frame_id: 1,
-        body: FrameBody::Hello(Hello {
-            supported_versions: VersionRange {
-                minimum: PROTOCOL_V1,
-                maximum: PROTOCOL_V1,
-            },
-            requested_capabilities: capability_profile.requested.clone(),
-            expected_fence: expected_fence.clone(),
-            requested_mode: match options.role {
-                LocalAttachRole::Controller => AttachMode::Controller,
-                LocalAttachRole::Observer | LocalAttachRole::SharedWriter => AttachMode::Observer,
-            },
-            reconnect_cursor: options.reconnect_cursor.clone(),
-            capability_token: attach_secret,
-            authorization_proof_reference: options.authorization_proof_reference,
-            initial_snapshot_profile: options.initial_snapshot_profile,
-        }),
+        body: FrameBody::Hello(hello),
     })?;
     if options.enforce_handshake_write_deadline {
         writer.write_frame_before(&hello, options.handshake_deadline)?;

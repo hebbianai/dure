@@ -286,7 +286,7 @@ impl Default for ManifestLimits {
             max_context_bytes: 512,
             max_endpoint_bytes: 1024,
             max_capability_token_bytes: 512,
-            max_capabilities: 64,
+            max_capabilities: crate::MAX_ACCEPTED_CAPABILITIES_V1,
             max_capability_bytes: 128,
             max_session_lookup_entries: 128,
             max_session_catalog_entries: 1_024,

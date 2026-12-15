@@ -7,6 +7,10 @@ fileGroups: [../../src]
 configs:
   debug: debug
   release: release
+# Team, App ID and App Group, Dure's own unless Signing.local.xcconfig names others.
+configFiles:
+  debug: Signing.xcconfig
+  release: Signing.xcconfig
 settingGroups:
   app:
     base:
@@ -39,6 +43,8 @@ targets:
     info:
       path: dure-mobile_iOS/Info.plist
       properties:
+        # The group `src/shared_config.rs` reads for the configuration and the keychain.
+        DureAppGroup: $(DURE_APP_GROUP)
         # iOS는 이 문장이 없으면 카메라를 요청하는 순간 앱을 종료시킨다.
         # 페어링 QR 스캔이 카메라를 쓰는 유일한 이유다.
         NSCameraUsageDescription: "페어링 QR 코드를 읽을 때와 에이전트에게 보낼 사진을 찍을 때 카메라를 씁니다. / Used to read the pairing QR code and to take photos you send to an agent."
@@ -69,13 +75,15 @@ targets:
       properties:
         aps-environment: $(DURE_APNS_ENVIRONMENT)
         # Shared with the notification service extension (`src/shared_config.rs`).
-        com.apple.security.application-groups: [group.dev.hebbian.ide.mobile]
+        com.apple.security.application-groups: [$(DURE_APP_GROUP)]
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
         RUST_LOG: info
     settings:
       base:
+        # Tauri writes the app's team and App ID from its own configuration
+        # (`pnpm --dir mobile ios:own-team` gives it Signing.local.xcconfig's).
         DEVELOPMENT_TEAM: 8L5WFHS4F9
         # iPhone only until the client adapts to wide windows (#210). A
         # released version can add iPad support but never remove it.
@@ -114,6 +122,7 @@ targets:
       path: NotificationService/Info.plist
       properties:
         CFBundleDisplayName: Dure
+        DureAppGroup: $(DURE_APP_GROUP)
         # The app's version, which the extension must carry too.
         CFBundleShortVersionString: 0.1.12
         CFBundleVersion: "12"
@@ -124,11 +133,11 @@ targets:
       path: NotificationService/NotificationService.entitlements
       properties:
         # The app's configuration lives in this group (`src/shared_config.rs`).
-        com.apple.security.application-groups: [group.dev.hebbian.ide.mobile]
+        com.apple.security.application-groups: [$(DURE_APP_GROUP)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.hebbian.ide.mobile.NotificationService
-        DEVELOPMENT_TEAM: 8L5WFHS4F9
+        PRODUCT_BUNDLE_IDENTIFIER: $(DURE_BUNDLE_IDENTIFIER).NotificationService
+        DEVELOPMENT_TEAM: $(DURE_DEVELOPMENT_TEAM)
         TARGETED_DEVICE_FAMILY: 1
         ENABLE_BITCODE: false
         ARCHS: [arm64]
