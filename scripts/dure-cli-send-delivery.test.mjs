@@ -347,7 +347,7 @@ describe("which Runs may take dure send only through their inbox", () => {
   const unix = { kind: "unix_socket", path: "/home/a/.dure/backend/control.sock" };
   const pipe = { kind: "windows_named_pipe", name: "\\\\.\\pipe\\dure" };
   const reported = (version) => vi.fn(async () => ({ state: "reported", version }));
-  const check = (providerId, backend, observeRelease = reported("0.2.132"), extra = {}) => sendDeliveryUnsupported({
+  const check = (providerId, backend, observeRelease = reported("0.2.135"), extra = {}) => sendDeliveryUnsupported({
     providerId, sendDelivery: "inbox", backend, platform: "darwin", observeRelease, ...extra,
   });
 
@@ -370,7 +370,7 @@ describe("which Runs may take dure send only through their inbox", () => {
   it("takes agy's from a macOS or Linux backend on the launcher's first release or later", async () => {
     // A newer backend than the first release, whatever this client's own release.
     for (const [target, version] of [
-      [{ profile: profile(unix), transportOptions: { fixture: true } }, "0.2.132"],
+      [{ profile: profile(unix), transportOptions: { fixture: true } }, "0.2.135"],
       [{ profile: profile(unix, "local") }, "0.2.140"],
       // An SSH backend forwards to a TCP port on a macOS or Linux host.
       [{ profile: profile({ kind: "tcp", host: "127.0.0.1", port: 6767 }) }, "1.0.0"],
@@ -381,10 +381,10 @@ describe("which Runs may take dure send only through their inbox", () => {
     }
     const backend = { profile: profile(unix) };
     const refusals = [
-      [{ profile: profile(pipe, "local") }, reported("0.2.132"), "Backend host-a runs on Windows."],
+      [{ profile: profile(pipe, "local") }, reported("0.2.135"), "Backend host-a runs on Windows."],
       // A local backend of a Windows computer, whatever its socket.
-      [{ profile: profile(unix, "local") }, reported("0.2.132"), "Backend host-a runs on Windows.", "win32"],
-      [backend, reported("0.2.131"), "Backend host-a runs Dure 0.2.131."],
+      [{ profile: profile(unix, "local") }, reported("0.2.135"), "Backend host-a runs on Windows.", "win32"],
+      [backend, reported("0.2.134"), "Backend host-a runs Dure 0.2.134."],
       [backend, vi.fn(async () => ({ state: "unreported" })), "Backend host-a runs a release too old to report its version."],
       [backend, vi.fn(async () => ({ state: "unknown" })), "Dure could not read which release backend host-a runs."],
     ];
@@ -395,16 +395,18 @@ describe("which Runs may take dure send only through their inbox", () => {
       expect(refusal.message).toMatch(/^--send-delivery inbox with antigravity needs the inbox Dure's antigravity launcher opens/u);
       expect(refusal.message).toMatch(/Nothing was started\.$/u);
     }
-    expect((await check("antigravity", backend, reported("0.2.131"))).message)
-      .toContain("which a backend on Dure 0.2.132 or later has.");
+    expect((await check("antigravity", backend, reported("0.2.134"))).message)
+      .toContain("which a backend on Dure 0.2.135 or later has.");
   });
 
-  /** Releases published without the agy launcher's inbox: none may pass. If
-   * one more is published before this lands, add it here and raise
+  /** Releases that never carry the agy launcher's inbox: none may pass.
+   * 0.2.130 and 0.2.131 were published without it; the 0.2.132 and 0.2.133
+   * tags were burned. If one more is published without it before this lands
+   * (0.2.134 is cut from a commit without it), add it here and raise
    * AGY_INBOX_FIRST_RELEASE in send-delivery.mjs (#1925). */
-  const PUBLISHED_WITHOUT_AGY_INBOX = ["0.2.130", "0.2.131"];
+  const RELEASES_WITHOUT_AGY_INBOX = ["0.2.130", "0.2.131", "0.2.132", "0.2.133"];
 
-  it.each(PUBLISHED_WITHOUT_AGY_INBOX)("refuses agy's inbox on %s, which was published without it", async (version) => {
+  it.each(RELEASES_WITHOUT_AGY_INBOX)("refuses agy's inbox on %s, which never carries it", async (version) => {
     expect((await check("antigravity", { profile: profile(unix) }, reported(version)))?.code)
       .toBe("run_send_delivery_unsupported");
   });
