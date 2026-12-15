@@ -141,11 +141,20 @@ pub enum AgentPromptTarget {
 }
 
 impl AgentPromptTarget {
-    fn is_fresh(&self) -> bool {
+    /// A first prompt to a new agent, which has one-shot authority.
+    #[must_use]
+    pub fn is_fresh(&self) -> bool {
         matches!(
             self,
             Self::FreshAgent | Self::ProcessObservedFreshAgent { .. }
         )
+    }
+
+    /// A fresh brief the provider's own report of its start admits: that
+    /// provider reports the turns it starts, so its first report says
+    /// whether keys pressed before it began one.
+    fn started_by_report(&self) -> bool {
+        matches!(self, Self::FreshAgent)
     }
 
     fn accepts_input_while_working(&self) -> bool {
@@ -273,10 +282,17 @@ fn runtime_agent_prompt_admission(
         }
         AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => false,
     };
-    if runtime.lifecycle != AgentRuntimeLifecycle::Running
-        || !attention_admits_prompt
-        || !prompt_accepts_input
-    {
+    if runtime.lifecycle != AgentRuntimeLifecycle::Running {
+        return AgentPromptAdmission::Refused;
+    }
+    // A startup gate, such as a sign-in the provider asks for before its
+    // first turn, stops the start, not the brief: the gate ends once the
+    // person passes it, and a fresh agent's brief waits for that as for a
+    // start still converging.
+    if !attention_admits_prompt && runtime.startup_gate.is_some() {
+        return target.unresolved_authority();
+    }
+    if !attention_admits_prompt || !prompt_accepts_input {
         return AgentPromptAdmission::Refused;
     }
     // So would a dialog that holds the terminal's keys: one the program
@@ -634,6 +650,14 @@ pub struct TerminalReplay {
     // non-empty PTY prefix consumes it through the common controller-input
     // fold; read-only preparation never changes this fact.
     fresh_agent_prompt_consumed: bool,
+    /// The provider reported that it started, in this terminal epoch
+    /// (`acknowledge_provider_report`).
+    provider_reported: bool,
+    /// Input reached the PTY before the provider reported anything. A
+    /// provider that reports its turns settles it with its first report; one
+    /// only its process shows may have taken it as its first turn unseen
+    /// (`AgentPromptTarget::started_by_report`).
+    input_before_provider_report: bool,
     // A bare Escape reached a provider-reported working turn. Host-owned and
     // not on the wire: it widens agent prompt admission while the projection
     // stays `working`, and every later typed runtime observation, applied
@@ -999,6 +1023,8 @@ impl TerminalReplay {
             line_view: line_reading::LineView::default(),
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
+            provider_reported: false,
+            input_before_provider_report: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,
@@ -1062,6 +1088,8 @@ impl TerminalReplay {
             line_view: line_reading::LineView::default(),
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
+            provider_reported: false,
+            input_before_provider_report: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,
@@ -1545,14 +1573,24 @@ impl TerminalReplay {
     /// refusal. Both carry the same revision.
     #[must_use]
     pub fn agent_prompt_admission(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
-        if target.is_fresh() && self.fresh_agent_prompt_consumed {
+        if target.is_fresh()
+            && (self.fresh_agent_prompt_consumed
+                || (self.input_before_provider_report && !target.started_by_report()))
+        {
             return AgentPromptAdmission::Refused;
         }
         if self.has_pending_controller_input() {
             // While the program reports a dialog, the person's keys answer it,
-            // and its rest settles a bare Enter that did. A fresh brief waits
-            // through that instead of giving up its one attempt.
-            return if target.is_fresh() && self.terminal_dialog_open() {
+            // and its rest settles a bare Enter that did; keys at a startup
+            // gate answer the gate, and keys before the provider's start
+            // report what it shows before its prompt, which that report
+            // settles. A fresh brief waits through each instead of giving up
+            // its one attempt.
+            return if target.is_fresh()
+                && (self.terminal_dialog_open()
+                    || self.agent_startup_gate().is_some()
+                    || (!self.provider_reported && target.started_by_report()))
+            {
                 AgentPromptAdmission::Pending
             } else {
                 AgentPromptAdmission::Refused
@@ -1752,7 +1790,7 @@ impl TerminalReplay {
                 }
                 self.settle_turn_end(report, counts_turn, now);
                 if acknowledges_input {
-                    self.acknowledge_provider_report(true);
+                    self.acknowledge_provider_report(true, true);
                 }
                 // A completed turn is past any question or approval it
                 // asked, and any confirmation. Its projected gate ends when
@@ -1873,6 +1911,7 @@ impl TerminalReplay {
             && (!report.background_work || report.activity != AgentRuntimeActivity::Working);
         let reports_turn =
             report.activity == AgentRuntimeActivity::Working || report.turn_completed;
+        let report_only_names_a_gate = report.startup_gate.is_some() && !reports_turn;
         let previous_progress = self.agent_progress.clone();
         self.observe_progress(report.progress.as_ref(), now)?;
         // A sign-in leaves its confirmation on screen. Set before the fold
@@ -1941,7 +1980,7 @@ impl TerminalReplay {
         // A snapshot-fenced read or delayed settlement cannot acknowledge input
         // accepted since the original observation. Only a new semantic event can.
         if acknowledges_input {
-            self.acknowledge_provider_report(reports_turn);
+            self.acknowledge_provider_report(reports_turn, !report_only_names_a_gate);
         }
         // Only now does the Host follow the prompt the report shows, so only
         // now can it say whether its dialog takes an answer.

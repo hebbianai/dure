@@ -192,6 +192,46 @@ impl std::error::Error for TerminalCommandInputError {
     }
 }
 
+/// Which Host authority decides that a managed agent can take its first
+/// prompt: the provider's own readiness report, or, for a provider whose
+/// launch could have carried the prompt, the Host's sighting of its process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FreshAgentStart {
+    ProviderEvent,
+    ProcessObserved,
+}
+
+/// What became of a managed agent's first prompt sent with its hold
+/// (`TerminalSurfaceAttachment::send_or_hold_fresh_agent_prompt_confirmed`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FreshAgentPromptDelivery {
+    /// Written as the provider's first prompt.
+    Written(TerminalAgentPromptReceipt),
+    /// The start was still converging when the wait ended, so the Host keeps
+    /// the prompt and writes it once the start converges, at most once. It
+    /// must not be sent again.
+    Held(TerminalAgentPromptHeld),
+}
+
+/// The Host's answer that it keeps a first prompt for its start.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminalAgentPromptHeld {
+    terminal_epoch: String,
+    record_id: u64,
+}
+
+impl TerminalAgentPromptHeld {
+    #[must_use]
+    pub fn terminal_epoch(&self) -> &str {
+        &self.terminal_epoch
+    }
+
+    #[must_use]
+    pub fn record_id(&self) -> u64 {
+        self.record_id
+    }
+}
+
 /// Final proof for one Host-atomic agent prompt operation.
 #[derive(Clone, Eq, PartialEq)]
 pub struct TerminalAgentPromptReceipt {
@@ -1601,11 +1641,8 @@ impl TerminalSurfaceAttachment {
         prompt: String,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        self.send_fresh_agent_prompt_target_confirmed(
-            prompt,
-            agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {}),
-            timeout,
-        )
+        let target = self.fresh_agent_target(FreshAgentStart::ProviderEvent);
+        self.send_fresh_agent_prompt_target_confirmed(prompt, target, timeout)
     }
 
     /// Delivers the first prompt to a provider whose conversation identity is
@@ -1616,17 +1653,55 @@ impl TerminalSurfaceAttachment {
         prompt: String,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let target = if self.input_writer.as_ref().is_some_and(|writer| {
-            writer.agent_prompt_selection() == Some(AgentPromptCapabilitySelection::Targeted)
-                && !writer.supports_process_observed_agent_prompt()
-        }) {
-            agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {})
-        } else {
+        let target = self.fresh_agent_target(FreshAgentStart::ProcessObserved);
+        self.send_fresh_agent_prompt_target_confirmed(prompt, target, timeout)
+    }
+
+    /// Delivers a managed agent's first prompt, and leaves it with the Host
+    /// when its start has not converged within the wait: behind a dialog the
+    /// program reports open, a startup gate, or a provider that has not
+    /// reported itself ready yet. The Host then writes it once the start
+    /// converges, at most once, and never into a dialog
+    /// ([`FreshAgentPromptDelivery::Held`]). A Host that predates the hold
+    /// refuses at the end of the wait, as for
+    /// [`Self::send_fresh_agent_prompt_confirmed`].
+    pub fn send_or_hold_fresh_agent_prompt_confirmed(
+        &mut self,
+        prompt: String,
+        start: FreshAgentStart,
+        timeout: Duration,
+    ) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
+        let target = self.fresh_agent_target(start);
+        let admission_wait_ms = fresh_agent_prompt_admission_wait_ms(timeout)?;
+        let (terminal_epoch, input, selection) =
+            self.send_agent_prompt_intent(prompt, target, admission_wait_ms, true, timeout)?;
+        if let Some(input_receipt::Outcome::Refused(refused)) = input.outcome.as_ref() {
+            if refused.reason == InputRefusalReason::FreshPromptHeld as i32 {
+                return Ok(FreshAgentPromptDelivery::Held(TerminalAgentPromptHeld {
+                    terminal_epoch,
+                    record_id: input.in_reply_to_record_id,
+                }));
+            }
+        }
+        written_agent_prompt(terminal_epoch, input, selection)
+            .map(FreshAgentPromptDelivery::Written)
+    }
+
+    /// The wire target for a fresh prompt decided by `start`. A Targeted Host
+    /// without process-observed admission takes the provider-event target.
+    fn fresh_agent_target(&self, start: FreshAgentStart) -> agent_prompt_input_intent::Target {
+        let process_observed = start == FreshAgentStart::ProcessObserved
+            && !self.input_writer.as_ref().is_some_and(|writer| {
+                writer.agent_prompt_selection() == Some(AgentPromptCapabilitySelection::Targeted)
+                    && !writer.supports_process_observed_agent_prompt()
+            });
+        if process_observed {
             agent_prompt_input_intent::Target::ProcessObservedFreshAgent(
                 ProcessObservedFreshAgentPromptTarget {},
             )
-        };
-        self.send_fresh_agent_prompt_target_confirmed(prompt, target, timeout)
+        } else {
+            agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {})
+        }
     }
 
     fn send_fresh_agent_prompt_target_confirmed(
@@ -1635,17 +1710,7 @@ impl TerminalSurfaceAttachment {
         target: agent_prompt_input_intent::Target,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let admission_wait = timeout
-            .saturating_sub(agent_prompt_receipt_margin(timeout))
-            .min(Duration::from_millis(u64::from(
-                MAX_AGENT_PROMPT_ADMISSION_WAIT_MS,
-            )));
-        let admission_wait_ms = admission_wait.as_millis().try_into().map_err(|_| {
-            TerminalAgentPromptError::not_written(ClientError::transport(
-                "hmux_agent_prompt_deadline_invalid",
-                "fresh agent prompt admission wait overflowed",
-            ))
-        })?;
+        let admission_wait_ms = fresh_agent_prompt_admission_wait_ms(timeout)?;
         self.send_agent_prompt_target_confirmed(prompt, target, admission_wait_ms, timeout)
     }
 
@@ -1745,6 +1810,24 @@ impl TerminalSurfaceAttachment {
         admission_wait_ms: u32,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
+        let (terminal_epoch, input, selection) =
+            self.send_agent_prompt_intent(prompt, target, admission_wait_ms, false, timeout)?;
+        written_agent_prompt(terminal_epoch, input, selection)
+    }
+
+    /// Sends one agent prompt intent and returns the Host's input receipt,
+    /// with the terminal epoch and capability selection it was sent under.
+    fn send_agent_prompt_intent(
+        &mut self,
+        prompt: String,
+        target: agent_prompt_input_intent::Target,
+        admission_wait_ms: u32,
+        hold_until_admitted: bool,
+        timeout: Duration,
+    ) -> Result<
+        (String, InputReceipt, Option<AgentPromptCapabilitySelection>),
+        TerminalAgentPromptError,
+    > {
         validate_timeout(timeout).map_err(TerminalAgentPromptError::not_written)?;
         let agent_prompt_selection = self
             .input_writer
@@ -1782,6 +1865,7 @@ impl TerminalSurfaceAttachment {
                     intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
                         utf8: prompt.into_bytes(),
                         admission_wait_ms,
+                        hold_until_admitted,
                         target: Some(target),
                     })),
                 },
@@ -1792,15 +1876,7 @@ impl TerminalSurfaceAttachment {
         let TerminalIntentReceipt::Input(input) = receipt else {
             unreachable!("agent prompt always expects an input receipt")
         };
-        let (input_baseline_output_sequence, agent_runtime_revision) =
-            require_written_agent_prompt(&input, agent_prompt_selection)
-                .map_err(TerminalAgentPromptError::new)?;
-        Ok(TerminalAgentPromptReceipt {
-            terminal_epoch,
-            input,
-            input_baseline_output_sequence,
-            agent_runtime_revision,
-        })
+        Ok((terminal_epoch, input, agent_prompt_selection))
     }
 
     fn send_command_input_before(
@@ -2464,6 +2540,40 @@ fn refuse_held_at_provider_limit(receipt: &InputReceipt) -> Result<(), ClientErr
         }
         _ => Ok(()),
     }
+}
+
+/// The Host's wait for a fresh prompt's start within the sender's
+/// `timeout`, leaving the receipt its margin.
+fn fresh_agent_prompt_admission_wait_ms(
+    timeout: Duration,
+) -> Result<u32, TerminalAgentPromptError> {
+    let admission_wait = timeout
+        .saturating_sub(agent_prompt_receipt_margin(timeout))
+        .min(Duration::from_millis(u64::from(
+            MAX_AGENT_PROMPT_ADMISSION_WAIT_MS,
+        )));
+    admission_wait.as_millis().try_into().map_err(|_| {
+        TerminalAgentPromptError::not_written(ClientError::transport(
+            "hmux_agent_prompt_deadline_invalid",
+            "fresh agent prompt admission wait overflowed",
+        ))
+    })
+}
+
+/// The proof of a written agent prompt, or why it was not written.
+fn written_agent_prompt(
+    terminal_epoch: String,
+    input: InputReceipt,
+    selection: Option<AgentPromptCapabilitySelection>,
+) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
+    let (input_baseline_output_sequence, agent_runtime_revision) =
+        require_written_agent_prompt(&input, selection).map_err(TerminalAgentPromptError::new)?;
+    Ok(TerminalAgentPromptReceipt {
+        terminal_epoch,
+        input,
+        input_baseline_output_sequence,
+        agent_runtime_revision,
+    })
 }
 
 fn require_written_agent_prompt(

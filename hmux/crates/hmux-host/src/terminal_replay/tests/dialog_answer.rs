@@ -141,6 +141,186 @@ fn an_enter_answers_a_dialog_drawn_before_the_agent_was_seen_to_start() {
     );
 }
 
+/// Claude Code asks whether to trust the folder before it starts and fires
+/// no SessionStart until the person answers (2.1.346); the Host has only seen
+/// its process start. The person's Down and Enter answer that question and
+/// submit no prompt, so a fresh brief keeps its one attempt: it waits through
+/// Claude's rest for the provider's first report and is admitted then (#865).
+#[test]
+fn a_dialog_answer_before_the_providers_first_report_keeps_the_fresh_brief() {
+    let fresh = fresh_agent_prompt_target();
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    replay.ingest_output(b"\x1b]7501;?\x07").unwrap();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending
+    );
+
+    // Down and Enter, read settled as the Unix Host reads keys into a
+    // dialog it sees.
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending
+    );
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending,
+        "the provider has not reported its start yet"
+    );
+
+    // Claude's SessionStart, as its managed hook reports it.
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            "claude",
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(
+            state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                false,
+            ),
+            Instant::now(),
+        )
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Eligible
+    );
+}
+
+/// Claude Code's Code Mode offer reports no program status, so the person's
+/// Enter on it is no dialog answer the Host can tell. Before the provider's
+/// first report a fresh brief keeps its one attempt through such keys: a
+/// first report at rest says they answered what Claude showed before its
+/// prompt, and a first report of a turn says they began the conversation.
+#[test]
+fn the_providers_first_report_settles_keys_pressed_before_it() {
+    let fresh = fresh_agent_prompt_target();
+    let started = |activity| {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.observe_direct_agent_launch();
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProcessLifecycle,
+            ))
+            .unwrap();
+        // Down, then Enter: Claude's one-time Bypass Permissions warning
+        // takes them as a choice, and reports no dialog.
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::InsertedUncounted,
+                ProgramStatusRead::Settled,
+            )
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh),
+            AgentPromptAdmission::Pending
+        );
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh),
+            AgentPromptAdmission::Pending
+        );
+        replay
+            .apply_agent_state_report_at(
+                state_report(activity, AgentRuntimeAttention::None, false),
+                Instant::now(),
+            )
+            .unwrap();
+        replay
+    };
+    let at_rest = started(AgentRuntimeActivity::Waiting);
+    assert_eq!(
+        at_rest.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Eligible
+    );
+    let in_a_turn = started(AgentRuntimeActivity::Working);
+    assert_eq!(
+        in_a_turn.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Refused
+    );
+}
+
+/// A sender's own write before the provider reported anything, as a brief
+/// admitted on the agent's process alone is, uses the fresh attempt up at
+/// once: a fresh prompt is written at most once.
+#[test]
+fn an_admitted_submit_before_the_providers_first_report_uses_the_attempt_up() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(
+            state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                false,
+            ),
+            Instant::now(),
+        )
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+        AgentPromptAdmission::Refused
+    );
+}
+
+/// A Hub's report that the provider is stopped at a startup gate shows no
+/// start: keys pressed after it are still settled by the provider's own
+/// first report.
+#[test]
+fn a_startup_gate_report_is_not_the_providers_start() {
+    let fresh = fresh_agent_prompt_target();
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let mut gate = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+        false,
+    );
+    gate.startup_gate = Some(AgentStartupGate::Login);
+    replay
+        .apply_agent_state_report_at(gate, Instant::now())
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending
+    );
+}
+
 /// Enter at the provider's own prompt submits input only the provider can
 /// acknowledge, whatever the program says about itself afterwards.
 #[test]

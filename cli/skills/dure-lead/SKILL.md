@@ -149,9 +149,10 @@ form prints `startup_gate\tworkspace_trust`. `dure ls` shows that session's
 ACTIVITY as `input_required`, and
 `dure inspect SESSION_ID --workspace WORKSPACE_ID --json` shows
 `session.runtime.agentRuntimeState.attention: "input_required"` with
-`activity: "waiting"`. The brief is queued inside Claude, so **never send it
-again**, and do not answer the trust prompt yourself: Dure never answers trust
-prompts, and neither does a lead. Instead:
+`activity: "waiting"`. Dure holds the brief in the session's Host and types it
+once the folder is trusted, so **never send it again**, and do not answer the
+trust prompt yourself: Dure never answers trust prompts, and neither does a
+lead. Instead:
 
 1. Stop dispatching further Claude workers into fresh worktrees for this
    project until one worker is past the gate; otherwise every slot parks on the
@@ -163,8 +164,8 @@ prompts, and neither does a lead. Instead:
    project root with the same account and answering the prompt there is
    enough; so is answering it in the parked worker's pane (`dure read work-123`
    shows it).
-3. Once trusted, the parked worker submits the queued brief by itself: watch
-   for `activity: working` and continue. A worker that only reads and reports
+3. Once trusted, Dure types the held brief into the parked worker by itself:
+   watch for `activity: working` and continue. A worker that only reads and reports
    can instead run in the already-trusted project root (omit `--worktree`);
    never do that for a worker that edits files.
 

@@ -22,6 +22,10 @@ pub(crate) struct InputApplication {
     pub(crate) input_baseline_output_sequence: Option<u64>,
     #[cfg(feature = "terminal-state-stream")]
     pub(crate) admitted_agent_runtime_revision: Option<u64>,
+    /// This write's prompt is now held for its start, and its writer must
+    /// start (`held_fresh_prompt`).
+    #[cfg(feature = "terminal-state-stream")]
+    pub(crate) hold_started: bool,
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -94,7 +98,7 @@ pub(crate) fn apply_pty_input(
     }
 }
 
-fn host_exiting(state: &ServerState) -> bool {
+pub(crate) fn host_exiting(state: &ServerState) -> bool {
     state.termination_requested.load(Ordering::Acquire)
         || state.provider_exit_observed.load(Ordering::Acquire)
 }
@@ -153,7 +157,9 @@ fn wait_for_host_admission(
 }
 
 /// A write whose Host wait did not end ready: why it was not written, with
-/// the prompts an unsubmitted draft now holds published.
+/// the prompts an unsubmitted draft now holds published. A fresh prompt
+/// whose sender asked for the hold, and whose start still converges, is held
+/// instead (`held_fresh_prompt`).
 #[cfg(feature = "terminal-state-stream")]
 fn refuse_wait(
     state: &ServerState,
@@ -161,6 +167,17 @@ fn refuse_wait(
     waited: crate::agent_prompt_admission::AgentPromptWaitOutcome,
 ) -> Result<InputApplication> {
     let mut host = lock(&state.host)?;
+    if let Some(claim) = hold_for_start(state, &host, admission, waited) {
+        let controller_generation = host.controller_generation();
+        let mut held = failed_application(
+            controller_generation,
+            None,
+            OperationReceiptReason::FreshPromptHeld,
+            None,
+        );
+        held.hold_started = claim == crate::held_fresh_prompt::HoldClaim::Started;
+        return Ok(held);
+    }
     let (reason, held) =
         admission.wait_refusal(&mut host, &state.fence, waited, host_exiting(state));
     let controller_generation = host.controller_generation();
@@ -170,6 +187,36 @@ fn refuse_wait(
         state.broadcast_ordered(FrameBody::AgentRuntimeState(runtime_state));
     }
     Ok(failed_application(controller_generation, None, reason, None))
+}
+
+/// Claims the hold for a fresh prompt whose sender asked for it, when its
+/// wait ran out with its start still converging. `None` refuses the write as
+/// any other wait that did not end ready: no hold was asked for, the start
+/// ended, or another prompt is held.
+#[cfg(feature = "terminal-state-stream")]
+fn hold_for_start(
+    state: &ServerState,
+    host: &hmux_host::session_host::SessionHost,
+    admission: &InputAdmission,
+    waited: crate::agent_prompt_admission::AgentPromptWaitOutcome,
+) -> Option<crate::held_fresh_prompt::HoldClaim> {
+    use crate::held_fresh_prompt::HoldClaim;
+    use hmux_host::terminal_replay::AgentPromptAdmission;
+
+    let key = admission.held_prompt_key()?;
+    let converging = waited == crate::agent_prompt_admission::AgentPromptWaitOutcome::TimedOut
+        && !host_exiting(state)
+        && matches!(
+            admission.host_readiness(host, &state.fence),
+            Ok(AgentPromptAdmission::Pending)
+        );
+    if !converging {
+        return None;
+    }
+    match state.held_fresh_prompt.claim(key) {
+        HoldClaim::Taken => None,
+        claim => Some(claim),
+    }
 }
 
 /// Writes one input frame under the whole-frame serialization. Returns `None`
@@ -342,6 +389,8 @@ fn apply_serialized_input(
             input_baseline_output_sequence,
             #[cfg(feature = "terminal-state-stream")]
             admitted_agent_runtime_revision: transaction.admitted_agent_runtime_revision,
+            #[cfg(feature = "terminal-state-stream")]
+            hold_started: false,
         });
         if let Some(runtime_state) = runtime_state {
             let _publish_order = lock(&state.publish_order)?;
@@ -412,5 +461,7 @@ fn failure_projection(
         input_baseline_output_sequence: None,
         #[cfg(feature = "terminal-state-stream")]
         admitted_agent_runtime_revision: prepared.and_then(PreparedInput::admitted_revision),
+        #[cfg(feature = "terminal-state-stream")]
+        hold_started: false,
     }
 }

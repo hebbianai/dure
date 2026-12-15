@@ -150,7 +150,8 @@ pub use session_liveness::{
 };
 #[cfg(feature = "terminal-state-stream")]
 pub use terminal_surface::{
-    FrameHold, TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
+    FrameHold, FreshAgentPromptDelivery, FreshAgentStart, TerminalAgentPromptError,
+    TerminalAgentPromptHeld, TerminalAgentPromptReceipt, TerminalCommandInputError,
     TerminalCommandInputReceipt, TerminalIntentReceipt, TerminalSurfaceAccess,
     TerminalSurfaceAttachment, TerminalSurfaceEvent, TerminalSurfaceFrame,
     agent_prompt_receipt_margin,

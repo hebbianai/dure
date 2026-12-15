@@ -1038,6 +1038,27 @@ impl WorkflowPromptDeliverer for FixturePromptDeliverer {
     }
 }
 
+/// A Host that holds the brief for the agent's start: nothing is written
+/// yet, and the Host types it once the agent can take it.
+#[derive(Clone, Default)]
+struct HoldingPromptDeliverer {
+    calls: Arc<AtomicUsize>,
+}
+
+impl WorkflowPromptDeliverer for HoldingPromptDeliverer {
+    fn deliver(&self, _request: WorkflowPromptDeliveryRequestV1) -> WorkflowPromptDeliveryFutureV1 {
+        let calls = Arc::clone(&self.calls);
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err(WorkflowPromptDeliveryFailureV1::new(
+                crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+                true,
+            )
+            .unwrap())
+        })
+    }
+}
+
 #[derive(Clone)]
 struct NoWriteThenSuccessPromptDeliverer {
     calls: Arc<AtomicUsize>,
@@ -1261,7 +1282,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),
             provider_resume_arguments: None,
-            prompt_target: dure_app::AgentProviderPromptTargetV1::ProcessObserved,
+            prompt_target: dure_app::AgentProviderPromptTargetV1::ProviderEvent,
             launcher: &launcher,
             provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
             prompt_deliverer: &prompt_deliverer,
@@ -1414,7 +1435,7 @@ fn execution<'a>(
         prompt_deliverer,
         &FIXTURE_PROVIDER_STATE_PREPARER,
         prompt_activity_observer,
-        dure_app::AgentProviderPromptTargetV1::ProcessObserved,
+        dure_app::AgentProviderPromptTargetV1::ProviderEvent,
     )
 }
 
@@ -1429,7 +1450,7 @@ fn execution_with_provider_state_preparer<'a>(
         prompt_deliverer,
         provider_state_preparer,
         prompt_activity_observer,
-        dure_app::AgentProviderPromptTargetV1::ProcessObserved,
+        dure_app::AgentProviderPromptTargetV1::ProviderEvent,
     )
 }
 
@@ -2366,11 +2387,15 @@ async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_h
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
 }
 
-/// When the prompt cannot ride the launch command it would have to be typed,
-/// and typing into the trust prompt answers that dialog instead. Nothing is
-/// written, so the delivery can be retried once the folder is trusted.
+/// Claude's brief never rides its launch command (#865), so behind the trust
+/// prompt the Host holds it: Claude fires no SessionStart until the person
+/// trusts the folder, and the Host types the brief only after that. The Hub
+/// sends the brief, records the gate with where the brief stands, and never
+/// sends it again. It reports no gate of its own to the Host, whose fresh
+/// prompt would wait behind that report until a turn ends; Claude reports
+/// the trust prompt itself.
 #[tokio::test]
-async fn a_prompt_that_cannot_ride_the_launch_is_not_typed_into_the_trust_prompt() {
+async fn claude_leaves_its_brief_with_the_host_behind_the_trust_prompt() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
         .await
@@ -2378,49 +2403,208 @@ async fn a_prompt_that_cannot_ride_the_launch_is_not_typed_into_the_trust_prompt
     let planned = planned_native_claude_prompt_spawn(&store).await;
     let body = apply_body(&planned, "private prompt");
     let launcher = RecordingLauncher::default();
-    let prompt_deliverer = FixturePromptDeliverer {
+    let prompt_deliverer = HoldingPromptDeliverer::default();
+    let prompt_activity_observer = FixturePromptActivityObserver::observed();
+    let execution = || {
+        execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            &UNTRUSTED_CLAUDE_WORKSPACE_PREPARER,
+            &prompt_activity_observer,
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+        )
+    };
+
+    let held = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(*launcher.initial_prompts.lock().unwrap(), vec![None]);
+    assert!(launcher.startup_gates.lock().unwrap().is_empty());
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
+    assert!(held.completed.iter().any(|stage| matches!(
+        &stage.evidence,
+        AgentSpawnStageEvidenceV1::RuntimeLaunch {
+            initial_prompt_accepted: false,
+            startup_gate: Some(AgentSpawnStartupGateV1 {
+                kind: AgentSpawnStartupGateKindV1::WorkspaceTrust,
+                launch_prompt_carried: false,
+            }),
+            ..
+        }
+    )));
+    assert_eq!(
+        held.state,
+        AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
+    let AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+        error_code,
+        error_detail,
+        ..
+    } = &held.recovery
+    else {
+        panic!("a brief the Host holds must never be sent again, got {held:?}");
+    };
+    assert_eq!(
+        error_code.as_deref(),
+        Some("agent_spawn_prompt_behind_workspace_trust")
+    );
+    assert!(
+        error_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Dure holds the prompt")),
+        "the failure must say the brief waits for the folder's trust, got {error_detail:?}"
+    );
+    assert!(launcher.launch_prompt_watches.lock().unwrap().is_empty());
+
+    // A retry sees the same receipt: the brief is neither relaunched nor sent.
+    let mut retry = apply_body(&planned, "private prompt");
+    retry.expected_last_sequence = held.last_sequence;
+    let replayed = apply(
+        &store,
+        authorize(&store, "dure-local", &retry).await.unwrap(),
+        &retry,
+        Some(execution()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed, held);
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
+}
+
+/// A Host that predates the hold writes nothing behind the trust prompt and
+/// says so. The delivery stays retryable, and once the person trusts the
+/// folder the retry types the brief into the same session.
+#[tokio::test]
+async fn claude_retries_its_brief_after_trust_on_a_host_that_cannot_hold_it() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_native_claude_prompt_spawn(&store).await;
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::default();
+    let prompt_deliverer = NoWriteThenSuccessPromptDeliverer {
         calls: Arc::new(AtomicUsize::new(0)),
-        uncertain: false,
+    };
+    let prompt_activity_observer = FixturePromptActivityObserver::observed();
+    let execution = |preparer| {
+        execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            preparer,
+            &prompt_activity_observer,
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+        )
     };
 
     let blocked = apply(
         &store,
         authorize(&store, "dure-local", &body).await.unwrap(),
         &body,
-        Some(execution_with_prompt_target(
-            &launcher,
-            &prompt_deliverer,
-            &UNTRUSTED_CLAUDE_WORKSPACE_PREPARER,
-            &FixturePromptActivityObserver::observed(),
-            dure_app::AgentProviderPromptTargetV1::ProcessObserved,
-        )),
+        Some(execution(&UNTRUSTED_CLAUDE_WORKSPACE_PREPARER)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blocked.state, AgentSpawnJournalStateV1::RetryRequired);
+    let AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        error_code,
+        error_detail,
+        ..
+    } = &blocked.recovery
+    else {
+        panic!("an unwritten brief stays retryable, got {blocked:?}");
+    };
+    assert_eq!(error_code, "agent_spawn_prompt_behind_workspace_trust");
+    assert!(
+        error_detail
+            .as_deref()
+            .is_some_and(|detail| detail.ends_with("trust the folder in the session and retry")),
+        "{error_detail:?}"
+    );
+
+    let (session_id, _) = native_launch(&blocked.plan).unwrap();
+    let mut retry = apply_body(&planned, "private prompt");
+    retry.expected_last_sequence = blocked.last_sequence;
+    let succeeded = apply(
+        &store,
+        authorize(&store, "dure-local", &retry).await.unwrap(),
+        &retry,
+        Some(execution(&TRUSTED_CLAUDE_WORKSPACE_PREPARER)),
     )
     .await
     .unwrap();
 
-    assert_eq!(*launcher.initial_prompts.lock().unwrap(), vec![None]);
-    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(blocked.state, AgentSpawnJournalStateV1::RetryRequired);
-    let AgentSpawnRecoveryDirectiveV1::RetryRequired { error_code, .. } = &blocked.recovery else {
-        panic!("an untyped prompt stays retryable, got {blocked:?}");
-    };
-    assert_eq!(error_code, "agent_spawn_prompt_behind_workspace_trust");
-    assert!(blocked.completed.iter().any(|stage| matches!(
-        &stage.evidence,
-        AgentSpawnStageEvidenceV1::RuntimeLaunch {
-            initial_prompt_accepted: false,
-            startup_gate: Some(AgentSpawnStartupGateV1 {
-                launch_prompt_carried: false,
-                ..
-            }),
-            ..
-        }
-    )));
+    assert_eq!(succeeded.state, AgentSpawnJournalStateV1::Succeeded);
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *launcher.launch_prompt_watches.lock().unwrap(),
+        vec![(
+            session_id.to_string(),
+            LaunchPromptWatch::TurnStartUnrefusedFor(CLAUDE_SIGN_IN_REFUSAL_WINDOW)
+        )]
+    );
 }
 
-/// A trusted folder has no gate before launch. Whether the login holds shows
-/// only once Claude runs the brief: a turn that got past sign-in, or a Host
-/// that shows nothing in time, keeps the launch's own claim.
+/// A brief the Host holds while no gate the Hub knows of stops the agent,
+/// such as a dialog open in its terminal, is never sent again either.
+#[tokio::test]
+async fn a_brief_the_host_holds_without_a_known_gate_is_never_sent_again() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_native_claude_prompt_spawn(&store).await;
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::default();
+    let prompt_deliverer = HoldingPromptDeliverer::default();
+    let held = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
+            &FixturePromptActivityObserver::observed(),
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        held.state,
+        AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
+    let AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+        error_code,
+        error_detail,
+        ..
+    } = &held.recovery
+    else {
+        panic!("a held brief must never be sent again, got {held:?}");
+    };
+    assert_eq!(error_code.as_deref(), Some("agent_spawn_prompt_held"));
+    assert!(
+        error_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Dure holds the prompt")),
+        "{error_detail:?}"
+    );
+    assert!(launcher.launch_prompt_watches.lock().unwrap().is_empty());
+}
+
+/// A trusted folder has no gate before launch, so the brief is typed once
+/// Claude reports it ready. Whether the login holds shows only once Claude
+/// runs the brief: a turn that got past sign-in, or a Host that shows nothing
+/// in time, keeps the delivery's own claim.
 #[tokio::test]
 async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fails() {
     for launcher in [
@@ -2447,7 +2631,7 @@ async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fai
                 &prompt_deliverer,
                 &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
                 &FixturePromptActivityObserver::observed(),
-                dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+                dure_app::AgentProviderPromptTargetV1::ProviderEvent,
             )),
         )
         .await
@@ -2463,11 +2647,12 @@ async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fai
                 LaunchPromptWatch::TurnStartUnrefusedFor(CLAUDE_SIGN_IN_REFUSAL_WINDOW)
             )]
         );
-        assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(*launcher.initial_prompts.lock().unwrap(), vec![None]);
+        assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
         assert!(succeeded.completed.iter().any(|stage| matches!(
             stage.evidence,
             AgentSpawnStageEvidenceV1::RuntimeLaunch {
-                initial_prompt_accepted: true,
+                initial_prompt_accepted: false,
                 startup_gate: None,
                 ..
             }
@@ -2476,8 +2661,8 @@ async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fai
 }
 
 /// Claude runs its session-start hook, which opens the Session's durable
-/// inbox, while the Hub still watches the brief that rode the launch command
-/// (up to 8 s). The inbox opens only for a Session an Agent binds, so a
+/// inbox, before the Hub types its brief and watches the first turn (up to
+/// 8 s). The inbox opens only for a Session an Agent binds, so a
 /// binding recorded after the watch left every such Run without an inbox and
 /// `dure send --track` refused it (f-XHEFD).
 #[tokio::test]
@@ -2507,7 +2692,7 @@ async fn claude_spawn_binds_its_agent_before_watching_the_launch_prompt() {
             &prompt_deliverer,
             &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
             &FixturePromptActivityObserver::observed(),
-            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
         )),
     )
     .await
@@ -2517,13 +2702,13 @@ async fn claude_spawn_binds_its_agent_before_watching_the_launch_prompt() {
     assert_eq!(*launcher.bound_during_watch.lock().unwrap(), vec![true]);
 }
 
-/// Claude Code with a missing or expired login submits the brief that rode
-/// its launch command, then ends that turn at sign-in ("Not logged in",
+/// Claude Code with a missing or expired login submits its brief, then ends
+/// that turn at sign-in ("Not logged in",
 /// "Login reached its time limit") and sits idle (#568; reproduced on Claude
 /// Code 2.1.325). Its hook reports the failure to the Host as
 /// `input_required`. The Run must not end `succeeded` for an agent that did
-/// nothing, and the Hub must not type the brief into a session that cannot
-/// run it.
+/// nothing, and the Hub must not type the brief again into a session that
+/// cannot run it.
 #[tokio::test]
 async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prompt() {
     let root = tempfile::tempdir().unwrap();
@@ -2544,7 +2729,7 @@ async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prom
             &prompt_deliverer,
             &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
             &prompt_activity_observer,
-            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
         )
     };
 
@@ -2567,15 +2752,13 @@ async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prom
     );
     // Claude's hook already told the Host; the Hub adds no second report.
     assert!(launcher.startup_gates.lock().unwrap().is_empty());
-    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*launcher.initial_prompts.lock().unwrap(), vec![None]);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
     assert!(applied.completed.iter().any(|stage| matches!(
         &stage.evidence,
         AgentSpawnStageEvidenceV1::RuntimeLaunch {
             initial_prompt_accepted: false,
-            startup_gate: Some(AgentSpawnStartupGateV1 {
-                kind: AgentSpawnStartupGateKindV1::Login,
-                launch_prompt_carried: true,
-            }),
+            startup_gate: None,
             ..
         }
     )));
@@ -2622,7 +2805,7 @@ async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prom
     .unwrap();
     assert_eq!(replayed, applied);
     assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
 }
 
 /// Codex shows its sign-in screen and starts no session when the selected
@@ -2826,19 +3009,25 @@ fn each_provider_names_its_own_folder_trust_question() {
             "Claude Code is asking whether to trust this folder",
         ),
     ] {
-        for launch_prompt_carried in [true, false] {
+        for (prompt, sent_again) in [
+            (GatedPrompt::Carried, false),
+            (GatedPrompt::Held, false),
+            (GatedPrompt::Taken, false),
+            (GatedPrompt::NotWritten, true),
+        ] {
             let (code, detail) = startup_gate_prompt_failure(
                 provider,
                 &AgentSpawnStartupGateV1 {
                     kind: AgentSpawnStartupGateKindV1::WorkspaceTrust,
-                    launch_prompt_carried,
+                    launch_prompt_carried: prompt == GatedPrompt::Carried,
                 },
+                prompt,
             );
             assert_eq!(code, "agent_spawn_prompt_behind_workspace_trust");
             assert!(detail.starts_with(lead), "{provider}: {detail}");
             assert_eq!(
-                detail.contains("must not be sent again"),
-                launch_prompt_carried,
+                !detail.contains("must not be sent again"),
+                sent_again,
                 "{provider}: {detail}"
             );
         }

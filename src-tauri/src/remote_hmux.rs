@@ -2420,7 +2420,14 @@ mod tests {
         });
         let prepared =
             prepare_remote_managed_create(serde_json::from_value(value).unwrap()).unwrap();
-        assert!(prepared.expected.initial_prompt_accepted);
+        // Claude's brief is typed once it is ready, never carried on its
+        // command line (#865).
+        assert!(!prepared.expected.initial_prompt_accepted);
+        assert!(!prepared
+            .launch_plan
+            .arguments
+            .iter()
+            .any(|arg| arg == "Fix the remote repo"));
         assert_eq!(prepared.launch_plan.executable, "claude");
         for value in [
             "--model",
@@ -2429,7 +2436,6 @@ mod tests {
             "high",
             "--permission-mode",
             "acceptEdits",
-            "Fix the remote repo",
         ] {
             assert!(
                 prepared
