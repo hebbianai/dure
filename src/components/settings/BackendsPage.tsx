@@ -1,5 +1,6 @@
 import { Pin, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
+import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
 	useClientLinkConsents,
@@ -43,7 +44,8 @@ import { cn } from "@/lib/utils";
  * reached. It updates one on an older release to this app's, and pins one
  * another generation replaced again (#1932). Each says whether its agents may
  * message this computer's agents, and turns that on or off, and which other
- * backend's agents they may message through this computer (#1799). */
+ * backend's agents they may message through this computer (#1799). Each
+ * also has its own launch features, such as Code Mode (#2263). */
 export function BackendsPage() {
 	const backends = useBackendCompatibilityStore((state) => state.backends);
 	const { read, reload } = useClientLinkConsents();
@@ -79,6 +81,7 @@ export function BackendsPage() {
 								read={read}
 								onChanged={reload}
 							/>
+							<BackendLaunchFeatures backend={backend} />
 						</BackendRow>
 					))
 				)}

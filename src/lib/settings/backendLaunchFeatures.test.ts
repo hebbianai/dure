@@ -1,0 +1,316 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	type BackendLaunchFeatureState,
+	backendLaunchFeatureState,
+	hostLaunchFeatureLine,
+	useBackendLaunchFeature,
+} from "@/lib/settings/backendLaunchFeatures";
+import type { ProviderLaunchDefaultsDocumentV1 } from "@/lib/settings/providerLaunchDefaultsContract";
+import { CODE_MODE_FEATURE } from "@/lib/settings/providerLaunchFeatures";
+import { useStore } from "@/store";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+
+const fingerprint = (revision: number) =>
+	`sha256:${String(revision % 10).repeat(64)}`;
+const backend = { id: "box-backend", generation: "generation-1" };
+
+afterEach(() => {
+	mocks.invoke.mockReset();
+});
+
+interface Request {
+	route: {
+		kind: string;
+		profileId?: string;
+		authority?: { profileId: string };
+	};
+	operation: string;
+	body: Record<string, unknown>;
+}
+
+/** A backend reached through `profileId` that keeps one launch defaults
+ * document, answers in version 1 alone when `predatesFeatures`, and records
+ * every request. */
+function fakeBackend(
+	profileId: string,
+	stored: ProviderLaunchDefaultsDocumentV1,
+	{ predatesFeatures = false, refusePut = false } = {},
+) {
+	const requests: Request[] = [];
+	let document = stored;
+	const route = testDureBackendRouteAuthority(
+		backend.id,
+		backend.generation,
+		profileId,
+	);
+	const envelope = (result: Record<string, unknown>) => ({
+		schemaVersion: 1,
+		backendId: backend.id,
+		backendGeneration: backend.generation,
+		routeAuthority: route,
+		result,
+	});
+	mocks.invoke.mockImplementation(async (command: string, args: Request) => {
+		if (command === "dure_backend_route_assert") return route;
+		requests.push(args);
+		if (predatesFeatures && args.body.schemaVersion === 2) {
+			throw {
+				code: "backend_transport_capability_missing",
+				details: { capability: "provider_launch_defaults.features.v1" },
+			};
+		}
+		if (args.operation === "provider_launch_defaults.get") {
+			return envelope({ schemaVersion: 1, document });
+		}
+		if (refusePut) throw { code: "backend_transport_ssh_failed" };
+		const defaults = args.body
+			.defaults as ProviderLaunchDefaultsDocumentV1["defaults"];
+		const revision = document.revision + 1;
+		document = {
+			schemaVersion: Object.values(defaults).some((entry) => entry.features)
+				? 2
+				: 1,
+			revision,
+			defaults,
+			fingerprint: fingerprint(revision),
+		};
+		return envelope({
+			schemaVersion: 1,
+			receipt: {
+				schemaVersion: args.body.schemaVersion,
+				idempotencyKey: args.body.idempotencyKey,
+				expectedRevision: args.body.expectedRevision,
+				disposition: "updated",
+				document,
+				updatedAtMs: 10,
+			},
+		});
+	});
+	return {
+		requests,
+		document: () => document,
+		profileOf: (request: Request) =>
+			request.route.profileId ?? request.route.authority?.profileId,
+	};
+}
+
+const permissionsOnly: ProviderLaunchDefaultsDocumentV1 = {
+	schemaVersion: 1,
+	revision: 3,
+	defaults: {
+		codex: { permissionMode: "bypass_approvals" },
+		claude: { permissionMode: "bypass_approvals" },
+	},
+	fingerprint: fingerprint(3),
+};
+
+describe("where a launch feature stands on a backend", () => {
+	const projection = (
+		features: string[] | undefined,
+		readerVersion: 1 | 2 = 2,
+	) => ({
+		backend,
+		readerVersion,
+		document: {
+			...permissionsOnly,
+			defaults: {
+				claude: {
+					permissionMode: "require_approvals" as const,
+					...(features ? { features } : {}),
+				},
+			},
+		},
+	});
+
+	it("reads on and off from the backend's own document", () => {
+		const read = (features?: string[]) =>
+			backendLaunchFeatureState(
+				{ projection: projection(features), reading: false, failed: false },
+				"claude",
+				CODE_MODE_FEATURE,
+			);
+		expect(read([CODE_MODE_FEATURE])).toBe("on");
+		expect(read()).toBe("off");
+		expect(
+			backendLaunchFeatureState(
+				{
+					projection: projection([CODE_MODE_FEATURE]),
+					reading: false,
+					failed: false,
+				},
+				"codex",
+				CODE_MODE_FEATURE,
+			),
+		).toBe("off");
+	});
+
+	it("is unsupported on a backend that predates launch features", () => {
+		expect(
+			backendLaunchFeatureState(
+				{ projection: projection(undefined, 1), reading: false, failed: false },
+				"claude",
+				CODE_MODE_FEATURE,
+			),
+		).toBe("unsupported");
+	});
+
+	it("keeps the last read through a failed one, and is unreadable only without one", () => {
+		expect(
+			backendLaunchFeatureState(undefined, "claude", CODE_MODE_FEATURE),
+		).toBe("reading");
+		expect(
+			backendLaunchFeatureState(
+				{ reading: false, failed: true },
+				"claude",
+				CODE_MODE_FEATURE,
+			),
+		).toBe("unreadable");
+		expect(
+			backendLaunchFeatureState(
+				{
+					projection: projection([CODE_MODE_FEATURE]),
+					reading: false,
+					failed: true,
+				},
+				"claude",
+				CODE_MODE_FEATURE,
+			),
+		).toBe("on");
+	});
+});
+
+describe("the New agent dialog's line for a Host's backend", () => {
+	it("names the Host's setting when it is on there, or when it is on here", () => {
+		const cases: [
+			boolean,
+			BackendLaunchFeatureState,
+			ReturnType<typeof hostLaunchFeatureLine>,
+		][] = [
+			[false, "on", "on"],
+			[true, "on", "on"],
+			[true, "off", "off"],
+			[true, "unsupported", "unsupported"],
+			[true, "unreadable", "unknown"],
+			[true, "reading", null],
+			[false, "off", null],
+			[false, "unsupported", null],
+			[false, "unreadable", null],
+			[false, "reading", null],
+		];
+		for (const [here, there, line] of cases) {
+			expect(hostLaunchFeatureLine(here, there), `${here} ${there}`).toBe(line);
+		}
+	});
+});
+
+describe("a backend's launch feature, read and changed there", () => {
+	it("turns Code Mode on in that backend's document alone and leaves this computer's projection", async () => {
+		const fake = fakeBackend("build-box", permissionsOnly);
+		const before = useStore.getState().providerLaunchDefaults;
+		const { result } = renderHook(() =>
+			useBackendLaunchFeature("build-box", "claude", CODE_MODE_FEATURE),
+		);
+		await waitFor(() => expect(result.current.state).toBe("off"));
+
+		await act(() => result.current.set(true));
+
+		expect(result.current).toMatchObject({ state: "on", writeFailed: false });
+		const put = fake.requests.find(
+			({ operation }) => operation === "provider_launch_defaults.put",
+		);
+		expect(put && fake.profileOf(put)).toBe("build-box");
+		expect(put?.route.kind).toBe("exact");
+		// The backend's own permissions stay as it has them.
+		expect(put?.body).toMatchObject({
+			schemaVersion: 2,
+			expectedRevision: 3,
+			defaults: {
+				codex: { permissionMode: "bypass_approvals" },
+				claude: {
+					permissionMode: "bypass_approvals",
+					features: [CODE_MODE_FEATURE],
+				},
+			},
+		});
+		expect(
+			fake.requests.every((request) => fake.profileOf(request) === "build-box"),
+		).toBe(true);
+		expect(useStore.getState().providerLaunchDefaults).toBe(before);
+
+		await act(() => result.current.set(false));
+		expect(result.current.state).toBe("off");
+		expect(fake.document().defaults.claude).toEqual({
+			permissionMode: "bypass_approvals",
+		});
+	});
+
+	it("shares what it read between the places that show one backend", async () => {
+		fakeBackend("shared-box", {
+			...permissionsOnly,
+			schemaVersion: 2,
+			defaults: {
+				claude: {
+					permissionMode: "require_approvals",
+					features: [CODE_MODE_FEATURE],
+				},
+			},
+		});
+		const settings = renderHook(() =>
+			useBackendLaunchFeature("shared-box", "claude", CODE_MODE_FEATURE),
+		);
+		const dialog = renderHook(() =>
+			useBackendLaunchFeature("shared-box", "claude", CODE_MODE_FEATURE),
+		);
+		await waitFor(() => expect(settings.result.current.state).toBe("on"));
+		expect(dialog.result.current.state).toBe("on");
+
+		await act(() => dialog.result.current.set(false));
+		expect(settings.result.current.state).toBe("off");
+	});
+
+	it("is unsupported on a backend that predates launch features, and sends it nothing", async () => {
+		const fake = fakeBackend("old-box", permissionsOnly, {
+			predatesFeatures: true,
+		});
+		const { result } = renderHook(() =>
+			useBackendLaunchFeature("old-box", "claude", CODE_MODE_FEATURE),
+		);
+		await waitFor(() => expect(result.current.state).toBe("unsupported"));
+		expect(
+			fake.requests.some(
+				({ operation }) => operation === "provider_launch_defaults.put",
+			),
+		).toBe(false);
+	});
+
+	it("reads the backend again after a change it didn't take, and says so", async () => {
+		const fake = fakeBackend("down-box", permissionsOnly, { refusePut: true });
+		const { result } = renderHook(() =>
+			useBackendLaunchFeature("down-box", "claude", CODE_MODE_FEATURE),
+		);
+		await waitFor(() => expect(result.current.state).toBe("off"));
+		const reads = () =>
+			fake.requests.filter(
+				({ operation }) => operation === "provider_launch_defaults.get",
+			).length;
+		const readsBefore = reads();
+
+		await act(() => result.current.set(true));
+
+		expect(result.current).toMatchObject({ state: "off", writeFailed: true });
+		expect(reads()).toBeGreaterThan(readsBefore + 1);
+	});
+
+	it("reads nothing without a profile", () => {
+		const { result } = renderHook(() =>
+			useBackendLaunchFeature(undefined, "claude", CODE_MODE_FEATURE),
+		);
+		expect(result.current.state).toBe("reading");
+		expect(mocks.invoke).not.toHaveBeenCalled();
+	});
+});

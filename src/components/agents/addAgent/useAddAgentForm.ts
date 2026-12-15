@@ -39,7 +39,15 @@ import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { providerSupportsAccountProfiles } from "@/lib/agents/providerCredentials";
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
-import { providerLaunchFeaturesTurnedOn } from "@/lib/settings/providerLaunchFeatures";
+import {
+  hostLaunchFeatureLine,
+  useBackendLaunchFeature,
+} from "@/lib/settings/backendLaunchFeatures";
+import {
+  CODE_MODE_FEATURE,
+  providerLaunchFeaturesTurnedOn,
+  providerOffersLaunchFeature,
+} from "@/lib/settings/providerLaunchFeatures";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
 import { useHostBackend } from "./useHostBackend";
 
@@ -123,13 +131,27 @@ export function useAddAgentForm(
   const hostBackend = useHostBackend(hostId);
   const hostRunsBackend = hostBackend.runs;
   const opensAsChat = hostRunsBackend && supportsStructuredChat(provider);
-  // An SSH Host's backend can't be sent the Code Mode setting this app has
-  // on: a Run has no field for it (#2263). It applies its own settings, so
-  // its agent may use Code Mode or not.
-  const codeModeOn = useStore((state) =>
-    providerLaunchFeaturesTurnedOn(provider, state).includes("experimental_code_mode"),
+  // A Host's backend starts its agents by its own Code Mode setting, not
+  // this computer's (#2263): the dialog says which applies, and offers to
+  // turn it on there when it is on here.
+  const codeModeHere = useStore((state) =>
+    providerLaunchFeaturesTurnedOn(provider, state).includes(CODE_MODE_FEATURE),
   );
-  const codeModeSettingNotSent = hostId !== null && hostRunsBackend && codeModeOn;
+  const onHostsBackend = hostId !== null && hostRunsBackend;
+  const hostCodeMode = useBackendLaunchFeature(
+    onHostsBackend && providerOffersLaunchFeature(provider, CODE_MODE_FEATURE)
+      ? hostBackend.profileId
+      : undefined,
+    provider,
+    CODE_MODE_FEATURE,
+  );
+  const hostCodeModeLine = onHostsBackend
+    ? hostLaunchFeatureLine(
+        codeModeHere,
+        // A Host whose backend can't be used has no setting to read.
+        hostBackend.profileId ? hostCodeMode.state : "unreadable",
+      )
+    : null;
   const [runSetup, setRunSetup] = useState(!opensAsChat);
   const [ghState, setGhState] = useState<GhAuthState | null>(null);
   const [ghItems, setGhItems] = useState<GhWorkItem[]>([]);
@@ -352,7 +374,13 @@ export function useAddAgentForm(
     setWorktreeRoot,
     permission,
     setPermission: choosePermission,
-    codeModeSettingNotSent,
+    /** What the dialog says of Code Mode on the chosen Host's backend. */
+    hostCodeMode: hostCodeModeLine && {
+      line: hostCodeModeLine,
+      writing: hostCodeMode.writing,
+      writeFailed: hostCodeMode.writeFailed,
+      turnOn: () => hostCodeMode.set(true),
+    },
     /** The chosen Host has said whether a backend runs its agents. */
     hostBackendKnown: hostBackend.known,
     runSetup,

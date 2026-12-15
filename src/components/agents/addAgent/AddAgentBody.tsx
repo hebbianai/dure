@@ -63,6 +63,7 @@ import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import type { ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
 import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
+import { HostCodeModeLine } from "./HostCodeModeLine";
 import { HostLoginsNote } from "./HostLoginsNote";
 import { HostRail } from "./HostRail";
 import { type HostLaunch, LaunchFailureHelp } from "./LaunchFailureHelp";
@@ -661,8 +662,8 @@ export function AddAgentBody({
   }, []);
 
   // Chat agents never use Code Mode, and setup needs a terminal.
-  const codeModeSettingNotAppliedOn =
-    form.codeModeSettingNotSent &&
+  const codeModeHost =
+    form.hostCodeMode &&
     (setupLine !== null || agentSpawnRuntime(form.provider, uiPrefs) === "terminal")
       ? sshHosts.find((host) => host.id === form.hostId)
       : undefined;
@@ -800,12 +801,8 @@ export function AddAgentBody({
                 </SelectOption>
               ))}
             </SelectField>
-            {codeModeSettingNotAppliedOn && (
-              <p className="text-meta leading-4 break-words text-muted-foreground">
-                {t("agents.hostBackend.codeModeSettingNotApplied", {
-                  host: codeModeSettingNotAppliedOn.name,
-                })}
-              </p>
+            {form.hostCodeMode && codeModeHost && (
+              <HostCodeModeLine host={codeModeHost.name} {...form.hostCodeMode} />
             )}
           </div>
 

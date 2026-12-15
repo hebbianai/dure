@@ -96,7 +96,7 @@ export function settingsNavigationGroups(
 				{ id: "workspaces" as const, icon: Users, label: t("team.flows.settings.title"), keywords: [t("team.flows.settings.members"), t("team.flows.settings.leave"), t("team.flows.settings.freeze")] },
 				{ id: "environments" as const, icon: HardDrive, label: t("environments.title"), keywords: ["VM", "SSH", "Beta"] },
 				// Shown only while an SSH backend is configured (SettingsDialog folds it otherwise).
-				{ id: "backends" as const, icon: Server, label: t("settings.backends.title"), keywords: ["SSH", t("settings.backends.status.outdated"), t("settings.backends.status.behind")] },
+				{ id: "backends" as const, icon: Server, label: t("settings.backends.title"), keywords: ["SSH", t("settings.backends.status.outdated"), t("settings.backends.status.behind"), ...providerLaunchFeatureNames().map((feature) => t(`settings.general.launchFeature.${feature}.title`))] },
 			],
 		},
 		{

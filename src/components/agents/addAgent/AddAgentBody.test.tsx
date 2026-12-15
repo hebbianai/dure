@@ -882,10 +882,59 @@ describe("an SSH Host with a Dure backend", () => {
 	/** A backend of its own for each test: what a window read of one stays. */
 	let profileId = "";
 	let backends = 0;
+	/** The Host backend's own launch defaults, or that it predates them. */
+	let hostDefaults: { features: string[] } | "predates";
+	let hostDefaultsPuts: Array<Record<string, unknown>>;
+
+	/** The Host backend's answer to a launch defaults request, as a backend
+	 * from before launch features answers when `hostDefaults` says so. */
+	function hostLaunchDefaults(operation: string, body: Record<string, unknown>) {
+		if (hostDefaults === "predates" && body.schemaVersion === 2) {
+			throw {
+				code: "backend_transport_capability_missing",
+				details: { capability: "provider_launch_defaults.features.v1" },
+			};
+		}
+		const put = operation === "provider_launch_defaults.put";
+		if (put) {
+			hostDefaultsPuts.push(body);
+			const written = body.defaults as { claude: { features?: string[] } };
+			hostDefaults = { features: written.claude.features ?? [] };
+		}
+		const features = hostDefaults === "predates" ? [] : hostDefaults.features;
+		const revision = 1 + hostDefaultsPuts.length;
+		const document = {
+			schemaVersion: features.length > 0 ? 2 : 1,
+			revision,
+			defaults: {
+				claude: {
+					permissionMode: "require_approvals",
+					...(features.length > 0 ? { features } : {}),
+				},
+			},
+			fingerprint: `sha256:${String(revision).repeat(64)}`,
+		};
+		return {
+			schemaVersion: 1, backendId: "dure-local", backendGeneration: "generation-1",
+			routeAuthority: testDureBackendRouteAuthority("dure-local", "generation-1", profileId),
+			result: put
+				? {
+						schemaVersion: 1,
+						receipt: {
+							schemaVersion: body.schemaVersion, idempotencyKey: body.idempotencyKey,
+							expectedRevision: body.expectedRevision, disposition: "updated",
+							document, updatedAtMs: 10,
+						},
+					}
+				: { schemaVersion: 1, document },
+		};
+	}
 
 	beforeEach(() => {
 		requests = [];
 		spawn = () => undefined;
+		hostDefaults = { features: [] };
+		hostDefaultsPuts = [];
 		registered = () => [];
 		signedOut = [];
 		profilesAnswered = Promise.resolve();
@@ -904,6 +953,9 @@ describe("an SSH Host with a Dure backend", () => {
 			const profile = request?.route?.profileId ?? request?.route?.authority?.profileId;
 			if (command === "dure_backend_route_assert" && profile === profileId) {
 				return hostBackend.invokeCommand(command, args as never);
+			}
+			if (command === "dure_backend_request" && request.operation?.startsWith("provider_launch_defaults.") && profile === profileId) {
+				return hostLaunchDefaults(request.operation, request.body ?? {});
 			}
 			if (command === "dure_backend_request" && request.operation?.startsWith("agent_spawn.")) {
 				requests.push(request as never);
@@ -953,37 +1005,101 @@ describe("an SSH Host with a Dure backend", () => {
 		expect(mocks.beginManagedRuntimeEnsure).not.toHaveBeenCalled();
 	});
 
-	it("says when this app's Code Mode setting doesn't reach a terminal agent started there", async () => {
-		const line = t("agents.hostBackend.codeModeSettingNotApplied", { host: host.name });
-		const previous = useStore.getState();
-		const choose = (defaultAgentPane: "chat" | "terminal", features: string[]) =>
+	describe("Code Mode, which a terminal agent started there takes from the Host's backend", () => {
+		const line = (key: string) => t(`agents.hostBackend.codeMode.${key}`, { host: host.name });
+		/** The dialog's Code Mode line; the Host's name sits in a span of its own. */
+		const shownLine = () => document.querySelector("[data-host-code-mode]")?.textContent ?? null;
+		const findLine = (key: string) =>
+			waitFor(() => expect(shownLine()).toContain(line(key)));
+		let previous: ReturnType<typeof useStore.getState>;
+		/** The default agent pane and the Code Mode setting on this computer. */
+		const chooseHere = (defaultAgentPane: "chat" | "terminal", codeMode: boolean) =>
 			act(() => {
 				useStore.setState({
 					uiPrefs: { ...previous.uiPrefs, defaultAgentPane },
 					providerLaunchDefaultsProfileId: "local",
-					providerLaunchDefaults: { defaults: { claude: { features } } } as never,
+					providerLaunchDefaults: {
+						defaults: { claude: { features: codeMode ? ["experimental_code_mode"] : [] } },
+					} as never,
 				});
 			});
-		choose("terminal", ["experimental_code_mode"]);
-		renderBody({ initialHostId: host.id, initialProvider: "claude" });
-		await screen.findByText(line);
-
-		choose("chat", ["experimental_code_mode"]);
-		expect(screen.queryByText(line)).toBeNull();
-		choose("terminal", []);
-		expect(screen.queryByText(line)).toBeNull();
-
-		// On this computer the setting applies.
-		choose("terminal", ["experimental_code_mode"]);
-		await screen.findByText(line);
-		fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${t("common.local")}`) }));
-		expect(screen.queryByText(line)).toBeNull();
-		act(() => {
-			useStore.setState({
-				uiPrefs: previous.uiPrefs,
-				providerLaunchDefaultsProfileId: previous.providerLaunchDefaultsProfileId,
-				providerLaunchDefaults: previous.providerLaunchDefaults,
+		beforeEach(() => {
+			previous = useStore.getState();
+		});
+		afterEach(() => {
+			act(() => {
+				useStore.setState({
+					uiPrefs: previous.uiPrefs,
+					providerLaunchDefaultsProfileId: previous.providerLaunchDefaultsProfileId,
+					providerLaunchDefaults: previous.providerLaunchDefaults,
+				});
 			});
+		});
+
+		it("says the Host's setting applies and turns it on there when it is on here", async () => {
+			chooseHere("terminal", true);
+			renderBody({ initialHostId: host.id, initialProvider: "claude" });
+			await findLine("off");
+
+			fireEvent.click(screen.getByRole("button", { name: line("turnOn") }));
+			await findLine("on");
+			expect(hostDefaultsPuts).toEqual([
+				expect.objectContaining({
+					schemaVersion: 2,
+					defaults: {
+						claude: { permissionMode: "require_approvals", features: ["experimental_code_mode"] },
+					},
+				}),
+			]);
+			expect(screen.queryByRole("button", { name: line("turnOn") })).toBeNull();
+			// This computer's own setting is not what was written.
+			expect(useStore.getState().providerLaunchDefaultsProfileId).toBe("local");
+		});
+
+		it("says it is on there even when it is off here", async () => {
+			hostDefaults = { features: ["experimental_code_mode"] };
+			chooseHere("terminal", false);
+			renderBody({ initialHostId: host.id, initialProvider: "claude" });
+			await findLine("on");
+			expect(screen.queryByRole("button", { name: line("turnOn") })).toBeNull();
+		});
+
+		it("says nothing when it is off on both", async () => {
+			chooseHere("terminal", false);
+			renderBody({ initialHostId: host.id, initialProvider: "claude" });
+			await waitFor(() =>
+				expect(
+					invokeMock.mock.calls.some(
+						([command, args]) =>
+							command === "dure_backend_request" &&
+							(args as { operation?: string }).operation === "provider_launch_defaults.get",
+					),
+				).toBe(true),
+			);
+			await act(async () => {});
+			expect(shownLine()).toBeNull();
+		});
+
+		it("says nothing for an agent that opens as Chat, or one on this computer", async () => {
+			chooseHere("chat", true);
+			renderBody({ initialHostId: host.id, initialProvider: "claude" });
+			await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("dure_backend_profiles"));
+			await waitForSubmitEnabled();
+			expect(shownLine()).toBeNull();
+
+			chooseHere("terminal", true);
+			await findLine("off");
+			fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${t("common.local")}`) }));
+			expect(shownLine()).toBeNull();
+		});
+
+		it("keeps saying the setting doesn't reach a Host's backend that predates it", async () => {
+			hostDefaults = "predates";
+			chooseHere("terminal", true);
+			renderBody({ initialHostId: host.id, initialProvider: "claude" });
+			await findLine("unsupported");
+			expect(screen.queryByRole("button", { name: line("turnOn") })).toBeNull();
+			expect(hostDefaultsPuts).toEqual([]);
 		});
 	});
 
