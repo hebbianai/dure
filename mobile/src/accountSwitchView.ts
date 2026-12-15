@@ -145,10 +145,14 @@ function accountRow(choice: SessionAccountChoice, press?: () => void): HTMLEleme
 
   const copy = element("span", "account-sheet__copy");
   copy.append(element("span", "account-sheet__name", accountName(choice.label)));
-  const usage = usageText(choice.usage) ?? t("account.usage.unknown");
-  const detail = choice.pending ? t("account.pendingDetail", { usage }) : usage;
-  copy.append(detailLine(detail, limitReached(choice.usage)));
-  for (const limit of choice.separate_limits ?? []) {
+  const separate = choice.separate_limits ?? [];
+  const general = usageText(choice.usage);
+  const usage = general ?? t("account.usage.unknown");
+  // An account with no limit over every model (Antigravity's) is described
+  // by its separate limit alone, not by an "unknown" general line.
+  if (choice.pending) copy.append(detailLine(t("account.pendingDetail", { usage }), limitReached(choice.usage)));
+  else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage)));
+  for (const limit of separate) {
     copy.append(detailLine(separateLimitText(limit), limitReached(limit)));
   }
   // A new session there may open on the provider's one-time notice, which

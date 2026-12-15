@@ -86,6 +86,27 @@ describe("renderAccountSheet", () => {
     ]);
   });
 
+  /** An account with no limit over every model, such as an Antigravity one,
+   * reads by its tightest quota alone, under the phone's own words for it. */
+  it("describes an account without a general limit by its separate limit alone", () => {
+    const quota: SessionAccountChoice = {
+      account_id: "acct-agy",
+      label: "Agy",
+      current: false,
+      pending: false,
+      separate_limits: [{ name: "Gemini Models", used_percent: 41, window: "weekly", resets_in: "3d 1h" }],
+    };
+    const host = renderAccountSheet(
+      { session: "agy-2", computer: "Laptop", stage: { kind: "ready", accounts: [quota] } },
+      actions(),
+    );
+    document.body.append(host);
+
+    expect(
+      [...host.querySelectorAll('[data-account="acct-agy"] .account-sheet__detail')].map((line) => line.textContent),
+    ).toEqual(["41% of the Gemini Models weekly limit used · resets in 3d 1h"]);
+  });
+
   /** A new session on an account no agent has run on may open on the
    * provider's one-time notice, which waits for a person. Only the
    * computer's "no" draws the line: an answer that does not say (an older
