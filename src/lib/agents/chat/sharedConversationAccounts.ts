@@ -5,7 +5,8 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgentConversation";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
-import { readLoginChoices } from "@/lib/agents/agentAccountChoices";
+import { registryLoginChoices } from "@/lib/agents/agentAccountChoices";
+import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import {
 	type AccountChoices,
 	registeredLoginProfile,
@@ -17,22 +18,21 @@ import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCre
 import { t } from "@/lib/i18n";
 import type { AccountProfile, Provider } from "@/types";
 
-/** Remote conversations offer only credentials already registered on that
- * server, each with what that server observed of it. Personal accounts can be
- * registered by an explicit selection on a local route. */
-export function sharedConversationAccounts(
+/** The logins a shared conversation offers, from its server's registry
+ * (`useBackendLogins`): a remote server's own, each with what it observed of
+ * it, and on this computer's server its personal accounts too, which an
+ * explicit selection registers there. */
+export function sharedConversationChoices(
 	target: SharedAgentConversationTarget,
 	provider: Provider,
+	registry: BackendLoginRegistry,
 	localAccounts: readonly AccountProfile[],
-): Promise<AccountChoices> {
-	const local = target.authority.target.source === "local";
-	return readLoginChoices({
-		profileId: target.authority.profileId,
+): AccountChoices {
+	return registryLoginChoices(
 		provider,
-		routeAuthority: target.authority,
-		accounts: local ? localAccounts : [],
-		observeLogins: !local,
-	});
+		registry,
+		target.authority.target.source === "local" ? localAccounts : [],
+	);
 }
 
 /** A shared conversation has no IDE Agent or pane identity. Use the same runtime

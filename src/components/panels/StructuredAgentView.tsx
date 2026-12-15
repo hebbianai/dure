@@ -240,6 +240,8 @@ function StructuredAgentViewContent({
 							currentAccount={currentAccount}
 							accountsLoading={!!backend?.loading}
 							accountsFailure={backend?.failed ? backend : undefined}
+							accountsChecking={!!backend?.observing}
+							addLogin={backend?.addLoginCommand}
 							followsGlobal={false}
 							failure={accountFailure}
 							hostName={remoteHost?.name ?? backend?.profileId}

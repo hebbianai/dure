@@ -34,8 +34,10 @@
  * computer's backend never stands in for another's. On a remote backend the
  * same read is the pool: the logins it registered on its host and what it
  * observed of each (#1432). The read stops at the same deadline: a backend
- * still starting or recovering leaves the marks out, and a remote backend's
- * logins with them, rather than costing the phone its answer.
+ * still starting or recovering leaves the marks out rather than costing the
+ * phone its answer. A remote backend that does not answer leaves no list to
+ * say which login the session is on, so the phone is told it could not be
+ * read.
  */
 
 import {
@@ -183,35 +185,57 @@ export function createHubSessionAccountAnswerer(
 		return (await watch(read, until)) ?? null;
 	}
 
-	/** The selector's pool (`agentAccountChoices`). A remote backend's logins
-	 * come from its registry, and none are offered when it did not answer. */
+	/** The remote backend whose logins the session's account moves take,
+	 * or undefined when they are this computer's accounts. */
+	function remoteBackendOf(agent: Agent) {
+		return agentLoginBackendProfileId(agent, projectOf(agent));
+	}
+
+	/** The selector's pool (`agentAccountChoices`): null when the session's
+	 * logins are a remote backend's and it did not answer, since no list can
+	 * then say which login the session is on. */
 	function poolOf(
 		agent: Agent,
 		registry: Awaited<ReturnType<typeof readRegistry>>,
-	): AccountChoices {
-		if (agentLoginBackendProfileId(agent, projectOf(agent)) === undefined)
+	): AccountChoices | null {
+		if (remoteBackendOf(agent) === undefined)
 			return appAccountChoices(agent.provider, ports.accounts());
-		return registry
-			? registryLoginChoices(agent.provider, registry)
-			: { choices: [], choiceOf: (id) => id };
+		return registry && registryLoginChoices(agent.provider, registry);
+	}
+
+	/** The refusal for a remote backend that did not say which logins it has. */
+	function unreadLogins(agent: Agent): HubSessionAccountReply {
+		return refused(
+			t("agents.account.hostLoginsFailed", {
+				host: remoteBackendOf(agent) ?? "",
+			}),
+			"failed",
+		);
 	}
 
 	async function choices(
 		agent: Agent | undefined,
 		until: number,
-	): Promise<SessionAccountChoiceReply[]> {
+	): Promise<SessionAccountChoiceReply[] | null> {
 		if (!agent) return [];
 		const [usage, registry] = await Promise.all([
-			sessionAccountUsageObservable(agent)
+			// A remote backend's logins are used on its host: this computer's
+			// readings say nothing of them, nor of its default login.
+			sessionAccountUsageObservable(agent) &&
+			remoteBackendOf(agent) === undefined
 				? ports.usage(agent.provider).catch(() => null)
 				: null,
 			readRegistry(agent, until, true),
 		]);
-		return sessionAccountChoices(agent, poolOf(agent, registry), {
-			usage,
-			nowSec: now() / 1000,
-			agentRan: registry?.agentRan ?? null,
-		});
+		const pool = poolOf(agent, registry);
+		return (
+			pool &&
+			sessionAccountChoices(agent, pool, {
+				usage,
+				nowSec: now() / 1000,
+				agentRan: registry?.agentRan ?? null,
+			})
+		);
 	}
 
 	function remember(actionId: string, press: Press): void {
@@ -249,14 +273,17 @@ export function createHubSessionAccountAnswerer(
 		if (!settled) {
 			return {
 				outcome: "in_progress",
-				accounts: await choices(agent, until),
+				accounts: (await choices(agent, until)) ?? [],
 				detail: t("sessions.hubAccountSwitch.stillSwitching"),
 				code: "still_switching",
 			};
 		}
 		if (settled.kind === "refused")
 			return refused(settled.detail, settled.code);
-		return { outcome: settled.kind, accounts: await choices(agent, until) };
+		return {
+			outcome: settled.kind,
+			accounts: (await choices(agent, until)) ?? [],
+		};
 	}
 
 	async function decide(
@@ -278,14 +305,21 @@ export function createHubSessionAccountAnswerer(
 		if (!sessionAccountSwitchable(agent)) {
 			return refused(t("sessions.hubAccountSwitch.unsupported"), "unsupported");
 		}
-		if (!request)
-			return { outcome: "listed", accounts: await choices(agent, until) };
+		if (!request) {
+			const accounts = await choices(agent, until);
+			return accounts
+				? { outcome: "listed", accounts }
+				: unreadLogins(agent);
+		}
 		// Only a remote backend's registry says which logins a switch takes.
-		const registry =
-			agentLoginBackendProfileId(agent, projectOf(agent)) === undefined
+		const pool = poolOf(
+			agent,
+			remoteBackendOf(agent) === undefined
 				? null
-				: await readRegistry(agent, until, false);
-		const target = sessionAccountChoices(agent, poolOf(agent, registry)).find(
+				: await readRegistry(agent, until, false),
+		);
+		if (!pool) return unreadLogins(agent);
+		const target = sessionAccountChoices(agent, pool).find(
 			(choice) => choice.accountId === request.account_id,
 		);
 		if (!target) {

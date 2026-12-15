@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { AccountProfile, Agent, Project } from "@/types";
@@ -202,13 +203,59 @@ describe("createHubSessionAccountAnswerer", () => {
 				agentRan: false,
 			},
 			{
+				// Nothing names this login: the phone gets no bare ID as a name.
 				accountId: "acct-work",
-				label: "acct-work",
+				label: `${t("agents.account.unnamedLogin")} · acct-work`,
 				current: true,
 				pending: false,
 				agentRan: false,
 			},
 		]);
+	});
+
+	it("says a remote backend's logins could not be read rather than guessing the session's", async () => {
+		const remote = remoteAgent("remote-box");
+		const { answer, replies } = harness({
+			registry: async () => {
+				throw new Error("unreachable");
+			},
+			agentForSession: () => remote,
+			agentById: () => remote,
+		});
+		await answer(read);
+		await answer(press(null));
+		for (const reply of replies) {
+			expect(reply).toMatchObject({
+				outcome: "refused",
+				code: "failed",
+				detail: t("agents.account.hostLoginsFailed", { host: "remote-box" }),
+			});
+		}
+	});
+
+	it("never reads this computer's usage for a chat session on a remote backend", async () => {
+		const usage = vi.fn(async () => {
+			throw new Error("not this computer's");
+		});
+		const chat = {
+			id: "agent-chat",
+			provider: "claude",
+			projectId: "project-remote",
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "remote-box",
+				interactionSessionId: "interaction-1",
+			},
+		} as unknown as Agent;
+		const { answer, replies } = harness({
+			usage,
+			registry: async () => registryOf(null, [ranOn("claude-work")]),
+			agentForSession: () => chat,
+		});
+		await answer(read);
+		expect(replies[0].outcome).toBe("listed");
+		expect(usage).not.toHaveBeenCalled();
 	});
 
 	it("switches a remote backend's session only to a login that backend registered", async () => {

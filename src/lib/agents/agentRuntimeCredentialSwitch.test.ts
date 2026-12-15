@@ -338,6 +338,53 @@ describe("agent runtime credential switch", () => {
 		});
 	});
 
+	it("stops before runtime transition when the route changes during register", async () => {
+		const authority = routeAuthority();
+		let current = true;
+		type Registered = Awaited<
+			ReturnType<CredentialPreparationDependencies["register"]>
+		>;
+		let finishRegister!: (value: Registered) => void;
+		const register = vi.fn(
+			() =>
+				new Promise<Registered>((resolve) => {
+					finishRegister = resolve;
+				}),
+		);
+		const runtimeTransition = vi.fn();
+		const transition: PreparedCredentialTransition = vi.fn(
+			async (agentId, backendProfileId, prepare) => {
+				const checkpoint = () => {
+					if (!current) {
+						throw new Error("client_agent_runtime_transition_conflict");
+					}
+				};
+				const executionProfile = await prepare(
+					preparationLease(authority, undefined, checkpoint),
+				);
+				await runtimeTransition(agentId, backendProfileId, executionProfile);
+			},
+		);
+
+		const switching = exerciseCredentialPreparation(
+			{ agentId: "agent-1", provider: "claude", backendProfileId: "local", account },
+			transition,
+			credentialDependencies(register),
+		);
+		await vi.waitFor(() => expect(register).toHaveBeenCalledOnce());
+		current = false;
+		finishRegister({
+			kind: "credential_reference",
+			reference_id: account.id,
+			credential_generation: "credential-b-9",
+		});
+
+		await expect(switching).rejects.toThrow(
+			"client_agent_runtime_transition_conflict",
+		);
+		expect(runtimeTransition).not.toHaveBeenCalled();
+	});
+
 	it("prepares nothing before a stale route is admitted", async () => {
 		const register = vi.fn();
 		const transition: PreparedCredentialTransition = vi.fn(async () => {

@@ -26,7 +26,10 @@
 
 import { agentRanAccountIds } from "@/lib/agents/accountAgentRuns";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
-import { appAccountChoices } from "@/lib/agents/agentAccountChoices";
+import {
+	accountChoiceName,
+	appAccountChoices,
+} from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	supportsAccounts,
@@ -183,6 +186,13 @@ const UNREAD: SessionAccountReadings = {
 	agentRan: null,
 };
 
+/** A row's name on the phone, which shows the label as it comes: an
+ * unnamed login as such, with its ID beside it. */
+function phoneLabel(choice: AccountChoice): string {
+	const { name, id } = accountChoiceName(choice);
+	return id ? `${name} · ${id}` : name;
+}
+
 /** The selector's choices for this agent from its pool
  * (`agentAccountChoices`), with what was read about each account: a login
  * its backend observed reads as that backend saw it, any other as this
@@ -218,7 +228,9 @@ export function sessionAccountChoices(
 				: null;
 		return {
 			accountId: choice.id,
-			...(choice.name !== undefined ? { label: choice.name } : {}),
+			...(choice.id !== null && choice.name !== undefined
+				? { label: phoneLabel({ ...choice, id: choice.id, name: choice.name }) }
+				: {}),
 			current: choice.id === currentId,
 			pending: pendingId !== undefined && choice.id === pendingId,
 			...wireUsage(meter),

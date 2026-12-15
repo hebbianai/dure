@@ -150,24 +150,43 @@ export function unlistedLoginAccounts({
 	});
 }
 
-/** How a login the app does not list is named without a policy name: as
- * the app names its own directories, by the part after the provider's
- * prefix (`claude-work` is "work"); any other ID as it is. */
-function registeredLoginName(provider: Provider, id: string): string {
-	return namesProviderDirectory(provider, id)
-		? id.slice(provider.length + 1)
-		: id;
-}
-
 /** A login offered under one of its IDs: one of this computer's accounts
  * (with its profile directory), or a login a backend registered, with what
  * that backend observed of it on its host when that was read. */
 export interface AccountChoice {
 	id: string;
 	name: string;
+	/** Nothing names the login (no app account, policy or folder name), so
+	 * `name` is its ID: a screen shows it as unnamed, never the ID alone. */
+	unnamed?: true;
 	dir?: string;
 	reading?: RegisteredLoginReading;
 }
+
+/** The profile directory a login registered under `id` lives in on its
+ * backend's host, when the ID names one, as the CLI registers a folder. */
+export function registeredLoginDirectory(
+	provider: Provider,
+	id: string,
+): string | undefined {
+	return namesProviderDirectory(provider, id) ? id : undefined;
+}
+
+/** A registered login under `id` that no app account or policy names: named
+ * as the app names its own directories, by the part after the provider's
+ * prefix (`claude-work` is "work"), else unnamed. */
+export function registeredLoginChoice(
+	provider: Provider,
+	id: string,
+): AccountChoice {
+	return registeredLoginDirectory(provider, id)
+		? { id, name: id.slice(provider.length + 1) }
+		: { id, name: id, unnamed: true };
+}
+
+/** What a backend that observed its logins knows of one it served nothing
+ * for: neither its sign-in nor its use. */
+const UNOBSERVED: RegisteredLoginReading = { signedIn: null, usage: null };
 
 /** One choice per login, and the choice ID for any ID of a login. */
 export interface AccountChoices {
@@ -180,11 +199,12 @@ export interface AccountChoices {
  * registered, the accounts its recovery policy names and the app's
  * `accounts` (those of this computer's backend only), in that order. An app
  * account is the login whose IDs hold its ID or its directory's name, and
- * names it; else the policy's name, else `registeredLoginName`. A login
+ * names it; else the policy's name, else `registeredLoginChoice`. A login
  * keeps the ID its policy names, so saving the policy changes no ID its
  * recovery groups match; else the app account's ID when registered, else an
- * ID naming its directory, else its first ID. A login the backend observed
- * (`readings`, by credential generation) carries that reading.
+ * ID naming its directory, else its first ID. When the backend observed its
+ * logins (`readings`, by credential generation), each login it registered
+ * carries what it observed, also nothing.
  */
 export function accountChoices({
 	provider,
@@ -229,12 +249,14 @@ export function accountChoices({
 			(account && referenceIds.includes(account.id) ? account.id : undefined) ??
 			referenceIds.find((ref) => namesProviderDirectory(provider, ref)) ??
 			referenceIds[0];
-		const reading = readings?.get(credentialGeneration);
+		const name = account?.name ?? named.get(id);
 		choices.push({
-			id,
-			name:
-				account?.name ?? named.get(id) ?? registeredLoginName(provider, id),
-			...(reading ? { reading } : {}),
+			...(name === undefined
+				? registeredLoginChoice(provider, id)
+				: { id, name }),
+			...(readings
+				? { reading: readings.get(credentialGeneration) ?? UNOBSERVED }
+				: {}),
 		});
 		for (const ref of [...referenceIds, ...(account ? [account.id] : [])])
 			choiceIds.set(ref, id);

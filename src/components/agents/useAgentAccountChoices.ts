@@ -3,11 +3,14 @@ import type { AgentRuntimeProjectionProjectV1 } from "@/lib/agents/agentRuntimeP
 import {
 	agentLoginBackendProfileId,
 	appAccountChoices,
-	useRemoteLoginChoices,
+	backendAddLoginCommand,
+	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
-import type {
-	AccountChoice,
-	AccountChoices,
+import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import {
+	type AccountChoice,
+	type AccountChoices,
+	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent } from "@/types";
 
@@ -19,18 +22,21 @@ export interface AgentAccountChoices {
 	 * several IDs. Undefined for none, or one not offered. */
 	choiceOf(id: string | null | undefined): AccountChoice | undefined;
 	/** The account an Agent on `id` reads as. On a remote backend a login it
-	 * doesn't list, or not yet, reads as its ID: never as the default. */
+	 * doesn't list, or not yet, is named by its ID as the backend's own
+	 * choices would be: never as the default. */
 	current(id: string | null | undefined): AccountChoice | undefined;
 	/** This computer's account with the ID, for the actions that need its
 	 * folder (signing in, copying to a Host). Never one on a remote backend. */
 	localAccount(id: string | null | undefined): AccountProfile | undefined;
 	/** Set when the logins are those a remote backend registered (#1432):
-	 * that backend's profile, while they load, and when they could not be
-	 * read. */
+	 * that backend's profile, while they load, when they could not be read,
+	 * while it observes them, and the command that adds one there. */
 	readonly backend?: {
 		readonly profileId: string;
 		readonly loading: boolean;
 		readonly failed: boolean;
+		readonly observing: boolean;
+		readonly addLoginCommand?: string;
 		retry(): void;
 	};
 }
@@ -56,11 +62,16 @@ export function useAgentAccountChoices(
 	open: boolean,
 ): AgentAccountChoices {
 	const backendProfileId = agentLoginBackendProfileId(agent, project);
-	const remote = useRemoteLoginChoices(backendProfileId, agent.provider, open);
+	const remote = useBackendLogins(backendProfileId, agent.provider, {
+		open,
+		observe: true,
+	});
 	return useMemo(() => {
-		const pool = backendProfileId
-			? (remote.choices ?? NONE)
-			: appAccountChoices(agent.provider, accounts);
+		const pool = !backendProfileId
+			? appAccountChoices(agent.provider, accounts)
+			: remote.registry
+				? registryLoginChoices(agent.provider, remote.registry)
+				: NONE;
 		const choiceOf = (id: string | null | undefined) =>
 			id
 				? pool.choices.find((choice) => choice.id === pool.choiceOf(id))
@@ -80,12 +91,19 @@ export function useAgentAccountChoices(
 		return {
 			choices: pool.choices,
 			choiceOf,
-			current: (id) => choiceOf(id) ?? (id ? { id, name: id } : undefined),
+			current: (id) =>
+				choiceOf(id) ??
+				(id ? registeredLoginChoice(agent.provider, id) : undefined),
 			localAccount: () => undefined,
 			backend: {
 				profileId: backendProfileId,
 				loading: remote.loading,
 				failed: remote.failed,
+				observing: remote.observing,
+				addLoginCommand: backendAddLoginCommand(
+					agent.provider,
+					backendProfileId,
+				),
 				retry: remote.retry,
 			},
 		};
@@ -93,9 +111,10 @@ export function useAgentAccountChoices(
 		accounts,
 		agent.provider,
 		backendProfileId,
-		remote.choices,
+		remote.registry,
 		remote.loading,
 		remote.failed,
+		remote.observing,
 		remote.retry,
 	]);
 }

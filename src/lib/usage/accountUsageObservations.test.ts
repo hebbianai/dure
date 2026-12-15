@@ -138,4 +138,56 @@ describe("accountUsageObservations", () => {
 	it("has nothing to say for providers without account meters", () => {
 		expect(accountUsageObservations("gemini", empty, [], NOW)).toEqual([]);
 	});
+
+	it("reads a remote backend's login only as that backend observed it, never by a local ID it shares", () => {
+		const nowSec = NOW;
+		// This computer read its own acc-a and acc-b: other logins.
+		const report: UsageRecentReport = {
+			...empty,
+			codexAccountSnapshots: ["acc-a", "acc-b"].map((credentialId) => ({
+				credentialId,
+				capturedAt: NOW - 60,
+				attemptedAt: NOW - 60,
+				error: null,
+				rateLimits: [{ limitId: "codex", usedPercent: 99 } as never],
+			})),
+		};
+		const [observed, unread] = accountUsageObservations(
+			"codex",
+			report,
+			[
+				{
+					id: "acc-a",
+					reading: {
+						signedIn: true,
+						usage: {
+							capturedAtMs: (nowSec - 60) * 1000,
+							fiveHour: { usedPercent: 30, resetsAtMs: (nowSec + 600) * 1000 },
+							weekly: { usedPercent: 12, resetsAtMs: (nowSec + 9000) * 1000 },
+							modelWeekly: [],
+							otherWindows: [],
+							groupWindows: [],
+							resetWindows: [],
+						},
+					},
+				},
+				{ id: "acc-b" },
+			],
+			nowSec,
+		);
+		expect(observed).toEqual({
+			credentialId: "acc-a",
+			usedPercent: 30,
+			usedPercentWeekly: 12,
+			resetsAtSec: nowSec + 600,
+			observedAtSec: nowSec - 60,
+		});
+		expect(unread).toEqual({
+			credentialId: "acc-b",
+			usedPercent: null,
+			usedPercentWeekly: null,
+			resetsAtSec: null,
+			observedAtSec: null,
+		});
+	});
 });

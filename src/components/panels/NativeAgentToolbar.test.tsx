@@ -317,3 +317,89 @@ describe("NativeAgentToolbar on a remote backend (#1432)", () => {
 		);
 	});
 });
+
+describe("NativeAgentToolbar on an SSH Host without a backend", () => {
+	const sshBinding = {
+		schemaVersion: 1 as const,
+		runtime: "hmux_managed_v1" as const,
+		source: "ssh" as const,
+		hostId: "host-1",
+		sessionId: "session-ssh",
+		workspaceId: "workspace-ssh",
+		createIdempotencyKey: "create-ssh",
+		commandBridgeNonce: "nonce-ssh",
+	};
+	const sshAgent = managedAgentFixture({
+		id: "agent-ssh",
+		projectId: "project-ssh",
+		runtimeBinding: sshBinding,
+		executionProfile: {
+			kind: "credential_reference",
+			reference_id: "account-1",
+			credential_generation: "generation-1",
+		},
+	});
+
+	beforeEach(() => {
+		useStore.setState((state) => ({
+			agents: [...state.agents, sshAgent],
+			projects: [
+				...state.projects,
+				{
+					id: "project-ssh",
+					name: "Host project",
+					path: "/srv/repo",
+					kind: "ssh",
+					sshHostId: "host-1",
+					isRepo: true,
+				},
+			],
+			accounts: [
+				{ id: "account-1", provider: "codex", name: "Work", dir: "/a/work" },
+				{ id: "account-2", provider: "codex", name: "Spare", dir: "/a/spare" },
+			],
+		}));
+	});
+
+	it("offers to sign in on the Host for the account a failed switch was moving to", async () => {
+		const openLogin = vi.fn();
+		const pane = completeRuntime("pane");
+		const runtime = {
+			...pane,
+			account: {
+				...pane.account,
+				switch: vi.fn(async () => {
+					throw new Error("remote_credential_unavailable");
+				}),
+				remote: {
+					hostName: "Host",
+					busy: false,
+					openLogin,
+					copyToHost: vi.fn(),
+				},
+			},
+		};
+		const { container } = render(
+			<NativeAgentToolbar agent={sshAgent} binding={sshBinding} runtime={runtime} />,
+		);
+		const trigger = () =>
+			container.querySelector(
+				'[data-agent-toolbar-control="account"] button',
+			) as HTMLButtonElement;
+		fireEvent.pointerDown(trigger(), { button: 0 });
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Spare/ }));
+		await vi.waitFor(() => expect(runtime.account.switch).toHaveBeenCalled());
+		await vi.waitFor(() =>
+			expect(trigger().getAttribute("data-credential-state")).toBe("error"),
+		);
+		fireEvent.pointerDown(trigger(), { button: 0 });
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("agents.account.loginOnHost"),
+			}),
+		);
+		expect(openLogin).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "account-2" }),
+		);
+	});
+});

@@ -244,9 +244,9 @@ describe("accountChoices", () => {
 		expect(listed).toEqual([{ id: "acc-new", name: "acc-new" }]);
 	});
 
-	it("names a login no one named by its ID when the ID names no directory", () => {
+	it("marks a login nothing names as unnamed, keeping its ID as its name for the policy", () => {
 		const { choices: listed } = choices([profile("acc-Hzk7")], null, []);
-		expect(listed).toEqual([{ id: "acc-Hzk7", name: "acc-Hzk7" }]);
+		expect(listed).toEqual([{ id: "acc-Hzk7", name: "acc-Hzk7", unnamed: true }]);
 	});
 
 	it("carries what the backend observed of each login, one reading per login", () => {
@@ -262,9 +262,14 @@ describe("accountChoices", () => {
 			accounts: [],
 			readings: new Map([["generation-1", reading]]),
 		});
+		// A login the backend served nothing for is known to be unobserved.
 		expect(listed).toEqual([
 			{ id: "claude-work", name: "work", reading },
-			{ id: "claude-home", name: "home" },
+			{
+				id: "claude-home",
+				name: "home",
+				reading: { signedIn: null, usage: null },
+			},
 		]);
 	});
 });

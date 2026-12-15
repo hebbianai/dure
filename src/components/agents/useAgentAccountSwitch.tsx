@@ -209,6 +209,8 @@ export function useAgentAccountSwitch({
 					currentAccount,
 					accountsLoading: !!backend?.loading,
 					...(backend?.failed ? { accountsFailure: backend } : {}),
+					accountsChecking: !!backend?.observing,
+					addLogin: backend?.addLoginCommand,
 					followsGlobal: false,
 					pending: pendingCredentialSwitch,
 					failure: accountFailure,

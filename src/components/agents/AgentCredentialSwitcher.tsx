@@ -13,6 +13,7 @@ import {
 	type CredentialSwitcherLabel,
 	credentialSwitcherLabel,
 } from "@/lib/agents/credentialSwitcherLabel";
+import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { useManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
@@ -29,9 +30,13 @@ interface AgentCredentialSwitcherProps {
 	provider: Provider;
 	accounts: readonly AccountChoice[];
 	currentAccount?: AccountChoice;
-	/** A remote backend's logins are still being read, or could not be. */
+	/** A remote backend's logins are still being read, could not be, or are
+	 * being observed on its host. */
 	accountsLoading?: boolean;
 	accountsFailure?: { retry(): void };
+	accountsChecking?: boolean;
+	/** The command that adds a login on the remote backend (`hostName`). */
+	addLogin?: string;
 	followsGlobal: boolean;
 	pending?: DeferredCredentialSwitchIntentV1;
 	failure?: string;
@@ -67,6 +72,8 @@ export function AgentCredentialSwitcher({
 	currentAccount,
 	accountsLoading = false,
 	accountsFailure,
+	accountsChecking = false,
+	addLogin,
 	followsGlobal,
 	pending,
 	failure,
@@ -94,12 +101,16 @@ export function AgentCredentialSwitcher({
 		if (accountId === selectedAccountId && !allowCurrentAccountReselect) return;
 		onSwitch(accountId);
 	};
+	const named = (account: AccountChoice) => ({
+		id: account.id,
+		name: accountChoiceName(account).name,
+	});
 	const label = credentialSwitcherLabel({
 		switching,
 		failure,
 		pending,
-		accounts,
-		currentAccount,
+		accounts: accounts.map(named),
+		currentAccount: currentAccount && named(currentAccount),
 		restingDescription: disabled ? t("common.paneAccount") : disabledTitle,
 	});
 
@@ -113,31 +124,25 @@ export function AgentCredentialSwitcher({
 			pendingAccountId={pending?.targetCredentialId}
 			followsGlobal={followsGlobal}
 			hostName={hostName}
-			disabled={mutationDisabled || !!accountsFailure}
+			disabled={mutationDisabled}
 			disabledTitle={
 				switching ? label.description : disabled ? disabledTitle : undefined
 			}
 			loading={accountsLoading}
+			checking={accountsChecking}
+			loadFailure={
+				accountsFailure && {
+					message: t("agents.account.hostLoginsFailed", {
+						host: hostName ?? "",
+					}),
+					retry: accountsFailure.retry,
+				}
+			}
+			addLogin={addLogin}
 			onSwitch={switchAccount}
 			onManageAccounts={onManageAccounts}
 			header={
-				accountsFailure ? (
-					<>
-						<DropdownMenuLabel className="whitespace-normal text-xs text-destructive">
-							{t("agents.account.hostLoginsFailed", {
-								host: hostName ?? "",
-							})}
-						</DropdownMenuLabel>
-						<DropdownMenuItem
-							onSelect={(event) => {
-								event.preventDefault();
-								accountsFailure.retry();
-							}}
-						>
-							{t("common.retry")}
-						</DropdownMenuItem>
-					</>
-				) : label.state !== "ready" ? (
+				label.state !== "ready" ? (
 					<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
 						{label.description}
 					</DropdownMenuLabel>
