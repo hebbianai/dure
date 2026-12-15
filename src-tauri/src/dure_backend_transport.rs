@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use dure_app::is_durable_agent_observation;
+use dure_app::{
+    is_durable_agent_observation, AgentInputOriginV1, AGENT_PERSON_INPUT_CAPABILITY_V1,
+};
 // The app's transport, its subscriptions and its tests use the client's
 // profile, wire and connection items as their own.
 pub(crate) use dure_backend_client::*;
@@ -101,6 +103,8 @@ struct SupportedOperation<'a> {
     name: &'a str,
     capability: &'static str,
     durable_observation: bool,
+    /// The person's mark on the turn input it carries, if any.
+    input_origin: Option<AgentInputOriginV1>,
 }
 
 impl<'a> SupportedOperation<'a> {
@@ -115,6 +119,7 @@ impl<'a> SupportedOperation<'a> {
             name,
             capability,
             durable_observation: is_durable_agent_observation(name),
+            input_origin: None,
         })
     }
 }
@@ -245,7 +250,24 @@ impl DureBackendTransportState {
         operation: &str,
         body: Value,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        let operation = SupportedOperation::parse(operation, &body)?;
+        self.request_marked(root, route, operation, body, None)
+            .await
+    }
+
+    /// [`Self::request`] for turn input that `input_origin` marks as the
+    /// person's own, which reaches a backend that reads the mark.
+    async fn request_marked(
+        &self,
+        root: &Path,
+        route: &DureBackendRouteV1,
+        operation: &str,
+        body: Value,
+        input_origin: Option<AgentInputOriginV1>,
+    ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+        let operation = SupportedOperation {
+            input_origin,
+            ..SupportedOperation::parse(operation, &body)?
+        };
         if !body.is_object() {
             return Err(DureBackendTransportError::new(
                 "backend_transport_invalid_request",
@@ -305,10 +327,14 @@ impl DureBackendTransportState {
         body: &Value,
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        let required_capabilities = required_capabilities(
+        let input_origin = declared_input_origin(selected, operation.input_origin);
+        let mut required_capabilities = required_capabilities(
             selected,
             declared_form(operation.capability, &selected.profile.expected.capabilities),
         )?;
+        if input_origin.is_some() {
+            required_capabilities.push(AGENT_PERSON_INPUT_CAPABILITY_V1);
+        }
         let request_id = request_id()?;
         let request_source = serialize_request(
             selected,
@@ -316,6 +342,7 @@ impl DureBackendTransportState {
             operation.name,
             body,
             &required_capabilities,
+            input_origin,
         )?;
         let request_kib = request_source.len().div_ceil(1024) as u32;
         let profile_key = selected.profile.id.clone();
@@ -575,6 +602,9 @@ fn sent_by_windows(
     Err(DureBackendTransportError::new(code, message))
 }
 
+/// One request from a window. `input_origin` marks turn input as the
+/// person's own: the app's composer sends it, never input it carries for
+/// another sender.
 #[tauri::command]
 pub async fn dure_backend_request<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
@@ -582,6 +612,7 @@ pub async fn dure_backend_request<R: tauri::Runtime>(
     route: DureBackendRouteV1,
     operation: String,
     body: Value,
+    input_origin: Option<AgentInputOriginV1>,
 ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
     sent_by_windows(
         &operation,
@@ -590,7 +621,7 @@ pub async fn dure_backend_request<R: tauri::Runtime>(
     )?;
     let root = app_root()?;
     state
-        .request(&root, &route, &operation, body)
+        .request_marked(&root, &route, &operation, body, input_origin)
         .await
 }
 
@@ -689,6 +720,8 @@ mod tests {
             "client_link.consent.ask",
             "client_link.consent.wait",
             "client_link.consent.put",
+            "client_link.relay.ask",
+            "client_link.relay.put",
         ] {
             let refused = request(&popout, "local", operation);
             assert!(
@@ -697,7 +730,13 @@ mod tests {
             );
         }
         let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
-        for operation in ["client_link.consents", "client_link.consent.put"] {
+        for operation in [
+            "client_link.consents",
+            "client_link.consent.put",
+            "client_link.relay.ask",
+            "client_link.relay.put",
+            "client_link.relay.remove",
+        ] {
             let refused = request(&main, "remote-a", operation);
             assert!(
                 refused.contains("backend_transport_operation_local_only"),
@@ -1041,6 +1080,84 @@ mod tests {
             .expect("the request must reach the fixture backend")
             .unwrap();
         state.close().await;
+    }
+
+    /// The composer's mark on turn input reaches a backend that reads it,
+    /// and the request then requires that; a backend that doesn't is sent
+    /// the same input unmarked, since it refuses envelope members it doesn't
+    /// know.
+    #[tokio::test]
+    async fn the_persons_mark_reaches_only_a_backend_that_reads_it() {
+        for declared in [true, false] {
+            let temporary = tempfile::Builder::new()
+                .prefix("dure-person-input-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let root = temporary.path();
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let socket_path = root.join("backend.sock");
+            let mut capabilities = vec![PERSISTENT_CAPABILITY, "agent_conversation.start_turn"];
+            if declared {
+                capabilities.push(AGENT_PERSON_INPUT_CAPABILITY_V1);
+            }
+            let mut profile = local_profile(&socket_path);
+            profile["expected"]["capabilities"] = json!(capabilities);
+            write_catalog(root, profile);
+            let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let mut response: Value = serde_json::from_slice(&response_for(
+                    &request,
+                    "dure-local",
+                    "local-v1-11111111111111111111111111111111",
+                ))
+                .unwrap();
+                response["backend"]["capabilities"] = json!(capabilities);
+                stream
+                    .get_mut()
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+                request
+            });
+            let state = DureBackendTransportState {
+                config: RuntimeConfig {
+                    profile_selector_override: Some("local".into()),
+                    ..RuntimeConfig::default()
+                },
+                ..DureBackendTransportState::default()
+            };
+            state
+                .request_marked(
+                    root,
+                    &selected_route("local"),
+                    "agent_conversation.start_turn",
+                    json!({ "schemaVersion": 1 }),
+                    Some(AgentInputOriginV1::Person),
+                )
+                .await
+                .unwrap();
+            let request = tokio::time::timeout(Duration::from_secs(1), server)
+                .await
+                .expect("the request must reach the fixture backend")
+                .unwrap();
+            let required = request["expected"]["requiredCapabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(AGENT_PERSON_INPUT_CAPABILITY_V1));
+            if declared {
+                assert_eq!(request["inputOrigin"], "person", "{request}");
+                assert!(required, "{request}");
+            } else {
+                assert!(request.get("inputOrigin").is_none(), "{request}");
+                assert!(!required, "{request}");
+            }
+            state.close().await;
+        }
     }
 
     /// A profile whose pinned host key was taken back loses the connection

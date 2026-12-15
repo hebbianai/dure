@@ -28,13 +28,20 @@ import { authRemediation, type GhAuthState } from "@/lib/github/gh";
 import { probeSetupCommand } from "@/lib/agents/setupRun";
 import { listDir, listRemoteDir } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
+import {
+  accountChoiceLabel,
+  appAccountChoices,
+  backendAddLoginCommand,
+  registryLoginChoices,
+} from "@/lib/agents/agentAccountChoices";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";
+import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { providerSupportsAccountProfiles } from "@/lib/agents/providerCredentials";
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import { providerLaunchFeaturesTurnedOn } from "@/lib/settings/providerLaunchFeatures";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
-import { useHostRunsBackend } from "./useHostRunsBackend";
+import { useHostBackend } from "./useHostBackend";
 
 /** gh 인증이 준비되지 않았을 때 Github 탭에 띄울 안내. 번역은 여기서 건다 —
  *  gh.ts는 키만 주고 완성된 문장을 만들지 않는다(기본 언어가 영어다). */
@@ -84,6 +91,12 @@ export function useAddAgentForm(
       state.activeAccounts[selectedProvider],
     );
   });
+  // Whether the person chose the account, rather than it being preselected.
+  const [accountChosen, setAccountChosen] = useState(false);
+  const chooseAccount = useCallback((id: string | null) => {
+    setAccountId(id);
+    setAccountChosen(true);
+  }, []);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [worktreeRoot, setWorktreeRoot] = useState<WorktreeRoot>(DEFAULT_WORKTREE_ROOT);
   const [permission, setPermission] = useState<AgentPermission>("inherit");
@@ -92,6 +105,7 @@ export function useAddAgentForm(
   }, []);
   const chooseProvider = useCallback((next: Provider) => {
     setProvider(next);
+    setAccountChosen(false);
     const state = useStore.getState();
     setAccountId(
       initialAgentLaunchAccountId(
@@ -106,7 +120,8 @@ export function useAddAgentForm(
   }
   // Setup needs a terminal, so it starts off where the agent can open as Chat:
   // a backend runs it and its provider has Chat.
-  const hostRunsBackend = useHostRunsBackend(hostId);
+  const hostBackend = useHostBackend(hostId);
+  const hostRunsBackend = hostBackend.runs;
   const opensAsChat = hostRunsBackend && supportsStructuredChat(provider);
   // An SSH Host's backend can't be sent the Code Mode setting this app has
   // on: a Run has no field for it (#2263). It applies its own settings, so
@@ -136,20 +151,69 @@ export function useAddAgentForm(
     () => recentProjectChips(projects, hostId, {}, 4),
     [projects, hostId],
   );
+  // On an SSH Host's backend a new agent starts on that backend's own
+  // logins (#1432), observed while the dialog is open; elsewhere on this
+  // computer's accounts, which a Host without a backend is given a copy of.
+  // Until a Host has said which it is, nothing is offered.
+  const onHostBackend =
+    hostId !== null && (!hostBackend.known || hostRunsBackend);
+  const hostLogins = useBackendLogins(
+    hostId === null ? undefined : hostBackend.profileId,
+    provider,
+    { open: true, observe: true },
+  );
   const credentialAccounts = useMemo(
     () =>
-      providerSupportsAccountProfiles(provider)
-        ? accounts.filter((account) => account.provider === provider)
-        : undefined,
-    [accounts, provider],
+      !providerSupportsAccountProfiles(provider)
+        ? undefined
+        : !onHostBackend
+          ? appAccountChoices(provider, accounts).choices
+          : hostLogins.registry
+            ? registryLoginChoices(provider, hostLogins.registry).choices
+            : [],
+    [accounts, provider, onHostBackend, hostLogins.registry],
   );
   // A deleted or provider-mismatched profile immediately falls back to the
   // explicit default. The store repeats authoritative validation at launch.
-  const accountId = credentialAccounts?.some(
+  // A login its backend found signed out is never preselected; a person may
+  // still choose it.
+  const offeredAccount = credentialAccounts?.find(
     (account) => account.id === selectedAccountId,
-  )
-    ? selectedAccountId
-    : null;
+  );
+  const accountId =
+    offeredAccount &&
+    (accountChosen || offeredAccount.reading?.signedIn !== false)
+      ? offeredAccount.id
+      : null;
+  const credentialOptions = useMemo(
+    () =>
+      credentialAccounts?.map((account) => ({
+        value: account.id,
+        label: accountChoiceLabel(account),
+        ...(account.reading?.signedIn === false
+          ? { trailing: t("agents.status.signedOut") }
+          : {}),
+      })),
+    [credentialAccounts],
+  );
+  // This computer's account the launch takes along; none to a Host's backend.
+  const selectedAccount = onHostBackend
+    ? undefined
+    : accounts.find(
+        (account) => account.id === accountId && account.provider === provider,
+      );
+  const backendHostName = sshHosts.find((host) => host.id === hostId)?.name;
+  // What the picker says of a Host backend's logins it could not offer.
+  const hostLoginsNote =
+    onHostBackend && hostBackend.profileId && backendHostName
+      ? {
+          host: backendHostName,
+          failed: hostLogins.failed,
+          retry: hostLogins.retry,
+          empty: !!hostLogins.registry && credentialAccounts?.length === 0,
+          addLogin: backendAddLoginCommand(provider, hostBackend.profileId),
+        }
+      : undefined;
 
   // 호스트를 바꾸면 이전 호스트의 프로젝트가 선택으로 남으면 안 된다.
   useEffect(() => {
@@ -278,8 +342,10 @@ export function useAddAgentForm(
     provider,
     setProvider: chooseProvider,
     accountId,
-    setAccountId,
-    credentialAccounts,
+    setAccountId: chooseAccount,
+    credentialOptions,
+    selectedAccount,
+    hostLoginsNote,
     advancedOpen,
     setAdvancedOpen,
     worktreeRoot,
@@ -287,6 +353,8 @@ export function useAddAgentForm(
     permission,
     setPermission: choosePermission,
     codeModeSettingNotSent,
+    /** The chosen Host has said whether a backend runs its agents. */
+    hostBackendKnown: hostBackend.known,
     runSetup,
     setRunSetup,
     setupCommand,

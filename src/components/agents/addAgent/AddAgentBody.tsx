@@ -63,6 +63,7 @@ import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import type { ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
 import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
+import { HostLoginsNote } from "./HostLoginsNote";
 import { HostRail } from "./HostRail";
 import { type HostLaunch, LaunchFailureHelp } from "./LaunchFailureHelp";
 import { LocationSection } from "./LocationSection";
@@ -336,7 +337,11 @@ export function AddAgentBody({
       (!gitBlocked && (existingMode
         ? selectedExistingWorktree !== undefined
         : view.canStart)),
-    busy: busy || repository.state?.status === "checking",
+    // Where the agent starts, and on whose logins, waits for the Host.
+    busy:
+      busy ||
+      repository.state?.status === "checking" ||
+      !form.hostBackendKnown,
   });
 
   const recoverStaleOwnership = async (candidate: ExistingWorktreeCandidate) => {
@@ -427,11 +432,7 @@ export function AddAgentBody({
       const permissionOverride = permissionToOverride(form.permission);
       const targetSpaceId = desktopId ?? activeSpaceId;
       const targetSpace = findSpaceById(targetSpaceId);
-      const selectedAccount = form.accountId
-        ? form.credentialAccounts?.find(
-            (account) => account.id === form.accountId,
-          )
-        : undefined;
+      const { selectedAccount } = form;
       const launchHost = sshHosts.find(
         (host) => host.id === launchProject.sshHostId,
       );
@@ -541,7 +542,7 @@ export function AddAgentBody({
               }
             : {}),
           permissionMode: skipPermissions ? "skip-permissions" : "default",
-          accountId: form.accountId,
+          accountId: form.selectedAccount?.id ?? null,
         });
         const setupDesktopId = desktopId ?? activeSpaceId;
         const runSetup = form.runSetup;
@@ -591,7 +592,7 @@ export function AddAgentBody({
         name: agentName,
         provider: form.provider,
         skipPermissions,
-        accountId: form.accountId,
+        accountId: form.selectedAccount?.id ?? null,
         useWorktree: worktreeOn,
         worktreePlan: worktreeOn ? view.plan : undefined,
       });
@@ -809,7 +810,9 @@ export function AddAgentBody({
           </div>
 
           {(interfaceMode === "pro" ||
-            (form.credentialAccounts?.length ?? 0) > 1) && (
+            (form.credentialOptions?.length ?? 0) > 1 ||
+            form.hostLoginsNote?.failed ||
+            form.hostLoginsNote?.empty) && (
           <AdvancedSection
             open={form.advancedOpen}
             onToggle={() => form.setAdvancedOpen(!form.advancedOpen)}
@@ -821,11 +824,11 @@ export function AddAgentBody({
             permission={form.permission}
             onPermissionChange={form.setPermission}
             credentialId={form.accountId}
-            credentialOptions={form.credentialAccounts?.map((account) => ({
-              value: account.id,
-              label: account.name,
-            }))}
+            credentialOptions={form.credentialOptions}
             onCredentialChange={form.setAccountId}
+            credentialNote={
+              form.hostLoginsNote && <HostLoginsNote {...form.hostLoginsNote} />
+            }
             showWorktreeCreationOptions={!existingMode}
             runSetup={form.runSetup}
             onRunSetupChange={form.setRunSetup}

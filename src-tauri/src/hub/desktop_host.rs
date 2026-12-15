@@ -145,10 +145,9 @@ pub fn local_sessions(
         remotes: remembered_boxes(),
         // The screen seats every agent this desktop knows.
         unplaced: Arc::new(NoUnplacedAgents),
-        // The screen publishes each approval itself.
-        watched: None,
-        // ...and each row's state.
+        // The screen publishes each row's approval and state itself.
         rows: None,
+        live_states: false,
     }
 }
 

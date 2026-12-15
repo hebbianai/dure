@@ -149,7 +149,10 @@ pub(super) async fn end_turn(
 ) -> AgentTimelinePageV1 {
     let bridge = bridge(manager, binding).await;
     let intent = turn_intent(binding, prompt, prompt);
-    service.start_turn(bridge.as_ref(), &intent).await.unwrap();
+    service
+        .start_turn(bridge.as_ref(), &intent, None)
+        .await
+        .unwrap();
     if let Some(after) = stop_after {
         tokio::time::sleep(after).await;
         let request = AgentInterruptTurnRequestV1 {

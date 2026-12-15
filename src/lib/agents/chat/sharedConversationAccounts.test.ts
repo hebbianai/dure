@@ -4,7 +4,7 @@ import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgen
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { AccountProfile } from "@/types";
 import {
-	sharedConversationAccounts,
+	sharedConversationChoices,
 	switchSharedConversationAccount,
 } from "./sharedConversationAccounts";
 
@@ -99,16 +99,19 @@ beforeEach(() => {
 		credential_generation: "local-credential",
 	});
 });
-it("offers server credentials without leaking same-named personal accounts on SSH", async () => {
+/** The server's registry as `useBackendLogins` reads it. */
+const registry = {
+	profiles: [serverProfile],
+	policy: { accounts: [{ profile: serverProfile, name: "Team Work" }] },
+	logins: null,
+} as unknown as Parameters<typeof sharedConversationChoices>[2];
+it("offers server credentials without leaking same-named personal accounts on SSH", () => {
 	expect(
-		(
-			await sharedConversationAccounts(target, "codex", [
-				personal,
-				{ ...personal, id: "private" },
-			])
-		).choices,
+		sharedConversationChoices(target, "codex", registry, [
+			personal,
+			{ ...personal, id: "private" },
+		]).choices,
 	).toEqual([{ id: "work", name: "Team Work" }]);
-	expect(mocks.get).toHaveBeenCalledWith("codex", target.authority);
 	expect(mocks.register).not.toHaveBeenCalled();
 });
 it("includes personal accounts only on the selected local server", async () => {
@@ -117,12 +120,10 @@ it("includes personal accounts only on the selected local server", async () => {
 		authority: testDureBackendRouteAuthority("local", "generation"),
 	};
 	expect(
-		(
-			await sharedConversationAccounts(local, "codex", [
-				personal,
-				{ ...personal, id: "other-provider", provider: "claude" },
-			])
-		).choices,
+		sharedConversationChoices(local, "codex", registry, [
+			personal,
+			{ ...personal, id: "other-provider", provider: "claude" },
+		]).choices,
 	).toEqual([{ id: "work", name: "Personal Work" }]);
 });
 it("switches the exact shared conversation using the server's current credential generation", async () => {

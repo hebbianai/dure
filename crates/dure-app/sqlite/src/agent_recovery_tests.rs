@@ -92,7 +92,10 @@ async fn initialized_with(
         .put_provider_recovery_policy(&policy, 100)
         .await
         .unwrap();
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     store
         .apply_agent_provider_event(&provider_event(1, failure))
         .await
@@ -260,7 +263,7 @@ async fn queued_human_direction_wins_after_the_account_transition() {
         input: "Follow the revised brief".into(),
         ..start_turn()
     };
-    store.enqueue_agent_turn(&human).await.unwrap();
+    store.enqueue_agent_turn(&human, None).await.unwrap();
     switch(&store, &record, &record.attempt_id).await;
     assert!(
         store
@@ -844,7 +847,7 @@ async fn recovery_observation_tracks_its_own_turn_and_expires_on_new_human_input
     next.turn_id = AgentTurnIdV1::new("later-human-turn").unwrap();
     next.client_message_id = AgentClientMessageIdV1::new("later-human-message").unwrap();
     next.requested_at_ms = 500;
-    store.record_agent_turn_intent(&next).await.unwrap();
+    store.record_agent_turn_intent(&next, None).await.unwrap();
     assert!(
         tail(&store).await.recovery.is_none(),
         "a new human turn must replace the recovery outcome"

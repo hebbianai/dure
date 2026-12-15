@@ -541,6 +541,22 @@ describe("dure profiles add", () => {
     expect(remote.calls).toHaveLength(0);
   });
 
+  it("takes --check only on dure backend install, which reads without changing anything", () => {
+    const root = seededHome();
+    const before = snapshot(root);
+    for (const args of [
+      ["profiles", "add", "vm-1", "--host", HOST.id, "--check"],
+      ["backend", "update", "vm-1", "--check"],
+      ["backend", "repin", "vm-1", "--check"],
+      ["profiles", "remove", "other", "--check"],
+    ]) {
+      const result = runCli(args, { DURE_HOME: root });
+      expect(result.status, args.join(" ")).not.toBe(0);
+      expect(result.stderr, args.join(" ")).toContain("Usage:");
+    }
+    expect(snapshot(root)).toEqual(before);
+  });
+
   it("explains its usage and where the host ID comes from when --host is missing", () => {
     const root = seededHome();
 

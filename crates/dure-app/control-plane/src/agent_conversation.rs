@@ -5,15 +5,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
     AgentCompletePendingAnswerV1, AgentCompleteTurnEffectV1, AgentHistoryHydrationAuthorityV1,
-    AgentHistorySnapshotReceiptV1, AgentHistorySnapshotV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentInterruptTurnReceiptV1, AgentInterruptTurnRequestV1,
-    AgentPendingAnswerIntentV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
-    AgentPendingRequestV1, AgentPendingSnapshotV1, AgentProviderCursorV1,
-    AgentProviderEventCommitV1, AgentProviderGapV1, AgentProviderRuntimeFenceV1,
-    AgentRuntimeReplacementV1, AgentStartTurnIntentV1, AgentTimelineCommitReceiptV1,
-    AgentTimelineCursorV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
-    DomainStoreErrorV1,
+    AgentHistorySnapshotReceiptV1, AgentHistorySnapshotV1, AgentInputOriginV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentInterruptTurnReceiptV1,
+    AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingAnswerReceiptV1,
+    AgentPendingAnswerStateV1, AgentPendingRequestV1, AgentPendingSnapshotV1,
+    AgentProviderCursorV1, AgentProviderEventCommitV1, AgentProviderGapV1,
+    AgentProviderRuntimeFenceV1, AgentRuntimeReplacementV1, AgentStartTurnIntentV1,
+    AgentTimelineCommitReceiptV1, AgentTimelineCursorV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1,
+    AgentTurnEffectStateV1, DomainStoreErrorV1,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -437,15 +437,17 @@ where
         Ok(())
     }
 
+    /// Starts a turn with `intent`, which came on the route `origin` names.
     pub async fn start_turn<P>(
         &self,
         provider: &P,
         intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
     {
-        let prepared = self.store.record_agent_turn_intent(intent).await?;
+        let prepared = self.store.record_agent_turn_intent(intent, origin).await?;
         self.execute_prepared_start(provider, intent, prepared)
             .await
     }
@@ -469,11 +471,12 @@ where
     pub(crate) async fn enqueue_turn(
         &self,
         intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<dure_app::AgentQueuedTurnRecordV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let receipt = self.store.enqueue_agent_turn(intent).await?;
+        let receipt = self.store.enqueue_agent_turn(intent, origin).await?;
         self.publish_after_commit(
             intent.interaction_session_id.clone(),
             receipt.timeline_cursor.clone(),
@@ -678,6 +681,7 @@ where
         &self,
         provider: &P,
         intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
@@ -685,7 +689,7 @@ where
         if !provider.steers() {
             return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
         }
-        let prepared = self.store.record_agent_steer_intent(intent).await?;
+        let prepared = self.store.record_agent_steer_intent(intent, origin).await?;
         if prepared.newly_prepared {
             self.publish_after_commit(
                 intent.interaction_session_id.clone(),

@@ -117,8 +117,6 @@ export interface StructuredAgentPanePresentationV1 {
 	readonly accountMovesLocked: boolean;
 	readonly accountBusy: boolean;
 	readonly accountFailure: string | null;
-	/** The account a failed switch targeted, for its host sign-in actions. */
-	readonly recoveryAccountId: string | null;
 	readonly runtimeSwitchLocked: boolean;
 	/** A View switch the pane runs is in flight. */
 	readonly runtimeSwitchBusy: boolean;
@@ -132,8 +130,6 @@ export interface StructuredAgentPanePresentationV1 {
 
 export type StructuredAgentPaneCommand =
 	| { readonly kind: "switch_account"; readonly accountId: string | null }
-	| { readonly kind: "remote_login"; readonly accountId: string }
-	| { readonly kind: "copy_to_host"; readonly accountId: string }
 	| {
 			readonly kind: "switch_to_terminal";
 			readonly sourceStopPolicy: DureAgentRuntimeSourceStopPolicyV1;
@@ -179,7 +175,6 @@ export const STRUCTURED_AGENT_PANE_UNAVAILABLE: StructuredAgentPanePresentationV
 		accountMovesLocked: true,
 		accountBusy: false,
 		accountFailure: null,
-		recoveryAccountId: null,
 		runtimeSwitchLocked: true,
 		runtimeSwitchBusy: false,
 		newConversation: false,
@@ -331,10 +326,6 @@ export function parseStructuredAgentPanePresentation(
 		candidate?.schemaVersion !== 1 ||
 		PRESENTATION_FLAGS.some((flag) => typeof candidate[flag] !== "boolean") ||
 		!nullableText(candidate.accountFailure) ||
-		!(
-			candidate.recoveryAccountId === null ||
-			identifier(candidate.recoveryAccountId)
-		) ||
 		!nullableText(candidate.conversationFailure)
 	)
 		return undefined;
@@ -346,7 +337,6 @@ export function parseStructuredAgentPanePresentation(
 		accountMovesLocked: candidate.accountMovesLocked as boolean,
 		accountBusy: candidate.accountBusy as boolean,
 		accountFailure: candidate.accountFailure as string | null,
-		recoveryAccountId: candidate.recoveryAccountId as string | null,
 		runtimeSwitchLocked: candidate.runtimeSwitchLocked as boolean,
 		runtimeSwitchBusy: candidate.runtimeSwitchBusy as boolean,
 		newConversation: candidate.newConversation as boolean,
@@ -378,12 +368,6 @@ export function parseStructuredAgentPaneCommand(
 		return hasOnlyKeys(candidate, ["kind", "accountId"]) &&
 			(candidate.accountId === null || identifier(candidate.accountId))
 			? { kind, accountId: candidate.accountId as string | null }
-			: undefined;
-	}
-	if (kind === "remote_login" || kind === "copy_to_host") {
-		return hasOnlyKeys(candidate, ["kind", "accountId"]) &&
-			identifier(candidate.accountId)
-			? { kind, accountId: candidate.accountId }
 			: undefined;
 	}
 	if (kind === "switch_to_terminal") {

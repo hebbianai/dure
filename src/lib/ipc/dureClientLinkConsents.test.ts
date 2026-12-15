@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { selectedDureBackendRoute } from "@/lib/ipc/dureBackendRoute";
 import {
 	askClientLinkConsent,
+	askClientLinkRelay,
 	putClientLinkConsent,
+	putClientLinkRelay,
 	readClientLinkConsents,
+	removeClientLinkRelay,
 } from "@/lib/ipc/dureClientLinkConsents";
 import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -57,6 +60,7 @@ describe("readClientLinkConsents", () => {
 					link,
 				},
 			],
+			relays: null,
 		});
 		expect(invoke.mock.calls[0][1]).toMatchObject({
 			route: selectedDureBackendRoute("local"),
@@ -110,6 +114,123 @@ describe("readClientLinkConsents", () => {
 				code: "client_link_response_invalid",
 			});
 		}
+	});
+});
+
+describe("relays", () => {
+	const end = (profileId: string, host: string) => ({
+		profileId,
+		destination: {
+			host,
+			port: 22,
+			user: "dev",
+			endpoint: "tcp 127.0.0.1:4681",
+		},
+		hostKeyPin: "d".repeat(64),
+	});
+	const relay = {
+		schemaVersion: 1,
+		consentId: "f".repeat(32),
+		from: end("build-box", "build.example.test"),
+		to: end("gpu-box", "gpu.example.test"),
+		grantedVia: "presence",
+		grantedAtMs: 1_700_000_200_000,
+		mac: "e".repeat(64),
+	};
+	const listing = (extra: Record<string, unknown>) => ({
+		schemaVersion: 1,
+		asks: "presence",
+		keyUsable: true,
+		consents: [],
+		...extra,
+	});
+
+	it("reads each relay, one way, where this computer's backend says it passes them", async () => {
+		const read = await readClientLinkConsents(
+			answer(
+				listing({
+					passesRelays: true,
+					relays: [{ relay, holds: false }],
+				}),
+			),
+		);
+		expect(read.relays).toEqual([
+			{
+				from: "build-box",
+				to: "gpu-box",
+				grantedVia: "presence",
+				grantedAtMs: 1_700_000_200_000,
+				holds: false,
+			},
+		]);
+	});
+
+	it("reads none from a backend that doesn't say it passes them, whatever it lists", async () => {
+		const read = await readClientLinkConsents(
+			answer(listing({ relays: [{ relay, holds: true }] })),
+		);
+		expect(read.relays).toBeNull();
+	});
+
+	it("takes no relay it can't read", async () => {
+		for (const extra of [
+			{ passesRelays: true },
+			{
+				passesRelays: true,
+				relays: [{ relay: { ...relay, grantedVia: "phone" }, holds: true }],
+			},
+			{ passesRelays: true, relays: [{ relay, holds: "yes" }] },
+		]) {
+			await expect(
+				readClientLinkConsents(answer(listing(extra))),
+			).rejects.toMatchObject({ code: "client_link_response_invalid" });
+		}
+	});
+
+	it("asks, gives and withdraws a relay on this computer's backend, from one profile to another", async () => {
+		const ask = answer({
+			schemaVersion: 1,
+			askId: "a".repeat(32),
+			code: "4821",
+		});
+		await expect(
+			askClientLinkRelay("build-box", "gpu-box", ask),
+		).resolves.toEqual({
+			askId: "a".repeat(32),
+			code: "4821",
+		});
+		const put = answer({ schemaVersion: 1, relay, othersDropped: false });
+		await expect(
+			putClientLinkRelay("build-box", "gpu-box", "gpu.example.test", put),
+		).resolves.toEqual({ othersDropped: false });
+		const remove = answer({
+			schemaVersion: 1,
+			removed: true,
+			othersStopped: false,
+		});
+		await expect(
+			removeClientLinkRelay("build-box", "gpu-box", remove),
+		).resolves.toEqual({ othersStopped: false });
+		const pair = {
+			schemaVersion: 1,
+			fromProfileId: "build-box",
+			toProfileId: "gpu-box",
+		};
+		expect(ask.mock.calls[0][1]).toMatchObject({
+			route: selectedDureBackendRoute("local"),
+			operation: "client_link.relay.ask",
+			body: pair,
+		});
+		expect(put.mock.calls[0][1]).toMatchObject({
+			route: selectedDureBackendRoute("local"),
+			operation: "client_link.relay.put",
+			body: { ...pair, typedHost: "gpu.example.test" },
+		});
+		expect(remove.mock.calls[0][1]).toMatchObject({
+			route: selectedDureBackendRoute("local"),
+			operation: "client_link.relay.remove",
+			body: pair,
+		});
 	});
 });
 

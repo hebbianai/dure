@@ -92,6 +92,9 @@ function predatesReleaseReport(error) {
  * The request does not require `backend.release.v1`: a profile may declare
  * only the capabilities its own requests need, and the backend's answer to the
  * operation already says whether it knows it.
+ *
+ * A read-only check passes `remember: false`: it still takes what an earlier
+ * observation of this generation cached, and writes nothing.
  */
 export async function observeBackendRelease({
   profile,
@@ -99,6 +102,7 @@ export async function observeBackendRelease({
   deadlineMs,
   environment = process.env,
   request = performBackendProfileRequest,
+  remember = true,
 }) {
   if (typeof profile?.id !== "string" || typeof profile.expected?.generation !== "string") {
     return UNKNOWN;
@@ -121,7 +125,7 @@ export async function observeBackendRelease({
     if (!predatesReleaseReport(error)) return UNKNOWN;
     observation = { state: "unreported" };
   }
-  rememberObservation(profile, observation, environment);
+  if (remember) rememberObservation(profile, observation, environment);
   return observation;
 }
 

@@ -11,13 +11,17 @@ const MAX_MEMBERS = 8;
 const MAX_CONTROL_BYTES = 4 * 1024 * 1024;
 const TAR_BLOCK = 512;
 
-function memberHeader(fd, offset) {
-  const bytes = Buffer.alloc(HEADER_BYTES);
-  if (fs.readSync(fd, bytes, 0, HEADER_BYTES, offset) !== HEADER_BYTES) return null;
+function parseMemberHeader(bytes) {
   const text = bytes.toString("latin1");
   const size = text.slice(48, 58).trim();
   if (text.slice(58, 60) !== HEADER_END || !/^\d{1,12}$/.test(size)) return null;
   return { name: text.slice(0, 16).trim().replace(/\/$/, ""), size: Number(size) };
+}
+
+function memberHeader(fd, offset) {
+  const bytes = Buffer.alloc(HEADER_BYTES);
+  if (fs.readSync(fd, bytes, 0, HEADER_BYTES, offset) !== HEADER_BYTES) return null;
+  return parseMemberHeader(bytes);
 }
 
 /** The package's members, by name, with their byte ranges. */
@@ -83,6 +87,14 @@ function controlFile(tar) {
   throw new Error("deb_archive_invalid");
 }
 
+/** `Installed-Size`, in KiB, as dpkg reads it from a gzip control member. */
+function installedSizeKiB(compressed) {
+  const control = controlFile(gunzipSync(compressed, { maxOutputLength: 8 * MAX_CONTROL_BYTES }));
+  const size = /^Installed-Size:\s*(\d{1,12})\s*$/m.exec(control)?.[1];
+  if (size === undefined) throw new Error("deb_archive_invalid");
+  return Number(size);
+}
+
 /** The package's `Installed-Size`, in KiB, as dpkg reads it. */
 export function debInstalledSizeKiB(file) {
   return withPackage(file, (fd, members) => {
@@ -90,9 +102,32 @@ export function debInstalledSizeKiB(file) {
     if (member.size > MAX_CONTROL_BYTES) throw new Error("deb_archive_invalid");
     const compressed = Buffer.alloc(member.size);
     fs.readSync(fd, compressed, 0, member.size, member.offset);
-    const control = controlFile(gunzipSync(compressed, { maxOutputLength: 8 * MAX_CONTROL_BYTES }));
-    const size = /^Installed-Size:\s*(\d{1,12})\s*$/m.exec(control)?.[1];
-    if (size === undefined) throw new Error("deb_archive_invalid");
-    return Number(size);
+    return installedSizeKiB(compressed);
   });
+}
+
+/**
+ * The package's `Installed-Size` from `head`, its first bytes, without the
+ * rest: `{ sizeKiB }`, or `{ needBytes }` when the control member ends past
+ * `head`. The control member comes before the installed files.
+ */
+export function debInstalledSizeFromHead(head) {
+  if (head.subarray(0, MAGIC.length).toString("latin1") !== MAGIC) {
+    throw new Error("deb_archive_invalid");
+  }
+  let offset = MAGIC.length;
+  for (let index = 0; index < MAX_MEMBERS; index += 1) {
+    if (offset + HEADER_BYTES > head.length) return { needBytes: offset + HEADER_BYTES };
+    const member = parseMemberHeader(head.subarray(offset, offset + HEADER_BYTES));
+    if (member === null) throw new Error("deb_archive_invalid");
+    const start = offset + HEADER_BYTES;
+    if (member.name.startsWith("control.tar")) {
+      if (member.name !== "control.tar.gz") throw new Error("deb_archive_compression_unsupported");
+      if (member.size > MAX_CONTROL_BYTES) throw new Error("deb_archive_invalid");
+      if (start + member.size > head.length) return { needBytes: start + member.size };
+      return { sizeKiB: installedSizeKiB(head.subarray(start, start + member.size)) };
+    }
+    offset = start + member.size + (member.size % 2);
+  }
+  throw new Error("deb_archive_invalid");
 }

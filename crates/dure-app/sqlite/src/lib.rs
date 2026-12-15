@@ -36,6 +36,7 @@ mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goals;
 mod agent_manager_choices;
+mod agent_person_inputs;
 mod agent_queue;
 mod agent_recovery;
 mod agent_recovery_pin;
@@ -736,8 +737,11 @@ impl AgentTimelineStore for SqliteDomainStore {
     fn record_agent_turn_intent<'a>(
         &'a self,
         intent: &'a dure_app::AgentStartTurnIntentV1,
+        origin: Option<dure_app::AgentInputOriginV1>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
-        Box::pin(agent_timeline::record_turn_intent(&self.pool, intent))
+        Box::pin(agent_timeline::record_turn_intent(
+            &self.pool, intent, origin,
+        ))
     }
 
     fn prepare_agent_continuation_turn<'a>(
@@ -752,8 +756,11 @@ impl AgentTimelineStore for SqliteDomainStore {
     fn record_agent_steer_intent<'a>(
         &'a self,
         intent: &'a dure_app::AgentStartTurnIntentV1,
+        origin: Option<dure_app::AgentInputOriginV1>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
-        Box::pin(agent_timeline::record_steer_intent(&self.pool, intent))
+        Box::pin(agent_timeline::record_steer_intent(
+            &self.pool, intent, origin,
+        ))
     }
 
     fn complete_agent_turn_effect<'a>(

@@ -323,15 +323,18 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
     let conversation_service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
     conversation_service.create(&binding).await.unwrap();
     store
-        .record_agent_turn_intent(&AgentStartTurnIntentV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: binding.interaction_session_id.clone(),
-            runtime: binding.runtime.clone(),
-            turn_id: AgentTurnIdV1::new("turn-missing-exact").unwrap(),
-            client_message_id: AgentClientMessageIdV1::new("message-missing-exact").unwrap(),
-            input: "keep this turn finite".into(),
-            requested_at_ms: 10,
-        })
+        .record_agent_turn_intent(
+            &AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: AgentTurnIdV1::new("turn-missing-exact").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("message-missing-exact").unwrap(),
+                input: "keep this turn finite".into(),
+                requested_at_ms: 10,
+            },
+            None,
+        )
         .await
         .unwrap();
     let selection = AgentRuntimeSelectionV1 {
@@ -1825,6 +1828,7 @@ async fn run_phase(
                     input: "fixture first turn".into(),
                     requested_at_ms: 10,
                 },
+                None,
             )
             .await
             .unwrap();

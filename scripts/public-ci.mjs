@@ -3,8 +3,8 @@
 // maintainer's push to main, every pull request and every merge queue entry is
 // planned from its complete change; any code scope retains all existing public
 // suites, and the Rust workspace jobs (Hmux, app core, the desktop app, the
-// relay, the shared protocol and the phone) run when a scope their gate
-// verifies changes.
+// relay, the shared protocol, the phone and the process sampler) run when a
+// scope their gate verifies changes.
 // A change that selects no job on a hosted macOS runner does not wait for one.
 // This adapter does not invent a second path classifier.
 //
@@ -67,8 +67,10 @@ const PUSH_BASE_SEARCH_DEPTH = 500;
 export const RUST_JOB_SCOPES = Object.freeze({
   runHmuxChecks: Object.freeze(["hmux-core", "hmux-mobile-compat", "terminal-state-protocol"]),
   runAppChecks: Object.freeze(["app-core"]),
-  // src-tauri, and every crate it links or tests against.
-  runDesktopChecks: Object.freeze(["desktop"]),
+  // src-tauri, and every crate it links or tests against. The job also runs
+  // the process sampler's tests on macOS when the plan selects them, so every
+  // sampler change selects it too.
+  runDesktopChecks: Object.freeze(["desktop", "sampler"]),
   // The separately deployed relay and the shared protocol it routes.
   runRelayChecks: Object.freeze(["relay"]),
   // The wire format the desktop and the phone share, its client and the team
@@ -82,6 +84,10 @@ export const RUST_JOB_SCOPES = Object.freeze({
   // checks build src-tauri for macOS only, and code that compiles there can
   // still fail for Windows (#2163). It needs no Mac, so pull requests run it too.
   runWindowsChecks: Object.freeze(["desktop"]),
+  // The process sampler's own tests and lints, which no build that links it
+  // runs: on Linux, for pull requests too. Its macOS tests are a step of the
+  // desktop checks, which run on a hosted Mac anyway.
+  runSamplerChecks: Object.freeze(["sampler"]),
 });
 // The jobs above that use a hosted macOS runner. Their turn is asked for only
 // when one of them is selected: a change that needs none would otherwise wait
@@ -123,6 +129,7 @@ const CODE_RESULTS = Object.freeze({
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   MOBILE_RUST_RESULT: "RUN_MOBILE_RUST_CHECKS",
   WINDOWS_RESULT: "RUN_WINDOWS_CHECKS",
+  SAMPLER_RESULT: "RUN_SAMPLER_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
