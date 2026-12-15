@@ -383,7 +383,7 @@ export async function withRegisteredSshHost(
     homeDirectory = homedir(),
     loadCatalog,
     lookupHost,
-    pinHostKeys = async () => null,
+    pinHostKeys,
     sshExchange = exchangeSshBackendRequest,
   },
   step,
@@ -426,8 +426,12 @@ export async function withRegisteredSshHost(
     fingerprints: host.trust.keys.map((key) => key.fingerprint),
   };
   // The app pins the keys it trusts now, under its own trust lock; an app
-  // before that leaves it to this CLI, which asks it on both sides.
+  // before that leaves it to this CLI, which asks it on both sides. Which one
+  // is the app's to say, so every caller that pins passes `pinHostKeys`.
   const pin = async (path) => {
+    if (typeof pinHostKeys !== "function") {
+      throw new TypeError("withRegisteredSshHost pins only through pinHostKeys");
+    }
     const pinnedByApp = await pinHostKeys(pinned);
     if (pinnedByApp === null) return pinKnownHosts(path, knownHosts, stillTrusted);
     const fingerprints = pinnedByApp.keys.map((key) => key.fingerprint);

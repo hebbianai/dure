@@ -45,6 +45,20 @@ struct Withdrawn {
     at: String,
 }
 
+/// `listed` with `keys` listed last, each once, keeping the newest
+/// [`MAX_KEPT`].
+fn with_listed(mut listed: Listed, keys: impl IntoIterator<Item = Withdrawn>) -> Listed {
+    for key in keys {
+        listed
+            .keys
+            .retain(|listed| listed.fingerprint != key.fingerprint);
+        listed.keys.push(key);
+    }
+    let over = listed.keys.len().saturating_sub(MAX_KEPT);
+    listed.keys.drain(..over);
+    listed
+}
+
 impl Listed {
     fn fingerprints(&self) -> BTreeSet<String> {
         self.keys
@@ -58,6 +72,7 @@ impl Listed {
 /// where the withdrawal fails.
 pub(super) struct Listing {
     before: Listed,
+    added: Vec<Withdrawn>,
     pub(super) listed: BTreeSet<String>,
 }
 
@@ -104,18 +119,16 @@ impl Locked<'_> {
         keys: impl IntoIterator<Item = (&'k str, &'k str)>,
     ) -> Option<Listing> {
         let before = self.withdrawn()?;
-        let mut listed = before.clone();
         let at = super::asks::now();
-        for (fingerprint, key_type) in keys {
-            listed.keys.retain(|key| key.fingerprint != fingerprint);
-            listed.keys.push(Withdrawn {
+        let added: Vec<Withdrawn> = keys
+            .into_iter()
+            .map(|(fingerprint, key_type)| Withdrawn {
                 fingerprint: fingerprint.to_string(),
                 key_type: key_type.to_string(),
                 at: at.clone(),
-            });
-        }
-        let over = listed.keys.len().saturating_sub(MAX_KEPT);
-        listed.keys.drain(..over);
+            })
+            .collect();
+        let listed = with_listed(before.clone(), added.iter().cloned());
         if let Err(failure) = self.write_withdrawn(&listed) {
             eprintln!("[ssh] a withdrawn host key was not listed: {failure}");
             return None;
@@ -123,13 +136,25 @@ impl Locked<'_> {
         Some(Listing {
             listed: listed.fingerprints(),
             before,
+            added,
         })
     }
 
     /// Puts the list back as it was before `listing`, for a withdrawal that
-    /// failed and so left Dure trusting its keys.
+    /// failed. A key whose line in Dure's known_hosts went all the same,
+    /// because Dure's trust in it couldn't be put back, stays listed, so the
+    /// next start still sweeps it; where that file can't be read, every key
+    /// stays listed.
     pub(super) fn put_back_withdrawn(&self, listing: Listing) {
-        if let Err(failure) = self.write_withdrawn(&listing.before) {
+        let Ok(lines) = self.keys.accepted_lines() else {
+            return;
+        };
+        let trusted: BTreeSet<String> = lines.into_iter().map(|key| key.fingerprint).collect();
+        let untrusted = listing
+            .added
+            .into_iter()
+            .filter(|key| !trusted.contains(&key.fingerprint));
+        if let Err(failure) = self.write_withdrawn(&with_listed(listing.before, untrusted)) {
             eprintln!("[ssh] a host key Dure still trusts stays listed as withdrawn: {failure}");
         }
     }
@@ -287,13 +312,43 @@ mod tests {
         assert_eq!(listing.listed.len(), MAX_KEPT);
         assert!(!listing.listed.contains("SHA256:0"));
         assert!(listing.listed.contains(&format!("SHA256:{MAX_KEPT}")));
+    }
 
-        let again = locked
-            .list_withdrawn([("SHA256:new", "ssh-ed25519")])
+    /// A withdrawal that failed puts the list back, but a key whose line in
+    /// Dure's known_hosts went anyway, because its trust couldn't be put
+    /// back, stays listed for the next start's sweep.
+    #[test]
+    fn a_failed_withdrawal_takes_off_the_list_only_keys_dure_trusts_again() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let locked = keys.lock().unwrap();
+        let (_, earlier) = key(b"listed-earlier");
+        let (back_blob, trusted_again) = key(b"line-put-back");
+        let (_, line_gone) = key(b"line-gone");
+        locked
+            .list_withdrawn([(earlier.as_str(), "ssh-ed25519")])
             .unwrap();
-        assert!(again.listed.contains("SHA256:new"));
-        locked.put_back_withdrawn(again);
-        assert_eq!(locked.withdrawn().unwrap().fingerprints(), listing.listed);
+        std::fs::write(
+            keys.known_hosts(),
+            format!(
+                "db.example ssh-ed25519 {back_blob} accepted-in-dure via=app at=2026-12-16T00:00:00Z host=host-1\n"
+            ),
+        )
+        .unwrap();
+
+        let failed = locked
+            .list_withdrawn([
+                (trusted_again.as_str(), "ssh-ed25519"),
+                (line_gone.as_str(), "ssh-ed25519"),
+            ])
+            .unwrap();
+        assert_eq!(failed.listed.len(), 3);
+        locked.put_back_withdrawn(failed);
+
+        assert_eq!(
+            locked.withdrawn().unwrap().fingerprints(),
+            BTreeSet::from([earlier, line_gone])
+        );
     }
 
     #[test]

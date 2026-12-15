@@ -165,6 +165,8 @@ export async function pinKnownHosts(path, knownHosts, confirm) {
   }
 }
 
+const NOT_ADDED = "the profile was not added";
+
 /** What profile `profileId` pins now, for an add the host's keys stopped:
  * nothing was written for a new one, and a refresh may be left pinning no
  * key. */
@@ -173,7 +175,7 @@ function pinnedNow(root, catalogPath, profileId) {
   const listed =
     source !== null &&
     parseBackendProfiles(source).profiles.some((candidate) => candidate.id === profileId);
-  if (!listed) return "the profile was not added";
+  if (!listed) return NOT_ADDED;
   const copy = readOwnerFile(pinnedKnownHostsPath(root, profileId), MAX_KNOWN_HOSTS_BYTES);
   const count = copy === null ? 0 : pinnedKeyCount(copy);
   return count === 0
@@ -190,19 +192,31 @@ const KEY_REFUSALS = Object.freeze({
   ssh_host_keys_changed: "backend_profiles_add_host_key_changed",
 });
 
-/** A refusal over the host's keys, saying what the profile pins now in
- * place of whether it was added; any other failure as it is. */
+/** `failure` with `sentence` after it. */
+function followedBy(failure, sentence) {
+  const capitalized = `${sentence[0].toUpperCase()}${sentence.slice(1)}`;
+  return /[.!?]$/.test(failure) ? `${failure} ${capitalized}` : `${failure}; ${sentence}`;
+}
+
+/** A pin's failure, saying what the profile pins now: a refusal over the
+ * host's keys in place of whether it was added, and any other failure of a
+ * refresh after its own words, since an app before profile_pins_v1 has this
+ * CLI take the new copy away on any refusal. Where what it pins can't be
+ * read, the failure stays as it was. */
 function sayingWhatIsPinned(root, catalogPath, profileId, error) {
+  let now;
+  try {
+    now = pinnedNow(root, catalogPath, profileId);
+  } catch {
+    return error;
+  }
   const code = Object.hasOwn(KEY_REFUSALS, error?.code ?? "") ? KEY_REFUSALS[error.code] : undefined;
-  if (code === undefined) return error;
-  const now = pinnedNow(root, catalogPath, profileId);
+  if (code === undefined) {
+    if (error instanceof Error && now !== NOT_ADDED) error.message = `${followedBy(error.message, now)}.`;
+    return error;
+  }
   const said = code === "backend_profiles_add_host_key_changed" ? undefined : error.detail;
-  const detail =
-    said === undefined
-      ? now
-      : /[.!?]$/.test(said)
-        ? `${said} ${now[0].toUpperCase()}${now.slice(1)}`
-        : `${said}; ${now}`;
+  const detail = said === undefined ? now : followedBy(said, now);
   return new BackendProfileError(code, { detail, cause: error });
 }
 

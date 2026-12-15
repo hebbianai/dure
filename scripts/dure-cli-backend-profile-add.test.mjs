@@ -135,6 +135,8 @@ function dependencies(root, remote, overrides = {}) {
     environment,
     loadCatalog: async () => loadBackendProfiles({ environment }),
     lookupHost: async () => REGISTERED,
+    // An app before profile_pins_v1: this CLI writes the copy (#2231's path).
+    pinHostKeys: async () => null,
     sshExchange: remote.sshExchange,
     ...overrides,
   };
@@ -847,6 +849,34 @@ describe("dure profiles add, where the app pins the keys (#2232)", () => {
       ),
     );
     expect(removing.code).toBe("ssh_host_not_found");
+    expect(removing.message).toContain("Profile vm-1 still pins 1 host key.");
+  });
+
+  it("says a refresh left pinning nothing when an app before profile_pins_v1 went away mid-pin", async () => {
+    const root = seededHome();
+    await addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, dependencies(root, remoteHost()));
+    const pinned = statSync(copyOf(root)).ino;
+    // The app quits once this CLI's new copy is in place, so the second ask
+    // fails and the copy is taken away (#2231's path).
+    const lookupHost = async () => {
+      if (existsSync(copyOf(root)) && statSync(copyOf(root)).ino !== pinned) {
+        throw new AppControlClientError("client_unavailable", "The Dure app is not running.");
+      }
+      return REGISTERED;
+    };
+
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remoteHost(), { lookupHost }),
+      ),
+    );
+
+    expect(error.code).toBe("client_unavailable");
+    expect(existsSync(copyOf(root))).toBe(false);
+    expect(error.message).toContain(
+      "Profile vm-1 now pins no host key, so it won't connect until it is added again.",
+    );
   });
 
   it("refuses an app that pinned other keys than the ones asked for", async () => {
