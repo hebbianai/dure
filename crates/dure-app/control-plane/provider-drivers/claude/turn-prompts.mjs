@@ -44,6 +44,11 @@ export function createTurnPrompts({ emit, isCurrent, waitingAfterMs }) {
 		},
 		/** Whether the turn sent this prompt. */
 		has: (providerMessageId) => sent.has(providerMessageId),
+		/** The client message ids of these prompts that the turn sent. */
+		clientMessageIds: (providerMessageIds) =>
+			Object.freeze(
+				providerMessageIds.filter((id) => sent.has(id)).map((id) => sent.get(id)),
+			),
 		/** Whether Claude has not taken up some prompt of the turn yet. */
 		someWaiting: () => waiting.size > 0,
 		/**

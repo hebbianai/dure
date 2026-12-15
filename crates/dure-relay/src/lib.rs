@@ -31,7 +31,7 @@ pub use rates::DialRate;
 pub use sources::Sources;
 
 use deadline::ReadUntil;
-use dials::{Dials, HubAnswer};
+use dials::Dials;
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
@@ -481,10 +481,17 @@ fn serve_hub_control(stream: TcpStream, server_id: &str, relay: &Arc<Relay>, dea
     if answered.is_ok() {
         while is_quiet(&stream) && control.send(&RelayControlEvent::Ping).is_ok() {}
     }
-    remove_live(relay, server_id, generation);
+    let gone = remove_live(relay, server_id, generation);
     // Dropping the socket isn't enough: the clients this connection brought hold
     // on to `control` for as long as their pairs live.
     control.close();
+    // After the close: a client that found this registration before it was
+    // removed either opened its dial before this and is told here, or calls the
+    // hub after the close and fails. Either way it hears that the computer is
+    // offline.
+    if gone {
+        relay.dials.hub_left(server_id, generation);
+    }
 }
 
 /// Wait for one ping interval. `false` when the connection is over.
@@ -546,25 +553,28 @@ fn register(
 }
 
 /// Remove this registration, unless another one has taken its place. See
-/// [`LiveHub::generation`].
-fn remove_live(relay: &Arc<Relay>, server_id: &str, generation: usize) {
-    if let Ok(mut live) = relay.live.lock() {
-        if live
-            .get(server_id)
-            .is_some_and(|hub| hub.generation == generation)
-        {
-            live.remove(server_id);
-        }
+/// [`LiveHub::generation`]. `true` when `server_id` has no registration left.
+fn remove_live(relay: &Arc<Relay>, server_id: &str, generation: usize) -> bool {
+    let Ok(mut live) = relay.live.lock() else {
+        return false;
+    };
+    if live
+        .get(server_id)
+        .is_some_and(|hub| hub.generation == generation)
+    {
+        live.remove(server_id);
     }
+    !live.contains_key(server_id)
 }
 
 /// 폰. 자리를 하나 만들고 허브를 부른 뒤 기다린다.
 fn serve_client(stream: TcpStream, server_id: &str, source: Source, relay: &Arc<Relay>) {
-    let control = {
+    let registered = {
         let Ok(live) = relay.live.lock() else { return };
-        live.get(server_id).map(|hub| Arc::clone(&hub.control))
+        live.get(server_id)
+            .map(|hub| (Arc::clone(&hub.control), hub.generation))
     };
-    let Some(control) = control else {
+    let Some((control, generation)) = registered else {
         // 등록된 적조차 없는 것과 지금 꺼져 있는 것을 구별해 답한다. 구별하지
         // 않으면 폰이 "컴퓨터가 꺼져 있습니다" 를 말할 수 없다 — 그 문장은
         // 밖에서 폰을 꺼낸 사람이 가장 먼저 알아야 하는 것이다.
@@ -587,7 +597,7 @@ fn serve_client(stream: TcpStream, server_id: &str, source: Source, relay: &Arc<
         return;
     };
 
-    let Some(dial) = relay.dials.open(server_id) else {
+    let Some(dial) = relay.dials.open(server_id, generation) else {
         return;
     };
 
@@ -600,13 +610,9 @@ fn serve_client(stream: TcpStream, server_id: &str, source: Source, relay: &Arc<
     }
 
     let hub_stream = match dial.wait(PAIR_TIMEOUT) {
-        Some(HubAnswer::Accepts(hub_stream)) => hub_stream,
-        Some(HubAnswer::Declines) => {
-            turn_away(&stream, RelayUnavailable::Busy);
-            return;
-        }
-        None => {
-            turn_away(&stream, RelayUnavailable::Timeout);
+        Ok(hub_stream) => hub_stream,
+        Err(reason) => {
+            turn_away(&stream, reason);
             return;
         }
     };

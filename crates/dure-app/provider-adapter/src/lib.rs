@@ -4,6 +4,7 @@
 //! resulting argv. Keeping the reviewed provider spellings here prevents
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
+pub mod claude_permission_mode;
 pub mod cli_channel;
 mod launch_features;
 pub mod managed_environment;
@@ -190,7 +191,13 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "claude",
         executable: "claude",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Positional,
+        // A launch prompt on the command line is readable by anyone who can
+        // list processes, and `pkill -f` style cleanups that match its text
+        // stop the agent (#865). The Host types the first prompt once
+        // Claude's SessionStart hook reports it ready and no dialog is open,
+        // and holds it behind the folder-trust prompt, which fires no
+        // SessionStart, until the person answers it.
+        prompt_delivery: PromptDelivery::ProviderEvent,
         default_arguments: &[],
         auto_edit_arguments: Some(&["--permission-mode", "acceptEdits"]),
         plan_arguments: Some(&["--permission-mode", "plan"]),
@@ -1488,10 +1495,6 @@ mod tests {
     fn codex_bootstraps_its_first_turn_in_the_managed_launch() {
         assert_eq!(
             native_provider_prompt_target(&provider("codex"), None),
-            Some(AgentProviderPromptTargetV1::LaunchArgument),
-        );
-        assert_eq!(
-            native_provider_prompt_target(&provider("claude"), None),
             Some(AgentProviderPromptTargetV1::LaunchArgument),
         );
         assert_eq!(

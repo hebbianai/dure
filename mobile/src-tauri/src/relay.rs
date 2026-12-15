@@ -33,8 +33,8 @@
 //! ## The private key is not hardware-backed
 //!
 //! [`crate::identity_store`] keeps the key in the Keychain on iOS, kept to
-//! this device, and in a file sealed with a Keystore key on Android; elsewhere,
-//! or where the store does not keep it, it is a plain file in app storage,
+//! this device, and in a file sealed with a Keystore key on Android; on a
+//! desktop build, which has no such store, it is a plain file in app storage,
 //! left out of device backups ([`crate::device_backup`]). Anything running as
 //! this app can read it, which is the reason `device_identity` still reports
 //! `NotProvisioned`.

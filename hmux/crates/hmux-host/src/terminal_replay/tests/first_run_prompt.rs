@@ -202,3 +202,39 @@ fn the_providers_report_after_the_persons_answer_ends_the_wait() {
     assert_eq!(state.attention, AgentRuntimeAttention::None);
     assert_eq!(state.source, AgentRuntimeStateSource::ProviderEvent);
 }
+
+/// A fresh brief its sender left with the Host waits through the wait: the
+/// person's answer is theirs, and the provider's start report after it admits
+/// the brief, which Claude then takes as its first prompt.
+#[test]
+fn a_fresh_brief_waits_through_the_question_until_the_provider_starts() {
+    let fresh = fresh_agent_prompt_target();
+    let (mut replay, started) = expecting_provider();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(published(&replay), RAISED);
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending
+    );
+
+    // The person answers the question.
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending,
+        "the answer is no prompt of the brief's"
+    );
+
+    replay
+        .apply_agent_state_report_at(idle_report(), started + Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(published(&replay), PLAIN);
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Eligible
+    );
+}

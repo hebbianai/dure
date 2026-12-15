@@ -77,6 +77,7 @@ pub mod managed_conversation_identity;
 mod managed_create_recovery_test_support;
 mod managed_provider_connection;
 mod managed_rehost_preflight;
+pub mod slow_statement_log;
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_structured_runtime;
@@ -791,6 +792,12 @@ struct ServiceState {
     agent_runtime_recovery_wake: Notify,
     /// The runtimes an account switch started that recovery waits on.
     native_recovery_watches: agent_recovery::TargetWatches,
+    /// The native terminal Agents whose Host generation the Host pass read
+    /// gone, which the pass leaves unprobed for a day.
+    host_absences: host_pass::HostAbsences,
+    /// What usage readings decided about native error episodes with no
+    /// reason, which the Host pass keeps to the open ones.
+    native_limits: agent_recovery::LimitEpisodes,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,
@@ -1225,9 +1232,18 @@ fn ensure_owner_subdirectory(parent: &Path, name: &str) -> Result<PathBuf, Contr
 }
 
 fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
+    checked_owner_file(OpenOptions::new().read(true).write(true), path)
+}
+
+/// [`owner_file`], opened to append.
+fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
+    checked_owner_file(OpenOptions::new().append(true), path)
+}
+
+/// Opens or creates the owner-only regular file at `path` with `options`,
+/// never through a link.
+fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, ControlPlaneError> {
+    let file = options
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
@@ -2937,10 +2953,19 @@ async fn deliver_delegate_once_prompt(
         Err(failure) if !failure.may_have_written => WorkflowPromptDeliveryOutcomeV1::Failed {
             error_code: failure.code,
         },
+        // Never sent again: the Host may have written it, or holds it and
+        // types it once the agent can take it.
         Err(failure) => {
+            let message = if failure.code == crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START
+            {
+                "the agent was not ready to take its prompt; the Host holds it and types it once \
+                 the agent can take it, so it must not be sent again"
+            } else {
+                "workflow prompt delivery crossed an uncertain Hmux input boundary"
+            };
             return Err(BackendDispatchError {
                 code: failure.code,
-                message: "workflow prompt delivery crossed an uncertain Hmux input boundary".into(),
+                message: message.into(),
                 details: Some(json!({ "receipt": claimed })),
                 disposition: BackendFailureDispositionV1::RetrySame,
             });
@@ -3991,9 +4016,12 @@ async fn dispatch_authorized(
             .await;
     }
     if let Some(result) = boxed_operation(|| {
-        state
-            .agent_conversations
-            .dispatch(&request.operation, &request.body)
+        child_result_notices::serve(
+            state,
+            &request.operation,
+            &request.body,
+            agent_conversation_api::ReadForm::of(&request.expected.required_capabilities),
+        )
     })
     .await
     {
@@ -4028,8 +4056,12 @@ async fn dispatch_authorized(
         | client_link::CONSENT_PUT
         | client_link::CONSENT_REMOVE
         | client_link::CONSENTS
+        | client_link::RELAY_ASK
+        | client_link::RELAY_PUT
+        | client_link::RELAY_REMOVE
         | client_link::INTRODUCE
         | client_link::RECORD_RUN
+        | client_link::RUNS
         | client_link::CLIENT => {
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }

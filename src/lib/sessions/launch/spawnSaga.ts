@@ -794,7 +794,7 @@ async function runManagedSteps(
     }
     try {
       const receipt = await sendHmuxInitialAgentPrompt(launched, prompt);
-      return { state: "written", receipt };
+      return { state: receipt.held ? "held" : "written", receipt };
     } catch (error) {
       if (error instanceof ManagedAgentInputError) {
         return {

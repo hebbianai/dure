@@ -88,6 +88,26 @@ describe("observedConversationActivity", () => {
 		expect(observedConversationActivity(snapshot)).toEqual({ text: "Review this", at: 200 });
 	});
 
+	it("names the person's prompt, not Dure's notice after it", () => {
+		const snapshot = page([
+			{
+				cursor: { epoch: "timeline-1", sequence: 1 },
+				item: { itemId: "prompt", turnId: "turn", clientMessageId: "prompt-1",
+					providerMessageId: null, createdAtMs: 100,
+					body: { type: "message", role: "user", markdown: "Review this" } },
+			},
+			{
+				cursor: { epoch: "timeline-1", sequence: 2 },
+				item: { itemId: "notice", turnId: "turn", clientMessageId: "child-results-1",
+					providerMessageId: null, createdAtMs: 200,
+					body: { type: "notice", markdown: "Your child Run **work-5** finished a turn.",
+						notice: { kind: "child_results", revision: "3f2a",
+							parts: [{ agentId: null, name: "work-5", outcome: "turn_completed" }] } } },
+			},
+		]);
+		expect(observedConversationActivity(snapshot).text).toBe("Review this");
+	});
+
 	it("keeps the prompt before a /compact, which its summary stands for", () => {
 		const row = (
 			sequence: number,

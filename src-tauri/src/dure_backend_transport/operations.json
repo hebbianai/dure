@@ -70,6 +70,14 @@
 		"workflow.delegate_once": "workflow.delegate_once",
 		"workspace_environment.invoke": "workspace_environment.v1"
 	},
+	"local": {
+		"client_link.consent.ask": "client_link.v1",
+		"client_link.consent.put": "client_link.v1",
+		"client_link.consent.remove": "client_link.v1",
+		"client_link.consent.wait": "client_link.v1",
+		"client_link.consents": "client_link.v1",
+		"client_link.runs": "client_link.v1"
+	},
 	"qa": {
 		"agent_runtime.native.read": "agent_runtime.native.read"
 	},

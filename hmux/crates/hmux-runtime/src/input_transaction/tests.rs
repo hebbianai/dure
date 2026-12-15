@@ -76,6 +76,7 @@ fn fresh_prompt(prompt: &[u8]) -> InputIntent {
         intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
             utf8: prompt.to_vec(),
             admission_wait_ms: 0,
+            hold_until_admitted: false,
             target: Some(agent_prompt_input_intent::Target::FreshAgent(
                 FreshAgentPromptTarget {},
             )),
@@ -88,6 +89,7 @@ fn existing_prompt(prompt: &[u8], conversation_id: &str) -> InputIntent {
         intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
             utf8: prompt.to_vec(),
             admission_wait_ms: 0,
+            hold_until_admitted: false,
             target: Some(agent_prompt_input_intent::Target::ExistingConversation(
                 ExistingConversationPromptTarget {
                     expected_provider_id: "codex".into(),
@@ -120,6 +122,7 @@ fn process_observed_fresh_prompt(prompt: &[u8]) -> InputIntent {
         intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
             utf8: prompt.to_vec(),
             admission_wait_ms: 25,
+            hold_until_admitted: false,
             target: Some(
                 agent_prompt_input_intent::Target::ProcessObservedFreshAgent(
                     ProcessObservedFreshAgentPromptTarget {},
@@ -134,6 +137,7 @@ fn legacy_fresh_prompt(prompt: &[u8]) -> InputIntent {
         intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
             utf8: prompt.to_vec(),
             admission_wait_ms: 25,
+            hold_until_admitted: false,
             target: None,
         })),
     }
@@ -1524,6 +1528,7 @@ fn agent_message(prompt: &[u8], limit_hold_until_unix_ms: u64) -> InputIntent {
         intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
             utf8: prompt.to_vec(),
             admission_wait_ms: 0,
+            hold_until_admitted: false,
             target: Some(agent_prompt_input_intent::Target::ExistingConversation(
                 ExistingConversationPromptTarget {
                     expected_provider_id: "codex".into(),

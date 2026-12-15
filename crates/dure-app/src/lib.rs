@@ -9,6 +9,7 @@ mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
 mod agent_manager_choice;
+mod agent_notice;
 mod agent_plugin_cli;
 mod agent_plugin_cli_invocation;
 mod agent_plugin_cli_plan;
@@ -58,6 +59,7 @@ mod provider_account_invocation;
 mod provider_credential_profile;
 mod provider_execution;
 mod provider_launch_defaults;
+mod provider_quota_group;
 mod provider_recovery;
 mod provider_runtime_integration;
 mod pull_request;
@@ -83,6 +85,7 @@ pub use agent_integration::{
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
 pub use agent_manager_choice::*;
+pub use agent_notice::*;
 pub use agent_plugin_cli::{
     AgentNativePluginCliCapabilityV2, AgentNativePluginCliCommandV2, AgentNativePluginCliOutputV2,
     AgentNativePluginCliPlanRequestV2, AgentNativePluginCliPlanV2, AgentNativePluginCliProbeV2,
@@ -335,7 +338,8 @@ pub use primary_checkout_guidance::{
 };
 pub use provider_account_invocation::{
     ANTIGRAVITY_ACCOUNT_INVOCATION_V1, ProviderAccountInvocationV1, ProviderAccountLoginRefusalV1,
-    provider_account_invocation_v1,
+    provider_account_invocation_v1, provider_keeps_conversations_on_account_v1,
+    quota_group_providers_v1,
 };
 pub use provider_credential_profile::{
     AppSelectedAccountV1, AppSelectedAccountsV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
@@ -353,6 +357,7 @@ pub use provider_launch_defaults::{
     ProviderLaunchDefaultsResolutionV1, ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1,
     ProviderLaunchPermissionModeV1, ProviderLaunchPermissionOverrideV1,
 };
+pub use provider_quota_group::{quota_family_word, quota_group_for_model};
 pub use provider_recovery::*;
 pub use provider_runtime_integration::{
     CODEX_NOTIFY_SCRIPT_FILE_V1, CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1,

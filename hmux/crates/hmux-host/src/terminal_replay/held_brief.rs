@@ -1,0 +1,65 @@
+//! A fresh agent's brief its sender left with the Host
+//! (`hold_until_admitted`).
+//!
+//! A sender waits a bounded time for the agent's start. When the start is
+//! still converging at the end of that wait, the Host keeps the brief beside
+//! its one-shot authority instead of refusing it, and the runtime's writer
+//! types it once its admission says so. One brief is held at a time: the
+//! same brief sent again finds it held, and another brief is refused. The
+//! hold lasts until its attempt is over: the brief written, the one attempt
+//! spent another way, or the agent gone. Every other refusal is a moment the
+//! held brief waits through.
+
+use super::{AgentPromptKey, AgentPromptTarget, TerminalReplay};
+use crate::local_protocol::AgentRuntimeLifecycle;
+
+/// What asking the Host to hold a fresh brief found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FreshPromptHold {
+    /// Nothing was held: this brief is now, and its writer must start.
+    Started,
+    /// This same brief is already held, and its writer runs.
+    AlreadyHeld,
+    /// Another brief is held.
+    Taken,
+}
+
+impl TerminalReplay {
+    /// Holds the fresh brief whose text gives `key`; see the module.
+    pub fn hold_fresh_prompt(&mut self, key: AgentPromptKey) -> FreshPromptHold {
+        match self.held_fresh_prompt {
+            None => {
+                self.held_fresh_prompt = Some(key);
+                FreshPromptHold::Started
+            }
+            Some(held) if held == key => FreshPromptHold::AlreadyHeld,
+            Some(_) => FreshPromptHold::Taken,
+        }
+    }
+
+    /// Lets the held brief go once its writer is done with it.
+    pub fn release_fresh_prompt(&mut self) {
+        self.held_fresh_prompt = None;
+    }
+
+    /// Whether a fresh brief for `target` can no longer be admitted in this
+    /// epoch: its one attempt is spent, or the agent exited.
+    #[must_use]
+    pub fn fresh_prompt_attempt_over(&self, target: &AgentPromptTarget) -> bool {
+        self.fresh_prompt_spent(target)
+            || self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Exited)
+    }
+
+    /// Whether `target` is a fresh brief whose one attempt is used up: by an
+    /// earlier write, or by keys pressed before a provider admitted on its
+    /// process alone could report a turn they began
+    /// (`AgentPromptTarget::started_by_report`).
+    pub(super) fn fresh_prompt_spent(&self, target: &AgentPromptTarget) -> bool {
+        target.is_fresh()
+            && (self.fresh_agent_prompt_consumed
+                || (self.input_before_provider_report && !target.started_by_report()))
+    }
+}

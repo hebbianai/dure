@@ -1,0 +1,123 @@
+import { Bell, BellRing, X } from "lucide-react";
+import { Fragment } from "react";
+import {
+	ChatSystemRow,
+	ChatSystemSeparator,
+	ChatSystemText,
+} from "@/components/agents/chat/ChatSystemRow";
+import { useNoticeChildName } from "@/components/agents/chat/useNoticeChildName";
+import { IconButton } from "@/components/ui/icon-button";
+import type { AgentNoticeV1 } from "@/lib/agents/chat/agentConversationTypes";
+import {
+	agentNoticeGroups,
+	agentNoticeOutcomeKey,
+	agentNoticeTone,
+} from "@/lib/agents/chat/agentNotice";
+import { listOf, t } from "@/lib/i18n";
+
+/** What a notice says at a glance, in this app's words: the child and what
+ * became of it, or how many need a look and what became of each. Nothing a
+ * child wrote is part of it. It wraps between its phrases, each whole
+ * where it fits, rather than cutting off what became of a child. */
+function NoticeTitle({ notice }: { notice: AgentNoticeV1 }) {
+	const groups = agentNoticeGroups(notice, useNoticeChildName());
+	const phrases = groups.map(({ outcome, names }) => ({
+		key: outcome,
+		phrase: t(agentNoticeOutcomeKey(outcome, names.length), {
+			names: listOf(names),
+		}),
+	}));
+	const said =
+		notice.parts.length === 1
+			? phrases
+			: [
+					{
+						key: "many",
+						phrase: t("agents.chat.notice.many", {
+							count: notice.parts.length,
+						}),
+					},
+					...phrases,
+				];
+	return (
+		<span className="min-w-0 break-words">
+			{said.map(({ key, phrase }, index) => (
+				<Fragment key={key}>
+					{index > 0 && " "}
+					<span className="inline-block max-w-full">
+						{phrase}
+						{index < said.length - 1 && (
+							<>
+								{"\u00a0"}
+								<ChatSystemSeparator />
+							</>
+						)}
+					</span>
+				</Fragment>
+			))}
+		</span>
+	);
+}
+
+/** The icon and colour of a notice: a filled bell when a child asks the
+ * lead to act. */
+function noticeLook(notice: AgentNoticeV1) {
+	const attention = agentNoticeTone(notice) === "attention";
+	return { attention, icon: attention ? BellRing : Bell };
+}
+
+/** Dure's notice the agent read: one muted line in the agent's turn, never
+ * the person's bubble, which opens onto what the agent was told. */
+export function ChatNotice({
+	notice,
+	markdown,
+	rowKey,
+}: {
+	notice: AgentNoticeV1;
+	markdown: string;
+	rowKey: string;
+}) {
+	return (
+		<ChatSystemRow
+			data-dure-notice
+			{...noticeLook(notice)}
+			disclosureKey={`notice:${rowKey}`}
+			line={<NoticeTitle notice={notice} />}
+		>
+			<ChatSystemText markdown={markdown} />
+		</ChatSystemRow>
+	);
+}
+
+/** Dure's notice waiting in the composer's queue: what it says, and only a
+ * way to drop it. A person neither edits nor reorders it. */
+export function QueuedNotice({
+	notice,
+	onDismiss,
+}: {
+	notice: AgentNoticeV1;
+	onDismiss: () => void;
+}) {
+	const { attention, icon: Icon } = noticeLook(notice);
+	return (
+		<div
+			data-dure-notice
+			className="group/queued flex items-center gap-1 text-[0.92em] text-muted-foreground"
+		>
+			<Icon
+				aria-hidden="true"
+				className={`mr-0.5 size-3.5 shrink-0${attention ? " text-status-warn" : ""}`}
+			/>
+			<span className="min-w-0 flex-1">
+				<NoticeTitle notice={notice} />
+			</span>
+			<IconButton
+				title={t("agents.chat.notice.dismiss")}
+				className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
+				onClick={onDismiss}
+			>
+				<X aria-hidden="true" />
+			</IconButton>
+		</div>
+	);
+}

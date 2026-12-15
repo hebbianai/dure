@@ -6,6 +6,8 @@ mod broker;
 mod connection_accept;
 mod connection_shutdown;
 mod discovery_root_lifetime;
+#[cfg(feature = "terminal-state-stream")]
+mod held_fresh_prompt;
 mod host;
 mod host_resource_budget;
 mod idle_retirement;

@@ -447,7 +447,25 @@ describe("Dure backend route IPC", () => {
 		);
 		expect(refused.message).toBe(t("ipc.dureBackend.operationNotListed"));
 		// Nothing was sent: the outcome is known, and trying again changes nothing.
-		expect(refused.failure).toEqual({ kind: "operation", disposition: "terminal" });
+		expect(refused.failure).toEqual({
+			kind: "operation",
+			disposition: "terminal",
+		});
+	});
+
+	it("knows nothing was sent when the app refuses it from this window or on this route", () => {
+		for (const code of [
+			"backend_transport_operation_local_only",
+			"backend_transport_operation_full_window_only",
+		]) {
+			expect(
+				dureBackendInvokeFailure(
+					{ code, message: code },
+					"fallback",
+					"fallback",
+				).failure,
+			).toEqual({ kind: "operation", disposition: "terminal" });
+		}
 	});
 
 	it("rejects an exact request response from any other route revision", async () => {

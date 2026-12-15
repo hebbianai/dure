@@ -24,11 +24,15 @@ pub(crate) const OTHER: &str = "claude";
 /// A backend whose `hmux` answers each probe batch with what the test's
 /// Hosts show and records the sessions each batch asked for. The Agent
 /// named `a` runs in session `a-session`, at terminal epoch `a-terminal`.
+/// `hmux session show` answers a session's exact Host once a test
+/// [`FakeHosts::inspect`]s it.
 pub(crate) struct FakeHosts {
     _root: TempDir,
     pub(crate) state: ServiceState,
     receipt: PathBuf,
     calls: PathBuf,
+    /// The sessions `hmux session show` was asked for.
+    inspected: PathBuf,
     shown: BTreeMap<String, Value>,
 }
 
@@ -37,13 +41,18 @@ impl FakeHosts {
         let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
         let receipt = root.path().join("probe-receipt.json");
         let calls = root.path().join("probe-calls");
+        let inspected = root.path().join("show-calls");
         let hmux = root.path().join("hosts-hmux");
         write_fixture_executable(
             &hmux,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$7\" >> '{}'\ncat '{}'\n",
-                calls.display(),
-                receipt.display()
+                "#!/bin/sh\nif [ \"$5\" = show ]; then printf '%s\\n' \"$6\" >> '{inspected}'; \
+                 if [ -f '{root}/show-'\"$6\" ]; then exec cat '{root}/show-'\"$6\"; fi; fi\n\
+                 printf '%s\\n' \"$7\" >> '{calls}'\ncat '{receipt}'\n",
+                inspected = inspected.display(),
+                root = root.path().display(),
+                calls = calls.display(),
+                receipt = receipt.display()
             ),
         );
         state.hmux_identity = crate::resolve_hmux_toolchain_identity(
@@ -85,6 +94,7 @@ impl FakeHosts {
             state,
             receipt,
             calls,
+            inspected,
             shown: BTreeMap::new(),
         };
         hosts.write();
@@ -94,6 +104,26 @@ impl FakeHosts {
     /// An open native terminal Agent of `provider` on account A, whose Host
     /// shows nothing yet.
     pub(crate) async fn add(&self, name: &str, provider: &str) -> AgentIdV1 {
+        self.add_on(
+            name,
+            provider,
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id: "account-a".into(),
+                credential_generation: Some("account-a-generation".into()),
+            },
+            None,
+        )
+        .await
+    }
+
+    /// [`FakeHosts::add`] on `login`, the account A it names, running `model`.
+    pub(crate) async fn add_on(
+        &self,
+        name: &str,
+        provider: &str,
+        login: AgentExecutionProfileV1,
+        model: Option<&str>,
+    ) -> AgentIdV1 {
         let agent_id = AgentIdV1::new(name).unwrap();
         let provider_id = ProviderIdV1::new(provider).unwrap();
         let store = &self.state.store;
@@ -114,12 +144,10 @@ impl FakeHosts {
                 agent_id: agent_id.clone(),
                 provider_id,
                 interaction_profile: AgentInteractionProfileV1::NativeCli,
-                execution_profile: AgentExecutionProfileV1::CredentialReference {
-                    reference_id: "account-a".into(),
-                    credential_generation: Some("account-a-generation".into()),
-                },
+                execution_profile: login,
                 permission_mode: ProviderPermissionModeV1::Default,
-                model: None,
+                model: model
+                    .map(|model| dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
                 effort: None,
                 revision: 1,
                 selected_by_operation_id: None,
@@ -154,26 +182,93 @@ impl FakeHosts {
 
     /// The Host of `name` answers healthy with `runtime` as its agent's state.
     pub(crate) fn show(&mut self, name: &str, runtime: Value) {
-        let mut result = json!({
-            "sessionId": format!("{name}-session"),
-            "workspaceId": format!("{name}-workspace"),
-            "liveness": "alive",
-            "status": "healthy",
-            "runnerPrincipal": format!("{name}-runner"),
-            "runnerInstance": format!("{name}-instance"),
-            "channelEpoch": "1",
-            "hostInstanceId": format!("{name}-host"),
-            "terminalEpoch": format!("{name}-terminal"),
-            "outputSequence": "9",
+        self.answer(name, healthy(name, runtime));
+    }
+
+    /// `hmux session show` answers the exact Host of `name`, which runs
+    /// `provider`, with `runtime` as its agent's state: it names the
+    /// conversation `name-conversation` and no typed input is pending.
+    pub(crate) fn inspect(&self, name: &str, provider: &str, runtime: &Value) {
+        let mut runtime = runtime.clone();
+        runtime["terminal_epoch"] = format!("{name}-terminal").into();
+        let exact = json!({
+            "session_id": format!("{name}-session"),
+            "workspace_id": format!("{name}-workspace"),
+            "runner_principal": format!("{name}-runner"),
+            "runner_instance": format!("{name}-instance"),
+            "channel_epoch": "1",
+            "host_instance_id": format!("{name}-host"),
+            "terminal_epoch": format!("{name}-terminal"),
         });
-        result["agentRuntimeState"] = runtime;
-        self.answer(name, result);
+        let mut identity = exact.clone();
+        identity["provider_id"] = provider.into();
+        identity["conversation_id"] = format!("{name}-conversation").into();
+        let mut inspection = exact;
+        for (field, value) in [
+            ("schema_version", json!(1)),
+            ("session_class", json!("managed")),
+            ("lifecycle", json!("ready")),
+            ("provider_id", json!(provider)),
+            ("output_seq", json!("9")),
+            ("health", json!("healthy")),
+            (
+                "capabilities",
+                json!([hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY]),
+            ),
+            ("controllerInputPending", json!(false)),
+            ("agentRuntimeState", runtime),
+            ("providerConversationIdentity", identity),
+        ] {
+            inspection[field] = value;
+        }
+        fs::write(
+            self._root.path().join(format!("show-{name}-session")),
+            inspection.to_string(),
+        )
+        .unwrap();
+    }
+
+    /// How many times `hmux session show` was asked since the last call.
+    pub(crate) fn inspections(&self) -> usize {
+        let calls = fs::read_to_string(&self.inspected).unwrap_or_default();
+        let _ = fs::remove_file(&self.inspected);
+        calls.lines().count()
     }
 
     /// The Host of `name` answers with `result` as its probe result.
     pub(crate) fn answer(&mut self, name: &str, result: Value) {
-        self.shown.insert(name.into(), result);
+        self.answer_each([(name.to_owned(), result)]);
+    }
+
+    /// Each Host named answers with its probe result.
+    fn answer_each(&mut self, results: impl IntoIterator<Item = (String, Value)>) {
+        self.shown.extend(results);
         self.write();
+    }
+
+    /// `name` resumes: a new Host generation replaces the one its checkpoint
+    /// named, as Resume and rehost publish it.
+    async fn resume(&self, name: &str) {
+        let agent_id = AgentIdV1::new(name).unwrap();
+        let store = &self.state.store;
+        let current = store
+            .agent_checkpoint_binding_authority(&agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                binding: SessionBindingRecordV1 {
+                    binding_generation: current.binding.binding_generation + 1,
+                    ..current.binding.clone()
+                },
+                host_instance_id: format!("{name}-host-resumed"),
+                terminal_epoch: format!("{name}-terminal-resumed"),
+                updated_at_ms: current.updated_at_ms + 1,
+                ..current
+            })
+            .await
+            .unwrap();
     }
 
     /// The Host of `name` no longer answers.
@@ -209,6 +304,45 @@ impl FakeHosts {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// How many times `hmux` ran since the last call to [`Self::probes`].
+    fn calls(&self) -> usize {
+        fs::read_to_string(&self.calls)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    /// The Agents the Host pass archived, in Agent order.
+    fn archived(&self) -> Vec<String> {
+        self.state.host_absences.archived()
+    }
+
+    /// Binds `name` to the session of `other`, as a legacy duplicate is,
+    /// keeping its own Host generation.
+    pub(crate) async fn share_session(&self, name: &str, other: &str) {
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        for statement in [
+            "UPDATE session_bindings SET session_id = \
+             (SELECT session_id FROM session_bindings WHERE agent_id = ?2) WHERE agent_id = ?1",
+            "UPDATE agent_checkpoint_binding_authorities SET (session_id, \
+             runtime_workspace_id) = (SELECT session_id, runtime_workspace_id \
+             FROM agent_checkpoint_binding_authorities WHERE agent_id = ?2) \
+             WHERE agent_id = ?1",
+        ] {
+            sqlx::query(statement)
+                .bind(name)
+                .bind(other)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
     }
 
     async fn set_runner_principal(&self, name: &str, principal: &str) {
@@ -264,6 +398,37 @@ impl FakeHosts {
     }
 }
 
+/// The probe result for the Host of `name` with `status`, of the generation
+/// its checkpoint names. A session with no Host record names none.
+fn probed(name: &str, status: &str) -> Value {
+    let mut result = json!({
+        "sessionId": format!("{name}-session"),
+        "workspaceId": format!("{name}-workspace"),
+        "liveness": if status == "healthy" { "alive" } else { "dead" },
+        "status": status,
+    });
+    if status != "not_found" {
+        for (key, value) in [
+            ("runnerPrincipal", format!("{name}-runner")),
+            ("runnerInstance", format!("{name}-instance")),
+            ("channelEpoch", "1".to_owned()),
+            ("hostInstanceId", format!("{name}-host")),
+            ("terminalEpoch", format!("{name}-terminal")),
+        ] {
+            result[key] = value.into();
+        }
+    }
+    result
+}
+
+/// The Host of `name` healthy, with `runtime` as its agent's state.
+fn healthy(name: &str, runtime: Value) -> Value {
+    let mut result = probed(name, "healthy");
+    result["outputSequence"] = "9".into();
+    result["agentRuntimeState"] = runtime;
+    result
+}
+
 /// An agent state at rest, at revision `revision`.
 pub(crate) fn resting(revision: u32) -> Value {
     json!({
@@ -315,6 +480,8 @@ struct Recorder {
     ended: Option<tokio::sync::mpsc::UnboundedSender<(bool, Vec<String>)>>,
     /// The Agents the pass skipped for an unreadable authority.
     unread: Vec<String>,
+    /// The Agents the pass offered it, since a test last took them.
+    offered: Vec<String>,
 }
 
 impl Recorder {
@@ -338,9 +505,10 @@ impl HostReader for Recorder {
     fn wants(
         &mut self,
         _: &ServiceState,
-        _: &NativeTerminalAgentV1,
+        agent: &NativeTerminalAgentV1,
         _: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
+        self.offered.push(agent.agent_id.as_str().into());
         true
     }
 
@@ -408,7 +576,8 @@ async fn a_widening_reader_reads_every_open_native_agent_and_recovery_still_read
         hosts.show(name, usage_limit("attention-3"));
     }
     let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-    let mut recovery = crate::agent_recovery::NativeFailures::new(wake);
+    let mut recovery =
+        crate::agent_recovery::NativeFailures::new(wake, hosts.state.native_limits.clone());
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
     pass.read(
@@ -435,7 +604,8 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
     }
     hosts.corrupt_authority("b").await;
     let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-    let mut recovery = crate::agent_recovery::NativeFailures::new(wake);
+    let mut recovery =
+        crate::agent_recovery::NativeFailures::new(wake, hosts.state.native_limits.clone());
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
     pass.read(
@@ -468,6 +638,35 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
     );
     assert_eq!(recorder.last(), (false, Vec::new()));
     assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
+}
+
+/// Hmux refuses a batch that names a session twice, so Agents bound to one
+/// session, such as legacy duplicates, share one target.
+#[tokio::test]
+async fn agents_bound_to_one_session_are_probed_as_one_target() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b"] {
+        hosts.add(name, OTHER).await;
+    }
+    hosts.share_session("b", "a").await;
+    let shared = hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new("b").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(shared.binding.session_id, "a-session");
+    hosts.show("a", resting(1));
+    let mut recorder = Recorder::widening();
+    HostPass::default()
+        .read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    // Both are targets, under one name: unlike `[a, a]`, hmux takes it.
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    // The Host answers for its own generation only.
+    assert_eq!(recorder.last(), (true, names(&["a"])));
 }
 
 /// More Agents than one batch takes: the store lists them in pages, and the
@@ -749,4 +948,243 @@ async fn no_working_agent_is_kept_without_a_reader_that_reads_it_between() {
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(recovery.last(), (true, names(&["a"])));
     assert!(pass.working.is_empty());
+}
+
+/// The Agents each probe batch since the last call asked for, in Agent order:
+/// the pass rotates where it begins.
+fn probed_in_order(hosts: &FakeHosts) -> Vec<Vec<String>> {
+    let mut probes = hosts.probes();
+    for batch in &mut probes {
+        batch.sort();
+    }
+    probes
+}
+
+/// A Host gone for good archives its Agent, and the next pass probes it no
+/// more: no Host record for its session, or its exact generation exited. A
+/// Host whose record is stale, that the batch did not reach, or whose record
+/// names another generation is probed again. Resume publishes a new
+/// generation, which the next pass probes at once.
+#[tokio::test]
+async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        hosts.add(name, OTHER).await;
+    }
+    let mut replaced = probed("f", "exited");
+    replaced["terminalEpoch"] = "f-terminal-earlier".into();
+    hosts.answer_each([
+        ("a".to_owned(), healthy("a", resting(1))),
+        ("b".to_owned(), probed("b", "not_found")),
+        ("c".to_owned(), probed("c", "exited")),
+        ("d".to_owned(), probed("d", "stale_transport")),
+        ("e".to_owned(), probed("e", "unprobed")),
+        ("f".to_owned(), replaced),
+    ]);
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    let read = async |pass: &mut HostPass, recorder: &mut Recorder| {
+        pass.read(&hosts.state, &mut [recorder as &mut dyn HostReader])
+            .await
+            .unwrap();
+    };
+    read(&mut pass, &mut recorder).await;
+    assert_eq!(
+        probed_in_order(&hosts),
+        vec![names(&["a", "b", "c", "d", "e", "f"])]
+    );
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+    assert_eq!(hosts.archived(), names(&["b", "c"]));
+    recorder.offered.clear();
+    read(&mut pass, &mut recorder).await;
+    assert_eq!(probed_in_order(&hosts), vec![names(&["a", "d", "e", "f"])]);
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+    // Its readers are still offered an archived Agent, which reads as a Host
+    // that did not answer, as it did before the archive.
+    recorder.offered.sort();
+    assert_eq!(recorder.offered, names(&["a", "b", "c", "d", "e", "f"]));
+
+    hosts.resume("b").await;
+    read(&mut pass, &mut recorder).await;
+    assert_eq!(
+        probed_in_order(&hosts),
+        vec![names(&["a", "b", "d", "e", "f"])]
+    );
+    // Nothing else is changed: the archived Agent's runtime reads as before.
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(
+            &hosts.state.store,
+            &AgentIdV1::new("c").unwrap()
+        )
+        .await
+        .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
+    ));
+}
+
+/// The computer in #2175, as fixture Agents: of 809 open native terminal
+/// Agents, 572 have no Host record and 120 a record of a generation that
+/// exited, 70 Hosts are stale and 47 healthy. The first pass probes all of
+/// them in 7 batches; every later one only the 117 whose Host may still
+/// answer, in one. A restarted backend, which starts with no archive, and a
+/// pass a day later each probe all of them once more.
+#[tokio::test]
+async fn archived_agents_leave_the_probe_batches() {
+    let mut hosts = FakeHosts::new().await;
+    let mut results = Vec::new();
+    for (count, status) in [
+        (572, "not_found"),
+        (120, "exited"),
+        (70, "stale_transport"),
+        (47, "healthy"),
+    ] {
+        for index in 0..count {
+            let name = format!("{status}-{index:03}");
+            hosts.add(&name, OTHER).await;
+            let result = match status {
+                "healthy" => healthy(&name, resting(1)),
+                _ => probed(&name, status),
+            };
+            results.push((name, result));
+        }
+    }
+    hosts.answer_each(results);
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    let sizes = |probes: Vec<Vec<String>>| probes.iter().map(Vec::len).collect::<Vec<_>>();
+    let every = vec![128, 128, 128, 128, 128, 128, 41];
+    let mut passes = async |hosts: &FakeHosts, expected: &[Vec<usize>]| {
+        for expected in expected {
+            pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+                .await
+                .unwrap();
+            assert_eq!(&sizes(hosts.probes()), expected);
+            assert_eq!(recorder.last().1.len(), 47);
+        }
+    };
+    passes(&hosts, &[every.clone(), vec![117], vec![117]]).await;
+    assert_eq!(hosts.archived().len(), 692);
+
+    // A restart: the backend starts with no archive.
+    hosts.state.host_absences = HostAbsences::default();
+    passes(&hosts, &[every.clone(), vec![117]]).await;
+
+    // A day later the pass reads every archived Host once more.
+    hosts.state.host_absences.pass(absences::HOLDS);
+    passes(&hosts, &[every, vec![117]]).await;
+}
+
+/// A Host that answers `stale_transport` may still come back (a slow or
+/// capped Host reads so too), so however often the pass reads it, it records
+/// no absence and probes it again.
+#[tokio::test]
+async fn a_stale_transport_host_writes_no_absence() {
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.answer("a", probed("a", "stale_transport"));
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    for _ in 0..3 {
+        pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+            .await
+            .unwrap();
+        assert_eq!(hosts.probes(), vec![names(&["a"])]);
+        assert_eq!(recorder.last(), (true, Vec::new()));
+    }
+    assert_eq!(hosts.archived(), Vec::<String>::new());
+}
+
+/// The idle scan runs no `session show` for an archived Agent: the Host pass
+/// read its exact Host gone. A managed rehost may still have left a successor
+/// to publish, which it looks for in the rehost journal, as it does for a
+/// Host it reads gone itself.
+#[tokio::test]
+async fn the_idle_scan_shows_no_archived_session_but_looks_for_its_successor() {
+    use crate::agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    use hmux_client::recovery_journal::{
+        PreparedRecoveryIdentity, RecoveryReservationState, reserve_prepared,
+    };
+    use hmux_client::{MANAGED_REHOST_RECOVERY_ACTION, MANAGED_REHOST_RECOVERY_ID_PREFIX};
+
+    let hosts = FakeHosts::new().await;
+    let agent_id = hosts.add("a", OTHER).await;
+    let authority = hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    hosts.state.host_absences.record(&authority);
+    let idle = || hibernate_if_host_idle(&hosts.state, &agent_id, 1, Duration::from_secs(60));
+    assert_eq!(idle().await, Err("runtime_idle_host_gone".to_owned()));
+    assert_eq!(hosts.calls(), 0);
+
+    let operation = "recovery4_0123456789abcdef_0000000000000000000000000000000000000000000000000000000000000000";
+    let RecoveryReservationState::Pending(_) = reserve_prepared(
+        &hosts.state.hmux_identity.discovery_root,
+        PreparedRecoveryIdentity {
+            recovery_id: format!("{MANAGED_REHOST_RECOVERY_ID_PREFIX}{operation}"),
+            source_session_id: "a-session".into(),
+            source_workspace_id: "a-workspace".into(),
+            action: MANAGED_REHOST_RECOVERY_ACTION,
+            legacy_request_fingerprint: None,
+        },
+        Some(
+            json!({
+                "request": {
+                    "schema": "managed-session-replacement-v5",
+                    "operationId": operation,
+                    "confirmed": true,
+                },
+                "conversationId": "00000000-0000-4000-8000-000000000000",
+                "launchReference": "fixture-launch",
+            })
+            .to_string(),
+        ),
+    )
+    .unwrap() else {
+        panic!("a fresh rehost fixture must be pending")
+    };
+    let pending = idle().await.unwrap_err();
+    assert!(pending.contains("rehost"), "{pending}");
+    assert_eq!(hosts.calls(), 0);
+}
+
+/// A healthy reading proves an absence wrong, as when a backend read the
+/// wrong discovery root: a nudged read of the archived Agent's session, which
+/// lists nothing, drops the absence, and the next pass lists the Agent again.
+#[tokio::test]
+async fn a_healthy_reading_drops_an_absence() {
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.answer("a", probed("a", "not_found"));
+    let mut recorder = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(hosts.archived(), names(&["a"]));
+
+    hosts.show("a", resting(1));
+    nudges.nudge("a-session");
+    pass.read_nudged(
+        &hosts.state,
+        &mut [&mut recorder as &mut dyn HostReader],
+        &nudges,
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(hosts.archived(), Vec::<String>::new());
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(recorder.last(), (true, names(&["a"])));
 }

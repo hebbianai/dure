@@ -53,7 +53,9 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 						type="button"
 						variant="link"
 						size="xs"
-						className="h-auto whitespace-normal p-0 align-baseline"
+						// The text's own size: a link reads as part of its sentence,
+						// and a long address wraps inside its column like the text.
+						className="h-auto max-w-full whitespace-normal p-0 text-left align-baseline text-[length:inherit] [overflow-wrap:anywhere]"
 						onClick={() => onOpenExternal(href)}
 					>
 						{children}

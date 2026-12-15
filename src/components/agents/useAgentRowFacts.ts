@@ -5,29 +5,35 @@
 // locations are read once per list.
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { agentIndexOf, useIndexedAgent } from "@/components/agents/useAgentIndex";
+import {
+	agentIndexOf,
+	useIndexedAgent,
+} from "@/components/agents/useAgentIndex";
 import {
 	useAgentManagedSummary,
 	useAgentRelations,
 } from "@/components/agents/useAgentRelations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
 import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
-import { hostWaitOf } from "@/lib/agents/inputReason";
 import {
 	conversationPresentationRevision,
 	conversationPrompt,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
+import { hostWaitOf } from "@/lib/agents/inputReason";
 import { programStatusNotice } from "@/lib/agents/programStatus";
 import { programStatusAppLabel } from "@/lib/agents/providerCatalog";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
+import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import { agentRowPrompt } from "@/lib/spaces/unopenedAgentPresentation";
-import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useStore } from "@/store";
 
 /** What the list knows about the row's place in it. */
@@ -73,11 +79,10 @@ export function useAgentProjectName(
 	agentId: string | undefined,
 ): string | undefined {
 	const projectId = useIndexedAgent(agentId ?? "")?.projectId;
-	return useStore(
-		(state) =>
-			projectId === undefined
-				? undefined
-				: state.projects.find((project) => project.id === projectId)?.name,
+	return useStore((state) =>
+		projectId === undefined
+			? undefined
+			: state.projects.find((project) => project.id === projectId)?.name,
 	);
 }
 
@@ -91,16 +96,56 @@ export function useAgentAccountName(
 	);
 }
 
+/** Where `agentId` runs, in words, when that is a remote backend other than
+ * the one the agent it is listed under runs on: "on build-box", and that
+ * backend can't be reached while its status says so (#1799). A row that runs
+ * where its manager runs says nothing of it. */
+function useRunsElsewhere(
+	agentId: string,
+	below: string | undefined,
+): string | undefined {
+	const elsewhere = useStore((state) => {
+		if (below === undefined) return undefined;
+		const index = agentIndexOf(state.agents);
+		const agent = index.get(agentId);
+		const manager = index.get(below);
+		const runsOn = agent && agentManagerBackendProfileId(agent);
+		// A manager no backend runs runs on this computer, as its sessions do.
+		const managerRunsOn =
+			(manager && agentManagerBackendProfileId(manager)) ?? "local";
+		return manager && runsOn && runsOn !== "local" && runsOn !== managerRunsOn
+			? runsOn
+			: undefined;
+	});
+	const unreachable = useBackendCompatibilityStore((state) =>
+		state.backends.some(
+			(backend) =>
+				backend.profileId === elsewhere && backend.kind === "unreachable",
+		),
+	);
+	if (elsewhere === undefined) return undefined;
+	return unreachable
+		? t("agents.row.runsOnUnreachable", { location: elsewhere })
+		: t("agents.row.runsOn", { location: elsewhere });
+}
+
 export function useAgentRowFacts(
 	agentId: string,
 	{ below, ...placement }: AgentRowPlacement,
 ): AgentRowFacts | undefined {
 	const agent = useIndexedAgent(agentId);
 	const sessionId = agent?.sessionId ?? "";
-	const runtime = useStore((state) => state.sessionAgentRuntimeState[sessionId]);
+	const runtime = useStore(
+		(state) => state.sessionAgentRuntimeState[sessionId],
+	);
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
-	const continuesAtMs = useAgentAttention((state) => state.recoveryWaits[agentId]);
+	const continuesAtMs = useAgentAttention(
+		(state) => state.recoveryWaits[agentId],
+	);
 	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
+	const limitResetsAtMs = useAgentAttention(
+		(state) => state.recoveryLimits[agentId],
+	);
 	const heldAccount = useAgentAccountName(agent);
 	const switchingAccount = useAgentAttention(
 		(state) => state.switchingAccount[agentId],
@@ -127,6 +172,7 @@ export function useAgentRowFacts(
 		[managerTitles],
 	);
 	const managed = useAgentManagedSummary(agentId);
+	const location = useRunsElsewhere(agentId, below);
 	const prompt = useMemo(
 		() =>
 			agent
@@ -165,6 +211,7 @@ export function useAgentRowFacts(
 		agentId: agent.id,
 		title,
 		...(projectName ? { projectName } : {}),
+		...(location ? { location } : {}),
 		...(path.length > 0 ? { path } : {}),
 		...(managed ? { managed } : {}),
 		...(programNotice ? { programNotice } : {}),
@@ -183,5 +230,6 @@ export function useAgentRowFacts(
 		...(heldReason ? { heldReason } : {}),
 		...(heldAccount ? { heldAccount } : {}),
 		...(switchingAccount ? { switchingAccount } : {}),
+		...(limitResetsAtMs === undefined ? {} : { limitResetsAtMs }),
 	};
 }

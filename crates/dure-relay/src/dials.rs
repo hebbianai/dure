@@ -1,6 +1,6 @@
 //! The clients the relay has announced to their hub, until the hub answers.
 
-use dure_hub_protocol::relay::{RelayHello, encode_nonce};
+use dure_hub_protocol::relay::{RelayHello, RelayUnavailable, encode_nonce};
 use ring::rand::{SecureRandom as _, SystemRandom};
 use std::collections::HashMap;
 use std::net::TcpStream;
@@ -17,13 +17,9 @@ const CONNECTION_ID_BYTES: usize = 16;
 // The protocol promises at least 128 bits (`dure_hub_protocol::relay`).
 const _: () = assert!(CONNECTION_ID_BYTES * 8 >= 128);
 
-/// What a hub answers about a client it was told of.
-pub(crate) enum HubAnswer {
-    /// The hub's data connection, to be joined with the client.
-    Accepts(TcpStream),
-    /// The hub won't serve this client now.
-    Declines,
-}
+/// How a client's dial ends: with its hub's data connection, to be joined with
+/// the client, or with the reason the relay turns the client away.
+pub(crate) type Outcome = Result<TcpStream, RelayUnavailable>;
 
 /// Every announced client that waits for its hub, by `connection_id`.
 ///
@@ -39,7 +35,10 @@ pub(crate) struct Dials {
 struct Waiting {
     /// The server the client was announced on.
     server_id: String,
-    answer: Sender<HubAnswer>,
+    /// The registration of that server the client was announced on, by its
+    /// generation (`LiveHub::generation`).
+    generation: usize,
+    outcome: Sender<Outcome>,
 }
 
 /// One client's dial, from before its hub is called until the client stops
@@ -47,26 +46,27 @@ struct Waiting {
 pub(crate) struct Dial<'a> {
     dials: &'a Dials,
     connection_id: String,
-    answer: Receiver<HubAnswer>,
+    outcome: Receiver<Outcome>,
 }
 
 impl Dials {
-    /// A new dial for a client of `server_id`, or `None` when the system has
-    /// no random bytes to name it.
-    pub(crate) fn open(&self, server_id: &str) -> Option<Dial<'_>> {
+    /// A new dial for a client of `server_id`, announced on its registration
+    /// `generation`, or `None` when the system has no random bytes to name it.
+    pub(crate) fn open(&self, server_id: &str, generation: usize) -> Option<Dial<'_>> {
         let connection_id = fresh_id()?;
-        let (sender, answer) = channel();
+        let (sender, outcome) = channel();
         self.lock().insert(
             connection_id.clone(),
             Waiting {
                 server_id: server_id.to_string(),
-                answer: sender,
+                generation,
+                outcome: sender,
             },
         );
         Some(Dial {
             dials: self,
             connection_id,
-            answer,
+            outcome,
         })
     }
 
@@ -76,10 +76,11 @@ impl Dials {
     /// that takes another server's client gets nothing past the client's
     /// pinned TLS.
     pub(crate) fn accept(&self, hello: &RelayHello, data: TcpStream) {
-        self.answer(hello, |_| true, HubAnswer::Accepts(data));
+        self.answer(hello, |_| true, Ok(data));
     }
 
-    /// A hub won't serve the client it names.
+    /// A hub won't serve the client it names, which hears that its server is
+    /// busy.
     ///
     /// Holding the `connection_id` is the right to decline, as it is the right
     /// to accept. The decline names its own `server_id`, and nothing checks
@@ -90,15 +91,34 @@ impl Dials {
         self.answer(
             hello,
             |waiting| waiting.server_id == hello.server_id,
-            HubAnswer::Declines,
+            Err(RelayUnavailable::Busy),
         );
+    }
+
+    /// The hub of `server_id` is gone: its registration `generation` ended, and
+    /// no other registration took its place. Each client announced on it, or on
+    /// a registration it replaced, hears that its computer is offline, as the
+    /// next client does, and doesn't wait out the time a hub has to answer.
+    ///
+    /// A server's generations go up in the order it registered, so the ones
+    /// below `generation` are the registrations it replaced, and one made since
+    /// is above it and keeps its clients.
+    pub(crate) fn hub_left(&self, server_id: &str, generation: usize) {
+        // A send never blocks, so it can happen under the lock.
+        self.lock().retain(|_, waiting| {
+            let left = waiting.server_id == server_id && waiting.generation <= generation;
+            if left {
+                let _ = waiting.outcome.send(Err(RelayUnavailable::Offline));
+            }
+            !left
+        });
     }
 
     fn answer(
         &self,
         hello: &RelayHello,
         from_its_hub: impl FnOnce(&Waiting) -> bool,
-        answer: HubAnswer,
+        outcome: Outcome,
     ) {
         let Some(connection_id) = hello.connection_id.as_deref() else {
             return;
@@ -113,12 +133,12 @@ impl Dials {
         // A client that stopped waiting in between drops the answer, and with
         // it the hub's socket.
         if let Some(dial) = taken {
-            let _ = dial.answer.send(answer);
+            let _ = dial.outcome.send(outcome);
         }
     }
 
-    /// Every change is one insert or one remove, so the map is whole even if
-    /// a holder panicked.
+    /// Every change inserts or removes whole entries, so the map is whole even
+    /// if a holder panicked.
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Waiting>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -130,10 +150,12 @@ impl Dial<'_> {
         &self.connection_id
     }
 
-    /// The hub's answer, or `None` when it gave none within `timeout`. The dial
-    /// is over then: a later answer finds nothing.
-    pub(crate) fn wait(self, timeout: Duration) -> Option<HubAnswer> {
-        self.answer.recv_timeout(timeout).ok()
+    /// How the dial ended, or [`RelayUnavailable::Timeout`] when nothing ended
+    /// it within `timeout`. The dial is over then: a later answer finds nothing.
+    pub(crate) fn wait(self, timeout: Duration) -> Outcome {
+        self.outcome
+            .recv_timeout(timeout)
+            .unwrap_or(Err(RelayUnavailable::Timeout))
     }
 }
 
@@ -166,7 +188,7 @@ mod tests {
     #[test]
     fn a_decline_that_names_another_server_does_not_use_up_the_dial() {
         let dials = Dials::default();
-        let dial = dials.open("server").expect("a dial");
+        let dial = dials.open("server", 0).expect("a dial");
         let connection_id = dial.connection_id().to_string();
 
         dials.decline(&declining("another server", &connection_id));
@@ -174,18 +196,49 @@ mod tests {
 
         assert!(matches!(
             dial.wait(Duration::ZERO),
-            Some(HubAnswer::Declines)
+            Err(RelayUnavailable::Busy)
         ));
     }
 
     #[test]
     fn a_decline_from_another_server_leaves_the_client_waiting() {
         let dials = Dials::default();
-        let dial = dials.open("server").expect("a dial");
+        let dial = dials.open("server", 0).expect("a dial");
 
         dials.decline(&declining("another server", dial.connection_id()));
 
-        assert!(dial.wait(Duration::ZERO).is_none());
+        assert!(matches!(
+            dial.wait(Duration::ZERO),
+            Err(RelayUnavailable::Timeout)
+        ));
+    }
+
+    /// A hub that left turns away the clients announced on its registration and
+    /// on the ones it replaced. A registration made since keeps its clients
+    /// waiting, and so does another server.
+    #[test]
+    fn a_hub_that_left_turns_away_only_the_clients_announced_on_it() {
+        let dials = Dials::default();
+        let replaced = dials.open("server", 1).expect("a dial");
+        let left = dials.open("server", 2).expect("a dial");
+        let since = dials.open("server", 3).expect("a dial");
+        let another = dials.open("another server", 1).expect("a dial");
+
+        dials.hub_left("server", 2);
+
+        for turned_away in [replaced, left] {
+            assert!(matches!(
+                turned_away.wait(Duration::ZERO),
+                Err(RelayUnavailable::Offline)
+            ));
+        }
+        for waiting in [since, another] {
+            assert!(matches!(
+                waiting.wait(Duration::ZERO),
+                Err(RelayUnavailable::Timeout)
+            ));
+        }
+        assert!(dials.lock().is_empty());
     }
 
     /// The relay runs for months, and a client that stopped waiting must not
@@ -193,20 +246,26 @@ mod tests {
     #[test]
     fn a_dial_is_forgotten_when_its_client_stops_waiting() {
         let dials = Dials::default();
-        let answered = dials.open("server").expect("a dial");
+        let answered = dials.open("server", 0).expect("a dial");
         dials.decline(&declining("server", answered.connection_id()));
-        let unanswered = dials.open("server").expect("a dial");
+        let unanswered = dials.open("server", 0).expect("a dial");
 
-        assert!(answered.wait(Duration::ZERO).is_some());
-        assert!(unanswered.wait(Duration::ZERO).is_none());
+        assert!(matches!(
+            answered.wait(Duration::ZERO),
+            Err(RelayUnavailable::Busy)
+        ));
+        assert!(matches!(
+            unanswered.wait(Duration::ZERO),
+            Err(RelayUnavailable::Timeout)
+        ));
         assert!(dials.lock().is_empty());
     }
 
     #[test]
     fn a_dial_is_named_by_128_random_bits() {
         let dials = Dials::default();
-        let first = dials.open("server").expect("a dial");
-        let second = dials.open("server").expect("a dial");
+        let first = dials.open("server", 0).expect("a dial");
+        let second = dials.open("server", 0).expect("a dial");
 
         let named = decode_nonce(first.connection_id()).expect("base64");
         assert_eq!(named.len() * 8, 128);

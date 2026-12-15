@@ -24,23 +24,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dure_app::{
-    AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentInteractionBindingV1,
+    AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1,
     CHILD_RESULT_NOTICE_SCHEMA_VERSION_V1, ChildOutcomeV1, ChildResultNoticeV1,
-    ChildResultPendingNoticeV1, OperationIdV1,
+    ChildResultPendingNoticeV1, OperationIdV1, child_results_notice,
 };
 
 use crate::agent_conversation_api::{
-    AgentConversationApiErrorV1, InputState, refused_steer_requeue_id,
+    AgentConversationApiErrorV1, INTERRUPT_TURN_OPERATION, InputState, ReadForm,
+    refused_steer_requeue_id,
 };
 use crate::agent_inbox::input_intent;
 use crate::{BackendDispatchError, ServiceState, now_ms};
-
-/// How much of a notice the children's sections may take. One child's
-/// section is about a kilobyte; past this, the rest are only named.
-const SECTIONS_BYTES: usize = 64 * 1024;
-/// How many children the notice's first line names.
-const NAMED_CHILDREN: usize = 32;
-const SECTION_BREAK: &str = "\n---\n\n";
 
 /// A change to one child's part in its parent's notice.
 pub(crate) struct NoticeUpdate {
@@ -55,6 +49,7 @@ pub(crate) struct NoticeUpdate {
 pub(crate) struct NoticeOutcome {
     pub(crate) marker: String,
     pub(crate) outcome: ChildOutcomeV1,
+    pub(crate) agent_id: AgentIdV1,
     pub(crate) name: String,
     pub(crate) markdown: String,
     /// The ID the outcome took alone, before notices were merged. An outcome
@@ -70,7 +65,24 @@ pub(crate) async fn update(
     binding: &AgentInteractionBindingV1,
     updates: Vec<NoticeUpdate>,
 ) -> Result<Vec<ChildResultNoticeV1>, BackendDispatchError> {
-    let mut notice = Notice::read(state, binding).await?;
+    pass(state, binding, updates, Steering::AtNextStep).await
+}
+
+/// Whether a pass may give a running turn what it delivers.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Steering {
+    AtNextStep,
+    /// The turn is being stopped: what is delivered waits for the next one.
+    QueueOnly,
+}
+
+async fn pass(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    updates: Vec<NoticeUpdate>,
+    steering: Steering,
+) -> Result<Vec<ChildResultNoticeV1>, BackendDispatchError> {
+    let mut notice = Notice::read(state, binding, steering).await?;
     notice.settle().await?;
     for update in updates {
         notice.apply(update).await?;
@@ -84,10 +96,99 @@ pub(crate) async fn update(
     Ok(notice.parts.into_values().collect())
 }
 
+/// Serves one agent conversation operation for a client, a read in `form`.
+/// Whichever client stopped a turn, what Dure's notices it dropped gave the
+/// parent waits again ([`requeue_dropped`]).
+pub(crate) async fn serve(
+    state: &ServiceState,
+    operation: &str,
+    body: &serde_json::Value,
+    form: ReadForm,
+) -> Option<Result<serde_json::Value, AgentConversationApiErrorV1>> {
+    let result = state
+        .agent_conversations
+        .dispatch_as(operation, body, form)
+        .await?;
+    if operation == INTERRUPT_TURN_OPERATION
+        && let Ok(interrupted) = &result
+    {
+        requeue_dropped(state, interrupted).await;
+    }
+    Some(result)
+}
+
+/// How many times a pass that puts back what a Stop dropped is tried: each
+/// try reads the notice again, after a pass that ran meanwhile or a turn
+/// that took the waiting notice.
+const REQUEUE_TRIES: usize = 3;
+
+/// The person stopped a turn (`interrupt`, its answer), and its provider
+/// dropped the steers it had not read yet. What a notice of Dure's among them
+/// gave the parent waits again, and is queued at once for the next turn: the
+/// stopped one may read as running until its provider reports it ended, and
+/// would drop it again. The turn's own prompt is not sent again: the person
+/// stopped the turn it began. Best effort: the turn is stopped either way,
+/// and what waits again is recorded, so a later pass or a restart queues it
+/// if these tries don't.
+async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json::Value) {
+    let receipt = &interrupt["receipt"];
+    let own = receipt["request"]["clientMessageId"].as_str();
+    let dropped: Vec<_> = receipt["providerReceipt"]["cancelledClientMessageIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str())
+        .filter(|id| Some(*id) != own)
+        .filter_map(|id| AgentClientMessageIdV1::new(id).ok())
+        .collect();
+    let Some(conversation) = receipt["request"]["interactionSessionId"]
+        .as_str()
+        .and_then(|id| dure_app::AgentInteractionSessionIdV1::new(id).ok())
+    else {
+        return;
+    };
+    if dropped.is_empty() {
+        return;
+    }
+    let requeued = async {
+        let waiting = state
+            .store
+            .unhear_child_result_notices(&conversation, &dropped)
+            .await
+            .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?;
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let binding = state
+            .agent_conversations
+            .binding(&conversation)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| BackendDispatchError::from("agent_conversation_not_found"))?;
+        let mut tries = 1;
+        loop {
+            match pass(state, &binding, Vec::new(), Steering::QueueOnly).await {
+                Ok(_) => return Ok(()),
+                Err(_) if tries < REQUEUE_TRIES => tries += 1,
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    if let Err(error) = requeued.await {
+        eprintln!(
+            "Dure conversation {conversation}: a dropped notice was not queued again: {}",
+            error.code
+        );
+    }
+}
+
 /// One parent conversation's notice during a pass.
 struct Notice<'a> {
     state: &'a ServiceState,
     binding: &'a AgentInteractionBindingV1,
+    /// Every child's part as the pass read it, which the notice that waits
+    /// says.
+    read: BTreeMap<OperationIdV1, ChildResultNoticeV1>,
     /// Every child's part as the store has it.
     recorded: BTreeMap<OperationIdV1, ChildResultNoticeV1>,
     /// Every child's part as it is now.
@@ -103,6 +204,7 @@ struct Notice<'a> {
     changed: bool,
     /// The ID a new notice that waits takes in this pass.
     next_id: AgentClientMessageIdV1,
+    steering: Steering,
     now: i64,
 }
 
@@ -110,6 +212,7 @@ impl<'a> Notice<'a> {
     async fn read(
         state: &'a ServiceState,
         binding: &'a AgentInteractionBindingV1,
+        steering: Steering,
     ) -> Result<Self, BackendDispatchError> {
         let recorded: BTreeMap<_, _> = state
             .store
@@ -123,12 +226,14 @@ impl<'a> Notice<'a> {
             state,
             binding,
             parts: recorded.clone(),
+            read: recorded.clone(),
             recorded,
             waiting: None,
             others: Vec::new(),
             fresh: BTreeSet::new(),
             changed: false,
             next_id: new_notice_id()?,
+            steering,
             now: now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
         })
     }
@@ -204,6 +309,7 @@ impl<'a> Notice<'a> {
                 heard: None,
                 heard_turn: None,
                 pending: None,
+                heard_part: None,
                 updated_at_ms: now,
             });
         let replaced = part.pending.take().is_some();
@@ -215,6 +321,7 @@ impl<'a> Notice<'a> {
             marker: outcome.marker,
             outcome: outcome.outcome,
             input_id: holder,
+            agent_id: Some(outcome.agent_id),
             name: outcome.name,
             markdown: outcome.markdown,
         });
@@ -236,46 +343,54 @@ impl<'a> Notice<'a> {
         if !self.changed {
             return Ok(());
         }
-        if self.waiting.is_some() {
+        if self.waiting.is_some() && self.steering == Steering::AtNextStep {
             let fresh = std::mem::take(&mut self.fresh);
             self.steer(&fresh).await?;
         }
-        while let Some(waiting) = self.waiting.take() {
+        if let Some(waiting) = self.waiting.clone() {
             if self.revise(&waiting).await? {
                 return Ok(());
             }
-            // A turn took it, or it was withdrawn, just now: what it said is
-            // heard. Another notice a crash left queued takes the rest in
-            // its place, or a new one does.
-            self.hear_said_by(&waiting);
-            self.waiting = (!self.others.is_empty()).then(|| self.others.remove(0));
+            // A turn took it, or a person withdrew it, just now, and heard
+            // what it held then. The next pass delivers the rest.
+            return Err("child_result_notice_moved_on".into());
         }
         self.send_new().await
     }
 
     /// Steers a notice of these parts into the running turn, if one takes
-    /// it now; they are heard then.
+    /// it now; they are heard then. They are recorded at that notice first,
+    /// so its row is Dure's notice, and a Stop that drops it finds them.
     async fn steer(&mut self, parts: &BTreeSet<OperationIdV1>) -> Result<(), BackendDispatchError> {
-        let entries = self.entries(|operation_id| parts.contains(operation_id));
-        if entries.is_empty() {
+        let Some(text) = self.text(|operation_id| parts.contains(operation_id)) else {
             return Ok(());
-        }
-        let intent = input_intent(
-            self.binding,
-            new_notice_id()?.to_string(),
-            notice_text(&entries),
-        )?;
+        };
+        let intent = input_intent(self.binding, new_notice_id()?.to_string(), text)?;
+        let held_before: Vec<_> = parts
+            .iter()
+            .filter_map(|operation_id| {
+                let pending = self.parts.get_mut(operation_id)?.pending.as_mut()?;
+                let before = pending.input_id.clone();
+                pending.input_id = intent.client_message_id.clone();
+                Some((operation_id.clone(), before))
+            })
+            .collect();
+        self.record().await?;
         let steered = self
             .state
             .agent_conversations
             .steer_input(&intent)
             .await
             .map_err(failed)?;
-        if steered == InputState::Taken {
-            for operation_id in parts {
-                if let Some(part) = self.parts.get_mut(operation_id) {
-                    part.hear_pending();
-                }
+        for (operation_id, before) in held_before {
+            let Some(part) = self.parts.get_mut(&operation_id) else {
+                continue;
+            };
+            if steered == InputState::Taken {
+                part.hear_pending();
+            } else if let Some(pending) = &mut part.pending {
+                // Not taken: it waits in the notice in the queue instead.
+                pending.input_id = before;
             }
         }
         Ok(())
@@ -288,12 +403,11 @@ impl<'a> Notice<'a> {
         &mut self,
         waiting: &AgentClientMessageIdV1,
     ) -> Result<bool, BackendDispatchError> {
-        let entries = self.entries(|_| true);
-        if entries.is_empty() {
+        let Some(text) = self.text(|_| true) else {
             self.others.push(waiting.clone());
             return Ok(true);
-        }
-        let says_it = self.said_by(waiting, &self.recorded) == self.said_by(waiting, &self.parts)
+        };
+        let says_it = self.said_by(waiting, &self.read) == self.said_by(waiting, &self.parts)
             && self.parts.values().all(|part| {
                 part.pending
                     .as_ref()
@@ -303,11 +417,7 @@ impl<'a> Notice<'a> {
             let revised = self
                 .state
                 .agent_conversations
-                .revise_queued(
-                    &self.binding.interaction_session_id,
-                    waiting,
-                    &notice_text(&entries),
-                )
+                .revise_queued(&self.binding.interaction_session_id, waiting, &text)
                 .await
                 .map_err(failed)?;
             if revised != InputState::Queued {
@@ -315,28 +425,26 @@ impl<'a> Notice<'a> {
             }
         }
         self.hold(waiting);
-        self.waiting = Some(waiting.clone());
         Ok(true)
     }
 
     /// Delivers every waiting part as a new notice: into a running turn that
     /// takes it, or into the queue.
     async fn send_new(&mut self) -> Result<(), BackendDispatchError> {
-        let entries = self.entries(|_| true);
-        if entries.is_empty() {
+        let Some(text) = self.text(|_| true) else {
             return Ok(());
-        }
-        let intent = input_intent(
-            self.binding,
-            self.next_id.to_string(),
-            notice_text(&entries),
-        )?;
-        // Recorded first, so a crash before it reaches the conversation
-        // leaves it to be delivered again under the same ID.
+        };
+        let intent = input_intent(self.binding, self.next_id.to_string(), text)?;
+        // Recorded first, so its row is Dure's notice, and a crash before it
+        // reaches the conversation leaves it to be delivered again under the
+        // same ID.
         self.hold(&intent.client_message_id);
         self.record().await?;
         let api = &self.state.agent_conversations;
-        let steered = api.steer_input(&intent).await.map_err(failed)?;
+        let steered = match self.steering {
+            Steering::AtNextStep => api.steer_input(&intent).await.map_err(failed)?,
+            Steering::QueueOnly => InputState::Undelivered,
+        };
         let held = api
             .queue_unsteered(&intent, steered)
             .await
@@ -355,19 +463,6 @@ impl<'a> Notice<'a> {
     fn hear(&mut self, notice: &AgentClientMessageIdV1) {
         for part in self.parts.values_mut() {
             if part.pending.as_ref().map(|pending| &pending.input_id) == Some(notice) {
-                part.hear_pending();
-            }
-        }
-    }
-
-    /// Every part that still says what the store recorded in this notice is
-    /// heard: the notice said it.
-    fn hear_said_by(&mut self, notice: &AgentClientMessageIdV1) {
-        let said = self.said_by(notice, &self.recorded);
-        for part in self.parts.values_mut() {
-            if part.pending.as_ref().is_some_and(|pending| {
-                said.contains(&(part.operation_id.clone(), pending.marker.clone()))
-            }) {
                 part.hear_pending();
             }
         }
@@ -414,21 +509,24 @@ impl<'a> Notice<'a> {
     }
 
     /// Records the parts that changed since they were read or last recorded,
-    /// all at once.
+    /// all at once, while each is still as it was read: a turn that took the
+    /// queued notice since, or a person who withdrew it, heard what it held,
+    /// and this pass is read again next time.
     async fn record(&mut self) -> Result<(), BackendDispatchError> {
-        let mut changed = Vec::new();
+        let mut changes = Vec::new();
         for part in self.parts.values_mut() {
-            if self.recorded.get(&part.operation_id) != Some(part) {
+            let read = self.recorded.get(&part.operation_id);
+            if read != Some(part) {
                 part.updated_at_ms = self.now;
-                changed.push(part.clone());
+                changes.push((read.cloned(), part.clone()));
             }
         }
-        if changed.is_empty() {
+        if changes.is_empty() {
             return Ok(());
         }
         self.state
             .store
-            .put_child_result_notices(&changed)
+            .replace_child_result_notices(&changes)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?;
         self.recorded = self.parts.clone();
@@ -445,6 +543,8 @@ impl<'a> Notice<'a> {
                 schema_version: 1,
                 interaction_session_id: self.binding.interaction_session_id.clone(),
                 client_message_id: notice.clone(),
+                // Only once no part waits in it any more.
+                notice_revision: None,
             })
             .await;
         match withdrawn {
@@ -475,20 +575,15 @@ impl<'a> Notice<'a> {
         Ok(self.input_state(&id).await? != InputState::Undelivered)
     }
 
-    /// The waiting parts of the children `include` names, in the order the
-    /// notice lists them.
-    fn entries(
-        &self,
-        include: impl Fn(&OperationIdV1) -> bool,
-    ) -> Vec<&ChildResultPendingNoticeV1> {
-        let mut entries: Vec<_> = self
+    /// What a notice of the waiting parts of the children `include` names
+    /// says, or `None` when none of them waits.
+    fn text(&self, include: impl Fn(&OperationIdV1) -> bool) -> Option<String> {
+        let parts: Vec<_> = self
             .parts
             .values()
             .filter(|part| include(&part.operation_id))
-            .filter_map(|part| part.pending.as_ref())
             .collect();
-        entries.sort_by(|left, right| left.name.cmp(&right.name));
-        entries
+        child_results_notice(&parts).map(|(_, text)| text)
     }
 }
 
@@ -512,110 +607,9 @@ fn new_notice_id() -> Result<AgentClientMessageIdV1, BackendDispatchError> {
         .map_err(|_| BackendDispatchError::from("child_result_notice_invalid"))
 }
 
-/// What one notice says. A notice about one child says what that child's own
-/// Message says. A notice about several first names them by what became of
-/// each, then gives each one's section, as many as fit.
-fn notice_text(entries: &[&ChildResultPendingNoticeV1]) -> String {
-    if let [only] = entries {
-        return only.markdown.clone();
-    }
-    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
-    for entry in entries.iter().take(NAMED_CHILDREN) {
-        let phrase = entry.outcome.phrase();
-        match groups.iter_mut().find(|(group, _)| *group == phrase) {
-            Some((_, names)) => names.push(&entry.name),
-            None => groups.push((phrase, vec![&entry.name])),
-        }
-    }
-    let mut line: Vec<String> = groups
-        .iter()
-        .map(|(phrase, names)| format!("{} {phrase}", names.join(", ")))
-        .collect();
-    if entries.len() > NAMED_CHILDREN {
-        line.push(format!("{} more", entries.len() - NAMED_CHILDREN));
-    }
-    let mut text = format!("{} runs need a look: {}\n", entries.len(), line.join(" · "));
-    let mut left_out = 0;
-    for entry in entries {
-        if text.len() + SECTION_BREAK.len() + entry.markdown.len() > SECTIONS_BYTES {
-            left_out += 1;
-            continue;
-        }
-        text.push_str(SECTION_BREAK);
-        text.push_str(&entry.markdown);
-    }
-    if left_out > 0 {
-        text.push_str(SECTION_BREAK);
-        text.push_str(&format!(
-            "{left_out} more are left out for length. `dure wait --children any` says where each child stands.\n"
-        ));
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn entry(name: &str, outcome: ChildOutcomeV1) -> ChildResultPendingNoticeV1 {
-        ChildResultPendingNoticeV1 {
-            marker: format!("marker-{name}"),
-            outcome,
-            input_id: AgentClientMessageIdV1::new("unused").unwrap(),
-            name: name.into(),
-            markdown: format!("Your child Run **{name}** {}.\n", outcome.phrase()),
-        }
-    }
-
-    fn text(entries: &[ChildResultPendingNoticeV1]) -> String {
-        notice_text(&entries.iter().collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn a_notice_about_one_child_says_what_its_own_message_says() {
-        let only = entry("work-5", ChildOutcomeV1::TurnCompleted);
-        assert_eq!(
-            text(std::slice::from_ref(&only)),
-            "Your child Run **work-5** finished a turn.\n"
-        );
-    }
-
-    #[test]
-    fn a_notice_about_several_children_names_them_by_what_became_of_each_first() {
-        let entries = [
-            entry("work-5", ChildOutcomeV1::TurnCompleted),
-            entry("work-6", ChildOutcomeV1::TurnCompleted),
-            entry("work-7", ChildOutcomeV1::InputRequired),
-        ];
-        assert_eq!(
-            text(&entries),
-            "3 runs need a look: work-5, work-6 finished a turn · work-7 needs input\n\
-             \n---\n\nYour child Run **work-5** finished a turn.\n\
-             \n---\n\nYour child Run **work-6** finished a turn.\n\
-             \n---\n\nYour child Run **work-7** needs input.\n"
-        );
-    }
-
-    #[test]
-    fn a_long_notice_names_every_child_and_leaves_sections_out_past_its_budget() {
-        let mut entries: Vec<_> = (0..40)
-            .map(|index| entry(&format!("work-{index:02}"), ChildOutcomeV1::TurnCompleted))
-            .collect();
-        for entry in &mut entries {
-            entry.markdown = format!("{}\n", "x".repeat(4 * 1024));
-        }
-        let text = text(&entries);
-        let first = text.lines().next().unwrap();
-        assert!(first.starts_with("40 runs need a look: work-00, work-01"));
-        assert!(first.ends_with("work-31 finished a turn · 8 more"));
-        assert!(text.len() <= SECTIONS_BYTES + 512);
-        let shown = text.matches(SECTION_BREAK).count() - 1;
-        assert!(shown > 10 && shown < 40, "{shown}");
-        assert!(text.ends_with(&format!(
-            "{} more are left out for length. `dure wait --children any` says where each child stands.\n",
-            40 - shown
-        )));
-    }
 
     #[test]
     fn every_notice_takes_an_id_of_its_own() {

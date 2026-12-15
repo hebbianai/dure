@@ -107,6 +107,8 @@ await receipt("done");
 
 const picked = (facts) => facts.rows.filter((row) => row.picked).map((row) => row.key);
 const row = (facts, key) => facts.rows.find((entry) => entry.key === key);
+// A row at its group's top level; under an open lead a row stands a level in.
+const atTopLevel = (facts, key) => facts.rows.some((entry) => entry.key === key && entry.level === 0);
 const failures = [];
 for (const theme of ["light", "dark"]) {
   const at = (scene) => results[`${scene}-${theme}`];
@@ -173,7 +175,7 @@ for (const theme of ["light", "dark"]) {
     assert.deepEqual(facts.picks, []);
     for (const key of BATCH) {
       assert.deepEqual(facts.managerChoices[key], { agentId: LEAD }, key);
-      assert.equal(row(facts, key), undefined, `${key} left the top level`);
+      assert.ok(!atTopLevel(facts, key), `${key} left the top level`);
     }
     assert.equal(row(facts, LEAD)?.managed, true, "the lead manages the batch");
   });
@@ -192,8 +194,8 @@ try {
   assert.deepEqual(facts.managerChoices[BATCH[10]], { topLevel: true });
   for (const key of [BATCH[4], BATCH[5]]) assert.deepEqual(facts.managerChoices[key], { agentId: IOS_LEAD }, key);
   assert.equal(facts.managerChoices[LEAD], undefined, "the refused move changed nothing");
-  assert.ok(row(facts, BATCH[10]), "corpus is back at the top level");
-  for (const key of [BATCH[4], BATCH[5]]) assert.equal(row(facts, key), undefined, `${key} left the top level`);
+  assert.ok(atTopLevel(facts, BATCH[10]), "corpus is back at the top level");
+  for (const key of [BATCH[4], BATCH[5]]) assert.ok(!atTopLevel(facts, key), `${key} left the top level`);
 } catch (error) {
   failures.push(`cli: ${error.message}`);
 }

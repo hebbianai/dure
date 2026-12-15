@@ -229,6 +229,41 @@ describe("recovery waits", () => {
 		).toMatchObject({ kept: { a: true, b: true } });
 	});
 
+	it("says when a limit nothing continues resets, only from the Agent's own backend", () => {
+		const state = {
+			agents: [terminal("a"), terminal("b", "team")],
+			projects: [project],
+		};
+		const limit = (agentId: string, resetsAtMs: number) => ({
+			agentId,
+			terminalEpoch: `terminal-${agentId}`,
+			attentionId: "attention-1",
+			resetsAtMs,
+		});
+		expect(
+			mergeRecoveryWaits(
+				state,
+				new Map([
+					[
+						"local",
+						report(
+							// Another backend's limit never speaks for its Agent.
+							{ ...lists([]), limitsReached: [limit("a", 50), limit("b", 60)] },
+							["a"],
+						),
+					],
+					// A backend that predates the list reports none.
+					["team", report(lists([]), ["b"])],
+				]),
+			),
+		).toEqual({
+			waits: {},
+			signedOutSwitches: {},
+			unknown: {},
+			limitsReached: { a: 50 },
+		});
+	});
+
 	it("knows nothing yet for an Agent its backend has not answered for", () => {
 		const state = {
 			agents: [terminal("a"), terminal("b"), chat("c", "team")],

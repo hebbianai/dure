@@ -75,6 +75,7 @@ describe("Spaces runtime record projections", () => {
 			acks: { agent: 2 },
 			recoveryWaits: {},
 			recoveryHeld: {},
+			recoveryLimits: {},
 			switchingAccount: {},
 		};
 		const result = select(state);
@@ -91,6 +92,7 @@ describe("Spaces runtime record projections", () => {
 			acks: {},
 			recoveryWaits: {},
 			recoveryHeld: {},
+			recoveryLimits: {},
 			switchingAccount: {},
 		};
 		expect(select(empty)).toEqual(empty);
@@ -103,6 +105,10 @@ describe("Spaces runtime record projections", () => {
 			select({ ...state, recoveryHeld: { agent: "other_organization" as const } })
 				.recoveryHeld,
 		).toEqual({ agent: "other_organization" });
+		// So does when the group whose limit stopped it runs again.
+		expect(
+			select({ ...state, recoveryLimits: { agent: 9_000 } }).recoveryLimits,
+		).toEqual({ agent: 9_000 });
 		// So does a sign-out the watcher reads as recovery switching account.
 		expect(
 			select({ ...state, switchingAccount: { agent: true } }).switchingAccount,

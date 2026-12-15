@@ -389,20 +389,11 @@ pub use conversation_summary::{
     AgentConversationSummaryV1,
 };
 
-/// The provider evidence kind a runtime records in a failed turn, before its
-/// failure, with `{"error": <provider error class> | null, "status": <HTTP
-/// status> | null}`: the provider's own class for the failure and the HTTP
-/// status of the request that failed, plus `"requiredRuntimeVersion"` when
-/// the provider refused the model for the runtime Dure pinned, naming the
-/// version it needs. The provider's words follow as the
-/// turn's [`AGENT_PROVIDER_ERROR_CODE_V1`] error row, which every reader
-/// shows as is; a reader that knows this kind leads with its own sentence for
-/// the cause and shows those words beneath it.
-pub const AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1: &str = "turn_failure_cause";
-
-/// The error row code for what the provider itself said about a failure, in
-/// its own words.
-pub const AGENT_PROVIDER_ERROR_CODE_V1: &str = "provider_assistant_error";
+mod turn_failure_cause;
+pub use turn_failure_cause::{
+    AGENT_PROVIDER_ERROR_CODE_V1, AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1,
+    AgentTurnFailureCauseV1,
+};
 
 /// Why a turn ended in `TurnFailed`. Every provider bridge writes it as the
 /// lifecycle `detail` token, so every consumer parses one closed vocabulary
@@ -500,6 +491,13 @@ pub enum AgentTimelineItemBodyV1 {
     },
     Message {
         role: AgentTimelineMessageRoleV1,
+        markdown: String,
+    },
+    /// Dure's own notice, which the agent read as input
+    /// ([`crate::AgentNoticeV1`]). Readers of `agent_conversation.read.v7`
+    /// see it as the user message it was before.
+    Notice {
+        notice: crate::AgentNoticeV1,
         markdown: String,
     },
     GoalContinuation {
@@ -618,6 +616,30 @@ impl AgentTimelineItemBodyV1 {
         )
     }
 
+    /// Whether the row is input the agent was given in a turn: the person's
+    /// message, or Dure's notice.
+    pub fn is_turn_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                ..
+            } | Self::Notice { .. }
+        )
+    }
+
+    /// The row as `agent_conversation.read.v7` shows it: a notice is the user
+    /// message it was before notices were typed.
+    pub fn into_v7(self) -> Self {
+        match self {
+            Self::Notice { markdown, .. } => Self::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                markdown,
+            },
+            body => body,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         match self {
             Self::Lifecycle { detail, .. } => {
@@ -626,6 +648,10 @@ impl AgentTimelineItemBodyV1 {
                 }
             }
             Self::Message { markdown, .. } => bounded_text("message.markdown", markdown)?,
+            Self::Notice { notice, markdown } => {
+                notice.validate()?;
+                bounded_text("notice.markdown", markdown)?;
+            }
             Self::QueuedInput { .. } => {}
             Self::GoalContinuation {
                 objective,
@@ -749,6 +775,12 @@ impl AgentTimelineItemBodyV1 {
             Self::Message { role, markdown } => {
                 Box::new(clipped_texts(markdown).map(|markdown| Self::Message {
                     role: role.clone(),
+                    markdown,
+                }))
+            }
+            Self::Notice { notice, markdown } => {
+                Box::new(clipped_texts(markdown).map(|markdown| Self::Notice {
+                    notice: notice.clone(),
                     markdown,
                 }))
             }
@@ -1499,6 +1531,28 @@ pub enum AgentTimelineReadV1 {
         binding: Box<AgentInteractionBindingV1>,
         reason: String,
     },
+}
+
+impl AgentTimelineReadV1 {
+    /// The read as `agent_conversation.read.v7` and `subscribe.v7` answer it:
+    /// a notice is a user message, and a waiting notice is queued input
+    /// without its mark, exactly as before notices were typed.
+    pub fn into_v7(self) -> Self {
+        match self {
+            Self::Page { mut page } => {
+                page.rows = std::mem::take(&mut page.rows)
+                    .into_iter()
+                    .map(|mut row| {
+                        row.item.body = row.item.body.into_v7();
+                        row
+                    })
+                    .collect();
+                page.queued_inputs = page.queued_inputs.into_v7();
+                Self::Page { page }
+            }
+            reset => reset,
+        }
+    }
 }
 
 pub trait AgentTimelineStore: Send + Sync {

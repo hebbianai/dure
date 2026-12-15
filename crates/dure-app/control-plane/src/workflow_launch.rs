@@ -20,11 +20,11 @@ use dure_app::{
     WorkflowSessionLaunchFutureV1, WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
 };
 use hmux_client::{
-    LocalSessionCatalog, LocalSessionObserver, ManagedCreateAdvanceResolution,
-    ManagedCreateFailureDisposition, ManagedSessionCreator, ObserverAttachOptions, ObserverEvent,
-    PresentationCheckpointPredecessor, ProviderConversationIdentitySeed, ProviderStateEnvironment,
-    SessionClass, SessionDescriptor, SessionFence, SessionLifecycle, SessionSelector,
-    TerminalSurfaceAttachment,
+    FreshAgentPromptDelivery, LocalSessionCatalog, LocalSessionObserver,
+    ManagedCreateAdvanceResolution, ManagedCreateFailureDisposition, ManagedSessionCreator,
+    ObserverAttachOptions, ObserverEvent, PresentationCheckpointPredecessor,
+    ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionClass, SessionDescriptor,
+    SessionFence, SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
 };
 
 #[cfg(test)]
@@ -89,8 +89,8 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
 pub(crate) type StartupGateReportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
-/// What the Host's agent state says about a prompt the launch command handed
-/// the provider.
+/// What the Host's agent state says about the provider's first prompt, whether
+/// the launch command carried it or the Host typed it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LaunchPromptObservation {
     /// The provider started a turn: it took the prompt up.
@@ -114,6 +114,10 @@ pub(crate) enum LaunchPromptWatch {
     /// login and ends that same turn at sign-in when the login is missing or
     /// expired.
     TurnStartUnrefusedFor(Duration),
+    /// The Host's own wait for a first-run question the launch named, which
+    /// it raises at most this long from now, over a brief it holds. A turn
+    /// start shows the provider got past any such question.
+    FirstRunPromptWithin(Duration),
 }
 
 pub(crate) type LaunchPromptObservationFuture<'a> =
@@ -301,6 +305,9 @@ fn observe_launch_prompt(
     let catalog = LocalSessionCatalog::new(discovery_root);
     let selector = SessionSelector::new(&session.session_id, Some(session.workspace_id.clone()));
     let mut deadline = std::time::Instant::now() + timeout;
+    if let LaunchPromptWatch::FirstRunPromptWithin(within) = watch {
+        deadline = deadline.min(std::time::Instant::now() + within);
+    }
     let mut observer = LocalSessionObserver::connect(
         &catalog,
         &selector,
@@ -455,6 +462,9 @@ fn launch_prompt_step(
 ) -> LaunchPromptStep {
     match (launch_prompt_state(state, terminal_epoch), watch) {
         (LaunchPromptState::Pending, _) => LaunchPromptStep::Pending,
+        (LaunchPromptState::TurnStarted, LaunchPromptWatch::FirstRunPromptWithin(_)) => {
+            LaunchPromptStep::Settled(None)
+        }
         (LaunchPromptState::TurnStarted, LaunchPromptWatch::TurnStart) => {
             LaunchPromptStep::Settled(Some(LaunchPromptObservation::TakenUp))
         }
@@ -673,6 +683,51 @@ mod launch_prompt_tests {
         );
     }
 
+    /// A held brief's watch waits for the Host's own first-run wait, and a
+    /// turn start shows the provider got past the question.
+    #[test]
+    fn a_held_briefs_watch_settles_on_the_hosts_wait_or_a_turn() {
+        let step = |state: &AgentRuntimeStateDescriptor| {
+            launch_prompt_step(
+                state,
+                "terminal-1",
+                LaunchPromptWatch::FirstRunPromptWithin(Duration::from_secs(10)),
+            )
+        };
+        assert_eq!(
+            step(&state(
+                Lifecycle::Running,
+                Activity::Waiting,
+                Attention::None,
+                "0"
+            )),
+            LaunchPromptStep::Pending
+        );
+        assert_eq!(
+            step(&state(
+                Lifecycle::Running,
+                Activity::Working,
+                Attention::None,
+                "0"
+            )),
+            LaunchPromptStep::Settled(None)
+        );
+        let first_run = AgentRuntimeStateDescriptor {
+            input_reason: Some(hmux_client::AgentInputReason::FirstRunPrompt),
+            source: hmux_client::AgentRuntimeStateSource::ProcessLifecycle,
+            ..state(
+                Lifecycle::Running,
+                Activity::Waiting,
+                Attention::InputRequired,
+                "0",
+            )
+        };
+        assert_eq!(
+            step(&first_run),
+            LaunchPromptStep::Settled(Some(LaunchPromptObservation::FirstRunPrompt))
+        );
+    }
+
     #[test]
     fn another_terminal_generation_settles_nothing_about_this_launch() {
         let mut successor = state(
@@ -737,7 +792,6 @@ mod permission_tests {
             "--settings".into(),
             r#"{"hooks":{"SessionStart":[]}}"#.into(),
         ];
-        request.initial_prompt = Some("keep this prompt".into());
         request.provider_resume = WorkflowSessionResumePlanV1::from_arguments(
             Some(vec![
                 "--settings".into(),
@@ -757,7 +811,8 @@ mod permission_tests {
         assert!(memory.is_dir());
         assert!(!memory.starts_with(&profile));
         assert_eq!(settings["hooks"]["SessionStart"], serde_json::json!([]));
-        assert_eq!(managed.command().last().unwrap(), "keep this prompt");
+        // Claude's brief is typed once it is ready, never carried here (#865).
+        assert_eq!(managed.command().len(), 3);
         assert_eq!(managed.provider_state_environment(), &environment);
         let recipe = ManagedRehostSourceRecipe::from_create_request(&managed)
             .unwrap()
@@ -1312,17 +1367,31 @@ fn deliver_agent_prompt(
     let mut surface = TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence)
         .map_err(|error| prompt_failure(error.code(), false))?;
     let delivery = match &request.intent {
+        // A brief whose agent is not ready within the wait stays with the
+        // Host, which types it once the agent can take it; it is never sent
+        // again, so it reads as a write that may have happened.
         WorkflowPromptDeliveryIntentV1::FreshAgent => match agent_providers
             .prompt_target(&request.session.provider_id, None)
             .unwrap_or_default()
         {
-            AgentProviderPromptTargetV1::ProviderEvent => surface
-                .send_fresh_agent_prompt_confirmed(
+            AgentProviderPromptTargetV1::ProviderEvent => {
+                let delivered = surface.send_or_hold_fresh_agent_prompt_confirmed(
                     request.handoff.clone(),
                     PROMPT_DELIVERY_TIMEOUT,
-                ),
-            AgentProviderPromptTargetV1::ProcessObserved
-            | AgentProviderPromptTargetV1::LaunchArgument => surface
+                );
+                let _ = surface.detach();
+                return match delivered {
+                    Ok(FreshAgentPromptDelivery::Written(receipt)) => Ok(prompt_evidence(&receipt)),
+                    Ok(FreshAgentPromptDelivery::Held(_)) => {
+                        Err(prompt_failure(WORKFLOW_PROMPT_HELD_FOR_START, true))
+                    }
+                    Err(error) => Err(prompt_failure(
+                        error.code(),
+                        error.delivery_state() != "not_written",
+                    )),
+                };
+            }
+            AgentProviderPromptTargetV1::LaunchArgument => surface
                 .send_process_observed_fresh_agent_prompt_confirmed(
                     request.handoff.clone(),
                     PROMPT_DELIVERY_TIMEOUT,
@@ -1356,18 +1425,27 @@ fn deliver_agent_prompt(
     };
     let result = delivery
         .map_err(|error| prompt_failure(error.code(), error.delivery_state() != "not_written"))
-        .map(|receipt| {
-            WorkflowPromptDeliveryEvidenceV1::agent_prompt(
-                receipt.terminal_epoch(),
-                receipt.input().in_reply_to_record_id.to_string(),
-                receipt.input_baseline_output_sequence().to_string(),
-                receipt
-                    .admitted_agent_runtime_revision()
-                    .map(|revision| revision.to_string()),
-            )
-        });
+        .map(|receipt| prompt_evidence(&receipt));
     let _ = surface.detach();
     result
+}
+
+/// The failure code of a fresh brief the Host holds for the agent's start:
+/// nothing is written yet, the Host writes it once the agent can take it, and
+/// it must not be sent again.
+pub(crate) const WORKFLOW_PROMPT_HELD_FOR_START: &str = "workflow_prompt_held_for_start";
+
+fn prompt_evidence(
+    receipt: &hmux_client::TerminalAgentPromptReceipt,
+) -> WorkflowPromptDeliveryEvidenceV1 {
+    WorkflowPromptDeliveryEvidenceV1::agent_prompt(
+        receipt.terminal_epoch(),
+        receipt.input().in_reply_to_record_id.to_string(),
+        receipt.input_baseline_output_sequence().to_string(),
+        receipt
+            .admitted_agent_runtime_revision()
+            .map(|revision| revision.to_string()),
+    )
 }
 
 /// The Host's form of the distinct messages a wake counted behind the

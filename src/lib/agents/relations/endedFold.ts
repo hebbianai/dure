@@ -6,10 +6,12 @@
 // when all of it is done with — the whole-tree rule every fold shares
 // (`foldsWholeTree`). So a root stays open while anything below it works,
 // needs a person or has a result, and an ended agent under a live manager
-// stays beside that manager. Unknown never folds as Ended. Folding hides
-// nothing for good: each list still shows the rows when the person opens the
-// fold. The module imports no store, i18n or React, so the phone's build can
-// share it.
+// stays with that manager: the phone's home lists it beside the manager, and
+// the Work view, which opens a manager to what it manages, asks the same rule
+// of each tree below the manager and folds it under the manager's row.
+// Unknown never folds as Ended. Folding hides nothing for good: each list
+// still shows the rows when the person opens the fold. The module imports no
+// store, i18n or React, so the phone's build can share it.
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 
 /** Whether `root` and every node below it are ones a fold `takes`, and none

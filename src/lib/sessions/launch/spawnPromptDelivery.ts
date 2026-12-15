@@ -51,7 +51,10 @@ export class PromptDeliveryManualError extends SagaStepError {
 }
 
 type PromptDeliveryWriteOutcome =
-	| { state: "written"; receipt: HmuxInitialAgentPromptReceipt }
+	/** `held`: the agent was not ready within the wait, so the Host keeps the
+	 * prompt and types it once the agent can take it. Either way the Host owns
+	 * the prompt now, and it is never sent again. */
+	| { state: "written" | "held"; receipt: HmuxInitialAgentPromptReceipt }
 	| {
 			state: "failed";
 			error: SpawnReceiptStepError & {

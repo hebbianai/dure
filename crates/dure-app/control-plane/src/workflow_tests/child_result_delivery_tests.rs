@@ -1093,8 +1093,13 @@ async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting()
 pub(super) struct RecordingCommands {
     inputs: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
+    /// The client message IDs of the steers it took, in order.
+    steer_ids: StdMutex<Vec<String>>,
     lacks_steering: AtomicBool,
     steer_refusal: StdMutex<Option<&'static str>>,
+    /// Whether a Stop drops the steers it took but never read, as Claude
+    /// drops a steer it has not reached its next step for.
+    drops_steers: AtomicBool,
 }
 
 impl RecordingCommands {
@@ -1112,6 +1117,10 @@ impl RecordingCommands {
 
     pub(super) fn refuse_steers(&self, code: &'static str) {
         *self.steer_refusal.lock().unwrap() = Some(code);
+    }
+
+    pub(super) fn drop_steers_on_stop(&self) {
+        self.drops_steers.store(true, Ordering::SeqCst);
     }
 }
 
@@ -1143,6 +1152,10 @@ impl AgentProviderCommands for RecordingCommands {
             });
         }
         self.steers.lock().unwrap().push(intent.input.clone());
+        self.steer_ids
+            .lock()
+            .unwrap()
+            .push(intent.client_message_id.to_string());
         Box::pin(async { Ok(json!({ "accepted": true })) })
     }
 
@@ -1160,7 +1173,19 @@ impl AgentProviderCommands for RecordingCommands {
         _: &'a AgentInteractionBindingV1,
         _: &'a dure_app::AgentInterruptTurnRequestV1,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async { unreachable!("a child's outcome never interrupts a turn") })
+        assert!(
+            self.drops_steers.load(Ordering::SeqCst),
+            "a child's outcome never interrupts a turn"
+        );
+        let dropped = std::mem::take(&mut *self.steer_ids.lock().unwrap());
+        Box::pin(async move {
+            Ok(json!({
+                "receiptAvailable": true,
+                "cancelledMessageIds": [],
+                "cancelledClientMessageIds": dropped,
+                "stillQueuedMessageIds": [],
+            }))
+        })
     }
 }
 
@@ -1234,8 +1259,9 @@ async fn held(
     }
 }
 
-/// The coordinator's conversation rows that hold `input_id`'s message, with
-/// the turn each one is in.
+/// The coordinator's conversation rows that hold Dure's notice under
+/// `input_id`, with the turn each one is in. Dure's input written as the
+/// person's message fails the test.
 async fn message_rows(
     state: &ServiceState,
     conversation: &AgentInteractionBindingV1,
@@ -1251,17 +1277,23 @@ async fn message_rows(
         .into_iter()
         .filter(|row| row.item.client_message_id.as_ref().map(|id| id.as_str()) == Some(input_id))
         .filter_map(|row| match row.item.body {
-            AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::User,
-                markdown,
-            } => Some((row.item.turn_id.map(|turn| turn.to_string()), markdown)),
-            _ => None,
+            AgentTimelineItemBodyV1::Notice { markdown, .. } => {
+                Some((row.item.turn_id.map(|turn| turn.to_string()), markdown))
+            }
+            body => {
+                assert!(
+                    !body.is_turn_input(),
+                    "{input_id} is the person's message: {body:?}"
+                );
+                None
+            }
         })
         .collect()
 }
 
-/// The input ID of the one message in the coordinator's conversation whose
-/// text starts with `text`.
+/// The input ID of the one notice row in the coordinator's conversation
+/// whose text starts with `text`. Such text in the person's message fails
+/// the test.
 async fn message_starting(
     state: &ServiceState,
     conversation: &AgentInteractionBindingV1,
@@ -1274,11 +1306,19 @@ async fn message_starting(
     let ids: Vec<_> = page
         .rows
         .into_iter()
-        .filter(|row| {
-            matches!(&row.item.body, AgentTimelineItemBodyV1::Message {
+        .filter(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Notice { markdown, .. } => markdown.starts_with(text),
+            AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
                 markdown,
-            } if markdown.starts_with(text))
+            } => {
+                assert!(
+                    !markdown.starts_with(text),
+                    "the person's message: {markdown}"
+                );
+                false
+            }
+            _ => false,
         })
         .filter_map(|row| row.item.client_message_id.map(|id| id.to_string()))
         .collect();
@@ -2038,6 +2078,7 @@ async fn a_notice_the_person_withdrew_or_an_earlier_backend_delivered_is_not_sen
             schema_version: 1,
             interaction_session_id: conversation.interaction_session_id.clone(),
             client_message_id: AgentClientMessageIdV1::new(notice.clone()).unwrap(),
+            notice_revision: None,
         })
         .await
         .unwrap();
@@ -2333,4 +2374,304 @@ async fn a_restarted_control_plane_keeps_a_waiting_dialog_in_its_place() {
     }
     assert_eq!(lead.queue(&state).await, queue);
     assert_eq!(lead.provider.inputs().len(), 1);
+}
+
+/// The first frame of a conversation subscription that names `capability`.
+async fn subscribe_over_test_connection(
+    state: Arc<ServiceState>,
+    capability: &str,
+    body: Value,
+) -> Value {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let request = json!({
+        "schemaVersion": 1,
+        "apiVersion": BACKEND_PROTOCOL_API,
+        "kind": BACKEND_REQUEST_KIND,
+        "requestId": "wire-subscribe",
+        "operation": "agent_conversation.subscribe",
+        "expected": {
+            "backendId": state.descriptor.backend_id,
+            "generation": state.descriptor.generation,
+            "protocol": {
+                "minimum": { "major": 1, "minor": 0 },
+                "maximum": { "major": 1, "minor": 0 }
+            },
+            "requiredCapabilities": [capability, "backend.connection.persistent"]
+        },
+        "body": body,
+        "connection": { "mode": "persistent_v1" }
+    });
+    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let handled = tokio::spawn(handle_connection(state, server));
+    let mut client = BufReader::new(client);
+    let mut source = serde_json::to_vec(&request).unwrap();
+    source.push(b'\n');
+    client.get_mut().write_all(&source).await.unwrap();
+    let mut line = String::new();
+    client.read_line(&mut line).await.unwrap();
+    drop(client);
+    handled.abort();
+    serde_json::from_str(&line).unwrap()
+}
+
+/// A v8 read as v7 showed it before notices were typed: each notice row is
+/// the user message it was, and a waiting notice is queued input without
+/// its mark. Written here as main serialized it.
+fn as_main_showed_it(mut read: Value) -> Value {
+    for row in read["page"]["rows"].as_array_mut().unwrap() {
+        let body = &mut row["item"]["body"];
+        if body["type"] == "notice" {
+            *body = json!({ "type": "message", "role": "user", "markdown": body["markdown"] });
+        }
+    }
+    for input in read["page"]["queuedInputs"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+    {
+        input.as_object_mut().unwrap().remove("notice");
+    }
+    read
+}
+
+#[tokio::test]
+async fn a_v7_reader_reads_a_lead_with_notices_exactly_as_before_and_a_v8_reader_reads_them_typed()
+{
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5", "work-6"]).await;
+    let binding = lead.lead.binding.clone();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    // work-5's result is steered into the running turn; then the runtime is
+    // down, and work-6's waits in the queue.
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    state
+        .agent_conversation_runtimes
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    lead.report(&state, 1, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+
+    // A read of the queue is no observation: it waits for this backend's
+    // authority, which the fixture's descriptor gives it.
+    let mut state = state;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let body = json!({
+        "schemaVersion": 1,
+        "interactionSessionId": binding.interaction_session_id,
+        "direction": "tail",
+        "cursor": null,
+        "limit": 64,
+    });
+    let read = |capability: &'static str| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "agent_conversation.read",
+            capability,
+            body.clone(),
+        )
+    };
+    let typed = read("agent_conversation.read.v8").await["result"]["read"].clone();
+    let rows = typed["page"]["rows"].as_array().unwrap();
+    let notices: Vec<_> = rows
+        .iter()
+        .filter(|row| row["item"]["body"]["type"] == "notice")
+        .collect();
+    assert_eq!(notices.len(), 1, "{typed:#}");
+    assert_eq!(
+        notices[0]["item"]["body"]["notice"]["parts"],
+        json!([{
+            "agentId": lead.runs[0].plan.agent_id,
+            "name": "work-5",
+            "outcome": "turn_completed",
+        }])
+    );
+    let queued = &typed["page"]["queuedInputs"]["inputs"][0];
+    assert_eq!(queued["notice"]["parts"][0]["name"], "work-6");
+    assert!(queued["notice"]["revision"].is_string());
+
+    let before = as_main_showed_it(typed.clone());
+    let v7 = read("agent_conversation.read.v7").await["result"]["read"].clone();
+    assert_eq!(
+        serde_json::to_vec(&v7).unwrap(),
+        serde_json::to_vec(&before).unwrap()
+    );
+    assert!(!serde_json::to_string(&v7).unwrap().contains("notice"));
+    // The steered result is the user message main wrote, and the queued one
+    // has main's three keys and nothing else.
+    let steered = v7["page"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["item"]["clientMessageId"] == notices[0]["item"]["clientMessageId"])
+        .unwrap();
+    assert_eq!(
+        serde_json::to_string(&steered["item"]["body"]).unwrap(),
+        serde_json::to_string(&json!({
+            "type": "message",
+            "role": "user",
+            "markdown": notices[0]["item"]["body"]["markdown"],
+        }))
+        .unwrap()
+    );
+    assert!(
+        steered["item"]["body"]["markdown"]
+            .as_str()
+            .unwrap()
+            .starts_with("Your child Run **work-5** finished a turn")
+    );
+    let v7_queued = &v7["page"]["queuedInputs"]["inputs"][0];
+    let mut keys: Vec<_> = v7_queued.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["clientMessageId", "preview", "sequence"]);
+    assert_eq!(v7_queued["preview"], queued["preview"]);
+
+    // A read of the queue answers each reader in its own form too.
+    let queue_body = json!({
+        "schemaVersion": 1,
+        "interactionSessionId": binding.interaction_session_id,
+        "afterSequence": 0,
+    });
+    let read_queue = |capability: &'static str| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "agent_conversation.read_queue",
+            capability,
+            queue_body.clone(),
+        )
+    };
+    let queue_v7 = read_queue("agent_conversation.read_queue").await;
+    assert_eq!(
+        queue_v7["result"]["page"]["inputs"], v7["page"]["queuedInputs"]["inputs"],
+        "{queue_v7:#}"
+    );
+    let queue_typed = read_queue("agent_conversation.read.v8").await;
+    assert_eq!(
+        queue_typed["result"]["page"]["inputs"], typed["page"]["queuedInputs"]["inputs"],
+        "{queue_typed:#}"
+    );
+    // A user message row is written as main wrote it, key for key.
+    assert_eq!(
+        serde_json::to_string(&AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown: "x".into(),
+        })
+        .unwrap(),
+        r#"{"type":"message","role":"user","markdown":"x"}"#
+    );
+
+    let subscribed = subscribe_over_test_connection(
+        Arc::clone(&state),
+        "agent_conversation.subscribe.v7",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(
+        serde_json::to_vec(&subscribed["result"]["read"]).unwrap(),
+        serde_json::to_vec(&before).unwrap()
+    );
+    let subscribed_typed =
+        subscribe_over_test_connection(Arc::clone(&state), "agent_conversation.subscribe.v8", body)
+            .await;
+    assert_eq!(subscribed_typed["result"]["read"], typed);
+}
+
+/// Where the person pressed Stop.
+enum StopFrom {
+    /// The desktop or the CLI, over the backend's connection.
+    Connection,
+    /// The phone, through the hub's chat.
+    Phone,
+}
+
+#[tokio::test]
+async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_waits_again() {
+    a_dropped_notice_waits_again(StopFrom::Connection).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_on_the_phone_waits_again() {
+    a_dropped_notice_waits_again(StopFrom::Phone).await;
+}
+
+async fn a_dropped_notice_waits_again(stop: StopFrom) {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5"]).await;
+    lead.provider.drop_steers_on_stop();
+    let binding = lead.lead.binding.clone();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(lead.provider.steered().len(), 1);
+    assert!(lead.queue(&state).await.is_empty());
+
+    // The person stops the turn before Claude read the steered notice.
+    let mut state = state;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let interrupt = json!({
+        "schemaVersion": 1,
+        "interactionSessionId": binding.interaction_session_id,
+        "runtime": binding.runtime,
+        "turnId": "child-turn",
+        "clientMessageId": "child-message",
+        "interruptRequestId": "stop-1",
+        "requestedAtMs": 10,
+    });
+    match stop {
+        StopFrom::Connection => {
+            let stopped = request_over_test_connection(
+                Arc::clone(&state),
+                "agent_conversation.interrupt_turn",
+                "agent_conversation.interrupt_turn",
+                interrupt,
+            )
+            .await;
+            assert!(stopped.get("result").is_some(), "{stopped:#}");
+        }
+        StopFrom::Phone => {
+            use dure_phone_hub::agent_chat::ChatBackend as _;
+            let chats = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
+            let stopped = tokio::task::spawn_blocking(move || {
+                chats.request(
+                    "local",
+                    "agent_conversation.interrupt_turn",
+                    interrupt,
+                    std::time::Duration::from_secs(10),
+                )
+            })
+            .await
+            .unwrap();
+            assert!(
+                stopped.is_ok(),
+                "{:?}",
+                stopped.err().map(|failure| failure.code)
+            );
+        }
+    }
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert!(
+        queue[0]
+            .1
+            .starts_with("Your child Run **work-5** finished a turn")
+    );
+
+    // It is not sent again on the next pass, nor once more after a restart.
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(lead.queue(&state).await, queue);
+    assert_eq!(lead.provider.steered().len(), 1);
 }

@@ -1,30 +1,37 @@
 {
   "en": {
     "allow_introduced": "allow messages from agents on the server {host} (port {port}, user {user}) to reach the agents this Mac introduced to that server (code {code})",
-    "allow_any": "allow messages from agents on the server {host} (port {port}, user {user}) to reach any agent on this Mac (code {code})"
+    "allow_any": "allow messages from agents on the server {host} (port {port}, user {user}) to reach any agent on this Mac (code {code})",
+    "allow_relay": "allow messages from agents on the server {from_host} (port {from_port}, user {from_user}) to reach agents on the server {to_host} (port {to_port}, user {to_user}) through this Mac (code {code})"
   },
   "ko": {
     "allow_introduced": "서버 {host}(포트 {port}, 사용자 {user})의 에이전트가 이 Mac이 그 서버에 소개한 에이전트에게 메시지를 보내도록 허용하기 (코드 {code})",
-    "allow_any": "서버 {host}(포트 {port}, 사용자 {user})의 에이전트가 이 Mac의 모든 에이전트에게 메시지를 보내도록 허용하기 (코드 {code})"
+    "allow_any": "서버 {host}(포트 {port}, 사용자 {user})의 에이전트가 이 Mac의 모든 에이전트에게 메시지를 보내도록 허용하기 (코드 {code})",
+    "allow_relay": "서버 {from_host}(포트 {from_port}, 사용자 {from_user})의 에이전트가 이 Mac을 거쳐 서버 {to_host}(포트 {to_port}, 사용자 {to_user})의 에이전트에게 메시지를 보내도록 허용하기 (코드 {code})"
   },
   "ja": {
     "allow_introduced": "サーバー {host}(ポート {port}、ユーザー {user})のエージェントから、この Mac がそのサーバーに紹介したエージェントへのメッセージを許可(コード {code})",
-    "allow_any": "サーバー {host}(ポート {port}、ユーザー {user})のエージェントからこの Mac のすべてのエージェントへのメッセージを許可(コード {code})"
+    "allow_any": "サーバー {host}(ポート {port}、ユーザー {user})のエージェントからこの Mac のすべてのエージェントへのメッセージを許可(コード {code})",
+    "allow_relay": "サーバー {from_host}(ポート {from_port}、ユーザー {from_user})のエージェントから、この Mac を経由したサーバー {to_host}(ポート {to_port}、ユーザー {to_user})のエージェントへのメッセージを許可(コード {code})"
   },
   "zh": {
     "allow_introduced": "允许服务器 {host}（端口 {port}，用户 {user}）上的智能体给这台 Mac 介绍给该服务器的智能体发消息（代码 {code}）",
-    "allow_any": "允许服务器 {host}（端口 {port}，用户 {user}）上的智能体给这台 Mac 上的任何智能体发消息（代码 {code}）"
+    "allow_any": "允许服务器 {host}（端口 {port}，用户 {user}）上的智能体给这台 Mac 上的任何智能体发消息（代码 {code}）",
+    "allow_relay": "允许服务器 {from_host}（端口 {from_port}，用户 {from_user}）上的智能体通过这台 Mac 给服务器 {to_host}（端口 {to_port}，用户 {to_user}）上的智能体发消息（代码 {code}）"
   },
   "es": {
     "allow_introduced": "permitir que los agentes del servidor {host} (puerto {port}, usuario {user}) envíen mensajes a los agentes que este Mac presentó a ese servidor (código {code})",
-    "allow_any": "permitir que los agentes del servidor {host} (puerto {port}, usuario {user}) envíen mensajes a cualquier agente de este Mac (código {code})"
+    "allow_any": "permitir que los agentes del servidor {host} (puerto {port}, usuario {user}) envíen mensajes a cualquier agente de este Mac (código {code})",
+    "allow_relay": "permitir que los agentes del servidor {from_host} (puerto {from_port}, usuario {from_user}) envíen mensajes a través de este Mac a los agentes del servidor {to_host} (puerto {to_port}, usuario {to_user}) (código {code})"
   },
   "fr": {
     "allow_introduced": "autoriser les agents du serveur {host} (port {port}, utilisateur {user}) à envoyer des messages aux agents que ce Mac a présentés à ce serveur (code {code})",
-    "allow_any": "autoriser les agents du serveur {host} (port {port}, utilisateur {user}) à envoyer des messages à n'importe quel agent de ce Mac (code {code})"
+    "allow_any": "autoriser les agents du serveur {host} (port {port}, utilisateur {user}) à envoyer des messages à n'importe quel agent de ce Mac (code {code})",
+    "allow_relay": "autoriser les agents du serveur {from_host} (port {from_port}, utilisateur {from_user}) à envoyer des messages via ce Mac aux agents du serveur {to_host} (port {to_port}, utilisateur {to_user}) (code {code})"
   },
   "pt": {
     "allow_introduced": "permitir que os agentes do servidor {host} (porta {port}, usuário {user}) enviem mensagens aos agentes que este Mac apresentou a esse servidor (código {code})",
-    "allow_any": "permitir que os agentes do servidor {host} (porta {port}, usuário {user}) enviem mensagens a qualquer agente deste Mac (código {code})"
+    "allow_any": "permitir que os agentes do servidor {host} (porta {port}, usuário {user}) enviem mensagens a qualquer agente deste Mac (código {code})",
+    "allow_relay": "permitir que os agentes do servidor {from_host} (porta {from_port}, usuário {from_user}) enviem mensagens por meio deste Mac aos agentes do servidor {to_host} (porta {to_port}, usuário {to_user}) (código {code})"
   }
 }

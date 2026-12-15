@@ -1,4 +1,9 @@
 import { Pin, RefreshCw } from "lucide-react";
+import type { ReactNode } from "react";
+import {
+	BackendMessages,
+	useClientLinkConsents,
+} from "@/components/settings/BackendMessages";
 import { PageTitle } from "@/components/settings/PageTitle";
 import {
 	SettingRow,
@@ -35,9 +40,11 @@ import { cn } from "@/lib/utils";
  * against this app (#1751). The title bar warns about a replaced or an
  * outdated one; this page also says which have an update or can't be
  * reached. It updates one on an older release to this app's, and pins one
- * another generation replaced again (#1932). */
+ * another generation replaced again (#1932). Each says whether its agents may
+ * message this computer's agents, and turns that on or off (#1799). */
 export function BackendsPage() {
 	const backends = useBackendCompatibilityStore((state) => state.backends);
+	const { read, reload } = useClientLinkConsents();
 	const appVersion = useBackendCompatibilityStore(
 		(state) => state.compatibility?.backend?.packageVersion,
 	);
@@ -58,7 +65,13 @@ export function BackendsPage() {
 							key={backend.profileId}
 							backend={backend}
 							appVersion={appVersion}
-						/>
+						>
+							<BackendMessages
+								backend={backend}
+								read={read}
+								onChanged={reload}
+							/>
+						</BackendRow>
 					))
 				)}
 			</SettingsSection>
@@ -177,9 +190,12 @@ function nextStep(
 function BackendRow({
 	backend,
 	appVersion,
+	children,
 }: {
 	backend: BackendStatus;
 	appVersion: string | undefined;
+	/** What the row says below its status, such as its messages line. */
+	children?: ReactNode;
 }) {
 	const { remote } = backend;
 	const run = shownBackendAction(
@@ -292,6 +308,7 @@ function BackendRow({
 					</pre>
 				</details>
 			)}
+			{children}
 		</div>
 	);
 }

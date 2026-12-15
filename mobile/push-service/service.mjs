@@ -19,7 +19,7 @@ import { createServer } from "node:http";
 import { bindingId, createBindings } from "./bindings.mjs";
 import { CHALLENGE_REPEAT_MS, createChallenges, createRefusedTokens } from "./challenges.mjs";
 import { grantFits, grantSignatureHolds, readGrant } from "./grant.mjs";
-import { charge, clientKey, createLimits } from "./limits.mjs";
+import { charge, clientKey, createLimits, MESSAGES_PER_DAY } from "./limits.mjs";
 
 const MAX_REQUEST = 16 * 1024;
 /** The alert kinds this service sends. `message` is an agent's `dure notify` (#721). */
@@ -178,11 +178,16 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
       if (pending.size >= MAX_PENDING) return answer(429, "busy");
       // Per token a day; on v2 also per computer a minute, so one computer
       // cannot spend another's alerts. Only approvals spend what each keeps
-      // in reserve, so other alerts never hold one back.
+      // in reserve, so other alerts never hold one back. Messages spend
+      // buckets of their own the same two ways, so they hold back no other
+      // alert.
       const options = { priority: event.kind === "approval" };
+      const [perToken, perComputer] = event.kind === "message"
+        ? [limits.tokenMessages, limits.hubMessages]
+        : [limits.tokenSends, limits.hubSends];
       const wait = charge(
-        [limits.tokenSends, id, options],
-        ...(version === 2 ? [[limits.hubSends, `${id}\0${hub}`, options]] : []),
+        [perToken, id, options],
+        ...(version === 2 ? [[perComputer, `${id}\0${hub}`, options]] : []),
       );
       if (wait) return limited(wait);
       const delivery = Promise.resolve().then(() => sender.send(message, hub)).catch(() => ({ status: "unavailable" })).then(async (result) => {
@@ -283,7 +288,7 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
       response.end(JSON.stringify({ status, ...fields }));
     };
     if (request.url === "/health" && request.method === "GET") {
-      reply(answer(200, "ready", { api, kinds: KINDS }));
+      reply(answer(200, "ready", { api, kinds: KINDS, messagesPerPhonePerDay: MESSAGES_PER_DAY }));
       return;
     }
     const route = ROUTES[request.url];
