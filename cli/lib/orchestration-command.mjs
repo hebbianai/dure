@@ -1,7 +1,9 @@
+import { commandUsage } from "./command-help.mjs";
 import {
   createOrchestrationRequest,
   requestOrchestration,
 } from "./orchestration-client.mjs";
+import { ORCH_COMMANDS } from "./orchestration-commands-help.mjs";
 import { withSenderClaim } from "./orchestration-sender-claim.mjs";
 
 const BACKEND_ENDPOINT_PREFIX = "backend-profile:";
@@ -94,7 +96,7 @@ export function parseOrchestrationInvoke(arguments_) {
   ) {
     throw new OrchestrationCommandError(
       "orchestration_usage_invalid",
-      "usage: dure orchestration invoke <method> '<body-json>' [--backend ID] [--json]",
+      `usage: ${commandUsage(ORCH_COMMANDS, "invoke")}`,
     );
   }
   return createOrchestrationRequest({
