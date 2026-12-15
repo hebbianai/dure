@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readVerifiedDescriptorText } from "../cli/lib/fd-verified-read.mjs";
-import { readOwnerFile } from "../cli/lib/local-backend.mjs";
+import { readOwnerFile } from "../cli/lib/owner-file-read.mjs";
 
 // A backend publishes its descriptor, and the CLI its other owner files, whole:
 // here a new file renamed over the old one, as the backend does. A read that

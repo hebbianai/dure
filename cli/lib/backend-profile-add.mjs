@@ -53,7 +53,8 @@ import {
   exchangeSshBackendRequest,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
-import { readOwnerFile, replaceOwnerStateFile } from "./local-backend.mjs";
+import { replaceOwnerStateFile } from "./local-backend.mjs";
+import { readOwnerFile } from "./owner-file-read.mjs";
 import { isSshHostWord } from "./ssh-config-address.mjs";
 import { localBackendErrorReport } from "./local-backend-error.mjs";
 
