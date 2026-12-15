@@ -104,6 +104,7 @@ mod tests {
             _: &str,
             _: Value,
             _: Duration,
+            _: Option<dure_app::AgentInputOriginV1>,
         ) -> Result<Value, BackendFailure> {
             unreachable!("no chat is asked")
         }

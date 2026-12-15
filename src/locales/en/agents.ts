@@ -164,8 +164,10 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.allowForTurn": "Allow for this turn",
 	"agents.chat.answerPlaceholder": "Type an answer",
 	"agents.chat.attachmentRemove": "Remove attachment",
-	"agents.chat.attachmentRemoteUnavailable":
-		"Attachments aren't available for remote Chat sessions yet.",
+	"agents.chat.attachmentUnavailable": "Files can't be attached in this conversation.",
+	"agents.chat.attachmentUploading": "Uploading to {host}…",
+	"agents.chat.attachmentUploadFailed":
+		"Couldn't upload the files to {host}. Send again to retry.",
 	"agents.chat.effortLabel": "Reasoning effort",
 	"agents.chat.modelLabel": "Model",
 	"agents.launch.quotaLimit": "{account} is at its {group} limit",
@@ -204,6 +206,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.image.open": "Open {name}",
 	"agents.chat.image.unavailable": "Image unavailable",
 	"agents.chat.image.unavailableCount": "{count} images unavailable",
+	"agents.chat.image.sentToHost": "Image sent to {host}",
+	"agents.chat.image.sentToHostCount": "{count} images sent to {host}",
 	"agents.chat.image.count": "{count} images",
 	"agents.chat.queuedHint": "Sends when the current turn finishes",
 	"agents.chat.queuedRemove": "Discard queued message",
@@ -395,7 +399,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.hostBackend.unreachable": "The Dure backend on {host} can't be reached. Settings → Backends shows its state.",
 	"agents.hostBackend.replaced": "Another backend runs on {host} now. Pin it again in Settings → Backends, then try again.",
 	"agents.hostBackend.outdated": "The Dure backend on {host} is too old to start this agent. Update it in Settings → Backends, then try again.",
-	"agents.hostBackend.codeModeUnused": "Code Mode isn't used for agents started through {host}'s backend yet.",
+	"agents.hostBackend.codeModeSettingNotApplied":
+		"This app's Code Mode setting doesn't apply to agents started through {host}'s backend yet.",
 	"agents.remote.cliNotFound": "{provider} isn't installed on {host}, or {command} isn't on its PATH.",
 	"agents.add.submit": "Add agent",
 	"agents.add.title": "Add Agent",

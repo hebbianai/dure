@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
+import { commandUsage } from "./command-help.mjs";
 import { OrchestrationCommandError } from "./orchestration-command.mjs";
+import { ORCH_COMMANDS } from "./orchestration-commands-help.mjs";
 import {
   ORCHESTRATION_INTEGRATION_PROVIDERS,
   orchestrationIntegrationReceiptPaths,
@@ -10,9 +12,6 @@ import {
   launchOrchestrationReceipt,
 } from "./orchestration-launch-integration.mjs";
 import { handleMcpRequest } from "./orchestration-mcp-server.mjs";
-
-const ORCHESTRATION_TOOL_USAGE =
-  "usage: dure orchestration tool <tool-name> ['<arguments-json>'] [--provider claude|codex|antigravity] [--json]";
 
 function parseToolArguments(source) {
   if (source === undefined) return {};
@@ -129,7 +128,7 @@ export async function runOrchestrationToolFromCli({
     typeof arguments_[0] !== "string" ||
     arguments_[0].length === 0
   ) {
-    throw new OrchestrationCommandError("orchestration_usage_invalid", ORCHESTRATION_TOOL_USAGE);
+    throw new OrchestrationCommandError("orchestration_usage_invalid", `usage: ${commandUsage(ORCH_COMMANDS, "tool")}`);
   }
   const [name, source] = arguments_;
   const toolArguments = parseToolArguments(source);

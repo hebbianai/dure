@@ -410,7 +410,7 @@ struct BackendRequest {
     #[serde(default)]
     connection: Option<BackendConnection>,
     /// The person's mark on turn input: only a client the person writes in
-    /// (the app's composer) sends it. It names the route the input came on,
+    /// (the app's composer, and their paired phone through its hub) sends it. It names the route the input came on,
     /// not an authenticated identity.
     #[serde(default)]
     input_origin: Option<dure_app::AgentInputOriginV1>,

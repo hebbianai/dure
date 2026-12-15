@@ -8,6 +8,7 @@ import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
+import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import {
 	AgentToolbarSurfaceProvider,
@@ -107,6 +108,7 @@ function StructuredAgentViewContent({
 }) {
 	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
 	const { project, accounts, sshHosts } = useStructuredAgentPanelState(agent);
+	const attachmentTarget = useChatAttachmentTarget(agent);
 	const toolbarControls = useAgentToolbarControls();
 	const windowActionsPresentation = useAgentToolbarGroupPresentation(
 		WINDOW_ACTION_CONTROL_IDS,
@@ -326,7 +328,7 @@ function StructuredAgentViewContent({
 						session={session}
 						paneApi={runtime.composer?.paneApi}
 						disabled={presentation.inputLocked || locked}
-						attachmentsEnabled={project?.kind === "local"}
+						attachmentTarget={attachmentTarget}
 						launchSelection={runtime.composer?.launchSelection}
 						catalogSource={runtime.composer?.catalogSource}
 						onReady={onReady}

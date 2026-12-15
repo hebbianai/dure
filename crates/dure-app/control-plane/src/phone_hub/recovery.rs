@@ -1,0 +1,65 @@
+//! What this backend's account recovery does for its terminal agents, as the
+//! hub's rows say it beside their state (`dure_phone_hub::watched_rows`,
+//! #1246 S4): where it moves an expired sign-in, and when the same account
+//! continues an agent after its usage limit resets. Both are the backend's
+//! records, not a Host's reading, read from the store as the recovery API
+//! lists them (`provider_recovery_api.rs`). The alert watch reads a
+//! sign-out's move from the same record, by the same rule and from the same
+//! first sight, so a row and its alert agree; like the watch, this does not
+//! ask whether this process owns recovery now.
+
+use super::chats::BackendChats;
+use dure_app::{AgentRecoveryStore as _, AgentSignedOutSwitchV1};
+use dure_app_sqlite::SqliteDomainStore;
+use dure_phone_hub::host::AgentRecovery;
+use dure_phone_hub::row_state::SignOutMove;
+use dure_phone_hub::watched_rows::Recovery;
+use std::time::Duration;
+
+impl AgentRecovery for BackendChats {
+    fn read(&self, within: Duration) -> Recovery {
+        let Ok(backend) = self.backend() else {
+            return Recovery::default();
+        };
+        self.wait(within, recovery(&backend.store, super::alerts::now_ms()))
+            .unwrap_or_default()
+    }
+}
+
+/// Recovery's records at `now_ms`, by Agent id. A list the store cannot
+/// read now is empty.
+pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery {
+    let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let sign_out_moves = store
+        .agent_signed_out_switches(now)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|switch| (switch.agent_id.as_str().to_owned(), sign_out_move(switch)))
+        .collect();
+    let continues_at_ms = store
+        .agent_recovery_waits()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|wait| {
+            Some((
+                wait.agent_id.as_str().to_owned(),
+                u64::try_from(wait.resume_at_ms).ok()?,
+            ))
+        })
+        .collect();
+    Recovery {
+        sign_out_moves,
+        continues_at_ms,
+    }
+}
+
+/// The move `switch` lists, as a row's rule reads it.
+pub(super) fn sign_out_move(switch: AgentSignedOutSwitchV1) -> SignOutMove {
+    SignOutMove {
+        terminal_epoch: switch.terminal_epoch,
+        moving_attention_id: switch.moving_attention_id,
+        stopped_attention_id: switch.stopped_attention_id,
+    }
+}

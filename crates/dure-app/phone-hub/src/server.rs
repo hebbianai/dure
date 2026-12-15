@@ -969,6 +969,8 @@ pub struct LocalSessions {
     /// Whether `rows` gives each row its state too: in a build that lists
     /// `live_states.v1`.
     pub live_states: bool,
+    /// What recovery does for the agents, said beside their state.
+    pub recovery: Arc<dyn crate::host::AgentRecovery>,
 }
 
 /// How long a list waits for the chat agents' records.
@@ -979,6 +981,9 @@ pub(crate) const REMOTE_LIST_BUDGET: std::time::Duration = std::time::Duration::
 
 /// How long a list waits for the host to name the agents no seat names.
 const UNPLACED_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a list waits for what recovery does for the agents.
+const RECOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl LocalSessions {
     /// Seat this box's running agents that `layout` does not (`seats.rs`).
@@ -1023,7 +1028,7 @@ impl CatalogSource for LocalSessions {
     fn catalog(&self) -> HubCatalog {
         let until = std::time::Instant::now() + super::roundtrip::ROUND_TRIP_DEADLINE;
         if let Some(rows) = &self.rows {
-            rows.asked(super::watched_rows::now_ms());
+            rows.asked(rows.now_ms());
         }
         let (mut layout, screen) = self.layout.get_with_screen();
         // Chat-owned agents live on the backend, not in Hmux: a census that
@@ -1042,6 +1047,10 @@ impl CatalogSource for LocalSessions {
                     )
                 })
                 .collect::<Vec<_>>();
+            // Read only where the rows carry states: recovery's records say
+            // nothing beside an approval.
+            let recovery = (self.live_states && self.rows.is_some())
+                .then(|| scope.spawn(|| self.recovery.read(RECOVERY_BUDGET)));
             let census = self.local.census(std::time::Duration::from_millis(1_500));
             self.seat_unplaced(
                 &mut layout,
@@ -1072,11 +1081,15 @@ impl CatalogSource for LocalSessions {
                         })
                         .collect::<Vec<HubCatalogEntry>>();
                     if let Some(rows) = &self.rows {
+                        let recovery = recovery
+                            .map(|task| task.join().unwrap_or_default())
+                            .unwrap_or_default();
                         rows.serve(
                             &mut catalog.sessions,
                             &screen,
-                            super::watched_rows::now_ms(),
+                            rows.now_ms(),
                             self.live_states,
+                            &recovery,
                         );
                     }
                 }
@@ -1579,6 +1592,7 @@ mod tests {
             unplaced: Arc::new(crate::host::NoUnplacedAgents),
             rows: None,
             live_states: false,
+            recovery: Arc::new(crate::host::NoAgentRecovery),
         }
         .catalog()
     }
@@ -1752,6 +1766,7 @@ mod tests {
             unplaced: census.clone(),
             rows: None,
             live_states: false,
+            recovery: Arc::new(crate::host::NoAgentRecovery),
         }
         .catalog();
         (census, catalog)

@@ -115,6 +115,25 @@ impl UnplacedAgents for NoUnplacedAgents {
     }
 }
 
+/// What the backend's account recovery does for this box's terminal agents.
+/// It is its own records, which no Host reading holds, so the catalog asks
+/// for them as it serves the hub's rows (`watched_rows`).
+pub trait AgentRecovery: Send + Sync {
+    /// Its records within `within`. Empty when they cannot be read in time:
+    /// then nothing moves a sign-out, which waits for a person, and no wait
+    /// continues an agent.
+    fn read(&self, within: Duration) -> crate::watched_rows::Recovery;
+}
+
+/// A host whose screen says what recovery does: the desktop app.
+pub struct NoAgentRecovery;
+
+impl AgentRecovery for NoAgentRecovery {
+    fn read(&self, _: Duration) -> crate::watched_rows::Recovery {
+        crate::watched_rows::Recovery::default()
+    }
+}
+
 /// The remote boxes this hub's host reaches, with the credentials they were
 /// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {

@@ -204,6 +204,24 @@ pub struct ChatRequest {
     pub operation: String,
     pub body: Value,
     pub within_ms: u64,
+    /// The person's mark on a phone's message (#2239), which the screen hands
+    /// its transport with the request. An older screen ignores it, and the
+    /// message reaches the backend unmarked; an older hub sends none. A mark
+    /// this build doesn't know reads as none, so the frame still carries
+    /// the message.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_input_origin"
+    )]
+    pub input_origin: Option<dure_app::AgentInputOriginV1>,
+}
+
+fn known_input_origin<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<dure_app::AgentInputOriginV1>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 /// The first frame on a [`CHAT_WATCH`] stream. The screen answers with one

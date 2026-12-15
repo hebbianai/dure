@@ -133,6 +133,63 @@ async fn a_phone_lists_reads_watches_and_messages_a_chat_agent_with_no_app() {
     state.phone_hub.shutdown().await;
 }
 
+/// A pause the person caused, by declining or by their Pause, holds an
+/// agent's change of its goal until the person writes to it again (#2239).
+/// Their message from their paired phone, through this backend's hub, lifts
+/// it. An agent's or a scheduled run's message, which the backend's inbox
+/// gives the agent, does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_message_from_their_phone_lifts_their_pause_and_an_inbox_one_does_not() {
+    use super::agent_goal_tests::{agent_puts, person_answers_no, put};
+    for cause in ["decline", "pause"] {
+        for from in ["phone", "inbox"] {
+            let (_root, state, _, _) = fixture(Vec::new()).await;
+            let (mut conversation, provider) = chat_coordinator(&state).await;
+            let (state, phone) = hosted(state).await;
+            put(&state, AGENT, 0, "active").await;
+            let revision = if cause == "decline" {
+                let permission = dure_app::AgentPendingRequestKindV1::Permission;
+                let asked = conversation.ask("permission-1", permission);
+                conversation.commit(&state, vec![asked]).await;
+                let binding = conversation.binding.clone();
+                person_answers_no(
+                    &state,
+                    binding.interaction_session_id,
+                    binding.runtime,
+                    dure_app::AgentInteractionRequestIdV1::new("permission-1").unwrap(),
+                    AgentClientMessageIdV1::new("child-message").unwrap(),
+                )
+                .await;
+                1
+            } else {
+                assert_eq!(put(&state, AGENT, 1, "paused").await["status"], "paused");
+                2
+            };
+            let kept = agent_puts(&state, AGENT, revision, "active").await;
+            assert_eq!(kept["status"], "paused", "{cause}");
+            if from == "phone" {
+                let sent = send(&phone, "press-1", "Write it to the other folder instead").await;
+                assert_eq!(sent.delivery, Some(AgentChatDelivery::Started), "{sent:?}");
+            } else {
+                let binding = &conversation.binding;
+                let message = "Your scheduled run work-5 finished".to_string();
+                let intent =
+                    crate::agent_inbox::input_intent(binding, "inbox-1".into(), message).unwrap();
+                let conversations = &state.agent_conversations;
+                conversations.deliver_input(&intent).await.unwrap();
+                let started = conversations.start_queued_turn(binding).await.unwrap();
+                assert!(started.is_some());
+            }
+            assert_eq!(provider.inputs().len(), 1, "{cause} {from}");
+            let revision = kept["revision"].as_u64().unwrap();
+            let next = agent_puts(&state, AGENT, revision, "active").await;
+            let expected = if from == "phone" { "active" } else { "paused" };
+            assert_eq!(next["status"], expected, "{cause} {from}: {next}");
+            state.phone_hub.shutdown().await;
+        }
+    }
+}
+
 /// An agent whose provider ended keeps its place: the message waits in its
 /// conversation, which is what makes the backend start the provider again.
 #[tokio::test(flavor = "multi_thread")]

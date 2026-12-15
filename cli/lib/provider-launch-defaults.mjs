@@ -15,11 +15,6 @@ const FEATURES_CAPABILITY = "provider_launch_defaults.features.v1";
 const FEATURE_ID = /^[a-z][a-z0-9_]{0,63}$/;
 const MAX_FEATURES = 16;
 
-export const PROVIDER_LAUNCH_DEFAULTS_USAGE =
-  "Usage: dure provider-defaults get [--backend ID] [--json]\n" +
-  "        dure provider-defaults set <provider-id> require_approvals|bypass_approvals [--idempotency-key KEY] [--backend ID] [--json]\n" +
-  "        dure provider-defaults feature <provider-id> <feature> on|off [--idempotency-key KEY] [--backend ID] [--json]";
-
 function featureList(entry) {
   return entry?.features ?? [];
 }

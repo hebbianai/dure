@@ -116,7 +116,7 @@ impl PhoneHubRequests for LocalBackend {
         tauri::async_runtime::spawn(async move {
             use tauri::Manager as _;
             app.state::<crate::dure_backend_transport::DureBackendTransportState>()
-                .request_result(LOCAL_PROFILE, operation, body)
+                .request_result(LOCAL_PROFILE, operation, body, None)
                 .await
         })
         .await

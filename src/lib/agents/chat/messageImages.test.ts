@@ -149,4 +149,25 @@ describe("presentUserMessage", () => {
 			{ fileName: "2-trace.json", path: "/tmp/drop/2-trace.json" },
 		]);
 	});
+
+	it("counts the images a message sent to a Host instead of reading them here, and keeps its pasted ones and other files", () => {
+		const markdown = buildPromptWithAttachments("compare these", [
+			"/tmp/dure-drop.a1/before.png",
+			"/tmp/dure-drop.a1/after.png",
+			"/tmp/dure-drop.a1/build.log",
+		]);
+		const message = presentUserMessage(markdown, pasted(1), "Build box");
+		expect(message.text).toBe("compare these");
+		expect(message.images.map(({ source }) => source.kind)).toEqual([
+			"provider_transcript",
+		]);
+		expect(message.imagesOnHost).toEqual({ host: "Build box", count: 2 });
+		expect(message.files).toEqual([
+			{ fileName: "build.log", path: "/tmp/dure-drop.a1/build.log" },
+		]);
+		expect(
+			presentUserMessage(buildPromptWithAttachments("a log", ["/tmp/x/build.log"]), [], "Build box")
+				.imagesOnHost,
+		).toBeUndefined();
+	});
 });

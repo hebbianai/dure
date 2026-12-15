@@ -56,6 +56,22 @@ describe("attached files", () => {
 		expect(container.childElementCount).toBe(0);
 	});
 
+	it("says what is happening to the files at the end of their row, and offers no removal while it can't be done", () => {
+		const status = t("agents.chat.attachmentUploading", { host: "devbox" });
+		render(
+			<ChatComposerAttachments
+				attachments={[{ fileName: "before.png", dataB64: "AQI=" }]}
+				status={status}
+			/>,
+		);
+		const row = document.querySelector('[data-slot="chat-composer-attachments"]');
+		expect(screen.getByRole("status").textContent).toBe(status);
+		expect(row?.lastElementChild?.lastElementChild).toBe(screen.getByRole("status"));
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.attachmentRemove") }),
+		).toBeNull();
+	});
+
 	it("lists a sent message's other files by name, with nothing to remove", () => {
 		render(
 			<ChatMessageFiles
