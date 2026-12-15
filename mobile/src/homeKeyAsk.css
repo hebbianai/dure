@@ -1,0 +1,37 @@
+/* A server key that waits on the person (`homeKeyAsk.ts`), in the Needs you
+ * card (`homeNeedsYou.css`): the name it would be filed under and its
+ * fingerprint in full, on the sunken block the request text uses, so every
+ * character can be checked against what the server's owner says. */
+
+.key-ask__facts {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-sunken);
+  color: var(--foreground);
+}
+
+.key-ask__name,
+.key-ask__fingerprint {
+  margin: 0;
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.key-ask__type {
+  margin: 2px 0 0;
+  color: var(--muted-foreground);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+}
+
+/* Who asked is context only, in the secondary tone of the computer's
+ * label, not the card's attention colour. */
+.key-ask__asker {
+  margin: 6px 0 0;
+  color: var(--muted-foreground);
+}
+
+.key-ask__effect {
+  margin: 6px 0 0;
+  opacity: 0.8;
+}

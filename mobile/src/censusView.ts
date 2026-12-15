@@ -27,6 +27,8 @@ import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionR
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
 import { renderHomeViewMenu, type HomeMenuSection } from "./homeViewMenu";
 import { renderNeedsYou } from "./homeNeedsYou";
+import type { KeyAskCard } from "./homeKeyAsk";
+import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
 import { renderRecentlyFinished } from "./homeFinished";
 import type { ApprovalAnswer } from "./chat";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
@@ -70,6 +72,8 @@ export interface CensusModel {
   readonly viewMenu?: HomeMenuSection;
   /** This phone's answers to the Needs you cards' approvals, by attention id. */
   readonly approvalAnswers?: Readonly<Record<string, ApprovalAnswer>>;
+  /** Home's answers to server keys, each under its card (`keyAskKey`). */
+  readonly keyAnswers?: HomeKeyAskAnswers;
   /**
    * The first line of each recently finished agent's last answer, by its
    * card's key (`FinishedCard.key`), as far as its computer has said.
@@ -119,6 +123,8 @@ export interface CensusActions extends PhoneUpdateActions {
   readonly info?: (row: UnifiedRow) => void;
   /** Answer a Needs you card's approval on its computer, past the approval sheet. */
   readonly answerApproval?: (card: NeedsYouCard, choice: AgentApprovalChoice) => void;
+  /** Accept or decline a server key on its computer, past the owner check. */
+  readonly answerKey?: (card: KeyAskCard, accept: boolean) => void;
   /**
    * Home lists these recently finished agents: read the answers it has not
    * got, which come back as `finishedAnswers`. Told on every draw; the reader
@@ -271,7 +277,10 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   if (update) body.append(update);
   // Above the groups and outside them: a wait in another Space, or behind a
   // filter, still waits, so the section reads every row (`needsYou`).
-  const waiting = renderNeedsYou(projected.needsYou, model.approvalAnswers ?? {}, actions);
+  const waiting = renderNeedsYou(projected.needsYou, model.approvalAnswers ?? {}, actions, {
+    cards: projected.keyAsks,
+    answers: model.keyAnswers ?? {},
+  });
   if (waiting) body.append(waiting);
   // Below what waits, read the same way: the results the person came for.
   actions.readFinished?.(projected.finished);
