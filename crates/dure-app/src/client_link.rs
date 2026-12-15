@@ -7,7 +7,7 @@
 //! user it points at, and the host key it pins. A profile that now points
 //! elsewhere, or pins another key, has no consent. It also says how the
 //! person gave it: at the system's prompt, which the backend showed itself,
-//! or at a terminal, on Linux and Windows.
+//! or at a terminal, on Linux.
 //!
 //! Each consent carries a MAC under the backend's consent key, replaced at
 //! every change, so a row written into the backend's store by hand, or saved
@@ -58,7 +58,7 @@ pub enum ClientLinkGrantedViaV1 {
     /// which this computer's backend showed itself.
     Presence,
     /// At an interactive terminal, outside any agent, by typing the host.
-    /// Only on Linux and Windows; a Mac never honours it.
+    /// Only on Linux; a Mac never honours it.
     Terminal,
 }
 
@@ -174,7 +174,7 @@ impl ClientLinkDestinationV1 {
 }
 
 /// `client_link.consent.put`: give consent for one SSH profile at a
-/// terminal, on Linux and Windows. The backend reads where the profile
+/// terminal, on Linux. The backend reads where the profile
 /// points and what it pins itself; the request only names the profile, the
 /// scope and the host the person typed.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -365,7 +365,7 @@ impl ClientLinkRelayAskV1 {
     }
 }
 
-/// `client_link.relay.put`: on Linux and Windows, a relay consent with the
+/// `client_link.relay.put`: on Linux, a relay consent with the
 /// host of `to`, the backend written into, as the person typed it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

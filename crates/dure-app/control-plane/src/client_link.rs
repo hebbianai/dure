@@ -5,7 +5,7 @@
 //!   consent for one SSH backend profile at the system's prompt. `ask`
 //!   shows the prompt, with a code this backend chose for it, and answers
 //!   with that code once the prompt is showing; `wait` gives the answer.
-//! - `client_link.consent.put` (Linux and Windows): consent for one SSH
+//! - `client_link.consent.put` (Linux): consent for one SSH
 //!   backend profile, with the host a person typed.
 //! - `client_link.consent.remove`: withdraws it, from anywhere.
 //!
@@ -38,7 +38,7 @@
 //!   for a while, longer with each refusal in a row. The store counts a
 //!   prompt as refused before it is shown, so neither stopping the backend
 //!   mid-prompt nor a second process on the store lifts the pause.
-//! - On Linux and Windows the request carries the profile's host, typed by
+//! - On Linux the request carries the profile's host, typed by
 //!   a person. The CLI asks for it only at an interactive terminal outside
 //!   any agent, but an agent that talks to this backend itself can send it
 //!   too: that way slows a hijacked local agent down, and doesn't stop one.
@@ -870,7 +870,7 @@ pub(crate) fn honours_relay(
         && end_holds(&relay.to)
 }
 
-/// Consent at a terminal, on Linux and Windows: the host the person typed
+/// Consent at a terminal, on Linux: the host the person typed
 /// must be the profile's. A Mac takes consent only at its prompt.
 async fn put(
     state: &ServiceState,
@@ -1213,7 +1213,7 @@ async fn relay_ends_now(
     Ok(ends)
 }
 
-/// A relay consent at a terminal, on Linux and Windows: the host the person
+/// A relay consent at a terminal, on Linux: the host the person
 /// typed must be that of `to`, the backend written into. A Mac takes consent
 /// only at its prompt.
 async fn put_relay(
