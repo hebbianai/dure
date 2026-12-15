@@ -39,6 +39,7 @@ import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
 } from "@/lib/platform/publicDocs";
+import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
 
@@ -47,7 +48,9 @@ import type { SshHostConfig } from "@/types";
  * then every Host without one (#1949). The title bar warns about a replaced
  * or an outdated one; this page also says which have an update or can't be
  * reached. It sets one up on a Host, updates one on an older release to this
- * app's, and pins one another generation replaced again (#1932). Each says
+ * app's, and pins one another generation replaced again (#1932); one another
+ * computer updated was pinned again by itself and says so, or says which
+ * check kept it from that (#1995). Each says
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
  * computer (#1799). */
@@ -249,7 +252,14 @@ function nextStep(
 				link: update,
 			};
 		case "replaced":
-			return { text: t("settings.backends.next.replaced") };
+			// Why it wasn't pinned again by itself, when a check failed.
+			return {
+				text: t(
+					backend.failedCheck
+						? `settings.backends.next.replacedCheck.${backend.failedCheck}`
+						: "settings.backends.next.replaced",
+				),
+			};
 		case "unreachable":
 			return {
 				text: t("settings.backends.next.unreachable"),
@@ -411,6 +421,14 @@ function BackendRow({
 										{`${remote.user}@${remote.host}:${remote.port}`}
 									</span>
 								)}
+							</span>
+						)}
+						{backend.updatedElsewhere && (
+							<span data-updated-elsewhere>
+								{t("settings.backends.updatedElsewhere", {
+									version: backend.updatedElsewhere.release,
+									when: momentLabel(backend.updatedElsewhere.atMs, Date.now()),
+								})}
 							</span>
 						)}
 						{step && <StepLine step={step} />}

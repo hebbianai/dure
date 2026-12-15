@@ -94,6 +94,25 @@ describe("re-pinning a backend", () => {
 		});
 		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_repin", {
 			profileId: "vm-1",
+			ifUpdated: false,
+		});
+	});
+
+	it("asks for the same install on the same or a newer release when it follows an update", async () => {
+		mocks.invoke.mockRejectedValue({
+			code: "backend_profiles_repin_other_install",
+			message: "another install of Dure runs there",
+		});
+		await expect(
+			repinDureBackend("vm-1", { ifUpdated: true }),
+		).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_repin_other_install",
+			message: "another install of Dure runs there",
+		});
+		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_repin", {
+			profileId: "vm-1",
+			ifUpdated: true,
 		});
 	});
 

@@ -4,7 +4,8 @@
 // installs this app's release on that SSH Host and pins a profile linked to
 // it (#1949); Update runs `dure backend update <ID>`, which installs it on the
 // host the profile reaches; Pin again runs `dure backend repin <ID>`, which
-// pins the profile to the backend now running there (#1751, #1932). Removing a
+// pins the profile to the backend now running there (#1751, #1932), and the
+// backends watch runs it with `--if-updated` by itself (#1995). Removing a
 // Host runs `dure profiles remove <ID>` for its backend's profile. Update and
 // Pin again go through that profile's pinned files alone.
 
@@ -92,10 +93,10 @@ async function installRelease(
 /** Runs `command`, an action that installs nothing. */
 async function changeProfile(
 	command: string,
-	profileId: string,
+	args: { readonly profileId: string } & Record<string, unknown>,
 ): Promise<BackendActionOutcome> {
 	try {
-		await invoke(command, { profileId });
+		await invoke(command, args);
 		return { kind: "done", version: null };
 	} catch (error) {
 		return refused(error);
@@ -169,11 +170,14 @@ export function updateDureBackend(
 }
 
 /** Pins profile `profileId` to the backend now running on its host, after
- * another generation replaced the one it pinned. Full app windows only. */
+ * another generation replaced the one it pinned. With `ifUpdated`, only when
+ * the CLI finds the install the profile pinned there, on the same or a newer
+ * release; its refusal names the check that failed. Full app windows only. */
 export function repinDureBackend(
 	profileId: string,
+	{ ifUpdated = false }: { readonly ifUpdated?: boolean } = {},
 ): Promise<BackendActionOutcome> {
-	return changeProfile("dure_backend_repin", profileId);
+	return changeProfile("dure_backend_repin", { profileId, ifUpdated });
 }
 
 /** Takes SSH profile `profileId` out of this computer's backend profiles,
@@ -182,5 +186,5 @@ export function repinDureBackend(
 export function removeDureBackendProfile(
 	profileId: string,
 ): Promise<BackendActionOutcome> {
-	return changeProfile("dure_backend_profile_remove", profileId);
+	return changeProfile("dure_backend_profile_remove", { profileId });
 }

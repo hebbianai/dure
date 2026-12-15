@@ -311,6 +311,12 @@ fn the_profile_id_is_one_token() {
             [command[0], command[1], "vm-1", "--json"]
         );
     }
+    assert_eq!(
+        command_of(BackendAction::RepinIfUpdated, "vm-1", None)
+            .unwrap()
+            .arguments(),
+        ["backend", "repin", "vm-1", "--if-updated", "--json"]
+    );
 }
 
 #[test]
@@ -447,6 +453,32 @@ fn a_repin_refusal_keeps_the_cli_code_and_a_mismatched_answer_is_a_failure() {
             "{stdout}"
         );
     }
+}
+
+/// A re-pin the app runs by itself answers as a person's does, and its
+/// refusal keeps the code that names the check that failed (#1995).
+#[test]
+fn a_repin_if_updated_answers_as_a_repin_and_keeps_the_check_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let followed = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.repin","destination":"dure@vm:22","previousGeneration":"local-v1-a","update":{"fromRelease":"0.2.140","toRelease":"0.2.141","atMs":1765000000000},"profile":{}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::RepinIfUpdated,
+            &fake_cli(dir.path(), "", followed, 0)
+        ),
+        Ok(())
+    );
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_repin_older_release","message":"it runs Dure 0.2.139, and this profile pinned 0.2.140"}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::RepinIfUpdated,
+            &fake_cli(dir.path(), "", refused, 2)
+        ),
+        Err(refusal(
+            "backend_profiles_repin_older_release",
+            "it runs Dure 0.2.139, and this profile pinned 0.2.140"
+        ))
+    );
 }
 
 #[test]

@@ -5,7 +5,9 @@
 //! sets one up there (`dure backend install <ID> --host <HOST> --json`, which
 //! installs this release and pins a profile linked to that Host), updates one
 //! (`dure backend update <ID> --json`, through that profile's pinned files
-//! alone) and pins one again (`dure backend repin <ID> --json`, #1932).
+//! alone) and pins one again (`dure backend repin <ID> --json`, #1932), or by
+//! itself after another computer updated it (`--if-updated`, which pins only
+//! the same install on the same or a newer release, #1995).
 //! Removing a Host takes its profile out (`dure profiles remove <ID> --json`).
 //! Each stage line an install prints on stderr reaches the window that asked;
 //! its report or refusal is the answer.
@@ -52,6 +54,7 @@ enum BackendAction {
     Setup,
     Update,
     Repin,
+    RepinIfUpdated,
     Remove,
 }
 
@@ -70,8 +73,16 @@ impl BackendAction {
             Self::Check => ["backend", "check"],
             Self::Setup => ["backend", "install"],
             Self::Update => ["backend", "update"],
-            Self::Repin => ["backend", "repin"],
+            Self::Repin | Self::RepinIfUpdated => ["backend", "repin"],
             Self::Remove => ["profiles", "remove"],
+        }
+    }
+
+    /// The CLI's options after the profile ID, besides `--json`.
+    fn options(self) -> &'static [&'static str] {
+        match self {
+            Self::RepinIfUpdated => &["--if-updated"],
+            _ => &[],
         }
     }
 
@@ -90,7 +101,7 @@ impl BackendAction {
         match self {
             Self::Setup | Self::Update => INSTALL_TIMEOUT,
             Self::Check => CHECK_TIMEOUT,
-            Self::Repin => REPIN_TIMEOUT,
+            Self::Repin | Self::RepinIfUpdated => REPIN_TIMEOUT,
             Self::Remove => REMOVE_TIMEOUT,
         }
     }
@@ -101,7 +112,7 @@ impl BackendAction {
             Self::Check => (INSTALL_API, "dure.backend.install.check"),
             Self::Setup => (INSTALL_API, "dure.backend.install"),
             Self::Update => (INSTALL_API, "dure.backend.update"),
-            Self::Repin => (PROFILES_API, "dure.backend_profiles.repin"),
+            Self::Repin | Self::RepinIfUpdated => (PROFILES_API, "dure.backend_profiles.repin"),
             Self::Remove => (PROFILES_API, "dure.backend_profiles.remove"),
         }
     }
@@ -182,10 +193,21 @@ pub(crate) async fn dure_backend_update(
     installed(BackendAction::Update, profile_id, None, on_stage).await
 }
 
+/// Pins profile `profile_id` to the backend now running on its host; with
+/// `if_updated`, only when the CLI finds the install it pinned there, on the
+/// same or a newer release, and refuses with the check that failed otherwise.
 #[tauri::command(async)]
-pub(crate) async fn dure_backend_repin(profile_id: String) -> Result<(), BackendUpdateError> {
-    run_action(BackendAction::Repin, profile_id, None, |command| {
-        run_command(BackendAction::Repin, command, |_| {}).map(drop)
+pub(crate) async fn dure_backend_repin(
+    profile_id: String,
+    if_updated: bool,
+) -> Result<(), BackendUpdateError> {
+    let action = if if_updated {
+        BackendAction::RepinIfUpdated
+    } else {
+        BackendAction::Repin
+    };
+    run_action(action, profile_id, None, move |command| {
+        run_command(action, command, |_| {}).map(drop)
     })
     .await
 }
@@ -321,7 +343,10 @@ fn backend_command(
         ));
     }
     let mut command = CommandSpec::new(cli);
-    command.args(action.command()).arg(profile_id);
+    command
+        .args(action.command())
+        .arg(profile_id)
+        .args(action.options());
     match (action.takes_host(), host_id) {
         // An ID the app makes, which never reads as an option.
         (true, Some(host_id))

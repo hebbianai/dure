@@ -103,6 +103,53 @@ describe("backendStatus", () => {
 		}
 	});
 
+	it("names the check that kept a replaced backend from being pinned again by itself", () => {
+		const replaced = (followRefusal?: string) =>
+			backendStatus(
+				{
+					...observed({ state: "replaced" }),
+					...(followRefusal && { followRefusal }),
+				},
+				APP,
+			);
+		expect(replaced("backend_profiles_repin_other_install")).toEqual({
+			profileId: "vm",
+			remote: REMOTE,
+			kind: "replaced",
+			failedCheck: "otherInstall",
+		});
+		expect(replaced("backend_profiles_repin_older_release")).toMatchObject({
+			failedCheck: "olderRelease",
+		});
+		// Nothing was recorded to check against: no check failed.
+		expect(replaced("backend_profiles_repin_unrecorded")).toEqual({
+			profileId: "vm",
+			remote: REMOTE,
+			kind: "replaced",
+		});
+		expect(replaced()).not.toHaveProperty("failedCheck");
+	});
+
+	it("says another computer updated it, when this computer followed that by itself", () => {
+		const followed = {
+			lastAutomaticRepin: { toRelease: "0.2.141", atMs: 1_765_000_000_000 },
+		};
+		for (const observation of [
+			reported("0.2.141"),
+			{ state: "unreachable" } as const,
+			{ state: "replaced" } as const,
+		]) {
+			expect(backendStatus(observed(observation, followed), APP)).toMatchObject(
+				{
+					updatedElsewhere: { release: "0.2.141", atMs: 1_765_000_000_000 },
+				},
+			);
+		}
+		expect(
+			backendStatus(observed(reported("0.2.141")), APP),
+		).not.toHaveProperty("updatedElsewhere");
+	});
+
 	it("is still being checked when an answer without a release leaves nothing to judge", () => {
 		expect(backendStatus(observed({ state: "unknown" }), APP)).toMatchObject({
 			kind: "checking",
@@ -121,6 +168,13 @@ describe("parseBackendStatuses", () => {
 		},
 		{ profileId: "b", remote: null, kind: "unreachable" },
 		{ profileId: "e", remote: REMOTE, kind: "replaced" },
+		{
+			profileId: "f",
+			remote: REMOTE,
+			kind: "replaced",
+			failedCheck: "olderRelease",
+			updatedElsewhere: { release: "0.2.140", atMs: 1_765_000_000_000 },
+		},
 		{ profileId: "c", remote: REMOTE, kind: "behind", version: "0.2.110" },
 		{
 			profileId: "d",
@@ -142,6 +196,26 @@ describe("parseBackendStatuses", () => {
 			{ profileId: "a", remote: { ...REMOTE, port: 0 }, kind: "checking" },
 			{ profileId: "", remote: REMOTE, kind: "checking" },
 			{ profileId: "a", remote: REMOTE, kind: "gone" },
+			{
+				profileId: "a",
+				remote: REMOTE,
+				kind: "replaced",
+				failedCheck: "other",
+			},
+			{
+				profileId: "a",
+				remote: REMOTE,
+				kind: "current",
+				version: "0.2.141",
+				updatedElsewhere: { release: "0.2", atMs: 1 },
+			},
+			{
+				profileId: "a",
+				remote: REMOTE,
+				kind: "current",
+				version: "0.2.141",
+				updatedElsewhere: { release: "0.2.141", atMs: 0 },
+			},
 		]) {
 			expect(parseBackendStatuses([...statuses, broken])).toBeUndefined();
 		}

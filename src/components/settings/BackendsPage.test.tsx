@@ -260,6 +260,70 @@ describe("BackendsPage", () => {
 		expect(row("lab")?.querySelector("button")).toBeNull();
 	});
 
+	it("says which check kept a replaced backend from being pinned again by itself, and still offers Pin again", () => {
+		show([
+			{
+				profileId: "other-install",
+				remote,
+				kind: "replaced",
+				failedCheck: "otherInstall",
+			},
+			{
+				profileId: "older-release",
+				remote,
+				kind: "replaced",
+				failedCheck: "olderRelease",
+			},
+			{ profileId: "unchecked", remote, kind: "replaced" },
+		]);
+
+		const lines = (profileId: string) => row(profileId)?.textContent ?? "";
+		expect(lines("other-install")).toContain(
+			"A different install of Dure runs on its host now, so it wasn't pinned again by itself.",
+		);
+		expect(lines("older-release")).toContain(
+			"Its host now runs an older Dure release than the one pinned here, so it wasn't pinned again by itself.",
+		);
+		expect(lines("unchecked")).toContain(
+			"A new backend runs on its host now, for example after an update from another computer.",
+		);
+		for (const profileId of ["other-install", "older-release", "unchecked"]) {
+			expect(
+				within(row(profileId) as HTMLElement).getByRole("button", {
+					name: "Pin again",
+				}),
+			).toBeTruthy();
+		}
+	});
+
+	it("says when another computer updated a backend and this computer pinned it again by itself", () => {
+		const atMs = new Date(2026, 11, 16, 14, 5).getTime();
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(new Date(2026, 11, 16, 18, 0));
+		try {
+			show([
+				{
+					profileId: "build-vm",
+					remote,
+					kind: "current",
+					version: "0.2.141",
+					updatedElsewhere: { release: "0.2.141", atMs },
+				},
+				{ profileId: "own-pin", remote, kind: "current", version: "0.2.141" },
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
+
+		const note = row("build-vm")?.querySelector("[data-updated-elsewhere]");
+		expect(note?.textContent).toBe(
+			`Updated elsewhere to 0.2.141 · ${new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(atMs)}`,
+		);
+		expect(
+			row("own-pin")?.querySelector("[data-updated-elsewhere]"),
+		).toBeNull();
+	});
+
 	it("points a different backend to adding it again, and keeps Pin again to retry a failed connection", async () => {
 		vi.mocked(repinDureBackend)
 			.mockResolvedValueOnce({
