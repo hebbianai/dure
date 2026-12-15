@@ -1006,3 +1006,55 @@ async fn withdrawing_consent_forgets_the_runs_recorded_for_it() {
         DELIVERED
     );
 }
+
+/// A client reads back which agent here started each child agent there, by
+/// this computer's own record: only for the children it asks about, and only
+/// while the profile still expects the backend the Run was recorded on.
+#[tokio::test]
+async fn the_recorded_runs_are_read_back_for_the_children_asked_about() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    record_run(&state, "remote-a", "coordinator-1").await;
+    // A Run recorded while the profile expected another backend.
+    state
+        .store
+        .record_client_link_run(&dure_app::ClientLinkRunV1 {
+            profile_id: "remote-a".into(),
+            backend_id: "backend-replaced-since".into(),
+            operation_id: dure_app::OperationIdV1::new("operation-old").unwrap(),
+            parent_agent_id: coordinator(),
+            child_agent_id: AgentIdV1::new("agent-child-old").unwrap(),
+            recorded_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    assert_ne!(consent.destination.backend_id, "backend-replaced-since");
+    let read = |agent_ids: Value| {
+        link_request(
+            &state,
+            "client_link.runs",
+            json!({ "schemaVersion": 1, "agentIds": agent_ids }),
+        )
+    };
+    assert_eq!(
+        read(json!([CHILD, "agent-child-old", "agent-not-a-child"]))
+            .await
+            .unwrap(),
+        json!({
+            "schemaVersion": 1,
+            "runs": [{
+                "profileId": "remote-a",
+                "childAgentId": CHILD,
+                "parentAgentId": "coordinator-1",
+            }],
+        })
+    );
+    for invalid in [
+        json!([]),
+        json!((0..129).map(|n| format!("agent-{n}")).collect::<Vec<_>>()),
+    ] {
+        assert_eq!(
+            backend_error_body(read(invalid).await.unwrap_err())["code"],
+            "client_link_request_invalid"
+        );
+    }
+}

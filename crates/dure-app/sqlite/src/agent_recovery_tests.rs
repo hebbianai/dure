@@ -1890,6 +1890,8 @@ mod native {
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
                 unfinished_attempt,
+                recovers: true,
+                reads_quota_groups: false,
             }]
         };
         assert_eq!(
@@ -2180,6 +2182,165 @@ mod native {
 
     /// A login of Claude's, whose account folders the shared fixture's provider
     /// cannot name. `work` is another ID of account A's login.
+    /// `policy` for agy, whose conversation stays on the account it started
+    /// on and whose quotas are per group of models (#1925).
+    fn antigravity_policy(policy: ProviderRecoveryPolicyPutV1) -> ProviderRecoveryPolicyPutV1 {
+        let provider_id = ProviderIdV1::new("antigravity").unwrap();
+        ProviderRecoveryPolicyPutV1 {
+            provider_id: provider_id.clone(),
+            accounts: policy
+                .accounts
+                .into_iter()
+                .map(|mut account| {
+                    account.profile.provider_id = provider_id.clone();
+                    account
+                })
+                .collect(),
+            ..policy
+        }
+    }
+
+    /// `native_store` for an agy terminal Agent on account A, with `policy`
+    /// for agy when there is one.
+    async fn antigravity_store(
+        path: &std::path::Path,
+        policy: Option<ProviderRecoveryPolicyPutV1>,
+    ) -> SqliteDomainStore {
+        let provider_id = ProviderIdV1::new("antigravity").unwrap();
+        let store = provision_with_binding(
+            path,
+            dure_app::AgentInteractionBindingV1 {
+                provider_id: provider_id.clone(),
+                ..interaction_binding()
+            },
+        )
+        .await;
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                provider_id,
+                ..selection(AgentInteractionProfileV1::NativeCli)
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_agent_checkpoint_binding_authority(&authority())
+            .await
+            .unwrap();
+        if let Some(policy) = policy {
+            store
+                .put_provider_recovery_policy(&antigravity_policy(policy), 100)
+                .await
+                .unwrap();
+        }
+        store
+    }
+
+    /// An agy limit never gives the conversation another account, which it
+    /// cannot move to: it waits for the reset on its own account, and the
+    /// sign-out list promises no move either.
+    #[tokio::test]
+    async fn a_conversation_that_stays_on_its_account_waits_for_the_reset_there() {
+        let root = TempDir::new().unwrap();
+        let store = antigravity_store(
+            &root.path().join("agy-wait.sqlite"),
+            Some(ProviderRecoveryPolicyPutV1 {
+                continue_after_reset: true,
+                ..policy()
+            }),
+        )
+        .await;
+        // The same record a typed limit writes: an older backend reads it.
+        let native = reset_failure("attention-3", 10_000);
+        let record = prepare_native(&store, &native).await.unwrap();
+        assert_eq!(record.target, None);
+        assert_eq!(record.stopped, None);
+        assert_eq!(record.held(), None);
+        assert_eq!(record.native_failure, native);
+        let resume_at_ms = record.resume_at_ms.unwrap();
+        assert!((70_000..=190_000).contains(&resume_at_ms), "{resume_at_ms}");
+        // Selecting again never finds it an account either.
+        let again = store
+            .reselect_agent_recovery_target(
+                &record.attempt_id,
+                &AgentRecoverySetAsideV1::default(),
+                None,
+                300,
+            )
+            .await
+            .unwrap();
+        assert_eq!(again.target(), None);
+        assert_eq!(again.resume_at_ms(), Some(resume_at_ms));
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::<AgentSignedOutSwitchV1>::new()
+        );
+        assert_eq!(
+            store.agent_recovery_waits().await.unwrap(),
+            vec![dure_app::AgentRecoveryWaitV1 {
+                agent_id: agent(),
+                attempt_id: record.attempt_id.clone(),
+                resume_at_ms,
+            }]
+        );
+
+        // With switching on and continuing off, the limit stops for a person.
+        let root = TempDir::new().unwrap();
+        let store = antigravity_store(&root.path().join("agy-stop.sqlite"), Some(policy())).await;
+        let record = prepare_native(&store, &native).await.unwrap();
+        assert_eq!(record.target, None);
+        assert_eq!(record.resume_at_ms, None);
+        assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    }
+
+    /// The Host pass reads an agy Agent whatever its provider's policy, so
+    /// its group's limit is known with recovery off too; it is marked as one
+    /// whose provider reports quotas per group of models.
+    #[tokio::test]
+    async fn an_agent_whose_provider_reports_quota_groups_is_read_with_recovery_off() {
+        let root = TempDir::new().unwrap();
+        let store = antigravity_store(&root.path().join("agy-listed.sqlite"), None).await;
+        let listed = vec![crate::NativeRecoveryCandidateV1 {
+            agent_id: agent(),
+            unfinished_attempt: false,
+            recovers: false,
+            reads_quota_groups: true,
+        }];
+        assert_eq!(
+            store
+                .agent_native_recovery_candidates(None, 128)
+                .await
+                .unwrap(),
+            listed
+        );
+        let wider = store.agent_native_terminal_agents(None, 128).await.unwrap();
+        assert_eq!(wider.len(), 1);
+        // Listed for its quota groups alone, not for a recovery policy.
+        assert!(!wider[0].recovery_candidate && wider[0].reads_quota_groups);
+        // With recovery on for agy, it is listed for that policy too.
+        store
+            .put_provider_recovery_policy(&antigravity_policy(continue_policy()), 100)
+            .await
+            .unwrap();
+        let candidates = store
+            .agent_native_recovery_candidates(None, 128)
+            .await
+            .unwrap();
+        assert!(candidates[0].recovers && candidates[0].reads_quota_groups);
+        // Another provider's Agent is read for recovery only under a policy.
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("other-listed.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let candidates = store
+            .agent_native_recovery_candidates(None, 128)
+            .await
+            .unwrap();
+        assert!(candidates[0].recovers && !candidates[0].reads_quota_groups);
+    }
+
     fn claude_login(reference: &str) -> ProviderCredentialProfileV1 {
         ProviderCredentialProfileV1 {
             schema_version: 1,
@@ -2555,6 +2716,8 @@ mod native {
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
                 unfinished_attempt: true,
+                recovers: true,
+                reads_quota_groups: false,
             }]
         );
 

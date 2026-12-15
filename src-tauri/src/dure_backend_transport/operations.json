@@ -70,6 +70,9 @@
 		"workflow.delegate_once": "workflow.delegate_once",
 		"workspace_environment.invoke": "workspace_environment.v1"
 	},
+	"local": {
+		"client_link.runs": "client_link.v1"
+	},
 	"qa": {
 		"agent_runtime.native.read": "agent_runtime.native.read"
 	},

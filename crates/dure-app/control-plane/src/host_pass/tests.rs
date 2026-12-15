@@ -24,11 +24,15 @@ pub(crate) const OTHER: &str = "claude";
 /// A backend whose `hmux` answers each probe batch with what the test's
 /// Hosts show and records the sessions each batch asked for. The Agent
 /// named `a` runs in session `a-session`, at terminal epoch `a-terminal`.
+/// `hmux session show` answers a session's exact Host once a test
+/// [`FakeHosts::inspect`]s it.
 pub(crate) struct FakeHosts {
     _root: TempDir,
     pub(crate) state: ServiceState,
     receipt: PathBuf,
     calls: PathBuf,
+    /// The sessions `hmux session show` was asked for.
+    inspected: PathBuf,
     shown: BTreeMap<String, Value>,
 }
 
@@ -37,13 +41,18 @@ impl FakeHosts {
         let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
         let receipt = root.path().join("probe-receipt.json");
         let calls = root.path().join("probe-calls");
+        let inspected = root.path().join("show-calls");
         let hmux = root.path().join("hosts-hmux");
         write_fixture_executable(
             &hmux,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$7\" >> '{}'\ncat '{}'\n",
-                calls.display(),
-                receipt.display()
+                "#!/bin/sh\nif [ \"$5\" = show ]; then printf '%s\\n' \"$6\" >> '{inspected}'; \
+                 if [ -f '{root}/show-'\"$6\" ]; then exec cat '{root}/show-'\"$6\"; fi; fi\n\
+                 printf '%s\\n' \"$7\" >> '{calls}'\ncat '{receipt}'\n",
+                inspected = inspected.display(),
+                root = root.path().display(),
+                calls = calls.display(),
+                receipt = receipt.display()
             ),
         );
         state.hmux_identity = crate::resolve_hmux_toolchain_identity(
@@ -85,6 +94,7 @@ impl FakeHosts {
             state,
             receipt,
             calls,
+            inspected,
             shown: BTreeMap::new(),
         };
         hosts.write();
@@ -94,6 +104,26 @@ impl FakeHosts {
     /// An open native terminal Agent of `provider` on account A, whose Host
     /// shows nothing yet.
     pub(crate) async fn add(&self, name: &str, provider: &str) -> AgentIdV1 {
+        self.add_on(
+            name,
+            provider,
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id: "account-a".into(),
+                credential_generation: Some("account-a-generation".into()),
+            },
+            None,
+        )
+        .await
+    }
+
+    /// [`FakeHosts::add`] on `login`, the account A it names, running `model`.
+    pub(crate) async fn add_on(
+        &self,
+        name: &str,
+        provider: &str,
+        login: AgentExecutionProfileV1,
+        model: Option<&str>,
+    ) -> AgentIdV1 {
         let agent_id = AgentIdV1::new(name).unwrap();
         let provider_id = ProviderIdV1::new(provider).unwrap();
         let store = &self.state.store;
@@ -114,12 +144,10 @@ impl FakeHosts {
                 agent_id: agent_id.clone(),
                 provider_id,
                 interaction_profile: AgentInteractionProfileV1::NativeCli,
-                execution_profile: AgentExecutionProfileV1::CredentialReference {
-                    reference_id: "account-a".into(),
-                    credential_generation: Some("account-a-generation".into()),
-                },
+                execution_profile: login,
                 permission_mode: ProviderPermissionModeV1::Default,
-                model: None,
+                model: model
+                    .map(|model| dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
                 effort: None,
                 revision: 1,
                 selected_by_operation_id: None,
@@ -155,6 +183,56 @@ impl FakeHosts {
     /// The Host of `name` answers healthy with `runtime` as its agent's state.
     pub(crate) fn show(&mut self, name: &str, runtime: Value) {
         self.answer(name, healthy(name, runtime));
+    }
+
+    /// `hmux session show` answers the exact Host of `name`, which runs
+    /// `provider`, with `runtime` as its agent's state: it names the
+    /// conversation `name-conversation` and no typed input is pending.
+    pub(crate) fn inspect(&self, name: &str, provider: &str, runtime: &Value) {
+        let mut runtime = runtime.clone();
+        runtime["terminal_epoch"] = format!("{name}-terminal").into();
+        let exact = json!({
+            "session_id": format!("{name}-session"),
+            "workspace_id": format!("{name}-workspace"),
+            "runner_principal": format!("{name}-runner"),
+            "runner_instance": format!("{name}-instance"),
+            "channel_epoch": "1",
+            "host_instance_id": format!("{name}-host"),
+            "terminal_epoch": format!("{name}-terminal"),
+        });
+        let mut identity = exact.clone();
+        identity["provider_id"] = provider.into();
+        identity["conversation_id"] = format!("{name}-conversation").into();
+        let mut inspection = exact;
+        for (field, value) in [
+            ("schema_version", json!(1)),
+            ("session_class", json!("managed")),
+            ("lifecycle", json!("ready")),
+            ("provider_id", json!(provider)),
+            ("output_seq", json!("9")),
+            ("health", json!("healthy")),
+            (
+                "capabilities",
+                json!([hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY]),
+            ),
+            ("controllerInputPending", json!(false)),
+            ("agentRuntimeState", runtime),
+            ("providerConversationIdentity", identity),
+        ] {
+            inspection[field] = value;
+        }
+        fs::write(
+            self._root.path().join(format!("show-{name}-session")),
+            inspection.to_string(),
+        )
+        .unwrap();
+    }
+
+    /// How many times `hmux session show` was asked since the last call.
+    pub(crate) fn inspections(&self) -> usize {
+        let calls = fs::read_to_string(&self.inspected).unwrap_or_default();
+        let _ = fs::remove_file(&self.inspected);
+        calls.lines().count()
     }
 
     /// The Host of `name` answers with `result` as its probe result.
@@ -472,7 +550,8 @@ async fn a_widening_reader_reads_every_open_native_agent_and_recovery_still_read
         hosts.show(name, usage_limit("attention-3"));
     }
     let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-    let mut recovery = crate::agent_recovery::NativeFailures::new(wake);
+    let mut recovery =
+        crate::agent_recovery::NativeFailures::new(wake, hosts.state.native_limits.clone());
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
     pass.read(
@@ -499,7 +578,8 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
     }
     hosts.corrupt_authority("b").await;
     let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-    let mut recovery = crate::agent_recovery::NativeFailures::new(wake);
+    let mut recovery =
+        crate::agent_recovery::NativeFailures::new(wake, hosts.state.native_limits.clone());
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
     pass.read(

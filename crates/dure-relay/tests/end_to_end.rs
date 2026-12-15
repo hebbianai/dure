@@ -36,6 +36,10 @@ const BUSY: RelayAnswer = RelayAnswer::Unavailable {
     reason: RelayUnavailable::Busy,
 };
 
+const OFFLINE: RelayAnswer = RelayAnswer::Unavailable {
+    reason: RelayUnavailable::Offline,
+};
+
 fn write_frame<T: serde::Serialize>(stream: &mut TcpStream, value: &T) {
     let framed = frame::encode(value, MAX_RELAY_FRAME_BYTES).expect("encodes");
     stream.write_all(&framed).expect("writes");
@@ -466,6 +470,83 @@ fn a_client_its_hub_declines_is_told_busy_at_once() {
     let _hub_end = accept(&endpoint, "server-declines", announced(&mut control));
     let answer: RelayAnswer = read_frame(&mut next).expect("an answer");
     assert_eq!(answer, RelayAnswer::Paired);
+}
+
+/// A computer that leaves while a client waits for it is offline to that client
+/// at once, as it is to the next one. The client doesn't wait out the time a
+/// hub has to answer for a hub that is gone.
+#[test]
+fn a_client_whose_hub_leaves_while_it_waits_is_told_offline_at_once() {
+    let endpoint = start_relay();
+    let mut control = register_control(&endpoint, "server-leaves", &hub_identity());
+    let mut waiting = dial(&endpoint, "server-leaves");
+    announced(&mut control);
+
+    drop(control);
+
+    let answer: RelayAnswer = read_frame(&mut waiting).expect("an answer");
+    assert_eq!(answer, OFFLINE);
+    let (_, next) = phone_hello(&endpoint, "server-leaves");
+    assert_eq!(next, OFFLINE);
+}
+
+/// A hub that is slow to answer is still there: while its control connection
+/// lasts, its client waits for the answer and is never told the computer is
+/// offline. One that says nothing at all leaves its client to the timeout
+/// (`a_role_this_relay_does_not_serve_leaves_the_client_to_its_timeout`).
+#[test]
+fn a_client_of_a_slow_hub_that_stays_connected_takes_its_late_answer() {
+    let endpoint = start_relay();
+    let mut control = register_control(&endpoint, "server-slow", &hub_identity());
+    let mut waiting = dial(&endpoint, "server-slow");
+    let connection_id = announced(&mut control);
+
+    // Slow, and well inside the time a hub has to answer.
+    thread::sleep(Duration::from_secs(1));
+    let _hub_end = accept(&endpoint, "server-slow", connection_id);
+
+    let answer: RelayAnswer = read_frame(&mut waiting).expect("an answer");
+    assert_eq!(answer, RelayAnswer::Paired);
+}
+
+/// A hub that registers again is still there: a client announced on the
+/// connection the new one replaced still takes the hub's answer.
+#[test]
+fn a_client_announced_before_its_hub_registered_again_takes_its_answer() {
+    let endpoint = start_relay();
+    let identity = hub_identity();
+    let mut replaced = register_control(&endpoint, "server-again", &identity);
+    let mut waiting = dial(&endpoint, "server-again");
+    let connection_id = announced(&mut replaced);
+
+    let _current = register_control(&endpoint, "server-again", &identity);
+    assert!(closed_within(&mut replaced, Duration::from_secs(5)));
+    // Time for the replaced connection's thread to end.
+    thread::sleep(Duration::from_millis(150));
+    let _hub_end = accept(&endpoint, "server-again", connection_id);
+
+    let answer: RelayAnswer = read_frame(&mut waiting).expect("an answer");
+    assert_eq!(answer, RelayAnswer::Paired);
+}
+
+/// Such a client hears that the computer is offline once the registration that
+/// replaced its own ends with nothing in its place.
+#[test]
+fn a_client_announced_before_its_hub_registered_again_hears_when_it_leaves() {
+    let endpoint = start_relay();
+    let identity = hub_identity();
+    let mut replaced = register_control(&endpoint, "server-again-leaves", &identity);
+    let mut waiting = dial(&endpoint, "server-again-leaves");
+    announced(&mut replaced);
+    let current = register_control(&endpoint, "server-again-leaves", &identity);
+    assert!(closed_within(&mut replaced, Duration::from_secs(5)));
+    // Time for the replaced connection's thread to end, and find `current`.
+    thread::sleep(Duration::from_millis(150));
+
+    drop(current);
+
+    let answer: RelayAnswer = read_frame(&mut waiting).expect("an answer");
+    assert_eq!(answer, OFFLINE);
 }
 
 /// A decline is taken once, for a client that waits, under the server it was

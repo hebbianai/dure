@@ -29,11 +29,38 @@ describe("the backend operations windows send", () => {
 	});
 
 	it("are each sent by a screen", () => {
-		const unsent = Object.keys(operations.screens).filter(
+		const unsent = Object.keys({
+			...operations.screens,
+			...operations.local,
+		}).filter(
 			(operation) =>
 				!screens.some(({ text }) => text.includes(`"${operation}"`)),
 		);
 		expect(unsent).toEqual([]);
+	});
+
+	// A backend over SSH isn't checked for what these need (#1751), so only a
+	// requester bound to this computer's backend may send them.
+	it("send what is listed for this computer's backend alone only there", () => {
+		const local = Object.keys(operations.local);
+		expect(local.length).toBeGreaterThan(0);
+		for (const operation of local) {
+			const senders = screens.filter(({ text }) =>
+				text.includes(`"${operation}"`),
+			);
+			expect(senders.length, operation).toBeGreaterThan(0);
+			for (const { file, text } of senders) {
+				const bound = [
+					...text.matchAll(
+						/createDureBackendRequester\(\{\s*profileId:\s*([^,\s]+)/g,
+					),
+				].map((found) => found[1]);
+				expect(bound.length, `${file}: ${operation}`).toBeGreaterThan(0);
+				expect(new Set(bound), `${file}: ${operation}`).toEqual(
+					new Set(['"local"']),
+				);
+			}
+		}
 	});
 
 	it("each need a capability the backend has", () => {

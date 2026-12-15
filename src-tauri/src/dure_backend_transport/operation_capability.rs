@@ -101,6 +101,10 @@ pub(super) fn operation_body_capability(
 struct Operations {
     /// Sent by a window. A screen that sends one missing here doesn't compile.
     screens: BTreeMap<String, String>,
+    /// Sent by a window to the backend on this computer alone, such as what
+    /// it records of the remote backends this computer uses (#1799). A
+    /// backend over SSH isn't checked for their capabilities.
+    local: BTreeMap<String, String>,
     /// Sent by QA pages as well, in a development build alone.
     qa: BTreeMap<String, String>,
     /// Sent by the app itself, for the phone hub and the phone's chat. No
@@ -110,7 +114,7 @@ struct Operations {
 
 static OPERATIONS: LazyLock<Operations> = LazyLock::new(|| {
     serde_json::from_str(include_str!("operations.json"))
-        .expect("operations.json is three objects of names")
+        .expect("operations.json is four objects of names")
 });
 
 /// The capability of an operation a window may send.
@@ -122,14 +126,16 @@ pub(super) fn window_operation_capability(
     listed
         .screens
         .get(operation)
+        .or_else(|| listed.local.get(operation))
         .or_else(|| listed.qa.get(operation).filter(|_| development))
         .map(String::as_str)
 }
 
 /// Every capability a window's request can need in a release: what screens
 /// send, and what their bodies can ask for beyond it. A configured backend
-/// that lacks one of them can't serve all of this app (#1751). What the app
-/// sends itself goes to the backend on this computer.
+/// that lacks one of them can't serve all of this app (#1751). What windows
+/// send to the backend on this computer alone, and what the app sends
+/// itself, go to that backend, which is this app's own release.
 pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
     OPERATIONS
         .screens
@@ -151,7 +157,7 @@ mod tests {
     #[test]
     fn a_release_passes_what_screens_send_and_nothing_of_the_qa_pages() {
         let listed = &*super::OPERATIONS;
-        for (operation, capability) in &listed.screens {
+        for (operation, capability) in listed.screens.iter().chain(&listed.local) {
             let passed = super::window_operation_capability(operation, false);
             assert_eq!(passed, Some(capability.as_str()), "{operation}");
         }
@@ -160,6 +166,21 @@ mod tests {
             let passed = super::window_operation_capability(operation, true);
             assert_eq!(passed, Some(capability.as_str()), "{operation}");
         }
+    }
+
+    /// What windows send to the backend on this computer alone asks nothing
+    /// of a backend over SSH: an older one there still has only an update
+    /// available, not a missing feature (#1751).
+    #[test]
+    fn what_windows_send_only_here_asks_nothing_of_a_backend_over_ssh() {
+        let listed = &*super::OPERATIONS;
+        let local: Vec<&str> = listed.local.keys().map(String::as_str).collect();
+        assert_eq!(local, ["client_link.runs"]);
+        for operation in &local {
+            assert!(!listed.screens.contains_key(*operation), "{operation}");
+        }
+        let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
+        assert!(!asked.contains("client_link.v1"), "{asked:?}");
     }
 
     /// The phone's chat reaches the backend through the app. What it sends
