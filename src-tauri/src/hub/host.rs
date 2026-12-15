@@ -258,6 +258,7 @@ fn attach(
                         show_widths(&app, shown);
                     })
                 },
+                key_answers: Box::new(crate::ssh::phone::AppKeyAnswers { app: app.clone() }),
             },
         }),
         {
@@ -272,7 +273,7 @@ fn attach(
     let attachment = Arc::new(attachment);
     state
         .screen
-        .attached(&attachment, &state.layout, &state.launch, takes_alert_rules);
+        .attached(&attachment, &state.layout, &state.launch, &state.key_asks, takes_alert_rules);
     Ok(attachment)
 }
 
@@ -323,7 +324,9 @@ mod tests {
     use dure_phone_hub::screen_link::wire::{
         self, RemoteAttachAnswer, RemoteAttachRequest, RoundTripRequest,
     };
+    use dure_hub_protocol::ssh_key_ask::{HubSshKeyAnswerResult, SshKeyAnswer, SshKeyAnswerOutcome};
     use dure_phone_hub::screen_link::ScreenKind as _;
+    use dure_phone_hub::ssh_key_asks::KeyAnswers;
     use serde_json::json;
     use std::io::Write as _;
 
@@ -372,6 +375,15 @@ mod tests {
         }
     }
 
+    /// Declines each key a phone answers.
+    struct DeclinesEveryKey;
+
+    impl KeyAnswers for DeclinesEveryKey {
+        fn answer(&self, _: &SshKeyAnswer) -> HubSshKeyAnswerResult {
+            HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Declined)
+        }
+    }
+
     /// No question reaches either half's other end here: there is no main window,
     /// and the app shows no server.
     struct NoBackend;
@@ -408,6 +420,7 @@ mod tests {
                 layout: Arc::default(),
                 chats: Arc::new(NoBackend),
                 widths: Box::new(|_| {}),
+                key_answers: Box::new(DeclinesEveryKey),
             },
         };
         let ask = |serves: &str, question: &[u8]| {
@@ -448,6 +461,22 @@ mod tests {
             .iter()
             .any(|kind| kind == wire::CHAT_REQUEST));
         assert!(screen.serves().iter().any(|kind| kind == wire::CHAT_WATCH));
+
+        // A phone's key answer is answered in Rust, with no window.
+        let question = wire::SshKeyAnswerRequest {
+            answer: SshKeyAnswer {
+                host_id: "host-1".into(),
+                name: "db".into(),
+                fingerprint: format!("SHA256:{}", "k".repeat(43)),
+                since: "2026-12-15T03:01:00Z".into(),
+                accept: false,
+            },
+            within_ms: 3_000,
+        };
+        let question = frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap();
+        let mut answered = ask(wire::SSH_KEY_ANSWER, &question);
+        let answer = dure_hub_protocol::ssh_key_ask::read(&mut answered).unwrap();
+        assert_eq!(answer.outcome, SshKeyAnswerOutcome::Declined);
     }
 
     /// The app tells the person's alert rules only to a hub that lists

@@ -51,6 +51,9 @@ pub(crate) fn tell_windows_of_changes(app: &tauri::AppHandle) {
         if let Err(error) = app.emit(KEY_TRUST_EVENT, ()) {
             eprintln!("[ssh] the windows were not told that Dure's SSH key trust changed: {error}");
         }
+        // The person's own phones too, once the writer lets go of the lock.
+        #[cfg(unix)]
+        crate::ssh::phone::publish_later(&app);
     });
 }
 

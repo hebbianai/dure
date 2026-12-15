@@ -403,12 +403,22 @@ fn a_caller_the_gate_does_not_admit_meets_silence() {
 
 /// The phones pin the same certificate, so a relay can bring a phone's dial to
 /// this link. A phone deletes its pairing on a close in order before any answer,
-/// so it must not get one here. The gate is not asked.
+/// so it must not get one here. The gate is not asked. Nor is a key answer
+/// taken here: only this home's own paired phones answer a key.
 #[test]
 fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
     let hosted = Hosted::start(|method, _| panic!("{method}"));
     let paired = "A".repeat(43);
-    for request in [HubRequest::Catalog, HubRequest::LaunchOffer] {
+    let key_answer = HubRequest::SshKeyAnswerV1 {
+        answer: dure_hub_protocol::ssh_key_ask::SshKeyAnswer {
+            host_id: "host-1".into(),
+            name: "db".into(),
+            fingerprint: "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A".into(),
+            since: "2026-12-15T03:01:00Z".into(),
+            accept: true,
+        },
+    };
+    for request in [HubRequest::Catalog, HubRequest::LaunchOffer, key_answer] {
         let mut tls = hosted.session();
         let hello = hello::encode_hello_for(&paired, request).unwrap();
         tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();

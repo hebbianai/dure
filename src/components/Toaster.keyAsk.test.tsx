@@ -11,6 +11,7 @@ import type { SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	asks: vi.fn(async (): Promise<SshKeyAsk[]> => []),
+	askHosts: vi.fn(async (_hosts: unknown) => undefined),
 }));
 vi.mock("@/lib/ipc/telemetry", () => ({
 	telemetryState: vi.fn(async () => ({ effective: "pending", choice: null })),
@@ -20,6 +21,7 @@ vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
 	backendSupports: vi.fn(async (feature: string) => feature === "ssh.host-key-asks-v1"),
 	sshHostKeyAsks: mocks.asks,
+	sshHostKeyAskHosts: mocks.askHosts,
 }));
 
 const host: SshHostConfig = {
@@ -57,6 +59,49 @@ afterEach(() => {
 });
 
 describe("Toaster key ask card", () => {
+	it("tells the app which Hosts' keys wait, for the person's own phones", async () => {
+		const { noteSshKeyAsker } = await import("@/lib/ssh/sshKeyCardState");
+		mocks.askHosts.mockClear();
+		mocks.asks.mockResolvedValue([waiting(host.id)]);
+		render(<Toaster brief={false} />);
+		const told = () => {
+			const calls = mocks.askHosts.mock.calls;
+			return calls[calls.length - 1]?.[0] as { askedBy?: string }[] | undefined;
+		};
+		await vi.waitFor(() =>
+			expect(told()).toEqual([
+				{
+					question: expect.objectContaining({
+						host: "build.example",
+						port: 22,
+						user: "dev",
+						hostId: "host-1",
+					}),
+					label: "Build box",
+				},
+			]),
+		);
+		// The Agent that asked joins once the window knows it, and only then.
+		const agents = useStore.getState().agents;
+		const asker = { ...(agents[0] ?? {}), id: "agent-asker", name: "builder", sessionId: "session-asker" };
+		act(() => useStore.setState({ agents: [...agents, asker as (typeof agents)[number]] }));
+		act(() => noteSshKeyAsker(waiting(host.id), "agent-asker"));
+		await vi.waitFor(() => expect(told()?.[0]?.askedBy).toBe("builder"));
+		const calls = mocks.askHosts.mock.calls.length;
+		// Nothing new to say, nothing said.
+		act(() => useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs } }));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(mocks.askHosts.mock.calls.length).toBe(calls);
+		act(() => useStore.setState({ agents }));
+	});
+
+	it("tells the app no Host once no key waits, so the phones show none", async () => {
+		mocks.askHosts.mockClear();
+		mocks.asks.mockResolvedValue([]);
+		render(<Toaster brief={false} />);
+		await vi.waitFor(() => expect(mocks.askHosts).toHaveBeenCalledWith([]));
+	});
+
 	it("takes the corner before the usage-data question while a key waits", async () => {
 		mocks.asks.mockResolvedValue([waiting(host.id)]);
 		render(<Toaster brief={false} />);

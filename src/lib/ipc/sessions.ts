@@ -953,6 +953,21 @@ export const sshHostKeyAnswer = (
 		accept,
 	});
 
+/** A Host whose key waits on the person, as the main window describes it to
+ *  the app for the person's own paired phones: how it is reached, its label
+ *  and the Agent that asked. The app builds what a phone shows about the key
+ *  from its own files. */
+export interface SshKeyAskHost {
+	question: SshHostKeyQuestion & { hostId: string };
+	label: string;
+	askedBy?: string;
+}
+
+/** Every Host whose key waits on the person, replacing what the main window
+ *  said before. Only the main window may say it. */
+export const sshHostKeyAskHosts = (hosts: readonly SshKeyAskHost[]) =>
+	invoke<void>("ssh_host_key_ask_hosts", { hosts });
+
 /** Asks again about the key `fingerprint` the person declined under `name`
  *  for a Host: the one its row shows. */
 export const sshHostKeyAskAgain = (

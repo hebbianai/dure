@@ -33,6 +33,8 @@ fn catalog_fixture() -> HubCatalog {
         hub_catalog_version: HUB_CATALOG_VERSION,
         layout: None,
         push_registration: None,
+        ssh_key_asks: Vec::new(),
+        ssh_key_answer: false,
         sessions: Vec::new(),
         chat_sessions: Vec::new(),
         unreachable: vec![UnreachableBox {

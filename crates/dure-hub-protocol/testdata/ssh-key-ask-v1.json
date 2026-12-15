@@ -1,0 +1,85 @@
+{
+  "about": "Key asks on the phone (#1787). `published` is what the desktop app hands its hub; `catalog` is what the hub serves its own paired phones after its display filter: a Host label or Agent name a phone can't show as written is left out, and an ask whose name can't be shown is not served. `request` is a phone's answer to the first ask; `results` are the answers it can get.",
+  "published": [
+    {
+      "host_id": "host-1",
+      "host_label": "Build box (eu)",
+      "name": "[db.example]:2222",
+      "key_type": "ssh-ed25519",
+      "fingerprint": "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A",
+      "since": "2026-12-15T03:01:00Z",
+      "asked_by": "builder-2",
+      "plain": true
+    },
+    {
+      "host_id": "host-2",
+      "host_label": "prod‮gpj.exe",
+      "name": "gate",
+      "key_type": "ecdsa-sha2-nistp256",
+      "fingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+      "since": "2026-12-15T03:00:00Z",
+      "asked_by": "re​viewer",
+      "plain": false
+    },
+    {
+      "host_id": "host-3",
+      "host_label": "Mirror",
+      "name": "mirror⁧.example",
+      "key_type": "ssh-ed25519",
+      "fingerprint": "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A",
+      "since": "2026-12-15T02:59:00Z",
+      "plain": true
+    }
+  ],
+  "catalog": {
+    "hub_catalog_version": 5,
+    "sessions": [],
+    "unreachable": [],
+    "ssh_key_asks": [
+      {
+        "host_id": "host-1",
+        "host_label": "Build box (eu)",
+        "name": "[db.example]:2222",
+        "key_type": "ssh-ed25519",
+        "fingerprint": "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A",
+        "since": "2026-12-15T03:01:00Z",
+        "asked_by": "builder-2",
+        "plain": true
+      },
+      {
+        "host_id": "host-2",
+        "name": "gate",
+        "key_type": "ecdsa-sha2-nistp256",
+        "fingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        "since": "2026-12-15T03:00:00Z",
+        "plain": false
+      }
+    ],
+    "ssh_key_answer": true
+  },
+  "request": {
+    "kind": "ssh_key_answer_v1",
+    "host_id": "host-1",
+    "name": "[db.example]:2222",
+    "fingerprint": "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A",
+    "since": "2026-12-15T03:01:00Z",
+    "accept": true
+  },
+  "results": [
+    { "hub_ssh_key_answer_version": 1, "outcome": "accepted" },
+    { "hub_ssh_key_answer_version": 1, "outcome": "already_trusted" },
+    { "hub_ssh_key_answer_version": 1, "outcome": "declined" },
+    { "hub_ssh_key_answer_version": 1, "outcome": "stale" },
+    { "hub_ssh_key_answer_version": 1, "outcome": "check_on_computer" },
+    {
+      "hub_ssh_key_answer_version": 1,
+      "outcome": "not_unknown",
+      "advice": "[db.example]:2222 shows a different key than the one on file. Ask whoever runs the server before trusting it."
+    },
+    {
+      "hub_ssh_key_answer_version": 1,
+      "outcome": "refused",
+      "advice": "Dure could not keep the key of [db.example]:2222, so nothing was trusted."
+    }
+  ]
+}

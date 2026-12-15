@@ -3416,6 +3416,8 @@ mod tests {
                 box_label: "Laptop".into(),
                 watch: true,
             }],
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3448,6 +3450,8 @@ mod tests {
             layout: None,
             push_registration: None,
             chat_sessions: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         };
         let newer = |newest_phone_feature| {
             let ack = HubHelloAck {
@@ -3533,6 +3537,8 @@ mod tests {
                 box_label: "Laptop".into(),
                 watch: true,
             }],
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,

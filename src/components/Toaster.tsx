@@ -15,6 +15,7 @@ import {
   SshKeyAskCorner,
   useWaitingSshKeyAsks,
 } from "@/components/ssh/SshKeyAskCorner";
+import { SshKeyAskPhones } from "@/components/ssh/SshKeyAskPhones";
 import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -178,6 +179,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
           hidden={modalOpen || visibleNotice !== undefined || restoreAll}
         />
       ) : null}
+      {mainWindow ? <SshKeyAskPhones waiting={keyAsks} /> : null}
       {mainWindow ? (
         <LowDiskSpaceNotice
           hidden={

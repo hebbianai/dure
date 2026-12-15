@@ -567,6 +567,15 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shown: Option<crate::allow::AllowShown>,
     },
+    /// Accept or decline a server key that waits on the person
+    /// (`ssh_key_ask.rs`). Only this hub's own paired phones may send it, and
+    /// only where the catalog says `ssh_key_answer`. Answered with an
+    /// `ssh_key_ask::HubSshKeyAnswerResult`. A desktop that predates it reads
+    /// it as [`Self::Unsupported`].
+    SshKeyAnswerV1 {
+        #[serde(flatten)]
+        answer: crate::ssh_key_ask::SshKeyAnswer,
+    },
     /// Change one setting of the desktop's Agent, such as muting its
     /// notifications (`agent_setting.rs`).
     ///

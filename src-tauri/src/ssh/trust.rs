@@ -36,7 +36,7 @@ use ssh2::Session;
 
 /// A Host as a question about its key sees it: where it is and how it is
 /// reached, never how it logs in.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct KeyQuestion {
     host: String,
@@ -225,6 +225,21 @@ pub(crate) enum AskAnswer {
     NotUnknown { advice: String },
     /// Dure could not keep the answer.
     Refused { advice: String },
+    /// Only from a phone: it may not accept this ask, which the card asks
+    /// twice about. The person answers it on the computer.
+    CheckOnComputer,
+}
+
+/// Who answers a card, and what the answer must still match.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Answerer<'a> {
+    /// The main window's card.
+    Card,
+    /// The person's own paired phone. The ask must still be the one it
+    /// showed: under `name`, since `since`, and accepted in one press. The
+    /// Windows build has no phone hub.
+    #[cfg_attr(windows, allow(dead_code))]
+    Phone { name: &'a str, since: &'a str },
 }
 
 /// What became of a fingerprint given on the command line.
@@ -727,6 +742,35 @@ impl Local {
     }
 }
 
+impl KeyQuestion {
+    /// The registered Host's ID, where the question names one.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn host_id(&self) -> Option<&str> {
+        self.host_id.as_deref()
+    }
+
+    /// Whether `label` is one Dure gives a Host the person didn't name,
+    /// `user@host` or `user@host:port`: it says who logs in, not what the
+    /// Host is.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn is_default_label(&self, label: &str) -> bool {
+        let at = format!("{}@{}", self.user, self.host);
+        label == at || label == format!("{at}:{}", self.port)
+    }
+}
+
+impl Answerer<'_> {
+    /// How an answer's advice names the Host. A phone is told the
+    /// known_hosts name it showed, never the SSH config alias or the address
+    /// the main window keeps.
+    fn names<'a>(&'a self, question: &'a KeyQuestion) -> &'a str {
+        match self {
+            Self::Card => question.name(),
+            Self::Phone { name, .. } => name,
+        }
+    }
+}
+
 impl Local {
     /// A person's answer on the card that asked about the key `fingerprint`
     /// for the registered Host `question` describes. A decline holds for that
@@ -740,13 +784,28 @@ impl Local {
         fingerprint: &str,
         accept: bool,
     ) -> AskAnswer {
+        self.answer_key_ask_by(question, fingerprint, accept, Answerer::Card)
+    }
+
+    /// The same, from `answerer`.
+    pub(crate) fn answer_key_ask_by(
+        &self,
+        question: &KeyQuestion,
+        fingerprint: &str,
+        accept: bool,
+        answerer: Answerer<'_>,
+    ) -> AskAnswer {
         let (Some(keys), Some(host_id)) = (&self.dure_keys, question.host_id.as_deref()) else {
             return AskAnswer::Refused {
                 advice: "Dure keeps no SSH keys here, so nothing was trusted.".to_string(),
             };
         };
         if !accept {
-            return match keys.lock().and_then(|locked| locked.decline(host_id, fingerprint)) {
+            let exact = match answerer {
+                Answerer::Card => None,
+                Answerer::Phone { name, since } => Some((name, since)),
+            };
+            return match keys.lock().and_then(|locked| locked.decline(host_id, fingerprint, exact)) {
                 Ok(true) => AskAnswer::Declined,
                 Ok(false) => AskAnswer::Stale,
                 Err(failure) => {
@@ -767,7 +826,7 @@ impl Local {
                     advice: format!(
                         "Dure could not follow the SSH configuration of {} to its server, so \
                          nothing was trusted.",
-                        question.name()
+                        answerer.names(question)
                     ),
                 };
             }
@@ -776,11 +835,14 @@ impl Local {
         let alias = question.ssh_config_alias.is_some();
         let answer = keys
             .lock()
-            .and_then(|locked| accept_asked(&locked, located, alias, host_id, fingerprint));
+            .and_then(|locked| accept_asked(&locked, located, alias, host_id, fingerprint, answerer));
         answer.unwrap_or_else(|failure| {
             eprintln!("[ssh] a key accepted for {} was not kept: {failure}", question.name());
             AskAnswer::Refused {
-                advice: format!("Dure could not keep the key of {}, so nothing was trusted.", question.name()),
+                advice: format!(
+                    "Dure could not keep the key of {}, so nothing was trusted.",
+                    answerer.names(question)
+                ),
             }
         })
     }
@@ -793,10 +855,28 @@ fn accept_asked(
     alias: bool,
     host_id: &str,
     fingerprint: &str,
+    answerer: Answerer<'_>,
 ) -> Result<AskAnswer, String> {
     let name = located.known_host.entry.clone();
+    // A phone names the ask it showed: the Host is looked up under that name
+    // still, and the ask is the same one.
+    if matches!(answerer, Answerer::Phone { name: shown, .. } if shown != name) {
+        return Ok(AskAnswer::Stale);
+    }
     let Some(ask) = locked.waiting(&name, host_id, fingerprint)? else {
         return Ok(AskAnswer::Stale);
+    };
+    let via = match answerer {
+        Answerer::Card => Via::App,
+        Answerer::Phone { since, .. } => {
+            if ask.since != since {
+                return Ok(AskAnswer::Stale);
+            }
+            if !asks::accepted_at_once(&ask, &locked.record()?.of(&name)) {
+                return Ok(AskAnswer::CheckOnComputer);
+            }
+            Via::Phone
+        }
     };
     let Some(key) = asked_key(&ask) else {
         locked.settle(&name)?;
@@ -838,7 +918,7 @@ fn accept_asked(
         });
     }
     let at = asks::now();
-    let line = AcceptedLine::new(&name, &seen.key.key_type, &seen.key.blob, fingerprint, Via::App, &at, host_id);
+    let line = AcceptedLine::new(&name, &seen.key.key_type, &seen.key.blob, fingerprint, via, &at, host_id);
     let line = match line {
         Ok(line) => line,
         Err(failure) => {
