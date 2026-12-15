@@ -17,6 +17,12 @@
 //! the rows' own reader while it runs. A reading is the Host's, whoever read
 //! it, so both write the same row, and the store lets go of what it holds
 //! once neither writes it.
+//!
+//! What the backend's account recovery does for an agent is its records, not
+//! a Host's: the catalog reads them as it serves ([`Recovery`]). The time a
+//! sign-out was first read is kept here, once for both readers, so a row
+//! reads that recovery is moving it for exactly as long as its alert is held.
+//! Every time here is on the store's one clock ([`WatchedRows::now_ms`]).
 
 use crate::attention::Reading;
 use crate::layout::{LayoutState, ScreenRows};
@@ -31,6 +37,7 @@ use hmux_session_protocol::{
 };
 use serde::Deserialize as _;
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// How many agents' readings are held, the newest read: as many agents as
@@ -41,9 +48,11 @@ const MAX_HELD: usize = 512;
 /// Host did not answer in costs its row nothing.
 pub const FRESH_MS: u64 = 32_000;
 
-/// The wall clock, in Unix milliseconds, as the catalog reads and serves by.
-#[must_use]
-pub fn now_ms() -> u64 {
+/// A clock in Unix milliseconds.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The wall clock, in Unix milliseconds: the store's, outside tests.
+fn wall_clock() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
@@ -54,6 +63,8 @@ pub fn now_ms() -> u64 {
 /// One agent's last reading.
 #[derive(Clone, Debug)]
 struct Row {
+    /// The Agent, as the backend's records name it.
+    agent_id: String,
     /// The runtime workspace its Host is in, and the Host generation the
     /// pass read, as its catalog row names them: an attention id holds only
     /// in its terminal epoch.
@@ -83,6 +94,8 @@ pub struct Read<'a> {
     /// The agent's phone key: the Hmux session its current binding names,
     /// which is its catalog row's `session_id`.
     pub key: &'a str,
+    /// The Agent, as the backend's records name it.
+    pub agent_id: &'a str,
     pub workspace_id: &'a str,
     /// The Host generation the pass read, as the agent's binding names it.
     pub terminal_epoch: &'a str,
@@ -112,17 +125,59 @@ impl Writer {
     }
 }
 
+/// What the backend's account recovery does for this box's terminal agents,
+/// by its own records and by Agent id: what a row says beside its state
+/// (`row_state`). Empty where they were not read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Recovery {
+    /// Where recovery moves an expired sign-in to another account.
+    pub sign_out_moves: HashMap<String, row_state::SignOutMove>,
+    /// When the same account continues the Agent after its usage limit
+    /// resets, in Unix milliseconds, while recovery waits for that.
+    pub continues_at_ms: HashMap<String, u64>,
+}
+
 /// The readings, by the agent's phone key. The pass's readers write it and
 /// the catalog reads it (`LocalSessions`).
 pub struct WatchedRows {
     /// Which rows the attached screen holds.
     layout: Arc<LayoutState>,
+    clock: Clock,
     held: Mutex<Held>,
+}
+
+impl fmt::Debug for WatchedRows {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WatchedRows")
+            .finish_non_exhaustive()
+    }
+}
+
+/// A sign-out the readers read of an agent ([`row_state::signs_out`]), and
+/// when they first read it.
+#[derive(Debug)]
+struct SignOut {
+    terminal_epoch: String,
+    attention_id: String,
+    since_ms: u64,
+}
+
+impl SignOut {
+    /// Whether it is the sign-out `reading` shows.
+    fn shown_by(&self, reading: &Reading) -> bool {
+        self.terminal_epoch == reading.terminal_epoch
+            && row_state::signs_out(reading) == Some(self.attention_id.as_str())
+    }
 }
 
 #[derive(Default)]
 struct Held {
     by_key: HashMap<String, Row>,
+    /// The sign-out each agent's last reading shows, by phone key. Apart
+    /// from the rows, so a row let go for a newer one keeps its first sight:
+    /// only agents at a sign-in are here.
+    sign_outs: HashMap<String, SignOut>,
     reads: u64,
     /// The writers that write it now ([`Writer::bit`]).
     writers: u8,
@@ -130,14 +185,72 @@ struct Held {
     asked_at_ms: Option<u64>,
 }
 
+impl Held {
+    /// The agent bound to `key` showed `reading` at `now_ms`: a sign-out it
+    /// shows is first read now unless its last reading showed it too.
+    fn saw(&mut self, key: &str, reading: &Reading, now_ms: u64) {
+        let Some(attention_id) = row_state::signs_out(reading) else {
+            self.sign_outs.remove(key);
+            return;
+        };
+        if self
+            .sign_outs
+            .get(key)
+            .is_some_and(|seen| seen.shown_by(reading))
+        {
+            return;
+        }
+        self.sign_outs.insert(
+            key.to_owned(),
+            SignOut {
+                terminal_epoch: reading.terminal_epoch.clone(),
+                attention_id: attention_id.to_owned(),
+                since_ms: now_ms,
+            },
+        );
+        if self.sign_outs.len() > MAX_HELD {
+            let oldest = self
+                .sign_outs
+                .iter()
+                .min_by_key(|(_, seen)| seen.since_ms)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.sign_outs.remove(&oldest);
+            }
+        }
+    }
+
+    fn sign_out_age(&self, key: &str, reading: &Reading, now_ms: u64) -> u64 {
+        self.sign_outs
+            .get(key)
+            .filter(|seen| seen.shown_by(reading))
+            .map_or(0, |seen| now_ms.saturating_sub(seen.since_ms))
+    }
+}
+
 impl WatchedRows {
-    /// Served for the rows `layout`'s published screen does not hold.
+    /// Served for the rows `layout`'s published screen does not hold, on
+    /// the wall clock.
     #[must_use]
     pub fn new(layout: Arc<LayoutState>) -> Self {
+        Self::timed(layout, Arc::new(wall_clock))
+    }
+
+    /// As [`Self::new`], on `clock`.
+    #[must_use]
+    pub fn timed(layout: Arc<LayoutState>, clock: Clock) -> Self {
         Self {
             layout,
+            clock,
             held: Mutex::default(),
         }
+    }
+
+    /// The store's clock, in Unix milliseconds: what its readers read at,
+    /// and what the catalog serves and its readers count by.
+    #[must_use]
+    pub fn now_ms(&self) -> u64 {
+        (self.clock)()
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -187,9 +300,11 @@ impl WatchedRows {
             Some(before) => before.activity_at_ms,
             None => None,
         };
+        held.saw(read.key, &read.reading, read.now_ms);
         held.by_key.insert(
             read.key.to_owned(),
             Row {
+                agent_id: read.agent_id.to_owned(),
                 workspace_id: read.workspace_id.to_owned(),
                 terminal_epoch: read.terminal_epoch.to_owned(),
                 reading: read.reading,
@@ -214,15 +329,28 @@ impl WatchedRows {
         }
     }
 
+    /// How long before `now_ms` the readers first read the sign-out
+    /// `reading` shows, for the agent bound to `key`: 0 when they have only
+    /// just read it, or the agent's last reading shows another one
+    /// (`signOutAgeMs`).
+    #[must_use]
+    pub fn sign_out_age(&self, key: &str, reading: &Reading, now_ms: u64) -> u64 {
+        self.held().sign_out_age(key, reading, now_ms)
+    }
+
     /// The Host of the agent bound to `key` answered with nothing this rule
     /// reads: what was held of it no longer stands.
     pub fn forget(&self, key: &str) {
-        self.held().by_key.remove(key);
+        let mut held = self.held();
+        held.by_key.remove(key);
+        held.sign_outs.remove(key);
     }
 
     /// A complete pass listed only the agents bound to `keys`.
     pub fn keep_only(&self, keys: &BTreeSet<String>) {
-        self.held().by_key.retain(|key, _| keys.contains(key));
+        let mut held = self.held();
+        held.by_key.retain(|key, _| keys.contains(key));
+        held.sign_outs.retain(|key, _| keys.contains(key));
     }
 
     /// `writer` writes the rows from now on.
@@ -238,6 +366,7 @@ impl WatchedRows {
         held.writers &= !writer.bit();
         if held.writers == 0 {
             held.by_key.clear();
+            held.sign_outs.clear();
         }
     }
 
@@ -259,15 +388,18 @@ impl WatchedRows {
     /// Host showed, from a fresh reading of the row's own Host generation:
     /// the approval it waits on, and with `states` its state, the flags
     /// beside it and its last activity time, when the reading is of that
-    /// generation by its own word too. Without them, a row whose reading
-    /// holds no approval is left as it is. `screen` is read with the layout
-    /// the rows were presented by.
+    /// generation by its own word too. Beside a state, `recovery` says
+    /// whether recovery is moving its sign-out, counted from the readers'
+    /// first sight of it, and when recovery continues it. Without states, a
+    /// row whose reading holds no approval is left as it is. `screen` is
+    /// read with the layout the rows were presented by.
     pub fn serve(
         &self,
         rows: &mut [HubCatalogEntry],
         screen: &ScreenRows,
         now_ms: u64,
         states: bool,
+        recovery: &Recovery,
     ) {
         let held = self.held();
         for row in rows {
@@ -292,13 +424,20 @@ impl WatchedRows {
             if !states {
                 continue;
             }
-            let shows = row_state::shows(&watched.reading, None);
+            let sign_out = recovery.sign_out_moves.get(&watched.agent_id).map(|move_| {
+                (
+                    move_,
+                    held.sign_out_age(&row.session_id, &watched.reading, now_ms),
+                )
+            });
+            let shows = row_state::shows(&watched.reading, sign_out);
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
             presentation.signed_out = shows.signed_out.then_some(true);
             presentation.switching_account = shows.switching_account.then_some(true);
             presentation.terminal_dialog = shows.terminal_dialog.then_some(true);
             presentation.held_prompts = shows.held_prompts;
             presentation.activity_at = watched.activity_at_ms;
+            presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
         }
     }
 }

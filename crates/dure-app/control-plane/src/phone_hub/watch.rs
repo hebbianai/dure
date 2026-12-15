@@ -29,7 +29,6 @@
 //!
 //! A backend lists it as `alerts.v1`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -43,7 +42,7 @@ use dure_phone_hub::alerts::{
 };
 use dure_phone_hub::attention::{self, Episode, EpisodeKind, Heard, Reading};
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
-use dure_phone_hub::row_state::SIGN_OUT_RECOVERY_GRACE_MS;
+use dure_phone_hub::row_state;
 use dure_phone_hub::seats;
 use dure_phone_hub::watched_rows::{self, Writer};
 use hmux_session_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
@@ -360,9 +359,6 @@ struct Watch {
     alerting: Option<Alerting>,
     /// What this pass went through so far.
     pass: WatchPass,
-    /// For each agent at a sign-in recovery lists and has not taken: that
-    /// episode, and when the watch first saw it.
-    signing_out: HashMap<String, (String, u64)>,
     /// Cleared as each pass ends here.
     behind: Arc<AtomicBool>,
     /// The pass's, woken once this caught up, for a nudge that waits.
@@ -380,7 +376,6 @@ impl Watch {
             now_ms,
             alerting: None,
             pass: WatchPass::default(),
-            signing_out: HashMap::new(),
             behind,
             nudges: state.phone_hub.nudges(),
         }
@@ -461,9 +456,6 @@ impl Watch {
         let Some(alerting) = &self.alerting else {
             return;
         };
-        if complete && !pass.binding_unread {
-            self.signing_out.retain(|key, _| pass.bound.contains(key));
-        }
         alerting.owner.end_pass(complete, pass).await;
     }
 
@@ -639,13 +631,16 @@ impl Watch {
         }
     }
 
-    /// Whether account recovery takes this sign-in, so it is no wait yet: it
-    /// is moving it, or lists it and has not taken it, for
-    /// [`SIGN_OUT_RECOVERY_GRACE_MS`] from the watch's first sight, as a row
-    /// reads it (`dure_phone_hub::row_state`). The one it stopped
-    /// on waits for a person. When recovery cannot be read, it is a wait.
-    async fn recovery_takes(&mut self, shown: &Shown) -> bool {
-        let Some(attention_id) = shown.reading.attention_id.as_deref() else {
+    /// Whether account recovery takes this sign-in, so it is no wait yet:
+    /// it is moving it, or lists it and has not taken it, for
+    /// [`row_state::SIGN_OUT_RECOVERY_GRACE_MS`] from the readers' first
+    /// sight of it, kept with the hub's rows. A row reads it by the same
+    /// rule (`row_state::recovery_moves`), so it says recovery is moving the
+    /// agent for exactly as long as this holds its alert. The one recovery
+    /// stopped on waits for a person. When recovery cannot be read, it is a
+    /// wait.
+    async fn recovery_takes(&self, shown: &Shown) -> bool {
+        let Some(alerting) = &self.alerting else {
             return false;
         };
         let now = (self.now_ms)();
@@ -655,30 +650,19 @@ impl Watch {
             .await
             .ok()
             .and_then(|switches| {
-                switches.into_iter().find(|switch| {
-                    switch.agent_id == shown.agent_id
-                        && switch.terminal_epoch == shown.reading.terminal_epoch
-                })
+                switches
+                    .into_iter()
+                    .find(|switch| switch.agent_id == shown.agent_id)
             });
         let Some(switch) = switch else {
             return false;
         };
-        if switch.stopped_attention_id.as_deref() == Some(attention_id) {
-            return false;
-        }
-        if switch.moving_attention_id.as_deref() == Some(attention_id) {
-            return true;
-        }
-        let episode = format!("{}:{attention_id}", shown.reading.terminal_epoch);
-        let (seen, since) = self
-            .signing_out
-            .entry(shown.key.clone())
-            .or_insert_with(|| (episode.clone(), now));
-        if *seen != episode {
-            *seen = episode;
-            *since = now;
-        }
-        now.saturating_sub(*since) < SIGN_OUT_RECOVERY_GRACE_MS
+        let rows = &alerting.rows;
+        let age = rows.sign_out_age(&shown.key, &shown.reading, rows.now_ms());
+        row_state::recovery_moves(
+            &shown.reading,
+            Some((&super::recovery::sign_out_move(switch), age)),
+        )
     }
 }
 
