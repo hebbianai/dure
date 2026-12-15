@@ -43,6 +43,8 @@ mod existing_worktree;
 mod external_workspace;
 mod feedback_capture;
 mod files;
+#[cfg(not(target_os = "macos"))]
+mod freedesktop_notifications;
 mod full_window;
 mod presented_media;
 mod local_directories;
