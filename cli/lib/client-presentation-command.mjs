@@ -6,7 +6,8 @@ import {
   requestAppControl,
 } from "./app-control-client.mjs";
 import { observeApp } from "./app-observation.mjs";
-import { addHostAsker, CLIENT_HOST_ADD_HELP, formatHostReport, HOST_ACTIONS, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
+import { addHostAsker, CLIENT_HOST_COMMANDS, formatHostReport, HOST_ACTIONS, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
+import { formatGroupNotes, formatUsageLines } from "./command-help.mjs";
 import { waitForHostKey } from "./app-ssh-host-key-wait.mjs";
 import {
   boundedIdentity, boundedPath, ClientPresentationCommandError, containsControlCharacter,
@@ -39,12 +40,7 @@ Usage:
   dure client unopened hide|restore <agent-id> --expected-episode N [--json]
   dure client project add [PATH] [--space ID_OR_NAME | --space-id ID]
                          [--host local|SSH_HOST_ID] [--register-backend] [--json]
-  dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--fingerprint SHA256:...] [--json]
-  dure client host add --hostname HOST --user USER [--port PORT]
-                       [--identity-file PATH] [--name NAME] [--fingerprint SHA256:...] [--json]
-  dure client host key <SSH_HOST_ID> [--fingerprint SHA256:...] [--json]
-  dure client host key <SSH_HOST_ID> --wait [--timeout SECONDS] [--json]
-  dure client host ports <SSH_HOST_ID> [--forward PORT | --stop PORT] [--json]
+${formatUsageLines(CLIENT_HOST_COMMANDS)}
   dure client pane open mobile (--space ID_OR_NAME | --space-id ID) [--json]
   dure client pane open file PATH [--space ID_OR_NAME | --space-id ID] [--json]
   dure client pane open file PATH --window [--json]
@@ -74,7 +70,7 @@ Project add registers a shared app location; Space is request context, not owner
 It creates no pane/session/worktree. Local PATH defaults to CLI cwd; SSH PATH is required.
 Existing GUI folder inspection, canonical repository identity and trust behavior apply.
 ${CLIENT_PROJECT_BACKEND_HELP}
-${CLIENT_HOST_ADD_HELP}
+${formatGroupNotes(CLIENT_HOST_COMMANDS)}
 Open mobile reuses the mobile simulator pane in the explicitly selected Space.
 Use its returned panelId with pane state to discover device, profile, preview and report actions.
 Open file selects the Space and uses the GUI file opener, reusing an existing document pane.
@@ -416,19 +412,20 @@ export function parseClientPresentationCommand(args) {
   const tokens = Array.isArray(args) ? args : [];
   const [domain, action, ...tail] = tokens;
   if (domain === "observe") {
-    if (action === "--help" || action === "-h") return { help: true };
+    if (action === "--help" || action === "-h") return { help: true, text: CLIENT_PRESENTATION_HELP };
     readCommandTail(tokens.slice(1), { values: new Map(), flags: new Map([["--json", "json"]]), optionLabel: "client observe", maxTargets: 0 });
     return { help: false, domain: "app", action: "observe" };
   }
+  if (domain === "host") return parseHostCommand(tokens.slice(1));
   if (
     !domain ||
     HELP_ARGUMENTS.has(domain) ||
-    ((domain === "pane" || domain === "space" || domain === "workspace" || domain === "project" || domain === "host" || domain === "unopened") &&
+    ((domain === "pane" || domain === "space" || domain === "workspace" || domain === "project" || domain === "unopened") &&
       (!action ||
         HELP_ARGUMENTS.has(action) ||
         tail.some((value) => value === "-h" || value === "--help")))
   ) {
-    return { help: true };
+    return { help: true, text: CLIENT_PRESENTATION_HELP };
   }
   if (domain === "space" && action === "create") {
     const { options } = readCommandTail(tail, {
@@ -462,7 +459,6 @@ export function parseClientPresentationCommand(args) {
   if (domain === "project" && action === "add") {
     return { help: false, ...parseProjectAddCommand(tail) };
   }
-  if (domain === "host" && HOST_ACTIONS.has(action)) return { help: false, ...parseHostCommand(action, tail) };
   if (domain === "pane" && action === "open") {
     return { help: false, ...parsePaneOpenCommand(tail) };
   }
