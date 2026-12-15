@@ -5,7 +5,7 @@
 
 import { CLIENT_HOST_COMMANDS } from "./app-ssh-hosts.mjs";
 import { CLIENT_PROJECT_BACKEND_HELP } from "./client-project-backend.mjs";
-import { formatCommandRows, rowsNamed } from "./command-help.mjs";
+import { formatCommandRows, groupRow, rowsNamed } from "./command-help.mjs";
 
 /** What every client command does: one request to the running app. */
 const CLIENT_NOTE = Object.freeze({
@@ -287,7 +287,7 @@ export const CLIENT_COMMANDS = Object.freeze({
     space: CLIENT_SPACE_COMMANDS,
     unopened: CLIENT_UNOPENED_COMMANDS,
     project: CLIENT_PROJECT_COMMANDS,
-    host: CLIENT_HOST_COMMANDS,
+    host: Object.freeze({ ...CLIENT_HOST_COMMANDS, notes: [...CLIENT_HOST_COMMANDS.notes, CLIENT_NOTE] }),
     pane: CLIENT_PANE_COMMANDS,
     workspace: CLIENT_WORKSPACE_COMMANDS,
   },
@@ -297,10 +297,7 @@ export const CLIENT_COMMANDS = Object.freeze({
 export const CLIENT_COMMANDS_HELP = formatCommandRows([
   ...CLIENT_COMMANDS.rows,
   ...CLIENT_SPACE_COMMANDS.rows,
-  {
-    usage: [`dure client pane <${[...new Set(CLIENT_PANE_COMMANDS.rows.map((row) => row.name))].join("|")}> ...`],
-    summary: ["Manage panes in the connected Dure client; see dure client pane --help"],
-  },
+  groupRow(CLIENT_PANE_COMMANDS),
   ...rowsNamed(CLIENT_PANE_COMMANDS, "open", "close"),
   ...CLIENT_WORKSPACE_COMMANDS.rows,
 ]);

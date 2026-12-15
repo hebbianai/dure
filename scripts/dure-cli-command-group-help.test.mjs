@@ -84,6 +84,15 @@ describe.each(GROUPS)("$group.command", ({ group, words, topLevel, refused }) =>
     }
   });
 
+  it.skipIf(!group.groups)("lists every child group's rows, and each note once", () => {
+    const { stdout } = runCli([...words, "--help"]);
+    const children = Object.values(group.groups ?? {});
+    for (const child of children) expect(stdout).toContain(formatCommandRows(child.rows.filter((row) => !row.unlisted)));
+    for (const note of new Set([group, ...children].flatMap((each) => each.notes ?? []))) {
+      expect(stdout.split(note.text), note.text.slice(0, 60)).toHaveLength(2);
+    }
+  });
+
   it.each(names)("%s --help prints its own usage and description", (name) => {
     const rows = group.rows.filter((row) => row.name === name);
     for (const args of [[name, "--help"], [name, "-h"], ["help", name]]) {

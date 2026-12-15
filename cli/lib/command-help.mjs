@@ -81,6 +81,14 @@ function formatGroupsHelp(title, groups) {
 export const childGroup = (group, word) =>
   group.groups && Object.hasOwn(group.groups, word) ? group.groups[word] : undefined;
 
+/** The row that stands for a whole group in a listing: its subcommands, and
+ * what its title says it does. */
+export function groupRow(group) {
+  const names = [...new Set(listedRows(group).map((row) => row.name))];
+  const does = group.title.slice(group.title.indexOf(" — ") + " — ".length);
+  return { usage: [`${group.command} <${names.join("|")}> ...`], summary: [`${does[0].toUpperCase()}${does.slice(1)}`] };
+}
+
 /** `dure <group> --help`: its title, its and its children's listed rows, and the notes about them. */
 export const formatGroupHelp = (group) =>
   formatGroupsHelp(group.title, [group, ...Object.values(group.groups ?? {})]);
@@ -98,7 +106,7 @@ export function commandGroupHelp(group, args) {
   const [first, ...rest] = args;
   const named = HELP_WORDS.has(first) ? rest[0] : first;
   const child = childGroup(group, named);
-  if (child) return HELP_WORDS.has(first) ? formatGroupHelp(child) : commandGroupHelp(child, rest);
+  if (child) return commandGroupHelp(child, HELP_WORDS.has(first) ? [first, ...rest.slice(1)] : rest);
   if (first !== undefined && !HELP_WORDS.has(first) && !rest.some(isHelpFlag)) return undefined;
   return hasCommand(group, named) ? formatSubcommandHelp(group, named) : formatGroupHelp(group);
 }
