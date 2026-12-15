@@ -5,6 +5,7 @@ use super::PhoneHubService;
 use super::home::{HostLock, HubHome};
 use dure_hub_protocol::catalog::HubCatalog;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
+use dure_hub_protocol::redemption::KnownAs;
 use dure_phone_hub::screen_link::screen::{self, Answers, AttachError, Attachment};
 use dure_phone_hub::test_phone;
 use serde::de::DeserializeOwned;
@@ -113,12 +114,23 @@ impl Phone {
     /// The phone that redeems `code`, the answer of the operation that drew
     /// it, as `name`, through the relay; or what it read instead.
     pub(crate) async fn redeeming(code: &Value, name: &str) -> Result<Self, HelloError> {
+        Self::redeeming_as(code, name, None).await
+    }
+
+    /// [`Self::redeeming`], by a phone that says it is `known_as` at the
+    /// computer that drew the code.
+    pub(crate) async fn redeeming_as(
+        code: &Value,
+        name: &str,
+        known_as: Option<KnownAs>,
+    ) -> Result<Self, HelloError> {
         let (phone, name) = (Self(code.clone()), name.to_string());
         let token = phone
             .blocking(move |phone| {
                 let request = HubRequest::RedeemOfferV1 {
                     redemption_id: name.clone().into(),
                     device_label: name,
+                    known_as,
                 };
                 let transport = test_phone::through_relay(
                     phone.field("relayEndpoint"),

@@ -38,7 +38,11 @@ const PROFILE: &str = "build-box";
 const PROMPT: Duration = Duration::from_secs(3);
 
 /// A backend of this build on a home of its own, started as the CLI starts it.
-fn backend_home(lab: &Path, name: &str, hmux: impl FnOnce(&Path) -> PathBuf) -> (PathBuf, PathBuf) {
+pub(super) fn backend_home(
+    lab: &Path,
+    name: &str,
+    hmux: impl FnOnce(&Path) -> PathBuf,
+) -> (PathBuf, PathBuf) {
     let root = lab.join(name);
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -213,7 +217,7 @@ fn seed_recipient(runtime: &tokio::runtime::Runtime, root: &Path) {
 /// What a profile of a remote expects it to declare: its connection, and
 /// `extra` (`client_outbox.v1`, which an older one lacks, and
 /// `client_link.relay.v1`).
-fn capabilities<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+pub(super) fn capabilities<'a>(extra: &[&'a str]) -> Vec<&'a str> {
     [
         "backend.connection.persistent",
         "backend.transport.ssh_gateway",
@@ -226,7 +230,7 @@ fn capabilities<'a>(extra: &[&'a str]) -> Vec<&'a str> {
 /// Adds the profile `profile` of `remote`, reached through `machine`, to
 /// the computer's catalog, as `dure profiles add` writes one for a backend
 /// that advertises `capabilities`.
-fn add_profile(
+pub(super) fn add_profile(
     computer: &Path,
     lab: &Path,
     machine: &Machine,
@@ -297,7 +301,7 @@ fn add_profile(
 }
 
 /// Polls `read` until it answers `Some`, or fails after `limit`.
-fn until<T>(limit: Duration, what: &str, mut read: impl FnMut() -> Option<T>) -> T {
+pub(super) fn until<T>(limit: Duration, what: &str, mut read: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + limit;
     loop {
         if let Some(value) = read() {
@@ -388,7 +392,7 @@ fn kill_backend(root: &Path) -> Option<Descriptor> {
 
 /// When a test fails, stops each backend the lab started (`kill_backend`).
 /// It exists before the first backend starts.
-struct StopOnFailure(Vec<PathBuf>);
+pub(super) struct StopOnFailure(pub(super) Vec<PathBuf>);
 
 impl Drop for StopOnFailure {
     fn drop(&mut self) {
@@ -402,7 +406,7 @@ impl Drop for StopOnFailure {
 
 /// The remote machine: a private `sshd` whose `ForceCommand` runs this
 /// build's `gateway`, and the computer's key for it.
-fn remote_machine(lab: &Path) -> Machine {
+pub(super) fn remote_machine(lab: &Path) -> Machine {
     keygen(&lab.join("client_key"));
     fs::copy(lab.join("client_key.pub"), lab.join("authorized_keys")).unwrap();
     let gateway = lab.join("gateway");

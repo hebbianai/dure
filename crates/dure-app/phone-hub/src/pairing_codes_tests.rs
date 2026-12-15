@@ -25,6 +25,7 @@ fn redeem(
     let request = HubRequest::RedeemOfferV1 {
         redemption_id: named(name),
         device_label: label.into(),
+        known_as: None,
     };
     let mut tls = hub.send(&hello::encode_hello_for(secret, request).unwrap());
     let ack = hello::read_ack(&mut tls)?;
@@ -259,13 +260,62 @@ fn a_device_removed_elsewhere_is_not_handed_out_again() {
     let registry = DeviceRegistry::new(root.path());
     let codes = PairingCodes::default();
     let code = codes.draw("My phone".into()).unwrap();
-    let redeem = || codes.redeem(&registry, &code.secret, &named("name-1"), "", Moment::now());
+    let redeem = || {
+        codes.redeem(
+            &registry,
+            &code.secret,
+            &named("name-1"),
+            &Phone::named(""),
+            Moment::now(),
+        )
+    };
     redeem().unwrap();
 
     registry.revoke(&code.device_id).unwrap();
 
     assert!(matches!(redeem(), Err(Unredeemed::Refused)));
     assert!(registry.load().unwrap().is_empty());
+}
+
+/// A server's hub keeps who the phone said it is at the computer that drew
+/// the code, so that computer can remove it there too, and lists it. A name
+/// of another shape is a stranger's text, and is not kept.
+#[test]
+fn a_redemption_keeps_who_the_phone_is_at_the_computer_that_drew_the_code() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = DeviceRegistry::new(root.path());
+    let codes = PairingCodes::default();
+    let laptop = KnownAs {
+        computer: dure_hub_protocol::fingerprint::of_der(b"the laptop's certificate"),
+        device_id: "device_0123456789abcdef".into(),
+    };
+    let stranger = KnownAs {
+        device_id: "../device".into(),
+        ..laptop.clone()
+    };
+    for (said, kept) in [(&laptop, Some(&laptop)), (&stranger, None)] {
+        let code = codes.draw("My phone".into()).unwrap();
+        let phone = Phone {
+            label: "Pixel",
+            known_as: Some(said),
+        };
+        let device = codes
+            .redeem(
+                &registry,
+                &code.secret,
+                &named("name-1"),
+                &phone,
+                Moment::now(),
+            )
+            .unwrap();
+        assert_eq!(device.known_as.as_ref(), kept);
+        let listed = registry.list(None).unwrap();
+        let listed = listed
+            .iter()
+            .find(|listed| listed.device_id == code.device_id)
+            .unwrap();
+        assert_eq!(listed.known_as.as_ref(), kept);
+    }
 }
 
 /// `moment`, with only one of its clocks moved on by `span`.
@@ -290,7 +340,13 @@ fn a_code_ends_with_its_time_on_either_clock() {
     let registry = DeviceRegistry::new(root.path());
     let drawn_at = Moment::now();
     let redeem = |codes: &PairingCodes, code: &DrawnCode, now| {
-        codes.redeem(&registry, &code.secret, &named("name-1"), "", now)
+        codes.redeem(
+            &registry,
+            &code.secret,
+            &named("name-1"),
+            &Phone::named(""),
+            now,
+        )
     };
     for late in one_clock_after(drawn_at, CODE_LIFETIME) {
         let codes = PairingCodes::default();
@@ -322,7 +378,7 @@ fn a_code_ends_with_its_time_on_either_clock() {
             &registry,
             &code.secret,
             &named("name-2"),
-            "",
+            &Phone::named(""),
             monotonic_late
         ),
         Err(Unredeemed::Refused)
@@ -348,7 +404,13 @@ fn only_the_latest_codes_are_kept() {
         .map(|_| codes.draw("My phone".into()).unwrap())
         .collect();
     let redeem = |code: &DrawnCode| {
-        codes.redeem(&registry, &code.secret, &named("name-1"), "", Moment::now())
+        codes.redeem(
+            &registry,
+            &code.secret,
+            &named("name-1"),
+            &Phone::named(""),
+            Moment::now(),
+        )
     };
     assert!(matches!(redeem(&drawn[0]), Err(Unredeemed::Refused)));
     let redeemed = redeem(&drawn[1]).unwrap();
@@ -371,14 +433,21 @@ fn a_phone_repeats_its_redemption_after_the_hub_started_again() {
     let code = before.draw("My phone".into()).unwrap();
     let now = Moment::now();
     let device = before
-        .redeem(&registry, &code.secret, &named("name-1"), "Pixel", now)
+        .redeem(
+            &registry,
+            &code.secret,
+            &named("name-1"),
+            &Phone::named("Pixel"),
+            now,
+        )
         .unwrap();
     let kept = std::fs::read_to_string(root.path().join("hub-devices.json")).unwrap();
     assert!(!kept.contains(&code.secret), "the secret is not on disk");
     assert!(!kept.contains("name-1"), "the name is not on disk");
 
     let after = PairingCodes::default();
-    let redeem = |name: &str, at| after.redeem(&registry, &code.secret, &named(name), "", at);
+    let redeem =
+        |name: &str, at| after.redeem(&registry, &code.secret, &named(name), &Phone::named(""), at);
     assert_eq!(redeem("name-1", now).unwrap(), device);
     assert!(matches!(redeem("name-2", now), Err(Unredeemed::Refused)));
     assert!(matches!(

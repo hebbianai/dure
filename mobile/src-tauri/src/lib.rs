@@ -1086,7 +1086,7 @@ pub struct HubOfferPreview {
 
 #[tauri::command]
 fn hub_preview(scanned: String) -> Result<HubOfferPreview, CommandError> {
-    let offer = dure_hub_protocol::offer::decode(&scanned).map_err(|error| CommandError {
+    let offer = hub_pairing::read_code(&scanned).map_err(|error| CommandError {
         code: "hub_offer".to_string(),
         message: error.to_string(),
     })?;
@@ -1110,7 +1110,7 @@ async fn hub_probe(
 ) -> Result<HubProbe, CommandError> {
     let asked = std::time::Instant::now();
     let generation = device_reset::current_generation();
-    let offer = dure_hub_protocol::offer::decode(&scanned).map_err(|error| CommandError {
+    let offer = hub_pairing::read_code(&scanned).map_err(|error| CommandError {
         code: "hub_offer".to_string(),
         message: error.to_string(),
     })?;

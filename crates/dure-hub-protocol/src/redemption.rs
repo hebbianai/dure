@@ -40,6 +40,34 @@ use crate::hello::{self, HUB_HELLO_VERSION, HelloError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
+/// The longest device id a phone may name itself by at another computer.
+const LONGEST_DEVICE_ID: usize = 64;
+
+/// Who a phone is at the computer that drew a full Host's code (#2247): that
+/// computer's hub, by its certificate fingerprint, and the phone's device id
+/// there. The Host's hub keeps it beside the device it registers, so that
+/// computer can remove the same phone from the Host when the person removes
+/// it there. It groups devices and opens nothing: it is the phone's own word.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KnownAs {
+    pub computer: String,
+    pub device_id: String,
+}
+
+impl KnownAs {
+    /// Whether it has the shape a hub keeps: a fingerprint, and a device id of
+    /// letters, digits, `_` and `-`. A hub keeps none of another shape.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        crate::fingerprint::is_fingerprint(&self.computer)
+            && (1..=LONGEST_DEVICE_ID).contains(&self.device_id.len())
+            && self
+                .device_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    }
+}
+
 /// A phone's own name for its redemption of one computer's code.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(transparent)]
@@ -125,6 +153,7 @@ mod tests {
         let request = HubRequest::RedeemOfferV1 {
             redemption_id: "redemption-1".to_string().into(),
             device_label: "My phone".to_string(),
+            known_as: None,
         };
         assert_eq!(
             serde_json::to_value(&request).expect("a value"),
@@ -150,6 +179,55 @@ mod tests {
             answer,
             serde_json::json!({ "hub_hello_version": 2, "token": "t" })
         );
+    }
+
+    /// A phone redeeming a server's code names its device at the computer
+    /// that drew it. A redemption from a phone that names none still reads,
+    /// and a later field inside the name is a later build's.
+    #[test]
+    fn a_redemption_may_name_the_phone_at_the_computer_that_drew_the_code() {
+        let known_as = KnownAs {
+            computer: crate::fingerprint::of_der(b"the laptop's certificate"),
+            device_id: "device_0123456789abcdef".to_string(),
+        };
+        let request = HubRequest::RedeemOfferV1 {
+            redemption_id: "redemption-1".to_string().into(),
+            device_label: "My phone".to_string(),
+            known_as: Some(known_as.clone()),
+        };
+        let mut wire = serde_json::json!({
+            "kind": "redeem_offer_v1",
+            "redemption_id": "redemption-1",
+            "device_label": "My phone",
+            "known_as": { "computer": known_as.computer, "device_id": known_as.device_id },
+        });
+        assert_eq!(serde_json::to_value(&request).expect("a value"), wire);
+        wire["known_as"]["a_later_field"] = true.into();
+        assert_eq!(
+            serde_json::from_value::<HubRequest>(wire).expect("reads"),
+            request
+        );
+        assert!(known_as.is_well_formed());
+    }
+
+    /// A hub keeps the name only in the shape it can compare: what a phone
+    /// sends is a stranger's text until the redemption registers it.
+    #[test]
+    fn a_name_of_another_shape_is_not_kept() {
+        let named = |computer: &str, device_id: &str| KnownAs {
+            computer: computer.to_string(),
+            device_id: device_id.to_string(),
+        };
+        let laptop = crate::fingerprint::of_der(b"the laptop's certificate");
+        for broken in [
+            named("my laptop", "device_1"),
+            named(&laptop, ""),
+            named(&laptop, "device 1"),
+            named(&laptop, "device/1"),
+            named(&laptop, &"d".repeat(LONGEST_DEVICE_ID + 1)),
+        ] {
+            assert!(!broken.is_well_formed(), "{broken:?}");
+        }
     }
 
     /// A pairing without a token would be saved, and then refused by the
