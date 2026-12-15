@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,6 +72,21 @@ describe("observeBackendRelease", () => {
       request: replaced.request,
     })).toEqual({ state: "reported", version: "0.2.86" });
     expect(replaced.calls).toHaveLength(1);
+  });
+
+  it("writes nothing for a read-only check, which still takes what was cached", async () => {
+    const home = temporaryRoot();
+    const environment = { DURE_HOME: home };
+    const profile = sshBackendProfile();
+    const backend = answering({ schemaVersion: 1, version: "0.2.63" });
+
+    expect(await observeBackendRelease({ profile, environment, request: backend.request, remember: false }))
+      .toEqual({ state: "reported", version: "0.2.63" });
+    expect(readdirSync(home)).toEqual([]);
+    await observeBackendRelease({ profile, environment, request: backend.request });
+    expect(await observeBackendRelease({ profile, environment, request: backend.request, remember: false }))
+      .toEqual({ state: "reported", version: "0.2.63" });
+    expect(backend.calls).toHaveLength(2);
   });
 
   it("reads a backend that does not know the operation as one that predates the report", async () => {
