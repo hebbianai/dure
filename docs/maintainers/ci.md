@@ -40,7 +40,7 @@ entry unless it has the label `ci: macos`, as
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
 checks, plus every selected frontend, script, mobile web, dependency advisory,
-Linux lint, shared-protocol, phone Rust, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
+Linux lint, shared-protocol, phone Rust, Windows compile, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
 cancelled required job cannot pass this result. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
@@ -67,7 +67,13 @@ of `pnpm verify:push:mobile-rust`, and compiled for iOS (`aarch64-apple-ios`)
 with `pnpm mobile-rust:ios` on macOS, the only host with the iOS SDK its build
 scripts need. Each merge queue
 entry runs both on the tree it puts on `main`, so two pull requests that pass on
-their own can't combine into a phone that doesn't build. Hmux and desktop checks run on macOS
+their own can't combine into a phone that doesn't build. The desktop app's
+Windows program is compiled on a Windows runner with `pnpm app:windows:check`
+(a `cargo check` of src-tauri's Windows program) for every change the desktop
+checks would test, on the pull request too: the desktop checks build that code
+for macOS only, and its Windows program has its own module tree. Empty files
+stand in for the sidecars and the checkout helper, which tauri-build only
+checks for. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
 Hmux programs the app bundles, CI's desktop checks build only the runtime, which
@@ -114,7 +120,9 @@ its inputs take a hosted macOS runner for 17 minutes that the merge queue would
 otherwise wait for. For a change to Windows code, set the label before the push or start it on
 the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
 ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
-all jobs of the pull request's `Windows desktop installer` run.
+all jobs of the pull request's `Windows desktop installer` run. Without the
+label, a change to the desktop's code still gets the Windows compile check
+([above](#the-required-result)); the installer adds the packaging and a launch.
 
 ## Dependency advisories
 

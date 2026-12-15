@@ -55,6 +55,7 @@ jobs:
       run_relay_checks: ${{ steps.plan.outputs.run_relay_checks }}
       run_shared_protocol_checks: ${{ steps.plan.outputs.run_shared_protocol_checks }}
       run_mobile_rust_checks: ${{ steps.plan.outputs.run_mobile_rust_checks }}
+      run_windows_checks: ${{ steps.plan.outputs.run_windows_checks }}
       run_macos_turn: ${{ steps.plan.outputs.run_macos_turn }}
       macos_in_queue: ${{ steps.plan.outputs.macos_in_queue }}
       run_linux_lints: ${{ steps.plan.outputs.run_linux_lints }}
@@ -506,6 +507,57 @@ jobs:
         if: runner.os == 'macOS'
         run: pnpm mobile-rust:ios
 
+  # The desktop app's Windows program, compiled on Windows for every change to
+  # src-tauri or a crate it uses. Desktop checks build that code for macOS
+  # only, and code that compiles there can still fail for Windows: the Windows
+  # program has its own module tree (src-tauri/src/main.rs), as #2163 found.
+  # Its dependencies need Windows' C and resource compilers, so no Mac or Linux
+  # runner can check it. It takes no Mac, so pull requests run it too; the
+  # installer build (windows-desktop.yml) runs only with the label `ci: macos`.
+  windows:
+    name: Windows compile check
+    needs: plan
+    if: ${{ needs.plan.outputs.run_windows_checks == 'true' }}
+    strategy:
+      matrix:
+        os: [windows-2025]
+    runs-on: ${{ matrix.os }}
+    # About 3 minutes with main's cache, 12 without (#1598).
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            src-tauri
+          shared-key: windows-check-${{ matrix.os }}
+          # Only main's runs save it: a push refills it when main's copy no
+          # longer fits (main-caches.mjs).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Stand in for the sidecars and the checkout helper
+        # tauri-build only checks that the files tauri.windows.conf.json names
+        # exist. A compile check runs none of them.
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries, src-tauri/resources/remote-git-checkout-helper | Out-Null
+          foreach ($program in "hmux", "hmux-runtime") {
+            New-Item -ItemType File -Force -Path "src-tauri/binaries/$program-x86_64-pc-windows-msvc.exe" | Out-Null
+          }
+          New-Item -ItemType File -Force -Path src-tauri/resources/remote-git-checkout-helper/.keep | Out-Null
+      - name: Compile the desktop app's Windows program
+        # In PowerShell, the default here: the vendored OpenSSL's build needs
+        # Strawberry Perl, and Git Bash would put its own perl first.
+        run: pnpm app:windows:check
+
   hmux:
     name: Hmux checks
     needs: [plan, macos-turn]
@@ -786,6 +838,7 @@ jobs:
       - linux-lints
       - shared-protocol
       - mobile-rust
+      - windows
       - hmux
       - app
       - desktop
@@ -815,6 +868,7 @@ jobs:
           RUN_RELAY_CHECKS: ${{ needs.plan.outputs.run_relay_checks }}
           RUN_SHARED_PROTOCOL_CHECKS: ${{ needs.plan.outputs.run_shared_protocol_checks }}
           RUN_MOBILE_RUST_CHECKS: ${{ needs.plan.outputs.run_mobile_rust_checks }}
+          RUN_WINDOWS_CHECKS: ${{ needs.plan.outputs.run_windows_checks }}
           RUN_MACOS_TURN: ${{ needs.plan.outputs.run_macos_turn }}
           MACOS_IN_QUEUE: ${{ needs.plan.outputs.macos_in_queue }}
           RUN_LINUX_LINTS: ${{ needs.plan.outputs.run_linux_lints }}
@@ -828,6 +882,7 @@ jobs:
           LINUX_LINTS_RESULT: ${{ needs.linux-lints.result }}
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}
           MOBILE_RUST_RESULT: ${{ needs.mobile-rust.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
           HMUX_RESULT: ${{ needs.hmux.result }}
           APP_RESULT: ${{ needs.app.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
