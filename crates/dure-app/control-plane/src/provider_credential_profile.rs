@@ -1655,7 +1655,8 @@ where
         else {
             return Some(observation(&ListedSignIn::default()));
         };
-        let ask = self.listed_sign_in(provider_id, &environment, observed_at_ms);
+        let stored = self.launch_preparer.stored_login(provider_id, &environment);
+        let ask = |stored| self.listed_sign_in(provider_id, &environment, stored, observed_at_ms);
         let sign_in = match listed_with {
             Some(reports) => {
                 let earlier_counts = |earlier: &ListedSignIn| {
@@ -1666,28 +1667,25 @@ where
                         .all(|report| earlier.supersedes(report))
                 };
                 self.listed_sign_ins
-                    .sign_in(generation, observed_at_ms, earlier_counts, ask)
+                    .sign_in(generation, observed_at_ms, earlier_counts, stored, ask)
                     .await
             }
-            None => ask.await,
+            None => ask(stored.await).await,
         };
         Some(observation(&sign_in))
     }
 
     /// Whether the account listing shows a login launched with this
-    /// environment signed in, and when its credential was last written; see
-    /// `provider_login_observation::listed_sign_in`. A confirmed-missing
-    /// credential needs no question.
+    /// environment and `stored` credential signed in, and when that credential
+    /// was last written; see `provider_login_observation::listed_sign_in`. A
+    /// confirmed-missing credential needs no question.
     async fn listed_sign_in(
         &self,
         provider_id: &ProviderIdV1,
         environment: &ProviderStateEnvironment,
+        stored: StoredLoginV1,
         observed_at_ms: i64,
     ) -> ListedSignIn {
-        let stored = self
-            .launch_preparer
-            .stored_login(provider_id, environment)
-            .await;
         if stored.present == Some(false) {
             return ListedSignIn::SIGNED_OUT;
         }
