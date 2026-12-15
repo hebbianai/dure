@@ -393,9 +393,7 @@ jobs:
     # Its macOS part runs only with a turn. Without one the turn is skipped, and
     # GitHub would then skip this job as well if the condition had no status
     # function.
-    if: >-
-      ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' && !cancelled() &&
-      needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
+    if: false # experiment branch: Desktop checks only
     strategy:
       fail-fast: false
       matrix:
@@ -459,9 +457,7 @@ jobs:
   mobile-rust:
     name: Phone Rust checks (${{ matrix.os }})
     needs: [plan, macos-turn]
-    if: >-
-      ${{ needs.plan.outputs.run_mobile_rust_checks == 'true' && !cancelled() &&
-      needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
+    if: false # experiment branch: Desktop checks only
     strategy:
       fail-fast: false
       matrix:
@@ -509,7 +505,7 @@ jobs:
   hmux:
     name: Hmux checks
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
+    if: false # experiment branch: Desktop checks only
     # The terminal-state tests and lints link the exact-pin Ghostty core, whose
     # pinned build inputs carry a macOS ARM64 Zig. Linux cannot prepare it.
     runs-on: macos-15
@@ -716,8 +712,15 @@ jobs:
           printf '#!/bin/sh\n: > "%s/hmux"\nexit 97\n' "$runs" > "$program"
           chmod 755 "$program"
           printf 'HMUX_STAND_IN_RUNS=%s\n' "$runs" >> "$GITHUB_ENV"
-      - name: Verify the desktop app
-        run: pnpm desktop:verify:ci
+      - name: Probe debug info for the dure crate (experiment branch only)
+        run: bash scripts/ci-debug-probe.sh
+      - name: Keep the probe's timings (experiment branch only)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe-debug-info
+          path: src-tauri/target/cargo-timings/cargo-timing-*.html
+          if-no-files-found: warn
       - name: Check that no check ran the stand-in
         if: ${{ !cancelled() && steps.stand-in.outcome == 'success' }}
         shell: bash
