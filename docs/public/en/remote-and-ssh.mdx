@@ -25,7 +25,7 @@ SSH access and provider authentication are separate. Check the remote working fo
 If you [added a backend](/en/cli-and-automation#add-a-remote-backend) for the SSH host, the agents you start in its projects from this app run on that backend, as agents on your computer run on yours. They can open as Chat, they keep working while your computer is off, and `dure ls --all-backends` lists them. Your **Default agent pane** and permission settings apply there too.
 
 - If that backend can't be reached, was replaced or is too old, Dure names the server and the reason, and starts nothing. **Settings → Backends** shows the state and the fix.
-- Chat there doesn't take attached files yet. To send files, open the agent as a terminal.
+- Chat there takes attached files: drop or paste them, and Dure uploads them to the server, where the agent reads them by their paths there. If an upload fails, the message and its files stay in the draft; send again to retry.
 - Your phone reaches Chat agents there only through your computer, while Dure is open on it.
 - These agents use the `gh` sign-in on the server, not the desktop connection described below.
 - A Claude agent in a terminal there uses Code Mode by that backend's own setting, not this computer's. Turn it on or off for that backend in **Settings → Backends**. When it is on here and off there, **New agent** offers to turn it on there. A backend too old for Code Mode starts agents without it.
