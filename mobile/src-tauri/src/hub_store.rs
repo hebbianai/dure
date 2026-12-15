@@ -529,13 +529,14 @@ mod tests {
         /// nothing is saved, in the file or the store.
         #[test]
         fn saves_nothing_when_the_store_does_not_keep_a_token() {
-            for fault in ["refused", "corrupted", "unavailable"] {
+            for fault in ["refused", "corrupted", "unreadable", "unavailable"] {
                 let folder = tempfile::tempdir().unwrap();
                 let path = folder.path().join(HUB_STORE_FILE);
                 let store = MemoryStore::default();
                 match fault {
                     "refused" => *store.refuse_writes.lock().unwrap() = true,
                     "corrupted" => *store.corrupt_writes.lock().unwrap() = true,
+                    "unreadable" => *store.refuse_reads.lock().unwrap() = true,
                     _ => *store.unavailable.lock().unwrap() = true,
                 }
                 let mut document = HubDocument::default();

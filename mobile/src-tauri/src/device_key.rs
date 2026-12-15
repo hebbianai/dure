@@ -21,8 +21,8 @@
 //!
 //! The private half is kept by [`crate::identity_store`]: on iOS in the
 //! Keychain, kept to this device; on Android in a file sealed with a Keystore
-//! key; elsewhere, or where the store does not keep it, in a plain file in
-//! app storage, left out of device backups ([`crate::device_backup`]).
+//! key; on a desktop build, which has no such store, in a plain file in app
+//! storage, left out of device backups ([`crate::device_backup`]).
 //! Anything running as this app can read it. The pairing and SSH key screens
 //! say where it is kept and that it is a software key, as
 //! `Limitation::SoftwareKey` does, and `device_identity` still reports

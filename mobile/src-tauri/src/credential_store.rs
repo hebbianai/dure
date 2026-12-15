@@ -151,9 +151,9 @@ pub trait CredentialStore: Send + Sync {
 }
 
 /// Write `value` under `name` and read it back: `Ok` only when the store now
-/// holds exactly these bytes, so a caller may let go of its own copy. Bytes
-/// it gives back other than these are removed: it keeps nothing it was not
-/// given.
+/// holds exactly these bytes, so a caller may let go of its own copy. A write
+/// the store took but does not give back the same is removed: an error
+/// leaves nothing of it there.
 pub fn keep(
     store: &dyn CredentialStore,
     kind: CredentialKind,
@@ -161,14 +161,14 @@ pub fn keep(
     value: &[u8],
 ) -> Result<(), CredentialError> {
     store.write(kind, name, value)?;
-    match store.read(kind, name)? {
-        Some(read) if read == value => Ok(()),
-        read => {
-            if read.is_some() {
-                let _ = store.remove(kind, name);
-            }
-            Err(CredentialError::NotReadBack)
-        }
+    let read = store.read(kind, name);
+    if matches!(&read, Ok(Some(held)) if held == value) {
+        return Ok(());
+    }
+    let _ = store.remove(kind, name);
+    match read {
+        Err(error) => Err(error),
+        Ok(_) => Err(CredentialError::NotReadBack),
     }
 }
 
@@ -849,6 +849,19 @@ mod tests {
         );
         // Nor does it keep the other bytes it gave back.
         assert_eq!(store.read(CredentialKind::ComputerToken, "b"), Ok(None));
+        *store.corrupt_writes.lock().unwrap() = false;
+        *store.refuse_reads.lock().unwrap() = true;
+        assert_eq!(
+            keep(&store, CredentialKind::ComputerToken, "d", b"token"),
+            Err(memory::REFUSED)
+        );
+        // Nor a write it took but could not give back.
+        assert!(!store
+            .items
+            .lock()
+            .unwrap()
+            .contains_key(&(CredentialKind::ComputerToken, "d".to_string())));
+        *store.refuse_reads.lock().unwrap() = false;
         *store.refuse_writes.lock().unwrap() = true;
         assert_eq!(
             keep(&store, CredentialKind::ComputerToken, "c", b"token"),
