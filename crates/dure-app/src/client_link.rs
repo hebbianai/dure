@@ -438,7 +438,7 @@ impl ClientLinkRelayRemoveV1 {
 /// the frame and who it is from itself, and puts it only in that agent's
 /// inbox or queue, as it does a message from any remote. The computer keeps
 /// the consents, gates, budgets and bounds; nothing here is consent.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientLinkRelayDeliverV1 {
     pub schema_version: u16,
@@ -455,6 +455,23 @@ pub struct ClientLinkRelayDeliverV1 {
     /// The agent here it is for.
     pub agent_id: AgentIdV1,
     pub text: String,
+}
+
+/// Everything but the text, which is an agent's words: a log never holds
+/// them.
+impl std::fmt::Debug for ClientLinkRelayDeliverV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClientLinkRelayDeliverV1")
+            .field("schema_version", &self.schema_version)
+            .field("client", &self.client)
+            .field("digest", &self.digest)
+            .field("from_profile_id", &self.from_profile_id)
+            .field("from_agent_id", &self.from_agent_id)
+            .field("agent_id", &self.agent_id)
+            .field("text_bytes", &self.text.len())
+            .finish()
+    }
 }
 
 impl ClientLinkRelayDeliverV1 {
