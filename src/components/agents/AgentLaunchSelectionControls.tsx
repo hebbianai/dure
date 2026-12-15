@@ -82,7 +82,8 @@ function SelectionPill({
 	status?: string;
 	/** Rendered after the options, inside the menu. */
 	footer?: ReactNode;
-	/** Why the selection may not run now; the pill marks it and says why. */
+	/** Why the selection may not run now: the pill marks it, and the menu
+	 * says why as its first row, above any long list of options. */
 	warning?: string;
 }) {
 	const title = display === label ? label : `${label}: ${display}`;
@@ -105,6 +106,11 @@ function SelectionPill({
 			display={display}
 			toolbar={{ label, reveal, tone }}
 		>
+			{warning && (
+				<p role="note" className="px-2 py-1 text-xs text-status-warn">
+					{warning}
+				</p>
+			)}
 			{status && (
 				<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
 					{status}
@@ -422,16 +428,9 @@ export function AgentLaunchSelectionSurfaceControls({
 						}
 						warning={modelQuotaNote}
 						footer={
-							<>
-								{modelQuotaNote !== undefined && (
-									<p role="note" className="px-2 py-1 text-xs text-status-warn">
-										{modelQuotaNote}
-									</p>
-								)}
-								{modelRuntimeNote !== undefined && (
-									<ModelRuntimeFooter note={modelRuntimeNote} />
-								)}
-							</>
+							modelRuntimeNote !== undefined && (
+								<ModelRuntimeFooter note={modelRuntimeNote} />
+							)
 						}
 						disabled={busy}
 						onSelect={(value) => {

@@ -51,7 +51,11 @@ describe("AgentLaunchSelectionControls", () => {
 		const pill = await screen.findByRole("combobox", { name: /Gemini Models/ });
 		expect(pill.getAttribute("aria-label")).toMatch(/work.*Gemini Models.*2.*10/);
 		openSelect(pill);
-		expect((await screen.findByRole("note")).textContent).toMatch(/Gemini Models/);
+		// The menu's first row, above any long list of models.
+		const note = await screen.findByRole("note");
+		expect(note.textContent).toMatch(/Gemini Models/);
+		const options = screen.getAllByRole("option");
+		expect(note.compareDocumentPosition(options[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		usageRecentMock.mockReset();
 	});
 	it("exposes the mounted menu choices and calls the same selection handler from external actions", async () => {
