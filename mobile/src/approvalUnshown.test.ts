@@ -44,6 +44,13 @@ describe("what goes with an answer", () => {
 		expect(allowShown(whole, "approve")).toEqual({ scope: "once" });
 		expect(allowShown(write, "approve")).toEqual({ scope: "once", partial: true });
 		expect(allowShown(whole, "approve_always")).toEqual({ scope: "always" });
+		// "Always allow" names the rule its card showed (#2078).
+		expect(
+			allowShown({ ...whole, alwaysRule: "Bash(*)" }, "approve_always"),
+		).toEqual({ scope: "always", rule: "Bash(*)" });
+		expect(allowShown({ ...whole, alwaysRule: "Bash(*)" }, "approve")).toEqual({
+			scope: "once",
+		});
 		expect(allowShown(write, "deny")).toBeUndefined();
 	});
 });

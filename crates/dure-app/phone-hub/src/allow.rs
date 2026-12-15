@@ -33,6 +33,7 @@ mod tests {
         AllowShown {
             scope: scope.to_string(),
             partial,
+            rule: None,
         }
     }
 

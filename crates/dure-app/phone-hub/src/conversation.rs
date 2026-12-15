@@ -824,6 +824,7 @@ fn may_answer(
     let without = AllowShown {
         scope: ALLOW_ONCE.to_owned(),
         partial: false,
+        rule: None,
     };
     takes_allow(&asked, Some(request.shown.as_ref().unwrap_or(&without)))
 }
@@ -1114,8 +1115,15 @@ impl ConversationSink for LocalConversations {
                 "The answer does not name a valid choice",
             );
         };
-        // No phone shows the rule "Always allow" saves yet (#2078).
-        let keys = (choice != AgentApprovalChoice::ApproveAlways)
+        // "Always allow" names the rule the phone showed it saves, which the
+        // Host's request must still have (#2078). A phone that predates the
+        // rule names none, and is answered in the terminal.
+        let always_rule = request
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.rule.as_deref())
+            .filter(|_| choice == AgentApprovalChoice::ApproveAlways);
+        let keys = (choice != AgentApprovalChoice::ApproveAlways || always_rule.is_some())
             .then(|| {
                 dure_provider_hooks::native_approval::native_approval_answer_keys(
                     &descriptor.provider_id,
@@ -1134,7 +1142,7 @@ impl ConversationSink for LocalConversations {
             &fence,
             &request.attention_id,
             choice,
-            None,
+            always_rule,
             keys,
             PROMPT_TIMEOUT,
             |pending| may_answer(&request, choice, pending),
@@ -1413,6 +1421,16 @@ mod tests {
             Some(AllowShown {
                 scope: ALLOW_ONCE.into(),
                 partial,
+                rule: None,
+            })
+        };
+        // "Always allow", with the rule the card showed it saves: the
+        // client checks that rule against the Host's (`answer_local_approval`).
+        let always = |partial| {
+            Some(AllowShown {
+                scope: "always".into(),
+                partial,
+                rule: Some("Bash(npm test *)".into()),
             })
         };
         let command = waits("Bash", "npm test", true);
@@ -1430,6 +1448,10 @@ mod tests {
             (&write, "approve", shown(true), true),
             // An Allow that holds longer than the card said.
             (&command, "approve_always", None, false),
+            (&command, "approve", always(false), false),
+            (&command, "approve_always", always(false), true),
+            (&write, "approve_always", always(false), false),
+            (&write, "approve_always", always(true), true),
             (&write, "deny", None, true),
         ] {
             let request = ApprovalAnswerRequest {
