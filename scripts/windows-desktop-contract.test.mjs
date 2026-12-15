@@ -6,6 +6,7 @@ import YAML from "yaml";
 import {
   assessWindowsDesktopHost,
   rustHostFromVerboseVersion,
+  windowsDesktopDoctorFailure,
 } from "./qa/windows-desktop-doctor.mjs";
 
 const repositoryRoot = path.resolve(
@@ -137,6 +138,109 @@ describe("Windows desktop build gate", () => {
         rustHost: "x86_64-pc-windows-msvc",
       }),
     ).toEqual(["command:bash"]);
+  });
+
+  const windowsHost = (overrides) =>
+    assessWindowsDesktopHost({
+      platform: "win32",
+      architecture: "x64",
+      tauriConfig: undefined,
+      commandAvailable: () => true,
+      rustHost: "x86_64-pc-windows-msvc",
+      ...overrides,
+    });
+  const failure = (problems) =>
+    windowsDesktopDoctorFailure(problems, {
+      nodeDirectory: "C:\\Program Files\\nodejs",
+    }).split("\n");
+  const LAST_STEP =
+    "  Open a new terminal after a change to PATH. The doctor does not check the MSVC C++ build tools or WebView2: install them as https://v2.tauri.app/start/prerequisites/ describes.";
+
+  test("tells a fresh Windows host how to install each missing tool once", () => {
+    const problems = windowsHost({
+      commandAvailable: (command) => command === "node" || command === "cscript.exe",
+      rustHost: undefined,
+    });
+
+    expect(problems).toEqual([
+      "command:pnpm",
+      "command:cargo",
+      "command:rustc",
+      "command:git",
+      "command:bash",
+      "command:sh",
+      "rust-host:unavailable",
+    ]);
+    expect(failure(problems)).toEqual([
+      "Windows desktop prerequisites are incomplete: command:pnpm, command:cargo, command:rustc, command:git, command:bash, command:sh, rust-host:unavailable",
+      "Windows setup:",
+      "  Run `corepack enable`, from a terminal started as administrator if Node is installed under Program Files; it adds the pinned pnpm beside node.",
+      "  Install Git for Windows: `winget install --id Git.Git -e --source winget`.",
+      "  Add the bin folder of Git for Windows to PATH (C:\\Program Files\\Git\\bin by default): it holds bash and sh, and its installer adds only git.",
+      "  Install Rust with rustup (`winget install --id Rustlang.Rustup -e --source winget`, or rustup-init.exe from https://rustup.rs/), open a new terminal, then run `rustup toolchain install` in this checkout for its pinned Rust.",
+      LAST_STEP,
+    ]);
+  });
+
+  test("names the fix for an inherited config, sh alone, a GNU Rust host and System32 off PATH", () => {
+    expect(
+      failure(
+        windowsHost({
+          tauriConfig: '{"identifier":"dev.example.live"}',
+          commandAvailable: (command) => command !== "sh" && command !== "cscript.exe",
+          rustHost: "x86_64-pc-windows-gnu",
+        }),
+      ),
+    ).toEqual([
+      "Windows desktop prerequisites are incomplete: environment:TAURI_CONFIG, command:sh, command:cscript.exe, rust-host:x86_64-pc-windows-gnu",
+      "Windows setup:",
+      "  Unset TAURI_CONFIG (PowerShell: `Remove-Item Env:TAURI_CONFIG`, Git Bash: `unset TAURI_CONFIG`): Tauri would merge it into the installer's configuration.",
+      "  Add the bin folder of Git for Windows to PATH (C:\\Program Files\\Git\\bin by default): it holds bash and sh, and its installer adds only git.",
+      "  Make MSVC rustup's default host with `rustup set default-host x86_64-pc-windows-msvc`, then run `rustup self update` and `rustup toolchain install` in this checkout for its pinned Rust.",
+      "  cscript.exe, the Windows Script Host that Dure's process checks run, is in %SystemRoot%\\System32: put that folder on PATH, or restore Windows Script Host if the file is gone.",
+      LAST_STEP,
+    ]);
+  });
+
+  test("points at the running Node, and at the pinned toolchain when rustc cannot run", () => {
+    expect(
+      failure(
+        windowsHost({
+          commandAvailable: (command) => command !== "node",
+          rustHost: undefined,
+        }),
+      ),
+    ).toEqual([
+      "Windows desktop prerequisites are incomplete: command:node, rust-host:unavailable",
+      "Windows setup:",
+      "  Add the folder of the Node that runs this doctor to PATH: C:\\Program Files\\nodejs",
+      "  `rustc -vV` failed in this checkout: run `rustup self update` and `rustup toolchain install` in this checkout for its pinned Rust.",
+      LAST_STEP,
+    ]);
+  });
+
+  test("tells another host or a Node that is not x64 only that it cannot build", () => {
+    expect(
+      failure(
+        assessWindowsDesktopHost({
+          platform: "darwin",
+          architecture: "arm64",
+          tauriConfig: undefined,
+          commandAvailable: () => false,
+          rustHost: "aarch64-apple-darwin",
+        }),
+      ).slice(1),
+    ).toEqual([
+      "Windows setup:",
+      "  The Windows desktop app builds only on Windows x86_64; see Platforms in CONTRIBUTING.md for this host.",
+    ]);
+    for (const architecture of ["arm64", "ia32"]) {
+      expect(failure(windowsHost({ architecture }))).toEqual([
+        `Windows desktop prerequisites are incomplete: architecture:${architecture}`,
+        "Windows setup:",
+        `  The installer and its Hmux programs are x86_64 only: run the doctor with an x64 Node on Windows x86_64 (this Node is ${architecture}).`,
+      ]);
+    }
   });
 
   test("advertises native local Hmux only with the matching adapter commands", () => {
