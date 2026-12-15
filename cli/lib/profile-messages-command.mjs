@@ -138,7 +138,8 @@ const REFUSALS = {
     `A relay holds only while messages from both backends are on: turn them on for ${profileId} first. ` +
     "Nothing was changed."],
   client_link_relay_same_backend: () => ["profile_messages_relay_same_backend",
-    "Those two profiles reach one backend: a relay goes from one backend to another. Nothing was changed."],
+    "Those two profiles reach one backend, or two copies of one backend's home: a relay goes from one " +
+    "backend to another. Nothing was changed."],
   client_link_relay_words_too_long: () => ["profile_messages_relay_words_too_long",
     "The two servers' names are too long for this Mac's prompt to show whole. Nothing was changed."],
 };

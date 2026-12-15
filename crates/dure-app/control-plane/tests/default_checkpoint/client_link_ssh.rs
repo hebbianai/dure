@@ -210,11 +210,9 @@ fn seed_recipient(runtime: &tokio::runtime::Runtime, root: &Path) {
     .unwrap();
 }
 
-/// Adds profile `build-box`, which reaches the remote through `machine`, to
-/// the computer's catalog, as `dure profiles add` writes one for a backend
-/// that advertises `outbox` (`client_outbox.v1`, which an older one lacks).
 /// What a profile of a remote expects it to declare: its connection, and
-/// `extra`.
+/// `extra` (`client_outbox.v1`, which an older one lacks, and
+/// `client_link.relay.v1`).
 fn capabilities<'a>(extra: &[&'a str]) -> Vec<&'a str> {
     [
         "backend.connection.persistent",
@@ -226,7 +224,8 @@ fn capabilities<'a>(extra: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// Adds the profile `profile` of `remote`, reached through `machine`, to
-/// the computer's catalog, expecting `capabilities`.
+/// the computer's catalog, as `dure profiles add` writes one for a backend
+/// that advertises `capabilities`.
 fn add_profile(
     computer: &Path,
     lab: &Path,
@@ -989,6 +988,15 @@ fn a_relay_from_an_agent_on_one_remote_reaches_an_agent_on_another_over_ssh() {
     )
     .unwrap();
     assert_eq!(withdrawn["removed"], true, "{withdrawn}");
+    // The relay went with it: it is given only beside both profiles'.
+    let listed = ask(
+        &lab.computer,
+        "client_link.consents",
+        &["client_link.v1"],
+        json!({ "schemaVersion": 1 }),
+    )
+    .unwrap();
+    assert_eq!(listed["relays"], json!([]), "{listed}");
     let refused = lab.relay("and now?");
     let (state, _) = settled(&lab.from, &refused, Duration::from_secs(30));
     assert_eq!(state, "not_delivered");
@@ -996,8 +1004,10 @@ fn a_relay_from_an_agent_on_one_remote_reaches_an_agent_on_another_over_ssh() {
     lab.stop();
 }
 
+/// A backend whose profile lists no relays, as one of an older build, is
+/// never handed one: the computer settles it unsupported before dialling B.
 #[test]
-fn an_older_backend_to_relay_to_settles_the_relay_unsupported() {
+fn a_relay_to_a_backend_whose_profile_lists_no_relays_settles_unsupported() {
     let lab = RelayLab::start(false);
     lab.consent();
     lab.linked();

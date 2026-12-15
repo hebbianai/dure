@@ -347,7 +347,7 @@ impl Prompt {
             mac: String::new(),
         });
         self.show(state, asked, move |code, languages| {
-            relay_prompt_words(&from.destination, &to.destination, code, languages)
+            relay_prompt_words(&from, &to, code, languages)
         })
         .await
     }
@@ -606,25 +606,30 @@ pub(crate) fn prompt_words(
 }
 
 /// The words of the system's prompt for a relay consent: both servers, as
-/// this backend's catalog names them, the way messages go between them, and
-/// the asking command's code. `None` when even the computer's language alone
-/// is too long to be shown whole: two long host names can be.
+/// this backend's catalog names them, with the person's own profile names
+/// for them, which tell apart two backends at one host, port and user; the
+/// way messages go between them; and the asking command's code. `None` when
+/// even the computer's language alone is too long to be shown whole: two
+/// long host names can be.
 pub(crate) fn relay_prompt_words(
-    from: &ClientLinkDestinationV1,
-    to: &ClientLinkDestinationV1,
+    from: &ClientLinkRelayEndV1,
+    to: &ClientLinkRelayEndV1,
     code: &str,
     languages: &Languages,
 ) -> Option<String> {
     static PHRASES: LazyLock<Phrases> =
         LazyLock::new(|| Phrases::parse(include_str!("client_link_prompt.json")));
-    // As in [`prompt_words`]: no host, user or code can end the phrase.
+    // As in [`prompt_words`]: no host, user, profile ID or code can end the
+    // phrase; a profile ID is lowercase letters, digits, `.`, `_` and `-`.
     let values = [
-        ("from_host", from.host.clone()),
-        ("from_port", from.port.to_string()),
-        ("from_user", from.user.clone()),
-        ("to_host", to.host.clone()),
-        ("to_port", to.port.to_string()),
-        ("to_user", to.user.clone()),
+        ("from_host", from.destination.host.clone()),
+        ("from_port", from.destination.port.to_string()),
+        ("from_user", from.destination.user.clone()),
+        ("from_profile", from.profile_id.clone()),
+        ("to_host", to.destination.host.clone()),
+        ("to_port", to.destination.port.to_string()),
+        ("to_user", to.destination.user.clone()),
+        ("to_profile", to.profile_id.clone()),
         ("code", code.to_owned()),
     ];
     let words = PHRASES
@@ -1236,18 +1241,21 @@ async fn relay_ends_now(
     };
     let ends = (end(from)?, end(to)?);
     // The generation each profile expects names its backend: one backend
-    // reached under two host names expects one generation.
+    // reached under two host names expects one generation. A profile whose
+    // generation can't be read now gives no relay.
     let generation = |profile_id: &str| {
         selected_profile(&state.home, &RuntimeConfig::default(), Some(profile_id))
-            .ok()
             .map(|selected| selected.profile.expected.generation)
+            .map_err(|_| {
+                BackendDispatchError::terminal("client_link_profile_unavailable")
+                    .with_message("this computer has no usable backend profile with that ID")
+            })
     };
-    if ends.0.reaches_the_backend_of(&ends.1)
-        || generation(from).is_some_and(|generation_from| Some(generation_from) == generation(to))
-    {
+    if ends.0.reaches_the_backend_of(&ends.1) || generation(from)? == generation(to)? {
         return Err(
             BackendDispatchError::terminal("client_link_relay_same_backend").with_message(
-                "the two profiles reach one backend: a relay goes from one backend to another",
+                "the two profiles reach one backend, or two copies of one backend's home: a \
+                 relay goes from one backend to another",
             ),
         );
     }
@@ -1746,9 +1754,11 @@ mod tests {
                 "{from_host}",
                 "{from_port}",
                 "{from_user}",
+                "{from_profile}",
                 "{to_host}",
                 "{to_port}",
                 "{to_user}",
+                "{to_profile}",
                 "{code}",
             ] {
                 assert_eq!(relay.matches(place).count(), 1, "{language} relay {place}");
@@ -1791,24 +1801,41 @@ mod tests {
     /// language alone, aren't shown: the code comes last and would be cut.
     #[test]
     fn a_relays_prompt_names_both_servers_whole_or_not_at_all() {
-        let gpu = ClientLinkDestinationV1 {
-            host: "gpu.example.test".into(),
-            port: 22,
-            user: "dev".into(),
-            ..destination()
+        let end = |profile_id: &str, destination: ClientLinkDestinationV1| ClientLinkRelayEndV1 {
+            profile_id: profile_id.into(),
+            destination,
+            host_key_pin: "a".repeat(64),
         };
+        let build = end("build-box", destination());
+        let gpu = end(
+            "gpu-box",
+            ClientLinkDestinationV1 {
+                host: "gpu.example.test".into(),
+                port: 22,
+                user: "dev".into(),
+                ..destination()
+            },
+        );
         assert_eq!(
-            relay_prompt_words(&destination(), &gpu, "4821", &Languages::default()).as_deref(),
+            relay_prompt_words(&build, &gpu, "4821", &Languages::default()).as_deref(),
             Some(
-                "allow messages from agents on the server build.example.test (port 2222, user runner) to reach agents on the server gpu.example.test (port 22, user dev) through this Mac (code 4821)"
+                "allow messages from agents on the server build.example.test (port 2222, user runner, profile build-box) to reach agents on the server gpu.example.test (port 22, user dev, profile gpu-box) through this Mac (code 4821)"
             )
         );
-        let longest = ClientLinkDestinationV1 {
-            host: "h".repeat(253),
-            user: "u".repeat(64),
-            port: 65_535,
-            ..destination()
-        };
+        // Two backends at one host, port and user read apart by their
+        // profiles.
+        let beside = end("ci-box", destination());
+        let words = relay_prompt_words(&build, &beside, "4821", &Languages::default()).unwrap();
+        assert!(words.contains("profile build-box") && words.contains("profile ci-box"));
+        let longest = end(
+            "p".repeat(64).as_str(),
+            ClientLinkDestinationV1 {
+                host: "h".repeat(253),
+                user: "u".repeat(64),
+                port: 65_535,
+                ..destination()
+            },
+        );
         for language in ["en", "es", "fr", "ja", "ko", "pt", "zh"] {
             let languages = Languages {
                 computer: Some(language.into()),
@@ -1819,7 +1846,7 @@ mod tests {
                 None,
                 "{language}"
             );
-            let words = relay_prompt_words(&destination(), &gpu, "4821", &languages).unwrap();
+            let words = relay_prompt_words(&build, &gpu, "4821", &languages).unwrap();
             assert!(
                 words.ends_with("4821)") || words.ends_with("4821）"),
                 "{language}"
@@ -1827,9 +1854,15 @@ mod tests {
         }
         // Too long in the account's language, not in the computer's: the
         // computer's alone.
-        let long = |host: char| ClientLinkDestinationV1 {
-            host: host.to_string().repeat(170),
-            ..gpu.clone()
+        const LONG_HOST: usize = 154;
+        let long = |host: char| {
+            end(
+                if host == 'h' { "build-box" } else { "gpu-box" },
+                ClientLinkDestinationV1 {
+                    host: host.to_string().repeat(LONG_HOST),
+                    ..gpu.destination.clone()
+                },
+            )
         };
         let words = relay_prompt_words(
             &long('h'),

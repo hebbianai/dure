@@ -79,6 +79,16 @@ pub struct ClientLinkDestinationV1 {
     pub backend_id: String,
 }
 
+impl ClientLinkDestinationV1 {
+    /// Where the profile reaches: its host, port, user and endpoint. This,
+    /// not the backend it expects, tells two backends apart: every backend
+    /// names itself alike.
+    #[must_use]
+    pub fn place(&self) -> (&str, u16, &str, &str) {
+        (&self.host, self.port, &self.user, &self.endpoint)
+    }
+}
+
 /// One consent, as this backend keeps it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -254,11 +264,7 @@ impl ClientLinkRelayEndV1 {
     /// expects.
     #[must_use]
     pub fn reaches_the_backend_of(&self, other: &Self) -> bool {
-        let (here, there) = (&self.destination, &other.destination);
-        here.host == there.host
-            && here.port == there.port
-            && here.user == there.user
-            && here.endpoint == there.endpoint
+        self.destination.place() == other.destination.place()
     }
 
     /// Whether the profile still points at `destination` and pins

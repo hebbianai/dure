@@ -2049,9 +2049,9 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
     assert_eq!(
         presence.asked.lock().unwrap()[2].0,
         format!(
-            "allow messages from agents on the server {HOST} (port 22, user dure_runner) to \
-             reach agents on the server {GPU} (port 22, user dure_runner) through this Mac (code \
-             {code})"
+            "allow messages from agents on the server {HOST} (port 22, user dure_runner, profile \
+             remote-a) to reach agents on the server {GPU} (port 22, user dure_runner, profile \
+             remote-b) through this Mac (code {code})"
         )
     );
     let given = wait(&state, &asked_for).await.unwrap();
