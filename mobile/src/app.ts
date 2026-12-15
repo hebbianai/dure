@@ -3439,7 +3439,7 @@ export function startApp(root: HTMLElement): () => void {
           {
             value: "all",
             label: "모두",
-            detail: "승인, 턴 완료, 에이전트 메시지를 알립니다",
+            detail: "승인, 작업 완료, 에이전트 메시지를 알립니다",
             selected: state.settings.notifications === "all",
           },
           {
