@@ -22,12 +22,15 @@
 //! 사라지지 않게 서버별로 쓴다 — 은 같은 이유로 같다.
 
 use crate::device_key;
-use crate::identity_store::{self, KeyRole};
-use crate::server_store::{self, KeyConfinement, ServerEntry, CONFINEMENT_FORCED_COMMAND};
+use crate::identity_store::{self, IdentityStoreError, KeyRole};
+use crate::server_store::{
+    self, KeyConfinement, ServerEntry, ServerStoreError, CONFINEMENT_FORCED_COMMAND,
+};
 use hmux_client::offline_pairing::{
     self, OfflineHost, OfflinePairingContents, OfflinePairingError, CODE_LENGTH,
 };
 use serde::Serialize;
+use std::fmt;
 
 /// 스캔한 텍스트가 v2 페이로드인지.
 ///
@@ -152,16 +155,65 @@ fn to_entry(host: &OfflineHost) -> ServerEntry {
     }
 }
 
-/// QR과 코드로 페어링을 끝낸다.
+/// Why [`complete`] did not finish: the QR, or what this device keeps.
 ///
-/// 실패는 셋으로 나뉘고 각각 사용자가 할 일이 다르다: 이 QR이 v2가 아니다,
-/// 코드가 맞지 않는다, 열렸는데 내용이 못 쓸 것이다.
+/// Each keeps its own error, because each sends the person somewhere else.
+/// A QR that does not open means reading the code again; a key the phone's
+/// secure store does not keep means resetting the device (the store's error
+/// says so, as it does for online pairing).
+#[derive(Debug)]
+pub enum CompleteError {
+    /// The QR is not v2, the code did not open it, or it opened to
+    /// something unusable.
+    Payload(OfflinePairingError),
+    /// This device did not keep a server's key.
+    Key(IdentityStoreError),
+    /// This device did not keep the server list.
+    Servers(ServerStoreError),
+}
+
+impl fmt::Display for CompleteError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Payload(error) => error.fmt(formatter),
+            Self::Key(error) => error.fmt(formatter),
+            Self::Servers(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for CompleteError {}
+
+impl From<OfflinePairingError> for CompleteError {
+    fn from(error: OfflinePairingError) -> Self {
+        Self::Payload(error)
+    }
+}
+
+impl From<IdentityStoreError> for CompleteError {
+    fn from(error: IdentityStoreError) -> Self {
+        Self::Key(error)
+    }
+}
+
+impl From<ServerStoreError> for CompleteError {
+    fn from(error: ServerStoreError) -> Self {
+        Self::Servers(error)
+    }
+}
+
+/// Finish pairing with the QR and the code.
+///
+/// The QR fails in three ways, each with its own thing to do: it is not v2,
+/// the code does not open it, or it opens to something unusable. A key or
+/// server list this device does not keep is its store's own error
+/// ([`CompleteError`]).
 pub fn complete(
     payload: &str,
     typed_code: &str,
     key_root: &std::path::Path,
     store_path: &std::path::Path,
-) -> Result<(OfflinePlan, [u8; 32]), OfflinePairingError> {
+) -> Result<(OfflinePlan, [u8; 32]), CompleteError> {
     let contents = offline_pairing::open(payload, typed_code)?;
     let plan = plan(&contents);
     let seed = contents.private_key_seed;
@@ -177,25 +229,10 @@ pub fn complete(
     for entry in &plan.adopt {
         // 서버별로 쓴다. 한 파일을 공유하면 서버 하나를 지울 때 나머지 접근이
         // 함께 사라진다 — v1이 같은 이유로 같게 한다.
-        identity_store::store(key_root, &entry.id, KeyRole::Attach, &pem)
-            .map_err(|error| OfflinePairingError::MalformedContents(store_failure(error)))?;
+        identity_store::store(key_root, &entry.id, KeyRole::Attach, &pem)?;
     }
-    server_store::adopt(store_path, plan.adopt.clone())
-        .map_err(|error| OfflinePairingError::MalformedContents(adopt_failure(error)))?;
+    server_store::adopt(store_path, plan.adopt.clone())?;
     Ok((plan, seed))
-}
-
-/// 저장 실패를 페이로드 오류 어휘로 옮긴다.
-///
-/// `&'static str`만 담을 수 있는 자리라 이유를 갈래로만 남긴다 — 원문은 호출부가
-/// 로그로 남기고, 화면은 "기기에 저장하지 못했습니다"를 본다. 이 변환이 정보를
-/// 잃는 것은 사실이고, 그래서 여기 적어 둔다.
-fn store_failure(_error: identity_store::IdentityStoreError) -> &'static str {
-    "이 기기에 키를 저장하지 못했습니다"
-}
-
-fn adopt_failure(_error: server_store::ServerStoreError) -> &'static str {
-    "이 기기에 서버 목록을 저장하지 못했습니다"
 }
 
 #[cfg(test)]
@@ -393,6 +430,42 @@ mod tests {
         assert!(ids.contains(&"gate1") && ids.contains(&"clink"), "{ids:?}");
     }
 
+    /// A key the phone's secure store does not keep ends the pairing with the
+    /// store's own error, which says to reset the device, as online pairing
+    /// does. Nothing is kept: no key and no server.
+    #[test]
+    fn a_key_the_store_does_not_keep_ends_in_the_reset_advice() {
+        use crate::credential_store::memory::MemoryStore;
+        use crate::credential_store::{testing, RESET_ADVICE};
+        use hmux_client::offline_pairing::seal;
+
+        let credentials: &'static MemoryStore = Box::leak(Box::default());
+        *credentials.refuse_writes.lock().unwrap() = true;
+        let _platform = testing::use_store(credentials);
+        let contents = OfflinePairingContents {
+            private_key_seed: [9u8; 32],
+            hosts: vec![host(|_| {})],
+        };
+        let payload = seal(&contents, "K7F2QX", &[3u8; 16], &[5u8; 24]).expect("sealed");
+        let keys = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("servers.json");
+
+        let error = complete(&payload, "K7F2QX", keys.path(), &store_path)
+            .expect_err("the store keeps no key");
+
+        let message = error.to_string();
+        assert!(matches!(error, CompleteError::Key(_)), "{error:?}");
+        assert!(message.ends_with(RESET_ADVICE), "{message}");
+        assert!(!identity_store::has_key(
+            keys.path(),
+            "gate1",
+            KeyRole::Attach
+        ));
+        assert!(credentials.items.lock().unwrap().is_empty());
+        assert!(!store_path.exists());
+    }
+
     /// QR만 가진 사람은 아무것도 얻지 못한다. 이 성질이 v2 설계 전체를 지탱한다.
     #[test]
     fn the_qr_without_the_code_stores_nothing() {
@@ -411,7 +484,10 @@ mod tests {
         let error = complete(&payload, "K7F2QY", keys.path(), &store_path)
             .expect_err("틀린 코드는 열지 못한다");
 
-        assert!(matches!(error, OfflinePairingError::WrongCodeOrTampered));
+        assert!(matches!(
+            error,
+            CompleteError::Payload(OfflinePairingError::WrongCodeOrTampered)
+        ));
         // 실패한 시도가 키나 서버를 남기지 않는다. 남으면 화면이 "페어링됨"으로
         // 보이면서 아무 데도 못 붙는다.
         assert!(identity_store::load(keys.path(), "gate1", KeyRole::Attach).is_err());
