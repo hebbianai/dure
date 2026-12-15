@@ -147,6 +147,9 @@ pub(super) struct ServedHub<'a> {
     /// The notices its phones may read. None: it keeps none, and a phone's
     /// question reads as unknown.
     pub notices: Option<&'a super::notice::NoticeStore>,
+    /// The server keys that wait on the person, and who answers them. None:
+    /// no desktop app publishes any here.
+    pub key_asks: Option<&'a super::ssh_key_asks::KeyAsks>,
 }
 
 impl ServedHub<'_> {
@@ -195,6 +198,8 @@ pub struct HubServices {
     pub(crate) codes: Option<Arc<PairingCodes>>,
     /// The notices its phones may read.
     pub(crate) notices: Option<Arc<super::notice::NoticeStore>>,
+    /// The server keys that wait on the person, and who answers them.
+    pub(crate) key_asks: Option<super::ssh_key_asks::KeyAsks>,
 }
 
 impl HubServices {
@@ -227,6 +232,7 @@ impl HubServices {
             push: None,
             codes: None,
             notices: None,
+            key_asks: None,
         }
     }
 
@@ -257,6 +263,7 @@ impl HubServices {
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
             notices: self.notices.as_deref(),
+            key_asks: self.key_asks.as_ref(),
         }
     }
 
@@ -264,6 +271,14 @@ impl HubServices {
     #[must_use]
     pub fn keeping_notices(mut self, notices: Arc<super::notice::NoticeStore>) -> Self {
         self.notices = Some(notices);
+        self
+    }
+
+    /// Show this hub's own paired phones the server keys that wait on the
+    /// person, and take their answers to `key_asks`.
+    #[must_use]
+    pub fn asking_keys(mut self, key_asks: super::ssh_key_asks::KeyAsks) -> Self {
+        self.key_asks = Some(key_asks);
         self
     }
 
@@ -358,10 +373,15 @@ impl HubServices {
         self,
         link: &Arc<super::screen_link::hub::HubLink>,
         offer: Arc<start_agent::LaunchOfferState>,
+        key_asks: Arc<super::ssh_key_asks::KeyAskState>,
     ) -> Self {
         use super::screen_link::hub::ScreenSink;
         let link = || Arc::clone(link);
-        self.reporting_status(Arc::new(
+        self.asking_keys(super::ssh_key_asks::KeyAsks::new(
+            key_asks,
+            Arc::new(super::screen_link::key_asks::ScreenKeyAnswers::new(link())),
+        ))
+        .reporting_status(Arc::new(
             ScreenSink::<dure_hub_protocol::HubGitStatusResult>::new(link()),
         ))
         .launching(
@@ -1025,9 +1045,13 @@ impl CatalogSource for LocalSessions {
                 chat_sessions: layout.chat_sessions(chats.agents, &self.box_id, &self.box_label),
                 hub_catalog_version: HUB_CATALOG_VERSION,
                 layout: layout.to_catalog_layout(),
-                push_registration: None,
+                // Every host takes a grant (#660 S3). With no service to use,
+                // the registration answers `not_configured`.
+                push_registration: Some(dure_hub_protocol::push::PUSH_REGISTRATION_VERSION),
                 sessions: Vec::new(),
                 unreachable: Vec::new(),
+                ssh_key_asks: Vec::new(),
+                ssh_key_answer: false,
             };
             match census {
                 Ok(sessions) => {
@@ -1469,6 +1493,8 @@ mod tests {
             push_registration: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         }))
     }
 
@@ -1742,6 +1768,11 @@ mod tests {
                 vec!["agent-chat".to_string()]
             )],
             "an exited row and a seated one are not asked about"
+        );
+        // Every host takes a phone's alert grant (#660 S3).
+        assert_eq!(
+            catalog.push_registration,
+            Some(dure_hub_protocol::push::PUSH_REGISTRATION_VERSION)
         );
         let layout = catalog
             .layout

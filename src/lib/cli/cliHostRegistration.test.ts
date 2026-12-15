@@ -5,6 +5,7 @@ import type { SshConfigScan, SshHostConfig } from "@/types";
 import type {
 	CliHostKeyDependencies,
 	CliHostLookupDependencies,
+	CliHostPortsDependencies,
 } from "./cliHostRegistration";
 
 const routeCheck = vi.hoisted(() =>
@@ -508,5 +509,208 @@ describe("CLI key check of one registered SSH Host", () => {
 	it("lets only the claiming main window answer", async () => {
 		await expect(key({ hostId: "host-vm1" }, { isMainWindow: () => false })).resolves.toBeNull();
 		await expect(key({ hostId: "host-vm1" }, { claim: vi.fn(async () => false) })).resolves.toBeNull();
+	});
+});
+
+describe("CLI ports of one registered SSH Host", () => {
+	const host: SshHostConfig = {
+		id: "host-vm1",
+		name: "vm1",
+		host: "vm.example.test",
+		port: 22,
+		user: "dure",
+		auth: "key",
+	};
+	const python = {
+		port: 8000,
+		addresses: ["0.0.0.0"],
+		forwardAddress: "127.0.0.1",
+		process: { pid: 812, name: "python3" },
+	};
+	const vite = {
+		port: 5173,
+		addresses: ["::1"],
+		forwardAddress: "::1",
+		process: { pid: 900, name: "node" },
+	};
+	const open = (remotePort: number, localPort = remotePort, remoteAddress = "127.0.0.1") => ({
+		hostId: "host-vm1",
+		remotePort,
+		remoteAddress,
+		localPort,
+	});
+
+	function fakes(overrides: Partial<CliHostPortsDependencies> = {}) {
+		let forwards = [open(3000, 3001)];
+		const deps: CliHostPortsDependencies = {
+			isMainWindow: () => true,
+			claim: vi.fn(async () => true),
+			hosts: () => [host],
+			supported: async () => true,
+			list: vi.fn(async () => [python, vite]),
+			forwards: vi.fn(async () => forwards),
+			kept: () => false,
+			reopen: vi.fn(async () => {}),
+			forward: vi.fn(async (_hostId, port) => {
+				const opened = open(port.remotePort, port.remotePort, port.remoteAddress);
+				forwards = [...forwards, opened];
+				return opened;
+			}),
+			stop: vi.fn(async (_hostId, remotePort) => {
+				forwards = forwards.filter((forward) => forward.remotePort !== remotePort);
+			}),
+			...overrides,
+		};
+		return deps;
+	}
+
+	async function ports(params: Record<string, unknown>, deps = fakes()) {
+		const { handleCliHostPorts } = await import("./cliHostRegistration");
+		return handleCliHostPorts(params, "ports", deps);
+	}
+
+	it("lists the Host's ports and this computer's forwards to them, by port", async () => {
+		const deps = fakes();
+		await expect(ports({ hostId: "host-vm1" }, deps)).resolves.toEqual({
+			ok: true,
+			host: { id: "host-vm1", name: "vm1" },
+			ports: [
+				{
+					port: 3000,
+					listening: false,
+					forward: { remotePort: 3000, localPort: 3001, url: "http://localhost:3001/" },
+				},
+				{ port: 5173, listening: true, process: "node" },
+				{ port: 8000, listening: true, process: "python3" },
+			],
+		});
+		// Kept forwards a launch could not open open first, as in the Ports.
+		expect(deps.reopen).toHaveBeenCalledWith("host-vm1");
+	});
+
+	it("forwards a port of the Host user's own to where the listing says", async () => {
+		const deps = fakes();
+		const result = await ports({ hostId: "host-vm1", forward: 5173 }, deps);
+		expect(deps.forward).toHaveBeenCalledWith("host-vm1", {
+			remotePort: 5173,
+			remoteAddress: "::1",
+		});
+		expect(result).toMatchObject({
+			ok: true,
+			forwarded: { remotePort: 5173, localPort: 5173, url: "http://localhost:5173/" },
+		});
+		const rows = result && "ports" in result ? result.ports : [];
+		expect(rows.find((row) => row.port === 5173)).toMatchObject({
+			forward: { localPort: 5173 },
+		});
+		// One already forwarded is kept again, where it connects already.
+		await ports({ hostId: "host-vm1", forward: 3000 }, deps);
+		expect(deps.forward).toHaveBeenLastCalledWith("host-vm1", {
+			remotePort: 3000,
+			remoteAddress: "127.0.0.1",
+		});
+	});
+
+	it("forwards no port the Host user's own processes don't listen on, nor any unread", async () => {
+		const deps = fakes();
+		await expect(ports({ hostId: "host-vm1", forward: 5432 }, deps)).resolves.toMatchObject({
+			ok: false,
+			error: { code: "ssh_host_port_not_listening" },
+		});
+		const unread = fakes({
+			list: vi.fn(async () => {
+				throw new Error("hmux_ssh_ports_unlisted: the Host has neither awk nor lsof");
+			}),
+		});
+		await expect(ports({ hostId: "host-vm1", forward: 8000 }, unread)).resolves.toMatchObject({
+			ok: false,
+			error: { code: "ssh_host_ports_unlisted" },
+		});
+		expect(deps.forward).not.toHaveBeenCalled();
+		expect(unread.forward).not.toHaveBeenCalled();
+	});
+
+	it("stops a forward, and says when there was none to stop", async () => {
+		const deps = fakes();
+		await expect(ports({ hostId: "host-vm1", stop: 3000 }, deps)).resolves.toMatchObject({
+			ok: true,
+			stopped: { remotePort: 3000, forwarded: true },
+			ports: [{ port: 5173 }, { port: 8000 }],
+		});
+		await expect(ports({ hostId: "host-vm1", stop: 3000 }, deps)).resolves.toMatchObject({
+			stopped: { remotePort: 3000, forwarded: false },
+		});
+		// A kept forward that is not open is stopped as well.
+		await expect(
+			ports({ hostId: "host-vm1", stop: 4000 }, { ...deps, kept: () => true }),
+		).resolves.toMatchObject({ stopped: { remotePort: 4000, forwarded: true } });
+		expect(deps.stop).toHaveBeenCalledTimes(3);
+	});
+
+	it("still answers with the forwards when the ports can't be read", async () => {
+		const deps = fakes({
+			list: vi.fn(async () => {
+				throw new Error("hmux_ssh_ports_unlisted: the Host has neither awk nor lsof");
+			}),
+		});
+		// A forward's server may still run: unread, nothing says it stopped.
+		await expect(ports({ hostId: "host-vm1" }, deps)).resolves.toEqual({
+			ok: true,
+			host: { id: "host-vm1", name: "vm1" },
+			listError: "the Host has neither awk nor lsof",
+			ports: [
+				{
+					port: 3000,
+					forward: { remotePort: 3000, localPort: 3001, url: "http://localhost:3001/" },
+				},
+			],
+		});
+	});
+
+	it("refuses another field, a port out of range, both actions, or a Host it doesn't have", async () => {
+		const deps = fakes();
+		for (const params of [
+			{ hostId: "host-vm1", local: 3000 },
+			{ hostId: "host-vm1", forward: 8000, remoteAddress: "10.0.0.5" },
+			{ hostId: "host-vm1", fingerprint: `SHA256:${"k".repeat(43)}` },
+			{ hostId: "host-vm1", forward: 0 },
+			{ hostId: "host-vm1", stop: "3000" },
+			{ hostId: "host-vm1", forward: 3000, stop: 3000 },
+		]) {
+			await expect(ports(params, deps)).resolves.toMatchObject({
+				ok: false,
+				error: { code: "invalid_request" },
+			});
+		}
+		await expect(ports({ hostId: "host-missing" }, deps)).resolves.toMatchObject({
+			ok: false,
+			error: { code: "ssh_host_not_found" },
+		});
+		await expect(
+			ports({ hostId: "host-vm1" }, { ...deps, supported: async () => false }),
+		).resolves.toMatchObject({ ok: false, error: { code: "ssh_host_ports_unsupported" } });
+		expect(deps.list).not.toHaveBeenCalled();
+		expect(deps.forward).not.toHaveBeenCalled();
+	});
+
+	it("says why a forward could not open", async () => {
+		const deps = fakes({
+			forward: vi.fn(async () => {
+				throw new Error("remote_port_forward_unavailable: no loopback port is free");
+			}),
+		});
+		await expect(ports({ hostId: "host-vm1", forward: 8000 }, deps)).resolves.toMatchObject({
+			ok: false,
+			error: { message: "remote_port_forward_unavailable: no loopback port is free" },
+		});
+	});
+
+	it("lets only the claiming main window answer", async () => {
+		await expect(
+			ports({ hostId: "host-vm1" }, fakes({ isMainWindow: () => false })),
+		).resolves.toBeNull();
+		await expect(
+			ports({ hostId: "host-vm1" }, fakes({ claim: vi.fn(async () => false) })),
+		).resolves.toBeNull();
 	});
 });

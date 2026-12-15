@@ -10,6 +10,8 @@
 //! - [`screen`]: the screen's half, in the desktop app.
 //! - [`remote_boxes`] and [`chats`]: what the screen reaches over SSH, both
 //!   halves of each.
+//! - [`key_asks`]: a phone's answer to a server key that waits on the person,
+//!   both halves.
 //!
 //! The hub answers a phone within the phone's own wait, whatever the screen
 //! does: every question has a deadline, and a screen that leaves answers every
@@ -18,6 +20,7 @@
 pub mod chats;
 pub mod desktop;
 pub mod hub;
+pub mod key_asks;
 pub mod remote_boxes;
 pub mod screen;
 pub mod wire;

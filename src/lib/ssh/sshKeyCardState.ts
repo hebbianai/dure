@@ -25,7 +25,10 @@ export interface SshKeyCardRef {
 
 const keyOf = (...parts: string[]) => parts.join("\n");
 
+let changes = 0;
+
 const tell = () => {
+	changes += 1;
 	for (const listener of listeners) listener();
 };
 
@@ -62,6 +65,21 @@ export function useSshKeyAsker({
 }: SshKeyCardRef & { since: string }): string | undefined {
 	const key = keyOf(hostId, fingerprint, since);
 	return useSyncExternalStore(subscribe, () => askers.get(key));
+}
+
+/** The Agent that asked on that card, outside a component. */
+export function sshKeyAskerOf({
+	hostId,
+	fingerprint,
+	since,
+}: SshKeyCardRef & { since: string }): string | undefined {
+	return askers.get(keyOf(hostId, fingerprint, since));
+}
+
+/** A number that changes each time an asker is noted, so a component that
+ *  reads {@link sshKeyAskerOf} for many cards renders again. */
+export function useSshKeyAskersChanged(): number {
+	return useSyncExternalStore(subscribe, () => changes);
 }
 
 /** Puts the card that asks about `fingerprint` for the Host `hostId` in

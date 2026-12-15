@@ -133,6 +133,22 @@ pub(crate) struct KeyAsk {
     /// Keys Dure refused for the name as changed before, this one included
     /// where it was.
     pub(crate) changed_before: Vec<String>,
+    /// Whether accepting it is one press ([`accepted_at_once`]). The card
+    /// reads the lists above; only a phone needs this.
+    #[serde(skip)]
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) at_once: bool,
+}
+
+/// Whether accepting `ask` is one press on the card: the server showed no
+/// other key under its name, no fingerprint given failed to match it, and it
+/// replaces no key trusted there or refused there as changed. The card's
+/// `keyAskWarns` is its opposite. Only such an ask is accepted from a phone.
+pub(in crate::ssh) fn accepted_at_once(ask: &Ask, before: &super::NameRecord) -> bool {
+    ask.earlier.is_empty()
+        && !before.full
+        && before.trusted.iter().all(|trusted| *trusted == ask.fingerprint)
+        && before.changed.is_empty()
 }
 
 /// What `dure client host key --wait` reads about a Host: the ask for its key,
@@ -340,10 +356,19 @@ impl Locked<'_> {
 
     /// Declines the waiting ask for the Host `host_id` holding `fingerprint`,
     /// and keeps the decline with its name. Answers whether there was one.
-    pub(in crate::ssh) fn decline(&self, host_id: &str, fingerprint: &str) -> Result<bool, String> {
+    /// With `exact`, only the ask under that name and since that time.
+    pub(in crate::ssh) fn decline(
+        &self,
+        host_id: &str,
+        fingerprint: &str,
+        exact: Option<(&str, &str)>,
+    ) -> Result<bool, String> {
         let mut asks = self.asks()?;
-        let Some((name, ask)) = asks.names.iter_mut().find(|(_, ask)| {
-            ask.host_id == host_id && ask.fingerprint == fingerprint && ask.state == AskState::Waiting
+        let Some((name, ask)) = asks.names.iter_mut().find(|(name, ask)| {
+            ask.host_id == host_id
+                && ask.fingerprint == fingerprint
+                && ask.state == AskState::Waiting
+                && exact.is_none_or(|(exact_name, since)| *name == exact_name && ask.since == since)
         }) else {
             return Ok(false);
         };
@@ -418,7 +443,9 @@ impl Locked<'_> {
             .into_iter()
             .map(|(name, ask)| {
                 let before = record.of(&name);
+                let at_once = accepted_at_once(&ask, &before);
                 KeyAsk {
+                    at_once,
                     replaces: before
                         .trusted
                         .iter()
@@ -448,6 +475,17 @@ impl super::DureKeys {
             Err(_) if !self.dir.join("key-asks.json").exists() => Ok(Vec::new()),
             Err(failure) => Err(failure),
         }
+    }
+
+    /// The asks that wait on the person, for their own paired phones: none of
+    /// a Host removed meanwhile.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn waiting_asks(&self) -> Result<Vec<KeyAsk>, String> {
+        Ok(self
+            .key_asks()?
+            .into_iter()
+            .filter(|ask| ask.state == AskState::Waiting && !self.removed(&ask.host_id))
+            .collect())
     }
 
     /// What `dure client host key --wait` reads about the Host `host_id`, for
@@ -587,7 +625,7 @@ mod tests {
         let (first, second) = (host_key(b"first"), host_key(b"second"));
         let locked = keys.lock().unwrap();
         locked.ask("[db]:22", "host-1", &first, &ASKED, None).unwrap();
-        assert!(locked.decline("host-1", &first.fingerprint).unwrap());
+        assert!(locked.decline("host-1", &first.fingerprint, None).unwrap());
         // A second Host under the same name gets the same answer.
         let other_host = locked.ask("[db]:22", "host-2", &first, &ASKED, None).unwrap().unwrap();
         assert_eq!(other_host.state, AskState::Declined);
@@ -601,7 +639,7 @@ mod tests {
         assert!(!locked.ask_again("host-2", "[other]:22", &first.fingerprint).unwrap());
         assert!(locked.ask_again("host-2", "[db]:22", &first.fingerprint).unwrap());
         assert_eq!(locked.key_asks().unwrap()[0].state, AskState::Waiting);
-        locked.decline("host-2", &first.fingerprint).unwrap();
+        locked.decline("host-2", &first.fingerprint, None).unwrap();
         // Another key asks anew; the declined one shown again reads declined,
         // and the card never warns about its own key.
         let new_key = locked.ask("[db]:22", "host-2", &second, &ASKED, None).unwrap().unwrap();
@@ -696,7 +734,7 @@ mod tests {
         // Without the name, only the Host's own lines count.
         assert!(keys.key_answer("host-1", None).unwrap().accepted.is_empty());
         assert_eq!(keys.key_answer("host-3", None).unwrap().accepted, vec![accepted]);
-        locked.decline("host-2", &second.fingerprint).unwrap();
+        locked.decline("host-2", &second.fingerprint, None).unwrap();
         assert_eq!(keys.key_answer("host-2", None).unwrap().ask.unwrap().state, AskState::Declined);
         drop(locked);
         // A Host removed meanwhile has nothing to wait for, under any name.
@@ -746,7 +784,7 @@ mod tests {
         let first = host_key(b"first");
         let locked = keys.lock().unwrap();
         locked.ask("[old]:22", "host-1", &first, &ASKED, None).unwrap();
-        locked.decline("host-1", &first.fingerprint).unwrap();
+        locked.decline("host-1", &first.fingerprint, None).unwrap();
         drop(locked);
         // Moved to another address: the declined ask under the old one goes.
         keys.forget_host("host-1").unwrap();

@@ -11,9 +11,8 @@ use hmux_client::{
     TerminalSurfaceAttachment, probe_local_process_generation, probe_local_session_exact,
 };
 use hmux_host::local_protocol::{
-    FrameBody, ORDERED_SNAPSHOT_REFRESH_CAPABILITY, SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
-    STANDALONE_TERMINATION_CAPABILITY, ScreenSnapshotProfile, ScreenSnapshotRequest,
-    StandaloneTerminate,
+    FrameBody, SCREEN_SNAPSHOT_PROFILE_CAPABILITY, STANDALONE_TERMINATION_CAPABILITY,
+    ScreenSnapshotProfile, ScreenSnapshotRequest, StandaloneTerminate,
 };
 use serde_json::json;
 use std::fs;
@@ -155,10 +154,7 @@ impl Fixture {
             .session
             .connect_with_options(
                 ConnectionOptions::new(LocalAttachRole::Observer, None)
-                    .with_optional_capabilities(&[
-                        SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
-                        ORDERED_SNAPSHOT_REFRESH_CAPABILITY,
-                    ])
+                    .with_optional_capabilities(&[SCREEN_SNAPSHOT_PROFILE_CAPABILITY])
                     .with_initial_snapshot_profile(Some(ScreenSnapshotProfile::ViewportOnly)),
             )
             .unwrap();

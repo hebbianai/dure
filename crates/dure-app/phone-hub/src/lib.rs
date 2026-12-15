@@ -16,6 +16,7 @@
 //! and the push service. The desktop app gives them in `src-tauri/src/hub`.
 
 pub mod agent_chat;
+mod agent_chat_delivery;
 mod agent_chat_request;
 pub mod agent_setting;
 pub mod alerts;
@@ -52,6 +53,7 @@ pub mod seats;
 pub mod server;
 pub mod session_account;
 pub mod session_file;
+pub mod ssh_key_asks;
 pub mod start_agent;
 pub mod team_gate;
 pub mod terminal_width;

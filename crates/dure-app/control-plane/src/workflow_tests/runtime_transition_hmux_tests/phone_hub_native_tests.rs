@@ -238,6 +238,7 @@ exec cat > "$typed"
         .ask(allow(Some(dure_hub_protocol::allow::AllowShown {
             scope: "turn".into(),
             partial: false,
+            rule: None,
         })))
         .await;
     assert_eq!(

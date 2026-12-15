@@ -28,6 +28,23 @@ it("requires explicit Basic approval independently of core and runtime support",
 	}
 });
 
+it("offers Antigravity in Basic on macOS and Linux only, and in Pro everywhere", () => {
+	for (const platform of ["macos", "linux"] as const) {
+		expect(providersForInterfaceMode("basic", platform)).toEqual([
+			"claude",
+			"codex",
+			"kimi",
+			"antigravity",
+		]);
+	}
+	expect(providersForInterfaceMode("basic", "windows")).toEqual([
+		"claude",
+		"codex",
+		"kimi",
+	]);
+	expect(providersForInterfaceMode("pro", "windows")).toContain("antigravity");
+});
+
 it("keeps Qwen experimental while exposing exact resume without account overlays", () => {
 	expect(providersForInterfaceMode("pro")).toContain("qwen-code");
 	expect(providersForInterfaceMode("basic")).not.toContain("qwen-code");

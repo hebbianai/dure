@@ -50,7 +50,9 @@ mod terminal_frames;
 mod validation;
 mod wire_frame;
 
-pub use capability_limits::{MAX_ACCEPTED_CAPABILITIES_V1, MAX_ADVERTISED_CAPABILITIES_V1};
+pub use capability_limits::{
+    MAX_ACCEPTED_CAPABILITIES_V1, MAX_ADVERTISED_CAPABILITIES_V1, RETIRED_CAPABILITIES_V1,
+};
 pub use frame_codec::{DecodedFrame, FrameCodec, FrameCodecError};
 pub use handshake::{AttachMode, AuthorizationPosture, Hello, HelloAck, LifecycleState};
 pub use session_identity::{
@@ -170,9 +172,6 @@ pub fn select_managed_agent_prompt_capability(
         None
     }
 }
-/// Guarantees that a live attachment's requested snapshot is serialized on
-/// the same outbound FIFO as its output deltas.
-pub const ORDERED_SNAPSHOT_REFRESH_CAPABILITY: &str = "ordered_snapshot_refresh_v1";
 /// Opts a same-user standalone observer connection into serialized shared
 /// input and latest-writer resize policy without consuming the managed
 /// controller lease. `terminal_input` remains required alongside this marker.
@@ -226,10 +225,6 @@ pub const MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY: &str =
 /// on connections that selected this capability; unnegotiated peers always get
 /// the legacy full behavior.
 pub const SCREEN_SNAPSHOT_PROFILE_CAPABILITY: &str = "screen_snapshot_profile_v1";
-/// Declares that snapshots may contain a presentation checkpoint inherited
-/// from an exact predecessor fence without adding those bytes to the current
-/// terminal epoch's output sequence.
-pub const RECOVERED_PRESENTATION_CAPABILITY: &str = "recovered_presentation_v1";
 /// Allows an observer connection to deliver externally observed agent state
 /// reports that the Host folds as `provider_event` observations. Clients must
 /// confirm this capability was selected before sending the frame — an unknown

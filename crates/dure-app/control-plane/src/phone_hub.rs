@@ -1009,7 +1009,11 @@ impl PhoneHubService {
             deadline: self.chat_deadline,
         }))
         .observing_terminal_widths(Arc::clone(&screen.widths))
-        .asking_screen(&screen.link, Arc::clone(&screen.published.launch))
+        .asking_screen(
+            &screen.link,
+            Arc::clone(&screen.published.launch),
+            Arc::clone(&screen.published.key_asks),
+        )
         .redeeming(Arc::clone(&hosting.codes))
         .registering_push_with(Arc::clone(&self.push))
         .saving_attachments_in(self.attachments.clone());

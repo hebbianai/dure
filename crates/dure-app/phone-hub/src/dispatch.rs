@@ -42,11 +42,6 @@ pub(super) fn serve(
         // ack 는 이미 나갔으므로(`server.rs`) 폰이 보는 것은 조용한 종료이고, 그것이
         // 이 경우의 정직한 모양이다 — 이 노트북을 갱신하면 된다.
         //
-        // A V2 push registration is the same case (#660): this build reads its
-        // shape but does not register grants yet, so it does not advertise
-        // `push_registration` and answers a phone that sends it anyway as a
-        // desktop that predates the request would.
-        //
         // A redemption never gets here. The server answers it before it looks
         // for a device (`pairing_codes.rs`).
         //
@@ -54,7 +49,6 @@ pub(super) fn serve(
         // not act in a team organization. They are answered to a member's
         // device or an invite, which come on a link of their own (`team_gate`).
         HubRequest::Unsupported
-        | HubRequest::UpdatePushSubscriptionV2 { .. }
         | HubRequest::TeamQueryV1 { .. }
         | HubRequest::TeamCommandV1 { .. }
         | HubRequest::TeamWatchV1 { .. }
@@ -75,11 +69,25 @@ pub(super) fn serve(
             }
         }
 
-        HubRequest::Catalog => write_frame(
-            &mut tls,
-            catalog::encode(&hub.source.catalog()),
-            "the session list",
-        ),
+        HubRequest::Catalog => {
+            let mut catalog = hub.source.catalog();
+            if let Some(key_asks) = hub.key_asks {
+                key_asks.serve(&mut catalog);
+            }
+            write_frame(&mut tls, catalog::encode(&catalog), "the session list");
+        }
+
+        // A server key that waits on the person. A hub where no desktop app
+        // publishes asks answers it as one that predates the question.
+        HubRequest::SshKeyAnswerV1 { answer } => {
+            if let Some(key_asks) = hub.key_asks {
+                write_frame(
+                    &mut tls,
+                    dure_hub_protocol::ssh_key_ask::encode(&key_asks.answer(&answer)),
+                    "the key answer",
+                );
+            }
+        }
         HubRequest::Attach { writable, box_id } => attach::serve(tls, hub, writable, &box_id),
 
         // Push
@@ -90,6 +98,17 @@ pub(super) fn serve(
                 dure_hub_protocol::push::MAX_RESULT_BYTES,
             ),
             "the push subscription result",
+        ),
+        // The catalog advertises it (`push_registration`, #660 S3).
+        HubRequest::UpdatePushSubscriptionV2 { registration } => write_frame(
+            &mut tls,
+            dure_hub_protocol::push::encode_registration_result(&push::answer_registration(
+                registry,
+                hub.push,
+                device,
+                registration,
+            )),
+            "the push registration result",
         ),
 
         // Files

@@ -20,7 +20,7 @@
 //! 소켓을 여는 한 곳에만 남는다. 두 벌을 쓰게 되면
 //! 그때부터 "직결에서는 되는데 릴레이에서만 안 되는" 부류가 생긴다.
 
-use dure_hub_protocol::catalog::{self, CatalogError, HubCatalog};
+use dure_hub_protocol::catalog::{self, CatalogError, HubCatalog, HUB_CATALOG_VERSION};
 use dure_hub_protocol::fingerprint;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::frame::FrameError;
@@ -79,6 +79,10 @@ pub enum HubClientError {
     ComputerOffline,
     /// 인터넷 릴레이가 없는 옛 페어링은 사설 주소를 건드리지 않는다.
     RelayRequired,
+    /// The computer lists its sessions in a newer format than this phone
+    /// reads. Nothing on it is broken, and asking again changes nothing: only
+    /// an update of this phone reads it (#1923).
+    PhoneOutdated,
     Gateway(hmux_ssh_transport::CatalogError),
 }
 
@@ -115,6 +119,9 @@ impl std::fmt::Display for HubClientError {
             Self::RelayRequired => {
                 formatter.write_str("인터넷 릴레이가 없는 연결입니다. 다시 페어링하세요")
             }
+            Self::PhoneOutdated => formatter.write_str(
+                "This computer's Dure is newer than this phone can read. Update Dure on this phone",
+            ),
         }
     }
 }
@@ -135,6 +142,7 @@ impl HubClientError {
             Self::OfferSpent => "hub_offer_spent",
             Self::ComputerOffline => "hub_computer_offline",
             Self::RelayRequired => "hub_relay_required",
+            Self::PhoneOutdated => "hub_phone_outdated",
         }
     }
 }
@@ -167,7 +175,14 @@ impl From<HelloError> for HubClientError {
 
 impl From<CatalogError> for HubClientError {
     fn from(error: CatalogError) -> Self {
-        Self::Protocol(error.to_string())
+        match error {
+            // A list from a newer computer, not a broken one. An older
+            // computer's stays a format error: updating this phone won't read it.
+            CatalogError::UnsupportedVersion { found } if found > HUB_CATALOG_VERSION => {
+                Self::PhoneOutdated
+            }
+            other => Self::Protocol(other.to_string()),
+        }
     }
 }
 
@@ -793,7 +808,6 @@ pub fn open_transport(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dure_hub_protocol::catalog::HUB_CATALOG_VERSION;
     use dure_hub_protocol::hello::HUB_HELLO_VERSION;
     use std::io::Cursor;
 
@@ -965,12 +979,38 @@ mod tests {
                 box_label: "Gate1".to_string(),
                 detail: "시간이 초과되었습니다".to_string(),
             }],
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         };
         let mut stream = Duplex::new(catalog::encode(&sent).expect("encodes"));
 
         let received = read_catalog(&mut stream).expect("목록을 읽는다");
 
         assert_eq!(received, sent);
+    }
+
+    /// A computer newer than this phone says what to do: update the phone. One
+    /// older than it keeps the format error, since that update would not help.
+    #[test]
+    fn a_list_in_a_newer_format_asks_for_a_phone_update() {
+        let listed = |hub_catalog_version| {
+            let catalog = HubCatalog {
+                chat_sessions: Vec::new(),
+                hub_catalog_version,
+                layout: None,
+                push_registration: None,
+                sessions: Vec::new(),
+                unreachable: Vec::new(),
+            };
+            let mut stream = Duplex::new(catalog::encode(&catalog).expect("encodes"));
+            read_catalog(&mut stream)
+                .map(|_| ())
+                .map_err(|error| error.code())
+        };
+
+        assert_eq!(listed(HUB_CATALOG_VERSION + 1), Err("hub_phone_outdated"));
+        assert_eq!(listed(HUB_CATALOG_VERSION - 1), Err("hub_protocol"));
+        assert_eq!(listed(HUB_CATALOG_VERSION), Ok(()));
     }
 
     #[test]

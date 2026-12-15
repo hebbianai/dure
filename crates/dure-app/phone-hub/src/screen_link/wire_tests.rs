@@ -312,3 +312,34 @@ fn a_hello_of_another_version_names_its_version() {
         Err(HelloError::Frame(_))
     ));
 }
+
+/// The asks a screen publishes are a control message an older hub reads as
+/// one it doesn't know, through a stand-in with the older type's serde
+/// attributes; this hub reads them back whole.
+#[test]
+fn an_older_hub_reads_the_key_asks_as_an_unknown_message() {
+    #[derive(Debug, serde::Deserialize, PartialEq)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum OlderFromScreen {
+        LaunchOffer {
+            offer: serde_json::Value,
+        },
+        #[serde(other)]
+        Unknown,
+    }
+    let ask: dure_hub_protocol::ssh_key_ask::HubSshKeyAsk =
+        serde_json::from_value(serde_json::json!({
+            "host_id": "host-1", "name": "db", "key_type": "ssh-ed25519",
+            "fingerprint": "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A",
+            "since": "2026-12-15T03:01:00Z", "plain": true,
+        }))
+        .unwrap();
+    let message = FromScreen::SshKeyAsks { asks: vec![ask] };
+    let written = serde_json::to_value(&message).unwrap();
+    let older: OlderFromScreen = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(older, OlderFromScreen::Unknown);
+    assert_eq!(
+        serde_json::from_value::<FromScreen>(written).unwrap(),
+        message
+    );
+}

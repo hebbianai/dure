@@ -11,7 +11,8 @@ use dure_phone_hub::agent_chat::ChatBackend;
 use dure_phone_hub::host::RemoteBoxes;
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::screen_link::screen::Answers;
-use dure_phone_hub::screen_link::{chats, remote_boxes, wire};
+use dure_phone_hub::screen_link::{chats, key_asks, remote_boxes, wire};
+use dure_phone_hub::ssh_key_asks::KeyAnswers;
 use dure_phone_hub::terminal_width::Snapshot;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -25,6 +26,8 @@ pub struct ScreenAnswers {
     pub chats: Arc<dyn ChatBackend>,
     /// Shows the phones' terminal widths.
     pub widths: Box<dyn Fn(Snapshot) + Send + Sync>,
+    /// Answers a phone's answer to a server key that waits on the person.
+    pub key_answers: Box<dyn KeyAnswers>,
 }
 
 impl ScreenAnswers {
@@ -38,7 +41,7 @@ impl ScreenAnswers {
 
 impl Answers for ScreenAnswers {
     fn serves(&self) -> Vec<String> {
-        [wire::REMOTE_ATTACH, wire::CHAT_REQUEST, wire::CHAT_WATCH]
+        [wire::REMOTE_ATTACH, wire::CHAT_REQUEST, wire::CHAT_WATCH, wire::SSH_KEY_ANSWER]
             .map(String::from)
             .into()
     }
@@ -52,6 +55,9 @@ impl Answers for ScreenAnswers {
             }
             wire::CHAT_REQUEST => chats::answer_request(stream, self.chats.as_ref()),
             wire::CHAT_WATCH => chats::answer_watch(stream, self.chats.as_ref()),
+            wire::SSH_KEY_ANSWER => {
+                key_asks::answer_key(stream, |answer| self.key_answers.answer(answer));
+            }
             // The hub asks only for what `serves` names.
             _ => {}
         }
@@ -77,6 +83,17 @@ mod tests {
     use std::time::Instant;
 
     const PORT: &str = "DURE_TEST_SILENT_SSH_PORT";
+
+    struct NoKeyAnswers;
+
+    impl KeyAnswers for NoKeyAnswers {
+        fn answer(
+            &self,
+            _: &dure_hub_protocol::ssh_key_ask::SshKeyAnswer,
+        ) -> dure_hub_protocol::ssh_key_ask::HubSshKeyAnswerResult {
+            unreachable!("no key is answered")
+        }
+    }
 
     struct NoChats;
 
@@ -156,6 +173,7 @@ mod tests {
             layout: Arc::new(layout),
             chats: Arc::new(NoChats),
             widths: Box::new(|_| {}),
+            key_answers: Box::new(NoKeyAnswers),
         };
         let within = Duration::from_secs(1);
         let asked = Instant::now();

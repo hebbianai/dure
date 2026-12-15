@@ -480,7 +480,7 @@ describe("managed agent create contract", () => {
 							state: "current",
 							receipt: {
 								session: managedSession({
-									capabilities: ["provider_runtime_environment_v1"],
+									capabilities: ["screen_snapshot"],
 								}),
 								idempotencyKey: request.idempotencyKey,
 								outcome: "created",

@@ -2,13 +2,30 @@ import {
 	PROVIDER_IDS,
 	PROVIDERS,
 } from "../../../cli/lib/contracts/provider-catalog.mjs";
+import {
+	type DesktopPlatform,
+	detectDesktopPlatform,
+} from "@/lib/workspace/desktop/desktopPlatform";
 import type { InterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 
 export { PROVIDERS, PROVIDER_IDS };
 
+/** Providers whose turn end reaches Dure only through the lifecycle plugin
+ * that Dure's POSIX launcher installs. On Windows they would never leave
+ * "working", so Basic doesn't offer them there; Pro still does. */
+const BASIC_NEEDS_POSIX_LAUNCHER: ReadonlySet<string> = new Set(["antigravity"]);
+
 /** Rollout visibility is independent of installation and runtime capabilities. */
-export function providersForInterfaceMode(mode: InterfaceMode) {
-	return PROVIDER_IDS.filter((id) => mode === "pro" || PROVIDERS[id].basic === true);
+export function providersForInterfaceMode(
+	mode: InterfaceMode,
+	platform: DesktopPlatform = detectDesktopPlatform(),
+) {
+	return PROVIDER_IDS.filter(
+		(id) =>
+			mode === "pro" ||
+			(PROVIDERS[id].basic === true &&
+				!(platform === "windows" && BASIC_NEEDS_POSIX_LAUNCHER.has(id))),
+	);
 }
 
 /** The name a program's own status report reads by: the provider whose
