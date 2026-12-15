@@ -6239,9 +6239,7 @@ mod tests {
     #[test]
     fn no_unix_host_lists_a_retired_capability() {
         for session_class in [SessionClass::Standalone, SessionClass::Managed] {
-            let listed = managed_create_failure::effective_host_capabilities(host_capabilities(
-                session_class,
-            ));
+            let listed = host_capabilities(session_class);
             for retired in hmux_host::local_protocol::RETIRED_CAPABILITIES_V1 {
                 assert!(
                     !listed.iter().any(|capability| capability == retired),
