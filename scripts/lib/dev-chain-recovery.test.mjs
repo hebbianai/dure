@@ -1355,7 +1355,7 @@ describe("executeDevChainRetirementAcknowledgement", () => {
 });
 
 describe("executeDevChainRestart", () => {
-  it("exact launcher supervisor에만 restart를 요청하고 receipt를 검증한다", async () => {
+  it("asks only the exact launcher supervisor to restart and verifies its receipt", async () => {
     const fixtureHome = mkdtempSync(join(tmpdir(), "dure-dev-restart-"));
     const worktreeRoot = "/repo/.worktrees/live";
     const channel = "dev-live-1234567890";
@@ -1609,7 +1609,7 @@ describe("executeDevChainRestart", () => {
         session_class: "standalone",
       },
     },
-  ])("$label은 dev-launch authority가 아니므로 입력하지 않는다", ({ session }) => {
+  ])("does not type into a $label, which is no dev-launch authority", ({ session }) => {
     const calls = [];
     const result = executeDevChainRestart({
       session,
@@ -2089,7 +2089,7 @@ describe("hasOwnedDevLaunchProcess", () => {
     { pid: 12, command: "node scripts/run-dev-app.mjs" },
   ];
 
-  it("실제 run-dev-app·tauri CLI 형태를 같은 worktree launch로 본다", () => {
+  it("reads the real run-dev-app and tauri CLI command lines as this worktree's launch", () => {
     expect(
       hasOwnedDevLaunchProcess(
         processes,
@@ -2101,7 +2101,7 @@ describe("hasOwnedDevLaunchProcess", () => {
     ).toBe(true);
   });
 
-  it("다른 worktree의 동명 launcher는 제외한다", () => {
+  it("leaves out a launcher of the same name in another worktree", () => {
     expect(
       hasOwnedDevLaunchProcess(
         processes,
@@ -2112,7 +2112,7 @@ describe("hasOwnedDevLaunchProcess", () => {
     ).toBe(false);
   });
 
-  it("main root 아래 sibling worktree launcher도 main 소유로 오인하지 않는다", () => {
+  it("does not take a sibling worktree's launcher under the main root for main's", () => {
     expect(
       hasOwnedDevLaunchProcess(
         [{ pid: 13, command: "node scripts/run-dev-app.mjs" }],
@@ -2123,7 +2123,7 @@ describe("hasOwnedDevLaunchProcess", () => {
     ).toBe(false);
   });
 
-  it("Vite와 비슷한 일반 node 프로세스는 launch가 아니다", () => {
+  it("a plain node process that looks like Vite is not a launch", () => {
     expect(
       hasOwnedDevLaunchProcess(
         [{ pid: 20, command: "node vite --host localhost" }],
@@ -2135,7 +2135,7 @@ describe("hasOwnedDevLaunchProcess", () => {
 });
 
 describe("gitWorktreeRootForPath", () => {
-  it("main 아래 linked worktree의 가장 가까운 .git 경계를 반환한다", () => {
+  it("returns the nearest .git boundary of a linked worktree under main", () => {
     const main = mkdtempSync(join(tmpdir(), "dure-worktree-owner-"));
     const linked = join(main, ".worktrees", "other");
     const cwd = join(linked, "src-tauri");
@@ -2156,7 +2156,7 @@ describe("ownedAppPid", () => {
   const root = "/repo/.worktrees/mine";
   const noCwd = () => undefined;
 
-  it("절대경로로 뜬 앱은 경로만으로 소유를 판정한다", () => {
+  it("owns an app started by absolute path by its path alone", () => {
     expect(
       ownedAppPid(
         [{ pid: 11, command: `${root}/src-tauri/target/debug/dure` }],
@@ -2169,7 +2169,7 @@ describe("ownedAppPid", () => {
 
   // 2026-07-30 실기: tauri dev가 워크트리 안에서 띄우면 ps -o comm=이 상대경로를
   // 준다. 절대경로만 보던 구현은 이 형태를 놓쳐 자동 복구가 항상 물러났다.
-  it("상대경로로 뜬 앱을 cwd로 찾아낸다", () => {
+  it("finds an app started by relative path through its cwd", () => {
     expect(
       ownedAppPid(
         [{ pid: 22, command: "target/debug/dure" }],
@@ -2180,7 +2180,7 @@ describe("ownedAppPid", () => {
     ).toBe(22);
   });
 
-  it("cwd가 워크트리 루트 자체여도 소유로 본다", () => {
+  it("owns an app whose cwd is the worktree root itself", () => {
     expect(
       ownedAppPid(
         [{ pid: 23, command: "target/debug/dure" }],
@@ -2191,7 +2191,7 @@ describe("ownedAppPid", () => {
     ).toBe(23);
   });
 
-  it("macOS 개발용 Dure.app wrapper도 같은 worktree 앱으로 찾는다", () => {
+  it("finds the macOS development Dure.app wrapper as this worktree's app", () => {
     const command = `${root}/src-tauri/target/debug/.dure-dev/dev-mine-a1b2c3d4/Dure.app/Contents/MacOS/dure`;
 
     expect(
@@ -2204,7 +2204,7 @@ describe("ownedAppPid", () => {
     ).toBe(24);
   });
 
-  it("installed Dure.app은 cwd가 우연히 worktree여도 dev 소유로 보지 않는다", () => {
+  it("does not own an installed Dure.app even when its cwd happens to be the worktree", () => {
     expect(
       ownedAppPid(
         [{ pid: 25, command: "/Applications/Dure.app/Contents/MacOS/dure" }],
@@ -2216,7 +2216,7 @@ describe("ownedAppPid", () => {
   });
 
   // 남의 워크트리 앱도 같은 상대경로로 뜬다 — cwd 확인을 건너뛰면 그 앱을 죽인다.
-  it("다른 워크트리의 앱은 소유가 아니다", () => {
+  it("does not own another worktree's app", () => {
     expect(
       ownedAppPid(
         [{ pid: 33, command: "target/debug/dure" }],
@@ -2227,7 +2227,7 @@ describe("ownedAppPid", () => {
     ).toBeNull();
   });
 
-  it("main root 아래 sibling worktree 앱도 main 소유로 오인하지 않는다", () => {
+  it("does not take a sibling worktree's app under the main root for main's", () => {
     expect(
       ownedAppPid(
         [{ pid: 34, command: "target/debug/dure" }],
@@ -2238,7 +2238,7 @@ describe("ownedAppPid", () => {
     ).toBeNull();
   });
 
-  it("main root 아래 sibling의 절대경로 앱도 main 소유가 아니다", () => {
+  it("does not take a sibling's app started by absolute path under the main root for main's", () => {
     expect(
       ownedAppPid(
         [
@@ -2255,7 +2255,7 @@ describe("ownedAppPid", () => {
     ).toBeNull();
   });
 
-  it("비슷한 이름의 다른 프로세스는 세지 않는다", () => {
+  it("does not count another process with a similar name", () => {
     expect(
       ownedAppPid(
         [
@@ -2271,7 +2271,7 @@ describe("ownedAppPid", () => {
   });
 
   // 모호하면 아무것도 하지 않는다 — 어느 쪽을 재기동해야 하는지 알 수 없다.
-  it("소유 후보가 둘 이상이면 물러난다", () => {
+  it("backs off when more than one app could be the owner", () => {
     expect(
       ownedAppPid(
         [
@@ -2285,7 +2285,7 @@ describe("ownedAppPid", () => {
     ).toBeNull();
   });
 
-  it("cwd를 못 읽으면 소유로 보지 않는다", () => {
+  it("does not own an app whose cwd cannot be read", () => {
     expect(
       ownedAppPid(
         [{ pid: 61, command: "target/debug/dure" }],
@@ -2296,7 +2296,7 @@ describe("ownedAppPid", () => {
     ).toBeNull();
   });
 
-  it("migration 중인 agent-ide dev 앱도 계속 찾는다", () => {
+  it("still finds an agent-ide dev app during the migration", () => {
     expect(
       ownedAppPid(
         [{ pid: 71, command: "target/debug/agent-ide" }],

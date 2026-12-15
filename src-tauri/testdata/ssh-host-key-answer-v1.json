@@ -1,0 +1,28 @@
+{
+  "about": "What POST /ssh/hosts/key/ask answers, besides ok and hostId, as a wait sees a card and then the line the person's accept wrote. src-tauri/src/ssh/accepted/asks.rs makes these answers; scripts/dure-cli-client-pane.test.mjs reads them as dure client host key --wait does.",
+  "hostId": "host-1",
+  "answers": [
+    {
+      "ask": {
+        "name": "[db]:22",
+        "keyType": "ssh-ed25519",
+        "fingerprint": "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A",
+        "state": "waiting",
+        "since": "2026-12-15T03:00:00Z"
+      },
+      "accepted": []
+    },
+    {
+      "ask": null,
+      "accepted": [
+        {
+          "name": "[db]:22",
+          "keyType": "ssh-ed25519",
+          "fingerprint": "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A",
+          "via": "app",
+          "at": "2026-12-15T03:01:00Z"
+        }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { APP_STORE_URL } from "./openExternal";
+import { APP_STORE_URL, TESTFLIGHT_URL } from "./openExternal";
+import type { PhoneUpdateSource } from "./appStore";
 import {
-	phoneStoreUrl,
 	phoneUpdateMessage,
 	phoneUpdateNotice,
 	savePhoneUpdateDismissal,
@@ -23,10 +23,14 @@ const computer = (hubId: string, hubLabel: string, newerPhoneFeature?: number) =
 	newerPhoneFeature,
 });
 
+/** A store that lists a newer phone than this one. */
+const NEWER: PhoneUpdateSource = { page: APP_STORE_URL, store: { newer: "0.1.13" } };
+
 describe("phoneUpdateNotice", () => {
 	it("names, in one notice, each computer that serves a newer phone feature, and no other", () => {
 		const notice = phoneUpdateNotice(
 			[computer("SHA256:a", "Studio", 3), computer("SHA256:b", "Laptop"), computer("SHA256:c", "Build box", 2)],
+			NEWER,
 			memoryStorage(),
 		);
 
@@ -38,35 +42,44 @@ describe("phoneUpdateNotice", () => {
 		});
 	});
 
+	it("waits until the store lists a newer phone, and has nothing to wait for without one", () => {
+		const ahead = [computer("SHA256:a", "Studio", 2)];
+		expect(phoneUpdateNotice(ahead, { page: APP_STORE_URL, store: {} }, memoryStorage())).toBeUndefined();
+		expect(phoneUpdateNotice(ahead, NEWER, memoryStorage())?.computers).toHaveLength(1);
+		// No store to wait for: TestFlight is ahead of the store, and Android has none.
+		expect(phoneUpdateNotice(ahead, { page: TESTFLIGHT_URL }, memoryStorage())?.computers).toHaveLength(1);
+		expect(phoneUpdateNotice(ahead, {}, memoryStorage())?.computers).toHaveLength(1);
+	});
+
 	it("says nothing while every computer serves what this phone shows", () => {
-		expect(phoneUpdateNotice([computer("SHA256:a", "Studio")], memoryStorage())).toBeUndefined();
-		expect(phoneUpdateNotice([], memoryStorage())).toBeUndefined();
+		expect(phoneUpdateNotice([computer("SHA256:a", "Studio")], NEWER, memoryStorage())).toBeUndefined();
+		expect(phoneUpdateNotice([], NEWER, memoryStorage())).toBeUndefined();
 	});
 
 	it("puts the line away for every computer it names, until one serves something newer", () => {
 		const storage = memoryStorage();
 		const both = [computer("SHA256:a", "Studio", 2), computer("SHA256:b", "Laptop", 2)];
-		savePhoneUpdateDismissal(phoneUpdateNotice(both, storage)!, storage);
+		savePhoneUpdateDismissal(phoneUpdateNotice(both, NEWER, storage)!, storage);
 
-		expect(phoneUpdateNotice(both, storage)).toBeUndefined();
+		expect(phoneUpdateNotice(both, NEWER, storage)).toBeUndefined();
 		// Another computer at the same feature still says it.
-		expect(phoneUpdateNotice([...both, computer("SHA256:c", "Mini", 2)], storage)?.computers).toEqual([
+		expect(phoneUpdateNotice([...both, computer("SHA256:c", "Mini", 2)], NEWER, storage)?.computers).toEqual([
 			{ hubId: "SHA256:c", computer: "Mini", feature: 2 },
 		]);
 		// Back for the one that moved on, naming only it.
 		expect(
-			phoneUpdateNotice([computer("SHA256:a", "Studio", 3), computer("SHA256:b", "Laptop", 2)], storage)
+			phoneUpdateNotice([computer("SHA256:a", "Studio", 3), computer("SHA256:b", "Laptop", 2)], NEWER, storage)
 				?.computers,
 		).toEqual([{ hubId: "SHA256:a", computer: "Studio", feature: 3 }]);
 	});
 
 	it("keeps what was put away before when the line is put away again", () => {
 		const storage = memoryStorage();
-		savePhoneUpdateDismissal(phoneUpdateNotice([computer("SHA256:a", "Studio", 2)], storage)!, storage);
-		savePhoneUpdateDismissal(phoneUpdateNotice([computer("SHA256:b", "Laptop", 2)], storage)!, storage);
+		savePhoneUpdateDismissal(phoneUpdateNotice([computer("SHA256:a", "Studio", 2)], NEWER, storage)!, storage);
+		savePhoneUpdateDismissal(phoneUpdateNotice([computer("SHA256:b", "Laptop", 2)], NEWER, storage)!, storage);
 
 		expect(
-			phoneUpdateNotice([computer("SHA256:a", "Studio", 2), computer("SHA256:b", "Laptop", 2)], storage),
+			phoneUpdateNotice([computer("SHA256:a", "Studio", 2), computer("SHA256:b", "Laptop", 2)], NEWER, storage),
 		).toBeUndefined();
 	});
 
@@ -75,6 +88,7 @@ describe("phoneUpdateNotice", () => {
 		(stored) => {
 			const notice = phoneUpdateNotice(
 				[computer("SHA256:a", "Studio", 2)],
+				NEWER,
 				memoryStorage({ "dure.phoneUpdate.v1": stored }),
 			);
 			expect(notice?.computers).toHaveLength(1);
@@ -106,21 +120,5 @@ describe("phoneUpdateMessage", () => {
 			id: "home.phoneUpdate.many",
 			values: { computer: "build-server", others: 3 },
 		});
-	});
-});
-
-describe("phoneStoreUrl", () => {
-	it("opens the App Store page on an iPhone", () => {
-		expect(
-			phoneStoreUrl(
-				"Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
-			),
-		).toBe(APP_STORE_URL);
-	});
-
-	it("offers no store on Android, where Dure has no listing", () => {
-		expect(
-			phoneStoreUrl("Mozilla/5.0 (Linux; Android 16; SM-S928N Build/BP2A; wv) AppleWebKit/537.36"),
-		).toBeUndefined();
 	});
 });

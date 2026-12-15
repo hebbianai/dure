@@ -2526,6 +2526,8 @@ fn concurrent_registration_creators_cannot_overshoot_capacity() {
     );
 }
 
+#[path = "manifest_store_tests/capability_limits.rs"]
+mod capability_limits;
 #[path = "manifest_store_tests/creation_lookup.rs"]
 mod creation_lookup;
 #[cfg(windows)]

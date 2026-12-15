@@ -389,12 +389,41 @@ impl InputAdmission {
     }
 
     /// The sender's whole budget for waiting on the Host, when this write
-    /// waits for it at all: an agent prompt's or a draft guard's.
+    /// waits for it at all: an agent prompt's or a draft guard's, and for an
+    /// approval's answer twice the moment its dialog may still drop keys
+    /// (`APPROVAL_ANSWER_DELAY`). The Host offers an answer only once it
+    /// follows since when the dialog takes one, so that moment began before
+    /// the answer came; the rest is for a dialog drawn again meanwhile.
     #[cfg(all(unix, feature = "terminal-state-stream"))]
     pub(crate) fn host_wait(&self) -> Option<Duration> {
         self.agent_prompt()
             .map(|(_, wait)| wait)
             .or_else(|| self.draft_guard_wait())
+            .or_else(|| {
+                matches!(self, Self::AttentionResponse(_))
+                    .then(|| 2 * hmux_host::terminal_replay::APPROVAL_ANSWER_DELAY)
+            })
+    }
+
+    /// When an approval's answer may be written, if it waits for its dialog
+    /// to take keys (`SessionHost::attention_response_ready_at`). Nothing
+    /// signals that moment, so the waiter sleeps until it.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn answer_ready_at(
+        &self,
+        host: &SessionHost,
+        fence: &SessionFence,
+    ) -> Option<std::time::Instant> {
+        match self {
+            Self::AttentionResponse(response) => host
+                .attention_response_ready_at(fence, response)
+                .ok()
+                .flatten(),
+            Self::Ordinary
+            | Self::AgentPrompt(_)
+            | Self::DraftGuarded { .. }
+            | Self::DraftResolution { .. } => None,
+        }
     }
 
     /// Whether the Host admits this write now, would after a wait, or
@@ -413,6 +442,12 @@ impl InputAdmission {
         Ok(match self {
             Self::AgentPrompt(prompt) => host.agent_prompt_admission(fence, &prompt.target)?,
             Self::DraftGuarded { .. } if host.input_reserved_for_person(fence)? => {
+                AgentPromptAdmission::Pending
+            }
+            // The program drew the dialog a moment ago and could drop the key.
+            Self::AttentionResponse(response)
+                if host.attention_response_waits(fence, response, std::time::Instant::now())? =>
+            {
                 AgentPromptAdmission::Pending
             }
             Self::Ordinary
@@ -452,6 +487,12 @@ impl InputAdmission {
                 if waited == AgentPromptWaitOutcome::TimedOut && !host_exiting =>
             {
                 (OperationReceiptReason::UnsubmittedDraft, None)
+            }
+            // Its dialog kept changing: what the card showed may not be there.
+            Self::AttentionResponse(_)
+                if waited == AgentPromptWaitOutcome::TimedOut && !host_exiting =>
+            {
+                (OperationReceiptReason::AttentionChanged, None)
             }
             Self::Ordinary
             | Self::DraftGuarded { .. }

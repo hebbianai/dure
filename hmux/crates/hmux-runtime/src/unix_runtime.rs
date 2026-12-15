@@ -409,6 +409,24 @@ fn managed_host_capabilities() -> Vec<String> {
     capabilities
 }
 
+/// Everything a Host of `session_class` lists in its discovery manifest.
+fn host_capabilities(session_class: SessionClass) -> Vec<String> {
+    let mut capabilities = advertised_base_capabilities();
+    match session_class {
+        SessionClass::Standalone => capabilities.extend(
+            [
+                STANDALONE_TERMINATION_CAPABILITY,
+                SESSION_RETIREMENT_CAPABILITY,
+                SESSION_RETIREMENT_ADMIN_CAPABILITY,
+                UNPRESENTED_CREATION_ABANDON_CAPABILITY,
+            ]
+            .map(str::to_string),
+        ),
+        SessionClass::Managed => capabilities.extend(managed_host_capabilities()),
+    }
+    capabilities
+}
+
 fn effective_managed_host_capabilities() -> Vec<String> {
     managed_create_failure::effective_host_capabilities(managed_host_capabilities())
 }
@@ -2180,16 +2198,8 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         host_instance_id: host_instance_id.clone(),
         terminal_epoch: terminal_epoch.clone(),
     };
-    let mut capabilities = advertised_base_capabilities();
-    if packet.session_class == SessionClass::Standalone {
-        capabilities.push(STANDALONE_TERMINATION_CAPABILITY.to_string());
-        capabilities.push(SESSION_RETIREMENT_CAPABILITY.to_string());
-        capabilities.push(SESSION_RETIREMENT_ADMIN_CAPABILITY.to_string());
-        capabilities.push(UNPRESENTED_CREATION_ABANDON_CAPABILITY.to_string());
-    } else {
-        capabilities.extend(managed_host_capabilities());
-    }
-    let capabilities = managed_create_failure::effective_host_capabilities(capabilities);
+    let capabilities =
+        managed_create_failure::effective_host_capabilities(host_capabilities(packet.session_class));
     let common = ManifestCommon {
         schema_version: 1,
         host_build_version: HOST_BUILD_ID.to_string(),
@@ -6216,6 +6226,22 @@ mod tests {
         OutputDelta, WireFrame,
     };
     use subscriber_delivery::{FrameQueue, OutboundRecord};
+
+    /// The check `publish_starting` makes when a Host creates a session, made
+    /// here without starting one: a session lists only what the oldest reader
+    /// in use accepts (CONTRIBUTING.md, "Hmux capabilities").
+    #[test]
+    fn every_unix_host_lists_no_more_than_older_readers_accept() {
+        for session_class in [SessionClass::Standalone, SessionClass::Managed] {
+            let listed = host_capabilities(session_class).len();
+            assert!(
+                listed <= hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1,
+                "a {session_class:?} Host lists {listed} capabilities and older readers accept \
+                 {}: retire one, or raise the advertised limit in its staged order",
+                hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1,
+            );
+        }
+    }
 
     #[cfg(feature = "terminal-state-stream")]
     #[test]

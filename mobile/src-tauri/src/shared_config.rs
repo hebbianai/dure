@@ -19,9 +19,43 @@
 
 use std::path::{Path, PathBuf};
 
-/// The App Group the app and its notification service extension share. Both
-/// targets' entitlements name the same group.
-pub const APP_GROUP: &str = "group.dev.hebbian.ide.mobile";
+/// The App Group the app and its notification service extension share in
+/// Dure's own builds. Both targets' entitlements name the group that
+/// `DURE_APP_GROUP` in `gen/apple/Signing.xcconfig` gives, which a build
+/// signed for another Apple team changes.
+pub const DEFAULT_APP_GROUP: &str = "group.dev.hebbian.ide.mobile";
+
+/// The Info.plist key, in the app's and in the extension's, that names the
+/// group they were signed for.
+pub const APP_GROUP_KEY: &str = "DureAppGroup";
+
+/// The group an Info.plist names, or Dure's own when it names none: an
+/// Info.plist from before the key, or a build setting Xcode left empty
+/// (`group.` alone, from an empty `DURE_BUNDLE_IDENTIFIER`).
+pub fn app_group_or_default(declared: Option<String>) -> String {
+    declared
+        .filter(|group| {
+            group
+                .strip_prefix("group.")
+                .is_some_and(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| DEFAULT_APP_GROUP.to_string())
+}
+
+/// This build's App Group, read once from its own bundle: the app's, or the
+/// extension's when the extension runs.
+#[cfg(target_os = "ios")]
+pub fn app_group() -> &'static str {
+    use objc2_foundation::{NSBundle, NSString};
+    static GROUP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    GROUP.get_or_init(|| {
+        let declared = NSBundle::mainBundle()
+            .objectForInfoDictionaryKey(&NSString::from_str(APP_GROUP_KEY))
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|value| value.to_string());
+        app_group_or_default(declared)
+    })
+}
 
 /// The configuration directory to use, given the app's own (`own`) and the
 /// shared one (`shared`, absent without the group entitlement).
@@ -60,7 +94,7 @@ fn move_into(own: &Path, shared: &Path) -> std::io::Result<()> {
 pub fn shared_root() -> Option<PathBuf> {
     use objc2_foundation::{NSFileManager, NSString};
     let container = NSFileManager::defaultManager()
-        .containerURLForSecurityApplicationGroupIdentifier(&NSString::from_str(APP_GROUP))?;
+        .containerURLForSecurityApplicationGroupIdentifier(&NSString::from_str(app_group()))?;
     Some(PathBuf::from(container.path()?.to_string()).join("config"))
 }
 
@@ -128,6 +162,34 @@ mod tests {
         seeded(&own);
         assert_eq!(adopt(own.clone(), None), own);
         assert!(own.join("hubs.json").exists());
+    }
+
+    #[test]
+    fn a_build_names_its_own_group_and_falls_back_to_dures() {
+        assert_eq!(
+            app_group_or_default(Some("group.com.example.dure".into())),
+            "group.com.example.dure"
+        );
+        for missing in [
+            None,
+            Some(String::new()),
+            Some("group.".into()),
+            Some("com.example.dure".into()),
+        ] {
+            assert_eq!(app_group_or_default(missing), DEFAULT_APP_GROUP);
+        }
+    }
+
+    /// 0.1.12 and earlier keep the configuration folder and the computers'
+    /// tokens in this group, so a build without Signing.local.xcconfig must
+    /// resolve exactly it.
+    #[test]
+    fn without_a_local_override_the_group_is_todays() {
+        const TODAYS: &str = "group.dev.hebbian.ide.mobile";
+        assert_eq!(DEFAULT_APP_GROUP, TODAYS);
+        // What Signing.xcconfig expands DureAppGroup to without the local file.
+        assert_eq!(app_group_or_default(Some(TODAYS.into())), TODAYS);
+        assert_eq!(app_group_or_default(None), TODAYS);
     }
 
     #[test]

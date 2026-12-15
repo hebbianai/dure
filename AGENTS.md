@@ -45,6 +45,10 @@ in the repository and commands defined in [package.json](package.json).
 - Code and behavioral tests define implementation contracts. Keep plans,
   decisions and handoffs on the related issue rather than adding duplicate
   architecture or task-status catalogs.
+- Use English for new code comments, test names and everything scripts, gates
+  and the CLI print, error and assertion messages included. Existing Korean
+  comments can stay until you edit them; Korean text that a test sends or
+  compares is test data.
 
 ## Platforms and compatibility
 
@@ -71,7 +75,8 @@ in the repository and commands defined in [package.json](package.json).
   check. Update lockfiles through the appropriate package manager, and regenerate
   build output and staged runtimes through their existing commands.
 - Run runtime QA with disposable `HOME`, `DURE_HOME` and a unique
-  `HMUX_DISCOVERY_ROOT` through the existing QA runners. An app channel alone is
+  `HMUX_DISCOVERY_ROOT` through the existing [QA runners](scripts/qa/README.md),
+  which name the smoke for each kind of change. An app channel alone is
   not a sandbox. Do not replace a user's live app or steal desktop focus.
   Foreground interaction tests need an isolated environment or an explicitly
   arranged test window.

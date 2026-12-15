@@ -891,17 +891,27 @@ async fn start_exec(
 
 pub(crate) async fn execute_bounded(
     config: &SshExecConfig,
+    input: &[u8],
     maximum_output_bytes: usize,
     deadline: Instant,
 ) -> Result<(Vec<u8>, Vec<u8>, u32), SshTransportError> {
     let session = connect_authenticated(config, deadline).await?;
     let channel = open_exec_channel(&session, config).await?;
     let (mut channel, prelude) = start_exec(channel, config).await?;
-    // The command has no stdin, so EOF prevents a forced command from waiting
-    // for bytes that can never arrive. It is best-effort: a fast command may
-    // have already closed the channel after publishing its complete result,
-    // and the exit-status/stream events below remain the authority for that
-    // outcome.
+    if !input.is_empty() {
+        channel
+            .data(input)
+            .await
+            .map_err(|error| SshTransportError::Exec {
+                command: config.command.clone(),
+                detail: format!("the command's input could not be sent: {error}"),
+            })?;
+    }
+    // EOF after the input, so a command never waits for bytes that can never
+    // arrive (a forced command included). It is best-effort: a fast command
+    // may have already closed the channel after publishing its complete
+    // result, and the exit-status/stream events below remain the authority
+    // for that outcome.
     let _ = channel.eof().await;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();

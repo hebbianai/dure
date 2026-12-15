@@ -3,11 +3,13 @@
 //! # This is not secure storage, and the UI says so
 //!
 //! On iOS the key is a Keychain item kept to this device, in the app's own
-//! access group ([`crate::credential_store`]): a backup cannot carry it to
-//! another device. Elsewhere, and where the Keychain did not give it back,
-//! it is an ordinary file in the app's config directory, left out of device
-//! backups ([`crate::device_backup`]). Either way other apps cannot read it —
-//! but anything running as this app can, and it is a software key.
+//! access group; on Android it is a file sealed under a key that cannot
+//! leave this device's Keystore ([`crate::credential_store`]). Either way a
+//! backup cannot carry it to another device. Elsewhere, and where the store
+//! did not give it back, it is an ordinary file in the app's config
+//! directory, left out of device backups ([`crate::device_backup`]). Other
+//! apps cannot read it — but anything running as this app can, and it is a
+//! software key.
 //!
 //! That is a deliberate, temporary trade and it is written into the product,
 //! not just into this comment: [`crate::device_identity`] still reports
@@ -209,6 +211,10 @@ fn staging_path(path: &Path) -> PathBuf {
 /// - **Replacing a key is atomic.** A crash mid-write leaves the previous key
 ///   whole rather than a truncated one, which the SSH handshake would reject
 ///   with a message about the key material.
+/// - **It is on disk before anything counts on it.** The file is flushed
+///   before the rename and its folder after it, so a caller that deletes
+///   another copy once this one is written (the move into a credential store)
+///   never loses both to a power loss.
 /// - **A symlink planted at the key path cannot carry the key out of the
 ///   directory.** `fs::write` follows a symlink and writes *through* it;
 ///   `fs::rename` replaces the link itself. The staging file is created with
@@ -240,16 +246,36 @@ pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), Ide
             source,
         })?;
     file.write_all(contents)
+        .and_then(|()| file.sync_all())
         .map_err(|source| IdentityStoreError::Io {
             operation: "write the private key",
             source,
         })?;
     drop(file);
 
-    fs::rename(&staging, path).map_err(|source| IdentityStoreError::Io {
-        operation: "commit the private key",
-        source,
-    })
+    fs::rename(&staging, path)
+        .and_then(|()| sync_folder(path))
+        .map_err(|source| IdentityStoreError::Io {
+            operation: "commit the private key",
+            source,
+        })
+}
+
+/// The folder holding `path`, on disk: its new name survives a power loss,
+/// so a caller that deletes another copy once this one is written never
+/// loses both.
+#[cfg(unix)]
+fn sync_folder(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(folder) => fs::File::open(folder)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+/// Windows cannot open a folder to flush it; its renames are journaled.
+#[cfg(not(unix))]
+fn sync_folder(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Asks the kernel for `0600` at creation time, where the platform has modes.
@@ -351,8 +377,14 @@ fn read_slot(path: &Path) -> Result<Option<String>, IdentityStoreError> {
 /// the file holds it, and wins over whatever the store still has.
 fn write_slot(path: &Path, contents: &[u8]) -> Result<(), IdentityStoreError> {
     if let (Some(store), Some(name)) = (key_store(), slot_name(path)) {
-        if credential_store::keep(store, CredentialKind::SshKey, name, contents).is_ok() {
-            return remove_files(path);
+        match credential_store::keep(store, CredentialKind::SshKey, name, contents) {
+            Ok(()) => return remove_files(path),
+            // A store that takes no plain file beside its own: the error,
+            // which for a lost key says to reset the device.
+            Err(error) if !store.may_keep_in_files() => {
+                return Err(store_error("keep the SSH key", error));
+            }
+            Err(_) => {}
         }
         write_private_file(path, contents)?;
         // Tidy only: the file wins over a copy the store kept.
@@ -549,7 +581,10 @@ pub fn pairing_identity(
     if key_store().is_none() && !credential_store::none_now(CredentialKind::SshKey) {
         return Err(IdentityStoreError::Io {
             operation: "read the SSH key",
-            source: io::Error::other("the keychain answers again; try once more after a restart"),
+            source: io::Error::other(format!(
+                "the {} answers again; try once more after a restart",
+                credential_store::STORE_NAME
+            )),
         });
     }
     let minted = generate()?;
@@ -1159,6 +1194,63 @@ mod tests {
                 pairing_identity(root, || panic!("minted again")).unwrap(),
                 KEY
             );
+        }
+
+        #[test]
+        fn moves_an_older_builds_key_files_into_sealed_files() {
+            use crate::credential_store::sealed_files::{gcm::GcmSealer, SealedFiles};
+            use crate::credential_store::SEALED_FOLDER;
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("identities");
+            store_key(&root, "server-1", KeyRole::Attach, KEY);
+            pairing_identity(&root, || Ok(KEY.to_string())).unwrap();
+            assert_eq!(files(&root).len(), 2);
+
+            let sealed = directory.path().join(SEALED_FOLDER);
+            let credentials: &'static SealedFiles<GcmSealer> = Box::leak(Box::new(
+                SealedFiles::new(sealed.clone(), GcmSealer::default()),
+            ));
+            let _platform = testing::use_store(credentials);
+            move_keys(&root).unwrap();
+            assert_eq!(files(&root), Vec::<String>::new());
+            assert_eq!(files(&sealed.join("ssh-key")).len(), 2);
+            assert_eq!(load(&root, "server-1", KeyRole::Attach).unwrap(), KEY);
+            assert_eq!(
+                pairing_identity(&root, || panic!("minted again")).unwrap(),
+                KEY
+            );
+            for file in files(&sealed.join("ssh-key")) {
+                let bytes = fs::read(sealed.join("ssh-key").join(&file)).unwrap();
+                assert!(!bytes
+                    .windows(KEY.len())
+                    .any(|window| window == KEY.as_bytes()));
+            }
+        }
+
+        #[test]
+        fn keeps_no_key_in_a_file_beside_sealed_ones() {
+            use crate::credential_store::sealed_files::{gcm::GcmSealer, SealedFiles};
+            use crate::credential_store::SEALED_FOLDER;
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("identities");
+            let credentials: &'static SealedFiles<GcmSealer> = Box::leak(Box::new(
+                SealedFiles::new(directory.path().join(SEALED_FOLDER), GcmSealer::default()),
+            ));
+            let _platform = testing::use_store(credentials);
+            store_key(&root, "server-1", KeyRole::Attach, KEY);
+
+            // The key the SSH keys were sealed under is gone: a new server's
+            // key and a new pairing identity are refused, with what to do,
+            // and no file holds either.
+            credentials.sealer().lose_key();
+            for refusal in [
+                super::store(&root, "server-2", KeyRole::Attach, KEY).map(|_| ()),
+                pairing_identity(&root, || Ok(KEY.to_string())).map(|_| ()),
+            ] {
+                let message = refusal.unwrap_err().to_string();
+                assert!(message.contains("Reset device"), "{message}");
+            }
+            assert_eq!(files(&root), Vec::<String>::new());
         }
 
         #[test]

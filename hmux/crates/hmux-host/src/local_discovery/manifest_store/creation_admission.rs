@@ -13,6 +13,10 @@ impl SessionDiscovery {
             self.ensure_lock(lock)?;
             let candidate = DiscoveryManifest::Starting(manifest);
             self.validate_for_key(&candidate)?;
+            // A session's capability list is chosen here; its Ready and Exited
+            // manifests keep it. Readers accept more than a Host lists, so this
+            // build lists only what the oldest reader in use accepts.
+            candidate.common().validate_advertised_capabilities()?;
             if let Some(current) = self.try_read_manifest()? {
                 match current {
                     DiscoveryManifest::Starting(current)

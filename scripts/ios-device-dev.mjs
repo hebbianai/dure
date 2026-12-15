@@ -12,6 +12,21 @@ const applications = path.join(
   "mobile/src-tauri/gen/apple/build/dure-mobile_iOS.xcarchive/Products/Applications",
 );
 const bundleId = "dev.hebbian.ide.mobile";
+/** Signs the phone app for another Apple team (`ios-own-team.mjs`); git ignores it. */
+export const SIGNING_OVERRIDE = "mobile/src-tauri/gen/apple/Signing.local.xcconfig";
+
+/**
+ * Dure's own builds refuse to run beside a signing override: Xcode would sign
+ * the notification service extension for that team while Tauri signs the app
+ * for Dure's.
+ */
+export function refuseSigningOverride(root = repositoryRoot) {
+  if (fs.existsSync(path.join(root, SIGNING_OVERRIDE))) {
+    throw new Error(
+      `${SIGNING_OVERRIDE} signs the notification service extension for another team: move it aside to build Dure's own App ID`,
+    );
+  }
+}
 
 /**
  * The one `.app` the archive holds. The bundle is named after
@@ -70,6 +85,7 @@ export function scrubTauriEnvironment(environment) {
 }
 
 export function runIosDeviceDev(selector = process.argv[2]) {
+  refuseSigningOverride();
   const environment = scrubTauriEnvironment(process.env);
   const devices = JSON.parse(
     execFileSync("xcrun", ["xcdevice", "list", "--timeout", "2"], {

@@ -7,6 +7,7 @@ import { AppControlClientError, appCapabilityFeature } from "./app-control-clien
 import {
   boundedIdentity, boundedPath, humanReceiptIdentity, invalidRequest, readCommandTail,
 } from "./client-command-tail.mjs";
+import { formatKeyWait, keyWaitExitCode, keyWaitTimeoutMs } from "./app-ssh-host-key-wait.mjs";
 
 const ADD_COMMAND =
   "dure client host add <SSH_CONFIG_ALIAS> (or --hostname HOST --user USER)";
@@ -31,6 +32,8 @@ export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app o
                                       and whether the server's host key is trusted
   dure client host key <APP_SSH_HOST_ID> [--fingerprint SHA256:...] [--json]
                                       Check that host's key again; --fingerprint as for host add
+  dure client host key <APP_SSH_HOST_ID> --wait [--timeout SECONDS] [--json]
+                                      Wait for the person's answer on the app's card about its key
   dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
                                       Install this release's backend on that Linux host and add profile ID
   dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
@@ -47,6 +50,10 @@ unchecked, with the fingerprint it showed to a handshake that logs in to nothing
 for the person, with their one-time command for an unknown key. An unknown key also waits on a
 card in the app, where the person accepts or declines it; trust.ask says whether it is waiting or
 declined. Host key checks a registered host the same way and prints trust.
+Host key --wait waits for the person's answer on that card, up to --timeout SECONDS (default 600;
+0 reads it once). It reads the card from the app and never connects to the server. It exits 0
+when Dure holds a key it accepted for the host, 1 when the person declined it or the card closed
+without one, and 124 when the card still waits.
 --fingerprint SHA256:... trusts the server's key if it is exactly that one, nothing is on file
 for it, and Dure has never checked, connected to or shown that host on this computer. Pass one
 the person or the server's provider gave, on the first host add: afterwards, and for a
@@ -65,7 +72,7 @@ const ASK_THE_PERSON =
 /** What a card in the app asking about the key means, by its state. */
 const KEY_ASK_LINES = Object.freeze({
   waiting: "  A card in the Dure app asks the person to accept or decline this key. " +
-    "Run dure client host key with this host's ID to see the answer.",
+    "dure client host key with this host's ID and --wait waits for the answer.",
   declined: "  The person declined this key in the Dure app. Only they can ask again, from the host's row.",
 });
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
@@ -100,8 +107,17 @@ export function parseHostCommand(action, tail) {
   const values = new Map([["--fingerprint", "fingerprint"]]);
   const flags = new Map([["--json", "json"]]);
   if (action === "key") {
+    values.set("--timeout", "timeout");
+    flags.set("--wait", "wait");
     const { options, target } = readCommandTail(tail, { values, flags, optionLabel: "client host key" });
-    const body = { hostId: boundedIdentity(target, "SSH host ID"), ...fingerprint(options.fingerprint) };
+    const hostId = boundedIdentity(target, "SSH host ID");
+    if (options.wait) {
+      if (options.fingerprint !== undefined) throw invalidRequest("--wait reads the card; it takes no --fingerprint.");
+      const wait = { timeoutMs: keyWaitTimeoutMs(options.timeout) };
+      return { domain: "host", action, wait, path: "/ssh/hosts/key/ask", body: { hostId }, advice: APP_SSH_HOST_ADVICE };
+    }
+    if (options.timeout !== undefined) throw invalidRequest("--timeout goes with --wait.");
+    const body = { hostId, ...fingerprint(options.fingerprint) };
     return { domain: "host", action, path: "/ssh/hosts/key", body, advice: APP_SSH_HOST_ADVICE };
   }
   for (const [flag, key] of [["--hostname", "host"], ["--user", "user"], ["--port", "port"],
@@ -132,13 +148,14 @@ export function parseHostCommand(action, tail) {
  * app that would ignore a fingerprint must never seem to have checked it. */
 export function requireHostCapability(command, descriptor) {
   if (!descriptor) return;
-  const required = command.action === "key" ? "key_v1"
+  const required = command.wait ? "key_wait_v1" : command.action === "key" ? "key_v1"
     : command.body.fingerprint !== undefined ? "given_fingerprint_v1" : null;
   if (!descriptor.capabilities?.includes("ssh_hosts.add_v1")) {
     throw new AppControlClientError("client_capability_missing", "Update the running Dure app; ssh_hosts.add_v1 is required.");
   }
   if (required && !appCapabilityFeature(descriptor, "ssh_hosts.add_v1", required)) {
-    const what = required === "key_v1" ? "check a registered host's key" : "take a host key fingerprint";
+    const what = { key_v1: "check a registered host's key", key_wait_v1: "wait for the answer about a host's key" }[required]
+      ?? "take a host key fingerprint";
     throw new AppControlClientError("client_capability_missing", `Update the running Dure app; it can't ${what}.`);
   }
 }
@@ -161,12 +178,14 @@ export function hostReport(command, member) {
 /** 1 where a fingerprint was given and not taken. The host is added all the
  * same: the receipt says what is missing. */
 export function hostExitCode(report) {
+  if (report.kind === "dure.client_host.key_wait") return keyWaitExitCode(report);
   const given = (report.registration ?? report).trust?.given?.outcome;
   return given === undefined || given === "accepted" || given === "alreadyTrusted" ? 0 : 1;
 }
 
 /** A host command's report as text. */
 export function formatHostReport(report) {
+  if (report.kind === "dure.client_host.key_wait") return formatKeyWait(report);
   return report.kind === "dure.client_host.add"
     ? formatHostRegistration(report.registration)
     : formatHostKey(report);

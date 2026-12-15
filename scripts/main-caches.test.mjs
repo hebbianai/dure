@@ -1,0 +1,308 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { runInNewContext } from "node:vm";
+import { afterEach, expect, test } from "vitest";
+import YAML from "yaml";
+import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import {
+  CACHE_WORKFLOW,
+  MAIN_CACHES,
+  RUST_CACHE_MAX_AGE_DAYS,
+  cacheHashes,
+  externalLockEntries,
+  hashedCacheStale,
+  readMainCaches,
+  rustCacheKey,
+  rustCacheStale,
+} from "./lib/main-caches.mjs";
+
+const roots = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+const workflowText = fs.readFileSync(CACHE_WORKFLOW, "utf8");
+const workflow = YAML.parse(workflowText);
+const planKey = (job) => `run${job.replace(/(^|-)(\w)/g, (_, __, letter) => letter.toUpperCase())}Checks`;
+// Evaluates a GitHub expression as JavaScript, with its format().
+const evaluate = (source, context) =>
+  runInNewContext(String(source).replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+    ...context,
+    format: (pattern, ...values) => pattern.replace(/\{(\d+)\}/g, (_, index) => values[Number(index)]),
+  });
+
+test("each cache step's key ends in the hash this module computes, named in the same job first", () => {
+  const hashed = MAIN_CACHES.filter((cache) => cache.hash);
+  expect(hashed.map(({ name, prefix }) => [name, prefix])).toEqual([
+    ["ghostty-proof", "hmux-ghostty-vt-proof-"],
+    ["hmux-runtime-build", "hmux-runtime-build-"],
+  ]);
+  for (const { name, prefix } of hashed) {
+    const users = Object.entries(workflow.jobs).flatMap(([job, { steps = [] }]) =>
+      steps
+        .filter((step) => /^actions\/cache\/restore@/.test(step.uses ?? "") && String(step.with.key).startsWith(prefix))
+        .map((step) => ({ job, step, steps })),
+    );
+    // Only the job that refills it on main uses it, besides the desktop job's
+    // copy of the Ghostty proof.
+    expect(new Set(users.map(({ job }) => job))).toEqual(new Set(name === "ghostty-proof" ? ["hmux", "desktop"] : ["desktop"]));
+    for (const { job, step, steps } of users) {
+      expect(step.with.key, job).toMatch(new RegExp(`^${prefix}[^$]*(\\$\\{\\{ runner\\.(os|arch) \\}\\}-)*\\$\\{\\{ steps\\.main-cache-keys\\.outputs\\.${name} \\}\\}$`));
+      const keys = steps.findIndex((other) => other.id === "main-cache-keys");
+      expect(keys, job).toBeGreaterThan(-1);
+      expect(keys, job).toBeLessThan(steps.indexOf(step));
+      expect(steps[keys].run).toBe("node scripts/public-ci.mjs cache-keys");
+    }
+  }
+});
+
+test("names the job that keeps each cache on main, and only main's runs keep them", () => {
+  expect(MAIN_CACHES.map(({ name, job }) => [name, job])).toEqual([
+    ["ghostty-proof", "runHmuxChecks"],
+    ["hmux-runtime-build", "runDesktopChecks"],
+    ["hub-protocol", "runSharedProtocolChecks"],
+  ]);
+  const main = "${{ github.ref == 'refs/heads/main' }}";
+  const sharedProtocol = workflow.jobs["shared-protocol"].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+  expect(sharedProtocol.with["save-if"]).toBe(main);
+  for (const [job, prefix] of [["hmux", "hmux-ghostty-vt-proof-"], ["desktop", "hmux-runtime-build-"]]) {
+    expect(MAIN_CACHES.some((cache) => cache.job === planKey(job))).toBe(true);
+    const { steps } = workflow.jobs[job];
+    const restore = steps.find((step) => step.uses?.startsWith("actions/cache/restore@") && step.with.key.startsWith(prefix));
+    const save = steps.find((step) => step.uses?.startsWith("actions/cache/save@") && step.with.key.includes(`steps.${restore.id}.`));
+    expect(save.with.path).toBe(restore.with.path);
+    expect(save.with.key).toBe(`\${{ steps.${restore.id}.outputs.cache-primary-key }}`);
+    expect(save.if.startsWith("github.ref == 'refs/heads/main' && ")).toBe(true);
+    expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(restore));
+  }
+  // The runtime build keeps its dependencies where the restore step puts them.
+  const stage = fs.readFileSync("scripts/stage-hmux-runtime.sh", "utf8");
+  expect(stage).toContain('CARGO_BUILD_BUILD_DIR=${CARGO_BUILD_BUILD_DIR:-"$hmux_base_target_root/agent-tools-build"}');
+  const runtime = workflow.jobs.desktop.steps.find((step) => step.id === "runtime-build-cache");
+  expect(runtime.with.path).toBe("hmux/target/agent-tools-build");
+  // Other runs fall back to main's newest copy; main builds a new one from
+  // scratch, so a saved copy holds nothing an older key needed.
+  const runner = { os: "macOS", arch: "ARM64" };
+  expect(evaluate(runtime.with["restore-keys"], { github: { ref: "refs/heads/main" }, runner })).toBe("");
+  for (const ref of ["refs/heads/gh-readonly-queue/main/pr-7-abc", "refs/pull/7/merge"])
+    expect(evaluate(runtime.with["restore-keys"], { github: { ref }, runner })).toBe("hmux-runtime-build-macOS-ARM64-");
+});
+
+test("computes both hashes in this checkout, as the jobs' step does", () => {
+  const output = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "main-caches-output-")), "output");
+  roots.push(path.dirname(output));
+  fs.writeFileSync(output, "");
+  execFileSync(process.execPath, ["scripts/public-ci.mjs", "cache-keys"], {
+    env: { ...withoutLocalGitOverrides(), GITHUB_OUTPUT: output },
+    encoding: "utf8",
+  });
+  const hashes = cacheHashes({ cwd: process.cwd() });
+  expect(Object.values(hashes).every((hash) => /^[0-9a-f]{20}$/.test(hash))).toBe(true);
+  expect(fs.readFileSync(output, "utf8")).toBe(
+    `ghostty-proof=${hashes["ghostty-proof"]}\nhmux-runtime-build=${hashes["hmux-runtime-build"]}\n`,
+  );
+});
+
+test("reads the Rust cache's prefixes, the files its key reads and its step from the workflow", () => {
+  const sharedProtocol = workflow.jobs["shared-protocol"];
+  const rust = sharedProtocol.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+  expect(rust.with["shared-key"]).toBe("hub-protocol-${{ matrix.os }}");
+  // Its keys start with v0-rust- only while the step sets no prefix of its own.
+  expect(rust.with["prefix-key"]).toBeUndefined();
+  // Its key also hashes these variables, which the plan does not compare.
+  const hashedEnvironment = /^(CARGO|CC|CFLAGS|CXX|CMAKE|RUST)/;
+  for (const env of [workflow.env, sharedProtocol.env, rust.env])
+    expect(Object.keys(env ?? {}).filter((name) => hashedEnvironment.test(name))).toEqual([]);
+  const folders = rust.with.workspaces.trim().split("\n");
+  const key = rustCacheKey(workflowText, "hub-protocol");
+  expect(key).toEqual({
+    prefixes: sharedProtocol.strategy.matrix.os.map((name) => `v0-rust-hub-protocol-${name}-`),
+    inputs: [
+      ...folders.flatMap((folder) => [`${folder}/Cargo.toml`, `${folder}/Cargo.lock`]),
+      "rust-toolchain.toml",
+      ".cargo/config.toml",
+    ],
+    step: expect.any(String),
+  });
+  // The step's lines without its comments: its action and every setting.
+  expect(YAML.parse(key.step)).toEqual([{ uses: rust.uses, with: rust.with }]);
+  expect(key.step).not.toMatch(/^\s*#/m);
+  for (const input of key.inputs.filter((input) => input !== ".cargo/config.toml")) expect(fs.existsSync(input), input).toBe(true);
+  expect(() => rustCacheKey("jobs: {}\n", "hub-protocol")).toThrow("main_cache_key_missing");
+});
+
+test("keeps only the lockfile entries of packages from a registry or git", () => {
+  const lock = [
+    "# This file is automatically @generated by Cargo.",
+    "version = 4",
+    "",
+    '[[package]]\nname = "hmux-host"\nversion = "0.2.124"\ndependencies = [\n "libc",\n]',
+    "",
+    '[[package]]\nname = "libc"\nversion = "0.2.180"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "abc"',
+    "",
+    '[[package]]\nname = "vt"\nversion = "0.1.0"\nsource = "git+https://example.invalid/vt#0123"',
+    "",
+  ].join("\n");
+  const kept = externalLockEntries(lock);
+  expect(kept).toContain('name = "libc"');
+  expect(kept).toContain('name = "vt"');
+  expect(kept).not.toContain("hmux-host");
+  expect(kept).not.toContain("version = 4");
+});
+
+test("a hashed cache is stale only while main has no copy whose key ends in its hash", () => {
+  const prefix = "hmux-runtime-build-";
+  const cache = (key) => ({ key, created_at: "2026-12-13T18:00:00Z" });
+  expect(hashedCacheStale({ caches: [], prefix, hash: "abc" })).toBe(true);
+  expect(hashedCacheStale({ caches: [cache("hmux-runtime-build-macOS-ARM64-old")], prefix, hash: "abc" })).toBe(true);
+  expect(hashedCacheStale({ caches: [cache("other-macOS-ARM64-abc")], prefix, hash: "abc" })).toBe(true);
+  expect(hashedCacheStale({ caches: [cache("hmux-runtime-build-macOS-ARM64-xabc")], prefix, hash: "abc" })).toBe(true);
+  expect(hashedCacheStale({ caches: [cache("hmux-runtime-build-macOS-ARM64-old"), cache("hmux-runtime-build-macOS-ARM64-abc")], prefix, hash: "abc" })).toBe(false);
+});
+
+test("a Rust cache is stale when its inputs changed, or a system has no recent copy on main", () => {
+  const now = Date.parse("2026-12-15T00:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const prefixes = ["v0-rust-hub-protocol-ubuntu-24.04-", "v0-rust-hub-protocol-macos-15-"];
+  const copies = (age) => prefixes.map((prefix) => ({ key: `${prefix}Linux-x64-e-l`, created_at: new Date(now - age).toISOString() }));
+  const both = copies(day);
+  expect(rustCacheStale({ caches: both, prefixes, changed: false, now })).toBe(false);
+  expect(rustCacheStale({ caches: both, prefixes, changed: true, now })).toBe(true);
+  expect(rustCacheStale({ caches: both.slice(0, 1), prefixes, changed: false, now })).toBe(true);
+  // The runner images' toolchains change its key without a change here.
+  expect(rustCacheStale({ caches: copies(RUST_CACHE_MAX_AGE_DAYS * day + 1), prefixes, changed: false, now })).toBe(true);
+  expect(rustCacheStale({ caches: [...copies(9 * day), ...both], prefixes, changed: false, now })).toBe(false);
+});
+
+/** A repository holding the workflow and the caches' inputs. */
+function repository() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "main-caches-"));
+  roots.push(root);
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", env: withoutLocalGitOverrides() }).trim();
+  git("init", "-q", "-b", "main");
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  };
+  const commit = (files) => {
+    for (const [file, text] of Object.entries(files)) write(file, text);
+    git("add", "--all");
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "change");
+    return git("rev-parse", "HEAD");
+  };
+  const lock = (local, libc) =>
+    `version = 4\n\n[[package]]\nname = "hmux-host"\nversion = "${local}"\n\n[[package]]\nname = "libc"\nversion = "${libc}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
+  const first = commit({
+    [CACHE_WORKFLOW]: workflowText,
+    "scripts/ensure-ghostty-vt-proof.mjs": "proof 1\n",
+    "hmux/crates/terminal-core-ghostty/src/lib.rs": "ghostty 1\n",
+    "hmux/Cargo.lock": lock("0.2.1", "0.2.180"),
+    "rust-toolchain.toml": "channel = \"1.97.1\"\n",
+    ...Object.fromEntries(
+      ["crates/dure-hub-protocol", "crates/dure-hub-client", "crates/dure-team-qa"].flatMap((folder) => [
+        [`${folder}/Cargo.toml`, "[package]\n"],
+        [`${folder}/Cargo.lock`, "version = 4\n"],
+      ]),
+    ),
+  });
+  return { root, git, write, commit, lock, first };
+}
+
+test("hashes git's copy of each cache's inputs, so the job and the plan agree", () => {
+  const repo = repository();
+  const at = (rev) => cacheHashes({ cwd: repo.root, rev });
+  const start = at(repo.first);
+  expect(Object.keys(start)).toEqual(["ghostty-proof", "hmux-runtime-build"]);
+  expect(at("HEAD")).toEqual(start);
+  // A file in the working tree that differs from the commit changes nothing.
+  repo.write("scripts/ensure-ghostty-vt-proof.mjs", "proof 1\r\n");
+  expect(at("HEAD")).toEqual(start);
+  repo.git("checkout", "--", "scripts/ensure-ghostty-vt-proof.mjs");
+  // A release that changes only the workspace's own versions keeps the build's key.
+  const release = at(repo.commit({ "hmux/Cargo.lock": repo.lock("0.2.2", "0.2.180") }));
+  expect(release).toEqual(start);
+  // A dependency or the toolchain changes only the build's key.
+  const dependency = at(repo.commit({ "hmux/Cargo.lock": repo.lock("0.2.2", "0.2.181") }));
+  expect(dependency["ghostty-proof"]).toBe(start["ghostty-proof"]);
+  expect(dependency["hmux-runtime-build"]).not.toBe(start["hmux-runtime-build"]);
+  const toolchain = at(repo.commit({ "rust-toolchain.toml": "channel = \"1.98.0\"\n" }));
+  expect(toolchain["hmux-runtime-build"]).not.toBe(dependency["hmux-runtime-build"]);
+  // Any file of the Ghostty crate changes only the proof's key.
+  const ghostty = at(repo.commit({ "hmux/crates/terminal-core-ghostty/build.rs": "fn main() {}\n" }));
+  expect(ghostty["ghostty-proof"]).not.toBe(start["ghostty-proof"]);
+  expect(ghostty["hmux-runtime-build"]).toBe(toolchain["hmux-runtime-build"]);
+  // Reverting them gives the earlier keys back.
+  repo.commit({ "hmux/Cargo.lock": repo.lock("0.2.2", "0.2.180"), "rust-toolchain.toml": "channel = \"1.97.1\"\n" });
+  repo.git("rm", "-q", "hmux/crates/terminal-core-ghostty/build.rs");
+  repo.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "revert");
+  expect(at("HEAD")).toEqual(start);
+  repo.git("rm", "-q", "rust-toolchain.toml");
+  repo.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "drop");
+  expect(() => at("HEAD")).toThrow("main_cache_input_missing: rust-toolchain.toml");
+});
+
+test("reads main's caches by the hash their keys end in, and the Rust cache's inputs since main's last checked run", () => {
+  const repo = repository();
+  const hashes = cacheHashes({ cwd: repo.root, rev: repo.first });
+  const now = Date.parse("2026-12-15T00:00:00Z");
+  const created_at = "2026-12-14T12:00:00Z";
+  const current = [
+    { key: `hmux-ghostty-vt-proof-aarch64-apple-darwin-macOS-ARM64-${hashes["ghostty-proof"]}`, created_at },
+    { key: `hmux-runtime-build-macOS-ARM64-${hashes["hmux-runtime-build"]}`, created_at },
+    ...["ubuntu-24.04", "windows-2025", "macos-15"].map((name) => ({ key: `v0-rust-hub-protocol-${name}-x-e-l`, created_at })),
+  ];
+  const routes = [];
+  const read = ({ head, lastRun, caches = current, broken = null }) =>
+    Object.fromEntries(
+      readMainCaches({
+        cwd: repo.root,
+        head,
+        lastRun,
+        now,
+        repository: "hebbianai/dure",
+        api: (route) => {
+          routes.push(route);
+          const prefix = decodeURIComponent(/key=([^&]*)/.exec(route)[1]);
+          if (prefix === broken) return {};
+          return { actions_caches: caches.filter((cache) => cache.key.startsWith(prefix)) };
+        },
+      }).map((cache) => [cache.name, cache.error ? `${cache.stale}: ${cache.error}` : cache.stale]),
+    );
+  let head = repo.commit({ "README.md": "1\n" });
+  expect(read({ head, lastRun: repo.first })).toEqual({ "ghostty-proof": false, "hmux-runtime-build": false, "hub-protocol": false });
+  expect(routes).toEqual(
+    ["hmux-ghostty-vt-proof-", "hmux-runtime-build-", "v0-rust-hub-protocol-"].map(
+      (prefix) => `repos/hebbianai/dure/actions/caches?key=${prefix}&ref=refs%2Fheads%2Fmain&sort=created_at&direction=desc&per_page=100`,
+    ),
+  );
+  // A change to one cache's inputs makes only that cache stale.
+  head = repo.commit({ "hmux/crates/terminal-core-ghostty/src/lib.rs": "ghostty 2\n" });
+  expect(read({ head, lastRun: repo.first })).toEqual({ "ghostty-proof": true, "hmux-runtime-build": false, "hub-protocol": false });
+  // The Rust cache refills when the range since main's last checked run touches
+  // what its key reads, and not again once a run there finished.
+  const protocol = repo.commit({ "crates/dure-hub-protocol/Cargo.lock": "version = 4\n# changed\n" });
+  expect(read({ head: protocol, lastRun: head })["hub-protocol"]).toBe(true);
+  expect(read({ head: repo.commit({ "README.md": "2\n" }), lastRun: protocol })["hub-protocol"]).toBe(false);
+  // So does a change to the step's settings, but not to its comments.
+  const workflowAt = (edit) => repo.commit({ [CACHE_WORKFLOW]: edit(fs.readFileSync(path.join(repo.root, CACHE_WORKFLOW), "utf8")) });
+  const commented = workflowAt((text) => text.replace("shared-key: hub-protocol-", "# A note.\n          shared-key: hub-protocol-"));
+  expect(read({ head: commented, lastRun: protocol })["hub-protocol"]).toBe(false);
+  const setting = workflowAt((text) => text.replace("shared-key: hub-protocol-", "cache-on-failure: true\n          shared-key: hub-protocol-"));
+  expect(read({ head: setting, lastRun: commented })["hub-protocol"]).toBe(true);
+  // So does a missing copy for one system, or an unknown last run.
+  const noWindows = current.filter((cache) => !cache.key.includes("windows"));
+  expect(read({ head: setting, lastRun: setting, caches: noWindows })["hub-protocol"]).toBe(true);
+  expect(read({ head: setting, lastRun: null })["hub-protocol"]).toBe(true);
+  // One cache that can't be read leaves the others as they are. A hashed one
+  // waits for the next push; the Rust cache refills, since that push's range
+  // would no longer hold the change.
+  expect(read({ head: setting, lastRun: setting, broken: "hmux-runtime-build-" })).toEqual({
+    "ghostty-proof": true,
+    "hmux-runtime-build": "false: main_cache_listing_invalid: hmux-runtime-build",
+    "hub-protocol": false,
+  });
+  expect(read({ head: setting, lastRun: setting, broken: "v0-rust-hub-protocol-" })["hub-protocol"]).toBe(
+    "true: main_cache_listing_invalid: hub-protocol",
+  );
+});
