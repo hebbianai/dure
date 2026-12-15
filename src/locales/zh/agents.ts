@@ -92,6 +92,8 @@ export const agents: Record<string, string> = {
 	"agents.goal.status.paused": "已暂停",
 	"agents.goal.status.complete": "已完成",
 	"agents.goal.status.failed": "失败",
+	"agents.goal.detail.permissionDeclined": "你拒绝了权限请求",
+	"agents.goal.detail.questionDeclined": "你拒绝了一个问题",
 
 	"agents.finalResponse.continueInTerminal": "在终端中继续",
 	"agents.nativeChat.conversation": "对话",
