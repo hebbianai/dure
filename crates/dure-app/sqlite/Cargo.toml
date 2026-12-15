@@ -10,6 +10,8 @@ description = "SQLite adapter for Dure durable application state"
 [dependencies]
 agent-orchestration = { path = "../../../orchestration" }
 dure-app = { path = ".." }
+# The level SQLx reports slow statements at (`slow_statements`).
+log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -19,6 +21,9 @@ sha2 = "0.10"
 # enabled; no extension loading or (de)serialization.
 sqlx ={ version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
 tokio = { version = "1", features = ["time"] }
+# SQLx reports each statement it ran as a `tracing` event; the slow-statement
+# log is the subscriber that keeps the slow ones.
+tracing = "0.1"
 
 [dev-dependencies]
 tempfile = "3"

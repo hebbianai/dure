@@ -3919,13 +3919,15 @@ pub(crate) async fn release_outside_transaction(
 }
 
 pub(crate) fn writable_connect_options(path: &Path) -> SqliteConnectOptions {
-    SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
-        .foreign_keys(true)
-        .busy_timeout(DEFAULT_BUSY_TIMEOUT)
+    crate::slow_statements::connect_options(
+        SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(DEFAULT_BUSY_TIMEOUT),
+    )
 }
 
 fn absolute_database_path(path: &Path) -> Result<PathBuf, DomainStoreErrorV1> {
