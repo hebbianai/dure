@@ -144,8 +144,10 @@ export function writeProfile(catalogPath, profile) {
  * copy and takes the key out. Where it was read after, it refuses, and the
  * copy is taken away here. The copy from before is not put back, since the
  * app may have taken a key out of it that this write brought back, so the
- * profile pins nothing until it is added again. Either way no copy keeps a
- * key the app stopped trusting.
+ * profile pins nothing until it is added again. Once this and the app's
+ * passes have finished, no copy keeps a key the app stopped trusting; until
+ * then a copy written just as the key goes holds it for milliseconds, and one
+ * this run is stopped before taking away keeps it (#2232).
  */
 async function pinKnownHosts(path, knownHosts, confirm) {
   await confirm();

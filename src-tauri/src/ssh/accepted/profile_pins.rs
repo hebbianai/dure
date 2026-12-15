@@ -19,8 +19,10 @@
 //! the key ([`take_out_around`]), and the CLI asks the app again once its
 //! copy is in place (`pinKnownHosts`). Where that answer came before the
 //! drop, the second pass reads the CLI's copy; where it came after, it no
-//! longer trusts the key, and the CLI takes its copy away. Either way no copy
-//! keeps a key Dure stopped trusting.
+//! longer trusts the key, and the CLI takes its copy away. Once both have
+//! finished, no copy keeps a key Dure stopped trusting. Until then a copy
+//! written just as the key goes holds it for milliseconds, and one whose CLI
+//! is stopped before it takes the copy away keeps it (#2232).
 
 use super::listing::fingerprint_of;
 use super::replace_unless;
