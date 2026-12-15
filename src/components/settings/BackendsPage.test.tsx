@@ -120,6 +120,9 @@ afterEach(() => {
 	useStore.setState({ sshHosts: [] });
 });
 
+/** The copy button of the command that lets the account linger. */
+const COPY_LINGERING = "Copy sudo loginctl enable-linger $USER";
+
 const hostRow = (hostId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-host-row="${hostId}"]`);
 
@@ -236,8 +239,11 @@ describe("BackendsPage", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Update" }));
 		await act(async () => {});
 		expect(row("gpu-box")?.textContent).toContain(
-			'This host ends dure\'s processes at logout, and only an administrator can let them keep running. Run "sudo loginctl enable-linger $USER" there once as dure, then try again.',
+			"This host ends dure's processes at logout, and only an administrator can let them keep running. Run this there once as dure, then try again:",
 		);
+		expect(
+			within(row("gpu-box")!).getByRole("button", { name: COPY_LINGERING }),
+		).toBeTruthy();
 		expect(row("gpu-box")?.querySelector(".text-destructive")).not.toBeNull();
 		expect(screen.getByRole("button", { name: "Update" })).toBeTruthy();
 	});
@@ -577,8 +583,12 @@ describe("BackendsPage with SSH Hosts", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		await act(async () => {});
 		expect(screen.getByRole("dialog").textContent).toContain(
-			'GPU ends dure\'s processes at logout. Set up first asks it to keep the backend and its agents running; where only an administrator can allow that, run "sudo loginctl enable-linger $USER" there as dure.',
+			"GPU ends dure's processes at logout. Set up first asks it to keep the backend and its agents running; where only an administrator can allow that, run this there as dure:",
 		);
+		// The command to run next is on its own line, to copy.
+		expect(
+			within(screen.getByRole("dialog")).getByRole("button", { name: COPY_LINGERING }),
+		).toBeTruthy();
 		// The install asks the host first, so Set up goes ahead.
 		expect(
 			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
@@ -586,8 +596,16 @@ describe("BackendsPage with SSH Hosts", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		expect(hostRow("ssh-gpu")?.textContent).toContain(
-			'Agents on this Host stop at logout. Set up asks it to keep them running; where only an administrator can allow that, run "sudo loginctl enable-linger $USER" there as dure.',
+			"Agents on this Host stop at logout. Set up asks it to keep them running; where only an administrator can allow that, run sudo loginctl enable-linger $USER there as dure.",
 		);
+		// The quiet line names the command inline, and never breaks inside it.
+		const inline = [...hostRow("ssh-gpu")!.querySelectorAll(".whitespace-nowrap")];
+		expect(inline.map((node) => node.textContent)).toContain(
+			"sudo loginctl enable-linger $USER",
+		);
+		expect(
+			within(hostRow("ssh-gpu")!).queryByRole("button", { name: COPY_LINGERING }),
+		).toBeNull();
 		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).toBeNull();
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
 	});
@@ -613,8 +631,9 @@ describe("BackendsPage with SSH Hosts", () => {
 		await act(async () => {});
 		const refused = hostRow("ssh-gpu");
 		expect(refused?.textContent).toContain(
-			'This host ends dure\'s processes at logout, and only an administrator can let them keep running. Run "sudo loginctl enable-linger $USER" there once as dure, then try again.',
+			"This host ends dure's processes at logout, and only an administrator can let them keep running. Run this there once as dure, then try again:",
 		);
+		expect(within(refused!).getByRole("button", { name: COPY_LINGERING })).toBeTruthy();
 		// The refusal says it all: the row's own line about logout gives way.
 		expect(refused?.textContent).not.toContain("Agents on this Host stop at logout");
 		expect(refused?.querySelector(".text-destructive")).not.toBeNull();

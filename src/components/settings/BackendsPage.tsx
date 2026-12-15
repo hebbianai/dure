@@ -5,6 +5,8 @@ import {
 	BackendMessages,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendRelays } from "@/components/settings/BackendRelays";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
@@ -149,6 +151,10 @@ interface RowLine {
 	readonly text: string;
 	readonly link?: StepsLink;
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
+	/** A command `text` names, set whole in the code face. */
+	readonly code?: string;
+	/** A command to run next, on its own line to copy, after `text`. */
+	readonly command?: string;
 }
 
 /** The steps an action's link opens: how to set a backend up, or how to
@@ -157,6 +163,11 @@ const actionSteps = (action: BackendAction, label: string): StepsLink => ({
 	label: t(label),
 	section: action === "setup" ? "add-a-remote-backend" : "update-a-backend",
 });
+
+/** Refusals whose fix is a command to run on the host. */
+const FAILURE_COMMANDS: Partial<Record<BackendActionFailure, string>> = {
+	lingering: LINGERING_FIX_COMMAND,
+};
 
 /** Refusals whose next step is another section than the action's own. */
 const FAILURE_STEPS: Partial<Record<BackendActionFailure, () => StepsLink>> = {
@@ -219,11 +230,9 @@ function actionLine(
 			};
 		case "failed":
 			return {
-				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
-					command: LINGERING_FIX_COMMAND,
-					user,
-				}),
+				text: t(`settings.backends.${run.action}.failed.${run.failure}`, { user }),
 				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
+				command: FAILURE_COMMANDS[run.failure],
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)
 					? undefined
@@ -268,10 +277,22 @@ function nextStep(
 	}
 }
 
-/** A row's line under its title: what it says, and the docs it links to. */
+/** A row's line under its title: what it says, the docs it links to, and
+ * the command it says to run. */
 function StepLine({ step }: { step: RowLine }) {
-	const { link } = step;
-	return (
+	const { link, command } = step;
+	const docs = link && (
+		<button
+			type="button"
+			className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+			onClick={() =>
+				void openExternalUrl(publicDocsSectionUrl(currentLang(), link.section))
+			}
+		>
+			{link.label}
+		</button>
+	);
+	const line = (
 		<span
 			aria-live={step.tone ? "polite" : undefined}
 			className={cn(
@@ -279,23 +300,21 @@ function StepLine({ step }: { step: RowLine }) {
 				step.tone === "failed" && "text-destructive",
 			)}
 		>
-			{step.text}
-			{link && (
-				<>
-					{" "}
-					<button
-						type="button"
-						className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-						onClick={() =>
-							void openExternalUrl(
-								publicDocsSectionUrl(currentLang(), link.section),
-							)
-						}
-					>
-						{link.label}
-					</button>
-				</>
-			)}
+			<KeepWhole
+				text={step.text}
+				name={step.code}
+				className="rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+			/>
+			{docs && !command && <> {docs}</>}
+		</span>
+	);
+	if (!command) return line;
+	// The sentence leads into the command, so the docs follow it.
+	return (
+		<span className="flex flex-col items-start gap-1.5">
+			{line}
+			<CopyableCommand command={command} wrap className="self-stretch" />
+			{docs}
 		</span>
 	);
 }
@@ -507,6 +526,7 @@ function HostRow({
 						command: LINGERING_FIX_COMMAND,
 						user: host.user,
 					}),
+					code: LINGERING_FIX_COMMAND,
 				}
 			: null);
 	const status = hostStatus(setup, run);

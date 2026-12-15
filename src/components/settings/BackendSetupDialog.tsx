@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import {
 	Dialog,
@@ -84,12 +85,7 @@ export function BackendSetupDialog({
 				: null;
 	const unchecked = check?.kind === "refused";
 	const ready = check?.kind === "checked" && check.refusal === null;
-	const values = {
-		host: host.name,
-		user: host.user,
-		version: appVersion ?? "",
-		command: LINGERING_FIX_COMMAND,
-	};
+	const values = { host: host.name, user: host.user, version: appVersion ?? "" };
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
 			<DialogContent
@@ -129,9 +125,12 @@ export function BackendSetupDialog({
 						</p>
 					)}
 					{ready && check.stopsAtLogout && (
-						<p className="text-foreground">
-							{t("settings.backends.setup.dialog.lingering", values)}
-						</p>
+						<div className="flex flex-col gap-1.5">
+							<p className="text-foreground">
+								{t("settings.backends.setup.dialog.lingering", values)}
+							</p>
+							<CopyableCommand command={LINGERING_FIX_COMMAND} wrap />
+						</div>
 					)}
 					{failure === "hostKey" ? (
 						// A new Host's first step, not a failure.
