@@ -785,6 +785,7 @@ fn project(
             .find(|row| row.item.item_id == failure.item_id)
             .map(|row| AgentChatLatestFailure {
                 sequence: sequence(row.cursor.sequence),
+                user_input: failure.user_input.clone(),
             })
     });
     let mut items: Vec<AgentChatItem> = Vec::new();

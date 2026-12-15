@@ -73,6 +73,7 @@
 .agent-chat__failure-detail {
   color: var(--muted-foreground);
   font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+  white-space: pre-line;
   user-select: text;
   -webkit-user-select: text;
 }

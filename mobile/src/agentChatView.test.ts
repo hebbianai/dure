@@ -483,7 +483,6 @@ describe("the chat of a chat-owned agent", () => {
     });
   });
 
-  /** Acceptance: an older computer reads as a clear "update the desktop" state. */
   /** A turn that failed on an overloaded provider, as a computer since #2010 sends it. */
   const overloaded = (overrides: Partial<AgentChatTimeline> = {}) =>
     timeline({
@@ -499,7 +498,7 @@ describe("the chat of a chat-owned agent", () => {
         },
         { kind: "status", sequence: 4, state: "turn_failed", reason: "provider_error", client_message_id: "prompt-a" },
       ],
-      latest_failure: { sequence: 4 },
+      latest_failure: { sequence: 4, user_input: "Fix the build" },
       ...overrides,
     });
 
@@ -522,6 +521,10 @@ describe("the chat of a chat-owned agent", () => {
     await flush();
     expect(options.act).toHaveBeenCalledWith({ kind: "send", actionId: "press-1", text: "Fix the build" });
     expect(options.fetch).toHaveBeenCalledTimes(2);
+    // A read answered before the message arrived still names this failure:
+    // it offers nothing, so the message is not sent twice.
+    expect(container.querySelector(".agent-chat__failure-actions")).toBeNull();
+    expect(options.act).toHaveBeenCalledTimes(1);
   });
 
   it("offers nothing on a failure the computer no longer names as the latest", async () => {
@@ -545,7 +548,7 @@ describe("the chat of a chat-owned agent", () => {
     }
   });
 
-  it("keeps today's line and words from a computer that does not say why a turn failed", async () => {
+  it("leads with the turn failed, and the words beneath, from a computer that does not say why", async () => {
     const older = timeline({
       items: [
         { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
@@ -555,9 +558,12 @@ describe("the chat of a chat-owned agent", () => {
     });
     const { container } = open({ fetch: vi.fn(async () => answer(older)) });
     await flush();
-    expect(container.querySelector(".agent-chat__status-row")?.textContent).toBe(t("agentChat.status.turnFailed"));
-    expect(container.querySelector(".agent-chat__error-row")?.textContent).toBe("API Error: 529 Overloaded.");
-    expect(container.querySelector(".agent-chat__failure")).toBeNull();
+    const failure = container.querySelector(".agent-chat__failure");
+    expect(failure?.querySelector(".agent-chat__failure-sentence")?.textContent).toBe(t("agentChat.status.turnFailed"));
+    expect(failure?.querySelector(".agent-chat__failure-detail")?.textContent).toBe("API Error: 529 Overloaded.");
+    expect(failure?.querySelector(".agent-chat__failure-actions")).toBeNull();
+    expect(container.querySelector(".agent-chat__status-row")).toBeNull();
+    expect(container.querySelector(".agent-chat__error-row")).toBeNull();
   });
 
   it("says to update the computer when it does not speak this chat", async () => {

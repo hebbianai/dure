@@ -110,6 +110,7 @@ if (shown === "history") {
   items.push(...turn("prompt-2", "Run the login suite now.", FAILURES[shown] ?? FAILURES.overloaded));
 }
 const last = [...items].reverse().find((item) => item.kind === "status");
+const opened = [...items].reverse().find((item) => item.kind === "message" && item.role === "user");
 const timeline: AgentChatTimeline = {
   provider_id: "claude",
   items,
@@ -117,7 +118,10 @@ const timeline: AgentChatTimeline = {
   history_complete: true,
   latest: sequence,
   turn: null,
-  latest_failure: last?.kind === "status" && last.reason ? { sequence: last.sequence } : null,
+  latest_failure:
+    last?.kind === "status" && last.reason
+      ? { sequence: last.sequence, user_input: opened?.kind === "message" ? opened.text : null }
+      : null,
   live_text: null,
   pending: [],
   queued: [],

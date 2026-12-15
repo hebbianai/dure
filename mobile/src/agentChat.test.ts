@@ -216,12 +216,13 @@ function failedTurn(
   ];
 }
 
-/** The newest failure of `items`, as the computer names it. */
+/** The newest failure of `items`, as the computer names it, with the
+ * message that opened it. */
 function failedTimeline(items: AgentChatItem[], overrides: Partial<AgentChatTimeline> = {}): AgentChatTimeline {
   const status = [...items].reverse().find((item) => item.kind === "status");
   return {
     ...timeline(items),
-    latest_failure: status && status.kind === "status" ? { sequence: status.sequence } : null,
+    latest_failure: status ? { sequence: status.sequence, user_input: "Fix the build" } : null,
     ...overrides,
   };
 }
@@ -259,17 +260,28 @@ describe("a failed turn in the chat", () => {
     expect(sequences(shownItems(items))).toEqual([1, 4]);
   });
 
-  it("keeps today's rows from a computer that sends no reason, or one this phone does not know", () => {
+  it("leads with the turn failed, and the error rows right before it beneath, where the computer does not say why", () => {
+    const generic = (detail: string | null) => ({ copy: "agentChat.status.turnFailed", detail, recoveries: [] });
     const older: AgentChatItem[] = [
       { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
-      { kind: "error", sequence: 3, message: "unknown" },
+      { kind: "error", sequence: 2, message: "unknown" },
+      { kind: "error", sequence: 3, message: "API Error: 529 Overloaded." },
       { kind: "status", sequence: 4, state: "turn_failed" },
     ];
-    expect(turnFailures(timeline(older)).size).toBe(0);
-    expect(sequences(shownItems(older))).toEqual([1, 3, 4]);
+    expect(turnFailures(timeline(older)).get(4)).toEqual(generic("unknown\nAPI Error: 529 Overloaded."));
+    expect(sequences(shownItems(older))).toEqual([1, 4]);
+    // An error with other rows after it is not the failure's.
+    const apart: AgentChatItem[] = [
+      { kind: "error", sequence: 2, message: "unknown" },
+      { kind: "tool", sequence: 3, name: "Bash", state: "failed" },
+      { kind: "status", sequence: 4, state: "turn_failed" },
+    ];
+    expect(turnFailures(timeline(apart)).get(4)).toEqual(generic(null));
+    expect(sequences(shownItems(apart))).toEqual([2, 3, 4]);
+    // A reason this phone does not know yet reads the same, offering nothing.
     const later = failedTurn("prompt-a", 1, { reason: "quota_frozen", cause: { error: "unknown" }, words: "frozen" });
-    expect(turnFailures(failedTimeline(later)).size).toBe(0);
-    expect(sequences(shownItems(later))).toEqual([1, 2, 3, 4]);
+    expect(turnFailures(failedTimeline(later)).get(4)).toEqual(generic("frozen"));
+    expect(sequences(shownItems(later))).toEqual([1, 2, 4]);
   });
 
   it("offers Try again only on the latest failure, while no turn runs, for a cause that may pass", () => {
@@ -284,11 +296,10 @@ describe("a failed turn in the chat", () => {
     // Signing in and choosing a model are the computer's to do.
     const signedOut = failedTurn("prompt-a", 1, { reason: "authentication_failed", cause: { status: 401 } });
     expect(retry(failedTimeline(signedOut))).toEqual([]);
-    // Only the person's whole message is sent again.
-    const cut = failedTimeline(transient).items.map((item) =>
-      item.kind === "message" ? { ...item, truncated: true } : item);
-    expect(retry(failedTimeline(cut))).toEqual([]);
-    expect(retry(failedTimeline(transient.slice(1)))).toEqual([]);
+    // The message comes from the computer, whole, or not at all.
+    expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4 } }))).toEqual([]);
+    expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4, user_input: " " } }))).toEqual([]);
+    expect(retry(failedTimeline(transient.slice(1)))).toEqual([{ kind: "retry", text: "Fix the build" }]);
   });
 
   it("draws a cause with its failure across the pages the chat holds", () => {

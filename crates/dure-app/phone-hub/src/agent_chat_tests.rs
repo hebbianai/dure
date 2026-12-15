@@ -720,7 +720,10 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
     );
     assert_eq!(
         timeline.latest_failure,
-        Some(AgentChatLatestFailure { sequence: 7 })
+        Some(AgentChatLatestFailure {
+            sequence: 7,
+            user_input: Some("Fix the build".to_string()),
+        })
     );
 
     // A latest failure whose row is not on the page is not named.

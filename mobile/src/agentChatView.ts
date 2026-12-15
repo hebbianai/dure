@@ -208,6 +208,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   let notice: AgentChatNotice | undefined;
   /** The message on its way, drawn until the timeline carries it. */
   let sending: string | undefined;
+  /** The failure Try again was pressed on, until the timeline moves past it:
+   * a read the computer answered before the message arrived still shows it. */
+  let retried: number | undefined;
   let interrupting = false;
   let answering: string | undefined;
   let loadingOlder = false;
@@ -259,6 +262,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       timeline?.latest_failure,
       timeline?.queued,
       sending,
+      retried,
     ]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
@@ -266,13 +270,18 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     frame.keepPlace(() =>
       frame.showRows(
         shownItems(timeline?.items ?? []).flatMap((item) => {
-          const failed = item.kind === "status" ? failures.get(item.sequence) : undefined;
+          const sequence = item.kind === "status" ? item.sequence : undefined;
+          const failed = sequence === undefined ? undefined : failures.get(sequence);
+          // Nothing to offer while a message is on its way, or once it was
+          // sent again from this failure.
+          const quiet = sending !== undefined || sequence === retried;
           const row = itemRow(item, {
             copyText: options.copyText,
             opened: openedSummaries,
-            // Nothing to offer while a message is on its way.
-            failure: failed && sending !== undefined ? { ...failed, recoveries: [] } : failed,
-            recover,
+            failure: failed && quiet ? { ...failed, recoveries: [] } : failed,
+            recover: (recovery) => {
+              if (sequence !== undefined) recover(sequence, recovery);
+            },
           });
           return row ? [row] : [];
         }),
@@ -515,6 +524,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else {
       wait = undefined;
       timeline = step.timeline;
+      if (timeline.turn || timeline.latest_failure?.sequence !== retried) retried = undefined;
     }
     paint();
   };
@@ -618,8 +628,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     fitInput();
   });
 
-  function recover(recovery: AgentChatRecovery): void {
-    if (recovery.kind === "retry" && canSend(recovery.text)) void sendMessage(recovery.text);
+  /** Do what the failure at `sequence` offers. */
+  function recover(sequence: number, recovery: AgentChatRecovery): void {
+    if (recovery.kind === "retry" && canSend(recovery.text)) {
+      retried = sequence;
+      void sendMessage(recovery.text);
+    }
   }
 
   stop.addEventListener("click", async () => {

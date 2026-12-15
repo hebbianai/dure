@@ -23,7 +23,7 @@ import {
 import {
   parseTurnFailureReason,
   presentTurnFailure,
-  type TurnFailureReason,
+  type TurnFailurePresentation,
   type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
 import { summarizedPrompt } from "../../cli/lib/contracts/conversation-summary.mjs";
@@ -31,7 +31,7 @@ import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import { isCommandError } from "./commandError";
 import type { AgentChatQuestion } from "./agentChatPendingWire";
 import type { AgentChatItem } from "./agentChatItemWire";
-import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import type { AgentChatLatestFailure, AgentChatTimeline } from "./agentChatTimelineWire";
 import type { AgentChatActionAnswer, AgentChatTimelineAnswer } from "./ipc";
 
 /** How often an open chat asks again while the agent works or waits for an answer. */
@@ -142,36 +142,71 @@ function timelineRow(item: AgentChatItem): TurnFailureCauseRow | undefined {
   }
 }
 
-/** A failed turn whose computer said why: its status row, the reason and the prompt it failed on. */
-interface WordedFailure {
+/** A failed turn as the chat reads it: its status row, how it reads, and
+ * the rows drawn with it rather than as rows of their own. */
+interface FailedTurn {
   readonly sequence: number;
-  readonly reason: TurnFailureReason;
-  readonly prompt: string | null;
+  readonly presentation: TurnFailurePresentation;
+  readonly folded: readonly AgentChatItem[];
 }
 
-function wordedFailure(item: AgentChatItem): WordedFailure | undefined {
-  if (item.kind !== "status" || item.state !== "turn_failed") return undefined;
-  const reason = parseTurnFailureReason(item.reason);
-  return reason ? { sequence: item.sequence, reason, prompt: item.client_message_id ?? null } : undefined;
+/** The error rows right before `index`. */
+function errorsBefore(items: readonly AgentChatItem[], index: number) {
+  let start = index;
+  while (start > 0 && items[start - 1]?.kind === "error") start -= 1;
+  return items.slice(start, index).flatMap((item) => (item.kind === "error" ? [item] : []));
+}
+
+/**
+ * Every failed turn the chat holds, drawn as the desktop draws one: Dure's
+ * sentence, then the provider's words. One whose computer said why reads as
+ * the desktop words that reason (`presentTurnFailure`), with what its
+ * provider reported under the turn's prompt (`turnFailureCause`). One whose
+ * computer did not say why, as an older computer, reads "The turn failed.",
+ * with the error rows right before it as its words: it names no prompt.
+ * `rows` are `items` as `timelineRow` reads them.
+ */
+function failedTurns(
+  items: readonly AgentChatItem[],
+  rows: readonly (TurnFailureCauseRow | undefined)[],
+): FailedTurn[] {
+  const read = rows.filter((row) => row !== undefined);
+  return items.flatMap((item, index) => {
+    if (item.kind !== "status" || item.state !== "turn_failed") return [];
+    const prompt = item.client_message_id ?? null;
+    const reason = parseTurnFailureReason(item.reason);
+    if (!reason) {
+      const words = errorsBefore(items, index);
+      const detail = words.map((error) => error.message).join("\n");
+      const presentation = { copy: "agentChat.status.turnFailed", detail: detail || null, recoveries: [] };
+      return [{ sequence: item.sequence, presentation, folded: words }];
+    }
+    const cause = (other: number) => {
+      const row = rows[other];
+      return prompt !== null && row !== undefined && isTurnFailureCauseRow(row, prompt);
+    };
+    return [{
+      sequence: item.sequence,
+      presentation: presentTurnFailure(reason, turnFailureCause(read, prompt)),
+      folded: items.filter((_, other) => cause(other)),
+    }];
+  });
 }
 
 /**
  * The rows the chat draws, by the desktop's rules. A typed `/compact` is its
  * summary's row, not a message of its own (`summarizedPrompt`). What a failed
- * turn's provider reported is drawn with the failure the computer said why
- * of (`isTurnFailureCauseRow`). It reads every page the chat holds, so the
- * rows of one rule may arrive in different answers.
+ * turn's provider reported is drawn with its failure (`failedTurns`). It
+ * reads every page the chat holds, so the rows of one rule may arrive in
+ * different answers.
  */
 export function shownItems(items: readonly AgentChatItem[]): readonly AgentChatItem[] {
   const rows = items.map(timelineRow);
   const stands = summarizedPrompt(rows.filter((row) => row !== undefined));
-  const worded = new Set(items.flatMap((item) => wordedFailure(item)?.prompt ?? []));
-  return items.filter((_, index) => {
+  const folded = new Set(failedTurns(items, rows).flatMap((failure) => failure.folded));
+  return items.filter((item, index) => {
     const row = rows[index];
-    if (!row) return true;
-    const prompt = row.item.clientMessageId;
-    const cause = prompt !== null && worded.has(prompt) && isTurnFailureCauseRow(row, prompt);
-    return !cause && !stands(row.item);
+    return !folded.has(item) && !(row && stands(row.item));
   });
 }
 
@@ -188,47 +223,30 @@ export interface AgentChatTurnFailure {
   readonly recoveries: readonly AgentChatRecovery[];
 }
 
-/** The person's whole message that opened the turn of `prompt`. */
-function promptText(items: readonly AgentChatItem[], prompt: string | null): string | undefined {
-  const message = items.find(
-    (item) => item.kind === "message" && item.role === "user" && prompt !== null && item.client_message_id === prompt,
-  );
-  return message?.kind === "message" && !message.truncated && message.text.trim() !== "" ? message.text : undefined;
-}
-
-/** The recoveries the phone performs, by what each needs. The others need
- * the computer: signing in, the model picker, its update. */
-const PHONE_RECOVERIES: { readonly [Kind in TurnFailureRecovery]?: (
-  items: readonly AgentChatItem[],
-  prompt: string | null,
-) => AgentChatRecovery | undefined } = {
-  retry: (items, prompt) => {
-    const text = promptText(items, prompt);
-    return text === undefined ? undefined : { kind: "retry", text };
-  },
+/** The recoveries the phone performs on the latest failure, by what each
+ * needs of it. The others need the computer: signing in, the model picker,
+ * its update. */
+const PHONE_RECOVERIES: {
+  readonly [Kind in TurnFailureRecovery]?: (failure: AgentChatLatestFailure) => AgentChatRecovery | undefined;
+} = {
+  retry: ({ user_input }) => (user_input?.trim() ? { kind: "retry", text: user_input } : undefined),
 };
 
 /**
- * The failed turns the chat words, by their status row's sequence: those
- * whose computer said why, in the desktop's sentence for the cause
- * (`presentTurnFailure`), with what the provider reported beneath it. A
- * computer that predates the reason leaves the row as it was.
+ * Each failed turn as the chat draws it, by its status row's sequence. Only
+ * the conversation's latest failure offers what to do, while no turn runs.
  */
 export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, AgentChatTurnFailure> {
-  const rows = timeline.items.map(timelineRow).filter((row) => row !== undefined);
-  const failures = new Map<number, AgentChatTurnFailure>();
-  for (const failure of timeline.items.flatMap((item) => wordedFailure(item) ?? [])) {
-    const { copy, detail, recoveries } = presentTurnFailure(failure.reason, turnFailureCause(rows, failure.prompt));
-    const latest = !timeline.turn && timeline.latest_failure?.sequence === failure.sequence;
-    failures.set(failure.sequence, {
-      copy,
-      detail,
-      recoveries: latest
-        ? recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(timeline.items, failure.prompt) ?? [])
-        : [],
-    });
-  }
-  return failures;
+  const latest = timeline.turn ? undefined : (timeline.latest_failure ?? undefined);
+  return new Map(
+    failedTurns(timeline.items, timeline.items.map(timelineRow)).map(({ sequence, presentation }) => {
+      const { copy, detail, recoveries } = presentation;
+      const offered = latest?.sequence === sequence
+        ? recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? [])
+        : [];
+      return [sequence, { copy, detail, recoveries: offered }];
+    }),
+  );
 }
 
 /** An older page put in front of what the chat shows. */

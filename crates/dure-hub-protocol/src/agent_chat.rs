@@ -321,6 +321,11 @@ pub struct AgentChatTurn {
 pub struct AgentChatLatestFailure {
     /// The failed turn's [`AgentChatItem::Status`].
     pub sequence: u64,
+    /// The person's message that opened the failed turn, whole, which the
+    /// phone may send again (`dure_app::AgentTimelineFailureV1::user_input`).
+    /// Absent when the turn had none or it is too long to cross whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_input: Option<String>,
 }
 
 /// One choice of a question.
@@ -524,6 +529,13 @@ impl HubAgentChatTimelineResult {
         }
         if let Some(text) = timeline.live_text.as_mut() {
             truncate_on_char_boundary(text, MAX_AGENT_CHAT_TEXT_BYTES);
+        }
+        // A message is sent again only whole.
+        if let Some(failure) = timeline.latest_failure.as_mut() {
+            failure.user_input = failure
+                .user_input
+                .take()
+                .filter(|text| text.len() <= MAX_AGENT_CHAT_TEXT_BYTES && !text.trim().is_empty());
         }
         timeline.queued.truncate(MAX_AGENT_CHAT_QUEUED);
         for queued in &mut timeline.queued {
@@ -1296,7 +1308,10 @@ mod tests {
                 },
             ],
             turn: None,
-            latest_failure: Some(AgentChatLatestFailure { sequence: 7 }),
+            latest_failure: Some(AgentChatLatestFailure {
+                sequence: 7,
+                user_input: Some("Fix the build".to_string()),
+            }),
             ..timeline(Vec::new())
         })
         .expect("to value");
@@ -1311,7 +1326,10 @@ mod tests {
                  "reason": "provider_error", "client_message_id": "prompt-1"},
             ])
         );
-        assert_eq!(newer["latest_failure"], serde_json::json!({"sequence": 7}));
+        assert_eq!(
+            newer["latest_failure"],
+            serde_json::json!({"sequence": 7, "user_input": "Fix the build"})
+        );
 
         let older = serde_json::json!([
             {"kind": "error", "sequence": 6, "message": "Overloaded"},
@@ -1324,6 +1342,27 @@ mod tests {
         }))
         .expect("reads");
         assert_eq!(timeline.latest_failure, None);
+    }
+
+    /// The phone sends a failed turn's message again only whole: one too
+    /// long to cross whole, or blank, is not offered.
+    #[test]
+    fn a_failed_turns_message_crosses_only_whole() {
+        let failed = |user_input: &str| {
+            HubAgentChatTimelineResult::timeline(AgentChatTimeline {
+                latest_failure: Some(AgentChatLatestFailure {
+                    sequence: 7,
+                    user_input: Some(user_input.to_string()),
+                }),
+                ..timeline(Vec::new())
+            })
+            .timeline
+            .and_then(|timeline| timeline.latest_failure)
+            .and_then(|failure| failure.user_input)
+        };
+        assert_eq!(failed("Fix the build").as_deref(), Some("Fix the build"));
+        assert_eq!(failed(&"x".repeat(MAX_AGENT_CHAT_TEXT_BYTES + 1)), None);
+        assert_eq!(failed("  "), None);
     }
 
     #[test]
