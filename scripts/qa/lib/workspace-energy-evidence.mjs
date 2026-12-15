@@ -61,7 +61,8 @@ export async function captureEnergyCounters(family) {
 
 const round = (value) => Math.round(value * 10) / 10;
 
-function windowRates(start, end) {
+/** Per-role rates between two captures of the same process family. */
+export function windowRates(start, end) {
   const elapsedSeconds = (end.atMs - start.atMs) / 1000;
   assert.ok(elapsedSeconds > 0, "energy window has no duration");
   return Object.fromEntries(start.members.map((first) => {
@@ -80,7 +81,8 @@ function windowRates(start, end) {
   }));
 }
 
-function meanOf(windows) {
+/** The mean of several windows' rates, role by role. */
+export function meanOf(windows) {
   const roles = Object.keys(windows[0].rates);
   return Object.fromEntries(roles.map((role) => [role, Object.fromEntries(
     Object.keys(windows[0].rates[role]).map((metric) => [metric,

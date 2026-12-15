@@ -1,11 +1,12 @@
 #!/bin/bash
-# Fake Claude Code — spawn saga E2E용 밀폐 provider (test-harness-blueprint §1).
-# 실제 Claude의 관찰 가능 표면만 흉내낸다: alt-screen 부트, waiting 프롬프트 박스
-# ("? for shortcuts" → agentScreen.ts waiting 판정), 입력 에코, working 스피너
-# ("esc to interrupt"), and the managed settings hook (`--settings`).
-# 시나리오는 첫 프롬프트의 첫 단어로 스크립팅:
-#   ok(기본) | slow-boot <ms> | never-ready | hang | crash-after-ready | exit <code>
-# 디버그 하네스 전용 — 제품 코드가 아니며 release 빌드에서는 주입되지 않는다.
+# Fake Claude Code: a sealed provider for the spawn saga E2E and other QA.
+# It draws only what can be observed of real Claude: the alt-screen boot, the
+# waiting prompt box ("? for shortcuts"), the input echo, the working spinner
+# ("esc to interrupt"), and the managed settings hooks (`--settings`).
+# The first word of the first prompt picks the scenario:
+#   ok (default) | slow-boot <ms> | never-ready | hang | crash-after-ready |
+#   exit <code> | work <seconds>
+# A debug harness only: not product code, and never injected in a release.
 set -u
 
 script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
@@ -82,6 +83,9 @@ try:
         payload["session_crons"] = []
     if event == "UserPromptSubmit":
         payload["prompt"] = prompt
+    if event == "PreToolUse":
+        payload["tool_name"] = "Read"
+        payload["tool_input"] = {"file_path": prompt}
     if event == "Stop":
         payload["prompt_id"] = "qa-turn-complete"
     for handler in handlers:
@@ -109,6 +113,26 @@ show_waiting() {
   printf '\xe2\x94\x82 > \xe2\x94\x82\n'
   printf '\xe2\x95\xb0\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x95\xaf\n'
   printf '  ? for shortcuts\n> '
+}
+
+# `work <seconds>`: a turn that does not end, the way an agent on a long task
+# stays at work. Every <seconds> (20 unless given) it runs a tool: PreToolUse
+# reports it through the managed hooks and the tool's lines join the
+# transcript, while the status line redraws in between. It never reports
+# Stop, so the Host shows it working until its session ends.
+work_forever() {
+  interval=${1:-20}
+  case "$interval" in
+    "" | *[!0-9]*) interval=20 ;;
+  esac
+  [ "$interval" -ge 1 ] || interval=1
+  step=0
+  while :; do
+    step=$((step + 1))
+    file=$(printf 'src/module-%02d.ts' $((step % 100)))
+    run_managed_hook PreToolUse "$file"
+    dure_qa_provider_work_step "$interval" $(((step - 1) * interval)) "$file" || return 0
+  done
 }
 
 # --- 부트 ---
@@ -143,6 +167,7 @@ while dure_qa_read_tui_line; do
   sleep 0.6
   case "$scenario" in
     hang) sleep 3600; exit 0 ;;
+    work) work_forever "$scenario_arg"; exit 0 ;;
   esac
   printf 'Done. Response for: %s\n' "$line"
   run_managed_hook Stop
