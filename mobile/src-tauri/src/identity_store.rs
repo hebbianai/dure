@@ -43,7 +43,7 @@
 //! own line. When no list key is stored the attach key is reused, which is now
 //! the normal path rather than a fallback with a caveat.
 
-use crate::credential_store::CredentialKind;
+use crate::credential_store::{CredentialKind, NotKept};
 use crate::key_slot::{self, KeyKind, KeySlot, KeySlotError};
 use std::fs;
 use std::io;
@@ -68,6 +68,9 @@ pub enum IdentityStoreError {
     /// The stored text is not an OpenSSH private key at all. Checked on the
     /// way *in* so the failure names the paste, not the handshake.
     NotAPrivateKey,
+    /// This phone's credential store did not keep the key, so nothing holds
+    /// it: the store's error, and what to do about it.
+    NotKept(NotKept),
     Io {
         operation: &'static str,
         source: io::Error,
@@ -83,6 +86,7 @@ impl std::fmt::Display for IdentityStoreError {
             Self::NotAPrivateKey => formatter.write_str(
                 "that is not an OpenSSH private key (it must begin with -----BEGIN and contain PRIVATE KEY)",
             ),
+            Self::NotKept(error) => write!(formatter, "{} failed: {error}", SSH_KEY.keep),
             Self::Io { operation, source } => write!(formatter, "{operation} failed: {source}"),
         }
     }
@@ -233,9 +237,12 @@ fn slot(path: &Path) -> KeySlot<'_> {
 
 impl From<KeySlotError> for IdentityStoreError {
     fn from(error: KeySlotError) -> Self {
-        Self::Io {
-            operation: error.operation,
-            source: error.source,
+        match error.not_kept() {
+            Some(not_kept) => Self::NotKept(not_kept),
+            None => Self::Io {
+                operation: error.operation,
+                source: error.source,
+            },
         }
     }
 }
