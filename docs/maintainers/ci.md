@@ -92,7 +92,9 @@ desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path also run the
 [Linux package workflow](../../.github/workflows/linux-desktop.yml): it builds the
 AppImage and Debian packages for x86_64 and arm64 and starts each AppImage under
-a virtual display. It is not part of `Public repository checks`.
+a virtual display. It is not part of `Public repository checks`. It also
+builds `main` every night, opening an issue when that fails: most changes that
+can break the packages' smoke run none of it before a release.
 
 ## macOS checks on a pull request
 
