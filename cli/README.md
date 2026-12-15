@@ -273,8 +273,16 @@ below. It needs the app running on this machine, which keeps the host list. It
 reads the key the server shows with a handshake that logs in to nothing, and
 `registration.trust` says whether that key is trusted (`known`, `unknown`, `changed`
 or `unchecked`), with its fingerprint and, for an unknown key, the person's one-time
-command to check and accept it. A changed key comes with no command.
+command to check and accept it. An unknown key also waits on a card in the app,
+where the person accepts or declines it; `trust.ask.state` says `waiting` or
+`declined`. A changed key comes with no command and no card.
 `dure client host key APP_SSH_HOST_ID` checks a registered host's key again.
+`dure client host key APP_SSH_HOST_ID --wait [--timeout SECONDS]` waits for the
+person's answer on that card instead, up to 600 seconds by default (0 reads it
+once). It reads the card from the app and never connects to the server, so it can't
+say what the server shows now. It exits 0 once Dure holds a key it accepted for
+the host, 1 when the person declined it or the card closed without one, and 124
+while the card still waits.
 With `--fingerprint SHA256:...` either command trusts the server's key if it is
 exactly that one and the host is new to Dure: nothing is on file for it, and
 Dure has never checked, connected to or shown it on this computer, nor printed

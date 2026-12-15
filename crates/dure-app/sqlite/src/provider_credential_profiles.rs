@@ -250,6 +250,44 @@ async fn reject_cross_namespace_launch_reference(
     Ok(())
 }
 
+/// Deletes the registration of one profile directory and every alias of it,
+/// together, and returns how many references that forgot.
+pub(crate) async fn unregister_directory(
+    pool: &SqlitePool,
+    provider_id: &ProviderIdV1,
+    profile_directory_name: &ProviderCredentialProfileDirectoryNameV1,
+) -> Result<u64, DomainStoreErrorV1> {
+    const OPERATION: &str = "unregister_provider_credential_profile_directory";
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| map_sqlx(OPERATION, error))?;
+    begin_immediate(&mut connection, OPERATION).await?;
+    let result = async {
+        let aliases = sqlx::query(
+            "DELETE FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND canonical_reference_id IN (SELECT reference_id FROM provider_credential_profiles WHERE provider_id = ?1 AND profile_directory_name = ?2)",
+        )
+        .bind(provider_id.as_str())
+        .bind(profile_directory_name.as_str())
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx(OPERATION, error))?
+        .rows_affected();
+        let profiles = sqlx::query(
+            "DELETE FROM provider_credential_profiles WHERE provider_id = ?1 AND profile_directory_name = ?2",
+        )
+        .bind(provider_id.as_str())
+        .bind(profile_directory_name.as_str())
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx(OPERATION, error))?
+        .rows_affected();
+        Ok(aliases + profiles)
+    }
+    .await;
+    finish_transaction(&mut connection, OPERATION, result).await
+}
+
 pub(crate) async fn profiles(
     pool: &SqlitePool,
     provider_id: &ProviderIdV1,

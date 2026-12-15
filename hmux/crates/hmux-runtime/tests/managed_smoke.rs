@@ -5214,9 +5214,12 @@ fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
                     first_option: "1. Yes".into(),
                     hint: "esc to cancel".into(),
                     keys: vec!["1".into(), "Escape".into()],
+                    always: None,
                 })),
+                terminal_only: false,
             }),
             dialog_name: None,
+            always: None,
         }),
         causality: event(2),
         ..fixture.waiting_report(Some(conversation_id))
@@ -5236,6 +5239,7 @@ fn answer_approval(
         &fixture.expected_fence,
         attention_id,
         choice,
+        None,
         &[key],
         Duration::from_secs(3),
         |pending| pending.tool_name == "Bash",
@@ -5266,6 +5270,7 @@ fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
         &fixture.expected_fence,
         &attention_id,
         hmux_client::AgentApprovalChoice::Approve,
+        None,
         &[("1", "Digit1")],
         Duration::from_secs(3),
         |_| false,
@@ -7374,7 +7379,15 @@ exit "$?"
             !output.status.success(),
             "lost receipt became success: {output:?}"
         );
-        assert!(output.stdout.is_empty(), "{output:?}");
+        // A lost receipt is reported as a failure whose outcome is unknown,
+        // never as nothing sent.
+        let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(failure["apiVersion"], "dure.send/v1", "{failure}");
+        assert_eq!(failure["ok"], false, "{failure}");
+        assert_eq!(
+            failure["error"]["deliveryState"], "outcome_unknown",
+            "{failure}"
+        );
         assert!(!output.stderr.is_empty(), "{output:?}");
         let receipt: serde_json::Value =
             serde_json::from_slice(&fs::read(&dropped).unwrap()).unwrap();

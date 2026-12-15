@@ -13,6 +13,8 @@ pub struct QueuedOrchestrationWakeV1 {
     pub session: WorkflowSessionGenerationV1,
     pub delivery: DeliveryReceipt,
     pub opened_at_ms: i64,
+    /// The Message the delivery is of.
+    pub interaction_id: Option<String>,
 }
 
 /// Rediscover queued wakes from SQLite on every call, including after a
@@ -42,7 +44,8 @@ pub(crate) async fn queued(
     let query = format!(
         "SELECT authority.worker_session_json,
                 json_extract(delivery.delivery_json, '$.receipt') AS receipt_json,
-                json_extract(event.event_json, '$.recordedAtMs') AS opened_at_ms
+                json_extract(event.event_json, '$.recordedAtMs') AS opened_at_ms,
+                json_extract(event.event_json, '$.kind.interactionId') AS interaction_id
          FROM workflow_interaction_deliveries AS delivery
              INDEXED BY workflow_interaction_deliveries_unacknowledged
          JOIN workflow_interaction_events AS event
@@ -91,6 +94,7 @@ pub(crate) async fn queued(
                 opened_at_ms: row.try_get("opened_at_ms").map_err(|error| {
                     storage("corrupt_queued_orchestration_wake", error.to_string())
                 })?,
+                interaction_id: row.try_get("interaction_id").unwrap_or(None),
             })
         })
         .collect()

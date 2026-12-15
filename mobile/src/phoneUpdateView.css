@@ -1,9 +1,10 @@
 /* The paired computers that have features this version of Dure can't show,
-   in one line (#1923, `renderPhoneUpdateLine`). It stands like the silent
-   computer's line (`.silent-computer`): its mark on the rows' mark column,
-   its words where their titles start, in the same quiet 13/18 type and the
-   list's 12px gutter. Update is the one word in the foreground. The close is
-   a 12px cross whose 32px target overhangs the line instead of growing it. */
+   or whose sessions it can't, in one line (#1923, `renderPhoneUpdateLine`).
+   It stands like the silent computer's line (`.silent-computer`): its mark on
+   the rows' mark column, its words where their titles start, in the same
+   quiet 13/18 type and the list's 12px gutter. Update is the one word in the
+   foreground. The close, on the features line only, is a 12px cross whose
+   32px target overhangs the line instead of growing it. */
 .phone-update {
   display: flex;
   align-items: flex-start;
@@ -11,7 +12,7 @@
   margin: 0 12px;
   padding: 4px 0 4px 8px;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 .phone-update__mark {
@@ -35,7 +36,7 @@
   border: 0;
   background: none;
   color: var(--foreground);
-  font: 500 13px/18px var(--font-ui);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
   -webkit-tap-highlight-color: transparent;
 }
 

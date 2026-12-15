@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   commitDockviewMutation: vi.fn((input: { mutate: () => unknown }) =>
     input.mutate(),
   ),
+  reportCommandPaneExit: vi.fn(),
 }));
 
 vi.mock("@/components/terminal/TerminalView", () => ({
@@ -98,6 +99,10 @@ vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
 
 vi.mock("@/lib/workspace/dock/openBrowserPanel", () => ({
   openBrowserPanelOn: vi.fn(),
+}));
+vi.mock("@/lib/workspace/dock/openCommandTerminal", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/workspace/dock/openCommandTerminal")>()),
+  reportCommandPaneExit: mocks.reportCommandPaneExit,
 }));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
   openTerminal: mocks.startTerminal,
@@ -761,6 +766,11 @@ describe("TerminalPanel", () => {
     act(() => mocks.hmuxExitHandler?.({ exitCode: 0, reason: "completed" }));
 
     expect(successProps.api.close).toHaveBeenCalledOnce();
+    // The opener's follow-up (a re-detection after an installer) hears it too.
+    expect(mocks.reportCommandPaneExit).toHaveBeenCalledWith("install-success", {
+      exitCode: 0,
+      reason: "completed",
+    });
   });
 
   it.each([
@@ -778,6 +788,7 @@ describe("TerminalPanel", () => {
     act(() => mocks.hmuxExitHandler?.(receipt));
 
     expect(failedProps.api.close).not.toHaveBeenCalled();
+    expect(mocks.reportCommandPaneExit).toHaveBeenCalledWith("install-failed", receipt);
   });
 
   it("keeps an ordinary terminal pane open after successful exit", () => {

@@ -365,6 +365,7 @@ fn agent_runtime_state_projection_carries_whether_an_approval_is_said_whole() {
             whole,
             dialog: None,
             dialog_name: Some("approve Bash: ls".into()),
+            always: None,
         };
         let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
             approval_request: Some(request.into()),
@@ -374,6 +375,32 @@ fn agent_runtime_state_projection_carries_whether_an_approval_is_said_whole() {
         let said = projected["approvalRequest"].get("whole");
         assert_eq!(said, whole.then_some(&serde_json::Value::Bool(true)));
     }
+}
+
+#[test]
+fn agent_runtime_state_projection_carries_the_rule_always_allow_saves() {
+    let request = AgentApprovalRequest {
+        tool_name: "Bash".into(),
+        summary: "npm run build".into(),
+        choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+        whole: true,
+        dialog: None,
+        dialog_name: Some("approve Bash: npm run build".into()),
+        always: Some(hmux_client::AgentApprovalAlways {
+            rule: "Bash(npm run *)".into(),
+        }),
+    };
+    let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+        approval_request: Some(request.into()),
+        ..runtime_state(AgentRuntimeAttention::ApprovalRequired)
+    });
+    let projected = serde_json::to_value(projected).unwrap();
+    // The vector the chats' parser is tested with.
+    let vector: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../testdata/approval-request-always-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(projected["approvalRequest"], vector["approvalRequest"]);
 }
 
 #[test]

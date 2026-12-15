@@ -121,6 +121,20 @@ fn wait_for_host_admission(
     let Some(wait) = admission.host_wait() else {
         return Ok(None);
     };
+    // Nothing signals when an approval's dialog comes to take keys, so an
+    // answer that came before sleeps until then, within its budget.
+    let ready_at = {
+        let host = lock(&state.host)?;
+        admission.answer_ready_at(&host, &state.fence)
+    };
+    if let Some(ready_at) = ready_at {
+        let left = wait.saturating_sub(started.elapsed());
+        std::thread::sleep(
+            ready_at
+                .saturating_duration_since(std::time::Instant::now())
+                .min(left),
+        );
+    }
     let waited = state
         .agent_prompt_admission
         .wait(wait.saturating_sub(started.elapsed()), || {
@@ -174,7 +188,7 @@ fn apply_serialized_input(
         '_,
     >,
 ) -> Result<Option<InputApplication>> {
-    let _input = lock_pty_writer_preserving_liveness(&state.pty_input_serial, "input frame");
+    let _input = state.pty_input_serial.lock("input frame");
     let mut prepared: Option<PreparedInput<'_>> = None;
     let mut mutation_generation = requested_controller_generation;
     loop {

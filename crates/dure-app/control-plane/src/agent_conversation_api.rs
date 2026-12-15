@@ -537,6 +537,46 @@ where
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 
+    /// Queues input Dure didn't write, such as a message from a remote
+    /// backend: it starts a turn of its own once no turn runs and no
+    /// question or approval waits for an answer, and never reaches a running
+    /// turn, so it can't answer one. Its input ID is the idempotency key:
+    /// input already queued, or taken into a turn, is not queued again.
+    pub(crate) async fn queue_input(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+    ) -> Result<(), AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        intent
+            .validate()
+            .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
+        if self.input_state(intent).await? != InputState::Undelivered {
+            return Ok(());
+        }
+        match self.service.enqueue_turn(intent).await {
+            Ok(_) => Ok(()),
+            // Queued meanwhile under the same ID.
+            Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
+                ..
+            })) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Withdraws input queued and not yet started.
+    pub(crate) async fn cancel_queued(
+        &self,
+        request: &dure_app::AgentCancelQueuedTurnV1,
+    ) -> Result<(), AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        self.service.cancel_queued_turn(request).await?;
+        Ok(())
+    }
+
     /// Delivers input Dure writes for the agent itself, such as a child
     /// Run's result, so the agent hears it at its next step: into the
     /// running turn, which the provider takes up at its next tool step, or,

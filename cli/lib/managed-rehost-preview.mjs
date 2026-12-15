@@ -150,8 +150,9 @@ export async function collectManagedRehostPreview({
   });
   if (!report.ok) return failure(report.error, { agentId });
   const observation = report.result;
+  // A hibernated Agent, terminal or Chat, wakes where it stopped.
   const wake = agentRuntimeWakeTarget(observation);
-  if (wake && observation.targetInteractionProfile === "native_cli") {
+  if (wake) {
     const requestId = randomUUID();
     const start = [...runtimeWakeArgs(agentId, wake),
       "--idempotency-key", requestId, "--backend", backend.profile.id, "--json"];

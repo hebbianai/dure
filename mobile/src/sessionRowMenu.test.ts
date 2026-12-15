@@ -84,7 +84,7 @@ describe("renderSessionRowMenu", () => {
     const anchor: MenuAnchor = { top: 740, left: 12, width: 351, height: 64 };
     const card = open({ anchor }).querySelector<HTMLElement>(".row-menu__card");
 
-    const expected = placeRowMenu(anchor, 0, {
+    const expected = placeRowMenu(anchor, { width: 0, height: 0 }, {
       width: window.innerWidth,
       height: window.innerHeight,
       safeTop: 0,

@@ -35,6 +35,10 @@ import { locateSavedGitPanes } from "@/lib/scm/gitPaneTarget";
 import {
   normalizeSshHostCredential,
 } from "@/lib/ssh/sshCredentialClaim";
+import {
+  normalizeSavedPortForwards,
+  type SavedPortForwards,
+} from "@/lib/ssh/savedPortForwards";
 import { type LangSetting, langSettingFrom } from "@/lib/i18n";
 import {
   type AccountProfile,
@@ -73,6 +77,8 @@ export type PersistedAppState = {
   pinnedProjects: string[];
   agents: Agent[];
   sshHosts: SshHostConfig[];
+  /** Absent before forwards were kept across launches (#1944). */
+  savedPortForwards?: SavedPortForwards;
   accounts: AccountProfile[];
   activeAccounts: Partial<Record<Provider, string>>;
   customThemes: ThemeDefinition[];
@@ -104,6 +110,9 @@ export function persistedSlice(
     pinnedProjects: state.pinnedProjects,
     agents: state.agents,
     sshHosts: state.sshHosts,
+    ...(state.savedPortForwards
+      ? { savedPortForwards: state.savedPortForwards }
+      : {}),
     accounts: state.accounts,
     activeAccounts: state.activeAccounts,
     customThemes: state.customThemes,
@@ -202,6 +211,7 @@ function normalizeSpaces(raw: Record<string, unknown>): Space[] {
 }
 
 export type HydratedPersistedAppState = PersistedAppState & {
+  savedPortForwards: SavedPortForwards;
   skipPermissions: Partial<Record<Provider, boolean>>;
   legacySkipPermissions?: Partial<Record<Provider, boolean>>;
 };
@@ -253,6 +263,9 @@ function normalizeCanonicalPersistedState(
   if (themeScheme) uiPrefs.themeScheme = themeScheme;
   else delete uiPrefs.themeScheme;
 
+  const sshHosts = Array.isArray(raw.sshHosts)
+    ? (raw.sshHosts as SshHostConfig[]).map(normalizeSshHostCredential)
+    : [];
   const legacySkipPermissions = owns(raw, "skipPermissions")
     ? providerBooleanRecord(raw.skipPermissions)
     : undefined;
@@ -295,9 +308,8 @@ function normalizeCanonicalPersistedState(
       ? raw.pinnedProjects.filter((id): id is string => typeof id === "string")
       : [],
     agents: normalizePersistedAgents(raw.agents, projects),
-    sshHosts: Array.isArray(raw.sshHosts)
-      ? (raw.sshHosts as SshHostConfig[]).map(normalizeSshHostCredential)
-      : [],
+    sshHosts,
+    savedPortForwards: normalizeSavedPortForwards(raw.savedPortForwards, sshHosts),
     accounts,
     activeAccounts,
     customThemes,

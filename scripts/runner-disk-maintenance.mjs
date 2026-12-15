@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * 셀프호스티드 러너 디스크 정리.
+ * Disk cleanup for self-hosted runners.
  *
- *   node scripts/runner-disk-maintenance.mjs              # 계획만 (기본 dry-run)
+ *   node scripts/runner-disk-maintenance.mjs              # plan only (dry-run default)
  *   node scripts/runner-disk-maintenance.mjs --apply
- *   node scripts/runner-disk-maintenance.mjs --apply --all # 목표치가 아니라 전량
- *   node scripts/runner-disk-maintenance.mjs --require-floor  # 부족하면 exit 1
+ *   node scripts/runner-disk-maintenance.mjs --apply --all # everything eligible, not to a goal
+ *   node scripts/runner-disk-maintenance.mjs --require-floor  # exit 1 when still short
  *
- * 판정은 `lib/runner-disk.mjs`(순수), 공간 계산은 `lib/disk-space.mjs`를 쓴다.
- * 사고 배경과 왜 job 안이 아니라 예약 실행인지는 그 헤더 참조.
+ * What may go is decided in `lib/runner-disk.mjs` (pure), space in
+ * `lib/disk-space.mjs`. That header explains the incident behind it and why
+ * this runs on a schedule rather than inside a job.
  */
 
 import { appendFileSync, existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -178,9 +179,9 @@ const need = runnerDiskNeed({
 
 console.log(`runner work       ${runnerWork ?? "(unknown)"}`);
 console.log(
-	`여유 공간         ${formatBytes(available)}` +
-		(need.unknownSpace ? " (측정 실패)" : "") +
-		`  하한 ${formatBytes(policy.floorBytes)} / 목표 ${formatBytes(policy.goalBytes)}`,
+	`Free space        ${formatBytes(available)}` +
+		(need.unknownSpace ? " (could not be measured)" : "") +
+		`  floor ${formatBytes(policy.floorBytes)} / goal ${formatBytes(policy.goalBytes)}`,
 );
 console.log(
 	`Cargo cache      ${formatBytes(totalCacheBefore)} / ${formatBytes(policy.cacheBudgetBytes)}`,
@@ -188,7 +189,7 @@ console.log(
 
 if (!runnerWork) {
 	console.error(
-		"runner work 루트를 찾지 못했습니다 (RUNNER_WORK/RUNNER_WORKSPACE/GITHUB_WORKSPACE 필요)",
+		"Could not find the runner work root: set RUNNER_WORK, RUNNER_WORKSPACE or GITHUB_WORKSPACE.",
 	);
 	process.exit(requireFloor ? 1 : 0);
 }
@@ -205,7 +206,7 @@ const plan = planRunnerReclaim(measured, {
 });
 
 console.log(
-	`회수 후보         ${measured.length}개, ${formatBytes(
+	`Candidates        ${measured.length}, ${formatBytes(
 		measured.reduce((sum, entry) => sum + entry.bytes, 0),
 	)}`,
 );
@@ -214,17 +215,17 @@ for (const entry of plan.selected) {
 	groups[entry.category] = groups[entry.category] ?? [];
 	groups[entry.category].push(entry);
 }
-if (plan.selected.length > 0) console.log(`회수 계획         ${summarize(groups)}`);
+if (plan.selected.length > 0) console.log(`Plan              ${summarize(groups)}`);
 
 let removed = 0;
 let freed = 0;
 for (const entry of plan.selected) {
 	const line = `${formatBytes(entry.bytes).padStart(10)}  ${entry.category}  ${entry.path}`;
 	if (!apply) {
-		console.log(`  회수 예정 ${line}`);
+		console.log(`  would remove ${line}`);
 		continue;
 	}
-	// 마지막 방어선 — 계산 실수로 러너 밖 경로가 넘어오면 지우지 않는다.
+	// Last line of defence: a path outside the runner from a planning bug stays.
 	if (!isRunnerOwnedPath(runnerWork, entry.path)) {
 		console.error(`  REFUSE    ${entry.path}`);
 		continue;
@@ -233,9 +234,9 @@ for (const entry of plan.selected) {
 		rmSync(entry.path, { recursive: true, force: true });
 		removed += 1;
 		freed += entry.bytes;
-		console.log(`  회수      ${line}`);
+		console.log(`  removed   ${line}`);
 	} catch (error) {
-		console.error(`  실패      ${entry.path}: ${error.message}`);
+		console.error(`  failed    ${entry.path}: ${error.message}`);
 	}
 }
 
@@ -244,8 +245,8 @@ const totalCacheAfter = apply && targetRoot && existsSync(targetRoot)
 	? measureBytes([targetRoot])[0]?.bytes ?? 0
 	: totalCacheBefore;
 if (apply) {
-	console.log(`회수 완료         ${removed}개, ${formatBytes(freed)}`);
-	console.log(`여유 공간         ${formatBytes(after)}`);
+	console.log(`Reclaimed         ${removed} entries, ${formatBytes(freed)}`);
+	console.log(`Free space        ${formatBytes(after)}`);
 	console.log(
 		`Cargo cache      ${formatBytes(totalCacheAfter)} / ${formatBytes(policy.cacheBudgetBytes)}`,
 	);
@@ -261,26 +262,26 @@ if (
 	console.error(
 		[
 			"",
-			"이 러너는 여전히 하한 아래이거나 cache budget을 초과했습니다.",
+			"This runner is still below the floor or over the cache budget.",
 			`Free space ${formatBytes(after)} / floor ${formatBytes(policy.floorBytes)}; ` +
 				`Cargo cache ${formatBytes(totalCacheAfter)} / budget ${formatBytes(policy.cacheBudgetBytes)}.`,
-			"자동 회수로 닿지 않는 곳이 찼다는 뜻입니다 — 사람이 봐야 합니다.",
-			"러너 홈의 캐시(~/Library/Caches, ~/Library/Developer, ~/.npm, ~/.rustup),",
-			"다른 저장소의 작업 폴더, 또는 이 머신의 다른 용도를 확인하세요.",
+			"Something automatic reclamation cannot reach is full, so a person needs to look.",
+			"Check the caches in the runner's home (~/Library/Caches, ~/Library/Developer, ~/.npm, ~/.rustup),",
+			"other repositories' work folders, and whatever else this machine is used for.",
 		].join("\n"),
 	);
 	process.exit(1);
 }
 
-// GitHub Actions 요약에 남긴다 — 러너가 여러 대라 job 로그를 각각 열지 않고도
-// 어느 머신이 어떻게 변했는지 한눈에 보이게 한다.
+// Leave a line in the GitHub Actions summary: there are several runners, so
+// this shows how each machine changed without opening every job log.
 if (process.env.GITHUB_STEP_SUMMARY) {
 	try {
 		appendFileSync(
 			process.env.GITHUB_STEP_SUMMARY,
-			`- \`${hostname()}\`: ${formatBytes(available)} → ${formatBytes(after)} (회수 ${removed}개)\n`,
+			`- \`${hostname()}\`: ${formatBytes(available)} → ${formatBytes(after)} (${removed} removed)\n`,
 		);
 	} catch {
-		// 요약은 부가 정보다 — 실패해도 정리 결과를 뒤집지 않는다.
+		// The summary is extra: failing to write it does not undo the cleanup.
 	}
 }

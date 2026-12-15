@@ -1,0 +1,1139 @@
+//! The links this computer keeps to the remote backends it consented to
+//! (#1799, slice 3b). One link for each consent that holds, while this
+//! backend is the mutation authority. A link belongs to the one consent it
+//! connected under: it reaches the backend that consent names, over its
+//! profile's SSH, and waits on that backend's outbox
+//! (`client_outbox.read`), checking before every read that this same
+//! consent still holds. A replaced or withdrawn consent stops its link at
+//! once, the read in flight with it.
+//!
+//! Each entry read is decided ([`super::deliver`]): delivered into one of
+//! this computer's agents' inboxes, or not, and reported to the remote
+//! (`client_outbox.settle`); or held, to try again, while a budget is spent
+//! or its recipient can't take it now. A link reads from where its last
+//! read ended, across reconnects, so an entry is fetched once; it reads no
+//! more while it holds enough, and an idle link only waits on the remote:
+//! no timer wakes it unless something is held. A link that can't go on
+//! parks until the keeper next wakes, on a consent change or the slow
+//! sweep; a sweep gives it one try.
+//!
+//! The remote is not trusted: its answer is bounded in size and its page in
+//! entries; every entry it hands out spends its profile's budget, whatever
+//! becomes of it; an answer that comes back early and empty slows the link
+//! down; what the remote refuses is a refusal, never this computer's own
+//! verdict; and nothing it says is logged. A link's state names this
+//! computer's own codes only.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use dure_app::{
+    AgentIdV1, CLIENT_LINK_DELIVERY_KEPT_MS_V1, CLIENT_OUTBOX_CAPABILITY_V1,
+    CLIENT_OUTBOX_MAX_PAGE_BYTES_V1, CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1,
+    CLIENT_OUTBOX_MAX_SETTLEMENTS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1,
+    CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientLinkConsentV1, ClientOutboxClientV1,
+    ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1,
+    ClientOutboxSettleRequestV1, ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
+};
+use dure_backend_client::{
+    BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, PersistentConnection, RuntimeConfig, SelectedProfile,
+    WireResponse, effective_connect_timeout_ms, parse_response, request_id, required_capabilities,
+    selected_profile, serialize_request, validate_wire_backend,
+};
+use futures_util::FutureExt as _;
+use serde::Serialize;
+use tokio::sync::{Notify, RwLock};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use super::budget::{Budgets, Rates};
+use super::deliver::{Decision, Held, RECHECK, decide, refuse};
+use crate::ServiceState;
+use crate::capability_wire::{clock, random_id};
+
+/// How long the parts of a link wait.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinkTiming {
+    /// How long a read waits on the remote for a first entry.
+    pub(crate) read_wait: Duration,
+    /// The wait after a failure, doubled with each failure in a row, up to
+    /// `longest_retry`.
+    pub(crate) first_retry: Duration,
+    pub(crate) longest_retry: Duration,
+    /// The slow sweep that catches what no signal names, such as a profile
+    /// catalog another program edited, and gives parked links one try.
+    pub(crate) sweep: Duration,
+    /// The fewest time between two reads. An empty answer that comes back
+    /// before half the read's wait doubles it, up to the read's wait.
+    pub(crate) least_between_reads: Duration,
+    /// How long a connection must hold for its failures and backoff to
+    /// start over, unless a read waited out half its wait first.
+    pub(crate) held_long_enough: Duration,
+}
+
+impl LinkTiming {
+    pub(crate) const STANDARD: Self = Self {
+        read_wait: Duration::from_millis(CLIENT_OUTBOX_MAX_WAIT_MS_V1),
+        first_retry: Duration::from_secs(1),
+        longest_retry: Duration::from_secs(30),
+        sweep: Duration::from_secs(300),
+        least_between_reads: Duration::from_secs(1),
+        held_long_enough: Duration::from_secs(30),
+    };
+}
+
+/// Failures in a row after which a link that keeps failing parks.
+const PARK_AFTER_FAILURES: u32 = 8;
+
+/// Entries a link holds at which it reads no more until some are decided.
+pub(crate) const MAX_HELD: usize = 64;
+
+/// The most an answer to one read may weigh: a full page and its envelope.
+const MAX_ANSWER_BYTES: usize = CLIENT_OUTBOX_MAX_PAGE_BYTES_V1 + 64 * 1024;
+
+/// Why a link isn't reading: this computer's own words for it, never the
+/// remote's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LinkFailure {
+    /// The backend's profile doesn't name `client_outbox.v1`: the backend
+    /// can't keep messages for this computer.
+    Unsupported,
+    /// The backend answered the read with a refusal of its own, whatever it
+    /// said.
+    Refused,
+    /// It couldn't be reached, or the connection broke.
+    Unreachable,
+    /// It answered with something this computer won't read: malformed, too
+    /// large, too many entries, or a cursor that goes back.
+    Malformed,
+    /// The answer didn't match the backend the profile expects, or its
+    /// clock: it may have been replaced since the profile was added.
+    Stale,
+    /// Its profile points elsewhere, or pins another host key, than the
+    /// consent was given for.
+    Moved,
+    /// This computer couldn't keep or make what the link needs.
+    Local,
+}
+
+impl LinkFailure {
+    /// Whether retrying can't help until something changes: the link parks
+    /// at once.
+    fn parks(self) -> bool {
+        matches!(
+            self,
+            Self::Unsupported | Self::Malformed | Self::Moved | Self::Local
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LinkPhase {
+    Linking,
+    Reading,
+    Retrying,
+    /// It stopped trying until the keeper next wakes.
+    Parked,
+}
+
+/// What one profile's link is doing.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LinkState {
+    pub(crate) phase: LinkPhase,
+    pub(crate) last_read_at_ms: Option<i64>,
+    /// Messages from that backend delivered to this computer's agents since
+    /// the link began.
+    pub(crate) delivered: u64,
+    /// Entries read since the link began that never will be: no agent here
+    /// by that name or ID that the consent opens up, or one that can never
+    /// receive again.
+    pub(crate) not_delivered: u64,
+    /// Entries held now: they wait for a budget, or for their recipient.
+    pub(crate) held: u32,
+    pub(crate) failures_in_a_row: u32,
+    pub(crate) last_failure: Option<LinkFailure>,
+}
+
+/// Where a profile's link has read to in the remote outbox: its epoch and
+/// the sequence after the last entry read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Cursor {
+    epoch: String,
+    after: u64,
+}
+
+/// What a profile's link keeps across reconnects under one consent: where
+/// it has read to, what it holds, and what it decided and hasn't reported
+/// yet. A link takes it while it runs.
+#[derive(Debug)]
+struct Slot {
+    consent_id: String,
+    cursor: Option<Cursor>,
+    held: VecDeque<Held>,
+    to_settle: Vec<ClientOutboxSettlementV1>,
+}
+
+/// Entries one recipient may have held; past it, the next is reported as
+/// not delivered, so one agent that can't take its messages doesn't stop
+/// the others'.
+const MAX_HELD_PER_RECIPIENT: usize = 16;
+
+/// The links: what each is doing, what each keeps, and what wakes their
+/// keeper.
+pub(crate) struct Links {
+    timing: LinkTiming,
+    rates: Rates,
+    /// Consents changed, or a link stopped: look again now.
+    changed: Notify,
+    states: Mutex<BTreeMap<String, LinkState>>,
+    slots: Mutex<HashMap<String, Slot>>,
+    /// Each profile's budgets, whatever its consent and however its links
+    /// end: kept for as long as this backend runs.
+    budgets: Mutex<HashMap<String, Arc<Mutex<Budgets>>>>,
+    /// Each profile's gate: the generation of its consent. Delivering holds
+    /// it to read from the check to the delivery's end; a consent change
+    /// takes it to write, so it waits for a delivery in flight and none
+    /// begins after it under the consent before.
+    gates: Mutex<HashMap<String, Arc<RwLock<u64>>>>,
+}
+
+/// A profile's consent generation, held while one message is delivered.
+pub(crate) type Gate = Arc<RwLock<u64>>;
+
+impl Links {
+    pub(crate) fn new(timing: LinkTiming, rates: Rates) -> Self {
+        Self {
+            timing,
+            rates,
+            changed: Notify::new(),
+            states: Mutex::new(BTreeMap::new()),
+            slots: Mutex::new(HashMap::new()),
+            budgets: Mutex::new(HashMap::new()),
+            gates: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// `profile_id`'s gate.
+    pub(crate) fn gate(&self, profile_id: &str) -> Gate {
+        Arc::clone(
+            self.gates
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(profile_id.to_owned())
+                .or_default(),
+        )
+    }
+
+    /// A consent of these profiles is changing: once this returns, no
+    /// message is being delivered under the consent before, and none will
+    /// be. All profiles when `profiles` is `None`.
+    pub(crate) async fn close_gates(&self, profiles: Option<&[&str]>) {
+        let gates: Vec<Gate> = match profiles {
+            Some(profiles) => profiles.iter().map(|profile| self.gate(profile)).collect(),
+            None => self
+                .gates
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .cloned()
+                .collect(),
+        };
+        for gate in gates {
+            *gate.write().await += 1;
+        }
+    }
+
+    /// `profile_id`'s budgets.
+    fn budgets(&self, profile_id: &str) -> Arc<Mutex<Budgets>> {
+        let rates = self.rates;
+        Arc::clone(
+            self.budgets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(profile_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(Budgets::new(rates, Instant::now())))),
+        )
+    }
+
+    /// Wakes the keeper: the consents changed.
+    pub(crate) fn consents_changed(&self) {
+        self.changed.notify_one();
+    }
+
+    pub(crate) fn state(&self, profile_id: &str) -> Option<LinkState> {
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(profile_id)
+            .cloned()
+    }
+
+    /// A link begins, or begins again. Only the keeper begins one. `fresh`
+    /// after a consent change; otherwise, after a sweep, the failures in a
+    /// row are kept, so a link that parked after failing gets one try.
+    fn begin(&self, profile_id: &str, fresh: bool) {
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = states
+            .entry(profile_id.to_owned())
+            .or_insert_with(|| LinkState {
+                phase: LinkPhase::Linking,
+                last_read_at_ms: None,
+                delivered: 0,
+                not_delivered: 0,
+                held: 0,
+                failures_in_a_row: 0,
+                last_failure: None,
+            });
+        state.phase = LinkPhase::Linking;
+        if fresh {
+            state.failures_in_a_row = 0;
+            state.last_failure = None;
+        }
+    }
+
+    /// Changes a live link's state; a forgotten one stays forgotten.
+    fn update(&self, profile_id: &str, change: impl FnOnce(&mut LinkState)) {
+        if let Some(state) = self
+            .states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(profile_id)
+        {
+            change(state);
+        }
+    }
+
+    fn forget(&self, profile_id: &str) {
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(profile_id);
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(profile_id);
+    }
+
+    /// What a link under `consent_id` starts from: what the profile's last
+    /// link under the same consent kept, or nothing. Under another consent,
+    /// entries are read again from the start; what was decided stays
+    /// decided, as the store keeps it.
+    fn take_slot(&self, profile_id: &str, consent_id: &str) -> Slot {
+        let kept = self
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(profile_id);
+        match kept {
+            Some(slot) if slot.consent_id == consent_id => slot,
+            _ => Slot {
+                consent_id: consent_id.to_owned(),
+                cursor: None,
+                held: VecDeque::new(),
+                to_settle: Vec::new(),
+            },
+        }
+    }
+
+    fn put_slot(&self, profile_id: &str, slot: Slot) {
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(profile_id.to_owned(), slot);
+    }
+
+    /// Counts a failure; whether the link should park.
+    fn failed(&self, profile_id: &str, failure: LinkFailure) -> bool {
+        let mut parks = failure.parks();
+        self.update(profile_id, |state| {
+            state.failures_in_a_row = state.failures_in_a_row.saturating_add(1);
+            state.last_failure = Some(failure);
+            parks |= state.failures_in_a_row >= PARK_AFTER_FAILURES;
+            state.phase = if parks {
+                LinkPhase::Parked
+            } else {
+                LinkPhase::Retrying
+            };
+        });
+        parks
+    }
+}
+
+pub(crate) type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The remote backends' outboxes, behind a seam: tests use a fake remote.
+pub(crate) trait RemoteOutboxes: Send + Sync {
+    /// Opens a connection to the backend `consent` names, only while its
+    /// profile points there and pins what the consent pinned.
+    fn open<'a>(
+        &'a self,
+        home: &'a Path,
+        consent: &'a ClientLinkConsentV1,
+    ) -> Boxed<'a, Result<Box<dyn RemoteOutbox>, LinkFailure>>;
+}
+
+/// One connection to a remote backend's outbox.
+pub(crate) trait RemoteOutbox: Send {
+    fn read<'a>(
+        &'a mut self,
+        request: &'a ClientOutboxReadRequestV1,
+    ) -> Boxed<'a, Result<ClientOutboxPageV1, LinkFailure>>;
+
+    /// Reports what became of entries read. The remote keeps the first
+    /// report of each; what it says back changes nothing here.
+    fn settle<'a>(
+        &'a mut self,
+        request: &'a ClientOutboxSettleRequestV1,
+    ) -> Boxed<'a, Result<(), LinkFailure>>;
+}
+
+/// How a link ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LinkEnd {
+    /// Its consent stopped holding, or this backend stopped being the
+    /// authority.
+    Stopped,
+    /// It can't go on until something changes.
+    Parked,
+}
+
+/// A running link, aborted when dropped: links never outlive their keeper.
+struct Running(JoinHandle<LinkEnd>);
+
+impl Running {
+    /// Stops it and waits until it has: nothing it was doing goes on after.
+    async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Keeps one link for each consent that holds, while this backend is the
+/// mutation authority. Each link belongs to one consent: a replaced consent
+/// is a new link. The keeper looks again when the consents change or a link
+/// stops, when it starts, and on a slow sweep; between those it sleeps.
+/// When it looks, a link whose consent no longer holds is stopped at once,
+/// its read in flight with it, and that profile's messages that still wait
+/// to start a Chat agent's turn are taken back; a parked one begins again:
+/// fresh after a consent change, with its failures kept after a sweep. When
+/// the consents can't be read, it changes nothing until it looks again.
+pub(crate) async fn keep(state: Arc<ServiceState>) {
+    // A backend staged to replace another serves before it is the
+    // authority; it links as soon as it is.
+    state.wait_for_mutation_authority().await;
+    let links = Arc::clone(&state.client_links);
+    let mut running: HashMap<(String, String), Running> = HashMap::new();
+    let mut fresh = true;
+    loop {
+        let changed = links.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let authority = state.is_mutation_authority();
+        let holding = if authority {
+            super::try_holding_consents(&state).await
+        } else {
+            Ok(Vec::new())
+        };
+        let Ok(holding) = holding else {
+            fresh = tokio::select! {
+                () = &mut changed => true,
+                () = tokio::time::sleep(links.timing.sweep) => false,
+            };
+            continue;
+        };
+        let wanted: BTreeMap<(String, String), ClientLinkConsentV1> = holding
+            .into_iter()
+            .map(|consent| {
+                (
+                    (consent.profile_id.clone(), consent.consent_id.clone()),
+                    consent,
+                )
+            })
+            .collect();
+        // What became of entries is kept only while a remote may hand them
+        // out again.
+        if let Ok(now_ms) = clock() {
+            let _ = state
+                .store
+                .forget_client_link_deliveries(
+                    now_ms.saturating_sub(CLIENT_LINK_DELIVERY_KEPT_MS_V1),
+                )
+                .await;
+        }
+        for key in running.keys().cloned().collect::<Vec<_>>() {
+            if !wanted.contains_key(&key) {
+                if let Some(link) = running.remove(&key) {
+                    link.stop().await;
+                }
+            } else if running
+                .get_mut(&key)
+                .is_some_and(|link| (&mut link.0).now_or_never().is_some())
+            {
+                running.remove(&key);
+            }
+        }
+        // What a profile without a holding consent still has waiting to
+        // start a turn is taken back, now that no link of it can queue more:
+        // on every pass, the first after a start too, and again soon after a
+        // pass that couldn't. A backend that isn't the authority changes
+        // nothing.
+        let reconciled = !authority || {
+            let profiles: Vec<&str> = wanted.keys().map(|(profile, _)| profile.as_str()).collect();
+            super::withdraw_queued_inputs(&state, &profiles).await
+        };
+        let linked: Vec<String> = wanted
+            .keys()
+            .map(|(profile_id, _)| profile_id.clone())
+            .collect();
+        let stale: Vec<String> = links
+            .states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .filter(|profile_id| !linked.contains(profile_id))
+            .cloned()
+            .collect();
+        for profile_id in stale {
+            links.forget(&profile_id);
+        }
+        for (key, consent) in wanted {
+            if running.contains_key(&key) {
+                continue;
+            }
+            links.begin(&key.0, fresh);
+            running.insert(
+                key,
+                Running(tokio::spawn(link(Arc::clone(&state), consent))),
+            );
+        }
+        let next = if reconciled {
+            links.timing.sweep
+        } else {
+            RECONCILE_AGAIN
+        };
+        fresh = tokio::select! {
+            () = &mut changed => true,
+            () = tokio::time::sleep(next) => false,
+        };
+    }
+}
+
+/// How soon the keeper looks again after it couldn't take back what a
+/// stopped consent left waiting.
+const RECONCILE_AGAIN: Duration = Duration::from_secs(5);
+
+/// Whether `consent`, this same consent, holds now and this backend may act
+/// on it: under the key, for where its profile points and what it pins.
+async fn still_holds(state: &ServiceState, consent: &ClientLinkConsentV1) -> bool {
+    state.is_mutation_authority()
+        && super::holding_consents(state)
+            .await
+            .iter()
+            .any(|held| held.consent_id == consent.consent_id)
+}
+
+/// One link, under one consent: connects, reads from where the last read
+/// ended, and starts over after a failure, waiting longer each time, until
+/// it parks or its consent stops holding.
+async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd {
+    let links = Arc::clone(&state.client_links);
+    let profile_id = consent.profile_id.as_str();
+    let timing = links.timing;
+    let client = match this_client(&state).await {
+        Ok(client) => client,
+        Err(failure) => {
+            links.failed(profile_id, failure);
+            return LinkEnd::Parked;
+        }
+    };
+    let mut retry = timing.first_retry;
+    let mut slot = links.take_slot(profile_id, &consent.consent_id);
+    // The consent's generation as this link begins: a change after it stops
+    // the link, and the keeper begins it again.
+    let gate = links.gate(profile_id);
+    let generation = *gate.read().await;
+    let end = loop {
+        if !still_holds(&state, &consent).await {
+            break LinkEnd::Stopped;
+        }
+        links.update(profile_id, |link| link.phase = LinkPhase::Linking);
+        let failure = match state.remote_outboxes.open(&state.home, &consent).await {
+            Ok(remote) => match serve(
+                &state,
+                &consent,
+                (&gate, generation),
+                &client,
+                &mut slot,
+                remote,
+            )
+            .await
+            {
+                Ok(()) => break LinkEnd::Stopped,
+                Err((failure, proved)) => {
+                    if proved {
+                        retry = timing.first_retry;
+                    }
+                    failure
+                }
+            },
+            Err(failure) => failure,
+        };
+        if links.failed(profile_id, failure) {
+            break LinkEnd::Parked;
+        }
+        tokio::time::sleep(retry).await;
+        retry = (retry * 2).min(timing.longest_retry);
+    };
+    links.put_slot(profile_id, slot);
+    if end == LinkEnd::Stopped {
+        // Its consent changed: the keeper may have a link to begin.
+        links.consents_changed();
+    }
+    end
+}
+
+/// Serves the link on one connection until a read or a report fails, or
+/// the consent stops holding (`Ok`): decides what is held, reports what was
+/// decided, and reads more while it holds few enough. A failure says
+/// whether the connection proved itself first: it held long enough, or a
+/// read waited out half its wait. Only then do the failures in a row, and
+/// the backoff, start over.
+async fn serve(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    generation: (&Gate, u64),
+    client: &ClientOutboxClientV1,
+    slot: &mut Slot,
+    mut remote: Box<dyn RemoteOutbox>,
+) -> Result<(), (LinkFailure, bool)> {
+    let links = &state.client_links;
+    let profile_id = consent.profile_id.as_str();
+    let timing = links.timing;
+    let budgets = links.budgets(profile_id);
+    let connected = Instant::now();
+    let mut proved = false;
+    let mut pace = timing.least_between_reads;
+    loop {
+        if !still_holds(state, consent).await {
+            return Ok(());
+        }
+        let (next, changed) = drain(state, consent, generation, slot, &budgets).await;
+        // What was decided is reported before anything else; what a report
+        // that failed carried is reported on the next connection.
+        while !slot.to_settle.is_empty() {
+            let count = slot.to_settle.len().min(CLIENT_OUTBOX_MAX_SETTLEMENTS_V1);
+            let request = ClientOutboxSettleRequestV1 {
+                schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
+                client_id: client.client_id.clone(),
+                settlements: slot.to_settle[..count].to_vec(),
+            };
+            remote
+                .settle(&request)
+                .await
+                .map_err(|failure| (failure, proved))?;
+            slot.to_settle.drain(..count);
+        }
+        if changed {
+            // The consent changed: the keeper begins the link again.
+            return Ok(());
+        }
+        let now = Instant::now();
+        // It reads no more while it holds enough, or while the profile's
+        // budget is spent: every entry read spends it.
+        let budget = budgets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .profile_ready_at(now);
+        if slot.held.len() >= MAX_HELD || budget > now {
+            let until = next.map_or(budget, |next| next.min(budget));
+            tokio::time::sleep_until(if until > now { until } else { now + RECHECK }).await;
+            continue;
+        }
+        links.update(profile_id, |link| link.phase = LinkPhase::Reading);
+        let after = slot.cursor.as_ref().map_or(0, |cursor| cursor.after);
+        // While something is held, a read waits only until it may go.
+        let wait = next.map_or(timing.read_wait, |at| {
+            at.saturating_duration_since(now)
+                .clamp(timing.least_between_reads, timing.read_wait)
+        });
+        let request = ClientOutboxReadRequestV1 {
+            schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
+            client: client.clone(),
+            after_sequence: after,
+            wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            accepts: vec![CLIENT_OUTBOX_MESSAGE_KIND_V1.into()],
+        };
+        let started = Instant::now();
+        let page = remote
+            .read(&request)
+            .await
+            .and_then(|page| bounded(page, after))
+            .map_err(|failure| (failure, proved))?;
+        let elapsed = started.elapsed();
+        // Only a read that waited out half a full read's wait proves the
+        // connection; a shorter wait, while something is held, doesn't.
+        proved |= elapsed >= timing.read_wait / 2 || connected.elapsed() >= timing.held_long_enough;
+        let waited = elapsed >= wait / 2;
+        let read = page.entries.len();
+        // Every entry a remote hands out spends its profile's budget,
+        // whatever becomes of it: expired, held twice, unreadable, or from
+        // an outbox that started over.
+        {
+            let mut budgets = budgets.lock().unwrap_or_else(PoisonError::into_inner);
+            for _ in 0..read {
+                budgets.spend_profile(now);
+            }
+        }
+        match &slot.cursor {
+            // The remote's outbox started over: what was held from it is
+            // gone, and it is read from its start.
+            Some(cursor) if cursor.epoch != page.epoch => {
+                slot.held.clear();
+                slot.cursor = Some(Cursor {
+                    epoch: page.epoch,
+                    after: 0,
+                });
+            }
+            _ => {
+                take_in(slot, client, &page.epoch, page.entries);
+                slot.cursor = Some(Cursor {
+                    epoch: page.epoch,
+                    after: page.next_sequence,
+                });
+            }
+        }
+        let now_ms = clock().ok();
+        let held = u32::try_from(slot.held.len()).unwrap_or(u32::MAX);
+        links.update(profile_id, |link| {
+            link.last_read_at_ms = now_ms;
+            link.held = held;
+            if proved {
+                link.failures_in_a_row = 0;
+                link.last_failure = None;
+            }
+        });
+        // An answer with nothing in it that came back before half its wait
+        // (another reader of the same client took the remote's hold, or the
+        // remote doesn't wait) slows the link down, up to the read's wait.
+        pace = if read == 0 && !waited {
+            (pace * 2).min(timing.read_wait)
+        } else {
+            timing.least_between_reads
+        };
+        tokio::time::sleep_until(started + pace).await;
+    }
+}
+
+/// Holds the entries of a page, after what is held already, each once. An
+/// entry this computer can't read is held to be reported as not delivered
+/// when its ID can be; one that names another computer is read as one it
+/// can't. An entry with no ID it can report is left: the remote expires it.
+fn take_in(
+    slot: &mut Slot,
+    client: &ClientOutboxClientV1,
+    epoch: &str,
+    entries: Vec<serde_json::Value>,
+) {
+    let read_at_ms = clock().unwrap_or(0);
+    let mut held: HashSet<String> = slot.held.iter().map(|held| held.entry_id.clone()).collect();
+    for value in entries {
+        let next = match ClientOutboxEntryV1::read(&value) {
+            Ok(entry) if entry.client_id == client.client_id => {
+                Held::readable(epoch, entry, read_at_ms)
+            }
+            _ => match value.get("entryId").and_then(serde_json::Value::as_str) {
+                Some(entry_id) if reportable(entry_id) => {
+                    Held::unreadable(epoch, entry_id, read_at_ms)
+                }
+                _ => continue,
+            },
+        };
+        if held.insert(next.entry_id.clone()) {
+            slot.held.push_back(next);
+        }
+    }
+}
+
+/// An entry ID as a remote mints one: 32 lowercase hex digits.
+fn reportable(entry_id: &str) -> bool {
+    entry_id.len() == 32
+        && entry_id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Decides what is held, in order, adding what to report to the slot, and
+/// says when what stays held may go next. An entry for a recipient that
+/// already waits waits behind it, so each recipient's messages keep their
+/// order; past `MAX_HELD_PER_RECIPIENT` for one recipient, the next is
+/// reported as not delivered. An entry the remote no longer hands out, or
+/// held as long as a remote keeps one, is let go.
+async fn drain(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    generation: (&Gate, u64),
+    slot: &mut Slot,
+    budgets: &Mutex<Budgets>,
+) -> (Option<Instant>, bool) {
+    let now = Instant::now();
+    let now_ms = clock().ok();
+    let mut next: Option<Instant> = None;
+    let mut waiting: HashMap<AgentIdV1, Instant> = HashMap::new();
+    let mut held_for: HashMap<AgentIdV1, usize> = HashMap::new();
+    let (mut delivered, mut not_delivered) = (0_u64, 0_u64);
+    let mut kept = VecDeque::with_capacity(slot.held.len());
+    let mut changed = false;
+    for mut held in std::mem::take(&mut slot.held) {
+        if changed {
+            kept.push_back(held);
+            continue;
+        }
+        if now_ms.is_some_and(|now_ms| held.expired(now_ms)) {
+            continue;
+        }
+        let mut decision = decide(
+            state, consent, generation, &mut held, budgets, &waiting, now,
+        )
+        .await;
+        if let Decision::Wait {
+            recipient: Some(recipient),
+            ..
+        } = &decision
+            && held_for.get(recipient).copied().unwrap_or(0) >= MAX_HELD_PER_RECIPIENT
+        {
+            decision = refuse(state, consent, &held).await;
+        }
+        match decision {
+            Decision::Settle(outcome) => {
+                match outcome {
+                    ClientOutboxOutcomeV1::Delivered => delivered += 1,
+                    _ => not_delivered += 1,
+                }
+                slot.to_settle.push(ClientOutboxSettlementV1 {
+                    entry_id: held.entry_id.clone(),
+                    outcome,
+                });
+            }
+            Decision::Wait { recipient, until } => {
+                next = Some(next.map_or(until, |next| next.min(until)));
+                if let Some(recipient) = recipient {
+                    *held_for.entry(recipient.clone()).or_default() += 1;
+                    waiting.entry(recipient).or_insert(until);
+                }
+                kept.push_back(held);
+            }
+            Decision::Stop => {
+                changed = true;
+                kept.push_back(held);
+            }
+        }
+    }
+    slot.held = kept;
+    let held = u32::try_from(slot.held.len()).unwrap_or(u32::MAX);
+    state.client_links.update(&consent.profile_id, |link| {
+        link.delivered = link.delivered.saturating_add(delivered);
+        link.not_delivered = link.not_delivered.saturating_add(not_delivered);
+        link.held = held;
+    });
+    (next, changed)
+}
+
+/// A page as this computer reads one: an epoch shaped as one, no more
+/// entries than a page holds, no larger than a page may be, and a cursor
+/// that moves on past what it returned.
+fn bounded(page: ClientOutboxPageV1, after: u64) -> Result<ClientOutboxPageV1, LinkFailure> {
+    let size = serde_json::to_vec(&page.entries).map_or(usize::MAX, |bytes| bytes.len());
+    let moved_on = if page.entries.is_empty() {
+        page.next_sequence >= after
+    } else {
+        page.next_sequence > after
+    };
+    let epoch = (16..=64).contains(&page.epoch.len())
+        && page
+            .epoch
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    if page.schema_version != CLIENT_OUTBOX_SCHEMA_VERSION_V1
+        || !epoch
+        || page.entries.len() > CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1
+        || size > CLIENT_OUTBOX_MAX_PAGE_BYTES_V1
+        || !moved_on
+    {
+        return Err(LinkFailure::Malformed);
+    }
+    Ok(page)
+}
+
+/// This computer as the remote backends know it, kept once in the store.
+/// Its label names no machine: "this computer" and four hex digits.
+pub(super) async fn this_client(state: &ServiceState) -> Result<ClientOutboxClientV1, LinkFailure> {
+    let client_id = random_id().map_err(|_| LinkFailure::Local)?;
+    let candidate = ClientOutboxClientV1 {
+        label: format!("this computer {}", &client_id[..4]),
+        client_id,
+    };
+    state
+        .store
+        .client_link_client(&candidate)
+        .await
+        .map_err(|_| LinkFailure::Local)
+}
+
+/// The remote backends' outboxes over each profile's SSH, through
+/// `dure-backend-client`.
+pub(crate) struct SshOutboxes;
+
+impl RemoteOutboxes for SshOutboxes {
+    fn open<'a>(
+        &'a self,
+        home: &'a Path,
+        consent: &'a ClientLinkConsentV1,
+    ) -> Boxed<'a, Result<Box<dyn RemoteOutbox>, LinkFailure>> {
+        Box::pin(async move {
+            let config = RuntimeConfig::default();
+            let selected = selected_profile(home, &config, Some(&consent.profile_id))
+                .map_err(|_| LinkFailure::Unreachable)?;
+            // Only where the consent was given for: the host, port and user,
+            // the endpoint dialed there, the backend expected, the key pinned.
+            if !super::pointed(&selected)
+                .is_some_and(|(destination, pin)| consent.holds_for(&destination, &pin))
+            {
+                return Err(LinkFailure::Moved);
+            }
+            let required = required_capabilities(&selected, CLIENT_OUTBOX_CAPABILITY_V1)
+                .map_err(|_| LinkFailure::Unsupported)?;
+            let deadline = Instant::now()
+                + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
+            let connection = PersistentConnection::connect(&selected, &config, deadline)
+                .await
+                .map_err(|_| LinkFailure::Unreachable)?;
+            Ok(Box::new(SshOutbox {
+                selected,
+                required,
+                connection,
+                released: false,
+            }) as Box<dyn RemoteOutbox>)
+        })
+    }
+}
+
+struct SshOutbox {
+    selected: SelectedProfile,
+    required: Vec<&'static str>,
+    connection: PersistentConnection,
+    /// Whether the copies of the SSH materials made to connect are gone.
+    released: bool,
+}
+
+/// How much longer than its wait a read may take to come back.
+const READ_SLACK: Duration = Duration::from_secs(15);
+
+impl SshOutbox {
+    /// One request on the connection and the result its answer carries.
+    async fn exchange(
+        &mut self,
+        operation: &str,
+        body: &impl Serialize,
+        wait: Duration,
+    ) -> Result<serde_json::Value, LinkFailure> {
+        let id = request_id().map_err(|_| LinkFailure::Local)?;
+        let body = serde_json::to_value(body).map_err(|_| LinkFailure::Local)?;
+        let source = serialize_request(&self.selected, &id, operation, &body, &self.required)
+            .map_err(|_| LinkFailure::Local)?;
+        let deadline = Instant::now() + wait + READ_SLACK;
+        let answer = self
+            .connection
+            .exchange(&source, deadline)
+            .await
+            .map_err(|_| LinkFailure::Unreachable)?;
+        if answer.len() > MAX_ANSWER_BYTES {
+            return Err(LinkFailure::Malformed);
+        }
+        let answered =
+            parse_response(&answer, &id, &self.selected, &self.required).map_err(|error| {
+                failure_of(&answer, &id, &self.selected, &self.required, &error.code)
+            })?;
+        if !self.released {
+            // The connection is up: the copies of the key and known hosts
+            // it was started with aren't needed any more.
+            self.connection.release_startup_materials();
+            self.released = true;
+        }
+        Ok(answered.result)
+    }
+}
+
+impl RemoteOutbox for SshOutbox {
+    fn read<'a>(
+        &'a mut self,
+        request: &'a ClientOutboxReadRequestV1,
+    ) -> Boxed<'a, Result<ClientOutboxPageV1, LinkFailure>> {
+        Box::pin(async move {
+            let result = self
+                .exchange(
+                    "client_outbox.read",
+                    request,
+                    Duration::from_millis(request.wait_ms),
+                )
+                .await?;
+            serde_json::from_value(result).map_err(|_| LinkFailure::Malformed)
+        })
+    }
+
+    fn settle<'a>(
+        &'a mut self,
+        request: &'a ClientOutboxSettleRequestV1,
+    ) -> Boxed<'a, Result<(), LinkFailure>> {
+        Box::pin(async move {
+            let result = self
+                .exchange("client_outbox.settle", request, Duration::ZERO)
+                .await?;
+            serde_json::from_value::<SettledV1>(result)
+                .map(|_| ())
+                .map_err(|_| LinkFailure::Malformed)
+        })
+    }
+}
+
+/// What a remote answers a settle with; only what this computer reads of it
+/// is checked, so a newer remote may say more.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettledV1 {
+    #[serde(rename = "schemaVersion")]
+    _schema_version: u16,
+    #[serde(rename = "results")]
+    _results: Vec<ClientOutboxSettleResultV1>,
+}
+
+/// What a failed answer means here, by where the failure came from. A
+/// well-formed refusal the expected backend sent for this read is the
+/// remote's, whatever its code says; anything else is this computer's own
+/// verdict on the answer.
+fn failure_of(
+    answer: &[u8],
+    request_id: &str,
+    selected: &SelectedProfile,
+    required: &[&str],
+    code: &str,
+) -> LinkFailure {
+    let refused = serde_json::from_slice::<WireResponse>(answer).is_ok_and(|frame| {
+        frame.schema_version == 1
+            && frame.api_version == BACKEND_PROTOCOL_API
+            && frame.kind == BACKEND_ERROR_KIND
+            && frame.request_id == request_id
+            && frame.result.is_none()
+            && frame.error.is_some()
+            && validate_wire_backend(&frame.backend, selected, required).is_ok()
+    });
+    if refused {
+        LinkFailure::Refused
+    } else if code == "backend_transport_handshake_mismatch" {
+        LinkFailure::Stale
+    } else {
+        LinkFailure::Malformed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dure_backend_client::ProfileEndpoint;
+    use dure_backend_client::test_support::ssh_selected;
+    use serde_json::json;
+
+    use super::*;
+
+    fn frame(selected: &SelectedProfile, kind: &str, code: &str) -> Vec<u8> {
+        let expected = &selected.profile.expected;
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "apiVersion": BACKEND_PROTOCOL_API,
+            "kind": kind,
+            "requestId": "request-1",
+            "backend": {
+                "id": expected.backend_id,
+                "generation": expected.generation,
+                "protocol": { "major": 1, "minor": 0 },
+                "capabilities": expected.capabilities,
+                "observedAtMs": dure_backend_client::now_ms().unwrap(),
+            },
+            "error": { "code": code, "message": "no" },
+        }))
+        .unwrap()
+    }
+
+    /// A refusal the backend sent is a refusal, even one that borrows this
+    /// computer's own words; only this computer's verdicts are stale or
+    /// malformed.
+    #[test]
+    fn a_failure_is_told_by_where_it_came_from() {
+        let selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let mismatch = "backend_transport_handshake_mismatch";
+        for code in ["backend_busy", "client_outbox_clients_full", mismatch] {
+            let answer = frame(&selected, BACKEND_ERROR_KIND, code);
+            assert_eq!(
+                failure_of(&answer, "request-1", &selected, &[], code),
+                LinkFailure::Refused,
+                "{code}"
+            );
+        }
+        let elsewhere = frame(&selected, BACKEND_ERROR_KIND, "backend_busy");
+        assert_eq!(
+            failure_of(&elsewhere, "request-2", &selected, &[], mismatch),
+            LinkFailure::Stale
+        );
+        assert_eq!(
+            failure_of(b"not json", "request-1", &selected, &[], mismatch),
+            LinkFailure::Stale
+        );
+        assert_eq!(
+            failure_of(
+                b"not json",
+                "request-1",
+                &selected,
+                &[],
+                "backend_transport_malformed_response"
+            ),
+            LinkFailure::Malformed
+        );
+    }
+
+    #[test]
+    fn a_page_is_read_only_within_its_bounds() {
+        let page = |epoch: &str, entries: usize, next_sequence| ClientOutboxPageV1 {
+            schema_version: 1,
+            epoch: epoch.into(),
+            entries: vec![json!({ "entryId": "x" }); entries],
+            next_sequence,
+            more: false,
+        };
+        let epoch = "e".repeat(32);
+        assert!(bounded(page(&epoch, 1, 4), 3).is_ok());
+        assert!(bounded(page(&epoch, 0, 3), 3).is_ok());
+        for (bad, after) in [
+            (page(&epoch, 1, 3), 3),
+            (page(&epoch, 0, 2), 3),
+            (page(&epoch, CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1 + 1, 20), 0),
+            (page("EPOCH-not-hex-xx", 0, 0), 0),
+            (page("abc", 0, 0), 0),
+        ] {
+            assert_eq!(bounded(bad, after), Err(LinkFailure::Malformed));
+        }
+    }
+}

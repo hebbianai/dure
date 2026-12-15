@@ -161,6 +161,32 @@ async fn settle_on(
     Ok(goal)
 }
 
+/// The most of a tool's name a goal's detail keeps: past any provider's own
+/// limit, so it clips only a malformed name.
+const STOP_TOOL_NAME_CHARS: usize = 128;
+
+/// How the failed or canceled timeline row with `state` stops a goal: a
+/// cancellation pauses it, anything else fails it. The detail names the
+/// row's state and, for a tool, the tool as its row names it, so a reader
+/// can tell which tool stopped the goal before resuming it.
+fn stopped_by(state: &str, tool: Option<&str>) -> (AgentGoalStatusV1, String) {
+    let status = if matches!(state, "turn_canceled" | "canceled") {
+        AgentGoalStatusV1::Paused
+    } else {
+        AgentGoalStatusV1::Failed
+    };
+    let detail = match tool {
+        Some(name) => {
+            let mut chars = name.chars();
+            let kept: String = chars.by_ref().take(STOP_TOOL_NAME_CHARS).collect();
+            let clipped = if chars.next().is_some() { "…" } else { "" };
+            format!("tool_{state}: {kept}{clipped}")
+        }
+        None => state.to_owned(),
+    };
+    (status, detail)
+}
+
 async fn prepare_on(
     connection: &mut SqliteConnection,
     request: &AgentGoalTurnRequestV1,
@@ -200,9 +226,9 @@ async fn prepare_on(
     // A later ready/success event cannot hide a failure that has not been
     // followed by an explicit goal resume or an accepted recovery of that
     // exact failed input. This also covers a missed broadcast.
-    let failure = sqlx::query_scalar::<_, String>("SELECT CASE json_extract(body_json, '$.type') \
-        WHEN 'tool' THEN 'tool_' || json_extract(body_json, '$.state') \
-        ELSE json_extract(body_json, '$.state') END FROM agent_timeline_rows AS failure \
+    let failure = sqlx::query_as::<_, (String, Option<String>)>("SELECT json_extract(body_json, '$.state'), \
+        CASE json_extract(body_json, '$.type') WHEN 'tool' THEN json_extract(body_json, '$.name') END \
+        FROM agent_timeline_rows AS failure \
         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
         AND ((json_extract(body_json, '$.type') = 'lifecycle' \
         AND json_extract(body_json, '$.state') IN ('turn_failed', 'turn_canceled', 'session_failed', 'session_exited')) \
@@ -219,17 +245,13 @@ async fn prepare_on(
         .bind(binding.interaction_session_id.as_str()).bind(binding.timeline_epoch.as_str())
         .bind(goal.activation_cursor.sequence).fetch_optional(&mut *connection).await
         .map_err(|error| map_sqlx("read_goal_terminal_boundary", error))?;
-    if let Some(reason) = failure {
-        let status = if matches!(reason.as_str(), "turn_canceled" | "tool_canceled") {
-            AgentGoalStatusV1::Paused
-        } else {
-            AgentGoalStatusV1::Failed
-        };
+    if let Some((state, tool)) = failure {
+        let (status, detail) = stopped_by(&state, tool.as_deref());
         settle_on(
             connection,
             goal,
             status,
-            &reason,
+            &detail,
             request.intent.requested_at_ms,
         )
         .await?;

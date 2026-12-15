@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SshHostConfig } from "@/types";
 
@@ -7,6 +8,7 @@ const backend = vi.hoisted(() => ({
 	trustedKeys: vi.fn(async (_opts: unknown): Promise<unknown> => ({ state: "trusted", keys: [] })),
 	given: vi.fn(async (_opts: unknown, _fingerprint: string): Promise<unknown> => ({ state: "known" })),
 	forget: vi.fn(async (_hostId: string, _removed: boolean) => 1),
+	answer: vi.fn(async (_question: unknown, _fingerprint: string, _accept: boolean): Promise<unknown> => ({ outcome: "declined" })),
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
@@ -15,11 +17,12 @@ vi.mock("@/lib/ipc", async (original) => ({
 	sshHostTrustedKeys: backend.trustedKeys,
 	sshHostKeyGiven: backend.given,
 	sshHostKeysForget: backend.forget,
+	sshHostKeyAnswer: backend.answer,
 }));
 
-const { sshHostKeyCheckOf, sshHostTrustedKeysOf, takeBackSshHostKeys } = await import(
-	"./sshHostTrust"
-);
+const { answerSshHostKeyAsk, askOnSshKeyCard, sshHostKeyCheckOf, sshHostTrustedKeysOf, takeBackSshHostKeys } =
+	await import("./sshHostTrust");
+const { forgetSshKeyCardState, useSshKeyCardInFront } = await import("./sshKeyCardState");
 
 const host: SshHostConfig = {
 	id: "host-vm1",
@@ -64,10 +67,12 @@ describe("questions about a Host's key", () => {
 	it("go where the Host's connections go, with nothing it logs in with", async () => {
 		await sshHostKeyCheckOf({ ...host, keyPath: "~/.ssh/id_vm" });
 		await sshHostTrustedKeysOf(host);
+		await answerSshHostKeyAsk(host, `SHA256:${"k".repeat(43)}`, false);
 
-		for (const ask of [backend.keyCheck, backend.trustedKeys]) {
+		for (const ask of [backend.keyCheck, backend.trustedKeys, backend.answer]) {
 			const [question] = ask.mock.calls[0];
-			// The app refuses any other field.
+			// The app refuses any other field. The Host's ID names the card
+			// that asks about an unknown key.
 			expect(question).toEqual({
 				host: "vm.example.test",
 				port: 2222,
@@ -75,8 +80,10 @@ describe("questions about a Host's key", () => {
 				auth: "password",
 				sshConfigAlias: "vm",
 				knownHostsName: "vm-trust",
+				hostId: "host-vm1",
 			});
 		}
+		expect(backend.answer).toHaveBeenCalledWith(expect.anything(), `SHA256:${"k".repeat(43)}`, false);
 		expect(backend.supports).toHaveBeenCalledWith("ssh.host-trust-v1");
 	});
 
@@ -128,5 +135,39 @@ describe("questions about a Host's key", () => {
 				advice: "Dure could not check this Host's key, so nothing was trusted.",
 			},
 		});
+	});
+});
+
+describe("asking about a refused Host's key on a card", () => {
+	beforeEach(() => {
+		backend.supports.mockImplementation(async () => true);
+		forgetSshKeyCardState();
+	});
+
+	it("checks the key, and brings the card that waits for it to the front", async () => {
+		const { renderHook } = await import("@testing-library/react");
+		const front = renderHook(() => useSshKeyCardInFront());
+		const shown = { state: "unknown", fingerprint: `SHA256:${"u".repeat(43)}`, keyType: "ssh-ed25519", advice: "a" };
+		backend.keyCheck.mockResolvedValueOnce({ ...shown, ask: { state: "declined", since: "2026-12-15T04:00:00Z" } });
+		await expect(askOnSshKeyCard(host)).resolves.toBe("declined");
+		backend.keyCheck.mockResolvedValueOnce(shown);
+		await expect(askOnSshKeyCard(host)).resolves.toBe("otherwise");
+		front.rerender();
+		expect(front.result.current).toBeUndefined();
+		backend.keyCheck.mockResolvedValueOnce({ ...shown, ask: { state: "waiting", since: "2026-12-15T04:00:00Z" } });
+		await expect(askOnSshKeyCard(host)).resolves.toBe("waiting");
+		front.rerender();
+		expect(front.result.current).toEqual({ hostId: "host-vm1", fingerprint: shown.fingerprint });
+		// Nothing logs in: the check carries no password or secret.
+		expect(JSON.stringify(backend.keyCheck.mock.lastCall)).not.toMatch(/legacy-password|secret-not-for-a-key-check/);
+		for (const [check, offer] of [
+			[{ state: "known", fingerprint: shown.fingerprint, keyType: "ssh-ed25519" }, "trusted"],
+			[{ state: "changed", fingerprint: shown.fingerprint, keyType: "ssh-ed25519", advice: "c" }, "otherwise"],
+			[{ state: "unchecked", advice: "u", detail: null }, "unread"],
+		] as const) {
+			backend.keyCheck.mockResolvedValueOnce(check);
+			await expect(askOnSshKeyCard(host)).resolves.toBe(offer);
+		}
+		forgetSshKeyCardState();
 	});
 });

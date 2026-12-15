@@ -28,6 +28,8 @@ import {
 	type RecoveryScenario,
 } from "./homeFixture";
 import { applyQaLanguage } from "./language";
+import { applyQaStore } from "./store";
+import { watchTextSize } from "../src/textSize";
 
 // `?ended=none|few|many` picks how many agents ended, `&idle=none|few|many`
 // how many rest for over an hour (many is the founder's catchtype case) and
@@ -41,13 +43,19 @@ import { applyQaLanguage } from "./language";
 // screen attached, which keeps no row's state, and `&agents=<n>` keeps the
 // first n rows. `&update=one|two|many` has one, two or three paired computers
 // serve newer phone features than this version shows (a close puts the line
-// away in this browser until `&feature=<n>` names a newer one).
+// away in this browser until `&feature=<n>` names a newer one). The line
+// waits for `&store=<version>` to list a later phone than this one (`store.ts`).
+// `&unreadable=one|two|many` adds one, two or three paired computers whose
+// lists this version can't read, and `&unreadable=only` makes the served one
+// such a computer, so nothing is listed.
 // `&finished=founder` is the founder's Has a result case (#1958);
 // `&swipe=<px>` holds the first result card that far into a swipe,
 // `&dismiss=all` closes every card with its close button, and `&demo` plays
 // a swipe back, a swipe out and a close for a recording.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
+await applyQaStore(query);
+watchTextSize();
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
 const served = asServed(
@@ -77,10 +85,21 @@ const listing: CensusModel = ahead
 				.map((hub) => ({ ...hub, newerPhoneFeature: feature })),
 		}
 	: served;
+const unreadable = query.get("unreadable");
+const outdated =
+	unreadable === "only"
+		? listing.hubs.map(({ hubId, hubLabel }) => ({ hubId, hubLabel }))
+		: [
+				{ hubId: "studio-old", hubLabel: "Studio Mac mini" },
+				{ hubId: "build-old", hubLabel: "build-server-seoul-02.internal" },
+				{ hubId: "qa-old", hubLabel: "QA Mac" },
+			].slice(0, ({ one: 1, two: 2, many: 3 } as Record<string, number>)[unreadable ?? ""] ?? 0);
 const group = listing.layout.desktop_order[0];
 const opened = query.get("open");
 let model: CensusModel = {
 	...listing,
+	...(unreadable === "only" && { census: [], hubs: [] }),
+	unread: { awaiting: [], outdated },
 	// As a phone that has just read this listing once.
 	rests: nextHomeRests(new Map(), listing, Date.now()),
 	foldsOpen:

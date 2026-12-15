@@ -12,7 +12,6 @@ import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
-import type { PhoneUpdateWire } from "./phoneUpdate";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -83,7 +82,7 @@ export interface HubOfferPreview {
 }
 
 /** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */
-export interface HubProbe extends PhoneUpdateWire {
+export interface HubProbe {
   /** `HubRow.id`와 같은 값(인증서 지문). 방금 저장된 줄을 목록에서 찾는 열쇠다. */
   id: string;
   box_label: string;
@@ -113,6 +112,8 @@ export interface HubProbe extends PhoneUpdateWire {
   list_error?: CommandError;
   /** 대답하지 못한 상자. 목록에서 빼면 없는 상자로 읽힌다. */
   unreachable: string[];
+  /** The newest phone feature this computer serves, sent only while this phone shows less (`phoneUpdate.ts`). */
+  newer_phone_feature?: number;
 }
 
 export interface LaunchOfferTarget {
@@ -683,16 +684,15 @@ export interface SshHostAdded {
   listing: ServerListing;
 }
 
-interface LimitationReport {
-  kind: string;
-  message: string;
-}
+/** Rust `InstallSource`: where this copy of Dure came from (`appStore.ts`). */
+export type InstallSource = "app_store" | "testflight" | "unknown";
 
 export interface RuntimeInfo {
   protocol_major: number;
   protocol_minor: number;
   withheld_over_relay: string[];
-  limitations: LimitationReport[];
+  limitations: { kind: string; message: string }[];
+  install_source: InstallSource;
 }
 
 export interface AttachedSession {

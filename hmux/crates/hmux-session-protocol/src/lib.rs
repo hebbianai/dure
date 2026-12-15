@@ -32,6 +32,7 @@ pub mod browser_recording;
 pub mod browser_resource;
 pub mod browser_tracing;
 pub mod browser_workspace;
+mod capability_limits;
 pub mod discovery;
 pub mod exit;
 pub mod provider_exit_diagnostic;
@@ -49,6 +50,7 @@ mod terminal_frames;
 mod validation;
 mod wire_frame;
 
+pub use capability_limits::{MAX_ACCEPTED_CAPABILITIES_V1, MAX_ADVERTISED_CAPABILITIES_V1};
 pub use frame_codec::{DecodedFrame, FrameCodec, FrameCodecError};
 pub use handshake::{AttachMode, AuthorizationPosture, Hello, HelloAck, LifecycleState};
 pub use session_identity::{
@@ -59,18 +61,18 @@ pub use terminal_default_colors::{InvalidRgbColor, TerminalDefaultColors};
 pub use terminal_frames::{
     AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES, AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES,
     AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES, AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
-    AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing, AgentApprovalRequest,
-    AgentIdentityProjection, AgentIdentitySource, AgentInputReason, AgentProvider,
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate, AgentStateReport,
-    AgentStateReportCausality, AgentStateReportObservationFence, AgentStateReportOutcome,
-    AgentStateReportReceipt, AgentTurnFailure, ControlReceipt, ControlReceiptState, ControlRelease,
-    ControlRequest, Detach, ErrorCode, ErrorFrame, ExecutionLocation, ExecutionLocationProjection,
-    ExecutionLocationSource, Exit, HeldAgentPromptsProjection, HeldDraftProjection,
-    HeldMessageSender, HeldMessages, Input, InputReceipt, InputReceiptState,
-    MAX_HELD_DRAFT_PREVIEW_CHARS, MAX_HELD_MESSAGE_SENDER_BYTES, MAX_HELD_MESSAGE_SENDERS,
-    ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest, ManagedProviderStop,
-    ManagedProviderStopConversationFence, ManagedProviderStopQuiescenceFence,
+    AgentApprovalAlways, AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogAlways,
+    AgentApprovalDialogDrawing, AgentApprovalRequest, AgentIdentityProjection, AgentIdentitySource,
+    AgentInputReason, AgentProvider, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate,
+    AgentStateReport, AgentStateReportCausality, AgentStateReportObservationFence,
+    AgentStateReportOutcome, AgentStateReportReceipt, AgentTurnFailure, ControlReceipt,
+    ControlReceiptState, ControlRelease, ControlRequest, Detach, ErrorCode, ErrorFrame,
+    ExecutionLocation, ExecutionLocationProjection, ExecutionLocationSource, Exit,
+    HeldAgentPromptsProjection, HeldDraftProjection, HeldMessageSender, HeldMessages, Input,
+    InputReceipt, InputReceiptState, MAX_HELD_DRAFT_PREVIEW_CHARS, MAX_HELD_MESSAGE_SENDER_BYTES,
+    MAX_HELD_MESSAGE_SENDERS, ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest,
+    ManagedProviderStop, ManagedProviderStopConversationFence, ManagedProviderStopQuiescenceFence,
     ManagedProviderStopReceipt, ManagedProviderStopReceiptState, OperationReceiptReason,
     OutputDelta, ProcessLoadProjection, ProviderConversationIdentityProjection,
     ProviderConversationIdentityReport, ProviderConversationIdentitySource, RecoveredPresentation,
@@ -277,6 +279,13 @@ pub const AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY: &str =
 /// approval elsewhere. Reporters omit it for Hosts that do not select it.
 pub const AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY: &str =
     "agent_state_report_approval_request_v1";
+/// Lets a reporter carry an approval request that is asked in its dialog
+/// alone (`AgentApprovalDialog::terminal_only`), such as Claude Code's plan
+/// review. The Host follows that dialog and projects the approval without the
+/// request. Reporters send such an approval without its request to Hosts that
+/// do not select it.
+pub const AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY: &str =
+    "agent_state_report_terminal_only_request_v1";
 /// Lets a reporter carry what a provider asks the person with a question of
 /// its own: each question, its header and the options it offers. The Host
 /// projects it beside `input_required` while the program shows that question.

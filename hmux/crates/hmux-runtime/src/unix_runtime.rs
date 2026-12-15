@@ -185,9 +185,10 @@ use runtime_diagnostics::{
 use serde::{Deserialize, Serialize};
 use server::{
     AttachReply, ClientTransport, FIRST_OUTBOUND_FRAME_ID, ProviderProcessControl,
-    ProviderTermination, attach_reply, cleanup_unproven_provider_child,
-    expected_provider_identity_program, process_proof, provider_exit_status, resolve_command,
-    run_subscriber_outbound, send_body, wait_for_provider, write_error, write_error_before,
+    ProviderStopSender, ProviderTermination, ProviderWake, attach_reply,
+    cleanup_unproven_provider_child, expected_provider_identity_program, process_proof,
+    provider_exit_status, provider_stop_channel, resolve_command, run_subscriber_outbound,
+    send_body, wait_for_provider, write_error, write_error_before,
 };
 #[cfg(feature = "terminal-state-stream")]
 use server::{prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery};
@@ -316,6 +317,7 @@ const HOST_CAPABILITIES: &[&str] = &[
     hmux_host::local_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY,
+    hmux_host::local_protocol::AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
@@ -404,6 +406,24 @@ fn managed_host_capabilities() -> Vec<String> {
         ]
         .map(str::to_string),
     );
+    capabilities
+}
+
+/// Everything a Host of `session_class` lists in its discovery manifest.
+fn host_capabilities(session_class: SessionClass) -> Vec<String> {
+    let mut capabilities = advertised_base_capabilities();
+    match session_class {
+        SessionClass::Standalone => capabilities.extend(
+            [
+                STANDALONE_TERMINATION_CAPABILITY,
+                SESSION_RETIREMENT_CAPABILITY,
+                SESSION_RETIREMENT_ADMIN_CAPABILITY,
+                UNPRESENTED_CREATION_ABANDON_CAPABILITY,
+            ]
+            .map(str::to_string),
+        ),
+        SessionClass::Managed => capabilities.extend(managed_host_capabilities()),
+    }
     capabilities
 }
 
@@ -2178,16 +2198,8 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         host_instance_id: host_instance_id.clone(),
         terminal_epoch: terminal_epoch.clone(),
     };
-    let mut capabilities = advertised_base_capabilities();
-    if packet.session_class == SessionClass::Standalone {
-        capabilities.push(STANDALONE_TERMINATION_CAPABILITY.to_string());
-        capabilities.push(SESSION_RETIREMENT_CAPABILITY.to_string());
-        capabilities.push(SESSION_RETIREMENT_ADMIN_CAPABILITY.to_string());
-        capabilities.push(UNPRESENTED_CREATION_ABANDON_CAPABILITY.to_string());
-    } else {
-        capabilities.extend(managed_host_capabilities());
-    }
-    let capabilities = managed_create_failure::effective_host_capabilities(capabilities);
+    let capabilities =
+        managed_create_failure::effective_host_capabilities(host_capabilities(packet.session_class));
     let common = ManifestCommon {
         schema_version: 1,
         host_build_version: HOST_BUILD_ID.to_string(),
@@ -2352,6 +2364,9 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     command.env(HMUX_HOST_INSTANCE_ID_ENV, &host_instance_id);
     command.env(HMUX_TERMINAL_EPOCH_ENV, &terminal_epoch);
     provider_exit_diagnostic::offer(exit_diagnostic_file.as_ref(), &mut command);
+    // Made before the provider, so failing to make it leaves no provider to
+    // clean up. Its pipe is close-on-exec, so the provider does not keep it.
+    let pty_input_serial = pty_io::InputSerial::new()?;
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
     if let Some(gate) = provider_gate.as_mut() {
@@ -2521,7 +2536,8 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         session_host.observe_direct_agent_launch(&fence)?;
     }
 
-    let (termination_tx, termination_rx) = mpsc::sync_channel(1);
+    let provider_wake = Arc::new(ProviderWake::default());
+    let (termination_tx, termination_rx) = provider_stop_channel(&provider_wake);
     let resources = HostResourceBudget::new(HostResourceLimits {
         max_pending_connections: HOST_MAX_PENDING_CONNECTIONS,
         max_active_connections: HOST_MAX_ACTIVE_CONNECTIONS,
@@ -2544,7 +2560,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         pty_fd,
         pty_io: Mutex::new(pty_io::PtyIo::new(reader, writer)),
         terminal_mutation_stopped: AtomicBool::new(false),
-        pty_input_serial: Mutex::new(()),
+        pty_input_serial,
         controller_submit: Mutex::new(controller_input::SubmitScanner::default()),
         pty_master: Mutex::new(master),
         controller: Mutex::new(None),
@@ -2648,6 +2664,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         &state.termination_transition,
         &state.provider_exit_observed,
         &state.pty_master,
+        &provider_wake,
     );
     let completion = wait_for_provider(
         &mut child,
@@ -2999,7 +3016,7 @@ struct ServerState {
     /// The terminal model failed an output mutation in this provider epoch:
     /// later PTY output is drained without it.
     terminal_mutation_stopped: AtomicBool,
-    pty_input_serial: Mutex<()>,
+    pty_input_serial: pty_io::InputSerial,
     /// Tracks accepted controller input for submit keystrokes: only a submit
     /// asserts working(ControllerInput). A typed-but-unsubmitted draft used to
     /// pin activity=working with no TTL and no demotion path (the same-seq
@@ -3032,7 +3049,7 @@ struct ServerState {
     provider_pid: u32,
     provider_start_time: Option<u64>,
     provider_program: PathBuf,
-    termination_tx: mpsc::SyncSender<ProviderTermination>,
+    termination_tx: ProviderStopSender,
     termination_transition: Mutex<()>,
     termination_barrier: Mutex<()>,
     termination_barrier_complete: AtomicBool,
@@ -3262,7 +3279,8 @@ impl ServerState {
         // or conversation-fenced stop can cancel that input at its next step.
         let input = if expected_quiescence.is_some() {
             Some(
-                pty_io::try_lock_input(&self.pty_input_serial)
+                self.pty_input_serial
+                    .try_lock()
                     .ok_or(OperationReceiptReason::AgentRuntimeChanged)?,
             )
         } else {
@@ -3978,7 +3996,7 @@ impl ServerState {
         // The main loop receives termination before this barrier. A
         // nonblocking PTY write observes the state transition and releases
         // promptly even when the provider stopped reading.
-        let _input = self.pty_input_serial.lock();
+        let _input = self.pty_input_serial.lock("termination barrier");
         let _writer = self.pty_io.lock();
         let _master = self.pty_master.lock();
         let _host = self.host.lock();
@@ -6208,6 +6226,22 @@ mod tests {
         OutputDelta, WireFrame,
     };
     use subscriber_delivery::{FrameQueue, OutboundRecord};
+
+    /// The check `publish_starting` makes when a Host creates a session, made
+    /// here without starting one: a session lists only what the oldest reader
+    /// in use accepts (CONTRIBUTING.md, "Hmux capabilities").
+    #[test]
+    fn every_unix_host_lists_no_more_than_older_readers_accept() {
+        for session_class in [SessionClass::Standalone, SessionClass::Managed] {
+            let listed = host_capabilities(session_class).len();
+            assert!(
+                listed <= hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1,
+                "a {session_class:?} Host lists {listed} capabilities and older readers accept \
+                 {}: retire one, or raise the advertised limit in its staged order",
+                hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1,
+            );
+        }
+    }
 
     #[cfg(feature = "terminal-state-stream")]
     #[test]

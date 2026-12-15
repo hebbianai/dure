@@ -17,6 +17,7 @@ fn launch(fixture: &Fixture, identity: &str) -> crate::hmux::ManagedCreateLaunch
     crate::hmux::ManagedCreateLaunch {
         replace_current: false,
         account_moved: false,
+        launch_features: Default::default(),
         idempotency_key: format!("create-{identity}"),
         session_id: format!("session-{identity}"),
         workspace_id: "managed-checkout-workspace".into(),

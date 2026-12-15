@@ -312,6 +312,11 @@ fn hook_state(
 fn permission_request(object: &Map<String, Value>) -> HookState {
     let prompt = match claude_permission_prompt(object, AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES) {
         ClaudePermissionPrompt::Question(request) => return HookState::AwaitingAnswer(request),
+        // Named by its dialog, so the Host tells it from its notice of
+        // another approval that waits.
+        ClaudePermissionPrompt::Plan(request) => {
+            return HookState::AwaitingApproval(Some(request));
+        }
         ClaudePermissionPrompt::Approval(prompt) => prompt,
     };
     HookState::AwaitingApproval(
@@ -323,6 +328,7 @@ fn permission_request(object: &Map<String, Value>) -> HookState {
                 whole: prompt.whole,
                 dialog: prompt.dialog,
                 dialog_name: None,
+                always: None,
             })
             .filter(AgentApprovalRequest::is_valid),
     )

@@ -14,6 +14,7 @@ import type { HubLayout, HubProbeSession } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "./censusView";
 import { nextHomeRests } from "./homeProjection";
+import { readAppStore } from "./appStore";
 import { t } from "./i18n";
 
 const NOW = 1_700_000_000_000;
@@ -790,17 +791,17 @@ describe("empty home", () => {
       renderHomeScreen(model(overrides), noActions).querySelector(".home__empty");
     const title = (block: Element | null) => block?.querySelector(".home__empty-title")?.textContent;
 
-    const alone = waiting({ awaiting: ["studio"] });
+    const alone = waiting({ unread: { awaiting: ["studio"], outdated: [] } });
     expect(title(alone)).toBe(t("home.awaiting.one", { computer: "studio" }));
     expect(alone?.querySelector(".dure-loader")).not.toBeNull();
     expect(alone?.querySelector(".home__empty-body")?.textContent).toBe(t("home.awaiting.body"));
 
-    const beside = waiting({ ...CONNECTED, awaiting: ["studio"] });
+    const beside = waiting({ ...CONNECTED, unread: { awaiting: ["studio"], outdated: [] } });
     expect(title(beside)).toBe(t("home.awaiting.one", { computer: "studio" }));
     expect(beside?.textContent).toContain(t("{hub}에 연결됨.", { hub: "mac-studio.local" }));
     expect(beside?.textContent).toContain(t("+를 눌러 에이전트를 시작하세요."));
 
-    expect(title(waiting({ awaiting: ["studio", "lab"] }))).toBe(
+    expect(title(waiting({ unread: { awaiting: ["studio", "lab"], outdated: [] } }))).toBe(
       t("home.awaiting.many", { count: 2 }),
     );
   });
@@ -812,7 +813,7 @@ describe("empty home", () => {
       filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, status: ["working" as const] },
     };
     const text = (overrides: Partial<CensusModel>) =>
-      renderHomeScreen(model({ viewOptions, awaiting: ["studio"], ...overrides }), noActions)
+      renderHomeScreen(model({ viewOptions, unread: { awaiting: ["studio"], outdated: [] }, ...overrides }), noActions)
         .querySelector(".home__empty")?.textContent;
 
     expect(text({})).toContain(t("home.awaiting.one", { computer: "studio" }));
@@ -931,8 +932,22 @@ describe("phone update line", () => {
     ),
   };
 
-  beforeEach(() => localStorage.clear());
+  /** The store lists `version`, as the phone last read it. */
+  const storeLists = (version: string) =>
+    readAppStore({ fetch: async () => Response.json({ results: [{ version }] }) });
+
+  beforeEach(async () => {
+    localStorage.clear();
+    await storeLists("99.0");
+  });
   afterEach(() => localStorage.clear());
+
+  it("holds the line until the store lists a newer phone than this one", async () => {
+    localStorage.clear();
+    expect(renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update")).toBeNull();
+    await storeLists("0.0.1");
+    expect(renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update")).toBeNull();
+  });
 
   it("names the computer that has features this version can't show, on every tab", () => {
     for (const desktop of ["Workspace", "Onchain"]) {
@@ -978,12 +993,67 @@ describe("phone update line", () => {
     screen.querySelector<HTMLButtonElement>(".phone-update__close")?.click();
 
     expect(opened).toEqual(["https://apps.apple.com/app/id6813029287"]);
-    expect(dismissed).toEqual([{ computers: [{ hubId: "h1", computer: "Studio", feature: 2 }] }]);
+    expect(dismissed).toEqual([{ kind: "features", computers: [{ hubId: "h1", computer: "Studio", feature: 2 }] }]);
     expect(screen.querySelector(".phone-update__close")?.getAttribute("aria-label")).toBe(t("common.close"));
   });
 
   it("offers neither button without the actions behind them", () => {
     const line = renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update");
     expect(line?.querySelector("button")).toBeNull();
+  });
+
+  /**
+   * With nothing listed, Home says the sessions appear once the phone is
+   * updated. It offers "+" only beside a computer an agent could show from.
+   */
+  it("offers + on the empty screen only beside a computer this version reads", () => {
+    const empty = (hubs: CensusModel["hubs"]) =>
+      renderHomeScreen(
+        model({ census: [], hubs, unread: { awaiting: [], outdated: [{ hubId: "h3", hubLabel: "Mini" }] } }),
+        noActions,
+      ).querySelector(".home__empty-body")?.textContent;
+    const start = t("+를 눌러 에이전트를 시작하세요.");
+
+    expect(empty([])).toBe(t("home.phoneUpdate.empty"));
+    expect(empty([{ hubId: "h3", hubLabel: "Mini", reachable: false, sessions: [] }])).not.toContain(start);
+    const beside = empty([{ hubId: "h1", hubLabel: "Studio", reachable: true, sessions: [] }]);
+    expect(beside).toContain(t("home.phoneUpdate.empty"));
+    expect(beside).toContain(start);
+  });
+
+  /**
+   * Nothing of a computer whose list this version can't read shows, so the
+   * line says why instead, on every tab and before the store lists a newer
+   * phone, without a close. Update waits for the store, as everywhere.
+   */
+  it("says which computers' sessions this version can't show, and stays", async () => {
+    localStorage.clear();
+    await storeLists("0.0.1");
+    const opened: string[] = [];
+    const unread = { awaiting: [], outdated: [{ hubId: "h3", hubLabel: "Mini" }] };
+    const draw = (desktop: string) =>
+      renderHomeScreen(model({ ...TWO_TABS, desktop, unread }), {
+        ...noActions,
+        openLink: (url) => opened.push(url),
+        dismissPhoneUpdate: () => {
+          throw new Error("this line stays");
+        },
+      });
+    const words = (screen: HTMLElement) =>
+      [...screen.querySelectorAll(".phone-update")].map((line) => line.querySelector(".phone-update__words")?.textContent);
+    for (const desktop of ["Workspace", "Onchain"]) {
+      const screen = draw(desktop);
+      expect(words(screen)).toEqual([t("home.phoneUpdate.unreadable.one", { computer: "Mini" })]);
+      expect(screen.querySelector(".phone-update__close")).toBeNull();
+    }
+
+    localStorage.clear();
+    await storeLists("99.0");
+    const screen = draw("Workspace");
+    expect(words(screen)).toEqual([
+      `${t("home.phoneUpdate.unreadable.one", { computer: "Mini" })} ${t("home.phoneUpdate.update")}`,
+    ]);
+    screen.querySelector<HTMLButtonElement>(".phone-update__update")?.click();
+    expect(opened).toEqual(["https://apps.apple.com/app/id6813029287"]);
   });
 });

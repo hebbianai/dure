@@ -1,7 +1,7 @@
 import type { HubSessions } from "./allSessions";
 import { type RememberedListing, type ServerReport, rememberListings } from "./census";
 import { describeError, errorCode } from "./commandError";
-import { hubListing } from "./hubs";
+import { hubListing, lastHubFailure } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubProbe, type HubRow, ipc } from "./ipc";
 import type { Notice } from "./toast";
@@ -22,22 +22,22 @@ interface CensusState {
 /**
  * One kind of read, one pass at a time.
  *
- * A request joins the running pass when it began in the current epoch. One
- * from a later epoch is answered by a single pass queued behind it, which
- * every such request shares. The promise settles once nothing is running or
- * queued.
+ * A request joins the running pass when it began in the current epoch, unless
+ * it needs a pass that starts `after` the request. Any other is answered by a
+ * single pass queued behind the running one, which every such request shares.
+ * The promise settles once nothing is running or queued.
  */
 function createFlight(options: {
   epoch: () => number;
   live: () => boolean;
   run: () => Promise<void>;
-}): { request: () => Promise<void>; busy: () => boolean } {
+}): { request: (after?: boolean) => Promise<void>; busy: () => boolean } {
   let done: Promise<void> | undefined;
   let runningEpoch = 0;
   let queued = false;
-  function request(): Promise<void> {
+  function request(after = false): Promise<void> {
     if (done) {
-      if (runningEpoch !== options.epoch()) queued = true;
+      if (after || runningEpoch !== options.epoch()) queued = true;
       return done;
     }
     queued = true;
@@ -67,6 +67,18 @@ interface HubAsk {
   revoked?: Promise<void>;
 }
 
+/**
+ * Whether a Hub's answer hands boxes back to the phone's own census: the Hub
+ * was answering, and now fails or no longer lists sessions on a box it did.
+ * Those boxes are no longer left to it (`census::HubCoverage`).
+ */
+function handsBack(before: HubSessions | undefined, probe: HubProbe | undefined): boolean {
+  if (before?.reachable !== true) return false;
+  if (!probe) return true;
+  const listed = new Set(probe.sessions.filter((row) => !row.agent_chat).map((row) => row.box_id));
+  return before.sessions.some((row) => !row.agent_chat && !listed.has(row.box_id));
+}
+
 /** A read joins a Hub's ask begun this recently instead of asking again. */
 const JOIN_MS = 1_000;
 
@@ -81,7 +93,9 @@ const RETURN_READ_MS = 3_000;
  * Hub's ask begun under [`JOIN_MS`] ago and asks the others again, so no read
  * waits behind another; a Hub's answer is shown unless a later ask's already
  * is. Home unseen for [`RETURN_READ_MS`] reads the Hubs as soon as it is seen.
- * The direct census is its own flight. An explicit read's spinner ends when
+ * The direct census is its own flight; it leaves to a Hub the servers that
+ * Hub lists, and asks them again once the Hub hands them back. An explicit
+ * read's spinner ends when
  * the Hubs answer — the direct census can wait out every unroutable server's
  * dial, and its reports are merged whenever they land. Only a phone without a
  * Hub waits on the direct census. `hubs` is the read for flows that need only
@@ -142,8 +156,9 @@ export function createSessionCensus(options: {
     if (timer !== undefined || hubReads > 0) return;
     // ponytail: desktop-local and desktop-SSH sessions share the Hub catalog.
     // Read it 2s after completion while Home is visible. The Hub currently
-    // offers snapshots, not a watch; keep one request in flight and leave
-    // direct SSH (including failed auth) explicit-only.
+    // offers snapshots, not a watch; keep one request in flight. Direct SSH
+    // (including failed auth) runs on explicit reads, and when a Hub hands
+    // boxes back (`handsBack`).
     timer = setTimeout(() => {
       timer = undefined;
       if (active()) void readHubs(false);
@@ -269,11 +284,15 @@ export function createSessionCensus(options: {
         sessions = { ...sessions, [hub.id]: hubListing(hub, probe) };
         if (probe.layout) layouts = { ...layouts, [hub.id]: probe.layout };
       }
-      const hubErrors = { ...current.hubErrors, [hub.id]: failure };
+      const hubErrors = { ...current.hubErrors, [hub.id]: lastHubFailure(current.hubErrors[hub.id], failure) };
       const patch = { hubSessions: sessions, hubLayouts: layouts, hubErrors };
       if (explicit || JSON.stringify(patch) !== JSON.stringify({
         hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
+      // Boxes a computer stopped listing go back to the phone's own census now,
+      // not at the next pull, in a census that starts after this: one already
+      // running left them to the computer.
+      if (handsBack(current.hubSessions[hub.id], probe)) void serverFlight.request(true);
     }));
   }
 

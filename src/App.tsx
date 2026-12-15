@@ -22,7 +22,7 @@ import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgent
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentRunNameRuntime } from "@/lib/agents/agentRunNameRuntime";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
-import { detectInstalledProviders } from "@/lib/agents/agentInstalls";
+import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
 import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
 import { startBackendCompatibilityWatch } from "@/lib/platform/backendCompatibilityStore";
@@ -51,6 +51,10 @@ import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DesignModeLayer } from "@/components/design/DesignModeLayer";
 import { toggleDesignMode } from "@/lib/design/designModeRuntime";
 import { initializeSshCredentialLifecycle } from "@/lib/ssh/sshCredentialLifecycle";
+import {
+  startRemotePortForwardLifecycle,
+  startSavedPortForwardReopening,
+} from "@/lib/ssh/remotePortForwardLifecycle";
 import { preloadTerminalFont } from "@/lib/terminal/renderer/terminalFontPreload";
 import { useRootDarkClass } from "@/lib/theme/themePreference";
 import { startUpdateNoticeRuntime } from "@/lib/updates/updateRuntime";
@@ -249,9 +253,7 @@ export default function App() {
   useNativeTrafficLightDrop(fullscreen);
   // 설치된 에이전트 CLI 훑기 — 메뉴에 어떤 에이전트를 띄울지 정한다.
   useEffect(() => {
-    void detectInstalledProviders()
-      .then(useStore.getState().setInstalledAgents)
-      .catch(() => {});
+    void refreshInstalledProviders();
   }, []);
   useEffect(() => {
     if (!isMainWindow()) return;
@@ -262,6 +264,8 @@ export default function App() {
     });
   }, []);
   useEffect(() => startWindowSync(), []);
+  useEffect(() => startRemotePortForwardLifecycle(), []);
+  useEffect(() => (isMainWindow() ? startSavedPortForwardReopening() : undefined), []);
   useEffect(() => {
     let stop: (() => void) | undefined;
     let disposed = false;

@@ -9,8 +9,8 @@ import {
   scanArchitecture,
 } from "./lib/architecture-fitness.mjs";
 import {
-  architectureFitnessBaseSha,
   readGodFileLinesAtRevision,
+  resolveArchitectureFitnessBase,
 } from "./lib/architecture-fitness-base.mjs";
 import { orphanModuleViolations } from "./lib/orphan-modules.mjs";
 import { productMediaBoundaryViolations } from "./lib/product-media-boundary.mjs";
@@ -25,11 +25,16 @@ if (process.argv.includes("--print-current")) {
 }
 
 const current = scanArchitecture(root);
-const baseSha = architectureFitnessBaseSha();
-const baseGodFileLines = baseSha
+const base = resolveArchitectureFitnessBase(root);
+console.log(
+  base.sha
+    ? `God-file growth is compared with ${base.sha.slice(0, 12)} (${base.from}).`
+    : `God-file growth is not compared: ${base.reason}.`,
+);
+const baseGodFileLines = base.sha
   ? readGodFileLinesAtRevision(
       root,
-      baseSha,
+      base.sha,
       Object.keys(current.godFileLines),
     )
   : null;

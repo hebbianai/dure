@@ -101,6 +101,7 @@ mod private_driver_socket;
 mod private_record;
 mod project_catalog;
 mod project_resolve;
+mod provider_account_process;
 mod provider_commands;
 pub mod provider_credential_profile;
 mod provider_executable;
@@ -758,6 +759,9 @@ struct ServiceState {
     consent_asking: client_link::ConsentAsking,
     /// Where this backend keeps the key it seals each consent with.
     consent_keys: client_link::ConsentKeys,
+    /// The links to the remote backends this computer consented to.
+    client_links: Arc<client_link::Links>,
+    remote_outboxes: Arc<dyn client_link::RemoteOutboxes>,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -4017,7 +4021,9 @@ async fn dispatch_authorized(
         | client_link::CONSENT_WAIT
         | client_link::CONSENT_PUT
         | client_link::CONSENT_REMOVE
-        | client_link::CONSENTS => {
+        | client_link::CONSENTS
+        | client_link::INTRODUCE
+        | client_link::CLIENT => {
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
         client_outbox::SEND
@@ -4141,6 +4147,7 @@ async fn dispatch_authorized(
         | provider_sign_in::READ_OPERATION
         | provider_sign_in::ANSWER_OPERATION
         | provider_sign_in::CANCEL_OPERATION
+        | provider_sign_in::REMOVE_OPERATION
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

@@ -77,16 +77,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs push-base
-      # main's Ghostty proof cache is saved only by main's runs of the Hmux job,
-      # which a push skips once the merge queue checked it. A push whose cache
-      # key has no cache yet runs that job once more (#1598).
-      - name: Look for main's Ghostty proof cache
-        id: ghostty-cache
+      # Some caches are saved only by main's runs of a job, which a push skips
+      # once the merge queue checked it. When main's copy of one no longer fits
+      # the pushed commit, the push runs that job once more (#1598,
+      # scripts/lib/main-caches.mjs).
+      - name: Look for main's caches that no longer fit the commit
+        id: main-caches
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
-        run: node scripts/public-ci.mjs ghostty-cache
+          CI_LAST_RUN_SHA: ${{ steps.push-base.outputs.last-run }}
+        run: node scripts/public-ci.mjs main-caches
       # A pull request leaves its macOS checks to the merge queue unless a label
       # asks for them. A dispatch on its branch runs all of them, too.
       - name: Look for a label that asks for the macOS checks
@@ -104,7 +106,7 @@ jobs:
           CI_BASE_SHA: ${{ env.EVENT_BASE_SHA || steps.push-base.outputs.checked == 'true' && steps.push-base.outputs.sha || '' }}
           CI_HEAD_SHA: ${{ github.sha }}
           CI_MACOS_REQUEST: ${{ steps.macos.outputs.reason }}
-          CI_GHOSTTY_CACHE_STALE: ${{ steps.ghostty-cache.outputs.stale }}
+          CI_STALE_MAIN_CACHES: ${{ steps.main-caches.outputs.stale }}
         run: node scripts/public-ci.mjs plan
 
   documentation:
@@ -131,7 +133,7 @@ jobs:
       - name: Check local documentation links
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
-          args: --offline --include-fragments --no-progress '*.md' 'docs/readme/*.md' '.github/**/*.md'
+          args: --offline --include-fragments --no-progress '*.md' 'docs/readme/*.md' '.github/**/*.md' 'scripts/qa/*.md'
           lycheeVersion: v0.24.2
           fail: true
           token: ""
@@ -330,20 +332,29 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/hosted-macos-turn.yml
 
-  # One line on the pull request's page. Its name is the message.
+  # One line on the pull request's page. Its name is the message; its summary says
+  # how to run them on the pull request, which differs for a fork.
   macos-in-queue:
     name: macOS checks run in the merge queue
     needs: plan
     if: ${{ needs.plan.outputs.macos_in_queue == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
       - name: Say how to run them earlier
-        run: |
-          {
-            echo "The macOS checks of this change run in the merge queue, on the commit it puts on main."
-            echo "To run them on the pull request, start this workflow on its branch, or set the label \`ci: macos\` before the next push."
-          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          # The author of a pull request from another repository can neither set a
+          # label here nor start a run on its branch.
+          CI_FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: node scripts/public-ci.mjs macos-in-queue
 
   # The part of the Hmux and desktop checks that needs no Mac: formatting and lints.
   # A pull request leaves those checks to the merge queue, where a failure takes it
@@ -380,32 +391,9 @@ jobs:
             sleep $((attempt * 20))
           done
           exit 1
-      - name: Stand in for the staged resources
-        # tauri-build only copies them; nothing here runs the app.
-        run: |
-          mkdir -p dist
-          touch dist/index.html
-          for name in hmux hmux-runtime; do
-            install -m 755 /dev/null "src-tauri/binaries/$name-x86_64-unknown-linux-gnu"
-          done
-      - name: Check Hmux formatting
-        run: cargo fmt --manifest-path hmux/Cargo.toml --all --check
-      - name: Lint Hmux
-        # The same as `pnpm hmux:clippy`, without its last command: that one links
-        # the pinned Ghostty core, which only a Mac can build.
-        run: |
-          cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings
-          cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings
-      - name: Lint the Windows Hmux runtime
-        run: cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings
-      - name: Lint the Windows file writer
-        # `pnpm desktop:windows`: the Windows desktop app saves dropped and
-        # pasted files with it.
-        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p dure-private-files --target x86_64-pc-windows-msvc -- -D warnings
-      - name: Lint the desktop app
-        # Code that only macOS uses says so where it stands, with
-        # #[cfg_attr(not(target_os = "macos"), allow(dead_code))].
-        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings
+      - name: Format and lint Hmux and the desktop app
+        # `pnpm verify:push:rust-linux` runs the same script in a checkout.
+        run: sh scripts/ci-rust-linux-lints.sh
 
   shared-protocol:
     name: Shared protocol (${{ matrix.os }})
@@ -437,6 +425,12 @@ jobs:
             crates/dure-hub-client
             crates/dure-team-qa
           shared-key: hub-protocol-${{ matrix.os }}
+          # Only main's runs save it, so pull requests and merge queue entries
+          # restore main's copy instead of each filling the cache space with
+          # their own. A push refills it when the commits since main's last
+          # checked run change what its key covers, or main's copy is old
+          # (main-caches.mjs).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check shared protocol formatting
         run: cargo fmt --manifest-path crates/dure-hub-protocol/Cargo.toml --all --check
       - name: Test desktop and mobile wire format
@@ -491,6 +485,11 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
+      - name: Name the caches only main keeps
+        # Their keys end in a hash of git's copy of their inputs, which the plan
+        # computes the same way to see whether main has a copy (main-caches.mjs).
+        id: main-cache-keys
+        run: node scripts/public-ci.mjs cache-keys
       - name: Restore the finished Ghostty VT proof
         # Building it takes two minutes. The key covers the pin, the recipe and
         # the builder. The script compares every restored file with the proof's
@@ -501,7 +500,7 @@ jobs:
           path: |
             ${{ runner.temp }}/dure-ghostty-vt/artifacts
             ${{ runner.temp }}/dure-ghostty-vt/targets
-          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-ghostty-vt-proof.mjs', 'hmux/crates/terminal-core-ghostty/**') }}
+          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download, which times out under load.
@@ -597,6 +596,11 @@ jobs:
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Name the caches only main keeps
+        # Their keys end in a hash of git's copy of their inputs, which the plan
+        # computes the same way to see whether main has a copy (main-caches.mjs).
+        id: main-cache-keys
+        run: node scripts/public-ci.mjs cache-keys
       - name: Restore the finished Ghostty VT proof
         # Building it takes two minutes. The key covers the pin, the recipe and
         # the builder. The script compares every restored file with the proof's
@@ -607,7 +611,7 @@ jobs:
           path: |
             ${{ runner.temp }}/dure-ghostty-vt/artifacts
             ${{ runner.temp }}/dure-ghostty-vt/targets
-          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-ghostty-vt-proof.mjs', 'hmux/crates/terminal-core-ghostty/**') }}
+          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download, which times out under load.
@@ -636,8 +640,51 @@ jobs:
             ${{ runner.temp }}/dure-ghostty-vt/artifacts
             ${{ runner.temp }}/dure-ghostty-vt/targets
           key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
+      - name: Restore the Hmux runtime build's dependencies
+        # stage-hmux-runtime.sh builds in its own folder, which the Rust cache
+        # above leaves out. Only main's runs keep a copy, and a push refills it
+        # when main has none for the current dependencies and toolchain
+        # (scripts/lib/main-caches.mjs). Other runs fall back to main's newest
+        # copy; main builds a new one from scratch, so copies never pile up
+        # what older ones held.
+        id: runtime-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hmux/target/agent-tools-build
+          key: hmux-runtime-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.hmux-runtime-build }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('hmux-runtime-build-{0}-{1}-', runner.os, runner.arch) || '' }}
+      - name: Stand in for the Hmux CLI
+        # The checks run the staged hmux-runtime, but only need the CLI's file:
+        # tauri-build copies it. The stand-in leaves a mark and fails, and the
+        # last step fails on a mark. `pnpm verify:push:desktop` stages the CLI.
+        id: stand-in
+        run: |
+          runs="$RUNNER_TEMP/hmux-stand-in-runs"
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          test -n "$triple"
+          mkdir -p "$runs" src-tauri/binaries
+          program="src-tauri/binaries/hmux-$triple"
+          printf '#!/bin/sh\n: > "%s/hmux"\nexit 97\n' "$runs" > "$program"
+          chmod 755 "$program"
+          printf 'HMUX_STAND_IN_RUNS=%s\n' "$runs" >> "$GITHUB_ENV"
       - name: Verify the desktop app
-        run: pnpm verify:push:desktop
+        run: pnpm desktop:verify:ci
+      - name: Check that no check ran the stand-in
+        if: ${{ !cancelled() && steps.stand-in.outcome == 'success' }}
+        shell: bash
+        run: |
+          test -d "$HMUX_STAND_IN_RUNS"
+          ran="$(ls -A "$HMUX_STAND_IN_RUNS" | paste -sd ' ' -)"
+          if [ -n "$ran" ]; then
+            echo "::error::A desktop check ran the stand-in for $ran. Give that check the real program (pnpm hmux:runtime:stage:dev), or keep it from running one."
+            exit 1
+          fi
+      - name: Keep the Hmux runtime build's dependencies
+        if: github.ref == 'refs/heads/main' && steps.runtime-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hmux/target/agent-tools-build
+          key: ${{ steps.runtime-build-cache.outputs.cache-primary-key }}
 
   relay:
     name: Relay checks
@@ -668,80 +715,13 @@ jobs:
       - name: Verify the relay
         run: pnpm relay:verify
 
+  # The audit of every shipped lockfile, which main also gets every night
+  # (dependency-advisories-of-main.yml).
   dependency-advisories:
     name: Dependency advisories
     needs: plan
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Install the pinned cargo-audit
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
-        with:
-          tool: cargo-audit@0.22.2
-      - name: Audit the shipped Cargo lockfiles
-        # The prebuilt binary reads each lockfile directly, so the job needs no
-        # Rust toolchain. Every lockfile is audited before the job fails. An
-        # advisory is ignored only per lockfile, by id, with the reason it does
-        # not reach the shipped product or cannot be fixed yet:
-        # - RUSTSEC-2023-0071: rsa (Marvin timing attack) reaches the SSH
-        #   transport through russh and ssh-key; no patched rsa release exists.
-        # - RUSTSEC-2026-0194, RUSTSEC-2026-0195: quick-xml under plist, which
-        #   tauri uses for the app's own bundled property lists; no plist
-        #   release on quick-xml 0.41 exists yet.
-        # - RUSTSEC-2026-0459: SQLite before 3.54 bundled by libsqlite3-sys
-        #   0.37 (SQLite 3.51) under sqlx 0.9.0 can return stale memory for a
-        #   database opened with a crafted -wal file. Dure opens only the
-        #   user's own local databases (its own, and a provider CLI's state
-        #   read-only), never files a less trusted party wrote. sqlx 0.9.0
-        #   admits libsqlite3-sys below 0.38 only; the fix is the next sqlx
-        #   release, which admits the patched 0.39 (SQLite 3.54), tracked in
-        #   issue 442.
-        run: |
-          status=0
-          audit() {
-            local lock="$1"
-            shift
-            echo "::group::cargo audit $lock"
-            cargo-audit audit --file "$lock" "$@" || status=1
-            echo "::endgroup::"
-          }
-          audit src-tauri/Cargo.lock \
-            --ignore RUSTSEC-2023-0071 \
-            --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195 \
-            --ignore RUSTSEC-2026-0459
-          audit crates/dure-app/Cargo.lock --ignore RUSTSEC-2026-0459
-          audit hmux/Cargo.lock --ignore RUSTSEC-2023-0071
-          audit mobile/src-tauri/Cargo.lock --ignore RUSTSEC-2023-0071
-          exit "$status"
-      - name: Audit the shipped npm packages
-        # Also reports when a Cargo lockfile failed above.
-        if: ${{ !cancelled() }}
-        # The npm trees of the product: the desktop app, the phone app and the
-        # Claude driver staged with the CLI, without their devDependencies. The
-        # CLI and the push service ship no npm packages
-        # (scripts/public-ci.test.mjs). Reads the lockfiles, so nothing is
-        # installed. An advisory is ignored only per lockfile, by id, with the
-        # reason it does not reach the shipped product or cannot be fixed yet,
-        # as above. None is today.
-        run: |
-          status=0
-          audit() {
-            echo "::group::pnpm audit $1"
-            node scripts/audit-shipped-npm-packages.mjs "$@" || status=1
-            echo "::endgroup::"
-          }
-          audit .
-          audit mobile
-          audit crates/dure-app/control-plane/provider-drivers/claude
-          exit "$status"
+    uses: ./.github/workflows/dependency-advisories.yml
 
   public-repository:
     name: Public repository checks

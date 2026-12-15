@@ -13,6 +13,8 @@ import {
 } from "./lib/architecture-fitness.mjs";
 
 const temporaryDirectories = [];
+const DEFAULT_ADVICE =
+  "move the added responsibility into its own module beside its callers (the count is one more than wc -l; see CONTRIBUTING.md#architecture-fitness)";
 const RATCHET_SCRIPT = path.resolve(
   "scripts/ratchet-architecture-fitness.mjs",
 );
@@ -92,7 +94,7 @@ describe("architecture fitness baseline", () => {
 
     write(root, "src/bigFeature.ts", `${lines.join("\n")}\nexport const grown = true;\n`);
     expect(evaluateArchitectureFitness(root, committed)).toContain(
-      "godFileLines: src/bigFeature.ts has 952 line(s), baseline allows 951",
+      `godFileLines: src/bigFeature.ts has 952 line(s), baseline allows 951 — ${DEFAULT_ADVICE}`,
     );
   });
 
@@ -103,7 +105,7 @@ describe("architecture fitness baseline", () => {
     const lines = Array.from({ length: 950 }, (_, i) => `export const v${i} = ${i};`);
     write(root, "src/newGod.ts", `${lines.join("\n")}\n`);
     expect(evaluateArchitectureFitness(root, committed)).toContain(
-      "godFileLines: src/newGod.ts has 951 line(s), baseline allows 0",
+      `godFileLines: src/newGod.ts has 951 line(s), baseline allows 0 — ${DEFAULT_ADVICE}`,
     );
   });
 
@@ -165,33 +167,54 @@ describe("architecture fitness baseline", () => {
         },
       ),
     ).toEqual([
-      "godFileGrowth: src/grew.ts grew from 951 to 952 line(s) in this change — extract the added responsibility instead",
+      `godFileGrowth: src/grew.ts grew from 951 to 952 line(s) in this change — ${DEFAULT_ADVICE}`,
     ]);
     expect(
       godFileGrowthViolations({ "src/newGod.ts": 901 }, {}),
     ).toEqual([
-      "godFileGrowth: src/newGod.ts grew from 0 to 901 line(s) in this change — extract the added responsibility instead",
+      `godFileGrowth: src/newGod.ts grew from 0 to 901 line(s) in this change — ${DEFAULT_ADVICE}`,
     ]);
   });
 
-  test("순수 이동은 성장이 아니다 — basename으로 base 상한을 승계한다", () => {
-    // 폴더 재배치: base의 src/lib/dock.ts가 workspace/로 이동 — 위반 아님.
+  test("names where the code of the two largest god files belongs", () => {
+    expect(
+      godFileGrowthViolations(
+        { "cli/dure.mjs": 4912, "mobile/src/app.ts": 4979 },
+        { "cli/dure.mjs": 4911, "mobile/src/app.ts": 4978 },
+      ),
+    ).toEqual([
+      "godFileGrowth: cli/dure.mjs grew from 4911 to 4912 line(s) in this change — move the command into its own cli/lib/<name>-command.mjs module, as cli/lib/send-command.mjs is (the count is one more than wc -l; see CONTRIBUTING.md#architecture-fitness)",
+      "godFileGrowth: mobile/src/app.ts grew from 4978 to 4979 line(s) in this change — move the view or flow into its own mobile/src/<name>.ts module, as mobile/src/censusView.ts is (the count is one more than wc -l; see CONTRIBUTING.md#architecture-fitness)",
+    ]);
+    for (const example of ["cli/lib/send-command.mjs", "mobile/src/censusView.ts"]) {
+      expect(fs.existsSync(path.resolve(example))).toBe(true);
+    }
+  });
+
+  test("links a section of the contributing guide that exists", () => {
+    const guide = fs.readFileSync(path.resolve("CONTRIBUTING.md"), "utf8");
+    expect(guide).toMatch(/^### Architecture fitness$/m);
+  });
+
+  test("a pure move is no growth: the base count carries over by basename", () => {
+    // A folder relocation: src/lib/dock.ts in the base moved to workspace/.
     expect(
       godFileGrowthViolations(
         { "src/lib/workspace/dock.ts": 1227 },
         { "src/lib/dock.ts": 1227 },
       ),
     ).toEqual([]);
-    // 이동 + 실제 성장은 여전히 잡힌다.
+    // A move with real growth is still caught.
     expect(
       godFileGrowthViolations(
         { "src/lib/workspace/dock.ts": 1230 },
         { "src/lib/dock.ts": 1227 },
       ),
     ).toEqual([
-      "godFileGrowth: src/lib/workspace/dock.ts grew from 1227 to 1230 line(s) in this change — extract the added responsibility instead",
+      `godFileGrowth: src/lib/workspace/dock.ts grew from 1227 to 1230 line(s) in this change — ${DEFAULT_ADVICE}`,
     ]);
-    // 같은 basename이 base에 여럿이면 최대값 승계(보수적) — 초과만 위반.
+    // Several base files with the basename: the largest count carries over, and
+    // only a count above it is growth.
     expect(
       godFileGrowthViolations(
         { "src/b/x.ts": 950 },
@@ -476,8 +499,8 @@ describe("architecture fitness baseline", () => {
     const root = temporaryDirectory();
     const lines = Array.from({ length: 950 }, (_, i) => `export const v${i} = ${i};`);
     write(root, "src/lib/ipc.ts", `${lines.join("\n")}\n`);
-    // 도메인 분할(2026-08-01) 후 래퍼의 집은 src/lib/ipc/ 디렉토리다 —
-    // invoke 호출과 900줄 초과 모두 이 디렉토리 안에서만 면제된다.
+    // Since the 2026-08-01 domain split the wrappers live in src/lib/ipc/; both
+    // invoke calls and files over 900 lines are exempt only inside it.
     write(root, "src/lib/ipc/hmux.ts", `${lines.join("\n")}\ninvoke("x");\n`);
     write(root, "src/huge.test.ts", `${lines.join("\n")}\n`);
     write(root, "src/Huge.test.tsx", `${lines.join("\n")}\n`);
@@ -521,8 +544,8 @@ describe("architecture fitness baseline", () => {
     write(root, "cli/dure.mjs", `${god}export const grown = true;\n`);
     write(root, "scripts/qa/newGod.mjs", god);
     expect(evaluateArchitectureFitness(root, committed)).toEqual([
-      "godFileLines: scripts/qa/newGod.mjs has 951 line(s), baseline allows 0",
-      "godFileLines: cli/dure.mjs has 952 line(s), baseline allows 951",
+      `godFileLines: scripts/qa/newGod.mjs has 951 line(s), baseline allows 0 — ${DEFAULT_ADVICE}`,
+      "godFileLines: cli/dure.mjs has 952 line(s), baseline allows 951 — move the command into its own cli/lib/<name>-command.mjs module, as cli/lib/send-command.mjs is (the count is one more than wc -l; see CONTRIBUTING.md#architecture-fitness)",
     ]);
   });
 
@@ -573,9 +596,10 @@ describe("architecture fitness baseline", () => {
     });
   });
 
-  test("flat-root freeze: components·lib 루트의 새 파일을 막는다", () => {
+  test("flat-root freeze: blocks new files at the root of components and lib", () => {
     const root = temporaryDirectory();
-    // 테스트 파일과 하위 폴더 파일은 세지 않는다 — 클러스터가 정답 위치다.
+    // Test files and files in subfolders don't count; the clusters are where
+    // new files belong.
     write(root, "src/lib/utils.ts", "export {};\n");
     write(root, "src/lib/utils.test.ts", "export {};\n");
     write(root, "src/lib/spaces/anything.ts", "export {};\n");
@@ -680,6 +704,82 @@ describe("architecture fitness baseline", () => {
           violation.includes("cluster hooks/selectors"),
       ),
     ).toBe(true);
+  });
+
+  test("freezes Korean test titles per file in src/ and mobile/src/, and only titles", () => {
+    const root = temporaryDirectory();
+    const ADVICE =
+      "write the new test title in English; a listed test file that moves or splits takes its baseline entry along (see Architecture fitness in CONTRIBUTING.md)";
+    write(
+      root,
+      "src/lib/feature/feature.test.ts",
+      [
+        'describe("한국어 묶음", () => {',
+        '  it("keeps an English title", () => expect(parse("한국어 입력")).toBe("한국어"));',
+        '  it.each([1, 2])("%s 번째 경우", (value) => expect(value).toBeTruthy());',
+        "});",
+      ].join("\n"),
+    );
+    write(
+      root,
+      "src/components/feature/Label.test.tsx",
+      'it("라벨을 그린다", () => render(<Label text="한국어" />));\n',
+    );
+    write(root, "mobile/src/feature.test.ts", 'test("휴대폰 화면", () => {});\n');
+    // Product source, scripts and English titles are other rules' business.
+    write(root, "src/lib/feature/feature.ts", 'export const label = "한국어";\n');
+    write(root, "scripts/feature.test.mjs", 'test("스크립트", () => {});\n');
+    write(root, "src/lib/feature/english.test.ts", 'it("stays English", () => expect("한국어").toBeTruthy());\n');
+    expect(scanArchitecture(root).koreanTestTitles).toEqual({
+      "src/components/feature/Label.test.tsx": 1,
+      "src/lib/feature/feature.test.ts": 2,
+      "mobile/src/feature.test.ts": 1,
+    });
+
+    const allowed = { schemaVersion: 1, koreanTestTitles: scanArchitecture(root).koreanTestTitles };
+    expect(evaluateArchitectureFitness(root, allowed)).toEqual([]);
+
+    // A Korean title added to a listed file, and the first one in a new file.
+    write(
+      root,
+      "src/lib/feature/feature.test.ts",
+      [
+        'describe("한국어 묶음", () => {',
+        '  it("keeps an English title", () => expect(parse("한국어 입력")).toBe("한국어"));',
+        '  it.each([1, 2])("%s 번째 경우", (value) => expect(value).toBeTruthy());',
+        '  it("새 제목", () => {});',
+        "});",
+      ].join("\n"),
+    );
+    write(root, "mobile/src/fresh.test.ts", 'describe("새 파일", () => {});\n');
+    expect(evaluateArchitectureFitness(root, allowed)).toEqual([
+      `koreanTestTitles: src/lib/feature/feature.test.ts has 3 Korean test title(s), baseline allows 2 — ${ADVICE}`,
+      `koreanTestTitles: mobile/src/fresh.test.ts has 1 Korean test title(s), baseline allows 0 — ${ADVICE}`,
+    ]);
+
+    // Translating a title leaves an allowance the ratchet lowers.
+    fs.rmSync(path.join(root, "mobile/src/fresh.test.ts"));
+    write(root, "mobile/src/feature.test.ts", 'test("phone screen", () => {});\n');
+    write(
+      root,
+      "src/lib/feature/feature.test.ts",
+      [
+        'describe("한국어 묶음", () => {',
+        '  it("keeps an English title", () => expect(parse("한국어 입력")).toBe("한국어"));',
+        '  it.each([1, 2])("case %s", (value) => expect(value).toBeTruthy());',
+        "});",
+      ].join("\n"),
+    );
+    expect(evaluateArchitectureFitness(root, allowed)).toEqual([
+      "koreanTestTitles: baseline allows 1 Korean test title(s) in mobile/src/feature.test.ts, which now has 0 — run pnpm architecture:ratchet to lower the stale allowance",
+      "koreanTestTitles: baseline allows 2 Korean test title(s) in src/lib/feature/feature.test.ts, which now has 1 — run pnpm architecture:ratchet to lower the stale allowance",
+    ]);
+    const plan = planArchitectureRatchet(root, allowed);
+    expect(plan.baseline.koreanTestTitles).toEqual({
+      "src/components/feature/Label.test.tsx": 1,
+      "src/lib/feature/feature.test.ts": 1,
+    });
+    expect(evaluateArchitectureFitness(root, plan.baseline)).toEqual([]);
   });
 
   test("rejects versionless serializable extension DTOs", () => {

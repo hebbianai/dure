@@ -1,29 +1,60 @@
 import {
 	BACKEND_FEATURES,
 	backendSupports,
+	type SshAskedKeyCheck,
 	type SshGivenKeyCheck,
 	type SshHostKeyQuestion,
-	type SshKeyCheck,
+	type SshKeyAskAnswer,
 	type SshTrustedKeys,
+	sshHostKeyAnswer,
 	sshHostKeyCheck,
 	sshHostKeyGiven,
 	sshHostKeysForget,
+	sshHostRegistered,
 	sshHostTrustedKeys,
 } from "@/lib/ipc";
 import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
+import { bringSshKeyCardForward } from "@/lib/ssh/sshKeyCardState";
 import type { SshHostConfig } from "@/types";
 
 /** A question about `host`'s key: where it is and how it is reached. Nothing
- *  logs in to answer it, so it carries nothing the Host logs in with. */
-function keyQuestion(host: SshHostConfig): SshHostKeyQuestion {
+ *  logs in to answer it, so it carries nothing the Host logs in with. Its ID
+ *  is written beside a key accepted for it, and names the card that asks the
+ *  person about an unknown one. */
+function keyQuestion(host: SshHostConfig): SshHostKeyQuestion & { hostId: string } {
 	return {
 		host: host.host,
 		port: host.port,
 		user: host.user,
 		auth: host.auth,
 		...sshConfigRoute(host),
+		hostId: host.id,
 	};
 }
+
+/** Tells the app that the Host `hostId` is registered, newly or still after
+ *  a removal that failed, so a key may be accepted for it again: an SSH
+ *  config alias's Host gets the ID it had before it was removed. Best
+ *  effort; where it doesn't land, the Host takes no key until the app
+ *  restarts. */
+export async function markSshHostRegistered(hostId: string): Promise<void> {
+	try {
+		if (await backendSupports(BACKEND_FEATURES.sshHostAcceptedKeys)) {
+			await sshHostRegistered(hostId);
+		}
+	} catch (error) {
+		console.error("[ssh host registered]", error);
+	}
+}
+
+/** The person's answer on the card about `fingerprint`, the key `host`'s
+ *  server showed: `accept` it, or decline it. */
+export const answerSshHostKeyAsk = (
+	host: SshHostConfig,
+	fingerprint: string,
+	accept: boolean,
+): Promise<SshKeyAskAnswer> =>
+	sshHostKeyAnswer(keyQuestion(host), fingerprint, accept);
 
 /** Takes back the keys accepted in Dure for the Host `hostId`, before it is
  *  `removed` or dialled at another place. An app that keeps no such keys has
@@ -51,15 +82,15 @@ export const sshHostTrustedKeysOf = (
 	host: SshHostConfig,
 ): Promise<SshTrustedKeys | undefined> => askBackend(sshHostTrustedKeys, host);
 
-/** The key `host`'s server shows now and whether it is trusted. With a
- *  `fingerprint` given on the command line, the key is trusted from now on
- *  where it matches as a first key for its name; an app that can't take one
- *  says so rather than checking without it. A check that fails is reported
- *  as unchecked, with why. */
+/** The key `host`'s server shows now and whether it is trusted. An unknown
+ *  key waits for the person on a card. With a `fingerprint` given on the
+ *  command line, the key is trusted from now on where it matches as a first
+ *  key for its name; an app that can't take one says so rather than checking
+ *  without it. A check that fails is reported as unchecked, with why. */
 export async function sshHostKeyCheckOf(
 	host: SshHostConfig,
 	fingerprint?: string,
-): Promise<SshKeyCheck | SshGivenKeyCheck | undefined> {
+): Promise<SshAskedKeyCheck | SshGivenKeyCheck | undefined> {
 	try {
 		if (fingerprint === undefined) {
 			return await askBackend(sshHostKeyCheck, host);
@@ -70,11 +101,7 @@ export async function sshHostKeyCheckOf(
 				{ code: "ssh_host_fingerprint_unsupported" },
 			);
 		}
-		// The Host's ID is written beside a key it accepts.
-		return await sshHostKeyGiven(
-			{ ...keyQuestion(host), hostId: host.id },
-			fingerprint,
-		);
+		return await sshHostKeyGiven(keyQuestion(host), fingerprint);
 	} catch (error) {
 		if (
 			error &&
@@ -100,4 +127,23 @@ export async function sshHostKeyCheckOf(
 					},
 				};
 	}
+}
+
+/** What checking a refused Host's key for a card came to: its card waits in
+ *  front, the key is trusted already, the person declined it, or something
+ *  on file now says otherwise, or the key couldn't be read. */
+export type SshKeyCardOffer = "waiting" | "trusted" | "declined" | "otherwise" | "unread";
+
+/** Checks `host`'s key, which a connection refused as unknown, so that it
+ *  waits for the person on the corner's card, and brings that card to the
+ *  front. Nothing logs in to the Host. */
+export async function askOnSshKeyCard(host: SshHostConfig): Promise<SshKeyCardOffer> {
+	const check = await sshHostKeyCheckOf(host);
+	if (check?.state === "known") return "trusted";
+	if (check?.state !== "unknown") return check?.state === "changed" ? "otherwise" : "unread";
+	if (check.ask?.state === "waiting" && check.fingerprint) {
+		bringSshKeyCardForward({ hostId: host.id, fingerprint: check.fingerprint });
+		return "waiting";
+	}
+	return check.ask?.state === "declined" ? "declined" : "otherwise";
 }

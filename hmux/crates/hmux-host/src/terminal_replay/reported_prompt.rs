@@ -83,7 +83,8 @@ impl PromptRequest {
     }
 
     /// It as surfaces see it while the program shows its dialog: an approval
-    /// names that dialog when it takes an answer. Neither carries the dialog.
+    /// names that dialog when it takes an answer. Neither carries the dialog,
+    /// and the Host reads what "Always allow" saves from the dialog itself.
     fn shown(&self) -> Self {
         match self {
             Self::Approval(request) => Self::Approval(AgentApprovalRequest {
@@ -93,6 +94,7 @@ impl PromptRequest {
                     .filter(|dialog| dialog.drawing.is_some())
                     .map(|dialog| dialog.name.clone()),
                 dialog: None,
+                always: None,
                 ..request.clone()
             }),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
@@ -102,20 +104,38 @@ impl PromptRequest {
         }
     }
 
-    /// It as surfaces see it when nothing says its dialog is on the
-    /// terminal: it takes no answer from them.
-    pub(super) fn unshown(self) -> Self {
+    /// Whether it is an approval asked in its dialog alone, such as Claude
+    /// Code's plan review, so that surfaces have nothing of it to show. A
+    /// question always shows what it asks.
+    fn is_terminal_only(&self) -> bool {
         match self {
+            Self::Approval(request) => request
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.terminal_only),
+            Self::Question(_) => false,
+        }
+    }
+
+    /// It as surfaces see it when nothing says its dialog is on the
+    /// terminal: it takes no answer from them. One asked in its dialog alone
+    /// they do not see.
+    pub(super) fn unshown(self) -> Option<Self> {
+        if self.is_terminal_only() {
+            return None;
+        }
+        Some(match self {
             Self::Approval(request) => Self::Approval(AgentApprovalRequest {
                 dialog: None,
                 dialog_name: None,
+                always: None,
                 ..request
             }),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
                 dialog: None,
                 ..request
             }),
-        }
+        })
     }
 }
 
@@ -201,9 +221,13 @@ impl ReportedPrompt {
     }
 
     /// Its request as surfaces see it while the program shows its dialog,
-    /// which they learn of only if it takes an answer.
+    /// which they learn of only if it takes an answer. One asked in its dialog
+    /// alone they do not see.
     pub(super) fn shown_request(&self) -> Option<PromptRequest> {
-        self.request.as_ref().map(PromptRequest::shown)
+        self.request
+            .as_ref()
+            .filter(|request| !request.is_terminal_only())
+            .map(PromptRequest::shown)
     }
 }
 
@@ -225,8 +249,10 @@ mod tests {
                 dialog: name.map(|name| AgentApprovalDialog {
                     name: name.into(),
                     drawing: None,
+                    terminal_only: false,
                 }),
                 dialog_name: None,
+                always: None,
             })),
         }
     }
@@ -248,6 +274,7 @@ mod tests {
                 dialog: name.map(|name| AgentApprovalDialog {
                     name: name.into(),
                     drawing: None,
+                    terminal_only: false,
                 }),
             })),
         }
@@ -339,5 +366,25 @@ mod tests {
             panic!("an approval shows as an approval");
         };
         assert_eq!((shown.dialog, shown.dialog_name), (None, None));
+    }
+
+    #[test]
+    fn a_request_asked_in_its_dialog_alone_is_shown_by_it_and_seen_nowhere_else() {
+        let mut plan = approval(Some("approve plan"));
+        if let Some(PromptRequest::Approval(request)) = &mut plan.request {
+            request.tool_name = "ExitPlanMode".into();
+            request.summary = String::new();
+            request.whole = false;
+            request.dialog.as_mut().unwrap().terminal_only = true;
+        }
+        let permits = |name| dialog(Some(ProgramStatusBlockedKind::Permission), Some(name));
+        assert!(plan.is_shown_by(&permits("approve plan")));
+        assert!(!plan.is_shown_by(&permits("approve Bash: cargo test")));
+        assert_eq!(
+            plan.dialog().map(|dialog| dialog.name.as_str()),
+            Some("approve plan")
+        );
+        assert_eq!(plan.shown_request(), None);
+        assert_eq!(plan.request.clone().and_then(PromptRequest::unshown), None);
     }
 }

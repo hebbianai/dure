@@ -5,6 +5,9 @@
 //! hold no key for the name (`hmux_ssh_transport::KnownHost::accepted_in_dure`).
 //! Nothing here writes to `~/.ssh`.
 //!
+//! `<Dure home>/ssh/key-asks.json` keeps the keys a card asks a person about,
+//! and the ones they declined ([`asks`]).
+//!
 //! `<Dure home>/ssh/key-record.json` keeps, for each known_hosts name:
 //! - `shown`: the fingerprints Dure printed for it as not trusted;
 //! - `trusted`: the keys Dure has trusted for it, from any file;
@@ -38,6 +41,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+pub(crate) mod asks;
 pub(crate) mod listing;
 pub(crate) use listing::tell_windows_of_changes;
 
@@ -577,12 +581,15 @@ pub(super) struct AcceptedLine {
 pub(super) enum Via {
     /// A fingerprint given on the command line that the server's key matched.
     Fingerprint,
+    /// A person accepted it on the app's card.
+    App,
 }
 
 impl Via {
     fn word(self) -> &'static str {
         match self {
             Self::Fingerprint => "fingerprint",
+            Self::App => "app",
         }
     }
 }
@@ -675,7 +682,7 @@ pub(crate) fn is_sha256_fingerprint(text: &str) -> bool {
 
 /// A Host ID as the app makes them. One registered from an SSH config alias
 /// carries the alias in hex, and aliases run to 512 bytes.
-fn valid_host_id(id: &str) -> bool {
+pub(crate) fn valid_host_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 2048
         && id

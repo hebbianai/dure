@@ -160,7 +160,7 @@ Use `--backend` with a configured backend ID for SSH execution. The selected bac
 
 ## Follow an agent on a remote backend
 
-A Run started with `dure run --backend <ID>` doesn't record the agent that started it as its parent, so child result messages and `dure wait --children` don't follow it. Follow it from your computer by its Agent ID:
+Child result messages and `dure wait --children` don't follow a Run started with `dure run --backend <ID>` yet. Follow it from your computer by its Agent ID:
 
 ```sh
 dure wait <agent-id> --backend <ID>             # its next finished turn
@@ -168,13 +168,30 @@ dure runs response <agent-id> --backend <ID>    # its whole last answer
 dure transcript <agent-id> --backend <ID>       # a chat agent's conversation
 ```
 
-`dure send` reaches it once the app lists it. The other direction doesn't work yet: `dure send` on the remote backend reaches only that backend's own agents, so an agent there can't start a conversation with an agent on your computer. Have it put what you need in its answer.
+`dure send` reaches it once the app lists it, and `dure send --backend <ID> <agent-id> <text>` reaches it before that, as `dure send --track` does. Agents there can message agents on your computer once you consent, as the next section describes.
+
+## Let agents on a remote backend message yours
+
+Agents on a remote backend can leave messages for agents on your computer once you consent, on your computer, for that backend's profile:
+
+```sh
+dure profiles messages <ID> on               # agents of yours that started a Run there
+dure profiles messages <ID> on --scope any   # any of your agents
+dure profiles messages <ID>                  # whether it holds, and what arrived
+dure profiles messages <ID> off              # withdraw it
+```
+
+On a Mac, your computer's backend asks at the system's prompt (Touch ID or your password) and names a code: confirm only a prompt with the code the command shows. On Linux and Windows, run the command in a terminal outside any agent and type the host. Consent holds only while the profile points at the same host, port and user and pins the same host key. An agent of yours that starts a Run with `dure run --backend <ID>`, or sends a message there with `dure send --backend <ID>`, is introduced to that backend, which the default scope opens up.
+
+An agent there sends with `dure send --to-client <agent> <text>`, naming your agent by its Agent ID or name. Your computer reads the message over the profile and puts it in that agent's inbox as untrusted text from the remote agent: it answers and approves nothing, and none of it reaches a terminal. A terminal agent finds it in its inbox; a Chat agent gets it in a turn of its own, only once no question or approval waits for an answer. A message for an agent that isn't on your computer, or that your consent doesn't open up, is reported back as not delivered. That backend may deliver 20 messages at once, then one every 5 seconds and 500 a day; each of your agents gets at most 6 a minute and 30 an hour from it. Withdrawing consent takes back the messages that still wait to start a Chat agent's turn.
+
+The message names how your agent answers: `dure send --backend <ID> <agent-id> <text>`. That sends it the way `dure send --track` does, to the remote agent's durable inbox or a Chat agent's conversation, and introduces your agent to that backend. There the message names your agent as `<Agent ID> on client <computer ID>`, which `dure send --to-client <Agent ID> --client <computer ID>` answers.
 
 ## Update a backend
 
 `dure ls` and `dure doctor` tell you when a backend runs an older Dure release than the CLI you run them from, and name both versions. A backend is updated on its own host. Until then it behaves like its older release, whatever version the computers that use it run.
 
-In the app, **Settings → Backends** lists each SSH backend with its release and says whether it is up to date, has an update available, is outdated or can't be reached. The title bar shows **Backend outdated** only when a backend lacks something this app uses or misses a fix the app needs, and it opens that page. A backend on an older release has **Update** there: it runs `dure backend update <ID>` (step 1 below) and shows each stage, then the release the backend runs or why the host refused.
+In the app, **Settings → Backends** lists each SSH backend with its release and says whether it is up to date, has an update available, is outdated, was replaced or can't be reached. The title bar shows **Backend replaced** when a backend must be pinned again, or else **Backend outdated** when a backend lacks something this app uses or misses a fix the app needs, and it opens that page. A backend on an older release has **Update** there: it runs `dure backend update <ID>` (step 1 below) and shows each stage, then the release the backend runs or why the host refused. A backend that another computer replaced, for example by updating it, shows **Replaced** and has **Pin again**: it runs `dure backend repin <ID>` (step 2 below).
 
 1. Update Dure on the backend's host. On a Mac, [update the app](/en/install#update-an-existing-installation) and open it; the app switches the host's backend to its own release when it starts. On a Linux host without the app, run `dure backend update <ID>` from a computer with the newer Dure. It connects only with that profile's own host key and credential, refuses a release older than the one the host has, installs that computer's release without root and activates it while the agents there keep running, then refreshes that computer's profile, so step 2 is only needed on other computers. While another computer updates the same host, it refuses until that update is done. On another host without the app, install the newer Dure CLI there, then run `dure backend activate` on that host. Installing the CLI alone leaves the running backend on its older release.
 2. On each other computer that reaches the backend through an SSH profile, run `dure backend repin <ID>`. The updated backend is a new instance, so a profile pinned before the update is refused until it is pinned again. `dure backend repin` connects only with that profile's own host key and credential, installs nothing and pins the profile to the backend now running there.

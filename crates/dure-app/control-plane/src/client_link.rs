@@ -66,9 +66,25 @@ use tokio::sync::watch;
 use crate::capability_wire::{CapabilityWire, clock, random_id};
 use crate::{BackendDispatchError, ServiceState, SqliteDomainStore};
 
+mod budget;
 mod consent_key;
+mod deliver;
+mod introduce;
+mod link;
+mod message;
+#[cfg(test)]
+pub(crate) use budget::Budgets;
+pub(crate) use budget::Rates;
 pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
+#[cfg(test)]
+pub(crate) use deliver::{Decision, Held, decide};
+pub(crate) use introduce::{CLIENT, INTRODUCE};
+#[cfg(test)]
+pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
+pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
+#[cfg(test)]
+pub(crate) use message::{EntryKey, frame, sender_label};
 
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
@@ -266,6 +282,7 @@ impl Prompt {
         let store = Arc::clone(&state.store);
         let home = state.home.clone();
         let keys = state.consent_keys.clone();
+        let links = Arc::clone(&state.client_links);
         let consent = ClientLinkConsentV1 {
             schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
             consent_id: random_id()?,
@@ -306,6 +323,11 @@ impl Prompt {
             let _ = store
                 .replace_client_link_prompt_pause(Some(claim), ended)
                 .await;
+            if said.is_ok() {
+                // No message is delivered under the consent before once
+                // this one is recorded.
+                links.close_gates(None).await;
+            }
             let answer = match said {
                 Ok(()) => record(
                     &store,
@@ -324,6 +346,7 @@ impl Prompt {
                 }),
                 Err(error) => Err(Unanswered::Prompt(error)),
             };
+            links.consents_changed();
             let _ = tell.send(Some(answer));
         });
         let mut early = answer;
@@ -511,10 +534,22 @@ pub(crate) async fn invoke(
             ConsentAsking::Terminal => Err(WIRE.request_invalid()),
         },
         CONSENT_PUT => put(state, WIRE.parse(body)?).await,
+        INTRODUCE => introduce::introduce(state, WIRE.parse(body)?).await,
+        CLIENT => introduce::client(state, WIRE.parse(body)?).await,
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
-            let withdrawn = withdraw(state, &request.profile_id).await?;
+            let withdrawn = withdraw(state, &request.profile_id).await;
+            state.client_links.consents_changed();
+            let withdrawn = withdrawn?;
+            // Taken back now; the keeper takes back whatever this misses.
+            if let Ok(holding) = try_holding_consents(state).await {
+                let profiles: Vec<String> = holding
+                    .into_iter()
+                    .map(|consent| consent.profile_id)
+                    .collect();
+                withdraw_queued_inputs(state, &profiles).await;
+            }
             Ok(json!({
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "removed": withdrawn.removed,
@@ -530,7 +565,8 @@ pub(crate) async fn invoke(
                 .into_iter()
                 .map(|consent| {
                     let holds = honours(state, key.as_ref(), &consent);
-                    json!({ "consent": consent, "holds": holds })
+                    let link = state.client_links.state(&consent.profile_id);
+                    json!({ "consent": consent, "holds": holds, "link": link })
                 })
                 .collect::<Vec<_>>();
             Ok(json!({
@@ -546,11 +582,89 @@ pub(crate) async fn invoke(
     }
 }
 
+/// Takes back the messages that wait as a Chat agent's queued input and
+/// haven't started a turn, from every profile but those in `holding`, whose
+/// consent holds: once consent stops holding, nothing more from there
+/// reaches an agent. What was taken back was not delivered, as kept here.
+/// Messages in an inbox stay, as everything delivered does; their wakes stop
+/// ([`reaching_profile_tags`]). Returns whether it did all it found to do.
+pub(crate) async fn withdraw_queued_inputs(
+    state: &ServiceState,
+    holding: &[impl AsRef<str>],
+) -> bool {
+    let holding: std::collections::HashSet<String> = holding
+        .iter()
+        .map(|profile| message::profile_tag(profile.as_ref()))
+        .collect();
+    let Ok(queued) = state
+        .store
+        .client_link_queued_inputs(message::INPUTS_PREFIX)
+        .await
+    else {
+        return false;
+    };
+    let mut done = true;
+    for (session, input) in queued {
+        let Some((profile, digest)) = message::input_parts(&input) else {
+            continue;
+        };
+        if holding.contains(profile) {
+            continue;
+        }
+        let digest = digest.to_owned();
+        let (Ok(interaction_session_id), Ok(client_message_id)) = (
+            dure_app::AgentInteractionSessionIdV1::new(session),
+            dure_app::AgentClientMessageIdV1::new(input),
+        ) else {
+            continue;
+        };
+        // One that started meanwhile has started: it isn't listed again.
+        let canceled = state
+            .agent_conversations
+            .cancel_queued(&dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id,
+                client_message_id,
+            })
+            .await;
+        let recorded = match (canceled, clock()) {
+            (Ok(()), Ok(at_ms)) => state
+                .store
+                .withdraw_client_link_delivery(&digest, at_ms)
+                .await
+                .is_ok(),
+            _ => false,
+        };
+        done &= recorded;
+    }
+    done
+}
+
+/// The tags of the profiles whose consent holds now, which a remote
+/// message's IDs carry; `None` when that can't be read now, and then no
+/// remote message is acted on.
+pub(crate) async fn reaching_profile_tags(
+    state: &ServiceState,
+) -> Option<std::collections::HashSet<String>> {
+    let holding = try_holding_consents(state).await.ok()?;
+    Some(
+        holding
+            .iter()
+            .map(|consent| message::profile_tag(&consent.profile_id))
+            .collect(),
+    )
+}
+
+/// The profile tag a remote message's interaction ID carries, or `None` for
+/// any other Message.
+pub(crate) fn remote_message_profile_tag(interaction_id: &str) -> Option<&str> {
+    message::interaction_profile_tag(interaction_id)
+}
+
 /// Whether this backend honours `consent` now: it is sealed under this
 /// backend's consent key, `key`, it was given in a way this backend takes,
-/// and the profile still points where it did and pins what it did. The
-/// link that will read remote outboxes reads only under consent this
-/// backend honours.
+/// and the profile still points where it did and pins what it did. A link
+/// reads a remote outbox only under consent this backend honours.
 /// A backend that shows the prompt, on macOS, honours only consent given at
 /// its prompt: a terminal's can have come from an agent that sent the host
 /// itself.
@@ -599,9 +713,10 @@ async fn put(
         granted_at_ms: clock()?,
         mac: String::new(),
     };
-    let consent = record(&state.store, &state.home, &state.consent_keys, consent)
-        .await
-        .map_err(|error| error.into_error(&state.consent_keys))?;
+    state.client_links.close_gates(None).await;
+    let consent = record(&state.store, &state.home, &state.consent_keys, consent).await;
+    state.client_links.consents_changed();
+    let consent = consent.map_err(|error| error.into_error(&state.consent_keys))?;
     Ok(consent.encode())
 }
 
@@ -797,6 +912,9 @@ async fn withdraw(
     state: &ServiceState,
     profile_id: &str,
 ) -> Result<Withdrawn, BackendDispatchError> {
+    // Once this returns, nothing is being delivered under the consent, and
+    // nothing will be.
+    state.client_links.close_gates(Some(&[profile_id])).await;
     let had = state
         .store
         .client_link_consents()
@@ -915,7 +1033,31 @@ async fn consents(
     let change = change_consents(&state.store, &state.home, &state.consent_keys, |_| {})
         .await
         .map_err(|error| error.into_error(&state.consent_keys))?;
+    state.client_links.consents_changed();
     Ok((change.consents, Some(change.key)))
+}
+
+/// The consents that hold now, read without changing anything: what the
+/// links read. A removed profile's consent doesn't hold, so it needs no
+/// forgetting here.
+pub(crate) async fn holding_consents(state: &ServiceState) -> Vec<ClientLinkConsentV1> {
+    try_holding_consents(state).await.unwrap_or_default()
+}
+
+/// The consents that hold now, or `Err` when the key or the store can't be
+/// read now: then nothing is known to have stopped holding. With no key,
+/// none holds.
+pub(crate) async fn try_holding_consents(
+    state: &ServiceState,
+) -> Result<Vec<ClientLinkConsentV1>, ()> {
+    let Some(key) = read_key(&state.consent_keys).await.map_err(|_| ())? else {
+        return Ok(Vec::new());
+    };
+    let rows = state.store.client_link_consents().await.map_err(|_| ())?;
+    Ok(rows
+        .into_iter()
+        .filter(|consent| honours(state, Some(&key), consent))
+        .collect())
 }
 
 /// Where an SSH profile points now and the digest of the host-key material
@@ -930,27 +1072,49 @@ fn profile_now(
     };
     let selected = selected_profile(&state.home, &RuntimeConfig::default(), Some(profile_id))
         .map_err(unavailable)?;
+    pointed(&selected).ok_or_else(|| {
+        BackendDispatchError::terminal("client_link_profile_not_remote")
+            .with_message("consent is for a remote backend reached over SSH")
+    })
+}
+
+/// Where a selected SSH profile points (the host, port and user, the
+/// backend's endpoint there and the backend it expects), and the digest of
+/// the host-key material it pins; `None` for a profile that isn't SSH.
+fn pointed(
+    selected: &dure_backend_client::SelectedProfile,
+) -> Option<(ClientLinkDestinationV1, String)> {
     let (
         ProfileTransport::Ssh {
-            host, port, user, ..
+            host,
+            port,
+            user,
+            endpoint,
+            ..
         },
         Some(references),
     ) = (&selected.profile.transport, &selected.ssh_references)
     else {
-        return Err(
-            BackendDispatchError::terminal("client_link_profile_not_remote")
-                .with_message("consent is for a remote backend reached over SSH"),
-        );
+        return None;
+    };
+    let endpoint = match endpoint {
+        dure_backend_client::ProfileEndpoint::Tcp { host, port } => format!("tcp {host}:{port}"),
+        dure_backend_client::ProfileEndpoint::UnixSocket { path } => {
+            format!("unix {}", path.display())
+        }
+        dure_backend_client::ProfileEndpoint::WindowsNamedPipe { name } => format!("pipe {name}"),
     };
     let mut pin = String::with_capacity(64);
     for byte in references.known_hosts_file.digest {
         let _ = write!(pin, "{byte:02x}");
     }
-    Ok((
+    Some((
         ClientLinkDestinationV1 {
             host: host.clone(),
             port: *port,
             user: user.clone(),
+            endpoint,
+            backend_id: selected.profile.expected.backend_id.clone(),
         },
         pin,
     ))
@@ -967,6 +1131,8 @@ mod tests {
             host: "build.example.test".into(),
             port: 2222,
             user: "runner".into(),
+            endpoint: "tcp 127.0.0.1:4681".into(),
+            backend_id: "backend-1".into(),
         }
     }
 
@@ -1091,6 +1257,7 @@ mod tests {
             host: "h".repeat(253),
             port: 65_535,
             user: "u".repeat(64),
+            ..destination()
         };
         assert!(dure_backend_client::valid_ssh_host(&longest.host));
         assert!(dure_backend_client::valid_ssh_user(&longest.user));

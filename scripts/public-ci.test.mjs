@@ -31,6 +31,7 @@ import {
   checkedMainCommits,
   checkedQueueEntries,
   findPushBase,
+  lastCheckedMainRun,
   HOSTED_MACOS_JOBS,
   LINUX_LINTED_JOBS,
   PARTLY_MACOS_JOBS,
@@ -164,17 +165,17 @@ describe("public CI main pushes", () => {
   it("gives the planner no actor identity, ref or credentials to exempt a push with", () => {
     const plan = workflow.jobs.plan.steps.find((step) => step.id === "plan");
     expect(Object.keys(plan.env).sort()).toEqual([
-      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_GHOSTTY_CACHE_STALE", "CI_HEAD_SHA", "CI_MACOS_REQUEST",
+      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_STALE_MAIN_CACHES",
     ]);
     // Only a pull request run can have it, and it only adds checks.
     expect(plan.env.CI_MACOS_REQUEST).toBe("${{ steps.macos.outputs.reason }}");
-    // Only a push to main can have it, and it only adds the Hmux job (#1598).
-    expect(plan.env.CI_GHOSTTY_CACHE_STALE).toBe("${{ steps.ghostty-cache.outputs.stale }}");
+    // Only a push to main can have it, and it only adds jobs that refill main's caches (#1598).
+    expect(plan.env.CI_STALE_MAIN_CACHES).toBe("${{ steps.main-caches.outputs.stale }}");
     expect(JSON.stringify(plan)).not.toMatch(/github\.(?:actor|token)|secrets\./);
     expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.actor|secrets\./);
   });
 
-  it("reads GitHub only in the push base step, on pull requests for the labels, and on pushes to main for the proof cache", () => {
+  it("reads GitHub only in the push base step, on pull requests for the labels, and on pushes to main for main's caches", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     expect(lookup.run).toBe("node scripts/public-ci.mjs push-base");
     expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
@@ -182,11 +183,15 @@ describe("public CI main pushes", () => {
     expect(labels.run).toBe("node scripts/public-ci.mjs macos-request");
     expect(labels.if).toBe("github.event_name == 'pull_request'");
     expect(labels.env).toEqual({ GH_TOKEN: "${{ github.token }}", PULL_REQUEST: "${{ github.event.pull_request.number }}" });
-    // It reads only main's caches, and can only add the Hmux job (#1598).
-    const cache = workflow.jobs.plan.steps.find((step) => step.id === "ghostty-cache");
-    expect(cache.run).toBe("node scripts/public-ci.mjs ghostty-cache");
+    // It reads only main's caches, and can only add the jobs that refill them (#1598).
+    const cache = workflow.jobs.plan.steps.find((step) => step.id === "main-caches");
+    expect(cache.run).toBe("node scripts/public-ci.mjs main-caches");
     expect(cache.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'");
-    expect(cache.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
+    expect(cache.env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      CI_HEAD_SHA: "${{ github.sha }}",
+      CI_LAST_RUN_SHA: "${{ steps.push-base.outputs.last-run }}",
+    });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
@@ -239,32 +244,42 @@ describe("public CI main pushes", () => {
     expect(JSON.stringify(workflow)).not.toContain("github.event.before");
   });
 
-  it("runs the Hmux job on a push to main whose Ghostty proof cache is missing (#1598)", () => {
+  it("runs the job that refills each of main's caches on a push to main that its copy no longer fits (#1598)", () => {
     const fixture = repositoryFixture();
     fixture.write("src/app.ts");
     const head = fixture.commit();
-    // Checked by the merge queue: a push plans nothing, unless main's cache is stale.
+    // Checked by the merge queue: a push plans nothing, unless one of main's caches is stale.
     const checked = { cwd: fixture.cwd, eventName: "push", base: head, head };
-    expect(planPublicCi(checked)).toMatchObject({ runHmuxChecks: false, runMacosTurn: false, reason: "checked-in-merge-queue" });
-    expect(planPublicCi({ ...checked, ghosttyProofCacheStale: true })).toMatchObject({
-      runHmuxChecks: true,
-      runMacosTurn: true,
-      runDesktopChecks: false,
-      macosInQueue: false,
-      reason: "ghostty-proof-cache-refill",
+    const refilled = ["runHmuxChecks", "runDesktopChecks", "runSharedProtocolChecks"];
+    expect(planPublicCi(checked)).toMatchObject({
+      ...Object.fromEntries(refilled.map((job) => [job, false])),
+      runMacosTurn: false,
+      reason: "checked-in-merge-queue",
     });
-    // Pull requests and merge queue entries never fill main's cache.
-    for (const eventName of ["pull_request", "merge_group"])
-      expect(planPublicCi({ ...checked, eventName, base: fixture.base, ghosttyProofCacheStale: true }).runHmuxChecks).toBe(false);
+    for (const job of refilled) {
+      expect(planPublicCi({ ...checked, staleMainCacheJobs: [job] }), job).toMatchObject({
+        ...Object.fromEntries(refilled.map((other) => [other, other === job])),
+        runMacosTurn: true,
+        macosInQueue: false,
+        reason: "main-cache-refill",
+      });
+    }
+    // An unknown name adds nothing.
+    expect(planPublicCi({ ...checked, staleMainCacheJobs: ["runCodeChecks", "nope"] })).toMatchObject({ reason: "checked-in-merge-queue" });
+    // Pull requests and merge queue entries never fill main's caches.
+    for (const eventName of ["pull_request", "merge_group"]) {
+      const event = { ...checked, eventName, base: fixture.base };
+      expect(planPublicCi({ ...event, staleMainCacheJobs: refilled }), eventName).toEqual(planPublicCi(event));
+    }
   });
 
-  it("looks for main's Ghostty proof cache only on a push to main, and plans with what it found", () => {
+  it("looks for main's caches only on a push to main, and plans with what it found", () => {
     const steps = workflow.jobs.plan.steps;
-    const look = steps.find((step) => step.id === "ghostty-cache");
+    const look = steps.find((step) => step.id === "main-caches");
     expect(look.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'");
-    expect(look.run).toBe("node scripts/public-ci.mjs ghostty-cache");
+    expect(look.run).toBe("node scripts/public-ci.mjs main-caches");
     expect(look.env.GH_TOKEN).toBe("${{ github.token }}");
-    expect(steps.find((step) => step.id === "plan").env.CI_GHOSTTY_CACHE_STALE).toBe("${{ steps.ghostty-cache.outputs.stale }}");
+    expect(steps.find((step) => step.id === "plan").env.CI_STALE_MAIN_CACHES).toBe("${{ steps.main-caches.outputs.stale }}");
     expect(workflow.jobs.plan.permissions.actions).toBe("read");
   });
 
@@ -420,6 +435,15 @@ describe("public CI main push base", () => {
   };
   const pushBase = (fixture, head, checked, options = {}) =>
     findPushBase({ cwd: fixture.cwd, head, checkedCommits: new Set(checked), ...options });
+
+  it("names main's newest checked run, which the merge queue's checks never move", () => {
+    const { fixture, commits } = mainHistory(4);
+    const lastRun = (head, checked) =>
+      lastCheckedMainRun({ cwd: fixture.cwd, head, checkedCommits: new Set(checked) });
+    expect(lastRun(commits[4], [commits[1], commits[2], commits[4]])).toBe(commits[2]);
+    expect(lastRun(commits[4], [commits[4]])).toBeNull();
+    expect(() => lastRun("main", [])).toThrow("full head commit");
+  });
 
   it("starts from the newest earlier checked commit, never from its own", () => {
     const { fixture, commits } = mainHistory(4);
@@ -634,14 +658,16 @@ describe("public CI main push base", () => {
       const { result, output, args } = runCommand(fixture, commits[3], answer(listings));
       expect(result.status, result.stderr).toBe(0);
       expect(args).toBe(["push", "workflow_dispatch", "merge_group"].map((event) => `api\n${route(event)}\n`).join(""));
-      expect(output).toBe(`sha=${commits[2]}\nchecked=true\n`);
+      // main's last checked run is the dispatch run of commits[2].
+      expect(output).toBe(`sha=${commits[2]}\nchecked=true\nlast-run=${commits[2]}\n`);
 
       // The queue checked the head on top of that commit, so it is its own base.
       rmSync(join(fixture.cwd, ".fake-bin"), { recursive: true });
       const queued = { ...listings, merge_group: JSON.stringify({ workflow_runs: [queueRun(commits[3], commits[2])] }) };
       const landed = runCommand(fixture, commits[3], answer(queued));
       expect(landed.result.status, landed.result.stderr).toBe(0);
-      expect(landed.output).toBe(`sha=${commits[3]}\nchecked=true\n`);
+      // The queue's check moves the base, but not main's last checked run.
+      expect(landed.output).toBe(`sha=${commits[3]}\nchecked=true\nlast-run=${commits[2]}\n`);
     });
 
     it("fails without writing a base when the runs API fails", () => {
@@ -719,7 +745,7 @@ describe("public CI workflow wiring", () => {
   it.each([
     ["hmux", "run_hmux_checks", "verify:push:hmux-core", "hmux -> target"],
     ["app", "run_app_checks", "app:verify", "crates/dure-app -> target"],
-    ["desktop", "run_desktop_checks", "verify:push:desktop", "src-tauri -> target"],
+    ["desktop", "run_desktop_checks", "desktop:verify:ci", "src-tauri -> target"],
     ["relay", "run_relay_checks", "relay:verify", "crates/dure-relay -> target"],
   ])("runs the existing %s workspace gate when its plan output selects it", (name, output, gate, workspace) => {
     const job = workflow.jobs[name];
@@ -727,7 +753,11 @@ describe("public CI workflow wiring", () => {
     const macosTurn = job["runs-on"].startsWith("macos-") ? ["macos-turn"] : [];
     expect([job.needs].flat()).toEqual(["plan", ...macosTurn]);
     expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true' }}`);
-    expect(job.steps.at(-1).run).toBe(`pnpm ${gate}`);
+    // The desktop job checks its stand-in and keeps a cache after the gate; the others end with it.
+    const gateAt = job.steps.findIndex((step) => step.run === `pnpm ${gate}`);
+    expect(job.steps.slice(gateAt + 1).map((step) => step.name)).toEqual(
+      name === "desktop" ? ["Check that no check ran the stand-in", "Keep the Hmux runtime build's dependencies"] : [],
+    );
     expect(packageScripts[gate]).toBeTypeOf("string");
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.workspaces).toBe(workspace);
@@ -777,58 +807,188 @@ describe("public CI workflow wiring", () => {
     }
   });
 
+  const LINUX_LINTS = "sh scripts/ci-rust-linux-lints.sh";
+  const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
+  const STAND_INS = ["dist/index.html", ...bundle.externalBin.map((binary) => `src-tauri/${binary}-x86_64-unknown-linux-gnu`)];
+
+  // Runs the Linux lint script in a fixture whose cargo and rustc only record
+  // what they were asked, and whose cargo checks the stand-ins are in place.
+  function runLinuxLints({ windowsTarget = true, existing = {}, failOn = "" } = {}) {
+    const { cwd } = repositoryFixture();
+    const bin = join(cwd, ".stub-bin");
+    const log = join(cwd, "commands.log");
+    const windowsLibdir = join(cwd, "windows-libdir");
+    mkdirSync(bin);
+    if (windowsTarget) mkdirSync(windowsLibdir);
+    mkdirSync(join(cwd, "src-tauri"));
+    writeFileSync(
+      join(cwd, "src-tauri/tauri.conf.json"),
+      readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json")),
+    );
+    for (const [path, content] of Object.entries(existing)) {
+      mkdirSync(dirname(join(cwd, path)), { recursive: true });
+      writeFileSync(join(cwd, path), content);
+    }
+    writeFileSync(
+      join(bin, "rustc"),
+      `#!/bin/sh\ncase "$1" in\n-vV) echo "host: x86_64-unknown-linux-gnu" ;;\n--print) echo "${windowsLibdir}" ;;\nesac\n`,
+      { mode: 0o755 },
+    );
+    const standInChecks = STAND_INS.map((path) => `[ -e ${path} ] || echo "missing ${path}" >>"${log}"`).join("\n");
+    writeFileSync(
+      join(bin, "cargo"),
+      `#!/bin/sh\necho "cargo $*" >>"${log}"\n${standInChecks}\n${failOn ? `case "$*" in *"${failOn}"*) exit 3 ;; esac\n` : ""}`,
+      { mode: 0o755 },
+    );
+    const run = spawnSync("sh", [resolve(repositoryRoot, "scripts/ci-rust-linux-lints.sh")], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}${posix.delimiter}${process.env.PATH}` },
+    });
+    const commands = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+    return { cwd, run, commands };
+  }
+
   it("lints on Linux what the Hmux and desktop checks build, without a step that needs a Mac", () => {
     const job = workflow.jobs["linux-lints"];
     expect(job["runs-on"]).toBe("ubuntu-24.04");
     expect([job.needs].flat()).toEqual(["plan"]);
     const commands = job.steps.map((step) => step.run ?? "").join("\n");
     expect(commands).not.toMatch(/ghostty|pnpm/);
-    // The same workspaces as those two jobs' lints, and the lockfiles they use.
-    const manifests = (text) =>
-      [...new Set([...text.matchAll(/cargo clippy --locked --manifest-path (\S+)/g)].map((match) => match[1]))].sort();
-    const gates = ["hmux:clippy", "verify:push:desktop", "desktop:windows"].map((name) => packageScripts[name]).join("\n");
-    expect(manifests(commands)).toEqual(["hmux/Cargo.toml", "src-tauri/Cargo.toml"]);
-    expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
-    expect(manifests(commands)).toEqual(manifests(gates));
+    // The job and a contributor's checkout run one script.
+    expect(job.steps.map((step) => step.run).filter((run) => run?.includes("cargo") || run === LINUX_LINTS)).toEqual([
+      LINUX_LINTS,
+    ]);
+    expect(packageScripts["verify:push:rust-linux"]).toBe(LINUX_LINTS);
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
-    // The commands of the gates themselves, except the one that builds the Ghostty
-    // core.
-    const here = commands.split("\n").filter((line) => line.startsWith("cargo "));
+    // The commands of the Hmux and desktop gates, except the one that builds the
+    // Ghostty core.
     const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"].flatMap((name) => packageScripts[name].split(" && "));
     const ghostty = gate.filter((command) => command.includes("--features terminal-state-stream"));
     expect(ghostty).toHaveLength(1);
+    expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
-    expect(here).toEqual([...gate.filter((command) => !ghostty.includes(command)), desktop]);
+    const { run, commands: ran } = runLinuxLints();
+    expect(run.status, run.stderr).toBe(0);
+    expect(ran).toEqual([...gate.filter((command) => !ghostty.includes(command)), desktop]);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.workspaces.trim().split("\n")).toEqual(["hmux -> target", "src-tauri -> target"]);
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
   });
 
-  it("stands in for the programs and the page that tauri-build looks for on Linux", () => {
-    const step = workflow.jobs["linux-lints"].steps.find(({ name }) => name === "Stand in for the staged resources");
-    const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
-    const cwd = repositoryFixture().cwd;
-    mkdirSync(join(cwd, "src-tauri/binaries"), { recursive: true });
-    const run = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], { cwd, encoding: "utf8" });
+  it("stands in for what tauri-build looks for, and leaves the checkout as it found it", () => {
+    const { cwd, run, commands } = runLinuxLints({ existing: { "dist/index.html": "<main>built</main>\n" } });
     expect(run.status, run.stderr).toBe(0);
-    for (const binary of bundle.externalBin) {
-      expect(existsSync(join(cwd, `src-tauri/${binary}-x86_64-unknown-linux-gnu`)), binary).toBe(true);
-    }
-    expect(existsSync(join(cwd, "dist/index.html"))).toBe(true);
+    expect(commands.filter((line) => line.startsWith("missing "))).toEqual([]);
+    for (const path of STAND_INS.slice(1)) expect(existsSync(join(cwd, path)), path).toBe(false);
+    expect(readFileSync(join(cwd, "dist/index.html"), "utf8")).toBe("<main>built</main>\n");
+
+    // A failed lint stops the script with cargo's status and still removes them.
+    const failed = runLinuxLints({ failOn: "--workspace" });
+    expect(failed.run.status).toBe(3);
+    expect(failed.commands.at(-1)).toContain("--workspace");
+    for (const path of STAND_INS) expect(existsSync(join(failed.cwd, path)), path).toBe(false);
   });
 
-  it("says on the pull request's page where its macOS checks run", () => {
+  it("skips the Windows lints with a note only where the Windows target is missing", () => {
+    const { run, commands } = runLinuxLints({ windowsTarget: false });
+    expect(run.status, run.stderr).toBe(0);
+    expect(commands.filter((line) => line.includes("--target"))).toEqual([]);
+    expect(commands.at(-1)).toContain("--package dure");
+    expect(run.stdout).toContain(
+      "Skipped the Windows lints: the x86_64-pc-windows-msvc target is not installed (rustup target add x86_64-pc-windows-msvc).",
+    );
+    // rustup installs every target the toolchain file lists, so CI never skips them.
+    const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
+    expect(toolchain.targets).toContain("x86_64-pc-windows-msvc");
+  });
+
+  it("checks the desktop app in CI with the local gate's commands, staging the Hmux runtime alone", () => {
+    const local = packageScripts["verify:push:desktop"].split(" && ");
+    expect(local).toContain("pnpm hmux:runtime:stage:dev");
+    expect(packageScripts["desktop:verify:ci"].split(" && ")).toEqual(
+      local.map((command) => (command === "pnpm hmux:runtime:stage:dev" ? "pnpm hmux:runtime:stage:dev:runtime-only" : command)),
+    );
+    expect(packageScripts["hmux:runtime:stage:dev:runtime-only"]).toBe(
+      `HMUX_STAGE_RUNTIME_ONLY=1 ${packageScripts["hmux:runtime:stage:dev"]}`,
+    );
+  });
+
+  it("stands in for the Hmux CLI in the desktop job, and fails once a check ran it", () => {
+    const { steps } = workflow.jobs.desktop;
+    const standIn = steps.findIndex((step) => step.id === "stand-in");
+    const gate = steps.findIndex((step) => step.run === "pnpm desktop:verify:ci");
+    const check = steps.findIndex((step) => step.name === "Check that no check ran the stand-in");
+    expect([standIn, check]).toEqual([gate - 1, gate + 1]);
+    // It also runs after a failed check, which a stand-in run may explain, but
+    // not when the stand-in step itself did not finish.
+    for (const [cancelled, outcome, runs] of [
+      [false, "success", true],
+      [true, "success", false],
+      [false, "failure", false],
+      [false, "skipped", false],
+    ]) {
+      const context = { cancelled: () => cancelled, steps: { "stand-in": { outcome } } };
+      expect(evaluateExpression(steps[check].if, context), `${cancelled} ${outcome}`).toBe(runs);
+    }
+    const cwd = repositoryFixture().cwd;
+    const runnerTemp = join(cwd, "runner-temp");
+    const githubEnv = join(cwd, "github-env");
+    mkdirSync(runnerTemp);
+    writeFileSync(githubEnv, "");
+    const environment = { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv };
+    // How GitHub runs a step: `bash -e`, or `bash -eo pipefail` with `shell: bash`.
+    const run = (step, env = environment) =>
+      spawnSync("bash", [step.shell === "bash" ? "-eo" : "-e", ...(step.shell === "bash" ? ["pipefail"] : []), "-c", step.run], {
+        cwd,
+        encoding: "utf8",
+        env,
+      });
+    expect(steps[check].shell).toBe("bash");
+    const stood = run(steps[standIn]);
+    expect(stood.status, stood.stderr).toBe(0);
+    const runs = readFileSync(githubEnv, "utf8").match(/^HMUX_STAND_IN_RUNS=(.+)$/m)[1];
+    const checked = { ...environment, HMUX_STAND_IN_RUNS: runs };
+    expect(run(steps[check], checked).status).toBe(0);
+    // Only the CLI: the runtime is staged for real.
+    const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
+    expect(bundle.externalBin.toSorted()).toEqual(["binaries/hmux", "binaries/hmux-runtime"]);
+    const triple = spawnSync("rustc", ["-vV"], { encoding: "utf8" }).stdout.match(/^host: (.+)$/m)[1];
+    expect(existsSync(join(cwd, `src-tauri/binaries/hmux-runtime-${triple}`))).toBe(false);
+    expect(spawnSync(join(cwd, `src-tauri/binaries/hmux-${triple}`)).status).toBe(97);
+    const failed = run(steps[check], checked);
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toContain("ran the stand-in for hmux.");
+    expect(run(steps[check], { ...environment, HMUX_STAND_IN_RUNS: join(cwd, "missing") }).status).not.toBe(0);
+  });
+
+  it("says on the pull request's page where its macOS checks run, and how a fork asks for them", () => {
     const job = workflow.jobs["macos-in-queue"];
     expect(job.name).toBe("macOS checks run in the merge queue");
     expect(job.if).toBe("${{ needs.plan.outputs.macos_in_queue == 'true' }}");
     expect(job["runs-on"]).toBe("ubuntu-24.04");
-    const stepSummary = join(repositoryFixture().cwd, "summary.md");
-    const run = spawnSync("bash", ["-euo", "pipefail", "-c", job.steps[0].run], {
-      env: { ...process.env, GITHUB_STEP_SUMMARY: stepSummary },
-      encoding: "utf8",
-    });
-    expect(run.status, run.stderr).toBe(0);
-    expect(readFileSync(stepSummary, "utf8")).toContain(`\`${MACOS_LABEL}\``);
+    expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
+    const say = job.steps.at(-1);
+    // Like urgent-pull-request.yml: a branch of another repository is a fork's.
+    expect(say.env.CI_FROM_FORK).toBe("${{ github.event.pull_request.head.repo.full_name != github.repository }}");
+    const summary = (fromFork) => {
+      const stepSummary = join(repositoryFixture().cwd, "summary.md");
+      const run = spawnSync("bash", ["-euo", "pipefail", "-c", say.run], {
+        cwd: repositoryRoot,
+        env: { ...process.env, GITHUB_STEP_SUMMARY: stepSummary, CI_FROM_FORK: fromFork },
+        encoding: "utf8",
+      });
+      expect(run.status, run.stderr).toBe(0);
+      return readFileSync(stepSummary, "utf8");
+    };
+    const branch = summary("false");
+    expect(branch).toContain("run in the merge queue, on the commit it puts on main");
+    expect(branch).toContain(`set the label \`${MACOS_LABEL}\`, then push again or re-run all jobs`);
+    expect(branch).toContain("`gh workflow run public-repository.yml --ref <branch>`");
+    const fork = summary("true");
+    expect(fork).toContain("ask a maintainer in a comment");
+    expect(fork).toContain(`\`${MACOS_LABEL}\`, then re-run all jobs of this run`);
+    expect(fork).not.toContain("gh workflow run");
   });
 
   // The desktop gate stages the product Hmux runtime sidecar, which links the
@@ -868,10 +1028,15 @@ describe("public CI workflow wiring", () => {
     expect(steps[restore].with.path.trim().split("\n")).toEqual([`${root}/artifacts`, `${root}/targets`]);
     expect(steps[save].with.path).toBe(steps[restore].with.path);
     expect(steps[save].with.key).toBe(`\${{ steps.${steps[restore].id}.outputs.cache-primary-key }}`);
-    // The pin, the recipe and the builder decide what it contains.
-    expect(steps[restore].with.key).toMatch(
-      /-aarch64-apple-darwin-.*hashFiles\('scripts\/ensure-ghostty-vt-proof\.mjs', 'hmux\/crates\/terminal-core-ghostty\/\*\*'\)/,
+    // The pin, the recipe and the builder decide what it contains: the key ends
+    // in the hash main-caches.mjs computes from them, named before the restore.
+    expect(steps[restore].with.key).toBe(
+      "hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}",
     );
+    const keys = steps.findIndex((step) => step.id === "main-cache-keys");
+    expect(steps[keys].run).toBe("node scripts/public-ci.mjs cache-keys");
+    expect(keys).toBeGreaterThan(-1);
+    expect(keys).toBeLessThan(restore);
     expect(steps[restore].with["restore-keys"]).toBeUndefined();
     const runs = (step, ref, hit) =>
       evaluateExpression(step.if.replaceAll("cache-hit", "cacheHit"), {
@@ -887,7 +1052,8 @@ describe("public CI workflow wiring", () => {
   });
 
   it("uses one cache of the finished Ghostty proof for both jobs", () => {
-    const cached = ["hmux", "desktop"].map((name) => workflow.jobs[name].steps.filter((step) => /cache\/(?:restore|save)@/.test(step.uses ?? "")));
+    const proof = (step) => /cache\/(?:restore|save)@/.test(step.uses ?? "") && /ghostty-proof|hmux-ghostty-vt-proof/.test(step.with.key);
+    const cached = ["hmux", "desktop"].map((name) => workflow.jobs[name].steps.filter(proof));
     expect(cached[0]).toHaveLength(2);
     expect(cached[1]).toEqual(cached[0]);
   });
@@ -937,119 +1103,6 @@ describe("the pinned pnpm in CI", () => {
       } else if (![undefined, "${{ github.sha }}"].includes(checkout.with?.ref)) {
         expect(prepare, label).toContain("ci-prepare-pnpm.mjs || corepack enable");
       }
-    }
-  });
-});
-
-describe("public CI dependency advisories", () => {
-  const job = workflow.jobs["dependency-advisories"];
-  const dependabot = parse(readFileSync(resolve(repositoryRoot, ".github/dependabot.yml"), "utf8"));
-  const updates = (ecosystem) =>
-    dependabot.updates.filter((update) => update["package-ecosystem"] === ecosystem);
-  const directories = (ecosystem) =>
-    updates(ecosystem).flatMap((update) => update.directories ?? [update.directory]);
-
-  it("audits every shipped Cargo lockfile that Dependabot keeps updated", () => {
-    expect(job.needs).toBe("plan");
-    expect(job.if).toBe("${{ needs.plan.outputs.run_code_checks == 'true' }}");
-    const audit = job.steps.find((step) => step.run?.includes("cargo-audit audit")).run;
-    const workspaces = [...audit.matchAll(/(\S+)\/Cargo\.lock/g)].map(([, workspace]) => workspace);
-    expect(workspaces).toEqual(["src-tauri", "crates/dure-app", "hmux", "mobile/src-tauri"]);
-    for (const workspace of workspaces) {
-      expect(existsSync(resolve(repositoryRoot, workspace, "Cargo.lock")), workspace).toBe(true);
-    }
-    // Every lockfile is audited before the job fails, and failures fail it.
-    expect(audit).toMatch(/\|\| status=1/);
-    expect(audit.trim().endsWith('exit "$status"')).toBe(true);
-    expect(directories("cargo")).toEqual(
-      expect.arrayContaining(workspaces.map((workspace) => `/${workspace}`)),
-    );
-  });
-
-  it("audits every npm tree that ships or builds the product", () => {
-    const step = job.steps.at(-1);
-    const trees = [...step.run.matchAll(/^audit (\S+)/gm)].map(([, tree]) => tree);
-    expect(trees).toEqual([".", "mobile", "crates/dure-app/control-plane/provider-drivers/claude"]);
-    // A failed Cargo audit must not hide what this one finds.
-    expect(step.if).toBe("${{ !cancelled() }}");
-    expect(step.run).toMatch(/\|\| status=1/);
-    expect(step.run.trim().endsWith('exit "$status"')).toBe(true);
-    // Every other tracked tree is named here with why it needs no audit.
-    const unshipped = ["tools/media-capture/compositor/remotion"]; // renders release media
-    const lockfiles = execFileSync("git", [
-      "ls-files", "*pnpm-lock.yaml", "*package-lock.json", "*npm-shrinkwrap.json", "*yarn.lock",
-    ], {
-      cwd: repositoryRoot,
-      encoding: "utf8",
-      env: withoutLocalGitOverrides(),
-    });
-    expect([...trees, ...unshipped].sort()).toEqual(
-      lockfiles.trim().split("\n").map((lockfile) => dirname(lockfile)).sort(),
-    );
-    expect(directories("npm")).toEqual(
-      expect.arrayContaining(trees.map((tree) => (tree === "." ? "/" : `/${tree}`))),
-    );
-  });
-
-  it("finds no npm package in the CLI or the push service, which have no tree to audit", () => {
-    const cli = JSON.parse(readFileSync(resolve(repositoryRoot, "cli/package.json"), "utf8"));
-    for (const kind of ["dependencies", "optionalDependencies", "bundledDependencies"]) {
-      expect(cli[kind], kind).toBeUndefined();
-    }
-    const dockerfile = readFileSync(
-      resolve(repositoryRoot, "mobile/push-service/Dockerfile"),
-      "utf8",
-    );
-    const sources = [...dockerfile.matchAll(/mobile\/\S+\.(?:mjs|ts)(?=\s)/g)].map(String);
-    expect(sources).toEqual(
-      expect.arrayContaining(["mobile/push-service/main.mjs", "mobile/src/locales/en.ts"]),
-    );
-    for (const source of sources) {
-      const imports = readFileSync(resolve(repositoryRoot, source), "utf8").matchAll(
-        /(?:^(?:import|export)\s(?:[^"';]*\sfrom\s)?|\bimport\s*\(\s*)["']([^"']+)["']/gm,
-      );
-      for (const [, specifier] of imports) {
-        expect(specifier, source).toMatch(/^(?:node:|\.{1,2}\/)/);
-      }
-    }
-  });
-
-  it("keeps every Cargo lockfile under one Dependabot update", () => {
-    // The workspaces path-depend on one another, so a bump that refreshes
-    // only some lockfiles leaves the others failing `--locked` builds.
-    const lockfiles = execFileSync("git", ["ls-files", "*Cargo.lock"], {
-      cwd: repositoryRoot,
-      encoding: "utf8",
-      env: withoutLocalGitOverrides(),
-    })
-      .trim()
-      .split("\n")
-      .map((lockfile) => `/${dirname(lockfile)}`);
-    expect(updates("cargo")).toHaveLength(1);
-    expect([...directories("cargo")].sort()).toEqual(lockfiles.sort());
-  });
-
-  it("schedules grouped weekly updates for every npm and Cargo tree", () => {
-    for (const ecosystem of ["npm", "cargo"]) {
-      expect(updates(ecosystem).length).toBeGreaterThan(0);
-      for (const update of updates(ecosystem)) {
-        expect(update.schedule.interval).toBe("weekly");
-        expect(Object.keys(update.groups ?? {}).length).toBeGreaterThan(0);
-      }
-    }
-    for (const update of updates("npm")) {
-      expect(update.groups["npm-minor-and-patch"]["update-types"]).toEqual(["minor", "patch"]);
-      // Mobile type-checks against the desktop's generated protobuf code.
-      expect(update.groups.bufbuild.patterns).toEqual(["@bufbuild/*"]);
-    }
-    // One pull request per dependency, spanning every Cargo workspace.
-    for (const update of updates("cargo")) {
-      expect(Object.values(update.groups)).toEqual([{ "group-by": "dependency-name" }]);
-    }
-    const npm = directories("npm");
-    expect(npm).toEqual(expect.arrayContaining(["/", "/cli", "/mobile"]));
-    for (const directory of npm) {
-      expect(existsSync(resolve(repositoryRoot, `.${directory}`, "package.json")), directory).toBe(true);
     }
   });
 });
@@ -1543,7 +1596,7 @@ describe("public CI change planning", () => {
     // accidental package imports fail as they would in the planning job.
     for (const path of [
       "scripts/public-ci.mjs",
-      "scripts/lib/ghostty-proof-cache.mjs",
+      "scripts/lib/main-caches.mjs",
       "scripts/lib/git-environment.mjs",
       "scripts/lib/github-api.mjs",
       "scripts/lib/github-labels.mjs",

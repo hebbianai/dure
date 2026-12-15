@@ -4,7 +4,6 @@ import {
   accessSync,
   closeSync,
   constants as fsConstants,
-  fstatSync,
   fsyncSync,
   lstatSync,
   linkSync,
@@ -38,6 +37,7 @@ import {
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
+import { readPastAdmission } from "./backend-admission.mjs";
 import {
   BackendTransportError,
   performBackendProfileRequest,
@@ -53,11 +53,17 @@ import {
   ControlPlaneContractError,
   currentControlPlaneBundleIdentity,
 } from "./control-plane-contract.mjs";
-import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
 import { localBackendServiceEnvironment } from "./local-backend-environment.mjs";
 import { LocalBackendError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
+import { readOwnerFile } from "./owner-file-read.mjs";
+import {
+  SERVICE_POLL_MS,
+  startedProcess,
+  untilServiceReady,
+  wait,
+} from "./local-backend-service-wait.mjs";
 import {
   LocalBackendReplacementError,
   controlPlaneBuildSequence,
@@ -73,8 +79,6 @@ import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 export const LOCAL_PROFILE_ID = "local";
 const LOCAL_BACKEND_ID = "dure-local";
 const DESCRIPTOR_FILE = "control-plane.json";
-const SERVICE_READY_TIMEOUT_MS = 4_000;
-const SERVICE_POLL_MS = 40;
 const MAX_DESCRIPTOR_BYTES = 16 * 1024;
 const CURRENT_DESCRIPTOR_SCHEMA_VERSION = 5;
 const GENERATION_SOCKET_DESCRIPTOR_SCHEMA_VERSION = 3;
@@ -181,40 +185,6 @@ function ensureHome(environment) {
   try { ensureAppRoot(root); } catch (error) { fail("local_backend_root_unsafe", { cause: error }); }
   assertOwnerDirectory(root); // the backend's own admission on top: no link, owner-only
   return root;
-}
-
-export function readOwnerFile(path, maximum) {
-  let descriptor;
-  try {
-    descriptor = openSync(
-      path,
-      fsConstants.O_RDONLY |
-        (fsConstants.O_NOFOLLOW ?? 0) |
-        (fsConstants.O_CLOEXEC ?? 0),
-    );
-    const stat = fstatSync(descriptor, { bigint: true });
-    if (
-      !stat.isFile() ||
-      stat.size < 1n ||
-      stat.size > BigInt(maximum) ||
-      (stat.mode & 0o077n) !== 0n ||
-      (typeof process.getuid === "function" &&
-        stat.uid !== BigInt(process.getuid()))
-    ) {
-      fail("local_backend_descriptor_unsafe");
-    }
-    const text = readVerifiedDescriptorText(descriptor, stat);
-    if (text === null) {
-      fail("local_backend_descriptor_changed");
-    }
-    return text;
-  } catch (error) {
-    if (error instanceof LocalBackendError) throw error;
-    if (error?.code === "ENOENT") return null;
-    fail("local_backend_descriptor_unavailable", { cause: error });
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
-  }
 }
 
 function parseDescriptor(source, root) {
@@ -881,7 +851,7 @@ async function reconcileActivatedReplacement({
       currentRuntime: claudeRuntime,
       root,
     });
-    startService({
+    const started = startService({
       activationSourceGeneration: confirmation.intent.source.generation,
       claudeRuntime: targetClaudeRuntime,
       launchReason: "activation_recovery",
@@ -892,6 +862,7 @@ async function reconcileActivatedReplacement({
       root,
     });
     activeTarget = await waitForCurrentService(
+      started,
       () => readDescriptor(root),
       confirmation.intent.target.generation,
       confirmation.intent.target.controlPlaneIdentity,
@@ -920,6 +891,7 @@ async function reconcileActivatedReplacement({
   return activated;
 }
 
+// Starts a detached service; the result says whether it still runs.
 function startService({
   activationSourceGeneration,
   claudeRuntime,
@@ -969,36 +941,21 @@ function startService({
     stdio: "ignore",
     windowsHide: true,
   });
-  child.on("error", () => {});
   child.unref();
-}
-
-function wait(durationMs) {
-  return new Promise((resolve) => setTimeout(resolve, durationMs));
-}
-
-// What `observe` returns once it returns a service, or null when a service
-// that was just started is still not ready at its deadline.
-async function untilServiceReady(observe) {
-  const deadline = Date.now() + SERVICE_READY_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    await wait(SERVICE_POLL_MS);
-    const service = await observe();
-    if (service) return service;
-  }
-  return null;
+  return startedProcess(child);
 }
 
 // The exact service that `read` describes (at `generation`, when given), once
 // it answers with a descriptor that did not change during its handshake.
 function waitForCurrentService(
+  started,
   read,
   generation,
   controlPlaneIdentity,
   hmuxIdentity,
   expectedBuildId = CONTROL_PLANE_BUILD_ID,
 ) {
-  return untilServiceReady(async () => {
+  return untilServiceReady(started, async () => {
     const descriptor = read();
     if (!descriptor || (generation && descriptor.generation !== generation)) return null;
     const observation = await pingObservation(descriptor);
@@ -1016,7 +973,7 @@ function waitForCurrentService(
 async function restartRecordedService(descriptor, root, options) {
   const { claudeRuntime, controlPlaneIdentity, environment } = options;
   const recorded = observeRecordedInstallation(descriptor, environment);
-  startService({
+  const started = startService({
     activationSourceGeneration: descriptor.activationSourceGeneration,
     claudeRuntime: claudeRuntimeForControlPlane({
       controlPlaneIdentity: recorded.controlPlaneIdentity,
@@ -1031,7 +988,7 @@ async function restartRecordedService(descriptor, root, options) {
     launchReason: "restart_unreachable",
     root,
   });
-  const restarted = await untilServiceReady(async () => {
+  const restarted = await untilServiceReady(started, async () => {
     const current = readDescriptor(root);
     if (current?.generation !== descriptor.generation || !(await pingObservation(current))) {
       return null;
@@ -1257,7 +1214,8 @@ function observeRecordedInstallation(descriptor, environment) {
 }
 
 // A compatible owner may serve this client's versioned protocol and capabilities.
-// Connection does not activate the caller's payload. Explicit updates and
+// Connection does not activate the caller's payload; an owner that refuses the
+// ping while busy answered, so it is asked again. Explicit updates and
 // unavailable-service recovery retain the exact lifecycle contract below.
 async function joinCompatibleService(descriptor, root, environment) {
   if (parseLocalExecutableIdentity(descriptor.controlPlaneIdentity) === null) {
@@ -1267,10 +1225,8 @@ async function joinCompatibleService(descriptor, root, environment) {
     fail("recovering");
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
-  const response = await performBackendProfileRequest(
-    profileForDescriptor(descriptor),
-    { body: { schemaVersion: 1 }, operation: "backend.ping" },
-  );
+  const response = await readPastAdmission(() => performBackendProfileRequest(
+    profileForDescriptor(descriptor), { body: { schemaVersion: 1 }, operation: "backend.ping" }));
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
   }
@@ -1404,7 +1360,7 @@ async function ensureService(options) {
       hmuxIdentity,
       sourceObservation: observation,
     });
-    startService({
+    const started = startService({
       ...options,
       activationSourceGeneration: existingDescriptor.generation,
       controlPlaneIdentity: replacementIntent.target.controlPlaneIdentity,
@@ -1416,6 +1372,7 @@ async function ensureService(options) {
       staged: true,
     });
     const staged = await waitForCurrentService(
+      started,
       () => readCandidateDescriptor(root, replacementIntent.target.generation),
       replacementIntent.target.generation,
       replacementIntent.target.controlPlaneIdentity,
@@ -1442,7 +1399,7 @@ async function ensureService(options) {
       targetDescriptor: staged,
     });
   }
-  startService({
+  const started = startService({
     ...options,
     claudeRuntime,
     controlPlaneIdentity,
@@ -1451,6 +1408,7 @@ async function ensureService(options) {
     root,
   });
   const descriptor = await waitForCurrentService(
+    started,
     () => readDescriptor(root),
     undefined,
     controlPlaneIdentity,

@@ -5,8 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SshConfigScan, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
-  backendSupports: vi.fn(async (feature: string) => feature === "ssh.host-accepted-keys-v1"),
+  backendSupports: vi.fn(async (feature: string) =>
+    feature === "ssh.host-accepted-keys-v1" || feature === "ssh.host-key-asks-v1"),
   sshDureAcceptedKeys: vi.fn(async (): Promise<import("@/lib/ipc").SshAcceptedKey[]> => []),
+  sshHostKeyAsks: vi.fn(async (): Promise<import("@/lib/ipc").SshKeyAsk[]> => []),
+  sshHostKeyAskAgain: vi.fn(async () => true),
   sshHostKeysForget: vi.fn(async () => 0),
   sshHostKeyWithdraw: vi.fn(async () => 1),
   sshCredentialClaimActivate: vi.fn(),
@@ -17,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   sshSecretSet: vi.fn(),
   openTerminalPanel: vi.fn(),
   routeCheck: vi.fn(),
+  remotePortsSupported: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -33,12 +37,19 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   sshConfigHosts: mocks.sshConfigHosts,
   backendSupports: mocks.backendSupports,
   sshDureAcceptedKeys: mocks.sshDureAcceptedKeys,
+  sshHostKeyAsks: mocks.sshHostKeyAsks,
+  sshHostKeyAskAgain: mocks.sshHostKeyAskAgain,
   sshHostKeysForget: mocks.sshHostKeysForget,
   sshHostKeyWithdraw: mocks.sshHostKeyWithdraw,
   sshSecretCopy: mocks.sshSecretCopy,
   sshSecretSet: mocks.sshSecretSet,
 }));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({ openTerminalPanel: mocks.openTerminalPanel }));
+vi.mock("@/lib/ipc/remotePorts", async (original) => ({
+  ...(await original<typeof import("@/lib/ipc/remotePorts")>()),
+  remotePortsSupported: mocks.remotePortsSupported,
+  remotePortForwards: async () => [],
+}));
 vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
   ...(await original<typeof import("@/lib/ssh/sshConfigAliasRoute")>()),
   resolveSshConfigAlias: mocks.routeCheck,
@@ -148,6 +159,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     mocks.sshCredentialClaimStage.mockResolvedValue(undefined);
     mocks.sshSecretSet.mockResolvedValue(undefined);
     mocks.routeCheck.mockResolvedValue(undefined);
+    mocks.remotePortsSupported.mockResolvedValue(false);
     await durableAppStorage.flush();
     localStorage.clear();
     useStore.setState({
@@ -283,6 +295,53 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     );
     // Nothing pressed inside the popover reached the row behind it.
     expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
+  });
+
+  it("marks a Host whose key waits for the person, and asks again about a declined one from its row", async () => {
+    const waiting: SshHostConfig = {
+      id: "db-host",
+      name: "Database",
+      host: "db.example.com",
+      port: 2222,
+      user: "me",
+      auth: "auto",
+    };
+    const declined: SshHostConfig = { ...waiting, id: "web-host", name: "Web", host: "web.example.com" };
+    useStore.setState({ sshHosts: [waiting, declined] });
+    const ask = (host: SshHostConfig, state: "waiting" | "declined") => ({
+      name: `[${host.host}]:2222`,
+      hostId: host.id,
+      keyType: "ssh-ed25519",
+      fingerprint: `SHA256:${host.id}-key`,
+      state,
+      since: "2026-12-14T10:00:00Z",
+      earlier: [],
+      replaces: [],
+      changedBefore: [],
+    });
+    mocks.sshHostKeyAsks.mockResolvedValue([ask(waiting, "waiting"), ask(declined, "declined")]);
+    render(<SshPane />);
+
+    const row = (address: string) =>
+      document.querySelector<HTMLElement>(`[data-ssh-host="${address}"]`)!;
+    // A waiting key is answered on the corner's card; its mark brings the card forward.
+    await within(row("me@db.example.com:2222")).findByRole("button", { name: "응답을 기다리는 키" });
+    expect(within(row("me@db.example.com:2222")).queryByRole("button", { name: "거절한 키" })).toBeNull();
+
+    fireEvent.click(within(row("me@web.example.com:2222")).getByRole("button", { name: "거절한 키" }));
+    const facts = await screen.findByRole("dialog", { name: "거절한 키" });
+    expect(facts.textContent).toContain("ssh-ed25519 SHA256:web-host-key");
+    fireEvent.click(within(facts).getByRole("button", { name: "다시 묻기" }));
+    // About the key the row shows, under its name, and no other.
+    await waitFor(() =>
+      expect(mocks.sshHostKeyAskAgain).toHaveBeenCalledWith(
+        "web-host",
+        "[web.example.com]:2222",
+        "SHA256:web-host-key",
+      ),
+    );
+    expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
+    mocks.sshHostKeyAsks.mockResolvedValue([]);
   });
 
   it("asks to remove a Host and stop trusting its key in one question, without a cleanup line of zeros", async () => {
@@ -883,6 +942,35 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     fireEvent.drop(screen.getByText("등록된 호스트"), { dataTransfer });
 
     expect(useStore.getState().sshHosts).toEqual([]);
+  });
+
+  it("a registered Host's menu opens its Ports where the app forwards ports", async () => {
+    const host: SshHostConfig = {
+      id: "saved-host",
+      name: "Saved server",
+      host: "saved.example.com",
+      port: 22,
+      user: "me",
+      auth: "auto",
+    };
+    useStore.setState({ sshHosts: [host] });
+    const row = () =>
+      document.querySelector<HTMLElement>('[data-ssh-host="me@saved.example.com:22"]')!;
+
+    const { unmount } = render(<SshPane />);
+    await screen.findByText("~/.ssh/config");
+    fireEvent.contextMenu(row());
+    await screen.findByText("SSH 터미널 열기");
+    expect(screen.queryByText("포트…")).toBeNull();
+    unmount();
+
+    mocks.remotePortsSupported.mockResolvedValue(true);
+    render(<SshPane />);
+    await waitFor(() => expect(mocks.remotePortsSupported).toHaveBeenCalled());
+    fireEvent.contextMenu(row());
+    fireEvent.click(await screen.findByText("포트…"));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(screen.getByText("Saved server의 포트")).toBeTruthy();
   });
 
   it("우클릭 메뉴에서 터미널을 열지 않고 등록만 할 수 있다", async () => {

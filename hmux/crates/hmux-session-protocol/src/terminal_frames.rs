@@ -220,6 +220,23 @@ pub struct AgentApprovalRequest {
     /// that predate the field never send it, and a reporter's is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog_name: Option<String>,
+    /// On a projection, what `ApproveAlways` saves, as the dialog's own
+    /// option shows it, only beside `dialog_name`. A surface offers that
+    /// choice only beside this and shows the rule with it; `choices` never
+    /// has it, so surfaces that predate the field do not offer it. Hosts that
+    /// predate it never send it, and a reporter's is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always: Option<AgentApprovalAlways>,
+}
+
+/// What allowing a request always saves, so that its provider stops asking
+/// for requests like it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AgentApprovalAlways {
+    /// The rule, as the provider writes it in its settings, such as
+    /// `Bash(npm run *)`. The program chooses it, and it can allow more than
+    /// the request.
+    pub rule: String,
 }
 
 /// The dialog a provider's terminal UI asks an approval with, as its adapter
@@ -234,6 +251,15 @@ pub struct AgentApprovalDialog {
     /// it the dialog takes no answer but the person's own in the terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Box<AgentApprovalDialogDrawing>>,
+    /// The approval is asked in this dialog alone, with options of its own,
+    /// such as Claude Code's plan review: it has nothing a surface could show
+    /// or answer. The Host follows the dialog, so the request is not taken for
+    /// the provider's notice of another, and projects the approval without
+    /// the request. Never with a drawing, and a question's says nothing.
+    /// Capability-gated: older Hosts receive the approval without its
+    /// request.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminal_only: bool,
 }
 
 /// What a dialog shows: a title under a full-width rule, the request between
@@ -263,6 +289,33 @@ pub struct AgentApprovalDialogDrawing {
     pub hint: String,
     /// The keys that answer it (W3C `KeyboardEvent` `key`), each alone.
     pub keys: Vec<String>,
+    /// Its option that allows the request and saves a rule for requests like
+    /// it, when it has one. The program chooses the rule, so the Host reads
+    /// it from the option's row. Hosts that predate this never take its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always: Option<AgentApprovalDialogAlways>,
+}
+
+/// An option that saves a rule, drawn on one row as `<key>. <before><rule>`,
+/// such as `2. Yes, and don’t ask again for: npm run *`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AgentApprovalDialogAlways {
+    /// The key that picks it (W3C `KeyboardEvent` `key`): its number.
+    pub key: String,
+    /// What the option says before the rule.
+    pub before: String,
+    /// What the provider writes before the rule the option shows, and after
+    /// it, when it saves it: `Bash(` and `)`.
+    pub saved_before: String,
+    pub saved_after: String,
+}
+
+impl AgentApprovalDialogAlways {
+    /// The rule it saves when its row shows `shown`.
+    #[must_use]
+    pub fn saved(&self, shown: &str) -> String {
+        format!("{}{shown}{}", self.saved_before, self.saved_after)
+    }
 }
 
 impl fmt::Debug for AgentApprovalDialog {
@@ -272,6 +325,7 @@ impl fmt::Debug for AgentApprovalDialog {
             .debug_struct("AgentApprovalDialog")
             .field("name_len", &self.name.len())
             .field("drawing", &self.drawing)
+            .field("terminal_only", &self.terminal_only)
             .finish()
     }
 }
@@ -287,7 +341,8 @@ impl fmt::Debug for AgentApprovalDialogDrawing {
 }
 
 impl AgentApprovalDialog {
-    /// Bounded texts of one line each.
+    /// Bounded texts of one line each, and no drawing of a dialog that is the
+    /// whole request.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         is_dialog_text(&self.name)
@@ -295,7 +350,7 @@ impl AgentApprovalDialog {
             && self
                 .drawing
                 .as_ref()
-                .is_none_or(|drawing| drawing.is_valid())
+                .is_none_or(|drawing| !self.terminal_only && drawing.is_valid())
     }
 }
 
@@ -320,6 +375,30 @@ impl AgentApprovalDialogDrawing {
             && self.lines.iter().all(|line| is_dialog_line(line))
             && self.lines.iter().map(String::len).sum::<usize>() <= DIALOG_TEXT_MAX_BYTES
             && !(self.subjects.is_empty() && self.lines.is_empty())
+            && self
+                .always
+                .as_ref()
+                .is_none_or(|always| always.is_valid() && !self.keys.contains(&always.key))
+    }
+}
+
+impl AgentApprovalDialogAlways {
+    /// A number key other than the first option's, and texts of one line.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        matches!(self.key.as_bytes(), [b'2'..=b'9'])
+            && is_dialog_text(&self.before)
+            && [&self.saved_before, &self.saved_after]
+                .into_iter()
+                .all(|text| is_dialog_line(text))
+    }
+}
+
+impl AgentApprovalAlways {
+    /// A rule of one bounded, printable line.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        is_dialog_text(&self.rule) && self.rule.len() <= AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES
     }
 }
 
@@ -343,6 +422,16 @@ impl AgentApprovalRequest {
         } else {
             &[]
         }
+    }
+
+    /// Whether a surface may give `choice` now: one of `offered_choices`, or
+    /// `ApproveAlways` beside the rule it saves (`always`).
+    #[must_use]
+    pub fn offers(&self, choice: AgentApprovalChoice) -> bool {
+        self.offered_choices().contains(&choice)
+            || (choice == AgentApprovalChoice::ApproveAlways
+                && self.dialog_name.is_some()
+                && self.always.is_some())
     }
 
     /// Bounded, printable, with distinct choices that always include a way
@@ -373,6 +462,10 @@ impl AgentApprovalRequest {
                     && name.len() <= AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES
                     && !name.chars().any(char::is_control)
             })
+            && self
+                .always
+                .as_ref()
+                .is_none_or(AgentApprovalAlways::is_valid)
             && self.choices.len() <= 3
             && distinct
             && self.choices.contains(&AgentApprovalChoice::Approve)
@@ -393,6 +486,10 @@ impl fmt::Debug for AgentApprovalRequest {
             .field(
                 "dialog_name_len",
                 &self.dialog_name.as_ref().map(String::len),
+            )
+            .field(
+                "always_rule_len",
+                &self.always.as_ref().map(|always| always.rule.len()),
             )
             .finish()
     }

@@ -66,7 +66,8 @@ import {
 import { spawnFailureMessage } from "@/lib/sessions/launch/spawnFailure";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { ProviderInstallGuidance, type ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
-import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
+import { type ProviderInstallCommand, providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
+import { openProviderInstall } from "@/lib/agents/providerInstallPane";
 import { HostRail } from "./HostRail";
 import { LocationSection } from "./LocationSection";
 import { Button } from "@/components/ui/button";
@@ -628,10 +629,11 @@ export function AddAgentBody({
 
       onClose();
     } catch (cause) {
-      setError(cause, providerInstallGuidanceForRun(cause, preparedRun && {
+      const creation = directCreationRef.current;
+      setError(cause, providerInstallGuidanceForRun(cause, preparedRun ? {
         provider: preparedRun.input.provider,
         source: preparedRun.routeAuthority.target.source,
-      }));
+      } : creation?.host && { provider: creation.agent.provider, source: "ssh" }));
     } finally {
       setBusy(false);
     }
@@ -653,6 +655,14 @@ export function AddAgentBody({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // Local: the pane must be usable, not behind this modal. SSH (only its creations
+  // carry a Host): the agent is registered, so the dialog stays for Try again.
+  const installHost = directCreationRef.current?.host;
+  const installProvider = (entry: ProviderInstallCommand) => {
+    openProviderInstall(entry, directCreationRef.current?.desktopId ?? desktopId ?? activeSpaceId, installHost);
+    if (!installHost) onClose();
+  };
 
   const loginCreation = isRemoteCredentialUnavailable(error)
     ? directCreationRef.current
@@ -862,7 +872,7 @@ export function AddAgentBody({
                 {t("agents.account.loginOnHost")}
               </Button>
             </div>
-          ) : <ProviderInstallGuidance failure={failure} />}
+          ) : <ProviderInstallGuidance failure={failure} hostName={installHost?.name} onInstall={installProvider} />}
         </div>
 
         {/* 2256:29082 — 오른쪽 정렬 기본 버튼 + ⌘↵ */}

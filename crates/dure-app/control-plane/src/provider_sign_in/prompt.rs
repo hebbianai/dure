@@ -2,7 +2,8 @@
 //! person opens, the code they enter there, and whether the provider then
 //! waits for the code its page shows. The wording matched here is what each
 //! provider printed without a terminal or a browser (Codex CLI 0.177, Claude
-//! Code 2.1.346), so a provider that changes it shows up in these tests.
+//! Code 2.1.346, agy 1.5.30), so a provider that changes it shows up in these
+//! tests.
 
 use hmux_session_protocol::is_program_status_format_char;
 
@@ -44,6 +45,18 @@ const PROGRAMS: &[SignInProgram] = &[
         sign_in_hosts: &["claude.ai", "claude.com", "platform.claude.com"],
         shows_code: false,
         code_prompts: &["Paste code here if prompted >", "Paste code here >"],
+    },
+    // agy (1.5.30) without a browser prints Google's page, whose callback
+    // page shows the code it then reads. It runs on the account's own folder
+    // (`dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1`), never the person's
+    // keychain login.
+    SignInProgram {
+        provider: "antigravity",
+        executable: "agy",
+        arguments: dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.sign_in_arguments(),
+        sign_in_hosts: &["accounts.google.com"],
+        shows_code: false,
+        code_prompts: &["Paste the authorization code (or full callback URL) and press Enter:"],
     },
 ];
 
@@ -225,6 +238,10 @@ mod tests {
     // What `claude auth login` printed on a host without a browser or terminal.
     const CLAUDE: &str = "Opening browser to sign in\u{2026}\nIf the browser didn't open, visit:\nhttps://claude.ai/oauth/authorize?z-M0nIjpqQ0e5HpMg02EYNVGxX44ES8RwkgExQS7KZlW0\nPaste code here if prompted > ";
 
+    // What `agy login --no-browser` (1.5.30) printed without a terminal; its
+    // state and challenge are shortened.
+    const ANTIGRAVITY: &str = "Open this URL in a browser to sign in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com&code_challenge=Zm9v&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fflexible-api&state=YmFy\n\nPaste the authorization code (or full callback URL) and press Enter:\n";
+
     fn program(provider: &str) -> &'static SignInProgram {
         sign_in_program(provider).unwrap()
     }
@@ -252,6 +269,28 @@ mod tests {
         );
         assert_eq!(prompt.code, None);
         assert!(prompt.asks_for_code);
+    }
+
+    #[test]
+    fn antigravity_shows_google_s_page_and_waits_for_the_code_its_callback_shows() {
+        let antigravity = program("antigravity");
+        assert_eq!(antigravity.arguments, ["login", "--no-browser"]);
+        let prompt = antigravity.read(ANTIGRAVITY, None);
+        assert!(
+            prompt
+                .url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://accounts.google.com/o/oauth2/auth?"))
+        );
+        assert_eq!(prompt.code, None);
+        assert!(prompt.asks_for_code);
+        assert_eq!(antigravity.last_line(ANTIGRAVITY), None);
+        assert_eq!(
+            antigravity
+                .last_line("Error: login cancelled: no authorization code was entered\n")
+                .as_deref(),
+            Some("Error: login cancelled: no authorization code was entered")
+        );
     }
 
     #[test]
@@ -452,6 +491,7 @@ mod tests {
     fn only_providers_with_a_sign_in_program_are_signed_in() {
         assert!(sign_in_program("codex").is_some());
         assert!(sign_in_program("claude").is_some());
+        assert!(sign_in_program("antigravity").is_some());
         assert!(sign_in_program("kimi").is_none());
     }
 }

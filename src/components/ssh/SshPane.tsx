@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Folder,
   Monitor,
+  Network,
   Pencil,
   Plus,
   Trash2,
@@ -29,8 +30,15 @@ import { errorMessage } from "@/lib/payloadGuards";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
-import { SshAcceptedKeyMark } from "@/components/ssh/SshAcceptedKeyMark";
+import { RemotePortsDialog } from "@/components/ssh/RemotePortsDialog";
+import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
+import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
+import {
+  hostKeyMarkState,
+  keyAsksByHost,
+  useSshKeyAsks,
+} from "@/lib/ssh/sshKeyAsks";
 import { useSshPaneState } from "@/components/ssh/useSshPaneState";
 import {
   SectionHeaderRow,
@@ -152,6 +160,8 @@ export function SshPane() {
     activeDesktopId,
   } = useSshPaneState();
   const acceptedKeys = useDureAcceptedKeys();
+  const listedAsks = useSshKeyAsks();
+  const keyAsks = useMemo(() => keyAsksByHost(listedAsks), [listedAsks]);
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   /** 구획 접힘 — 기본은 전부 펼침이고 사용자가 접은 것만 기억한다. 시안이
@@ -167,6 +177,8 @@ export function SshPane() {
   const [editing, setEditing] = useState<SshHostConfig | null>(null);
   const [prefill, setPrefill] = useState<SshConfigHostDraft | null>(null);
   const [projectHost, setProjectHost] = useState<string | null>(null);
+  const [portsHost, setPortsHost] = useState<SshHostConfig | null>(null);
+  const portsSupported = useRemotePortsSupported();
   const [refreshing, setRefreshing] = useState(false);
   /** Exact Host generation awaiting in-place removal confirmation (SOUL §6). */
   const [confirmingRemoveHost, setConfirmingRemoveHost] =
@@ -424,6 +436,7 @@ export function SshPane() {
               />
             );
           }
+          const keyState = hostKeyMarkState(acceptedKeys.get(h.id), keyAsks.get(h.id));
           return (
             <div key={h.id}>
               <ContextMenu>
@@ -450,11 +463,9 @@ export function SshPane() {
                     <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
                     <OverflowRevealText text={h.name}
                       // The key mark stands right after the name.
-                      inline={acceptedKeys.has(h.id)}
+                      inline={keyState !== undefined}
                       className="min-w-0 text-xs leading-none text-sidebar-foreground" />
-                    {acceptedKeys.has(h.id) && (
-                      <SshAcceptedKeyMark keys={acceptedKeys.get(h.id) ?? []} />
-                    )}
+                    {keyState && <SshHostKeyMark state={keyState} />}
                     {/* The fold chevron stands after the name and shows while the row
                         is hovered — every sidebar folder row's one idiom (owner call
                         2026-09-10); it used to lead the row at 14px. */}
@@ -496,6 +507,12 @@ export function SshPane() {
                     <Folder />
                     <span className="text-xs">{t("ssh.remoteExplorer.addProject")}</span>
                   </ContextMenuItem>
+                  {portsSupported && (
+                    <ContextMenuItem onClick={() => setPortsHost(h)}>
+                      <Network />
+                      <span className="text-xs">{t("ssh.ports.menu")}</span>
+                    </ContextMenuItem>
+                  )}
                   <ContextMenuItem onClick={() => setEditing(h)}>
                     <Pencil />
                     <span className="text-xs">{t("ssh.hosts.edit")}</span>
@@ -656,6 +673,9 @@ export function SshPane() {
       {adding && <AddSshHostDialog onClose={() => setAdding(false)} />}
       {editing && <AddSshHostDialog existing={editing} onClose={() => setEditing(null)} />}
       {prefill && <AddSshHostDialog prefill={prefill} onClose={() => setPrefill(null)} />}
+      {portsHost && (
+        <RemotePortsDialog host={portsHost} onClose={() => setPortsHost(null)} />
+      )}
       {projectHost && (
         <AddRemoteProjectDialog
           hostId={projectHost}

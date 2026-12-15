@@ -2206,6 +2206,12 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_link_consents::CREATE_PROMPT_PAUSE,
     crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
     crate::agent_spawn::ADD_LAUNCH_FEATURES,
+    crate::client_link_consents::CREATE_CLIENT,
+    crate::client_link_delivery::CREATE_ALL[0],
+    crate::client_link_delivery::CREATE_ALL[1],
+    crate::client_link_delivery::CREATE_ALL[2],
+    crate::client_link_delivery::CREATE_ALL[3],
+    crate::client_link_delivery::CREATE_ALL[4],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3475,6 +3481,35 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     70,
                     &statements,
                     "migrate_v69_to_v70",
+                )
+                .await?;
+            }
+            70 => {
+                // This computer as the remote backends it links to know it
+                // (#1799), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    70,
+                    71,
+                    &[crate::client_link_consents::CREATE_CLIENT],
+                    "migrate_v70_to_v71",
+                )
+                .await?;
+            }
+            71 => {
+                // The agents this computer introduced to remote backends,
+                // and what became of the messages its links read (#1799),
+                // which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    71,
+                    72,
+                    &crate::client_link_delivery::CREATE_ALL,
+                    "migrate_v71_to_v72",
                 )
                 .await?;
             }

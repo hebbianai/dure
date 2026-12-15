@@ -794,6 +794,9 @@ const policies = {
 	accounts: idEntityPolicy<PersistedAppState["accounts"][number]>(),
 	activeAccounts: recordPolicy<PersistedAppState["activeAccounts"]>(),
 	customThemes: idEntityPolicy<PersistedAppState["customThemes"][number]>(),
+	// Kept forwards converge port by port; a removed or since re-saved
+	// Host's are dropped as the state loads.
+	savedPortForwards: recordPolicy<PersistedAppState["savedPortForwards"]>(),
 	skipPermissions: recordPolicy<PersistedAppState["skipPermissions"]>(),
 	language: convergeDurableCas,
 } satisfies DurableFieldPolicies<IndependentPersistedAppState>;

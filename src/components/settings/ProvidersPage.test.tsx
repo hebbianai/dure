@@ -2,7 +2,20 @@
 // 이 페이지의 존재 이유가 "설치한 CLI로 이 앱이 무엇을 할 수 있는지"라서,
 // 열거 대상이 계정 지원 셋으로 좁혀지면 나머지 CLI는 물어볼 곳이 사라진다.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+const mocks = vi.hoisted(() => ({
+	openCommandTerminalPanel: vi.fn(),
+	refreshInstalledProviders: vi.fn(),
+}));
+
+vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
+	openCommandTerminalPanel: mocks.openCommandTerminalPanel,
+}));
+vi.mock("@/lib/agents/agentInstalls", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/agents/agentInstalls")>()),
+	refreshInstalledProviders: mocks.refreshInstalledProviders,
+}));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
@@ -18,7 +31,10 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 }));
 
 import { ProvidersPage } from "@/components/settings/ProvidersPage";
+import { availableProviders } from "@/lib/agents/agentInstalls";
 import { accountProviders } from "@/lib/agents/providers";
+import { t } from "@/lib/i18n";
+import { providerPreflight } from "@/lib/ipc";
 import { useStore } from "@/store";
 import { PROVIDERS, type Provider } from "@/types";
 
@@ -38,11 +54,11 @@ afterEach(() => {
 describe("ProvidersPage 열거", () => {
 	it("설치가 감지된 CLI를 계정 지원 여부와 무관하게 싣는다", async () => {
 		setInstalled(["goose", "amp"]);
-		render(<ProvidersPage />);
+		render(<ProvidersPage onClose={vi.fn()} />);
 		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
 		expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy();
 		// core 셋은 감지와 무관하게 항상 실린다.
-		for (const provider of accountProviders()) {
+		for (const provider of accountProviders().filter((id) => PROVIDERS[id].core)) {
 			expect(screen.getByText(PROVIDERS[provider].label)).toBeTruthy();
 		}
 		// 설치가 감지되지 않은 비-core는 싣지 않는다.
@@ -53,7 +69,7 @@ describe("ProvidersPage 열거", () => {
 	// 있는 것처럼 읽힌다.
 	it("계정 분리를 지원하지 않는 provider에는 활성 계정 행을 그리지 않는다", async () => {
 		setInstalled(["goose"]);
-		render(<ProvidersPage />);
+		render(<ProvidersPage onClose={vi.fn()} />);
 		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
 		const section = screen.getByText(PROVIDERS.goose.label).closest("section") as HTMLElement;
 		expect(within(section).queryByText("활성 계정")).toBeNull();
@@ -65,14 +81,14 @@ describe("ProvidersPage 열거", () => {
 describe("ProvidersPage 능력 표", () => {
 	it("provider마다 능력 점수를 낸다", async () => {
 		setInstalled([]);
-		render(<ProvidersPage />);
+		render(<ProvidersPage onClose={vi.fn()} />);
 		await waitFor(() => expect(screen.getAllByText("이 앱이 쓸 수 있는 것").length).toBeGreaterThan(0));
-		expect(screen.getAllByText("이 앱이 쓸 수 있는 것")).toHaveLength(accountProviders().length);
+		expect(screen.getAllByText("이 앱이 쓸 수 있는 것")).toHaveLength(availableProviders().length);
 	});
 
 	it("지원하는 능력은 그것을 수행하는 명령을 함께 보여준다", async () => {
 		setInstalled([]);
-		render(<ProvidersPage />);
+		render(<ProvidersPage onClose={vi.fn()} />);
 		const claude = await waitFor(
 			() => screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement,
 		);
@@ -87,9 +103,83 @@ it("does not expose installed Pro-only provider settings in Basic", async () => 
 		installedAgents: ["gemini"],
 		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
 	});
-	render(<ProvidersPage />);
+	render(<ProvidersPage onClose={vi.fn()} />);
 	await waitFor(() =>
 		expect(screen.getByText(PROVIDERS.claude.label)).toBeTruthy(),
 	);
 	expect(screen.queryByText(PROVIDERS.gemini.label)).toBeNull();
+});
+
+describe("ProvidersPage install", () => {
+	let platform: { mockRestore: () => void };
+	beforeEach(() => {
+		platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+		mocks.openCommandTerminalPanel.mockReset();
+		mocks.refreshInstalledProviders.mockReset().mockResolvedValue(undefined);
+		useStore.setState({ activeSpaceId: "space-1" });
+		vi.mocked(providerPreflight).mockImplementation(async () => {
+			throw new Error("no backend in test");
+		});
+	});
+	afterEach(() => platform.mockRestore());
+
+	it("offers Install where a listed CLI is not installed, and runs it in the active Space", async () => {
+		const notFound = new Set<Provider>(["kimi"]);
+		vi.mocked(providerPreflight).mockImplementation(async ({ provider }) => {
+			if (!notFound.has(provider)) throw new Error("no backend in test");
+			return { provider, ready: false, executable: false, status: "not_found", message: "kimi was not found on PATH." } as never;
+		});
+		const onClose = vi.fn();
+		render(<ProvidersPage onClose={onClose} />);
+		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
+		const install = await waitFor(() =>
+			within(kimi).getByRole("button", { name: `Kimi Code ${t("common.install")}` }),
+		);
+		const claude = screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement;
+		expect(within(claude).queryByRole("button", { name: `Claude Code ${t("common.install")}` })).toBeNull();
+
+		fireEvent.click(install);
+
+		expect(mocks.openCommandTerminalPanel).toHaveBeenCalledExactlyOnceWith("space-1", {
+			title: `Kimi Code ${t("common.install")}`,
+			command: expect.stringContaining("https://code.kimi.com/kimi-code/install.sh"),
+			closeOnSuccess: true,
+			onExit: expect.any(Function),
+		});
+		// The installer pane takes focus, so Settings gets out of its way.
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it("does not call an unchecked CLI missing", async () => {
+		render(<ProvidersPage onClose={vi.fn()} />);
+		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
+		await waitFor(() => expect(within(kimi).getByText(t("common.unverified"))).toBeTruthy());
+		expect(within(kimi).queryByRole("button", { name: `Kimi Code ${t("common.install")}` })).toBeNull();
+	});
+
+	it("lists the installable agents that have no section yet, with the npm note", async () => {
+		setInstalled(["gemini"]);
+		const onClose = vi.fn();
+		render(<ProvidersPage onClose={onClose} />);
+		const others = screen.getByText(t("settings.providers.install.title")).closest("section") as HTMLElement;
+		expect(within(others).queryByRole("button", { name: `Gemini CLI ${t("common.install")}` })).toBeNull();
+		expect(within(others).queryByRole("button", { name: `Claude Code ${t("common.install")}` })).toBeNull();
+		for (const label of ["Pi", "Hermes Agent", "Qwen Code"]) {
+			expect(within(others).getByRole("button", { name: `${label} ${t("common.install")}` })).toBeTruthy();
+		}
+		expect(within(others).getByText(t("onboarding.install.npmRequired", { providers: "Pi, Qwen Code" }))).toBeTruthy();
+
+		fireEvent.click(within(others).getByRole("button", { name: `Qwen Code ${t("common.install")}` }));
+		expect(mocks.openCommandTerminalPanel).toHaveBeenCalledWith("space-1", expect.objectContaining({
+			command: expect.stringContaining("npm install -g @qwen-code/qwen-code@latest"),
+		}));
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it("checks installed CLIs again when opened and on Check again, so one installed elsewhere joins the list", async () => {
+		render(<ProvidersPage onClose={vi.fn()} />);
+		await waitFor(() => expect(mocks.refreshInstalledProviders).toHaveBeenCalledOnce());
+		fireEvent.click(screen.getByRole("button", { name: t("common.recheck") }));
+		expect(mocks.refreshInstalledProviders).toHaveBeenCalledTimes(2);
+	});
 });

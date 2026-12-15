@@ -111,7 +111,7 @@ fn a_dialog_drawn_after_its_status_is_offered_as_it_is_drawn() {
 
 /// The dialog of command 2 as the program draws it when `waiting` requests
 /// wait for a dialog.
-fn counted_dialog_of_2(waiting: usize) -> Vec<u8> {
+pub(super) fn counted_dialog_of_2(waiting: usize) -> Vec<u8> {
     let drawn = String::from_utf8(drawing("command 2")).unwrap().replace(
         " Bash command",
         &format!(" Bash command                    1 of {waiting}"),
@@ -150,4 +150,83 @@ fn a_frame_in_the_middle_of_its_update_changes_nothing() {
     replay.ingest_output(b"\x1b[?2026l").unwrap();
     tick(&mut replay);
     assert_eq!(named(&replay), None);
+}
+
+/// The person's answer of `key` to the approval that is raised.
+fn answer_of(replay: &TerminalReplay, key: &str) -> AttentionResponse {
+    AttentionResponse {
+        expected_attention_id: replay
+            .agent_runtime_state()
+            .unwrap()
+            .attention_id
+            .clone()
+            .unwrap(),
+        key: Some(key.into()),
+        arrived_at: Instant::now(),
+    }
+}
+
+/// Claude Code drops a key typed into a dialog it drew moments before, so an
+/// answer that comes then waits until the dialog has taken answers for
+/// `APPROVAL_ANSWER_DELAY`.
+#[test]
+fn an_answer_waits_while_its_dialog_was_drawn_only_a_moment_ago() {
+    let before = Instant::now();
+    let replay = offered();
+    let after = Instant::now();
+    for key in ["1", "Escape"] {
+        let answer = answer_of(&replay, key);
+        let ready_at = replay.attention_response_ready_at(&answer).unwrap();
+        assert!(before + APPROVAL_ANSWER_DELAY <= ready_at);
+        assert!(ready_at <= after + APPROVAL_ANSWER_DELAY);
+        assert!(replay.attention_response_waits(&answer, before));
+        assert!(!replay.attention_response_waits(&answer, ready_at));
+    }
+    // An answer to another attention does not wait: it is refused.
+    let stale = AttentionResponse {
+        expected_attention_id: "attention-0".into(),
+        ..answer_of(&replay, "1")
+    };
+    assert_eq!(replay.attention_response_ready_at(&stale), None);
+}
+
+/// The dialog drawn again, as the program does while it waits, keeps the time
+/// it first took answers. A new approval's dialog has its own.
+#[test]
+fn an_answer_waits_from_when_its_dialog_first_took_answers() {
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask(&mut replay, 2);
+    let first_offered = Instant::now();
+    std::thread::sleep(Duration::from_millis(5));
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    tick(&mut replay);
+    assert_asks(&replay, 2);
+    let after = first_offered + APPROVAL_ANSWER_DELAY;
+    assert!(!replay.attention_response_waits(&answer_of(&replay, "1"), after));
+
+    replay.ingest_output(WORKING).unwrap();
+    replay.ingest_output(&dialog_of(3)).unwrap();
+    ask(&mut replay, 3);
+    assert_asks(&replay, 3);
+    assert!(replay.attention_response_waits(&answer_of(&replay, "1"), after));
+}
+
+/// Answers taken away and given back, as when the program cleared its status
+/// and reports the dialog again, wait from when they came back.
+#[test]
+fn an_answer_waits_again_once_its_dialog_takes_answers_again() {
+    let mut replay = offered();
+    replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
+    tick(&mut replay);
+    assert_eq!(named(&replay), None);
+    std::thread::sleep(Duration::from_millis(5));
+    let back = Instant::now();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    tick(&mut replay);
+    assert_eq!(named(&replay).as_deref(), Some(NAME));
+    let ready_at = replay
+        .attention_response_ready_at(&answer_of(&replay, "1"))
+        .unwrap();
+    assert!(back + APPROVAL_ANSWER_DELAY <= ready_at);
 }

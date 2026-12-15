@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   availableProviders,
   detectInstalledProviders,
+  refreshInstalledProviders,
   useAvailableProviders,
   useQuickStartProviders,
 } from "@/lib/agents/agentInstalls";
@@ -130,6 +131,72 @@ describe("detectInstalledProviders", () => {
 
     await expect(detectInstalledProviders("linux")).resolves.toContain("codex");
     expect(mocks.runShell).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects when the login shell could not run the lookup, instead of reporting none", async () => {
+    mocks.runShell.mockResolvedValue({ stdout: "", stderr: "shell: No such file or directory", code: -1 });
+    await expect(detectInstalledProviders("macos")).rejects.toThrow(/shell failed/);
+    mocks.runShell.mockRejectedValue(new Error("ipc closed"));
+    await expect(detectInstalledProviders("linux")).rejects.toThrow("ipc closed");
+  });
+
+  it("trusts a printed lookup even when the shell exits non-zero afterwards", async () => {
+    mocks.runShell.mockResolvedValue({ stdout: "codex\t/usr/local/bin/codex\n", stderr: "", code: 1 });
+    await expect(detectInstalledProviders("linux")).resolves.toEqual(["codex"]);
+  });
+});
+
+describe("refreshInstalledProviders", () => {
+  const readyFor = (ready: readonly Provider[]) =>
+    mocks.providerPreflight.mockImplementation(async ({ provider }) => ({
+      provider,
+      executable: ready.includes(provider),
+      ready: ready.includes(provider),
+    }));
+
+  it("publishes a fresh detection to every surface that reads the store", async () => {
+    readyFor(["codex", "gemini"]);
+    await refreshInstalledProviders();
+    expect(useStore.getState().installedAgents).toEqual(["codex", "gemini"]);
+  });
+
+  it("keeps an older refresh's result when a newer one fails", async () => {
+    let releaseOlder!: (home: string) => void;
+    mocks.homeDir.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        releaseOlder = resolve;
+      }),
+    );
+    readyFor(["codex", "gemini"]);
+    const older = refreshInstalledProviders();
+    mocks.homeDir.mockRejectedValueOnce(new Error("no home"));
+    await refreshInstalledProviders();
+    releaseOlder("C:\\Users\\me");
+    await older;
+    expect(useStore.getState().installedAgents).toEqual(["codex", "gemini"]);
+  });
+
+  it("lets only the newest refresh publish, so an older one cannot undo an install", async () => {
+    let releaseOlder!: (home: string) => void;
+    mocks.homeDir.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        releaseOlder = resolve;
+      }),
+    );
+    const older = refreshInstalledProviders();
+    readyFor(["codex", "gemini"]);
+    await refreshInstalledProviders();
+    readyFor(["codex"]);
+    releaseOlder("C:\\Users\\me");
+    await older;
+    expect(useStore.getState().installedAgents).toEqual(["codex", "gemini"]);
+  });
+
+  it("keeps the last published list when detection fails", async () => {
+    useStore.setState({ installedAgents: ["codex"] });
+    mocks.homeDir.mockRejectedValueOnce(new Error("no home"));
+    await refreshInstalledProviders();
+    expect(useStore.getState().installedAgents).toEqual(["codex"]);
   });
 });
 

@@ -1114,10 +1114,16 @@ impl ConversationSink for LocalConversations {
                 "The answer does not name a valid choice",
             );
         };
-        let Some(keys) = dure_provider_hooks::native_approval::native_approval_answer_keys(
-            &descriptor.provider_id,
-            choice.as_str(),
-        ) else {
+        // No phone shows the rule "Always allow" saves yet (#2078).
+        let keys = (choice != AgentApprovalChoice::ApproveAlways)
+            .then(|| {
+                dure_provider_hooks::native_approval::native_approval_answer_keys(
+                    &descriptor.provider_id,
+                    choice.as_str(),
+                )
+            })
+            .flatten();
+        let Some(keys) = keys else {
             return HubAgentPromptResult::refused(
                 ConversationRefusal::UnsupportedRuntime,
                 "This agent's approvals are answered in the terminal",
@@ -1128,6 +1134,7 @@ impl ConversationSink for LocalConversations {
             &fence,
             &request.attention_id,
             choice,
+            None,
             keys,
             PROMPT_TIMEOUT,
             |pending| may_answer(&request, choice, pending),
@@ -1400,6 +1407,7 @@ mod tests {
             whole,
             dialog: None,
             dialog_name: Some("approve".into()),
+            always: None,
         };
         let shown = |partial| {
             Some(AllowShown {

@@ -44,6 +44,8 @@ async function fixture({
   sameBuild = false,
   differentClientExecutable = false,
   identicalClientExecutable = false,
+  published = true,
+  serveMs,
 } = {}) {
   const root = realpathSync(mkdtempSync("/tmp/dure-bc-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -67,10 +69,11 @@ async function fixture({
   const hmuxIdentity = resolveHmuxToolchainIdentity(environment);
   const log = join(root, "commands.jsonl");
   writeFileSync(log, "");
+  const serveExit = join(root, "serve-exited");
   writeFileSync(
     controlPlane,
     `#!${process.execPath}
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 const receipts = ${JSON.stringify({
       identity: {
@@ -88,8 +91,17 @@ const receipts = ${JSON.stringify({
         hmuxIdentity,
       },
     })};
-console.log(JSON.stringify(receipts[process.argv[2]]));
-process.exit(receipts[process.argv[2]] ? 0 : 9);
+const serveMs = ${JSON.stringify(serveMs ?? null)};
+if (process.argv[2] === 'serve' && serveMs) {
+  // A service that runs without answering, as one opening a slow store does.
+  setTimeout(() => {
+    try { writeFileSync(${JSON.stringify(serveExit)}, ''); } catch {}
+    process.exit(0);
+  }, serveMs);
+} else {
+  console.log(JSON.stringify(receipts[process.argv[2]]));
+  process.exit(receipts[process.argv[2]] ? 0 : 9);
+}
 `,
     { mode: 0o700 },
   );
@@ -131,7 +143,7 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
   const descriptorPath = join(backend, "control-plane.json");
   const writeDescriptor = () =>
     writeFileSync(descriptorPath, JSON.stringify(descriptor), { mode: 0o600 });
-  writeDescriptor();
+  if (published) writeDescriptor();
   const requests = [];
   const server = createServer((socket) => {
     let source = "";
@@ -140,12 +152,14 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
       if (!source.includes("\n")) return;
       const request = JSON.parse(source.trim());
       requests.push(request);
-      if (onRequest?.({ descriptor, writeDescriptor, socket }) === false) return;
+      // onRequest answers false to answer nothing, or { error } to refuse.
+      const answer = onRequest?.({ descriptor, writeDescriptor, socket });
+      if (answer === false) return;
       socket.end(
         `${JSON.stringify({
           schemaVersion: 1,
           apiVersion: "dure.backend-transport/v1",
-          kind: "dure.backend.response",
+          kind: answer?.error ? "dure.backend.error" : "dure.backend.response",
           requestId: request.requestId,
           backend: {
             id: "dure-local",
@@ -154,7 +168,7 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
             capabilities,
             observedAtMs: Date.now(),
           },
-          result: { schemaVersion: 1, status },
+          ...(answer?.error ? { error: answer.error } : { result: { schemaVersion: 1, status } }),
         })}\n`,
       );
     });
@@ -192,6 +206,7 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
     reopenBackend: listen,
     serveLaunches: () => readFileSync(log, "utf8").split("\n").filter(Boolean)
       .map((line) => JSON.parse(line)).filter((args) => args[0] === "serve"),
+    serveExited: () => existsSync(serveExit),
     runCli: (...args) => execFileAsync(process.execPath, [cliPath, ...args], {
       env: environment,
       timeout: 10_000,
@@ -648,4 +663,101 @@ describe("compatible same-build backend reuse", () => {
     expect(new Set(state.requests.map((request) => request.operation))).toEqual(new Set(["backend.ping"]));
     expect(readFileSync(state.log, "utf8")).toBe("");
   }, 10_000);
+});
+
+// While every request slot is in use, the control plane refuses even
+// backend.ping at admission (admit_request), and frees a slot within seconds.
+describe("joining a backend whose request slots are all in use", () => {
+  /** onRequest for an owner that refuses `busy.pings` more requests as busy. */
+  function busyOwner() {
+    const busy = { pings: 0 };
+    const onRequest = () => {
+      if (busy.pings <= 0) return undefined;
+      busy.pings -= 1;
+      return { error: { code: "backend_busy", message: "backend request capacity is exhausted",
+        details: { disposition: "retry_same" } } };
+    };
+    return { busy, onRequest };
+  }
+
+  it("asks again and joins the owner once it answers, without restarting it", async () => {
+    const { busy, onRequest } = busyOwner();
+    busy.pings = 2;
+    const state = await fixture({ sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, onRequest });
+    const before = readFileSync(state.descriptorPath);
+    const selected = await state.select();
+    expect(selected.profile.expected.generation).toBe(state.descriptor.generation);
+    expect(state.requests.map((request) => request.operation)).toEqual(Array(3).fill("backend.ping"));
+    expect(readFileSync(state.log, "utf8")).toBe("");
+    expect(readFileSync(state.descriptorPath)).toEqual(before);
+  }, 10_000);
+
+  it("says how long it stayed busy and to run the send again when the real CLI's send is refused", async () => {
+    const { busy, onRequest } = busyOwner();
+    const state = await fixture({ sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, onRequest });
+    await state.runCli("backend", "reconcile", "--json");
+    const pings = state.requests.length;
+    busy.pings = Infinity;
+    await expect(state.runCli("send", "session-2125", "hello")).rejects.toMatchObject({
+      stderr: expect.stringContaining("The backend cannot be used (backend_busy): the backend rejected the request. " +
+        "All its request slots stayed in use for about 4 s; run the same command again shortly. Nothing was sent."),
+    });
+    expect(state.requests.slice(pings).map((request) => request.operation)).toEqual(Array(4).fill("backend.ping"));
+    expect(readFileSync(state.log, "utf8")).toBe("");
+  }, 15_000);
+});
+
+// A slower machine's new control plane can take longer than 4 s to open or
+// migrate its store (#1976). Each fixture service runs without answering
+// until the test publishes it. The bounds themselves are in
+// dure-cli-local-backend-service-wait.test.mjs.
+describe("a service this CLI started", () => {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const settled = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
+
+  it("waits past 4 s for the first service of a new home while its process runs", async () => {
+    const state = await fixture({
+      sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, published: false, serveMs: 14_000,
+    });
+    const selection = settled(state.select());
+    await waitUntil(() => state.serveLaunches().length === 1);
+    await sleep(4_500);
+    state.writeDescriptor();
+    expect(await selection).toMatchObject({
+      value: { profile: { expected: { generation: state.descriptor.generation } } },
+    });
+    expect(state.serveLaunches()[0]).not.toContain("--expected-generation");
+    expect(state.serveExited()).toBe(false);
+  });
+
+  it("waits past 4 s for a restarted owner while its process runs", async () => {
+    const state = await fixture({
+      sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, serveMs: 14_000,
+    });
+    await state.closeBackend();
+    const selection = settled(state.select());
+    await waitUntil(() => state.serveLaunches().length === 1);
+    await sleep(4_500);
+    await state.reopenBackend();
+    expect(await selection).toMatchObject({
+      value: { profile: { expected: { generation: state.descriptor.generation } } },
+    });
+    expect(state.serveExited()).toBe(false);
+  });
+
+  it("stops waiting 4 s after the process it started exits", async () => {
+    const state = await fixture({
+      sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, published: false, serveMs: 4_500,
+    });
+    const selection = state.select().then(
+      (value) => ({ value }),
+      (error) => ({ error, afterExit: state.serveExited() }),
+    );
+    await waitUntil(state.serveExited, 20_000);
+    // Later than those 4 s, and earlier than the 15 s a running one gets: a CLI
+    // that kept waiting would join this descriptor.
+    await sleep(6_000);
+    state.writeDescriptor();
+    expect(await selection).toMatchObject({ error: { code: "recovering" }, afterExit: true });
+  });
 });

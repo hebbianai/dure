@@ -50,13 +50,13 @@ export function readVersion(file, root = ".") {
 export function readVersionText(file, text) {
   if (file.kind === "json") {
     const value = JSON.parse(text).version;
-    if (typeof value !== "string") throw new Error(`${file.path}: version 필드 없음`);
+    if (typeof value !== "string") throw new Error(`${file.path}: no version field`);
     return value;
   }
-  // Cargo.toml — 첫 [package]/[workspace.package] 섹션의 version 키만 본다.
+  // Cargo.toml: only the version key of the first [package] or [workspace.package] section.
   const section = file.kind === "cargo-package" ? "[package]" : "[workspace.package]";
   const match = sectionBody(text, section).match(/^version\s*=\s*"([^"]+)"/m);
-  if (!match) throw new Error(`${file.path}: ${section} version 없음`);
+  if (!match) throw new Error(`${file.path}: no version in ${section}`);
   return match[1];
 }
 
@@ -91,13 +91,13 @@ function sectionBody(text, header) {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
-/** 5개 파일이 모두 같은 버전인지 확인하고 그 버전을 반환한다. */
+/** Checks that the five files agree on one version and returns it. */
 export function readUnifiedVersion(root = ".") {
   const versions = VERSION_FILES.map((file) => ({ file: file.path, version: readVersion(file, root) }));
   const unique = [...new Set(versions.map((v) => v.version))];
   if (unique.length !== 1) {
     const detail = versions.map((v) => `${v.file}=${v.version}`).join(", ");
-    throw new Error(`버전 불일치: ${detail}`);
+    throw new Error(`versions differ: ${detail}`);
   }
   return unique[0];
 }

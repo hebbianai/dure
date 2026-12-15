@@ -169,7 +169,9 @@ describe("dure send <name> after the registered Session exited", () => {
 });
 
 /** Collaborators for runSendCommand that record what reached them. */
-function collaborators({ agent, sendTracked, send, findSuccessor = vi.fn(async () => ({ sessionId: SUCCESSOR, workspaceId: "workspace-2" })) }) {
+function collaborators({ agent, sendTracked, send, findSuccessor = vi.fn(async () => ({ sessionId: SUCCESSOR, workspaceId: "workspace-2" })),
+  // No backend is configured, so an unregistered target stays an exact Session.
+  targetBackend = async () => ({ error: { code: "backend_profiles_config_missing" } }) }) {
   const failures = [];
   return {
     parseOptions: (args) => ({ rest: args.filter((arg) => !arg.startsWith("--")), enter: true,
@@ -179,8 +181,7 @@ function collaborators({ agent, sendTracked, send, findSuccessor = vi.fn(async (
     send: send ?? vi.fn(),
     sendExactSession: vi.fn(async (sessionId, _text, opts) => ({ sessionId, workspaceId: opts.workspace, receipt: {} })),
     sendTracked,
-    // No backend is configured, so an unregistered target stays an exact Session.
-    targetBackend: async () => ({ error: { code: "backend_profiles_config_missing" } }),
+    targetBackend,
     sendDelivery: vi.fn(async () => null),
     findSuccessor,
     fail: (message) => { failures.push(message); },
@@ -215,6 +216,22 @@ describe("runSendCommand after the registered Session exited", () => {
     expect(c.sendExactSession).not.toHaveBeenCalled();
     expect(JSON.parse(output.stdout()).target).toEqual({ agentId: "agent-1", sessionId: SUCCESSOR, workspaceId: "workspace-2" });
     expect(output.stderr()).toContain(`lead now runs in Session ${SUCCESSOR} (workspace workspace-2)`);
+  });
+
+  it("sends the retry through the backend that runs the Agent, as the first try went", async () => {
+    quiet();
+    const placed = { profile: { id: "local", transport: { kind: "local" } } };
+    const sendTracked = vi.fn(async (target, _text, opts) => {
+      if (target === registryAgent) throw exited("session-1");
+      return durable(target, opts.workspace);
+    });
+    const c = collaborators({ agent: registryAgent, sendTracked, targetBackend: vi.fn(async () => placed) });
+    await runSendCommand(["lead", "hello", "--track", "--json"], c);
+    expect(c.failures).toEqual([]);
+    expect(c.targetBackend).toHaveBeenCalledWith(registryAgent);
+    expect(c.targetBackend).not.toHaveBeenCalledWith(SUCCESSOR);
+    expect(sendTracked.mock.calls.map((call) => [call[0] === registryAgent ? "registry" : call[0], call[3]]))
+      .toEqual([["registry", placed], [SUCCESSOR, placed]]);
   });
 
   it("names the exited registration when there is no successor", async () => {

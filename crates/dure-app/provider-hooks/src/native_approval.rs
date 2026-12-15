@@ -12,7 +12,8 @@
 use std::path::{Component, Path};
 
 use hmux_session_protocol::{
-    AgentApprovalDialog, AgentApprovalDialogDrawing, AgentQuestionRequest,
+    AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogAlways,
+    AgentApprovalDialogDrawing, AgentApprovalRequest, AgentQuestionRequest,
     is_program_status_format_char,
 };
 use serde_json::{Map, Value};
@@ -27,6 +28,10 @@ pub enum ClaudePermissionPrompt {
     Question(Option<AgentQuestionRequest>),
     /// An approval, with its content when it is a plain approve/deny prompt.
     Approval(Option<NativeApprovalPrompt>),
+    /// `ExitPlanMode`, the plan review: Claude asks it with options of its own,
+    /// and the request names only the dialog it is asked in, where a person
+    /// answers it.
+    Plan(AgentApprovalRequest),
 }
 
 /// A plain approve/deny prompt a chat can show and answer.
@@ -42,9 +47,10 @@ pub struct NativeApprovalPrompt {
     pub dialog: Option<AgentApprovalDialog>,
 }
 
-/// Tools whose permission prompt is not a plain approve/deny question: the
-/// plan review has its own options.
-const CLAUDE_UNANSWERABLE_TOOLS: &[&str] = &["ExitPlanMode"];
+/// The tool whose permission prompt is the plan review, and the name Claude
+/// Code 2.1.346 gives its dialog in plan mode.
+const CLAUDE_PLAN_TOOL: &str = "ExitPlanMode";
+const CLAUDE_PLAN_DIALOG_NAME: &str = "approve plan";
 
 /// The input field that says what each tool acts on. Other tools show their
 /// whole input.
@@ -103,6 +109,7 @@ fn claude_dialog(
             .flatten()
             .filter(AgentApprovalDialogDrawing::is_valid)
             .map(Box::new),
+        terminal_only: false,
     };
     dialog.is_valid().then_some(dialog)
 }
@@ -203,6 +210,7 @@ fn claude_dialog_drawing(
             .flatten()
             .map(|(key, _)| (*key).into())
             .collect(),
+        always: (tool_name == "Bash").then(claude_bash_always),
     })
 }
 
@@ -326,7 +334,10 @@ pub fn claude_permission_prompt(
     if tool_name == "AskUserQuestion" {
         return ClaudePermissionPrompt::Question(claude_question_request(event));
     }
-    if tool_name.is_empty() || CLAUDE_UNANSWERABLE_TOOLS.contains(&tool_name) {
+    if tool_name == CLAUDE_PLAN_TOOL {
+        return ClaudePermissionPrompt::Plan(claude_plan_request());
+    }
+    if tool_name.is_empty() {
         return ClaudePermissionPrompt::Approval(None);
     }
     let input = event.get("tool_input");
@@ -354,6 +365,24 @@ pub fn claude_permission_prompt(
         whole,
         dialog: claude_dialog(event, tool_name, &text),
     }))
+}
+
+/// The plan review as the Host follows it: by its dialog, which says all of
+/// it. What the plan says is in the terminal, or in a file Claude saved it to.
+fn claude_plan_request() -> AgentApprovalRequest {
+    AgentApprovalRequest {
+        tool_name: CLAUDE_PLAN_TOOL.into(),
+        summary: String::new(),
+        choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+        whole: false,
+        dialog: Some(AgentApprovalDialog {
+            name: CLAUDE_PLAN_DIALOG_NAME.into(),
+            drawing: None,
+            terminal_only: true,
+        }),
+        dialog_name: None,
+        always: None,
+    }
 }
 
 /// Whether `field` says all of `tool_name`'s input but its asides.
@@ -401,10 +430,28 @@ fn bounded_summary(text: &str, max_bytes: usize) -> String {
 /// Claude Code numbers its permission options: 1 is "Yes", and Escape is
 /// always "No". A number picks its option directly, wherever the pointer
 /// stands. Each key is a W3C `KeyboardEvent` key and code. The option that
-/// stops Claude asking differs with the request and can save a wider rule than
-/// the request itself, so it is answered in the terminal.
+/// stops Claude asking is 2 where the dialog has one; it saves a rule Claude
+/// chooses, which can allow more than the request, so the Host takes it only
+/// while the dialog shows the rule a surface showed (`claude_bash_always`).
 const CLAUDE_APPROVE: &[(&str, &str)] = &[("1", "Digit1")];
+const CLAUDE_APPROVE_ALWAYS: &[(&str, &str)] = &[("2", "Digit2")];
 const CLAUDE_DENY: &[(&str, &str)] = &[("Escape", "Escape")];
+
+/// The option of a Bash dialog that allows the command and saves a rule in
+/// the project's local settings, as Claude Code 2.1.346 draws it:
+/// `2. Yes, and don’t ask again for: npm run *` saves `Bash(npm run *)`.
+/// Its rule is not the hook's `permission_suggestions`: for `make` those say
+/// `make`, and the option saves `make *`. A dialog with an `ask` rule has no
+/// such option, and one for more than one rule words it otherwise; both are
+/// answered in the terminal.
+fn claude_bash_always() -> AgentApprovalDialogAlways {
+    AgentApprovalDialogAlways {
+        key: CLAUDE_APPROVE_ALWAYS[0].0.into(),
+        before: "Yes, and don\u{2019}t ask again for: ".into(),
+        saved_before: "Bash(".into(),
+        saved_after: ")".into(),
+    }
+}
 
 /// The keys (W3C key and code) that pick `choice` (`approve`,
 /// `approve_always` or `deny`, the wire names of the Host's approval
@@ -417,6 +464,7 @@ pub fn native_approval_answer_keys(
 ) -> Option<&'static [(&'static str, &'static str)]> {
     match (provider_id, choice) {
         ("claude", "approve") => Some(CLAUDE_APPROVE),
+        ("claude", "approve_always") => Some(CLAUDE_APPROVE_ALWAYS),
         ("claude", "deny") => Some(CLAUDE_DENY),
         _ => None,
     }
@@ -510,6 +558,33 @@ mod tests {
         let write = dialog("Write", serde_json::json!({ "file_path": "a/../b.txt" })).unwrap();
         let subjects = write.drawing.unwrap().subjects;
         assert_eq!(subjects, ["a/../b.txt"], "its folder is not known");
+    }
+
+    /// Only a command's dialog saves a rule the Host can read; the others
+    /// switch a mode or allow a folder for the session.
+    #[test]
+    fn only_a_commands_dialog_has_an_option_that_saves_a_rule() {
+        let always = |tool: &str, input: Value| {
+            approval(serde_json::json!({ "tool_name": tool, "tool_input": input }))
+                .dialog
+                .and_then(|dialog| dialog.drawing)
+                .and_then(|drawing| drawing.always)
+        };
+        let bash = always("Bash", serde_json::json!({ "command": "npm run build" })).unwrap();
+        assert_eq!(bash.key, "2");
+        assert_eq!(bash.before, "Yes, and don’t ask again for: ");
+        assert_eq!(bash.saved("npm run *"), "Bash(npm run *)");
+        assert!(bash.is_valid());
+        for (tool, input) in [
+            ("Edit", serde_json::json!({ "file_path": "/a.txt" })),
+            ("Read", serde_json::json!({ "file_path": "/etc/hosts" })),
+            (
+                "WebFetch",
+                serde_json::json!({ "url": "http://example.com/a" }),
+            ),
+        ] {
+            assert_eq!(always(tool, input), None, "{tool}");
+        }
     }
 
     #[test]
@@ -834,11 +909,31 @@ mod tests {
             prompt(serde_json::json!({ "tool_name": "AskUserQuestion" })),
             ClaudePermissionPrompt::Question(None)
         );
-        for event in [
-            serde_json::json!({ "tool_name": "ExitPlanMode", "tool_input": { "plan": "p" } }),
-            serde_json::json!({ "tool_input": { "command": "ls" } }),
+        assert_eq!(
+            prompt(serde_json::json!({ "tool_input": { "command": "ls" } })),
+            ClaudePermissionPrompt::Approval(None)
+        );
+    }
+
+    /// Claude Code 2.1.346 reports the plan with no input at all, and names
+    /// its dialog `approve plan` (`scripts/qa/claude-approval-dialogs.py`).
+    #[test]
+    fn the_plan_review_names_only_the_dialog_it_is_asked_in() {
+        for input in [
+            serde_json::json!({}),
+            serde_json::json!({ "plan": "# Plan" }),
         ] {
-            assert_eq!(prompt(event), ClaudePermissionPrompt::Approval(None));
+            let ClaudePermissionPrompt::Plan(request) =
+                prompt(serde_json::json!({ "tool_name": "ExitPlanMode", "tool_input": input }))
+            else {
+                panic!("the plan review is its own prompt");
+            };
+            assert!(request.is_valid());
+            assert_eq!(request.tool_name, "ExitPlanMode");
+            assert_eq!((request.summary.as_str(), request.whole), ("", false));
+            let dialog = request.dialog.unwrap();
+            assert_eq!(dialog.name, "approve plan");
+            assert!(dialog.terminal_only && dialog.drawing.is_none());
         }
     }
 
@@ -850,7 +945,7 @@ mod tests {
         );
         assert_eq!(
             native_approval_answer_keys("claude", "approve_always"),
-            None
+            Some(&[("2", "Digit2")][..])
         );
         assert_eq!(
             native_approval_answer_keys("claude", "deny"),

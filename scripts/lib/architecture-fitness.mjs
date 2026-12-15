@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { koreanTestTitles } from "./hangul-output.mjs";
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx"]);
 
@@ -50,13 +51,15 @@ const RUNTIME_LITERAL_BRANCH = [
   /\bswitch\s*\(\s*(?:[A-Za-z_$][\w$]*)?(?:sessionKind|runtimeKind)\s*\)/g,
 ];
 
-// 사고로 태어나는 배럴 차단(2026-08-17): 한 모듈이 다른 모듈들의 표면을
-// 무료 예산(2)을 넘어 재수출하면 dock.ts처럼 사실상의 배럴이 된다 — 소비자
-// 수십 곳이 허브 하나에 fan-in 하고, 하위 모듈 수정마다 잠재 영향권이 허브
-// 전체로 넓어진다(2026-08-17 dock 탈배럴의 원인). 지정 배럴 둘만 면제:
-// invoke 파사드(src/lib/ipc.ts)와 생성 계약 표면
-// (src/contracts/terminalStateProtocol.ts). 기록값은 예산을 뺀 초과분이라
-// baseline 없이 0-비교로 동작하고, 국소 호환 재노출 1~2개는 자유다.
+// Accidental barrels are blocked (2026-08-17). A module that re-exports other
+// modules' surfaces beyond the free budget of 2 becomes a barrel in practice,
+// as dock.ts did: dozens of consumers fan in to one hub, and every change to a
+// module behind it widens the possible impact to the whole hub (why dock.ts
+// stopped being a barrel on 2026-08-17). Only two designated barrels are
+// exempt: the invoke facade (src/lib/ipc.ts) and the generated contract
+// surface (src/contracts/terminalStateProtocol.ts). The recorded value is the
+// excess over the budget, so the rule compares with 0 without a baseline, and
+// one or two local compatibility re-exports stay free.
 const BARREL_REEXPORT = [
   /export\s+(?:type\s+)?\{[^}]*\}\s+from\s+["']/gs,
   /export\s+\*\s+from\s+["']/g,
@@ -80,18 +83,20 @@ function barrelReexportExcessByFile(root) {
   return excess;
 }
 
-// 컴포넌트의 전역 store 직접 결합 동결(2026-08-17): src/components/ 아래
-// 새 파일은 useStore를 직접 읽는 대신 클러스터 훅/셀렉터를 경유한다. 기존
-// 73개 파일은 baseline 부채로 등재되어 자유롭게 수정되지만, 목록 밖의 새
-// 결합 파일은 이 게이트가 막는다 — 전역 store fan-in(286)이 컴포넌트 재사용
-// 성과 테스트 격리를 갉아먹는 것을 파일 단위에서 멈춘다. Removing a
-// coupling also removes its allowance (pnpm architecture:ratchet).
+// Components' direct coupling to the global store is frozen (2026-08-17). A new
+// file under src/components/ reads state through a cluster hook or selector
+// instead of importing the store. The 73 files coupled then are baseline debt
+// and may change freely, but this gate stops a new coupled file outside the
+// list: the store's fan-in (286 then) erodes component reuse and test
+// isolation, and this stops it file by file. Removing a coupling also removes
+// its allowance (pnpm architecture:ratchet).
 function componentStoreCouplingByFile(root) {
   const coupled = {};
-  // Value imports only — `import type`은 런타임 결합이 아니다. 테스트는
-  // store 시딩이 정당하고, `use*` 배선 훅 파일은 클러스터의 **지정 결합
-  // 지점**이다(AGENTS: React 훅은 lib 금지 → store 배선은 components의
-  // use* 훅이 소유). 컴포넌트 본체는 그 훅을 소비해 렌더링만 남긴다.
+  // Value imports only: `import type` is no runtime coupling. Tests may seed
+  // the store, and a `use*` hook file is the cluster's designated coupling
+  // point (React hooks stay out of src/lib, so a use* hook under components/
+  // owns the store wiring). The component itself consumes that hook and only
+  // renders.
   const VALUE_IMPORT = [/import\s+(?!type\s)[^;]*?from\s+["']@\/store["']/gs];
   for (const [filename] of Object.entries(
     countByFile(root, VALUE_IMPORT, (filename) =>
@@ -105,11 +110,12 @@ function componentStoreCouplingByFile(root) {
   return coupled;
 }
 
-// god-file 다이어트 ratchet: 이 줄 수를 넘는 손으로 쓰는 소스 파일은
-// baseline에 등재된 기존 부채만 허용된다. push/CI에서는 exact base와도 비교해
-// 이번 변경의 순증가를 막는다 — AGENTS.md "만진 부분은 슬라이스로 추출"
-// 규칙의 기계적 강제. baseline 감소는 일상 변경과 분리된 명시적 debt
-// milestone에서만 한다.
+// God-file ratchet: a hand-written source file over this many lines is allowed
+// only as debt listed in the baseline. CI, and a local run, also compare it
+// with the base of the change (architecture-fitness-base.mjs) and reject any
+// net growth, so a change extracts what it adds instead of growing a large
+// file. The baseline drops only in an explicit debt milestone, apart from
+// everyday changes.
 //
 // Scope: every root of hand-written JS/TS (#1139). Until 2026-12-01 only src/
 // .ts/.tsx was counted, so scripts/, mobile/src and cli/ — and every .mjs
@@ -119,33 +125,53 @@ function componentStoreCouplingByFile(root) {
 // (architecture-fitness-base.mjs) all read this list.
 export const GOD_FILE_ROOTS = ["src", "mobile/src", "scripts", "cli"];
 const GOD_FILE_EXTENSIONS = new Set([".ts", ".tsx", ".mjs"]);
-const GOD_FILE_TEST = /\.test\.(?:ts|tsx|mjs)$/;
+const TEST_SOURCE = /\.test\.(?:ts|tsx|mjs)$/;
 const GOD_FILE_LINE_THRESHOLD = 900;
 export const GOD_FILE_RATCHET_MINIMUM_REDUCTION = 25;
+// Where the code a god file may not gain usually belongs, by file; any other
+// file gets the general advice. The advice also says how lines are counted
+// and links the contributing guide's section on this gate.
+const GOD_FILE_MOVE_HINTS = Object.freeze({
+  "cli/dure.mjs":
+    "move the command into its own cli/lib/<name>-command.mjs module, as cli/lib/send-command.mjs is",
+  "mobile/src/app.ts":
+    "move the view or flow into its own mobile/src/<name>.ts module, as mobile/src/censusView.ts is",
+});
+const GOD_FILE_MOVE_DEFAULT =
+  "move the added responsibility into its own module beside its callers";
+const GOD_FILE_COUNTING =
+  "the count is one more than wc -l; see CONTRIBUTING.md#architecture-fitness";
+
+function godFileAdvice(filename) {
+  return `${GOD_FILE_MOVE_HINTS[filename] ?? GOD_FILE_MOVE_DEFAULT} (${GOD_FILE_COUNTING})`;
+}
+
 const GOD_FILE_EXEMPT = new Set([
   "src/lib/ipc.ts",
-  // 변환 스크립트(scripts/themes/convert-schemes.mjs) 산출물 — 손으로 편집하지
-  // 않는 데이터라 "쪼개서 줄여라" 라쳇의 대상이 아니다. 스킴 큐레이션이 늘면
-  // 900줄을 자연스럽게 넘는다.
+  // Output of scripts/themes/convert-schemes.mjs: data nobody edits by hand, so
+  // the split-to-shrink ratchet does not apply. It grows past 900 lines as the
+  // curated schemes grow.
   "src/lib/theme/bundledThemes.ts",
 ]);
 const GOD_FILE_EXEMPT_PREFIXES = [
-  // src/lib/ipc/ 면제: directTauriInvoke 규칙이 invoke 래퍼를 이 디렉토리로
-  // 강제한다 — 여기서 성장까지 막으면 에이전트가 invoke를 컴포넌트에
-  // 흩뿌리는 더 나쁜 우회를 하게 된다. 2026-08-01 도메인 분할(1단계)로 구
-  // ipc.ts 단일 파일 면제가 디렉토리 면제로 승계됐다. 주의: 이 승계는 invoke
-  // 면제와 달리 엄밀한 동일 강도가 아니다 — 래퍼가 아닌 파일을 이 디렉토리에
-  // 두면 900줄 라쳇을 피할 수 있다(commandOwnership 테스트는 중복만 잡는다).
-  // "디렉토리 내 파일은 invoke 래퍼(또는 그 계약)여야 한다" 규칙 강화가
-  // 남은 부채다. (hmux.ts 1069줄은 2026-08-01 contracts 분리로 493+615 해소.)
+  // src/lib/ipc/ is exempt: the directTauriInvoke rule puts every invoke
+  // wrapper in this directory, and also stopping its growth would push the
+  // worse workaround of scattering invoke across components. The 2026-08-01
+  // domain split carried the old single-file exemption of ipc.ts over to the
+  // directory. Unlike the invoke exemption, this is not the same strength: a
+  // file that is not a wrapper escapes the 900-line ratchet here (the
+  // commandOwnership test catches only duplicates). Requiring every file in the
+  // directory to be an invoke wrapper or its contract is the remaining debt.
+  // (hmux.ts, 1069 lines, was split into 493 + 615 with its contracts on
+  // 2026-08-01.)
   "src/lib/ipc/",
   // buf/protoc-gen-es output regenerated from the .proto schema by
   // `pnpm terminal-state-protocol:generate` and checked for drift. It is never
   // edited by hand, so the split-to-shrink ratchet cannot apply.
   "src/contracts/generated/",
-  // i18n 사전 — 문자열이 늘 때마다 기계적으로 자라는 데이터 파일이라 "쪼개서
-  // 줄여라" 라쳇의 대상이 아니다. 정합성은 데스크톱 i18nCoverage와 모바일
-  // catalogCoverage vitest 게이트가 맡는다.
+  // Translation catalogs: data that grows with every string, so the
+  // split-to-shrink ratchet does not apply. The desktop i18nCoverage and the
+  // mobile catalogCoverage tests keep them consistent.
   "src/locales/",
   "mobile/src/locales/",
 ];
@@ -155,7 +181,7 @@ export function isGodFileSource(filename) {
   return (
     GOD_FILE_ROOTS.some((sourceRoot) => filename.startsWith(`${sourceRoot}/`)) &&
     GOD_FILE_EXTENSIONS.has(path.extname(filename)) &&
-    !GOD_FILE_TEST.test(filename) &&
+    !TEST_SOURCE.test(filename) &&
     !GOD_FILE_EXEMPT.has(filename) &&
     !GOD_FILE_EXEMPT_PREFIXES.some((prefix) => filename.startsWith(prefix))
   );
@@ -207,13 +233,36 @@ function flatRootFileCounts(root) {
   return counts;
 }
 
+// Korean test titles are frozen (2026-12-15, #1915). Contributors read the
+// code in English, so a new test title is English. Each file's Korean titles on
+// that day are baseline debt: they may stay, but a file may not gain one, and a
+// file that had none may not start. Translating titles lowers the count, and
+// pnpm architecture:ratchet drops the allowance. scripts/ and cli/ allow none
+// at all (scripts/lib/hangul-output.test.mjs), so only these trees are counted.
+// What counts as a test title is decided in scripts/lib/hangul-output.mjs.
+const KOREAN_TEST_TITLE_ROOTS = ["src", "mobile/src"];
+
+function koreanTestTitlesByFile(root) {
+  const counts = {};
+  for (const sourceRoot of KOREAN_TEST_TITLE_ROOTS) {
+    for (const pathname of walk(path.join(root, sourceRoot)).sort()) {
+      const filename = relative(root, pathname);
+      if (!TEST_SOURCE.test(filename)) continue;
+      const titles = koreanTestTitles(fs.readFileSync(pathname, "utf8"), filename);
+      if (titles.length > 0) counts[filename] = titles.length;
+    }
+  }
+  return counts;
+}
+
 export function scanArchitecture(root) {
   return {
     flatRootFiles: flatRootFileCounts(root),
-    // invoke 래퍼의 유일한 집(2026-08-01 도메인 분할 후 barrel + src/lib/ipc/
-    // 디렉토리). 그 밖의 모든 파일은 여전히 직접 invoke가 차단된다 — invoke
-    // 면제는 파일→디렉토리로 범위만 옮긴 동일 강도다. (900줄 god-file 면제의
-    // 디렉토리 승계는 GOD_FILE_EXEMPT_PREFIXES 주석 참조 — 그쪽은 2단계 부채가 남는다.)
+    // The only home of invoke wrappers: the barrel and, since the 2026-08-01
+    // domain split, the src/lib/ipc/ directory. Every other file still may not
+    // call invoke directly; the exemption moved from a file to a directory at
+    // the same strength. (The god-file exemption that moved with it is weaker;
+    // see GOD_FILE_EXEMPT_PREFIXES.)
     directTauriInvoke: countByFile(root, DIRECT_INVOKE, (filename) =>
       filename === "src/lib/ipc.ts" || filename.startsWith("src/lib/ipc/"),
     ),
@@ -222,6 +271,7 @@ export function scanArchitecture(root) {
     godFileLines: godFileLinesByFile(root),
     barrelReexportExcess: barrelReexportExcessByFile(root),
     componentStoreCoupling: componentStoreCouplingByFile(root),
+    koreanTestTitles: koreanTestTitlesByFile(root),
   };
 }
 
@@ -262,25 +312,33 @@ const BASELINE_SECTIONS = Object.freeze([
   {
     rule: "godFileLines",
     unit: "line(s)",
+    advice: godFileAdvice,
     allowance: MILESTONE_ALLOWANCE,
     measure: godFileLineCount,
   },
   {
     rule: "flatRootFiles",
     unit: "file(s)",
-    advice: "new files belong in existing src/components/ or src/lib/ domain folders",
+    advice: () => "new files belong in existing src/components/ or src/lib/ domain folders",
     allowance: EXACT_ALLOWANCE,
   },
   {
     rule: "componentStoreCoupling",
     unit: "direct @/store import",
-    advice: "new components read through cluster hooks/selectors",
+    advice: () => "new components read through cluster hooks/selectors",
     allowance: EXACT_ALLOWANCE,
   },
   {
     rule: "barrelReexportExcess",
     unit: "re-export(s) beyond the free budget of 2",
-    advice: "split the module instead of growing a barrel",
+    advice: () => "split the module instead of growing a barrel",
+    allowance: EXACT_ALLOWANCE,
+  },
+  {
+    rule: "koreanTestTitles",
+    unit: "Korean test title(s)",
+    advice: () =>
+      "write the new test title in English; a listed test file that moves or splits takes its baseline entry along (see Architecture fitness in CONTRIBUTING.md)",
     allowance: EXACT_ALLOWANCE,
   },
 ]);
@@ -308,7 +366,7 @@ function sectionViolations(section, root, baseline, current) {
     .filter(([key, count]) => count > (allowances[key] ?? 0))
     .map(
       ([key, count]) =>
-        `${rule}: ${key} has ${count} ${unit}, baseline allows ${allowances[key] ?? 0}${advice ? ` — ${advice}` : ""}`,
+        `${rule}: ${key} has ${count} ${unit}, baseline allows ${allowances[key] ?? 0}${advice ? ` — ${advice(key)}` : ""}`,
     );
   const stale = sortedEntries(allowances).flatMap(([key, allowed]) => {
     const count = measured(section, root, current, key);
@@ -386,10 +444,12 @@ export function evaluateArchitectureFitness(
 
 export function godFileGrowthViolations(current, base) {
   const violations = [];
-  // 순수 이동(폴더 재배치) 무해화: base에 같은 경로가 없으면 같은 basename의
-  // base 항목을 승계한다 — 경로 키만 보면 이동이 "0에서 성장"으로 오탐돼
-  // 재배치 경계를 넘는 모든 push가 막힌다(2026-08-01 lib 재배치에서 실측).
-  // basename이 base에 여러 개면 가장 큰 값을 쓴다(성장은 여전히 잡힌다).
+  // A pure move to another folder is no growth: when the base has no file at the
+  // same path, the base entry with the same basename carries over. Keyed by
+  // path alone, a move reads as growth from 0 and blocks every change across a
+  // relocation (seen in the 2026-08-01 src/lib relocation). When several base
+  // files share the basename, the largest count applies, so growth is still
+  // caught.
   const baseByBasename = new Map();
   for (const [filename, count] of Object.entries(base ?? {})) {
     const name = filename.split("/").pop();
@@ -403,7 +463,7 @@ export function godFileGrowthViolations(current, base) {
     }
     if (count > baseCount) {
       violations.push(
-        `godFileGrowth: ${filename} grew from ${baseCount} to ${count} line(s) in this change — extract the added responsibility instead`,
+        `godFileGrowth: ${filename} grew from ${baseCount} to ${count} line(s) in this change — ${godFileAdvice(filename)}`,
       );
     }
   }

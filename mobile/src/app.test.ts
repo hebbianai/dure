@@ -11,6 +11,7 @@ import type { ConversationEntry } from "./conversationEntryWire";
 import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL } from "./openExternal";
+import { phoneUpdateSource } from "./appStore";
 import { HOLD_DELAY_MS } from "./pressHold";
 import { PAD_COLS, PAD_TEXT } from "./spaceTrackpad";
 import { TERMINAL_KEYS } from "./terminalKeys";
@@ -291,6 +292,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           protocol_minor: 0,
           withheld_over_relay: ["shared_terminal_input"],
           limitations: [{ kind: "read_only", message: "읽기 전용" }],
+          install_source: installSource,
         });
       case "device_identity_status":
         return Promise.resolve({
@@ -797,6 +799,10 @@ function hubProbeAnswer(): Promise<unknown> {
 
 /** The newest phone feature the computer serves while this phone shows less. */
 let hubNewerPhoneFeature: number | undefined;
+/** The version Apple's lookup lists for Dure, or an offline phone without one. */
+let appStoreVersion: string | undefined;
+/** Where the phone's native half says this copy of Dure came from. */
+let installSource: "app_store" | "testflight" | "unknown" = "app_store";
 /** What `hub_open` fails with while `hubUnreachable`. */
 let hubOpenError: unknown = new Error("연결하지 못했습니다");
 let releaseHubOpen: (() => void) | undefined;
@@ -1077,6 +1083,13 @@ beforeEach(() => {
   holdHubProbe = false;
   hubOpenError = new Error("연결하지 못했습니다");
   hubNewerPhoneFeature = undefined;
+  appStoreVersion = undefined;
+  installSource = "app_store";
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    if (appStoreVersion === undefined || !String(input).startsWith("https://itunes.apple.com/lookup?"))
+      throw new TypeError("offline");
+    return Response.json({ resultCount: 1, results: [{ version: appStoreVersion }] });
+  });
   releaseHubOpen = undefined;
   holdNextWritableAttach = false;
   releaseHeldWritableAttach = undefined;
@@ -5414,9 +5427,65 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".home__empty-body")?.textContent).toContain(t("연결하지 못했습니다"));
   });
 
+  /**
+   * Its list is in a newer format than this phone reads. Only an update of the
+   * phone reads it, so Home says that, even before the store lists the update,
+   * and neither waits for the computer nor sends the person to pair again. A
+   * read that then never reaches the computer changes none of that.
+   */
+  it("says to update the phone for a computer whose list it can't read", async () => {
+    hubRows = [hubRow()];
+    hubUnreachable = true;
+    hubOpenError = { code: "hub_phone_outdated", message: "newer" };
+    appStoreVersion = packageMetadata.version;
+    const root = await launch();
+
+    const said = () => {
+      expect(root.textContent ?? "").not.toContain("Waiting for");
+      expect(root.querySelector(".phone-update__close")).toBeNull();
+      expect(root.querySelector(".home__empty-body")?.textContent).not.toContain(t("연결하지 못했습니다"));
+      // Its sessions may be running: the empty screen does not say there are none.
+      expect(root.querySelector(".home__empty-body")?.textContent).toContain(
+        "Sessions appear here once Dure on this phone is updated.",
+      );
+      expect(root.querySelector(".home__empty")?.textContent).not.toContain("No sessions are running");
+      // Its only computer can't show an agent started there either.
+      expect(root.querySelector(".home__empty")?.textContent).not.toContain(t("+를 눌러 에이전트를 시작하세요."));
+    };
+    // Nothing to update to yet: the words, without Update.
+    expect(root.querySelector(".phone-update__words")?.textContent).toBe(
+      "This version of Dure can't show the sessions on 맥북.",
+    );
+    said();
+
+    hubOpenError = { code: "hub_unreachable", message: "lost" };
+    pick(root, ".home__refresh").click();
+    await settle();
+    expect(root.querySelector(".phone-update__words")?.textContent).toBe(
+      "This version of Dure can't show the sessions on 맥북.",
+    );
+    said();
+
+    // A day later the store lists the update; the app reads it back in front.
+    appStoreVersion = "99.0";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+      expect(root.querySelector(".phone-update__words")?.textContent).toBe(
+        "This version of Dure can't show the sessions on 맥북. Update",
+      );
+      said();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says once that a computer has features this version can't show, until it serves newer ones", async () => {
     hubRows = [hubRow()];
     hubNewerPhoneFeature = 2;
+    appStoreVersion = "99.0";
     let root = await launch();
 
     expect(root.querySelector(".phone-update__words")?.textContent).toBe(
@@ -5435,6 +5504,90 @@ describe("페어링한 컴퓨터", () => {
     hubNewerPhoneFeature = 3;
     root = await launch();
     expect(root.querySelector(".phone-update")).not.toBeNull();
+  });
+
+  it("holds the line while the store lists nothing newer, and shows it once the store does", async () => {
+    hubRows = [hubRow()];
+    hubNewerPhoneFeature = 2;
+    appStoreVersion = packageMetadata.version;
+    const root = await launch();
+    expect(root.querySelector(".phone-update")).toBeNull();
+
+    // A day later the store lists a newer phone; the app reads it when it comes back to the front.
+    appStoreVersion = "99.0";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+      expect(root.querySelector(".phone-update")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the terminal's field and keyboard when the store's listing moves", async () => {
+    censusReports = [
+      { server_id: "lab", server_label: "Loopback lab", outcome: { state: "listed", sessions: [remoteSession()] } },
+    ];
+    appStoreVersion = packageMetadata.version;
+    const root = await openTerminal();
+    const field = terminalInput(root);
+    field.focus();
+
+    appStoreVersion = "99.0";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(phoneUpdateSource().store?.newer).toBe("99.0");
+    expect(terminalInput(root)).toBe(field);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("sends a TestFlight build to TestFlight, without waiting for the App Store", async () => {
+    hubRows = [hubRow()];
+    hubNewerPhoneFeature = 2;
+    installSource = "testflight";
+    appStoreVersion = "99.0";
+    const root = await launch();
+
+    pick(root, ".phone-update__update").click();
+    await settle();
+    expect(openedUrls).toEqual(["https://beta.itunes.apple.com/v1/app/6813029287"]);
+    pick(root, ".home__settings").click();
+    await settle();
+    expect(root.querySelector('.settings__row[data-row="update"]')).toBeNull();
+  });
+
+  it("offers the update in Settings only while the store lists a newer phone", async () => {
+    appStoreVersion = packageMetadata.version;
+    let root = await launch();
+    pick(root, ".home__settings").click();
+    await settle();
+    expect(root.querySelector('.settings__row[data-row="update"]')).toBeNull();
+
+    appStoreVersion = "99.0";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+      root = await launch();
+    } finally {
+      vi.useRealTimers();
+    }
+    pick(root, ".home__settings").click();
+    await settle();
+    const update = settingsRow(root, "update");
+    expect(update.textContent).toContain(t("settings.update.available"));
+    expect(update.textContent).toContain("99.0");
+    update.click();
+    await settle();
+    expect(openedUrls).toEqual(["https://apps.apple.com/app/id6813029287"]);
   });
 
   /**

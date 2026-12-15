@@ -8,18 +8,21 @@
  * it in one quiet line however many computers are ahead, naming them. The
  * person may put the line away; it comes back when one of them serves
  * something newer again, naming only those. A computer that predates the
- * number says nothing, so the phone stays quiet there too.
+ * number says nothing, so the phone stays quiet there too. Where the phone
+ * updates from a store, the line also waits until the store lists a newer
+ * version (`appStore.ts`), so it never points at an update that isn't there.
+ *
+ * A computer whose list this version can't read at all (`unreadHubs`) shows
+ * nothing of its own, so the line says that instead, for those computers. It
+ * neither waits for the store nor goes away: it is why the computer is
+ * missing from Home. Its Update waits for the store like the rest
+ * (`renderPhoneUpdateLine`).
  */
 
-import { APP_STORE_URL } from "./openExternal";
+import { type PhoneUpdateSource, waitsForStore } from "./appStore";
+import type { UnreadHubs } from "./hubs";
 
 const STORAGE_KEY = "dure.phoneUpdate.v1";
-
-/** What a computer's answer carries for this (Rust `HubProbe::newer_phone_feature`). */
-export interface PhoneUpdateWire {
-	/** The newest phone feature the computer serves, sent only while this phone shows less. */
-	readonly newer_phone_feature?: number;
-}
 
 /** A paired computer as far as this reads it: its `HubSessions`. */
 interface AnsweredComputer {
@@ -36,10 +39,20 @@ interface ComputerAhead {
 	readonly feature: number;
 }
 
-/** Home's one line: the computers it names, by name. Never empty. */
-export interface PhoneUpdateNotice {
-	readonly computers: readonly ComputerAhead[];
-}
+/**
+ * Home's one line: the computers it names, by name, never empty. `features`:
+ * they have features this version can't show; `unreadable`: their lists are
+ * in a newer format than it reads.
+ */
+export type PhoneUpdateNotice =
+	| { readonly kind: "features"; readonly computers: readonly ComputerAhead[] }
+	| {
+			readonly kind: "unreadable";
+			readonly computers: readonly Omit<ComputerAhead, "feature">[];
+	  };
+
+/** The line the person may put away. */
+export type DismissiblePhoneUpdate = Extract<PhoneUpdateNotice, { kind: "features" }>;
 
 /** The newest phone feature the person put away, by computer. */
 type Dismissed = Readonly<Record<string, number>>;
@@ -57,14 +70,23 @@ function loadDismissed(storage: Pick<Storage, "getItem">): Dismissed {
 }
 
 /**
- * The line, if it stands: the computers that serve a phone feature newer than
+ * The line, if it stands. While a computer's list can't be read: those
+ * computers. Otherwise the computers that serve a phone feature newer than
  * this version shows and newer than the one the person put away for each, by
- * name. The order stays put while their answers come in one by one.
+ * name, once `source` has a newer version or has no store to wait for. The
+ * order stays put while their answers come in one by one.
  */
 export function phoneUpdateNotice(
 	hubs: readonly AnsweredComputer[],
+	outdated: UnreadHubs["outdated"],
+	source: PhoneUpdateSource,
 	storage: Pick<Storage, "getItem"> = localStorage,
 ): PhoneUpdateNotice | undefined {
+	if (outdated.length > 0) {
+		const computers = outdated.map(({ hubId, hubLabel }) => ({ hubId, computer: hubLabel }));
+		return { kind: "unreadable", computers };
+	}
+	if (waitsForStore(source)) return undefined;
 	const dismissed = loadDismissed(storage);
 	const computers = hubs
 		.flatMap((hub) => {
@@ -78,33 +100,48 @@ export function phoneUpdateNotice(
 				left.computer.localeCompare(right.computer, "ko") ||
 				left.hubId.localeCompare(right.hubId, "ko"),
 		);
-	return computers.length > 0 ? { computers } : undefined;
+	return computers.length > 0 ? { kind: "features", computers } : undefined;
 }
+
+/** The line's words, by kind and by how many computers it names. */
+const MESSAGES = {
+	features: {
+		one: "home.phoneUpdate.one",
+		two: "home.phoneUpdate.two",
+		many: "home.phoneUpdate.many",
+	},
+	unreadable: {
+		one: "home.phoneUpdate.unreadable.one",
+		two: "home.phoneUpdate.unreadable.two",
+		many: "home.phoneUpdate.unreadable.many",
+	},
+} as const;
 
 /**
  * What the line says, as a message and its values: one computer by name, two
  * by both names, and more by the first name and how many others.
  */
-export function phoneUpdateMessage({ computers }: PhoneUpdateNotice): {
+export function phoneUpdateMessage({ kind, computers }: PhoneUpdateNotice): {
 	readonly id: string;
 	readonly values: Readonly<Record<string, string | number>>;
 } {
+	const messages = MESSAGES[kind];
 	const [first, second] = computers;
-	if (!second) return { id: "home.phoneUpdate.one", values: { computer: first.computer } };
+	if (!second) return { id: messages.one, values: { computer: first.computer } };
 	if (computers.length === 2)
 		return {
-			id: "home.phoneUpdate.two",
+			id: messages.two,
 			values: { first: first.computer, second: second.computer },
 		};
 	return {
-		id: "home.phoneUpdate.many",
+		id: messages.many,
 		values: { computer: first.computer, others: computers.length - 1 },
 	};
 }
 
 /** Puts the line away for every computer it names, each until it serves a newer phone feature. */
 export function savePhoneUpdateDismissal(
-	notice: PhoneUpdateNotice,
+	notice: DismissiblePhoneUpdate,
 	storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
 ): void {
 	const putAway = Object.fromEntries(
@@ -115,12 +152,4 @@ export function savePhoneUpdateDismissal(
 	} catch {
 		// The line comes back on the next draw; nothing else depends on it.
 	}
-}
-
-/**
- * Where this phone's Dure updates from: its App Store page, which iOS opens
- * in the App Store. None on Android, where Dure has no store listing.
- */
-export function phoneStoreUrl(userAgent: string = navigator.userAgent): string | undefined {
-	return /Android/i.test(userAgent) ? undefined : APP_STORE_URL;
 }
