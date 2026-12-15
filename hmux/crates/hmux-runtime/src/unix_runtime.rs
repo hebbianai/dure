@@ -4620,7 +4620,9 @@ fn serve_client(
             .iter()
             .any(|value| value == AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY);
     let agent_state_report_causality = agent_state_report
-        && state.common.lists_capability(hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY)
+        && state
+            .common
+            .lists_capability(hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY)
         && hello.requested_capabilities.iter().any(|value| {
             value == hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY
         });
@@ -4636,7 +4638,9 @@ fn serve_client(
             .requested_capabilities
             .iter()
             .any(|value| value == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
-    let managed_authorization_grant_requested = state.common.lists_capability(MANAGED_AUTHORIZATION_GRANT_CAPABILITY)
+    let managed_authorization_grant_requested = state
+        .common
+        .lists_capability(MANAGED_AUTHORIZATION_GRANT_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()

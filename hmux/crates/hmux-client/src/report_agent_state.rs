@@ -759,6 +759,10 @@ mod tests {
     };
 
     fn session_with_capabilities(capabilities: Vec<String>) -> LocalSession {
+        session_listening_at(capabilities, "/tmp/hmux-report-test.sock")
+    }
+
+    fn session_listening_at(capabilities: Vec<String>, socket: &str) -> LocalSession {
         let common = ManifestCommon {
             launch_program: None,
             schema_version: 1,
@@ -809,7 +813,7 @@ mod tests {
                 ready_output_seq: 1,
                 endpoint: LocalEndpoint {
                     kind: LocalEndpointKind::UnixSocket,
-                    address: "/tmp/hmux-report-test.sock".into(),
+                    address: socket.into(),
                 },
                 capability_token: "token".into(),
                 ready_unix_ms: 2,
@@ -950,6 +954,150 @@ mod tests {
             let error = session.report_agent_state(report, None).unwrap_err();
             assert_eq!(error.code(), "hmux_endpoint_unavailable", "{error}");
         }
+    }
+
+    /// The hello_ack still decides what a Host listing agent_state_report_v1
+    /// takes: a field it doesn't select is refused, and no report reaches it.
+    #[cfg(all(unix, feature = "local-runtime"))]
+    #[test]
+    fn a_field_the_host_does_not_select_is_refused_after_the_hello() {
+        use hmux_session_protocol::{
+            AuthorizationPosture, FrameCodec, FrameLimits, HelloAck, LifecycleState,
+            ScreenSnapshot, WireFrame,
+        };
+        use std::io::Write;
+        use std::os::unix::net::UnixListener;
+
+        let directory = tempfile::TempDir::new().unwrap();
+        let socket = directory.path().join("host.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let session = session_listening_at(
+            vec![AGENT_STATE_REPORT_CAPABILITY.to_string()],
+            socket.to_str().unwrap(),
+        );
+        let fence = session.descriptor().fence().unwrap();
+        let host = std::thread::spawn(move || {
+            let codec = FrameCodec::new(FrameLimits::default());
+            let (mut accepted, _) = listener.accept().unwrap();
+            let hello = codec.read_for_dispatch(&mut accepted).unwrap();
+            let ack = HelloAck {
+                selected_version: PROTOCOL_V1,
+                selected_capabilities: [
+                    "screen_snapshot",
+                    "live_output",
+                    AGENT_STATE_REPORT_CAPABILITY,
+                ]
+                .map(str::to_string)
+                .to_vec(),
+                actual_fence: fence.clone(),
+                host_build_version: "test".into(),
+                lifecycle: LifecycleState::Observing,
+                host_process: ProcessProof {
+                    process_id: 10,
+                    start_marker: "host-start".into(),
+                },
+                provider_process: Some(ProcessProof {
+                    process_id: 11,
+                    start_marker: "provider-start".into(),
+                }),
+                earliest_retained_output_seq: 1,
+                current_output_seq: 1,
+                controller_generation: 1,
+                authorization_posture: AuthorizationPosture::StandaloneLocalOwner,
+            };
+            let snapshot = ScreenSnapshot {
+                fence,
+                sequence_through: 1,
+                rows: 24,
+                columns: 80,
+                encoding: hmux_session_protocol::ScreenSnapshotEncoding::AnsiRedrawV1,
+                controller_input_pending: None,
+                semantic_idle_ms: None,
+                repaint_bytes: b"repaint".to_vec(),
+                alternate_screen: false,
+                cursor_visible: true,
+                truncated: false,
+                working_directory: None,
+                execution_location: None,
+                agent_identity: None,
+                agent_runtime_state: None,
+                provider_conversation_identity: None,
+                actual_profile: None,
+                in_reply_to_request_id: None,
+                process_load: None,
+                recovered_presentation: None,
+            };
+            for (frame_id, body) in [
+                (1, FrameBody::HelloAck(ack)),
+                (2, FrameBody::ScreenSnapshot(snapshot)),
+            ] {
+                let frame = WireFrame {
+                    protocol_version: PROTOCOL_V1,
+                    frame_id,
+                    body,
+                };
+                accepted.write_all(&codec.encode(&frame).unwrap()).unwrap();
+            }
+            accepted.flush().unwrap();
+            let mut later = Vec::new();
+            while let Ok(frame) = codec.read_for_dispatch(&mut accepted) {
+                later.push(frame.frame().body.clone());
+            }
+            (hello.frame().body.clone(), later)
+        });
+
+        let result = session.report_agent_state(
+            AgentStateReport {
+                approval_request: None,
+                question_request: None,
+                progress: None,
+                identity_only: false,
+                activity: AgentRuntimeActivity::Working,
+                attention: AgentRuntimeAttention::None,
+                turn_completed: false,
+                turn_completion_id: None,
+                causality: Some(hmux_session_protocol::AgentStateReportCausality {
+                    sequence: 1,
+                    work_id: Some("current-work".into()),
+                }),
+                working_ttl_ms: None,
+                conversation_identity: None,
+                expected_observation: None,
+                background_work: false,
+                scheduled_only: false,
+                startup_gate: None,
+                turn_failure: None,
+                resolved_startup_gate: None,
+            },
+            None,
+        );
+
+        assert!(
+            matches!(
+                result,
+                Err(ClientError::MissingCapability {
+                    capability: AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
+                })
+            ),
+            "{result:?}"
+        );
+        let (hello, later) = host.join().unwrap();
+        let FrameBody::Hello(hello) = hello else {
+            panic!("the client sent {hello:?} before its hello");
+        };
+        assert!(
+            hello
+                .requested_capabilities
+                .iter()
+                .any(|name| name == AGENT_STATE_REPORT_CAUSALITY_CAPABILITY),
+            "a Host listing agent_state_report_v1 is asked for causality"
+        );
+        assert!(
+            !later
+                .iter()
+                .any(|body| matches!(body, FrameBody::AgentStateReport(_))),
+            "a report reached a Host that never selected causality: {later:?}"
+        );
     }
 
     #[test]

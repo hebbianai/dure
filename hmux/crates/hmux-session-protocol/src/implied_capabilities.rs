@@ -24,9 +24,10 @@ pub const IMPLIED_CAPABILITIES_V1: &[(&str, &[&str])] = &[(
 )];
 
 /// Whether a Host that lists `listed` offers `capability`, counting what a
-/// listed parent implies. Whatever reads a Host's own list (a client reading
-/// a manifest, or the Host checking its own) reads it through this.
-/// A selected list needs no implication: the Host selects what it offers.
+/// listed parent implies. Whatever reads an implied name from a Host's own
+/// list (a client reading a manifest, or the Host checking its own) reads it
+/// through this. A selected list needs no implication: the Host selects what
+/// it offers, read through this.
 pub fn lists_capability(listed: &[String], capability: &str) -> bool {
     let names = |name: &str| listed.iter().any(|entry| entry == name);
     names(capability)

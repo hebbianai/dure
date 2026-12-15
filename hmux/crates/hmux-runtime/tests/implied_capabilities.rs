@@ -9,7 +9,7 @@ use hmux_client::{
     AgentStateReportObservationFence, AgentStateReportOutcome, LocalSessionCatalog,
     LocalSessionObserver, ManagedAgentStateReporter, ManagedAttachRequest, ManagedCreateRequest,
     ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest, ObserverAttachOptions,
-    ObserverEvent, PermissionMode, ProviderConversationIdentity, ProviderConversationIdentitySeed,
+    PermissionMode, ProviderConversationIdentity, ProviderConversationIdentitySeed,
     SessionDescriptor, SessionSelector,
 };
 use hmux_host::local_protocol::{AGENT_STATE_REPORT_CAPABILITY, IMPLIED_CAPABILITIES_V1};
@@ -127,7 +127,6 @@ fn host_listing_only_agent_state_reports_fixture() {
         )
         .unwrap()
     };
-    let mut observer = observe();
     let working = AgentStateReport {
         causality: Some(AgentStateReportCausality {
             sequence: 1,
@@ -148,8 +147,25 @@ fn host_listing_only_agent_state_reports_fixture() {
     // An identified completion waits until the Host sees the provider quiet,
     // then counts once.
     assert_eq!(report(completed), AgentStateReportOutcome::NoOp);
-    wait_for_completed_turns(&mut observer, "1");
-    observer.detach().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let observer = observe();
+        let counted = observer
+            .attachment()
+            .initial_snapshot
+            .agent_runtime_state
+            .as_ref()
+            .is_some_and(|state| state.turn_completed_count == "1");
+        observer.detach().unwrap();
+        if counted {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Host never counted the identified completion"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     // agent_state_report_observation_fence_v1: fenced to what an observer saw.
     let observer = observe();
@@ -172,25 +188,6 @@ fn host_listing_only_agent_state_reports_fixture() {
         ..plain_report(AgentRuntimeActivity::Waiting)
     };
     assert_eq!(report(fenced), AgentStateReportOutcome::Applied);
-}
-
-fn wait_for_completed_turns(observer: &mut LocalSessionObserver, count: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        assert!(
-            Instant::now() < deadline,
-            "the Host never counted the identified completion"
-        );
-        match observer.read_event().unwrap() {
-            Some(ObserverEvent::AgentRuntimeState(state))
-                if state.turn_completed_count == count =>
-            {
-                return;
-            }
-            Some(_) => {}
-            None => panic!("the observer disconnected before the completion counted"),
-        }
-    }
 }
 
 fn implied_by_agent_state_reports() -> &'static [&'static str] {
