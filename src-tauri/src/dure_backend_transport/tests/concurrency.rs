@@ -145,6 +145,7 @@ with socket.socket(socket.AF_UNIX) as peer:
                 &selected_route("local"),
                 operation,
                 json!({ "held": true }),
+                None,
             )
             .await
     });
@@ -156,6 +157,7 @@ with socket.socket(socket.AF_UNIX) as peer:
             &selected_route("local"),
             operation,
             json!({ "held": false }),
+            None,
         ),
     )
     .await;
@@ -240,6 +242,7 @@ async fn a_replaced_backend_is_asked_once_per_request() {
             &selected_route("local"),
             "client_view.authority.read",
             json!({ "schemaVersion": 1 }),
+            None,
         )
         .await
         .unwrap_err();

@@ -432,6 +432,40 @@ fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
     assert!(hosted.asked.try_recv().is_err());
 }
 
+/// A phone's chat kinds are no team kind. A member's token, or a paired
+/// phone's, that asks one on the team link is cut off before the gate is
+/// asked. Nothing on this link reaches a conversation, so nothing here can
+/// write the person's message, marked or not (#2239).
+#[test]
+fn a_chat_message_brought_to_the_team_link_reaches_no_conversation() {
+    let hosted = Hosted::start(|method, _| panic!("{method}"));
+    let send = || HubRequest::AgentChatSendV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        action_id: "press-1".into(),
+        text: "Go on with the goal".into(),
+    };
+    let mut member = hosted.session();
+    let session = member
+        .conn
+        .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
+        .unwrap();
+    let hello = hello::encode_hello_for(&token("mdev-1", &session), send()).unwrap();
+    member
+        .write_all(&hello)
+        .and_then(|()| member.flush())
+        .unwrap();
+    assert_eq!(end_of(&mut member), End::Cut);
+    let mut phone = hosted.session();
+    let hello = hello::encode_hello_for(&"A".repeat(43), send()).unwrap();
+    phone
+        .write_all(&hello)
+        .and_then(|()| phone.flush())
+        .unwrap();
+    assert_eq!(end_of(&mut phone), End::Cut);
+    assert!(hosted.asked.try_recv().is_err());
+}
+
 /// A host whose store failed did not judge the member, so this is not its
 /// silence: no byte, and an end like any lost connection's. The app only tries
 /// again, and the owner can be told which organization it is, until one of its

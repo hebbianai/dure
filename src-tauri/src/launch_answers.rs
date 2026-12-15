@@ -28,7 +28,7 @@ pub(crate) async fn ask_local<R: tauri::Runtime>(
     // app's other requests share, so it finishes by itself past the limit.
     let answer = tauri::async_runtime::spawn(async move {
         app.state::<DureBackendTransportState>()
-            .request_result(LOCAL_PROFILE, operation, body)
+            .request_result(LOCAL_PROFILE, operation, body, None)
             .await
     });
     match tokio::time::timeout(WITHIN, answer).await {
