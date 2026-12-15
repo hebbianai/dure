@@ -7,8 +7,8 @@
 //! and `ssh-keygen` reads a private copy of exactly those bytes: an answer
 //! kept for them can never come from other bytes. It is used again while the
 //! file has the same device, inode, size, write time and digest. A run of
-//! `ssh-keygen` that failed on bytes read here is not an empty file: it makes
-//! the file unreadable, and it is never kept. Nothing here
+//! `ssh-keygen` that failed on a file opened here is not an empty file: it
+//! makes the file unreadable, and it is never kept. Nothing here
 //! decides trust: the lines are read and judged exactly as without it. Dure's
 //! own writes to a trust file forget every answer at once
 //! ([`forget_known_host_lookups`]).
@@ -42,27 +42,41 @@ struct FileState {
     digest: [u8; 32],
 }
 
-/// A regular file's bytes and their state, from one open handle. `None` when
-/// the file cannot be read whole here; then `ssh-keygen` alone reads it, as
-/// without a memo.
-fn read_whole(file: &Path) -> Option<(FileState, Vec<u8>)> {
+/// What a lookup could read of a known_hosts file itself.
+#[derive(Debug)]
+enum Contents {
+    /// It could not be opened here. OpenSSH skips a known_hosts file it
+    /// cannot open, such as a global one only root may read, so what
+    /// `ssh-keygen` makes of it is used as it is, as without a memo.
+    Unopened,
+    /// It was opened, but it is not a regular file or it is too large to be
+    /// read whole here. `ssh-keygen` reads it alone, and nothing is kept.
+    Unread,
+    /// Its bytes and their state, from one open handle.
+    Whole(FileState, Vec<u8>),
+}
+
+fn read_whole(file: &Path) -> Contents {
     let mut options = fs::File::options();
     options.read(true);
     // A FIFO put in the file's place must not block the lookup.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let mut handle = options.open(file).ok()?;
-    let metadata = handle.metadata().ok()?;
+    let Ok(mut handle) = options.open(file) else {
+        return Contents::Unopened;
+    };
+    let Ok(metadata) = handle.metadata() else {
+        return Contents::Unread;
+    };
     if !metadata.is_file() || metadata.len() > MAX_COPIED_BYTES {
-        return None;
+        return Contents::Unread;
     }
     let mut bytes = Vec::new();
-    (&mut handle)
+    let read = (&mut handle)
         .take(MAX_COPIED_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_COPIED_BYTES {
-        return None;
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 > MAX_COPIED_BYTES {
+        return Contents::Unread;
     }
     let (device, inode) = identity(&metadata);
     let state = FileState {
@@ -72,7 +86,7 @@ fn read_whole(file: &Path) -> Option<(FileState, Vec<u8>)> {
         modified: metadata.modified().ok(),
         digest: Sha256::digest(&bytes).into(),
     };
-    Some((state, bytes))
+    Contents::Whole(state, bytes)
 }
 
 #[cfg(unix)]
@@ -111,11 +125,10 @@ pub(super) fn lines_for(name: &str, file: &Path) -> Result<String, String> {
 
 /// [`lines_for`], asking `keygen_program`.
 fn lines_from(keygen_program: &OsStr, name: &str, file: &Path) -> Result<String, String> {
-    let Some((state, bytes)) = read_whole(file) else {
-        // What `ssh-keygen` makes of a file that cannot be read here is used
-        // as it is, as without a memo: OpenSSH skips a known_hosts file it
-        // cannot open, such as a global one only root may read.
-        return search(keygen_program, name, file).map(|found| found.stdout);
+    let (state, bytes) = match read_whole(file) {
+        Contents::Unopened => return search(keygen_program, name, file).map(|found| found.stdout),
+        Contents::Unread => return answer(search(keygen_program, name, file)?, file, file),
+        Contents::Whole(state, bytes) => (state, bytes),
     };
     let key = (name.to_owned(), file.to_path_buf());
     if let Some(kept) = lookups().get(&key)
@@ -123,22 +136,12 @@ fn lines_from(keygen_program: &OsStr, name: &str, file: &Path) -> Result<String,
     {
         return Ok(kept.stdout.clone());
     }
-    let unreadable = |error: std::io::Error| format!("it could not be copied to be read ({error})");
-    let mut copy = tempfile::NamedTempFile::new().map_err(unreadable)?;
-    copy.write_all(&bytes).map_err(unreadable)?;
-    let found = search(keygen_program, name, copy.path())?;
-    // It exits 0 when it found the name and 1 when it did not. Any other end
-    // on bytes that were read, such as a crash, says nothing about them.
-    if !matches!(found.status.code(), Some(0 | 1)) {
-        let reason = found
-            .stderr
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .map_or_else(|| found.status.to_string(), str::to_owned);
-        return Err(format!("ssh-keygen could not read it ({reason})"));
-    }
-    let stdout = found.stdout;
+    let Some(copy) = private_copy(&bytes) else {
+        // Without a temporary folder to copy to, the file itself is read, and
+        // nothing is kept: its bytes may have changed since.
+        return answer(search(keygen_program, name, file)?, file, file);
+    };
+    let stdout = answer(search(keygen_program, name, &copy)?, &copy, file)?;
     if stdout.len() <= MAX_KEPT_ANSWER_BYTES {
         let mut kept = lookups();
         if kept.len() >= MAX_LOOKUPS && !kept.contains_key(&key) {
@@ -153,6 +156,35 @@ fn lines_from(keygen_program: &OsStr, name: &str, file: &Path) -> Result<String,
         );
     }
     Ok(stdout)
+}
+
+/// A private copy of `bytes` for `ssh-keygen` to read, closed here first:
+/// Windows lets no other program open a file still open for writing. It is
+/// removed when dropped.
+fn private_copy(bytes: &[u8]) -> Option<tempfile::TempPath> {
+    let mut copy = tempfile::NamedTempFile::new().ok()?;
+    copy.write_all(bytes).ok()?;
+    Some(copy.into_temp_path())
+}
+
+/// What `ssh-keygen` printed when it read `read` to its end: it exits 0 when
+/// it found the name and 1 when it did not. Any other end, such as a crash,
+/// says nothing about the file, which is then unreadable. The reason names
+/// `file` where `ssh-keygen` named `read`.
+fn answer(found: process::Finished, read: &Path, file: &Path) -> Result<String, String> {
+    if matches!(found.status.code(), Some(0 | 1)) {
+        return Ok(found.stdout);
+    }
+    let reason = found
+        .stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map_or_else(
+            || found.status.to_string(),
+            |line| line.replace(&*read.to_string_lossy(), &file.to_string_lossy()),
+        );
+    Err(format!("ssh-keygen could not read it ({reason})"))
 }
 
 /// How `ssh-keygen -F name -f file` ended.

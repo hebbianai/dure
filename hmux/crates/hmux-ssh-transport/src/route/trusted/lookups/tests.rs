@@ -17,6 +17,13 @@ fn kept(name: &str, file: &Path) -> bool {
     lookups().contains_key(&(name.to_owned(), file.to_path_buf()))
 }
 
+fn state_of(file: &Path) -> FileState {
+    match read_whole(file) {
+        Contents::Whole(state, _) => state,
+        other => panic!("{} was not read whole: {other:?}", file.display()),
+    }
+}
+
 /// A real public key line's type and blob, made in `scratch`.
 fn public_key(scratch: &Path) -> String {
     let key = scratch.join("host-key");
@@ -109,7 +116,7 @@ fn a_withdrawn_key_is_gone_on_the_very_next_lookup() {
     fs::write(&file, &line).unwrap();
     assert_eq!(trusted_fingerprints(&known_host(&file)).unwrap().len(), 1);
     assert!(kept("db.corp", &file));
-    let (trusted, _) = read_whole(&file).unwrap();
+    let trusted = state_of(&file);
 
     let withdrawn = format!("#{}\n", "x".repeat(line.len() - 2));
     assert_eq!(withdrawn.len(), line.len());
@@ -120,7 +127,7 @@ fn a_withdrawn_key_is_gone_on_the_very_next_lookup() {
         .unwrap()
         .set_modified(trusted.modified.unwrap())
         .unwrap();
-    let (now, _) = read_whole(&file).unwrap();
+    let now = state_of(&file);
     // Everything but the digest is as it was when the key was trusted.
     assert_eq!(
         FileState {
@@ -139,8 +146,8 @@ fn a_withdrawn_key_is_gone_on_the_very_next_lookup() {
 }
 
 /// `ssh-keygen` ending any other way than found (0) or not found (1) says
-/// nothing about bytes that were read: the file is unreadable, whatever it
-/// printed, and nothing is kept.
+/// nothing about a file opened here: it is unreadable, whatever was printed,
+/// and nothing is kept. The reason names the file, not the copy read.
 #[cfg(unix)]
 #[test]
 fn a_failed_run_on_a_readable_file_is_an_error_and_never_kept() {
@@ -150,18 +157,24 @@ fn a_failed_run_on_a_readable_file_is_an_error_and_never_kept() {
     fs::write(&file, format!("db.corp {}\n", public_key(scratch.path()))).unwrap();
     let crashed = stand_in(
         &scratch.path().join("crashed"),
-        "#!/bin/sh\necho '# Host db.corp found: line 9'\necho 'mmap failed' >&2\nexit 255\n",
+        "#!/bin/sh\necho '# Host db.corp found: line 9'\necho \"$4: Permission denied\" >&2\nexit 255\n",
     );
     let killed = stand_in(&scratch.path().join("killed"), "#!/bin/sh\nkill -9 $$\n");
 
     let failure = lines_from(crashed.as_os_str(), "db.corp", &file).unwrap_err();
-    assert!(failure.contains("mmap failed"), "{failure}");
+    assert_eq!(
+        failure,
+        format!(
+            "ssh-keygen could not read it ({}: Permission denied)",
+            file.display()
+        )
+    );
     assert!(lines_from(killed.as_os_str(), "db.corp", &file).is_err());
     assert!(!kept("db.corp", &file));
 }
 
-/// A file too large to copy is read by `ssh-keygen` alone, as without a memo,
-/// and its answer is used as it is and never kept.
+/// A file too large to copy is read by `ssh-keygen` alone, every time, and
+/// nothing is kept. It was opened here, so a failed run is still an error.
 #[cfg(unix)]
 #[test]
 fn a_file_that_is_not_copied_is_left_to_ssh_keygen_alone() {
@@ -172,12 +185,12 @@ fn a_file_that_is_not_copied_is_left_to_ssh_keygen_alone() {
         .unwrap()
         .set_len(MAX_COPIED_BYTES + 1)
         .unwrap();
-    assert!(read_whole(&file).is_none());
+    assert!(matches!(read_whole(&file), Contents::Unread));
     let count = scratch.path().join("runs");
     let keygen = stand_in(
         &scratch.path().join("ssh-keygen"),
         &format!(
-            "#!/bin/sh\necho run >> '{}'\necho '# Host db.corp found: line 1'\nexit 255\n",
+            "#!/bin/sh\necho run >> '{}'\necho '# Host db.corp found: line 1'\n",
             count.display()
         ),
     );
@@ -188,6 +201,29 @@ fn a_file_that_is_not_copied_is_left_to_ssh_keygen_alone() {
         );
     }
     assert_eq!(runs(&count), 2);
+    assert!(!kept("db.corp", &file));
+    let crashed = stand_in(&scratch.path().join("crashed"), "#!/bin/sh\nexit 255\n");
+    assert!(lines_from(crashed.as_os_str(), "db.corp", &file).is_err());
+}
+
+/// OpenSSH skips a known_hosts file it cannot open, so what `ssh-keygen`
+/// makes of a file that cannot be opened here is used as it is, as without
+/// a memo, and nothing is kept.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_opened_here_is_answered_as_before() {
+    let _memo = memo();
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("known_hosts");
+    assert!(matches!(read_whole(&file), Contents::Unopened));
+    let keygen = stand_in(
+        &scratch.path().join("ssh-keygen"),
+        "#!/bin/sh\necho \"$4: No such file or directory\" >&2\nexit 255\n",
+    );
+    assert_eq!(
+        lines_from(keygen.as_os_str(), "db.corp", &file).unwrap(),
+        ""
+    );
     assert!(!kept("db.corp", &file));
 }
 
@@ -200,6 +236,6 @@ fn only_a_regular_file_is_copied() {
     let fifo = scratch.path().join("known_hosts");
     let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success());
-    assert!(read_whole(&fifo).is_none());
-    assert!(read_whole(scratch.path()).is_none());
+    assert!(matches!(read_whole(&fifo), Contents::Unread));
+    assert!(matches!(read_whole(scratch.path()), Contents::Unread));
 }

@@ -467,8 +467,11 @@ fn listed_as_revoked(keys: &BTreeSet<HostKey>, file: &Path) -> Result<Vec<HostKe
 fn in_revocation_list(key: &HostKey, list: &Path) -> Result<bool, String> {
     let mut file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
     writeln!(file, "{} {}", key.key_type, key.blob).map_err(|error| error.to_string())?;
+    // Closed first: Windows lets no other program open a file still open for
+    // writing.
+    let file = file.into_temp_path();
     let mut query = Command::new("ssh-keygen");
-    query.args(["-Q", "-f"]).arg(list).arg(file.path());
+    query.args(["-Q", "-f"]).arg(list).arg(&file);
     let output = keygen(query)?;
     if output.status.success() {
         Ok(false)
