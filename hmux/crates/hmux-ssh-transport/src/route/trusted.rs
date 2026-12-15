@@ -31,6 +31,9 @@ use std::process::Command;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
+mod lookups;
+pub use lookups::forget_known_host_lookups;
+
 /// `ssh-keygen` only reads one local file.
 const KEYGEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Every line of one name, in a file a person may have kept for years.
@@ -366,12 +369,9 @@ pub(super) fn filed_at(known_host: &KnownHost) -> Result<Vec<Filed>, Untrusted> 
         if !file.is_file() {
             continue;
         }
-        let mut search = Command::new("ssh-keygen");
-        search.args(["-F", name, "-f"]).arg(file);
-        let found = keygen(search).map_err(Untrusted::Unreadable)?;
+        let found = lookups::lines_for(name, file).map_err(Untrusted::Unreadable)?;
         // `# Host <name> found: line <n>`, then `CA` or `REVOKED` for those.
         let lines = found
-            .stdout
             .lines()
             .filter_map(|line| line.strip_prefix("# Host "))
             .filter_map(|line| line.rsplit_once(" found: line ").map(|(_, rest)| rest))
@@ -412,10 +412,8 @@ impl Entries {
         let mut entries = Self::default();
         for file in files {
             if file.is_file() {
-                let mut search = Command::new("ssh-keygen");
-                search.args(["-F", name, "-f"]).arg(file);
-                let found = keygen(search).map_err(Untrusted::Unreadable)?;
-                entries.read(&found.stdout);
+                let found = lookups::lines_for(name, file).map_err(Untrusted::Unreadable)?;
+                entries.read(&found);
             }
         }
         Ok(entries)
