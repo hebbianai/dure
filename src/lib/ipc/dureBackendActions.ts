@@ -10,6 +10,7 @@
 // Pin again go through that profile's pinned files alone.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import { asRecord as record } from "@/lib/payloadGuards";
 
 const BACKEND_UPDATE_STAGES = [
@@ -39,6 +40,9 @@ export type BackendActionOutcome =
 			readonly code: string;
 			/** The CLI's English sentence, for the details. */
 			readonly message: string;
+			/** What an older-release refusal compared: the release running on
+			 * the host, and the one this computer pinned. */
+			readonly releases?: { readonly running: string; readonly pinned: string };
 	  };
 
 const ACTION_FAILED = "backend_update_failed";
@@ -57,11 +61,17 @@ function refused(
 	error: unknown,
 ): Extract<BackendActionOutcome, { kind: "refused" }> {
 	const refusal = record(error);
+	const releases = record(refusal?.releases);
 	return {
 		kind: "refused",
 		code: typeof refusal?.code === "string" ? refusal.code : ACTION_FAILED,
 		message:
 			typeof refusal?.message === "string" ? refusal.message : String(error),
+		...(releases &&
+			isBackendReleaseVersion(releases.running) &&
+			isBackendReleaseVersion(releases.pinned) && {
+				releases: { running: releases.running, pinned: releases.pinned },
+			}),
 	};
 }
 
@@ -170,14 +180,21 @@ export function updateDureBackend(
 }
 
 /** Pins profile `profileId` to the backend now running on its host, after
- * another generation replaced the one it pinned. With `ifUpdated`, only when
- * the CLI finds the install the profile pinned there, on the same or a newer
- * release; its refusal names the check that failed. Full app windows only. */
+ * another generation replaced the one it pinned. Full app windows only. */
 export function repinDureBackend(
 	profileId: string,
-	{ ifUpdated = false }: { readonly ifUpdated?: boolean } = {},
 ): Promise<BackendActionOutcome> {
-	return changeProfile("dure_backend_repin", { profileId, ifUpdated });
+	return changeProfile("dure_backend_repin", { profileId });
+}
+
+/** Pins profile `profileId` again only when the CLI finds the install it
+ * pinned there, on the same or a newer release: another computer updated it.
+ * Its refusal names the check that failed. Full app windows only; an app
+ * whose native side predates it refuses the command. */
+export function repinDureBackendIfUpdated(
+	profileId: string,
+): Promise<BackendActionOutcome> {
+	return changeProfile("dure_backend_repin_if_updated", { profileId });
 }
 
 /** Takes SSH profile `profileId` out of this computer's backend profiles,

@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitStatus;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 
 /// Above the sum of the CLI's own step deadlines (download, install,
@@ -44,8 +44,10 @@ const PROFILES_API: Reports = Reports {
 };
 
 /// Profiles with an action running in this app, so a second one for the same
-/// backend from another window waits for the first.
+/// backend, from another window or the backends watch, waits for the first.
 static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Told each time an action ends, for a removal waiting on it.
+static ENDED: Condvar = Condvar::new();
 
 /// What the app runs for a backend profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,6 +97,16 @@ impl BackendAction {
     /// changes nothing.
     fn claims(self) -> bool {
         self != Self::Check
+    }
+
+    /// How long it waits for another action on the profile to end, rather
+    /// than being refused: a removal waits out a re-pin the backends watch
+    /// runs by itself, which it can't see coming.
+    fn waits_for(self) -> Duration {
+        match self {
+            Self::Remove => REPIN_TIMEOUT,
+            _ => Duration::ZERO,
+        }
     }
 
     fn timeout(self) -> Duration {
@@ -151,12 +163,23 @@ pub(crate) struct BackendSetupCheck {
 pub(crate) struct BackendUpdateError {
     code: String,
     message: String,
+    /// The releases an older-release refusal compared, for the row to name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    releases: Option<RefusedReleases>,
+}
+
+/// What runs on the host now, and what this computer pinned there.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct RefusedReleases {
+    running: String,
+    pinned: String,
 }
 
 fn refusal(code: &str, message: impl Into<String>) -> BackendUpdateError {
     BackendUpdateError {
         code: code.to_string(),
         message: message.into(),
+        releases: None,
     }
 }
 
@@ -193,19 +216,26 @@ pub(crate) async fn dure_backend_update(
     installed(BackendAction::Update, profile_id, None, on_stage).await
 }
 
-/// Pins profile `profile_id` to the backend now running on its host; with
-/// `if_updated`, only when the CLI finds the install it pinned there, on the
-/// same or a newer release, and refuses with the check that failed otherwise.
+/// Pins profile `profile_id` to the backend now running on its host: a
+/// person's Pin again.
 #[tauri::command(async)]
-pub(crate) async fn dure_backend_repin(
+pub(crate) async fn dure_backend_repin(profile_id: String) -> Result<(), BackendUpdateError> {
+    repin(BackendAction::Repin, profile_id).await
+}
+
+/// What the backends watch runs by itself for a replaced backend: pins
+/// profile `profile_id` again only when the CLI finds the install it pinned
+/// there, on the same or a newer release, and refuses with the check that
+/// failed otherwise. Its own command, so an app whose native side predates it
+/// refuses it instead of pinning whatever runs there.
+#[tauri::command(async)]
+pub(crate) async fn dure_backend_repin_if_updated(
     profile_id: String,
-    if_updated: bool,
 ) -> Result<(), BackendUpdateError> {
-    let action = if if_updated {
-        BackendAction::RepinIfUpdated
-    } else {
-        BackendAction::Repin
-    };
+    repin(BackendAction::RepinIfUpdated, profile_id).await
+}
+
+async fn repin(action: BackendAction, profile_id: String) -> Result<(), BackendUpdateError> {
     run_action(action, profile_id, None, move |command| {
         run_command(action, command, |_| {}).map(drop)
     })
@@ -266,7 +296,10 @@ async fn run_action<T: Send + 'static>(
     run: impl FnOnce(&CommandSpec) -> Result<T, BackendUpdateError> + Send + 'static,
 ) -> Result<T, BackendUpdateError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _running = action.claims().then(|| claim(&profile_id)).transpose()?;
+        let _running = action
+            .claims()
+            .then(|| claim(&profile_id, action.waits_for()))
+            .transpose()?;
         let channel = crate::app_channel::current_name().map_err(|error| {
             refusal(
                 "backend_update_cli_unavailable",
@@ -310,19 +343,31 @@ impl Drop for Running {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&self.0);
+        ENDED.notify_all();
     }
 }
 
-fn claim(profile_id: &str) -> Result<Running, BackendUpdateError> {
+/// Claims `profile_id` for one action, waiting up to `wait` for one under way
+/// to end.
+fn claim(profile_id: &str, wait: Duration) -> Result<Running, BackendUpdateError> {
+    let deadline = Instant::now() + wait;
     let mut running = RUNNING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !running.insert(profile_id.to_string()) {
-        return Err(refusal(
-            "backend_update_running",
-            "this backend is already being set up, updated, pinned again or removed",
-        ));
+    while running.contains(profile_id) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(refusal(
+                "backend_update_running",
+                "this backend is already being set up, updated, pinned again or removed",
+            ));
+        }
+        running = ENDED
+            .wait_timeout(running, left)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .0;
     }
+    running.insert(profile_id.to_string());
     Ok(Running(profile_id.to_string()))
 }
 
@@ -467,6 +512,7 @@ struct Space {
 struct ReportError {
     code: String,
     message: String,
+    releases: Option<RefusedReleases>,
 }
 
 fn exited(action: BackendAction, status: Option<ExitStatus>) -> BackendUpdateError {
@@ -524,16 +570,22 @@ fn checked(report: Report) -> BackendSetupCheck {
     }
 }
 
-/// The CLI's own refusal, with its sentence bounded for the details.
+/// The CLI's own refusal, with its sentence bounded for the details, and the
+/// releases it compared when it names two this app can show.
 fn cli_refusal(error: ReportError) -> BackendUpdateError {
-    refusal(
-        &error.code,
-        error
-            .message
-            .chars()
-            .take(MAX_MESSAGE_CHARS)
-            .collect::<String>(),
-    )
+    BackendUpdateError {
+        releases: error
+            .releases
+            .filter(|releases| valid_token(&releases.running) && valid_token(&releases.pinned)),
+        ..refusal(
+            &error.code,
+            error
+                .message
+                .chars()
+                .take(MAX_MESSAGE_CHARS)
+                .collect::<String>(),
+        )
+    }
 }
 
 #[cfg(test)]

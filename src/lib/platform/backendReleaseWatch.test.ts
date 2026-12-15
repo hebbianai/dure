@@ -188,76 +188,114 @@ describe("createBackendReleaseTracker", () => {
 		expect(fake.observe).toHaveBeenCalledTimes(2);
 	});
 
-	it("pins a replaced backend again by itself when the CLI vouches for it, and reads it as it stands then", async () => {
+	it("pins a replaced backend again by itself beside the pass, then reads it as it stands", async () => {
 		const vm = testDureBackendProfile("vm", "ssh");
 		const followed = {
 			...vm,
 			lastAutomaticRepin: { toRelease: "0.2.141", atMs: 1_765_000_000_000 },
 		};
 		const { fake } = runtime({ vm: { state: "replaced" } });
-		fake.follow.mockImplementationOnce(async () => {
-			fake.profiles.mockResolvedValue([followed]);
-			fake.authority.mockImplementation(async (profileId) =>
-				authority(profileId, "generation-2"),
-			);
-			fake.observe.mockResolvedValue({ state: "reported", version: "0.2.141" });
-			return { kind: "done", version: null };
-		});
+		let pin: (outcome: BackendActionOutcome) => void = () => {};
+		fake.follow.mockImplementationOnce(
+			() => new Promise((resolve) => (pin = resolve)),
+		);
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
 
-		await expect(createBackendReleaseTracker(fake)()).resolves.toEqual([
+		// The pass doesn't wait for the pin.
+		await expect(check().then(states)).resolves.toEqual(["replaced"]);
+		expect(fake.follow).toHaveBeenCalledExactlyOnceWith("vm");
+
+		fake.profiles.mockResolvedValue([followed]);
+		fake.authority.mockImplementation(async (profileId) =>
+			authority(profileId, "generation-2"),
+		);
+		fake.observe.mockResolvedValue({ state: "reported", version: "0.2.141" });
+		pin({ kind: "done", version: null });
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+		await expect(check()).resolves.toEqual([
 			{
 				profile: followed,
 				remote: REMOTE,
 				observation: { state: "reported", version: "0.2.141" },
 			},
 		]);
-		expect(fake.follow).toHaveBeenCalledExactlyOnceWith("vm");
-		expect(fake.observe).toHaveBeenCalledTimes(2);
-	});
-
-	it("follows once in a read: a backend still replaced after it was pinned is left to the next", async () => {
-		const { fake } = runtime({ vm: { state: "replaced" } });
-		fake.follow.mockResolvedValueOnce({ kind: "done", version: null });
-
-		await expect(createBackendReleaseTracker(fake)().then(states)).resolves.toEqual([
-			"replaced",
-		]);
 		expect(fake.follow).toHaveBeenCalledTimes(1);
-		expect(fake.observe).toHaveBeenCalledTimes(2);
 	});
 
-	it("keeps a check that failed while the profile pins that generation, and asks it once", async () => {
+	it("starts no second pin of a backend while one is under way", async () => {
+		const { fake, advance } = runtime({ vm: { state: "replaced" } });
+		fake.follow.mockImplementation(() => new Promise(() => {}));
+		const check = createBackendReleaseTracker(fake);
+
+		await check();
+		advance(60 * 60_000);
+		await check();
+		expect(fake.observe).toHaveBeenCalledTimes(2);
+		expect(fake.follow).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps the backoff when a pin changed nothing there", async () => {
+		const { fake, advance } = runtime({ vm: { state: "replaced" } });
+		fake.follow.mockResolvedValue({ kind: "done", version: null });
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+
+		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+		// The passes that follow come before its backoff, 2 s after one
+		// failure and doubling to 5 min, is over.
+		for (let pass = 0; pass < 3; pass += 1) {
+			advance(500);
+			await check();
+		}
+		expect(fake.follow).toHaveBeenCalledTimes(1);
+		advance(60 * 60_000);
+		await check();
+		expect(fake.follow).toHaveBeenCalledTimes(2);
+	});
+
+	it("names a check that failed, with the releases an older one came with, for an hour", async () => {
 		const { fake, advance } = runtime({ vm: { state: "replaced" } });
 		fake.follow.mockResolvedValue({
 			kind: "refused",
-			code: "backend_profiles_repin_other_install",
-			message: "another install of Dure runs there",
+			code: "backend_profiles_repin_older_release",
+			message: "it runs Dure 0.2.120, and this profile pinned 0.2.131",
+			releases: { running: "0.2.120", pinned: "0.2.131" },
 		});
-		const check = createBackendReleaseTracker(fake);
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
 
-		const first = await check();
-		expect(first[0]).toMatchObject({
-			observation: { state: "replaced" },
-			followRefusal: "backend_profiles_repin_other_install",
-		});
-		// Read again once its backoff is over, and while it is not.
-		advance(60 * 60_000);
-		expect((await check())[0]?.followRefusal).toBe(
-			"backend_profiles_repin_other_install",
-		);
-		expect((await check())[0]?.followRefusal).toBe(
-			"backend_profiles_repin_other_install",
-		);
+		expect((await check())[0]?.failedCheck).toBeUndefined();
+		await vi.waitFor(() => expect(read).toHaveBeenCalled());
+		const named = {
+			check: "olderRelease",
+			releases: { running: "0.2.120", pinned: "0.2.131" },
+		};
+		expect((await check())[0]?.failedCheck).toEqual(named);
+
+		// Read again after its backoff: still refused, not asked again.
+		advance(20 * 60_000);
+		expect((await check())[0]?.failedCheck).toEqual(named);
 		expect(fake.observe).toHaveBeenCalledTimes(2);
 		expect(fake.follow).toHaveBeenCalledTimes(1);
 
-		// Pinned again by a person: another generation, nothing to refuse.
-		fake.authority.mockImplementation(async (profileId) =>
-			authority(profileId, "generation-2"),
-		);
-		fake.observe.mockResolvedValue({ state: "reported", version: "0.2.141" });
-		const pinned = await check(true);
-		expect(pinned[0]?.followRefusal).toBeUndefined();
+		// The host may have changed again since: asked anew after an hour.
+		advance(60 * 60_000);
+		await check();
+		expect(fake.follow).toHaveBeenCalledTimes(2);
+	});
+
+	it("names no check for a profile with no record, and asks it once", async () => {
+		const { fake, advance } = runtime({ vm: { state: "replaced" } });
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+
+		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalled());
+		advance(20 * 60_000);
+		expect((await check())[0]).not.toHaveProperty("failedCheck");
 		expect(fake.follow).toHaveBeenCalledTimes(1);
 	});
 
@@ -268,13 +306,36 @@ describe("createBackendReleaseTracker", () => {
 			code: "backend_profiles_repin_unchecked",
 			message: "its install could not be read",
 		});
-		const check = createBackendReleaseTracker(fake);
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
 
-		expect((await check())[0]?.followRefusal).toBeUndefined();
 		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalled());
+		expect((await check())[0]).not.toHaveProperty("failedCheck");
 		expect(fake.follow).toHaveBeenCalledTimes(1);
 		advance(60 * 60_000);
 		await check();
+		expect(fake.follow).toHaveBeenCalledTimes(2);
+	});
+
+	it("drops a refusal once the profile pins another generation, as a pin from a terminal does", async () => {
+		const { fake } = runtime({ vm: { state: "replaced" } });
+		fake.follow.mockResolvedValue({
+			kind: "refused",
+			code: "backend_profiles_repin_other_install",
+			message: "another install of Dure runs there",
+		});
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalled());
+		expect((await check())[0]?.failedCheck).toEqual({ check: "otherInstall" });
+
+		// Pinned again, then replaced once more under the new pin.
+		fake.authority.mockImplementation(async (profileId) =>
+			authority(profileId, "generation-2"),
+		);
+		expect((await check())[0]).not.toHaveProperty("failedCheck");
 		expect(fake.follow).toHaveBeenCalledTimes(2);
 	});
 
@@ -288,9 +349,9 @@ describe("createBackendReleaseTracker", () => {
 			[testDureBackendProfile("local", "local")],
 		);
 
-		await expect(createBackendReleaseTracker(fake)().then(states)).resolves.toEqual([
-			"replaced",
-		]);
+		await expect(
+			createBackendReleaseTracker(fake)().then(states),
+		).resolves.toEqual(["replaced"]);
 		expect(fake.follow).not.toHaveBeenCalled();
 	});
 

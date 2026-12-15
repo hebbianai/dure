@@ -66,15 +66,22 @@ fn release(value: &str) -> bool {
         })
 }
 
+/// The latest moment the app's webview reads whole: JavaScript's largest
+/// safe integer.
+const MAX_AT_MS: u64 = (1 << 53) - 1;
+
 /// A link's update, read leniently: a note the app only shows never takes
-/// the link with it.
+/// the link with it. A re-pin that found the release it pinned (a restart
+/// or a reinstall there) updated nothing, so it says nothing.
 fn automatic_repin(link: &Map<String, Value>) -> Option<AutomaticRepin> {
     let note = link.get("lastAutomaticRepin")?.as_object()?;
-    let to_release = note
-        .get("toRelease")?
-        .as_str()
-        .filter(|value| release(value))?;
-    let at_ms = note.get("atMs")?.as_u64().filter(|at| *at > 0)?;
+    let release_of = |name: &str| note.get(name)?.as_str().filter(|value| release(value));
+    let to_release = release_of("toRelease")?;
+    release_of("fromRelease").filter(|from| *from != to_release)?;
+    let at_ms = note
+        .get("atMs")?
+        .as_u64()
+        .filter(|at| (1..=MAX_AT_MS).contains(at))?;
     Some(AutomaticRepin {
         to_release: to_release.to_string(),
         at_ms,
@@ -242,14 +249,20 @@ mod tests {
             serde_json::json!({ "toRelease": "0.2.141", "atMs": 1_765_000_000_000_u64 })
         );
 
+        let note = |to: &str, at: Value| serde_json::json!({ "fromRelease": "0.2.140", "toRelease": to, "atMs": at });
         for unreadable in [
             serde_json::json!("0.2.141"),
-            serde_json::json!({ "toRelease": "0.2", "atMs": 1 }),
-            serde_json::json!({ "toRelease": "0.2.141 ", "atMs": 1 }),
-            serde_json::json!({ "toRelease": "0.02.141", "atMs": 1 }),
-            serde_json::json!({ "toRelease": "0.2.141", "atMs": -1 }),
-            serde_json::json!({ "toRelease": "0.2.141", "atMs": 0 }),
-            serde_json::json!({ "toRelease": "0.2.141" }),
+            note("0.2", serde_json::json!(1)),
+            note("0.2.141 ", serde_json::json!(1)),
+            note("0.02.141", serde_json::json!(1)),
+            note("0.2.141", serde_json::json!(-1)),
+            note("0.2.141", serde_json::json!(0)),
+            // Past what the app's webview reads whole.
+            note("0.2.141", serde_json::json!(1_u64 << 53)),
+            serde_json::json!({ "fromRelease": "0.2.140", "toRelease": "0.2.141" }),
+            // The same release begun again updated nothing.
+            serde_json::json!({ "fromRelease": "0.2.141", "toRelease": "0.2.141", "atMs": 1 }),
+            serde_json::json!({ "toRelease": "0.2.141", "atMs": 1 }),
         ] {
             let link = link(unreadable.clone());
             assert_eq!(link.profile_id, "remote-a", "{unreadable}");

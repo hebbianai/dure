@@ -10,19 +10,21 @@
 // or did not answer, is asked again with the backoff every backend profile
 // request uses.
 //
-// A backend another generation replaced is pinned again here by itself when
-// the CLI finds the install this computer pinned, on the same or a newer
-// release: another computer updated it (`dure backend repin --if-updated`,
-// #1995). The CLI makes every check and writes nothing when one fails; a
-// check that failed stands while the profile pins that generation, so it is
-// asked once, and the status names it.
+// A backend another generation replaced is pinned again by itself when the
+// CLI finds the install this computer pinned, on the same or a newer release:
+// another computer updated it (`dure backend repin --if-updated`, #1995). The
+// CLI makes every check and writes nothing when one fails. The pass never
+// waits for it: the pin runs beside the passes, one at a time per backend,
+// and a pass reads the backend as it stands once it ends. A refusal that
+// can't change while the profile pins that generation stands for an hour, and
+// the status names its check; any other is asked again with the backoff.
 
 import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
 import type { SshBackendPresentationTarget } from "@/lib/cli/backendPresentationTarget";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import {
 	type BackendActionOutcome,
-	repinDureBackend,
+	repinDureBackendIfUpdated,
 } from "@/lib/ipc/dureBackendActions";
 import {
 	type DureBackendProfileSummary,
@@ -35,15 +37,29 @@ import {
 } from "@/lib/ipc/dureBackendRelease";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
+/** A check `dure backend repin --if-updated` made that failed, so a replaced
+ * backend was not pinned again by itself: another install of Dure runs
+ * there, or an older release than this computer pinned, with both when the
+ * CLI named them. */
+export type BackendFailedCheck =
+	| { readonly check: "otherInstall" }
+	| {
+			readonly check: "olderRelease";
+			readonly releases?: {
+				readonly running: string;
+				readonly pinned: string;
+			};
+	  };
+
 export interface ObservedBackend {
 	readonly profile: DureBackendProfileSummary;
 	/** Where the profile reaches its backend; null when its route could not be
 	 * read. */
 	readonly remote: SshBackendPresentationTarget["remote"] | null;
 	readonly observation: DureBackendReleaseObservation;
-	/** Why the CLI did not pin a replaced backend again by itself, as its
-	 * refusal code; absent while it is still to be asked. */
-	readonly followRefusal?: string;
+	/** Why a replaced backend was not pinned again by itself, when the row
+	 * names it. */
+	readonly failedCheck?: BackendFailedCheck;
 }
 
 export interface BackendReleaseRuntime {
@@ -62,7 +78,7 @@ const nativeRuntime: BackendReleaseRuntime = {
 	profiles: listDureBackendProfiles,
 	authority: (profileId) => resolveSelectedDureBackendRouteAuthority(profileId),
 	observe: (authority) => observeDureBackendRelease(authority),
-	follow: (profileId) => repinDureBackend(profileId, { ifUpdated: true }),
+	follow: (profileId) => repinDureBackendIfUpdated(profileId),
 	now: () => Date.now(),
 };
 
@@ -71,21 +87,47 @@ interface Observed {
 	readonly observation: DureBackendReleaseObservation;
 	readonly failures: number;
 	readonly retryAt: number;
-	readonly followRefusal?: string;
+}
+
+/** A refusal that stands for the generation `revision` covers, until
+ * `until`. */
+interface Standing {
+	readonly revision: string;
+	readonly until: number;
+	readonly failedCheck?: BackendFailedCheck;
 }
 
 const ANSWERED_RECHECK_MS = 5 * 60_000;
 
-/** Refusals that stand while the profile pins the same generation: another
- * backend or another install runs there, an older release, or this computer
- * recorded nothing of the install it pinned. Any other (the host couldn't be
- * read, another window's action under way) is asked again with the backoff. */
-const STANDING_REFUSALS: ReadonlySet<string> = new Set([
-	"backend_profiles_repin_other_backend",
-	"backend_profiles_repin_other_install",
-	"backend_profiles_repin_older_release",
-	"backend_profiles_repin_unrecorded",
+/** How long a refusal that stands is kept: the backend there may change
+ * again under the same pin, updated after a downgrade, say. */
+const STANDING_REFUSAL_MS = 60 * 60_000;
+
+/** The CLI's refusals that can't change while the profile pins the same
+ * generation, with the check each names on the row: none for another backend
+ * (Pin again's own dead end) or no record (a profile pinned before pins
+ * recorded what they reached, which stays as it was). Any other refusal (the
+ * host couldn't be read, another action under way) is asked again with the
+ * backoff. */
+const STANDING_REFUSALS: ReadonlyMap<
+	string,
+	BackendFailedCheck["check"] | null
+> = new Map([
+	["backend_profiles_repin_other_backend", null],
+	["backend_profiles_repin_other_install", "otherInstall"],
+	["backend_profiles_repin_older_release", "olderRelease"],
+	["backend_profiles_repin_unrecorded", null],
 ]);
+
+/** The check a refusal names, with the releases an older release came with. */
+function failedCheckOf(
+	check: BackendFailedCheck["check"],
+	outcome: Extract<BackendActionOutcome, { kind: "refused" }>,
+): BackendFailedCheck {
+	return check === "olderRelease" && outcome.releases
+		? { check, releases: outcome.releases }
+		: { check };
+}
 
 /** Whether the backend answered, with or without its release. */
 const answered = ({ state }: DureBackendReleaseObservation) =>
@@ -98,28 +140,51 @@ export type BackendReleaseCheck = (
 ) => Promise<readonly ObservedBackend[]>;
 
 /** Returns the check. Overlapping calls share one pass; one that asks anew
- * makes its own after the pass under way, which may hold the old answer. */
+ * makes its own after the pass under way, which may hold the old answer.
+ * `followed` hears each time a backend was pinned again by itself or
+ * refused, after the pass under way, so a pass reads it as it stands. */
 export function createBackendReleaseTracker(
 	runtime: BackendReleaseRuntime = nativeRuntime,
+	followed: () => void = () => {},
 ): BackendReleaseCheck {
 	const observed = new Map<string, Observed>();
+	const standing = new Map<string, Standing>();
+	const following = new Set<string>();
 	let pass: Promise<readonly ObservedBackend[]> | undefined;
 
-	/** `profile` as the catalog reads now, after it was pinned again. */
-	async function reread(
-		profile: DureBackendProfileSummary,
-	): Promise<DureBackendProfileSummary> {
-		const profiles = await runtime
-			.profiles()
-			.catch((): readonly DureBackendProfileSummary[] => []);
-		return profiles.find(({ id }) => id === profile.id) ?? profile;
+	/** The refusal that stands for `profileId` pinning `revision`, if any. */
+	function standingFor(profileId: string, revision: string) {
+		const refusal = standing.get(profileId);
+		return refusal?.revision === revision && refusal.until > runtime.now()
+			? refusal
+			: undefined;
 	}
 
-	/** With `follows`, a replaced backend is pinned again by itself when the
-	 * CLI vouches for it; once it was, it is read anew without. */
+	/** Pins `profileId` again by itself, beside the passes, unless it is
+	 * already being pinned or a refusal stands for `revision`. */
+	function follow(profileId: string, revision: string) {
+		if (following.has(profileId) || standingFor(profileId, revision)) return;
+		following.add(profileId);
+		void runtime.follow(profileId).then((outcome) => {
+			following.delete(profileId);
+			const check =
+				outcome.kind === "refused"
+					? STANDING_REFUSALS.get(outcome.code)
+					: undefined;
+			if (outcome.kind === "refused" && check !== undefined)
+				standing.set(profileId, {
+					revision,
+					until: runtime.now() + STANDING_REFUSAL_MS,
+					...(check && { failedCheck: failedCheckOf(check, outcome) }),
+				});
+			// A pin changes the profile's route revision, so the next pass
+			// reads it anew; a refusal changes what its status says.
+			void (pass ?? Promise.resolve()).finally(followed);
+		});
+	}
+
 	async function observe(
 		profile: DureBackendProfileSummary,
-		follows = true,
 	): Promise<ObservedBackend> {
 		let authority: DureBackendRouteAuthorityV1;
 		try {
@@ -137,34 +202,26 @@ export function createBackendReleaseTracker(
 		const previous = observed.get(profile.id);
 		const current =
 			previous?.revision === authority.revision ? previous : undefined;
-		const refused = (followRefusal: string | undefined) =>
-			followRefusal === undefined ? {} : { followRefusal };
-		if (current && current.retryAt > runtime.now()) {
+		const answer = (observation: DureBackendReleaseObservation) => {
+			const failedCheck =
+				observation.state === "replaced"
+					? standingFor(profile.id, authority.revision)?.failedCheck
+					: undefined;
 			return {
 				profile,
 				remote,
-				observation: current.observation,
-				...refused(current.followRefusal),
+				observation,
+				...(failedCheck && { failedCheck }),
 			};
+		};
+		if (current && current.retryAt > runtime.now()) {
+			return answer(current.observation);
 		}
 		const observation = await runtime.observe(authority);
-		let followRefusal =
-			observation.state === "replaced" ? current?.followRefusal : undefined;
-		// Only an SSH profile is pinned again; this computer's own backend
-		// is never another computer's to update.
-		if (
-			observation.state === "replaced" &&
-			followRefusal === undefined &&
-			follows &&
-			profile.kind === "ssh"
-		) {
-			const outcome = await runtime.follow(profile.id);
-			if (outcome.kind === "done") {
-				observed.delete(profile.id);
-				return observe(await reread(profile), false);
-			}
-			if (STANDING_REFUSALS.has(outcome.code)) followRefusal = outcome.code;
-		}
+		// Only an SSH profile is pinned again; this computer's own backend is
+		// never another computer's to update.
+		if (observation.state === "replaced" && profile.kind === "ssh")
+			follow(profile.id, authority.revision);
 		const failures = answered(observation) ? 0 : (current?.failures ?? 0) + 1;
 		observed.set(profile.id, {
 			revision: authority.revision,
@@ -175,20 +232,21 @@ export function createBackendReleaseTracker(
 				(failures === 0
 					? ANSWERED_RECHECK_MS
 					: backendFeedRetryDelayMs(failures)),
-			...refused(followRefusal),
 		});
-		return { profile, remote, observation, ...refused(followRefusal) };
+		return answer(observation);
 	}
 
 	async function check() {
 		const profiles = await runtime
 			.profiles()
 			.catch((): readonly DureBackendProfileSummary[] => []);
-		for (const profileId of observed.keys()) {
-			if (!profiles.some((profile) => profile.id === profileId))
-				observed.delete(profileId);
+		for (const known of [observed, standing]) {
+			for (const profileId of known.keys()) {
+				if (!profiles.some((profile) => profile.id === profileId))
+					known.delete(profileId);
+			}
 		}
-		return Promise.all(profiles.map((profile) => observe(profile)));
+		return Promise.all(profiles.map(observe));
 	}
 
 	function begin(work: () => Promise<readonly ObservedBackend[]>) {

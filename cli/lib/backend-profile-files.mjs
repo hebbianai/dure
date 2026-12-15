@@ -171,10 +171,14 @@ function writeHostLink(root, profileId, hostId) {
   }
 }
 
-export function writeProfile(catalogPath, profile) {
+/** Writes `profile` into the catalog, in place of the one with its ID or
+ * added; with `replaceOnly`, only in place of one, so a profile removed while
+ * it was pinned again stays removed. */
+export function writeProfile(catalogPath, profile, { replaceOnly = false } = {}) {
   const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) fail("backend_profiles_config_missing");
   const existing = assertDestinationAvailable(parseBackendProfiles(source), profile);
+  if (replaceOnly && existing === undefined) fail("backend_profiles_selection_not_found");
   const document = JSON.parse(source);
   const entry = existing?.default ? { ...profile, default: true } : profile;
   const profiles = existing

@@ -266,13 +266,22 @@ describe("BackendsPage", () => {
 				profileId: "other-install",
 				remote,
 				kind: "replaced",
-				failedCheck: "otherInstall",
+				failedCheck: { check: "otherInstall" },
 			},
 			{
 				profileId: "older-release",
 				remote,
 				kind: "replaced",
-				failedCheck: "olderRelease",
+				failedCheck: {
+					check: "olderRelease",
+					releases: { running: "0.2.120", pinned: "0.2.131" },
+				},
+			},
+			{
+				profileId: "older-unnamed",
+				remote,
+				kind: "replaced",
+				failedCheck: { check: "olderRelease" },
 			},
 			{ profileId: "unchecked", remote, kind: "replaced" },
 		]);
@@ -282,12 +291,20 @@ describe("BackendsPage", () => {
 			"A different install of Dure runs on its host now, so it wasn't pinned again by itself.",
 		);
 		expect(lines("older-release")).toContain(
+			"Its host now runs Dure 0.2.120, older than 0.2.131 pinned here, so it wasn't pinned again by itself. If you trust it, pin it again.",
+		);
+		expect(lines("older-unnamed")).toContain(
 			"Its host now runs an older Dure release than the one pinned here, so it wasn't pinned again by itself.",
 		);
 		expect(lines("unchecked")).toContain(
 			"A new backend runs on its host now, for example after an update from another computer.",
 		);
-		for (const profileId of ["other-install", "older-release", "unchecked"]) {
+		for (const profileId of [
+			"other-install",
+			"older-release",
+			"older-unnamed",
+			"unchecked",
+		]) {
 			expect(
 				within(row(profileId) as HTMLElement).getByRole("button", {
 					name: "Pin again",

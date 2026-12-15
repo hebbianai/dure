@@ -30,6 +30,7 @@ import {
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
 import type { HostSetup } from "@/lib/platform/backendHostRows";
+import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendStatus,
 	MINIMUM_BACKEND_RELEASE,
@@ -229,6 +230,18 @@ function actionLine(run: BackendActionRun | undefined): RowLine | null {
 	}
 }
 
+/** Why a replaced backend wasn't pinned again by itself, when a check
+ * failed, naming both releases where an older one came with them. */
+function replacedLine(failed: BackendFailedCheck | undefined): string {
+	if (!failed) return t("settings.backends.next.replaced");
+	if (failed.check === "olderRelease" && failed.releases)
+		return t(
+			"settings.backends.next.replacedCheck.olderReleaseNamed",
+			failed.releases,
+		);
+	return t(`settings.backends.next.replacedCheck.${failed.check}`);
+}
+
 /** What to do about a backend. */
 function nextStep(
 	backend: BackendStatus,
@@ -252,14 +265,7 @@ function nextStep(
 				link: update,
 			};
 		case "replaced":
-			// Why it wasn't pinned again by itself, when a check failed.
-			return {
-				text: t(
-					backend.failedCheck
-						? `settings.backends.next.replacedCheck.${backend.failedCheck}`
-						: "settings.backends.next.replaced",
-				),
-			};
+			return { text: replacedLine(backend.failedCheck) };
 		case "unreachable":
 			return {
 				text: t("settings.backends.next.unreachable"),

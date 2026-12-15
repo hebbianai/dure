@@ -18,7 +18,10 @@
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
-import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
+import type {
+	BackendFailedCheck,
+	ObservedBackend,
+} from "@/lib/platform/backendReleaseWatch";
 import { isNewerVersion } from "@/lib/updates/version";
 
 /** The oldest release a backend may run without the title bar warning. It is
@@ -27,20 +30,11 @@ import { isNewerVersion } from "@/lib/updates/version";
  * carries the fix. */
 export const MINIMUM_BACKEND_RELEASE = "0.2.95";
 
-/** A check `dure backend repin --if-updated` makes that failed, so the
- * backend was not pinned again by itself: another install of Dure runs
- * there, or an older release than this computer pinned. */
-type BackendFailedCheck = "otherInstall" | "olderRelease";
-
-const FAILED_CHECKS: Readonly<Record<string, BackendFailedCheck>> = {
-	backend_profiles_repin_other_install: "otherInstall",
-	backend_profiles_repin_older_release: "olderRelease",
-};
-
 export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 	readonly profileId: string;
 	/** Another computer updated the backend, and this computer pinned it
-	 * again by itself: the release it was updated to, and when. */
+	 * again by itself: the release it was updated to, and when. A backend
+	 * replaced since then says nothing of it. */
 	readonly updatedElsewhere?: {
 		readonly release: string;
 		readonly atMs: number;
@@ -65,9 +59,16 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 	);
 
 export function backendStatus(
-	{ profile, remote, observation, followRefusal }: ObservedBackend,
+	{ profile, remote, observation, failedCheck }: ObservedBackend,
 	appVersion: string,
 ): BackendStatus {
+	if (observation.state === "replaced")
+		return {
+			profileId: profile.id,
+			remote,
+			kind: "replaced",
+			...(failedCheck && { failedCheck }),
+		};
 	const followed = profile.lastAutomaticRepin;
 	const base = {
 		profileId: profile.id,
@@ -78,11 +79,6 @@ export function backendStatus(
 	};
 	if (observation.state === "unreachable")
 		return { ...base, kind: "unreachable" };
-	if (observation.state === "replaced") {
-		const failedCheck =
-			followRefusal === undefined ? undefined : FAILED_CHECKS[followRefusal];
-		return { ...base, kind: "replaced", ...(failedCheck && { failedCheck }) };
-	}
 	const version = observation.state === "reported" ? observation.version : null;
 	if (version !== null && !isNewerVersion(appVersion, version))
 		return { ...base, kind: "current", version };
@@ -139,9 +135,30 @@ function parseUpdatedElsewhere(
 		: undefined;
 }
 
-const FAILED_CHECK_NAMES: ReadonlySet<unknown> = new Set(
-	Object.values(FAILED_CHECKS),
-);
+/** The check another window published, or null when it published none, or
+ * undefined when it does not read whole. */
+function parseFailedCheck(
+	value: unknown,
+): BackendFailedCheck | null | undefined {
+	if (value === undefined) return null;
+	const failed = asRecord(value);
+	const keys = failed ? Object.keys(failed).length : 0;
+	if (failed?.check === "otherInstall" && keys === 1)
+		return { check: "otherInstall" };
+	if (failed?.check !== "olderRelease") return undefined;
+	if (keys === 1) return { check: "olderRelease" };
+	const releases = asRecord(failed.releases);
+	return keys === 2 &&
+		releases &&
+		Object.keys(releases).length === 2 &&
+		isBackendReleaseVersion(releases.running) &&
+		isBackendReleaseVersion(releases.pinned)
+		? {
+				check: "olderRelease",
+				releases: { running: releases.running, pinned: releases.pinned },
+			}
+		: undefined;
+}
 
 function parseRemote(value: unknown): BackendStatus["remote"] | undefined {
 	if (value === null) return null;
@@ -182,15 +199,11 @@ function parseStatus(value: unknown): BackendStatus | undefined {
 		case "checking":
 		case "unreachable":
 			return { ...base, kind: entry.kind };
-		case "replaced":
-			if (entry.failedCheck === undefined) return { ...base, kind: "replaced" };
-			return FAILED_CHECK_NAMES.has(entry.failedCheck)
-				? {
-						...base,
-						kind: "replaced",
-						failedCheck: entry.failedCheck as BackendFailedCheck,
-					}
-				: undefined;
+		case "replaced": {
+			const failedCheck = parseFailedCheck(entry.failedCheck);
+			if (failedCheck === undefined || updatedElsewhere) return undefined;
+			return { ...base, kind: "replaced", ...(failedCheck && { failedCheck }) };
+		}
 		case "outdated":
 			return (entry.reason === "features" || entry.reason === "fix") &&
 				(entry.version === null || isBackendReleaseVersion(entry.version))

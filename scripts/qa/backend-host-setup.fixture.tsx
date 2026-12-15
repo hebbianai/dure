@@ -20,6 +20,7 @@ import {
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -77,7 +78,7 @@ function backend(
 				version: string;
 				updatedElsewhere?: { release: string; atMs: number };
 		  }
-		| { kind: "replaced"; failedCheck?: "otherInstall" | "olderRelease" }
+		| { kind: "replaced"; failedCheck?: BackendFailedCheck }
 		| { kind: "unreachable" },
 ): BackendStatus {
 	return {
@@ -219,8 +220,17 @@ function seed() {
 						backend("ci-runner", ci, { kind: "behind", version: "0.2.118" }),
 						...(scene === "page"
 							? [
-								backend("nas", nas, { kind: "replaced", failedCheck: "otherInstall" }),
-								backend("edge-box", edge, { kind: "replaced", failedCheck: "olderRelease" }),
+								backend("nas", nas, {
+									kind: "replaced",
+									failedCheck: { check: "otherInstall" },
+								}),
+								backend("edge-box", edge, {
+									kind: "replaced",
+									failedCheck: {
+										check: "olderRelease",
+										releases: { running: "0.2.120", pinned: VERSION },
+									},
+								}),
 							]
 							: []),
 					],

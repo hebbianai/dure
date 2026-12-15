@@ -484,7 +484,8 @@ export async function withPinnedProfileHost(
       const update = verified.expected.generation === profile.expected.generation
         ? undefined
         : admit(running);
-      const { profile: written, replaced } = writeProfile(catalogPath, verified);
+      // The profile it pins again, never one put back after its removal.
+      const { profile: written, replaced } = writeProfile(catalogPath, verified, { replaceOnly: true });
       recordPinnedInstance(root, profileId, { generation: verified.expected.generation, ...running, update });
       return {
         schemaVersion: 1,
@@ -541,10 +542,10 @@ export function repinSshBackendProfile({ ifUpdated = false, ...request }, depend
 function admitUpdate(pinned, running) {
   const refusal = automaticRepinRefusal(pinned, running);
   if (refusal !== null) {
+    const older = refusal === AUTOMATIC_REPIN_REFUSALS.olderRelease;
     fail(refusal, {
-      detail: refusal === AUTOMATIC_REPIN_REFUSALS.olderRelease
-        ? `it runs Dure ${running.release}, and this profile pinned ${pinned.release}`
-        : undefined,
+      detail: older ? `it runs Dure ${running.release}, and this profile pinned ${pinned.release}` : undefined,
+      releases: older ? { running: running.release, pinned: pinned.release } : undefined,
     });
   }
   return { fromRelease: pinned.release, toRelease: running.release, atMs: Date.now() };
