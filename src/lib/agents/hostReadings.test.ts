@@ -11,11 +11,9 @@ import {
 	deriveAttentionResolution,
 	type SignOutSighting,
 } from "@/lib/agents/agentAttentionWatch";
-import {
-	type AgentDisplayState,
-	type AgentTierInputs,
-	resolveAgentState,
-	signOutRecovery,
+import type {
+	AgentDisplayState,
+	AgentTierInputs,
 } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { hostWaitOf } from "@/lib/agents/inputReason";
@@ -82,11 +80,9 @@ const table = JSON.parse(
 	),
 ) as { readonly hostReadingsVersion: number; readonly cases: readonly Case[] };
 
-/** The Host input reasons this app knows; the wire leaves out the rest. */
-const KNOWN_REASONS = new Set(["terminal_dialog", "held_prompts"]);
-
 /** A Host reading as this app's wire delivers it
- * (`src-tauri/src/hmux/wire/observer.rs`), then as this app reads it. */
+ * (`src-tauri/src/hmux/wire/observer.rs`), then as this app reads it: the
+ * validator leaves out a reason this app does not know. */
 function desktopReading(reading: HostReading): HmuxAgentRuntimeState {
 	return validateAgentRuntimeState({
 		terminalEpoch: reading.terminal_epoch,
@@ -108,53 +104,8 @@ function desktopReading(reading: HostReading): HmuxAgentRuntimeState {
 				}
 			: {}),
 		...(reading.startup_gate ? { startupGate: reading.startup_gate } : {}),
-		...(reading.input_reason && KNOWN_REASONS.has(reading.input_reason)
-			? { inputReason: reading.input_reason }
-			: {}),
+		...(reading.input_reason ? { inputReason: reading.input_reason } : {}),
 	});
-}
-
-function tiersOf(
-	hmux: HmuxAgentRuntimeState,
-	item: Case,
-	step: Step,
-): AgentTierInputs {
-	return {
-		hmux,
-		hmuxObserved: true,
-		...(item.signOutMove ? { signedOutSwitch: item.signOutMove } : {}),
-		...(step.signOutAgeMs === undefined
-			? {}
-			: { signOutAgeMs: step.signOutAgeMs }),
-	};
-}
-
-/** What the desktop's screen publishes for the row, as the catalog spells
- * it, beside whether a turn moved since the reading before. */
-function shownBy(
-	tiers: AgentTierInputs,
-	hmux: HmuxAgentRuntimeState,
-	before: HmuxAgentRuntimeState | undefined,
-): Shows {
-	const state = resolveAgentState(tiers);
-	const presentation = sessionPresentation({
-		displayState: state,
-		switchingAccount:
-			state === "connecting" && signOutRecovery(tiers) !== undefined,
-		hostWait: hostWaitOf(hmux),
-	});
-	return {
-		displayState: presentation.displayState ?? "",
-		...(presentation.signedOut ? { signedOut: true as const } : {}),
-		...(presentation.switchingAccount
-			? { switchingAccount: true as const }
-			: {}),
-		...(presentation.terminalDialog ? { terminalDialog: true as const } : {}),
-		...(presentation.heldPrompts === undefined
-			? {}
-			: { heldPrompts: presentation.heldPrompts }),
-		dated: hostTurnMoved(before, hmux),
-	};
 }
 
 const DUE_KIND: Readonly<Record<AttentionEpisodeKind, Due["kind"]>> = {
@@ -163,6 +114,81 @@ const DUE_KIND: Readonly<Record<AttentionEpisodeKind, Due["kind"]>> = {
 	signIn: "signIn",
 	done: "turnFinished",
 };
+
+/** When the replay of a case starts, in the watcher's clock. */
+const START_MS = 1_000_000;
+
+/** One case through the desktop's attention watcher, round by round, as it
+ * runs: what each row publishes and which episodes it tells. The watcher's
+ * clock stands at each step's sign-out age, so it measures the age itself. */
+function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
+	let previous = new Map<string, AgentDisplayState>();
+	let approvalSignatures = new Map<string, string>();
+	let turnCompletedCounts = new Map<string, string>();
+	let waitingSince = new Map<string, number>();
+	let signOutsSeen = new Map<string, SignOutSighting>();
+	let before: HmuxAgentRuntimeState | undefined;
+	return item.steps.map((step, index) => {
+		const hmux = desktopReading(step.reading);
+		const tiers: AgentTierInputs = {
+			hmux,
+			hmuxObserved: true,
+			...(item.signOutMove ? { signedOutSwitch: item.signOutMove } : {}),
+		};
+		const source: AgentAttentionSource = {
+			agentId: "agent-1",
+			sessionId: "session-1",
+			seatKey: "seat-1",
+			tiers,
+		};
+		const resolved = deriveAttentionResolution(
+			previous,
+			[source],
+			{},
+			{
+				approvalSignatures,
+				turnCompletedCounts,
+				waitingSince,
+				signOutsSeen,
+				nowMs: START_MS + (step.signOutAgeMs ?? index),
+			},
+		);
+		// What the screen publishes for the row (`useHubSidebarLayout.ts`).
+		const presentation = sessionPresentation({
+			displayState: resolved.displayStates["agent-1"],
+			switchingAccount: resolved.switchingAccount["agent-1"],
+			hostWait: hostWaitOf(hmux),
+		});
+		const shows: Shows = {
+			displayState: presentation.displayState ?? "",
+			...(presentation.signedOut ? { signedOut: true as const } : {}),
+			...(presentation.switchingAccount
+				? { switchingAccount: true as const }
+				: {}),
+			...(presentation.terminalDialog ? { terminalDialog: true as const } : {}),
+			...(presentation.heldPrompts === undefined
+				? {}
+				: { heldPrompts: presentation.heldPrompts }),
+			dated: hostTurnMoved(before, hmux),
+		};
+		const prefix = `hmux:seat-1:${hmux.terminalEpoch}:`;
+		const told = resolved.bumps.map((bump) => ({
+			kind: DUE_KIND[bump.kind],
+			id: bump.eventId?.startsWith(prefix)
+				? bump.eventId.slice(prefix.length)
+				: String(bump.eventId),
+		}));
+		previous = new Map(Object.entries(resolved.displayStates));
+		approvalSignatures = resolved.approvalSignatures;
+		turnCompletedCounts = resolved.turnCompletedCounts;
+		waitingSince = resolved.waitingSince;
+		signOutsSeen = resolved.signOutsSeen;
+		before = hmux;
+		return { shows, told };
+	});
+}
+
+const dueOf = (step: Step): Due[] => (step.due ? [step.due] : []);
 
 describe("the shared table of Host readings", () => {
 	it("is the version both sides read", () => {
@@ -173,26 +199,22 @@ describe("the shared table of Host readings", () => {
 	it.each(table.cases.map((item) => [item.name, item] as const))(
 		"%s: the row shows what the table says",
 		(_name, item) => {
-			let before: HmuxAgentRuntimeState | undefined;
-			for (const step of item.steps) {
-				const hmux = desktopReading(step.reading);
-				expect(shownBy(tiersOf(hmux, item, step), hmux, before)).toEqual(
-					step.shows,
-				);
-				before = hmux;
-			}
+			const rounds = replay(item);
+			item.steps.forEach((step, index) => {
+				expect(rounds[index]?.shows, `step ${index}`).toEqual(step.shows);
+			});
 		},
 	);
 
-	// Each state word a step shows is one every phone draws, and reads back
-	// as the state the desktop resolved.
-	it("shows only words a phone knows", () => {
+	// The catalog writes only words a phone's status mark draws, with a
+	// sign-out as `input` and its flag, which a phone reads back as the
+	// sign-out.
+	it("shows only words a phone draws", () => {
 		for (const item of table.cases) {
 			for (const step of item.steps) {
 				const word = step.shows.displayState as AgentDisplayState;
 				expect(Object.keys(AGENT_STATUS_MARK)).toContain(word);
-				expect(word).not.toBe("signedOut");
-				expect(word).not.toBe("unknown");
+				expect(["signedOut", "unknown"]).not.toContain(word);
 				expect(
 					presentedDisplayState({
 						displayState: word as Exclude<AgentDisplayState, "signedOut">,
@@ -203,52 +225,32 @@ describe("the shared table of Host readings", () => {
 		}
 	});
 
-	// The desktop's notifier tells the episode the table's `due` says, except
-	// where `desktopDiffers` says why it tells something else. A case of
-	// recovery's move pins only what the row shows.
+	// The desktop's notifier tells the episode the table's `due` says. A case
+	// of recovery's move pins only what the row shows.
 	it.each(
 		table.cases
 			.filter((item) => !item.desktopDiffers && !item.signOutMove)
 			.map((item) => [item.name, item] as const),
 	)("%s: the desktop tells what is due", (_name, item) => {
-		let previous = new Map<string, AgentDisplayState>();
-		let approvalSignatures = new Map<string, string>();
-		let turnCompletedCounts = new Map<string, string>();
-		let waitingSince = new Map<string, number>();
-		let signOutsSeen = new Map<string, SignOutSighting>();
+		const rounds = replay(item);
 		item.steps.forEach((step, index) => {
-			const hmux = desktopReading(step.reading);
-			const source: AgentAttentionSource = {
-				agentId: "agent-1",
-				sessionId: "session-1",
-				seatKey: "seat-1",
-				tiers: tiersOf(hmux, item, step),
-			};
-			const resolved = deriveAttentionResolution(
-				previous,
-				[source],
-				{},
-				{
-					approvalSignatures,
-					turnCompletedCounts,
-					waitingSince,
-					signOutsSeen,
-					nowMs: 1_000 * (index + 1),
-				},
-			);
-			const prefix = `hmux:seat-1:${hmux.terminalEpoch}:`;
-			const told = resolved.bumps.map((bump) => ({
-				kind: DUE_KIND[bump.kind],
-				id: bump.eventId?.startsWith(prefix)
-					? bump.eventId.slice(prefix.length)
-					: bump.eventId,
-			}));
-			expect(told, `step ${index}`).toEqual(step.due ? [step.due] : []);
-			previous = new Map(Object.entries(resolved.displayStates));
-			approvalSignatures = resolved.approvalSignatures;
-			turnCompletedCounts = resolved.turnCompletedCounts;
-			waitingSince = resolved.waitingSince;
-			signOutsSeen = resolved.signOutsSeen;
+			expect(rounds[index]?.told, `step ${index}`).toEqual(dueOf(step));
 		});
+	});
+
+	// Where the table says the desktop tells something else, it still does,
+	// so a stale exemption cannot hide a change.
+	it.each(
+		table.cases
+			.filter((item) => item.desktopDiffers)
+			.map((item) => [item.name, item] as const),
+	)("%s: the desktop still differs", (_name, item) => {
+		const rounds = replay(item);
+		expect(
+			item.steps.some(
+				(step, index) =>
+					JSON.stringify(rounds[index]?.told) !== JSON.stringify(dueOf(step)),
+			),
+		).toBe(true);
 	});
 });

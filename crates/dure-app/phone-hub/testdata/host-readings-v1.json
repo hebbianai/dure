@@ -793,7 +793,7 @@
       ]
     },
     {
-      "name": "a new generation dates nothing",
+      "name": "a new generation dates nothing until its own turn",
       "steps": [
         {
           "reading": {
@@ -801,15 +801,15 @@
             "revision": "1",
             "observed_through_output_seq": "0",
             "lifecycle": "running",
-            "activity": "working",
+            "activity": "waiting",
             "attention": "none",
             "source": "provider_event"
           },
+          "due": null,
           "shows": {
-            "displayState": "working",
+            "displayState": "waiting",
             "dated": false
-          },
-          "due": null
+          }
         },
         {
           "reading": {
@@ -821,11 +821,31 @@
             "attention": "none",
             "source": "provider_event"
           },
+          "due": null,
           "shows": {
             "displayState": "working",
             "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e2",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
           },
-          "due": null
+          "due": {
+            "kind": "turnFinished",
+            "id": "turn:1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
+          }
         }
       ]
     },
@@ -972,6 +992,25 @@
           "reading": {
             "terminal_epoch": "e1",
             "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "sign-in-1",
+            "startup_gate": "login"
+          },
+          "signOutAgeMs": 0,
+          "shows": {
+            "displayState": "connecting",
+            "switchingAccount": true,
+            "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
             "observed_through_output_seq": "0",
             "lifecycle": "running",
             "activity": "waiting",
@@ -1137,7 +1176,7 @@
       ]
     },
     {
-      "name": "a reason beside another wait is no reason",
+      "name": "a newer reason beside another wait is no reason",
       "steps": [
         {
           "reading": {
@@ -1165,7 +1204,7 @@
             "attention": "approval_required",
             "source": "provider_event",
             "attention_id": "attention-1",
-            "input_reason": "terminal_dialog"
+            "input_reason": "something_newer"
           },
           "due": {
             "kind": "approval",

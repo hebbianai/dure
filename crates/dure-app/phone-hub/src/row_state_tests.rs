@@ -1,5 +1,21 @@
 use super::*;
-use hmux_session_protocol::AgentRuntimeStateProjection;
+use hmux_session_protocol::{
+    AgentRuntimeStateProjection, FrameBody, FrameLimits, PROTOCOL_V1, WireFrame,
+};
+
+/// Whether a Host sends `reading`: its projection, as the Host's own frame
+/// validation takes it. The table holds only readings a Host can send.
+pub(crate) fn host_sends(reading: &serde_json::Value) -> Result<(), String> {
+    let projection: AgentRuntimeStateProjection =
+        serde_json::from_value(reading.clone()).map_err(|error| error.to_string())?;
+    WireFrame {
+        protocol_version: PROTOCOL_V1,
+        frame_id: 1,
+        body: FrameBody::AgentRuntimeState(projection),
+    }
+    .validate(&FrameLimits::default())
+    .map_err(|error| error.to_string())
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,13 +66,13 @@ fn a_row_shows_what_the_shared_table_says() {
     let vectors: Vectors =
         serde_json::from_str(include_str!("../testdata/host-readings-v1.json")).unwrap();
     assert_eq!(vectors.host_readings_version, 1);
-    assert!(vectors.cases.len() >= 22);
+    assert!(vectors.cases.len() >= 23);
     for case in vectors.cases {
         let mut before: Option<Reading> = None;
         for (number, step) in case.steps.iter().enumerate() {
             let context = format!("{}, step {number}", case.name);
-            serde_json::from_value::<AgentRuntimeStateProjection>(step.reading.clone())
-                .unwrap_or_else(|error| panic!("{context}: not the Host's shape: {error}"));
+            host_sends(&step.reading)
+                .unwrap_or_else(|error| panic!("{context}: no Host sends it: {error}"));
             let reading: Reading = serde_json::from_value(step.reading.clone()).unwrap();
             let sign_out = case
                 .sign_out_move
@@ -90,6 +106,16 @@ fn every_state_word_the_rule_writes_is_in_the_table() {
         .flat_map(|case| case.steps)
         .map(|step| step.shows.display_state)
         .collect();
+    // A new word fails to build here until it is listed.
+    let listed = |state: RowState| match state {
+        RowState::Working
+        | RowState::Waiting
+        | RowState::Connecting
+        | RowState::Exited
+        | RowState::Error
+        | RowState::Input
+        | RowState::Blocked => state,
+    };
     for state in [
         RowState::Working,
         RowState::Waiting,
@@ -99,6 +125,27 @@ fn every_state_word_the_rule_writes_is_in_the_table() {
         RowState::Input,
         RowState::Blocked,
     ] {
-        assert!(words.iter().any(|word| word == state.as_str()), "{state:?}");
+        let word = listed(state).as_str();
+        assert!(words.iter().any(|shown| shown == word), "{state:?}");
     }
+}
+
+/// Held messages the rule cannot read are absent, as the desktop reads them,
+/// and the reading still reads: its agent's alerts and row do not go.
+#[test]
+fn unreadable_held_messages_cost_nothing_else() {
+    let reading: Reading = serde_json::from_value(serde_json::json!({
+        "terminal_epoch": "e1",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "input_required",
+        "attention_id": "held-1",
+        "input_reason": "held_prompts",
+        "held_prompts": { "count": 2 },
+    }))
+    .unwrap();
+    assert_eq!(reading.held_prompts, None);
+    let shown = shows(&reading, None);
+    assert_eq!(shown.display_state, RowState::Input);
+    assert_eq!(shown.held_prompts, None);
 }

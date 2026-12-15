@@ -113,7 +113,9 @@ pub fn shows(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) -> Shows 
 
 /// Whether a turn started or ended between `before` and `now`: the time a
 /// row is dated by. A first reading, or one of a new Host generation, is no
-/// turn: it began before anyone read it (`hostTurnMoved`).
+/// turn: it began before anyone read it (`hostTurnMoved`). The caller passes
+/// readings in the Host's order, as the desktop keeps only a newer revision
+/// before it asks.
 #[must_use]
 pub fn turn_moved(before: Option<&Reading>, now: &Reading) -> bool {
     let Some(before) = before.filter(|before| before.terminal_epoch == now.terminal_epoch) else {
@@ -198,4 +200,4 @@ fn host_wait(reading: &Reading) -> Option<HostWait> {
 
 #[cfg(test)]
 #[path = "row_state_tests.rs"]
-mod tests;
+pub(crate) mod tests;

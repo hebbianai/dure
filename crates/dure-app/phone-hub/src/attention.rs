@@ -13,7 +13,7 @@ use hmux_session_protocol::{
     AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentStartupGate,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// How many waits of one epoch are remembered as heard, the newest.
 pub const HEARD_WAITS: usize = 8;
@@ -44,8 +44,16 @@ pub struct Reading {
     #[serde(default)]
     pub input_reason: Option<AgentInputReason>,
     /// The messages the person's unsent text holds back, while it holds any.
-    #[serde(default)]
+    /// One the rule cannot read is absent, as the desktop reads it
+    /// (`parseHeldPrompts`), so it never costs the reading.
+    #[serde(default, deserialize_with = "readable")]
     pub held_prompts: Option<HeldPrompts>,
+}
+
+/// `held_prompts` when it reads, otherwise absent.
+fn readable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<HeldPrompts>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(deserializer)?
+        .and_then(|value| serde_json::from_value(value).ok()))
 }
 
 /// How many messages the person's unsent text holds back: what a row reads
