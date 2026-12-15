@@ -34,7 +34,10 @@ vi.mock("@/lib/agents/agentAttentionStore", () => ({
 vi.mock("@/lib/agents/agentDisplayName", () => ({
   agentDisplayName: (agent: { name: string }) => agent.name,
 }));
-vi.mock("@/lib/i18n", () => ({ t: (value: string) => value }));
+vi.mock("@/lib/i18n", () => ({
+  t: (value: string, values?: Record<string, string>) =>
+    values ? `${value} ${JSON.stringify(values)}` : value,
+}));
 vi.mock("@/lib/settings/notify", () => ({
   notifyPrefs: mocks.notifyPrefs,
   systemNotify: mocks.systemNotify,
@@ -647,6 +650,19 @@ describe("agent messages (dure notify)", () => {
       desktop: { status: "shown" },
       phone: { status: "not_sent", reason: "no_agent" },
     });
+  });
+
+  it("titles a command's message from a server by the server, and only a command's", async () => {
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
+    await notifyAgentEvent(null, "message", "Build done", {
+      eventId: "notify:n.4",
+      server: "build box",
+    });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith(
+      'notifications.agentMessage.serverCommandTitle {"server":"build box"}',
+      "Build done",
+      { eventId: "notify:n.4", target: undefined },
+    );
   });
 
   it.each([

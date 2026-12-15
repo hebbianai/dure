@@ -12,6 +12,9 @@
 //!   waits up to `waitMs` for a first one, on its own persistent connection.
 //! - `client_outbox.settle`: that computer reports what became of them.
 //!
+//! This backend also leaves entries of its own: what became of a Run an
+//! agent of a computer started here ([`leave_child_result`]).
+//!
 //! This backend never connects to a computer and runs nothing a computer
 //! sends: a read and a settlement change only this outbox.
 
@@ -299,6 +302,35 @@ async fn parent_client(
         .await
         .map_err(|error| WIRE.store_error(error))?
         .and_then(|receipt| receipt.plan.request.parent_client))
+}
+
+/// Leaves the latest result of a Run an agent of `parent`'s computer started
+/// here, from its child `sender`, for that agent (#1799, slice 4), under
+/// `entry_id`, which names the outcome: one already left isn't left again.
+/// While that computer isn't linked nothing reads for it, so the result is
+/// left out and the child's next outcome is left once it is. `Err` when as
+/// many entries wait as may: the caller tries again.
+pub(crate) async fn leave_child_result(
+    state: &ServiceState,
+    entry_id: &str,
+    parent: &AgentSpawnParentClientV1,
+    sender: &ClientOutboxSenderV1,
+    content: &ClientOutboxContentV1,
+) -> Result<(), BackendDispatchError> {
+    let left = state
+        .store
+        .client_outbox_put_child_result(entry_id, &random_id()?, parent, sender, content, clock()?)
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
+    match left {
+        Ok(_) => {
+            // The computer's read waiting for its first entry looks again.
+            state.client_outbox.changes.notify_waiters();
+            Ok(())
+        }
+        Err(ClientOutboxSendRefusalV1::Full) => Err(refused(ClientOutboxSendRefusalV1::Full)),
+        Err(_) => Ok(()),
+    }
 }
 
 /// The agent that sends: the one the sending process claims to run as, when

@@ -31,6 +31,8 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Mobile web | `pnpm verify:push:mobile-web` | Yes | Untested | CI | Untested |
 | App core and relay | `pnpm app:verify`, `pnpm relay:verify` | Yes | Untested | CI | Untested |
 | Shared protocol | `pnpm hub-protocol:verify`, `pnpm hub-client:verify`, `pnpm team-qa:verify` | CI | Untested | CI | CI |
+| Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
+| Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
 | Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | No | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
@@ -335,8 +337,8 @@ client. Shared runtime and protocol changes can affect several platforms.
 | macOS, Apple Silicon | `pnpm app:dev`, `pnpm build:app` | Anonymous source app build and isolated background native smoke verified. Official desktop download available. |
 | Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, and cold-launches the app on a Windows runner. Its installer artifact is a preview, not an official public release. |
 | Linux, x86_64 and arm64 | `pnpm app:linux:doctor`, `pnpm app:linux:build` with a [prepared supply](#windows-and-linux-desktop) | The [Linux package workflow](.github/workflows/linux-desktop.yml) builds AppImage and Debian packages for both architectures on Ubuntu 22.04 and starts each architecture's AppImage under a virtual display. The packages carry the Dure CLI and its backend, which the app installs on first start. Every release since v0.2.63 publishes both packages as a public beta, signed for the in-app updater. On x86_64, clean Ubuntu 24.04 containers were verified natively: the `.deb` installs, both packages open a terminal, run `dure ls` and start a managed agent, and the app updated each package from v0.2.123 to v0.2.124 in place. Not verified: arm64 hardware and a desktop with a GPU or a Wayland session. |
-| iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests and shared protocol checks run in CI; device builds, signing and distribution require their own verification. |
-| Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests and shared protocol checks run in CI; emulator/device builds and distribution require their own verification. |
+| iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests, shared protocol checks, the native crate's tests on Linux and its compile check for iOS run in CI; device builds, signing and distribution require their own verification. |
+| Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests, shared protocol checks and the native crate's tests on Linux run in CI; Android compile checks, emulator/device builds and distribution require their own verification. |
 
 ### macOS desktop
 
@@ -684,7 +686,9 @@ Native projects already exist under `mobile/src-tauri/gen/`; review generated
 project and signing changes before committing them.
 
 For mobile Rust changes, use `pnpm verify:push:mobile-rust` on a suitably
-provisioned host and run the relevant device/simulator smoke. Include the device,
+provisioned host and run the relevant device/simulator smoke. CI runs the same
+checks on Linux, and the merge queue also compiles the crate for iOS; on a Mac
+with Xcode, `pnpm mobile-rust:ios` does the same. Include the device,
 OS/SDK versions, source commit and observed behavior in the pull request. An
 iOS or Android release requires device acceptance and platform distribution
 credentials; neither is supplied by the public CI jobs.
@@ -816,12 +820,13 @@ refuses a list longer than its own limit.
   cleanup keeps such a session; cleanup in readers that predate that rule may
   remove it once it has exited. A phone counts only its hello_acks, which list
   no more than its own hello asked for.
-- Some capabilities come with a parent: every public Host lists them wherever it
-  lists the parent. `IMPLIED_CAPABILITIES_V1` names them, and whatever reads one
-  of them from a Host's own list, a client reading a manifest or the Host
-  checking its own, reads it through `lists_capability`, which counts it
-  whenever the parent is listed. Hosts still list them for readers that predate
-  that rule. A capability added later than its parent never joins a group.
+- Some capabilities come with a parent, another capability or the managed
+  session class: every public Host lists them wherever the parent applies.
+  `IMPLIED_CAPABILITIES_V1` names them, and whatever reads one of them from a
+  Host's own list, a client reading a manifest or the Host checking its own,
+  reads it through `lists_capability`, which counts it whenever the parent
+  applies. Hosts still list them for readers that predate that rule. A
+  capability added later than its parent never joins a group.
 - Retiring a capability that no supported peer needs any more buys room without
   a raise. Retired names are listed in `RETIRED_CAPABILITIES_V1`, no Host lists
   them, and a retired name never comes back with another meaning, because an
@@ -923,8 +928,38 @@ its code. A pull request runs no macOS checks unless it has the label
 [How the public checks run](docs/maintainers/ci.md) has the rules, the line for
 hosted macOS runners, the Windows installer and what runs on pushes to `main`.
 
+`pnpm gate:scope` names the suites your change selects. This table says which
+job of the public checks runs each suite, where that job runs for your pull
+request, and what to write in it. A pull request from a fork runs the same jobs;
+when your account is new to GitHub and nothing of yours is merged here yet, they
+first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
+
+| Suites `pnpm gate:scope` lists | Job of the public checks | On your pull request | Say in the pull request |
+| --- | --- | --- | --- |
+| None | Documentation checks | Runs | That you previewed the Markdown |
+| `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
+| `verify:push:app-core` | App core checks | Runs | The commands you ran |
+| `verify:push:relay` | Relay checks | Runs | The commands you ran |
+| `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |
+| `verify:push:mobile-rust` | Phone Rust checks | Runs on Linux; on macOS in the merge queue | The commands you ran |
+| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Rust lints on Linux | The lints run; the Hmux checks run in the merge queue | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:desktop` | Desktop checks, Rust lints on Linux | The lints run; the desktop checks run in the merge queue | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:process`, `verify:push:sampler`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
+
+Every code change also runs the jobs of the second row. They leave out parts
+of some suites. `verify:push:tooling` and `verify:push:qa-tooling` start with
+`verify:push:tooling:syntax` and `verify:push:qa-tooling:syntax`, the syntax
+checks of the media capture tools and of the QA shell and Python scripts. The
+Hmux checks test the terminal state protocol crates with the repository's
+toolchain, but not with the Rust 1.85.0 of
+`verify:push:terminal-state-protocol`, whose checks of the generated code and
+the schema they also leave out. They don't build Hmux for iOS, as
+`verify:push:hmux-mobile-compat` does. When `pnpm gate:scope` lists one of these
+suites, run it yourself and say so.
+
 A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
-jobs and the macOS part of the shared-protocol job run on its queue entry, on
+jobs and the macOS parts of the shared-protocol and phone Rust jobs run on its
+queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
 `macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
 formatting check and lints without a Mac, except for code that only macOS builds
@@ -963,8 +998,8 @@ runs.
 
 The required `Public repository checks` result requires successful
 classification and documentation checks, plus every selected frontend, script,
-mobile web, dependency advisory, Linux lint, shared-protocol, Hmux, app core,
-desktop and relay check. A failed
+mobile web, dependency advisory, Linux lint, shared-protocol, phone Rust, Hmux,
+app core, desktop and relay check. A failed
 classification or an unexpectedly skipped, failed or cancelled required job
 cannot pass this result. A newer update to the same pull request cancels its
 older run, and that cancelled run fails this result.

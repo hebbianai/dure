@@ -1,4 +1,4 @@
-import { Clock3, Cpu, Gauge, Shield, X } from "lucide-react";
+import { Clock3, Cpu, Gauge, Shield, TriangleAlert, X } from "lucide-react";
 import {
 	type ReactElement,
 	type ReactNode,
@@ -11,6 +11,7 @@ import {
 	ModelRuntimeFooter,
 } from "@/components/agents/ModelRuntimeFooter";
 import type { AgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
+import { useModelQuotaNote } from "@/components/agents/useModelQuotaNote";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,7 +45,7 @@ import {
 } from "@/lib/agents/providerModels";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { Provider } from "@/types";
+import type { AccountProfile, Provider } from "@/types";
 
 function SelectionPill({
 	label,
@@ -60,6 +61,7 @@ function SelectionPill({
 	onOpenChange,
 	status,
 	footer,
+	warning,
 }: {
 	label: string;
 	display: string;
@@ -80,20 +82,35 @@ function SelectionPill({
 	status?: string;
 	/** Rendered after the options, inside the menu. */
 	footer?: ReactNode;
+	/** Why the selection may not run now: the pill marks it, and the menu
+	 * says why as its first row, above any long list of options. */
+	warning?: string;
 }) {
+	const title = display === label ? label : `${label}: ${display}`;
 	return (
 		<SelectField
-			aria-label={label}
-			title={display === label ? label : `${label}: ${display}`}
+			aria-label={warning ? `${label}: ${warning}` : label}
+			title={warning ? `${title} · ${warning}` : title}
 			value={checkedValue ?? ""}
 			onValueChange={(next) => onSelect(next || null)}
 			open={open}
 			onOpenChange={onOpenChange}
 			disabled={disabled}
-			leadingIcon={icon}
+			leadingIcon={
+				warning ? (
+					<TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-warn" />
+				) : (
+					icon
+				)
+			}
 			display={display}
 			toolbar={{ label, reveal, tone }}
 		>
+			{warning && (
+				<p role="note" className="px-2 py-1 text-xs text-status-warn">
+					{warning}
+				</p>
+			)}
 			{status && (
 				<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
 					{status}
@@ -130,6 +147,9 @@ interface AgentLaunchSelectionOwnerOptions {
 	catalog?: readonly ObservedProviderModelV1[] | null;
 	catalogSource?: ProviderCatalogSource;
 	busy: boolean;
+	/** The Agent's Dure account, whose usage reading may say the chosen
+	 * model's quota is used up. */
+	account?: AccountProfile;
 }
 
 /** The launch pills of the surface that owns an Agent's launch selection.
@@ -144,8 +164,15 @@ export function useAgentLaunchSelectionOwner({
 	catalog = null,
 	catalogSource,
 	busy,
+	account,
 }: AgentLaunchSelectionOwnerOptions): AgentLaunchSelectionSurface | undefined {
 	const discovered = useProviderCatalog(catalogSource);
+	const modelQuotaNote = useModelQuotaNote(
+		provider,
+		account,
+		// A pending selection counts whole: one back to Auto reads no group.
+		launch?.pending ? launch.pending.selection.model : (launch?.model ?? null),
+	);
 	const models =
 		discovered.catalog?.models ?? (discovered.error ? [] : (catalog ?? []));
 	const settings = launch
@@ -171,6 +198,7 @@ export function useAgentLaunchSelectionOwner({
 			launch,
 			settings,
 			observedModel,
+			modelQuotaNote,
 			catalog: {
 				offered: catalogSource !== undefined,
 				status: discovered.loading
@@ -264,6 +292,7 @@ export function AgentLaunchSelectionSurfaceControls({
 	const {
 		modelOptions,
 		modelRuntimeNote,
+		modelQuotaNote,
 		effortOptions,
 		permissionOptions,
 		observedModel,
@@ -398,6 +427,7 @@ export function AgentLaunchSelectionSurfaceControls({
 								? t("agents.runtime.settingsPending")
 								: catalogStatus
 						}
+						warning={modelQuotaNote}
 						footer={
 							modelRuntimeNote !== undefined && (
 								<ModelRuntimeFooter note={modelRuntimeNote} />

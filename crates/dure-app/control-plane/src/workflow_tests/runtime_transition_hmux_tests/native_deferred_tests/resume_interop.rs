@@ -31,7 +31,7 @@ async fn runtime_deferred_native_resume_publishes_without_a_second_wake() {
         &state,
         "hibernate",
         "idle-before-native-resume",
-        observe_idle_body(&state, &hmux, &agent_id, &source, true).await,
+        observe_idle_body(&state, &hmux, &agent_id, &source).await,
     )
     .await
     .unwrap();

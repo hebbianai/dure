@@ -159,6 +159,7 @@ export const agents: Record<string, string> = {
 		"Les pièces jointes ne sont pas encore disponibles dans les sessions Chat distantes.",
 	"agents.chat.effortLabel": "Effort de raisonnement",
 	"agents.chat.modelLabel": "Modèle",
+	"agents.launch.quotaLimit": "{account} a atteint sa limite {group}",
 	"agents.chat.permissionDefault": "Autorisations par défaut",
 	"agents.chat.permissionLabel": "Autorisations",
 	"agents.chat.permissionAutoEdit": "Éditions automatiques",

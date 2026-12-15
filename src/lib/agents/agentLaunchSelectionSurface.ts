@@ -47,6 +47,10 @@ export interface AgentLaunchSelectionPresentationV1 {
 	/** The model menu's footer when a model needs a newer runtime: what this
 	 * Chat runs, offered with an update check. */
 	readonly modelRuntimeNote?: string;
+	/** The model's quota on the Agent's account is used up, and until when
+	 * (`work is at its Gemini Models limit · resets in 2h 10m`, #1925). A
+	 * window that predates it ignores it. */
+	readonly modelQuotaNote?: string;
 	readonly effortOptions: readonly AgentLaunchSelectionOptionV1[];
 	readonly permissionOptions: readonly AgentLaunchSelectionOptionV1[];
 }
@@ -87,11 +91,13 @@ export function agentLaunchSelectionPresentation({
 	settings,
 	observedModel,
 	catalog,
+	modelQuotaNote,
 }: {
 	launch: AgentRuntimeLaunchSelectionView;
 	settings: AgentRuntimeSettings;
 	observedModel: string | null;
 	catalog: AgentLaunchSelectionPresentationV1["catalog"];
+	modelQuotaNote?: string;
 }): AgentLaunchSelectionPresentationV1 {
 	const option = ({
 		value,
@@ -136,6 +142,7 @@ export function agentLaunchSelectionPresentation({
 		...(settings.modelRuntimeNote !== undefined
 			? { modelRuntimeNote: settings.modelRuntimeNote }
 			: {}),
+		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),
 		effortOptions: settings.effortOptions.map(option),
 		permissionOptions: settings.permissionOptions.map(option),
 	};
@@ -264,6 +271,12 @@ export function parseAgentLaunchSelectionPresentation(
 			: text(value.modelRuntimeNote)
 				? value.modelRuntimeNote
 				: null;
+	const modelQuotaNote =
+		value.modelQuotaNote === undefined
+			? undefined
+			: text(value.modelQuotaNote)
+				? value.modelQuotaNote
+				: null;
 	const effortOptions = parseOptions(value.effortOptions);
 	const permissionOptions = parseOptions(value.permissionOptions);
 	if (
@@ -283,6 +296,7 @@ export function parseAgentLaunchSelectionPresentation(
 			catalog.status !== "failed") ||
 		!modelOptions ||
 		modelRuntimeNote === null ||
+		modelQuotaNote === null ||
 		!effortOptions ||
 		!permissionOptions
 	)
@@ -303,6 +317,7 @@ export function parseAgentLaunchSelectionPresentation(
 		catalog: { offered: catalog.offered, status: catalog.status },
 		modelOptions,
 		...(modelRuntimeNote !== undefined ? { modelRuntimeNote } : {}),
+		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),
 		effortOptions,
 		permissionOptions,
 	};

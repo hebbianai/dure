@@ -12,6 +12,7 @@ function recorder() {
 	const services = {
 		installAttentionNotifier: service("attention"),
 		installNoticeFeed: service("notices"),
+		installAlertRules: service("alert-rules"),
 		installAppIconBadge: service("app-icon-badge"),
 		installHostObservation: service("host-observation"),
 	};
@@ -25,11 +26,13 @@ describe("startAlertingWindowServices", () => {
 		expect(calls).toEqual([
 			"start:attention",
 			"start:notices",
+			"start:alert-rules",
 			"start:app-icon-badge",
 		]);
 		stop();
-		expect(calls.slice(3)).toEqual([
+		expect(calls.slice(4)).toEqual([
 			"stop:app-icon-badge",
+			"stop:alert-rules",
 			"stop:notices",
 			"stop:attention",
 		]);
@@ -41,13 +44,15 @@ describe("startAlertingWindowServices", () => {
 		expect(calls).toEqual([
 			"start:attention",
 			"start:notices",
+			"start:alert-rules",
 			"start:app-icon-badge",
 			"start:host-observation",
 		]);
 		stop();
-		expect(calls.slice(4)).toEqual([
+		expect(calls.slice(5)).toEqual([
 			"stop:host-observation",
 			"stop:app-icon-badge",
+			"stop:alert-rules",
 			"stop:notices",
 			"stop:attention",
 		]);
@@ -67,8 +72,10 @@ describe("startAlertingWindowServices", () => {
 		expect(calls).toEqual([
 			"start:attention",
 			"start:notices",
+			"start:alert-rules",
 			"start:app-icon-badge",
 			"stop:app-icon-badge",
+			"stop:alert-rules",
 			"stop:notices",
 			"stop:attention",
 		]);

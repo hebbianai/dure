@@ -56,7 +56,7 @@ pub use capability_limits::{
 };
 pub use frame_codec::{DecodedFrame, FrameCodec, FrameCodecError};
 pub use handshake::{AttachMode, AuthorizationPosture, Hello, HelloAck, LifecycleState};
-pub use implied_capabilities::{IMPLIED_CAPABILITIES_V1, lists_capability};
+pub use implied_capabilities::{IMPLIED_CAPABILITIES_V1, ImpliedBy, lists_capability};
 pub use session_identity::{
     FenceField, FenceMismatch, ProcessProof, ProtocolVersion, ReconnectCursor, RuntimeContext,
     SessionFence, VersionRange,
@@ -217,6 +217,18 @@ pub const MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY: &str =
 /// Publishes current semantic idle age from the live Host's monotonic clock.
 /// Observer/backend restarts do not reset it; a replacement Host never inherits it.
 pub const SEMANTIC_IDLE_OBSERVATION_CAPABILITY: &str = "semantic_idle_observation_v1";
+/// A managed create may set provider-state environment variables before the
+/// provider child is spawned.
+pub const PROVIDER_STATE_ENVIRONMENT_CAPABILITY: &str = "provider_state_environment_v1";
+/// Provider-state mutations may explicitly remove inherited selectors before
+/// a provider child is spawned. Older Hosts must reject these mutations rather
+/// than silently inheriting their own launch environment.
+pub const PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY: &str =
+    "provider_state_environment_removal_v1";
+/// A managed Host in Starting holds its provider until the create broker
+/// releases it, so a retried create can tell an unreleased generation apart.
+pub const PROVIDER_RELEASE_BARRIER_CAPABILITY: &str =
+    "managed_starting_provider_release_barrier_v1";
 /// Extends managed provider stop with an exact Host-owned conversation
 /// identity compare at the same linearizable cut as termination admission.
 pub const MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY: &str =

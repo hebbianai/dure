@@ -218,6 +218,52 @@ describe("sessionAccountChoices", () => {
 		});
 	});
 
+	it("sends an Antigravity account's tightest quota alone, as the desktop menu shows it", () => {
+		const bucket = (group: string, window: string, usedPercent: number) => ({
+			id: `${group}-${window}`,
+			name: "Quota",
+			group,
+			window,
+			usedPercent,
+			resetsAt: nowSec + 3_600,
+		});
+		const agy: AccountProfile = {
+			id: "acct-agy",
+			provider: "antigravity",
+			name: "Agy",
+			dir: "/profiles/antigravity-agy",
+		};
+		const [, choice] = sessionAccountChoices(
+			agent({ provider: "antigravity" }),
+			[agy],
+			{
+				...unread,
+				usage: {
+					...report,
+					antigravityAccountSnapshots: [
+						{
+							credentialId: "acct-agy",
+							capturedAt: nowSec,
+							attemptedAt: nowSec,
+							error: null,
+							buckets: [
+								bucket("Gemini Models", "5h", 23),
+								bucket("Claude and GPT models", "5h", 64),
+								bucket("Claude and GPT models", "weekly", 8),
+							],
+						},
+					],
+				},
+				nowSec,
+			},
+		);
+		expect(choice).toMatchObject({ accountId: "acct-agy" });
+		expect(choice).not.toHaveProperty("usage");
+		expect(choice.separateLimits).toEqual([
+			{ name: "Claude and GPT models", usedPercent: 64, window: "five_hour", resetsIn: "1h" },
+		]);
+	});
+
 	/** Whether an Agent ran is the hosting backend's fact about a registered
 	 * account. The default account has no registered ID, so it is never
 	 * marked, and an account the backend never registered ran none there. */

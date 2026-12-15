@@ -15,6 +15,7 @@ mod test_environment;
 mod app_state_snapshot;
 mod backdrop_blur;
 mod account_usage_collector;
+mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
 mod codex_usage_collector;
@@ -2291,6 +2292,8 @@ pub fn run() {
             hub::commands::hub_code_withdraw,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_notice_receipt,
+            hub::commands::hub_relay_notice,
+            hub::commands::hub_shown_server_name,
             hub::commands::hub_push_service,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,

@@ -160,6 +160,7 @@ export const agents: Record<string, string> = {
 		"リモートの Chat セッションでは、添付ファイルはまだ利用できません。",
 	"agents.chat.effortLabel": "推論の強さ",
 	"agents.chat.modelLabel": "モデル",
+	"agents.launch.quotaLimit": "{account} は {group} の上限に達しています",
 	"agents.chat.permissionDefault": "デフォルト権限",
 	"agents.chat.permissionLabel": "権限",
 	"agents.chat.permissionAutoEdit": "編集を自動承認",

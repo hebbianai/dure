@@ -1,4 +1,4 @@
-export type UsageRefreshProvider = "codex" | "claude";
+export type UsageRefreshProvider = "codex" | "claude" | "antigravity";
 
 interface RecentUsageWindows<T, M = unknown> {
 	fiveHours: T;
