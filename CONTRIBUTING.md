@@ -928,6 +928,35 @@ its code. A pull request runs no macOS checks unless it has the label
 [How the public checks run](docs/maintainers/ci.md) has the rules, the line for
 hosted macOS runners, the Windows installer and what runs on pushes to `main`.
 
+`pnpm gate:scope` names the suites your change selects. This table says which
+job of the public checks runs each suite, where that job runs for your pull
+request, and what to write in it. A pull request from a fork runs the same jobs;
+when your account is new to GitHub and nothing of yours is merged here yet, they
+first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
+
+| Suites `pnpm gate:scope` lists | Job of the public checks | On your pull request | Say in the pull request |
+| --- | --- | --- | --- |
+| None | Documentation checks | Runs | That you previewed the Markdown |
+| `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
+| `verify:push:app-core` | App core checks | Runs | The commands you ran |
+| `verify:push:relay` | Relay checks | Runs | The commands you ran |
+| `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |
+| `verify:push:mobile-rust` | Phone Rust checks | Runs on Linux; on macOS in the merge queue | The commands you ran |
+| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Rust lints on Linux | The lints run; the Hmux checks run in the merge queue | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:desktop` | Desktop checks, Rust lints on Linux | The lints run; the desktop checks run in the merge queue | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:process`, `verify:push:sampler`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
+
+Every code change also runs the jobs of the second row. They leave out parts
+of some suites. `verify:push:tooling` and `verify:push:qa-tooling` start with
+`verify:push:tooling:syntax` and `verify:push:qa-tooling:syntax`, the syntax
+checks of the media capture tools and of the QA shell and Python scripts. The
+Hmux checks test the terminal state protocol crates with the repository's
+toolchain, but not with the Rust 1.85.0 of
+`verify:push:terminal-state-protocol`, whose checks of the generated code and
+the schema they also leave out. They don't build Hmux for iOS, as
+`verify:push:hmux-mobile-compat` does. When `pnpm gate:scope` lists one of these
+suites, run it yourself and say so.
+
 A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
 jobs and the macOS parts of the shared-protocol and phone Rust jobs run on its
 queue entry, on
