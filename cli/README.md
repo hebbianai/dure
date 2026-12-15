@@ -319,6 +319,17 @@ points them at the saved address). The alias is kept in `backend-ssh-routes.json
 beside the profiles. A profile added earlier starts following it after
 `dure profiles add` runs again with the same ID.
 
+`dure profiles remove ID` takes an SSH profile out again: its entry, its references
+and route, and the host keys it pinned under the Dure home. It needs no app, connects
+to nothing, and never deletes the key file or a known_hosts file a profile names
+elsewhere; this computer's own backend profile stays. When the person stops trusting
+a key accepted in Dure, or removes or re-addresses its Host, the app takes that key
+out of every profile pinned to it as well. Each such profile stops connecting until
+`dure profiles add` runs again with the same ID and pins a key the app trusts, which
+after a withdrawal only the person can accept again on the card. A `profiles add` or
+`backend install` asks the app for the Host's keys again just before it writes, and
+writes nothing when they changed meanwhile.
+
 On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
 `dure backend install ID --host APP_SSH_HOST_ID` sets that backend up first. It
 reads the host without changing it and refuses another system, musl or an older

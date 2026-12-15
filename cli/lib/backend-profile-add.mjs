@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
@@ -9,16 +9,18 @@ import {
 import { ensureAppRoot } from "./app-control-location.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import {
-  BACKEND_PROFILES_KIND,
-  BACKEND_PROFILES_SCHEMA_VERSION,
+  assertDestinationAvailable,
+  catalogSource,
+  persistProfile,
+  writeProfile,
+} from "./backend-profile-files.mjs";
+import {
   BackendProfileError,
   MAX_BACKEND_PROFILES_READ_BYTES,
-  MAX_BACKEND_PROFILES_WRITE_BYTES,
   backendProfilesErrorReport,
   parseBackendProfiles,
   parseProfileId,
   projectBackendProfile,
-  reachesSshDestination,
   resolveBackendProfilesPath,
 } from "./backend-profiles.mjs";
 import {
@@ -26,20 +28,7 @@ import {
   selectBackendSshMaterial,
 } from "./backend-ssh-material.mjs";
 import { profileKnownHostsName } from "./backend-ssh-options.mjs";
-import {
-  BACKEND_SSH_REFERENCES_FILE,
-  BACKEND_SSH_REFERENCES_KIND,
-  BACKEND_SSH_REFERENCES_SCHEMA_VERSION,
-  MAX_BACKEND_SSH_REFERENCES_BYTES,
-  parseBackendSshReferenceCatalog,
-  resolveBackendSshReferencesFromEnvironment,
-} from "./backend-ssh-references.mjs";
-import {
-  BACKEND_SSH_ROUTES_FILE,
-  MAX_BACKEND_SSH_ROUTES_BYTES,
-  backendSshRoutesSource,
-  parseBackendSshRoutes,
-} from "./backend-ssh-routes.mjs";
+import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import {
   describeSshDestination,
   describeSshFailure,
@@ -53,7 +42,6 @@ import {
   exchangeSshBackendRequest,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
-import { replaceOwnerStateFile } from "./local-backend.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 import { isSshHostWord } from "./ssh-config-address.mjs";
 import { localBackendErrorReport } from "./local-backend-error.mjs";
@@ -65,12 +53,10 @@ const TRUSTED_KEYS_FEATURE = "trusted_keys_v1";
 const KEY_TYPE = /^[a-z0-9][a-z0-9@.-]{0,63}$/;
 const KEY_BLOB = /^[A-Za-z0-9+/]{16,16384}={0,2}$/;
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
-const MAX_KNOWN_HOSTS_BYTES = 64 * 1024;
 const MAX_REMOTE_DESCRIPTOR_BYTES = 64 * 1024;
 const PROBE_DEADLINE_MS = 15_000;
 const PROFILE_DEADLINE_MS = 185_000;
 const SSH_CONNECT_TIMEOUT_MS = 5_000;
-const SSH_MATERIAL_DIRECTORY = "backend-ssh";
 const SUPPORTED_PROTOCOL = Object.freeze({
   minimum: Object.freeze({ major: 1, minor: 0 }),
   maximum: Object.freeze({ major: 1, minor: 0 }),
@@ -208,27 +194,6 @@ function sshProfile(profileId, host, auth, endpoint, expected) {
   };
 }
 
-function catalogSource(profiles, base = {}) {
-  return `${JSON.stringify(
-    {
-      ...base,
-      schemaVersion: BACKEND_PROFILES_SCHEMA_VERSION,
-      kind: BACKEND_PROFILES_KIND,
-      profiles,
-    },
-    null,
-    2,
-  )}\n`;
-}
-
-function assertDestinationAvailable(catalog, profile) {
-  const existing = catalog.profiles.find((candidate) => candidate.id === profile.id);
-  if (existing && !reachesSshDestination(existing.transport, profile.transport)) {
-    fail("backend_profiles_add_profile_exists");
-  }
-  return existing;
-}
-
 function selectProbeMaterial(knownHostsFile, keyPath, alias) {
   const selected = { knownHostsFile: selectBackendSshMaterial(knownHostsFile) };
   if (keyPath !== undefined) {
@@ -345,81 +310,6 @@ async function probeBackendIdentity(draft, material, run, sshExchange) {
   };
 }
 
-function writeSshReferences(root, profileId, knownHostsPath, keyPath) {
-  const path = join(root, BACKEND_SSH_REFERENCES_FILE);
-  const source = readOwnerFile(path, MAX_BACKEND_SSH_REFERENCES_BYTES);
-  const references =
-    source === null ? new Map() : parseBackendSshReferenceCatalog(source);
-  references.set(`known-hosts-profile:${profileId}`, {
-    kind: "known_hosts_file",
-    path: knownHostsPath,
-  });
-  const credential = `credential-profile:${profileId}`;
-  if (keyPath === undefined) references.delete(credential);
-  else references.set(credential, { kind: "identity_file", path: keyPath });
-  const next = `${JSON.stringify(
-    {
-      schemaVersion: BACKEND_SSH_REFERENCES_SCHEMA_VERSION,
-      kind: BACKEND_SSH_REFERENCES_KIND,
-      references: [...references].map(([reference, entry]) => ({
-        reference,
-        ...entry,
-      })),
-    },
-    null,
-    2,
-  )}\n`;
-  parseBackendSshReferenceCatalog(next);
-  replaceOwnerStateFile(path, next, source);
-}
-
-/** Record the alias profile `profileId` follows, or that it follows none. */
-function writeSshRoute(root, profileId, alias) {
-  const path = join(root, BACKEND_SSH_ROUTES_FILE);
-  const source = readOwnerFile(path, MAX_BACKEND_SSH_ROUTES_BYTES);
-  const routes = source === null ? new Map() : parseBackendSshRoutes(source);
-  if (routes.get(profileId) === alias) return;
-  if (alias === undefined) routes.delete(profileId);
-  else routes.set(profileId, alias);
-  replaceOwnerStateFile(path, backendSshRoutesSource(routes), source);
-}
-
-function writeProfile(catalogPath, profile) {
-  const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
-  if (source === null) fail("backend_profiles_config_missing");
-  const existing = assertDestinationAvailable(parseBackendProfiles(source), profile);
-  const document = JSON.parse(source);
-  const entry = existing?.default ? { ...profile, default: true } : profile;
-  const profiles = existing
-    ? document.profiles.map((candidate) => (candidate.id === profile.id ? entry : candidate))
-    : [...document.profiles, entry];
-  const next = catalogSource(profiles, document);
-  if (Buffer.byteLength(next, "utf8") > MAX_BACKEND_PROFILES_WRITE_BYTES) {
-    fail("backend_profiles_config_too_large");
-  }
-  const written = parseBackendProfiles(next).profiles.find(
-    (candidate) => candidate.id === profile.id,
-  );
-  replaceOwnerStateFile(catalogPath, next, source);
-  return { profile: written, replaced: existing !== undefined };
-}
-
-/** Trust material and the route land before the profile, so a reader never
- * finds a profile whose references are missing. */
-function persistProfile(root, catalogPath, profile, { knownHosts, keyPath, alias }) {
-  const directory = join(root, SSH_MATERIAL_DIRECTORY);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const knownHostsPath = join(directory, `${profile.id}.known_hosts`);
-  replaceOwnerStateFile(
-    knownHostsPath,
-    knownHosts,
-    readOwnerFile(knownHostsPath, MAX_KNOWN_HOSTS_BYTES),
-  );
-  writeSshReferences(root, profile.id, knownHostsPath, keyPath);
-  writeSshRoute(root, profile.id, alias);
-  return writeProfile(catalogPath, profile);
-}
-
 /**
  * Open one registered app host for `step` under the profile `profileId` will
  * become. Every refusal that needs no connection happens first, and nothing is
@@ -472,6 +362,11 @@ export async function withRegisteredSshHost(
       run,
       pin: async () => {
         const verified = await probeBackendIdentity(draft, material, run, sshExchange);
+        // A key the person stopped trusting meanwhile is never pinned: the
+        // app is asked again just before anything is written.
+        if (pinnedKnownHosts(await lookupHost(hostId)) !== knownHosts) {
+          fail("backend_profiles_add_host_key_changed");
+        }
         const { profile, replaced } = persistProfile(root, catalogPath, verified, {
           knownHosts,
           keyPath,

@@ -8,6 +8,9 @@
 //! `<Dure home>/ssh/key-asks.json` keeps the keys a card asks a person about,
 //! and the ones they declined ([`asks`]).
 //!
+//! A key taken back here is also taken out of each backend profile's pinned
+//! copy under `<Dure home>/backend-ssh` ([`profile_pins`]).
+//!
 //! `<Dure home>/ssh/key-record.json` keeps, for each known_hosts name:
 //! - `shown`: the fingerprints Dure printed for it as not trusted;
 //! - `trusted`: the keys Dure has trusted for it, from any file;
@@ -43,6 +46,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 pub(crate) mod asks;
 pub(crate) mod listing;
+mod profile_pins;
 pub(crate) use listing::tell_windows_of_changes;
 
 const RECORD_VERSION: u32 = 1;
@@ -722,6 +726,18 @@ fn read_up_to(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
 
 /// Puts `bytes` at `path` by a rename, owner-only.
 fn replace(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    replace_unless(dir, path, bytes, || false).map(|_| ())
+}
+
+/// [`replace`], unless `changed` says, just before the rename, that `path`
+/// no longer holds what was read: for a file another process replaces
+/// without Dure's lock. Answers whether it was replaced.
+fn replace_unless(
+    dir: &Path,
+    path: &Path,
+    bytes: &[u8],
+    changed: impl FnOnce() -> bool,
+) -> Result<bool, String> {
     let failed = |error: std::io::Error| format!("{} can't be written: {error}", path.display());
     let mut file = tempfile::Builder::new()
         .prefix(".write-")
@@ -729,8 +745,11 @@ fn replace(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(failed)?;
     file.write_all(bytes).map_err(failed)?;
     file.as_file().sync_all().map_err(failed)?;
+    if changed() {
+        return Ok(false);
+    }
     file.persist(path).map_err(|error| failed(error.error))?;
-    Ok(())
+    Ok(true)
 }
 
 /// Makes Dure's SSH trust folder, owner-only. Answers whether it was made now.

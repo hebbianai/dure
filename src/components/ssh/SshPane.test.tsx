@@ -273,6 +273,8 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     expect(facts.textContent).toContain("ssh-ed25519");
     expect(facts.textContent).toContain("CLI에서 수락");
     expect(facts.textContent).toContain("db-backend");
+    // Taking the key back takes it from the profile too.
+    expect(facts.textContent).toContain("다시 추가할 때까지 연결되지 않습니다");
     // The mark opens the key, not a terminal.
     expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
 

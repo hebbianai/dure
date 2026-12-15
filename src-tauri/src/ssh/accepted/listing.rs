@@ -3,25 +3,21 @@
 //!
 //! A key taken back stays in the record as trusted for its name, so a
 //! fingerprint given on the command line never brings it back. New
-//! connections ask again; open ones stay until they close. Backend profiles
-//! that pinned a copy keep it (#1935), and the Host's key details name them.
+//! connections ask again; open ones stay until they close. Each backend
+//! profile pinned to it loses its copy too, and stops connecting until it is
+//! added again ([`profile_pins`]). The Host's key details name those profiles.
 //!
 //! Only the app's windows change them. The CLI's control server reads the
 //! lines for `dure client host key --wait`, and changes nothing.
 
-use super::{read_bounded, replace, DureKeys, Locked, Said};
+use super::{profile_pins, read_bounded, replace, DureKeys, Locked, Said};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
 /// Every window hears this when Dure's known_hosts or its asks change.
 const KEY_TRUST_EVENT: &str = "dure://ssh/key-trust-changed";
-
-/// Backend profiles' pinned copies, under the app root.
-const PROFILE_PINS_DIRECTORY: &str = "backend-ssh";
-/// Pinned copies read for one listing.
-const MAX_PROFILE_PINS: usize = 256;
 
 /// Told the folder whose known_hosts changed.
 type Tell = Box<dyn Fn(&Path) + Send + Sync>;
@@ -78,8 +74,8 @@ pub(crate) struct AcceptedKey {
     pub(crate) at: String,
     /// The Host it was accepted for.
     pub(crate) host_id: String,
-    /// Backend profiles holding their own copy of the key, which taking it
-    /// back here leaves.
+    /// Backend profiles pinned to the key, which lose it when it is taken
+    /// back here.
     pub(crate) pinned_by_profiles: Vec<String>,
 }
 
@@ -114,7 +110,7 @@ fn parse(line: &str) -> Option<AcceptedKey> {
 }
 
 /// The SHA256 fingerprint of a known_hosts key of `key_type`.
-fn fingerprint_of(key_type: &str, blob: &str) -> Option<String> {
+pub(super) fn fingerprint_of(key_type: &str, blob: &str) -> Option<String> {
     use base64::Engine as _;
     let wire = base64::engine::general_purpose::STANDARD.decode(blob).ok()?;
     hmux_ssh_transport::HostKey::from_wire(&wire)
@@ -128,7 +124,11 @@ impl DureKeys {
     pub(crate) fn accepted(&self) -> Result<Vec<AcceptedKey>, String> {
         let mut keys = self.accepted_lines()?;
         if !keys.is_empty() {
-            let pins = self.dir.parent().map(profile_pins).unwrap_or_default();
+            let pins = self
+                .dir
+                .parent()
+                .map(profile_pins::pinned)
+                .unwrap_or_default();
             for key in &mut keys {
                 key.pinned_by_profiles = pins
                     .iter()
@@ -216,8 +216,9 @@ impl Locked<'_> {
 
     /// Takes out of Dure's known_hosts every line of its own that `goes`
     /// picks, and answers the keys that went. Each stays in the record as
-    /// trusted for its name. Taking trust back never waits on the record: a
-    /// record that can't be read takes no fingerprint anyway.
+    /// trusted for its name, and leaves every backend profile pinned to it.
+    /// Taking trust back never waits on the record: a record that can't be
+    /// read takes no fingerprint anyway.
     fn take_out(&self, goes: impl Fn(&AcceptedKey) -> bool) -> Result<Vec<AcceptedKey>, String> {
         let path = self.keys.known_hosts();
         let Some(bytes) = read_bounded(&path)? else {
@@ -237,6 +238,12 @@ impl Locked<'_> {
         if gone.is_empty() {
             return Ok(gone);
         }
+        // The profiles lose it first: where they can't, Dure still trusts
+        // it, and the person is told and tries again.
+        if let Some(root) = self.keys.dir.parent() {
+            let fingerprints = gone.iter().map(|key| key.fingerprint.clone()).collect();
+            profile_pins::take_out(root, &fingerprints)?;
+        }
         replace(&self.keys.dir, &path, kept.as_bytes())?;
         changed(&self.keys.dir);
         let kept_in_record = self.record().and_then(|mut record| {
@@ -249,46 +256,6 @@ impl Locked<'_> {
         }
         Ok(gone)
     }
-}
-
-/// Each backend profile's pinned keys: `<root>/backend-ssh/<profile>.known_hosts`.
-/// A copy that can't be read names no profile; revoked and certificate
-/// authority lines pin nothing.
-fn profile_pins(root: &Path) -> Vec<(String, BTreeSet<String>)> {
-    let Ok(entries) = std::fs::read_dir(root.join(PROFILE_PINS_DIRECTORY)) else {
-        return Vec::new();
-    };
-    let mut pins: Vec<(String, BTreeSet<String>)> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let file_name = entry.file_name().into_string().ok()?;
-            let profile = file_name.strip_suffix(".known_hosts")?;
-            let plain = !profile.is_empty()
-                && profile.len() <= 128
-                && profile
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-            plain.then(|| (profile.to_string(), entry.path()))
-        })
-        .take(MAX_PROFILE_PINS)
-        .filter_map(|(profile, path)| {
-            let bytes = read_bounded(&path).ok()??;
-            let keys = String::from_utf8_lossy(&bytes)
-                .lines()
-                .filter_map(|line| {
-                    let mut parts = line.split_whitespace();
-                    let names = parts.next()?;
-                    if names.starts_with('@') || names.starts_with('#') {
-                        return None;
-                    }
-                    fingerprint_of(parts.next()?, parts.next()?)
-                })
-                .collect::<BTreeSet<_>>();
-            Some((profile, keys))
-        })
-        .collect();
-    pins.sort();
-    pins
 }
 
 /// The keys accepted in Dure, for the SSH hosts list.
@@ -375,7 +342,7 @@ mod tests {
         let (other, _) = key(b"other");
         text.push_str(&format!("other.example ssh-ed25519 {other}\n"));
         std::fs::write(keys.known_hosts(), text).unwrap();
-        let pins = root.path().join(PROFILE_PINS_DIRECTORY);
+        let pins = root.path().join("backend-ssh");
         std::fs::create_dir(&pins).unwrap();
         let (db_blob, _) = key(b"db");
         std::fs::write(pins.join("db-backend.known_hosts"), format!("[db.example]:2222 ssh-ed25519 {db_blob}\n")).unwrap();
@@ -478,6 +445,83 @@ mod tests {
         // Registered again under its ID, as an alias's Host is, it takes keys.
         keys.host_registered("host-gone");
         assert!(!keys.lock().unwrap().host_removed("host-gone"));
+    }
+
+    /// Profile `profile`'s copy of the key `body`, filed under `name`, as
+    /// `dure profiles add` writes it.
+    fn pin_profile(root: &Path, profile: &str, name: &str, body: &[u8]) {
+        let dir = root.join("backend-ssh");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (blob, _) = key(body);
+        std::fs::write(
+            dir.join(format!("{profile}.known_hosts")),
+            format!("{name} ssh-ed25519 {blob}\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn stopping_trust_or_removing_its_host_takes_the_key_from_each_profile_pinned_to_it() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let db = accept(&keys, "db.example", b"db", "host-1");
+        let web = accept(&keys, "web.example", b"web", "host-2");
+        pin_profile(root.path(), "db-backend", "db.example", b"db");
+        pin_profile(root.path(), "web-backend", "web.example", b"web");
+        pin_profile(root.path(), "web-backup", "[web.example]:2222", b"web");
+        let pinned = |profile: &str| {
+            profile_pins::pinned(root.path())
+                .into_iter()
+                .find(|(pinned_by, _)| pinned_by == profile)
+                .map(|(_, keys)| keys)
+                .unwrap()
+        };
+        assert!(pinned("db-backend").contains(&db));
+
+        // Stop trusting takes it from the profile the row named.
+        assert_eq!(
+            keys.take_back(|key| key.host_id == "host-1" && key.fingerprint == db)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(pinned("db-backend").is_empty());
+        assert_eq!(
+            keys.accepted().unwrap()[0].pinned_by_profiles,
+            vec!["web-backend", "web-backup"]
+        );
+
+        // Removing a Host takes its key from every profile pinned to it.
+        assert_eq!(keys.forget_removed_host("host-2").unwrap(), 1);
+        assert!(!pinned("web-backend").contains(&web));
+        assert!(!pinned("web-backup").contains(&web));
+    }
+
+    /// The profiles lose a key before Dure does: where one can't, Dure still
+    /// trusts it, so the withdrawal is tried again rather than half done.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_a_profile_cant_lose_stays_trusted_and_the_withdrawal_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A superuser writes in any folder.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let db = accept(&keys, "db.example", b"db", "host-1");
+        pin_profile(root.path(), "db-backend", "db.example", b"db");
+        let pins = root.path().join("backend-ssh");
+        std::fs::set_permissions(&pins, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let refused = keys.take_back(|key| key.fingerprint == db);
+
+        std::fs::set_permissions(&pins, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.is_err(), "{refused:?}");
+        let still = keys.accepted().unwrap();
+        assert_eq!(still.len(), 1);
+        assert_eq!(still[0].fingerprint, db);
+        assert_eq!(still[0].pinned_by_profiles, vec!["db-backend"]);
     }
 
     #[test]

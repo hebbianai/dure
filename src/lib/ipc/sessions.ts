@@ -896,7 +896,7 @@ export interface SshAcceptedKey {
 	/** When, as `YYYY-MM-DDTHH:MM:SSZ`. */
 	at: string;
 	hostId: string;
-	/** Backend profiles holding their own copy, which taking it back leaves. */
+	/** Backend profiles pinned to it, which lose it when it is taken back. */
 	pinnedByProfiles: string[];
 }
 
