@@ -51,10 +51,12 @@ import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow } from "./chatMessageRow";
+import { noticeRow } from "./chatNoticeRow";
 import { summaryRow } from "./chatSummaryRow";
 import { element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
+import { chatItemNotice } from "./agentChatItemNotice";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
@@ -155,14 +157,19 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
   const { copyText, opened, failure, recover } = context;
   const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure]), draw });
   switch (item.kind) {
-    case "message":
-      return item.text.trim() === ""
-        ? undefined
-        : row(() => {
-            const message = messageRow(item.role, item.text, item.truncated === true, copyText);
-            // The agent has it but has not taken it up: it keeps its place.
-            return item.held ? queuedLook(message, t("agentChat.held")) : message;
-          });
+    case "message": {
+      if (item.text.trim() === "") return undefined;
+      // Dure's notice reads as the desktop draws it; one this phone can't
+      // read, as the message it is.
+      const notice = item.role === "user" ? chatItemNotice(item.notice) : undefined;
+      return row(() => {
+        const message = notice
+          ? noticeRow(notice, item.text, copyText, opened, `notice:${item.sequence}`)
+          : messageRow(item.role, item.text, item.truncated === true, copyText);
+        // The agent has it but has not taken it up: it keeps its place.
+        return item.held ? queuedLook(message, t("agentChat.held")) : message;
+      });
+    }
     case "tool":
       return row(() => {
         // By name and state only: the input stays on the computer.

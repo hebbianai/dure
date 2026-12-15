@@ -136,6 +136,52 @@ pub enum AgentChatAnswer {
     Question { answers: BTreeMap<String, String> },
 }
 
+/// Dure's notice a message is, in the terms the phone words itself: what
+/// became of a Chat lead's child Runs, or who a message from an agent on
+/// another backend is from. A phone that reads a kind it doesn't know shows
+/// the message as it would without one.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentChatItemNotice {
+    ChildResults {
+        parts: Vec<AgentChatNoticePart>,
+    },
+    RemoteMessage {
+        sender: AgentChatNoticeSender,
+    },
+    /// A kind a later desktop sends.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One child Run's part: the name it was started under, and what became of
+/// it, a `dure_app::ChildOutcomeV1` token.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatNoticePart {
+    pub name: String,
+    pub outcome: String,
+}
+
+/// Who a remote message is from: the backend's own label, and the agent on
+/// another backend its link read, when it read one. A relayed sender is a
+/// claim, by label alone.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatNoticeSender {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<AgentChatNoticeRemote>,
+}
+
+/// An agent on another backend: this computer's profile of it, and the
+/// agent's ID and Run name there.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatNoticeRemote {
+    pub profile_id: String,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// Who said it.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -196,6 +242,12 @@ pub enum AgentChatItem {
         /// desktops, and an older phone ignores it and shows the message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_message_id: Option<String>,
+        /// Dure's notice this message is (#2012, #1799): the phone draws
+        /// the desktop's notice row for it, never the person's message.
+        /// Absent from older desktops, and an older phone ignores it and
+        /// shows the message as it did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notice: Option<AgentChatItemNotice>,
     },
     /// A tool call, by name and state only.
     Tool {
@@ -857,6 +909,7 @@ mod tests {
             truncated: false,
             held: false,
             client_message_id: None,
+            notice: None,
         }
     }
 
@@ -1113,6 +1166,42 @@ mod tests {
         ));
     }
 
+    /// A message without a notice crosses as before; one with a notice
+    /// carries it beside the message, and a notice of a kind a later
+    /// desktop sends reads as unknown, for the phone to show the message as
+    /// it would without one.
+    #[test]
+    fn a_notice_rides_beside_its_message_and_a_later_kind_reads_as_unknown() {
+        let plain = serde_json::to_value(message(1, "hi")).expect("to value");
+        assert!(plain.get("notice").is_none());
+        let noticed = AgentChatItem::Message {
+            sequence: 2,
+            role: AgentChatRole::User,
+            text: "1 run needs a look".to_string(),
+            truncated: false,
+            held: false,
+            client_message_id: None,
+            notice: Some(AgentChatItemNotice::ChildResults {
+                parts: vec![AgentChatNoticePart {
+                    name: "work-5".to_string(),
+                    outcome: "error".to_string(),
+                }],
+            }),
+        };
+        let wire = serde_json::to_value(&noticed).expect("to value");
+        assert_eq!(
+            wire["notice"],
+            serde_json::json!({ "kind": "child_results", "parts": [{ "name": "work-5", "outcome": "error" }] })
+        );
+        let mut later = wire;
+        later["notice"] = serde_json::json!({ "kind": "poll_results", "votes": 3 });
+        let read: AgentChatItem = serde_json::from_value(later).expect("reads");
+        let AgentChatItem::Message { notice, .. } = read else {
+            panic!("a message")
+        };
+        assert_eq!(notice, Some(AgentChatItemNotice::Unknown));
+    }
+
     #[test]
     fn a_long_message_is_cut_and_marked() {
         let text = "가".repeat(MAX_AGENT_CHAT_TEXT_BYTES);
@@ -1260,6 +1349,7 @@ mod tests {
                 truncated: false,
                 held: true,
                 client_message_id: None,
+                notice: None,
             }],
             turn: Some(AgentChatTurn {
                 turn_id: "turn-1".to_string(),

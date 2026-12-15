@@ -19,7 +19,7 @@ import {
 	agentNoticeTone,
 } from "@/lib/agents/chat/agentNotice";
 import { listOf, t } from "@/lib/i18n";
-import { framedMessagePreview } from "@/lib/interactions/inboxWakePresentation";
+import { framedMessagePreview } from "@/lib/interactions/framedMessage";
 import { remoteSenderName } from "@/lib/interactions/remoteSender";
 
 /** What a notice says at a glance, in this app's words: the child and what

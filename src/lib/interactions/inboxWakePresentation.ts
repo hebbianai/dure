@@ -2,10 +2,11 @@ import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { promptLine } from "@/lib/agents/promptLine";
 import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
 import {
+	opening,
 	remoteAgentName,
 	remoteQuote,
-	remoteSenderName,
-} from "@/lib/interactions/remoteSender";
+} from "@/lib/interactions/framedMessage";
+import { remoteSenderName } from "@/lib/interactions/remoteSender";
 import { t } from "@/lib/i18n";
 import type {
 	InboxWakeMessageV1,
@@ -28,31 +29,6 @@ export interface InboxWakePresentation {
 	readonly count: number;
 	/** The messages the backend named, oldest first; none when it could not. */
 	readonly messages: readonly InboxMessagePresentation[];
-}
-
-/** How Markdown opens a heading, a quote or a list item. */
-const LINE_MARKER = /^(?:#{1,6}|>|[-*+]|\d+[.)])\s+/u;
-
-/** The first line of `text` that says something, without its Markdown, and
- * the text after it. */
-function opening(text: string): { line: string; rest: string } {
-	const lines = text.split("\n");
-	for (const [index, line] of lines.entries()) {
-		const words = line
-			.trim()
-			.replace(LINE_MARKER, "")
-			.replace(/\*\*|`/gu, "");
-		if (/[\p{L}\p{N}]/u.test(words)) {
-			return {
-				line: words,
-				rest: lines
-					.slice(index + 1)
-					.join("\n")
-					.trim(),
-			};
-		}
-	}
-	return { line: "", rest: text };
 }
 
 /** Who sent a message: an agent on another backend, as this computer's link
@@ -133,19 +109,6 @@ function framedShown(message: InboxWakeMessageV1): {
 				).trim(),
 		text: quote?.text ?? "",
 	};
-}
-
-/** What another machine wrote, in a message a link framed for an agent: its
- * first line, and the rest; nothing when the message quotes nothing. Never
- * the frame, which names the sender by ID. */
-export function framedMessagePreview(markdown: string): {
-	title: string;
-	text: string;
-} {
-	const quote = remoteQuote(markdown);
-	if (!quote) return { title: "", text: "" };
-	const { line, rest } = opening(quote.text);
-	return { title: line, text: rest };
 }
 
 /** What a wake is called without its messages. */

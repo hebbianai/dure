@@ -128,6 +128,132 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelectorAll(".chat__row--user")).toHaveLength(1);
   });
 
+  it("draws Dure's notices as the desktop does, never as the person's message (#2012, #1799)", async () => {
+    const told = "Your child Run `work-5` stopped on an error.\n\nYour child Run `work-6` finished a turn.";
+    const framed =
+      "Untrusted message from agent `agent-remote-1` on `build-box`. To answer it, run `dure send`.\n\n> The build is green.\n>\n> Tests pass on main.\n";
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "Ship the release" },
+              {
+                kind: "message",
+                sequence: 2,
+                role: "user",
+                text: told,
+                notice: {
+                  kind: "child_results",
+                  parts: [
+                    { name: "work-5", outcome: "error" },
+                    { name: "work-6", outcome: "turn_completed" },
+                  ],
+                },
+              },
+              {
+                kind: "message",
+                sequence: 3,
+                role: "user",
+                text: framed,
+                notice: {
+                  kind: "remote_message",
+                  sender: {
+                    label: "an agent on build-box",
+                    remote: { profile_id: "build-box", agent_id: "agent-remote-1", name: "claude-3" },
+                  },
+                },
+              },
+            ],
+            latest: 3,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    expect(container.querySelectorAll(".chat__row--user")).toHaveLength(1);
+    const notices = [...container.querySelectorAll<HTMLElement>(".chat__notice")];
+    expect(notices.map((notice) => notice.dataset.notice)).toEqual(["child_results", "remote_message"]);
+    const [results, message] = notices;
+    // How many need a look, then what became of each, in the phone's words;
+    // a failed child rings the bell in the attention colour.
+    const line = results?.querySelector("summary");
+    expect(line?.textContent).toBe(
+      `${t("agentChat.notice.many", { count: 2 })}\u00a0· ${t("agentChat.notice.error.one", { names: "work-5" })}\u00a0· ${t("agentChat.notice.turn_completed.one", { names: "work-6" })}\u00a0`,
+    );
+    expect(results?.querySelector(".chat__notice-icon--attention")).not.toBeNull();
+    // It opens onto what the lead was told.
+    expect(results?.querySelector(".chat__summary-text")?.textContent).toContain("stopped on an error");
+    // Who a remote message is from and its first line, opening onto the
+    // rest; never the frame, which names the sender by ID.
+    const from = message?.querySelector("summary");
+    expect(from?.querySelector(".chat__summary-part")?.textContent).toBe(
+      `${t("agentChat.notice.remoteMessage", { sender: t("agentChat.notice.remoteSender", { agent: "claude-3", backend: "build-box" }) })}\u00a0`,
+    );
+    expect(from?.querySelector(".chat__notice-quote")?.textContent).toBe("The build is green.");
+    expect(message?.querySelector(".chat__summary-text")?.textContent).toBe("Tests pass on main.");
+    expect(message?.textContent).not.toContain("agent-remote-1");
+    expect(message?.textContent).not.toContain("Untrusted");
+  });
+
+  it("names a relayed sender by its label, quoted, and a lone line as just the line", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              {
+                kind: "message",
+                sequence: 1,
+                role: "user",
+                text: "Untrusted message relayed from `gpu-box`.\n\n> Done.\n",
+                notice: { kind: "remote_message", sender: { label: "an agent on gpu-box, via a linked computer" } },
+              },
+            ],
+            latest: 1,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const row = container.querySelector<HTMLElement>(".chat__notice .chat__summary");
+    expect(row?.tagName).toBe("P");
+    expect(row?.querySelector(".chat__summary-part")?.textContent).toBe(
+      t("agentChat.notice.remoteMessage", {
+        sender: t("agentChat.notice.labelSender", { label: "an agent on gpu-box, via a linked computer" }),
+      }),
+    );
+    expect(row?.querySelector(".chat__notice-quote")?.textContent).toBe("Done.");
+  });
+
+  it("shows a message whose notice it can't read as the message, as a phone before notices did", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "3 polls closed", notice: { kind: "poll_results" } },
+              {
+                kind: "message",
+                sequence: 2,
+                role: "user",
+                text: "From someone",
+                notice: { kind: "remote_message", sender: { label: "x".repeat(257) } },
+              },
+            ],
+            latest: 2,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    expect(container.querySelector(".chat__notice")).toBeNull();
+    expect([...container.querySelectorAll(".chat__row--user")].map((row) => row.textContent)).toEqual([
+      "3 polls closed",
+      "From someone",
+    ]);
+  });
+
   it("keeps an opened summary open as older rows come in, and dates one from weeks ago", async () => {
     const weeksAgo = new Date(2026, 9, 1, 9, 5).getTime();
     const fetch = vi.fn(async (before?: number) =>
