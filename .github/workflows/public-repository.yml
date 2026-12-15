@@ -27,8 +27,11 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Build OpenSSL with Strawberry Perl, as a PowerShell step would
+        run: echo 'C:\Strawberry\perl\bin' >> "$GITHUB_PATH"
       - name: Stand in for the sidecars and the helper resources
         run: |
+          which perl && perl -e 'print "$^X\n"'
           mkdir -p src-tauri/binaries src-tauri/resources/remote-git-checkout-helper
           : > src-tauri/binaries/hmux-runtime-x86_64-pc-windows-msvc.exe
           : > src-tauri/binaries/hmux-x86_64-pc-windows-msvc.exe
