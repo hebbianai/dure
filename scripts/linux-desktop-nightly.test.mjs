@@ -33,6 +33,9 @@ describe("the nightly Linux package build of main (#2269)", () => {
       permissions: { contents: "read", issues: "write" },
       uses: "./.github/workflows/report-failed-night.yml",
     });
+    // GitHub adds success() to a condition without a status function, so without
+    // always() a failed or skipped night would never report.
+    expect(report.if).toMatch(/^\$\{\{\s*always\(\) && /);
     expect(report.with.title).toBe("The nightly Linux package build of main failed");
     expect(report.with.body).toContain("/actions/runs/${{ github.run_id }}");
     expect(report.with.body).toContain(".github/workflows/linux-desktop.yml");

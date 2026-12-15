@@ -79,4 +79,4 @@ jobs:
         The [nightly build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
         of ${{ github.sha }} did not finish with Linux packages that pass their smoke
         (.github/workflows/linux-desktop.yml). Pull requests build them only when they change the
-        Linux packaging path or the QA fake provider, so any change since the last good night can be the cause.
+        Linux packaging path, so any change since the last good night can be the cause.
