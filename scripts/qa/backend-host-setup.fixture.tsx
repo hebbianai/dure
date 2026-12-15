@@ -201,6 +201,8 @@ function seed() {
 async function render() {
 	await ensureLangLoaded(lang);
 	setLang(lang);
+	// As useAppLanguage does in the app: Korean wraps between words (#1521).
+	document.documentElement.lang = lang;
 	seed();
 	createRoot(document.getElementById("root") as HTMLElement).render(
 		scene === "add-host" ? (

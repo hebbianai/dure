@@ -6,7 +6,9 @@ export function detectDesktopPlatform(
     : `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`,
 ): DesktopPlatform {
   const normalized = identity.toLowerCase();
-  if (/mac|iphone|ipad/.test(normalized)) return "macos";
+  // "darwin" is jsdom's name for a Mac in its user agent; without it, a Mac
+  // test run read as Windows through "win".
+  if (/mac|darwin|iphone|ipad/.test(normalized)) return "macos";
   if (/linux|x11/.test(normalized)) return "linux";
   if (/win/.test(normalized)) return "windows";
   return "unknown";
