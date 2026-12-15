@@ -505,25 +505,11 @@ impl Lab {
         })
     }
 
-    /// Asks both backends to stop (`backend.shutdown`), and waits for each
-    /// up to 15 s. A computer whose link is reading has taken more than the 3 s
-    /// `stop_owned_service` allows (#1799), which this lab doesn't test.
+    /// Stops both backends (`stop_owned_service`), the computer first.
     fn stop(self) {
         for root in [&self.computer, &self.remote] {
-            let descriptor = read_descriptor(root);
-            let response = backend_request(
-                root,
-                &descriptor,
-                "backend.shutdown",
-                &[],
-                shutdown_body(&descriptor),
-            );
-            assert_eq!(response["result"]["status"], "stopping", "{response}");
             let started = Instant::now();
-            until(Duration::from_secs(15), "the backend to exit", || {
-                // SAFETY: signal 0 only asks whether the process still runs.
-                (unsafe { libc::kill(descriptor.process_id, 0) } != 0).then_some(())
-            });
+            stop_owned_service(root, &read_descriptor(root));
             eprintln!("{} stopped in {:?}", root.display(), started.elapsed());
         }
     }
