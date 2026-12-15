@@ -792,6 +792,9 @@ struct ServiceState {
     agent_runtime_recovery_wake: Notify,
     /// The runtimes an account switch started that recovery waits on.
     native_recovery_watches: agent_recovery::TargetWatches,
+    /// The native terminal Agents whose Host generation the Host pass read
+    /// gone, which the pass leaves unprobed for a day.
+    host_absences: host_pass::HostAbsences,
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
@@ -3994,9 +3997,12 @@ async fn dispatch_authorized(
             .await;
     }
     if let Some(result) = boxed_operation(|| {
-        state
-            .agent_conversations
-            .dispatch(&request.operation, &request.body)
+        child_result_notices::serve(
+            state,
+            &request.operation,
+            &request.body,
+            agent_conversation_api::ReadForm::of(&request.expected.required_capabilities),
+        )
     })
     .await
     {

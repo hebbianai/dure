@@ -48,7 +48,8 @@ pub(crate) mod asks;
 pub(crate) mod listing;
 mod profile_pins;
 pub(crate) use listing::tell_windows_of_changes;
-pub(crate) use profile_pins::end_app_links_of_profiles_that_lose_a_key;
+#[cfg(not(windows))]
+pub(crate) use profile_pins::tell_lost_to;
 
 const RECORD_VERSION: u32 = 1;
 /// Fingerprints kept per list for one name. One more can't be kept, and so is

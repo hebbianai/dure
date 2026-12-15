@@ -13,6 +13,7 @@ import {
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
+import { ChatNotice } from "@/components/agents/chat/ChatNotice";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
@@ -413,6 +414,14 @@ function TimelineRow({
 					rowKey={projected.key}
 				/>
 			);
+		case "notice":
+			return (
+				<ChatNotice
+					notice={body.notice}
+					markdown={body.markdown}
+					rowKey={projected.key}
+				/>
+			);
 		case "queued_input":
 			// One whose text is known waits after the conversation
 			// (`splitWaitingInputs`); a Chat session's queue is the composer's.
@@ -723,7 +732,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 		: (page.latestFailure?.itemId ?? null);
 	const shimmerTurnId = shimmerTurn?.turnId;
 	const shimmerTurnClientMessageId = shimmerTurn?.clientMessageId;
-	const { lastUserKey, activeTurnRunningTool, lastUserAtMs } = useMemo(
+	const { lastUserKey, activeTurnRunningTool, liveSinceMs } = useMemo(
 		() =>
 			transcriptTailFacts(
 				transcript,
@@ -848,7 +857,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 						!heldPrompts.has(shimmerTurn.clientMessageId) && (
 							<TextShimmer>{t("agents.chat.streaming")}</TextShimmer>
 						)}
-					{lastUserAtMs !== null && <LiveElapsed startedAtMs={lastUserAtMs} />}
+					{liveSinceMs !== null && <LiveElapsed startedAtMs={liveSinceMs} />}
 				</div>
 			),
 		});

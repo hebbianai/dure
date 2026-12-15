@@ -81,6 +81,37 @@ export interface MessageImageV1 {
 	pasteId?: number;
 }
 
+/** What became of a child Run that its parent hears about. */
+export type ChildOutcomeV1 =
+	| "turn_completed"
+	| "input_required"
+	| "dialog_open"
+	| "held_prompts"
+	| "approval_required"
+	| "error"
+	| "exited"
+	| "session_ended"
+	| "stopped";
+
+/** One child's part in Dure's notice. */
+export interface AgentNoticePartV1 {
+	/** The child Agent, when its backend recorded it. */
+	agentId: string | null;
+	/** The name the Run was started under. */
+	name: string;
+	outcome: ChildOutcomeV1;
+}
+
+/** Dure's own notice in a conversation (`agent_conversation.read.v8`): the
+ * agent reads it as input, and a person sees it as Dure's, never as their own
+ * message. The client words its title from the parts. */
+export interface AgentNoticeV1 {
+	kind: "child_results";
+	parts: readonly AgentNoticePartV1[];
+	/** Names what the notice holds; withdrawing it names the one seen. */
+	revision: string;
+}
+
 export type AgentTimelineItemBodyV1 =
 	| {
 			type: "lifecycle";
@@ -94,6 +125,12 @@ export type AgentTimelineItemBodyV1 =
 			/** What the person attached, where the client holds it: a provider
 			 * transcript this desktop read the message from. */
 			images?: readonly MessageImageV1[];
+	  }
+	| {
+			/** Dure's notice, which the agent read as input. */
+			type: "notice";
+			notice: AgentNoticeV1;
+			markdown: string;
 	  }
 	| { type: "goal_continuation"; objective: string; goalRevision: number }
 	| {
@@ -283,6 +320,8 @@ export interface AgentQueuedInputV1 {
 	clientMessageId: string;
 	sequence: number;
 	preview: string;
+	/** Dure's notice this input is, from a backend with typed notices. */
+	notice?: AgentNoticeV1;
 }
 
 export interface AgentQueuedInputPageV1 {

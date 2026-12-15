@@ -33,6 +33,14 @@ export type DureBackendQaOperation =
 /** The app refused the operation itself and sent nothing. */
 const OPERATION_NOT_LISTED = "backend_transport_operation_not_listed";
 
+/** The app refused to send it from this window or on this route, and sent
+ * nothing (`operation_capability.rs`). */
+const REFUSED_HERE: ReadonlySet<string> = new Set([
+	OPERATION_NOT_LISTED,
+	"backend_transport_operation_local_only",
+	"backend_transport_operation_full_window_only",
+]);
+
 export interface DureBackendIdentity {
 	id: string;
 	generation: string;
@@ -252,7 +260,7 @@ export function dureBackendInvokeFailure(
 				: t(fallbackMessage);
 	const failure: DureRequestFailureV1 = disposition
 		? { kind: "operation", disposition }
-		: code === OPERATION_NOT_LISTED
+		: REFUSED_HERE.has(code)
 			? { kind: "operation", disposition: "terminal" }
 			: backendCode === "backend_transport_authority_changed"
 				? { kind: "authority_changed" }

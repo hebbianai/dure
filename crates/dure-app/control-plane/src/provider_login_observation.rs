@@ -385,6 +385,9 @@ pub(crate) struct StoredLoginV1 {
     pub(crate) present: Option<bool>,
     /// When it was last written, by a sign-in or a renewed token.
     pub(crate) written_at_ms: Option<i64>,
+    /// Whether `written_at_ms` is the write time of every store the provider
+    /// reads this login from, so that an unchanged one is an unchanged login.
+    pub(crate) covers_every_store: bool,
 }
 
 /// Whether a model selection (`fable`, `claude-fable-5-2`, `opus[1m]`) runs

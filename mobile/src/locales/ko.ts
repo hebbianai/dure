@@ -22,7 +22,7 @@ export const ko: Record<string, string> = {
   "notifications.push.commandMessageBody": "명령이 메시지를 보냈습니다.",
   "notifications.push.messageVia": "{server}에서",
   "notifications.push.setupBody": "이 iPhone에서 Dure 알림이 켜졌습니다.",
-  "notifications.push.description": "Dure를 닫아도 승인 요청과 작업 완료 알림을 받습니다. 연결한 컴퓨터에서 Dure가 실행 중이어야 합니다.",
+  "notifications.push.description": "Dure를 닫아도 승인 요청, 작업 완료, 에이전트 메시지 알림을 받습니다. 연결한 컴퓨터에서 Dure가 실행 중이어야 합니다.",
   "notifications.push.syncing": "푸시 알림 업데이트 중…",
   "notifications.push.registered": "연결한 컴퓨터에 푸시 등록을 저장했습니다.",
   "notifications.push.failed": "푸시 알림이 준비되지 않았습니다. {detail}",

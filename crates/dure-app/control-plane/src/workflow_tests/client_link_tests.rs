@@ -186,7 +186,9 @@ async fn a_terminal_gives_consent_that_holds_for_where_the_profile_points() {
 
     // The pinned host key changes: the consent no longer holds.
     std::fs::write(&paths["__KNOWN_HOSTS_A__"], b"another-host-key\n").unwrap();
-    assert_eq!(listed(&state).await["consents"][0]["holds"], false);
+    let list = listed(&state).await;
+    assert_eq!(list["consents"][0]["holds"], false);
+    assert_eq!(list["consents"][0]["lapsed"], "moved");
     std::fs::write(&paths["__KNOWN_HOSTS_A__"], b"fixture-material\n").unwrap();
     assert_eq!(listed(&state).await["consents"][0]["holds"], true);
 
@@ -538,7 +540,9 @@ async fn a_backend_that_shows_the_prompt_honours_only_consent_given_there() {
     );
     let presence = prompt(Ok(()));
     state.consent_asking = shows(&presence);
-    assert_eq!(listed(&state).await["consents"][0]["holds"], false);
+    let list = listed(&state).await;
+    assert_eq!(list["consents"][0]["holds"], false);
+    assert_eq!(list["consents"][0]["lapsed"], "terminal");
     for body in [put("remote-b", Some(HOST)), put("remote-b", None)] {
         assert_eq!(
             refused(give(&state, body).await),
@@ -551,6 +555,7 @@ async fn a_backend_that_shows_the_prompt_honours_only_consent_given_there() {
     let list = listed(&state).await;
     assert_eq!(list["consents"][0]["consent"]["grantedVia"], "presence");
     assert_eq!(list["consents"][0]["holds"], true);
+    assert!(list["consents"][0].get("lapsed").is_none());
 }
 
 /// Consents of profiles the catalog no longer has are forgotten whenever
@@ -638,6 +643,15 @@ async fn a_consent_written_into_the_store_never_holds() {
             .await
             .unwrap();
         assert!(!holds(&state, &forged.profile_id).await, "{forged:?}");
+        let list = listed(&state).await;
+        let row = list["consents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["consent"]["profileId"] == forged.profile_id.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(row["lapsed"], "unconfirmed", "{forged:?}");
     }
 }
 

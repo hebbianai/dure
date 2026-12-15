@@ -243,14 +243,21 @@ function count(n, noun) {
   return noun === "waiting" ? `${number} waiting` : `${number} ${noun}${number === 1 ? "" : "s"}`;
 }
 
+/** Why a consent no longer holds, as the backend says it. */
+const LAPSES = {
+  moved: "the profile now points elsewhere or pins another host key",
+  terminal: "it was given at a terminal, and this Mac takes consent only at its prompt",
+  unconfirmed: "this computer's backend can't confirm it gave it",
+};
+
 function describe(profileId, entry, keyUsable) {
   if (!entry) return `No consent to messages from agents on ${profileId}.\n`;
   const { consent, holds } = entry;
   const given = `${consent.grantedVia === "presence" ? "this Mac's prompt" : "a terminal"} on ${new Date(consent.grantedAtMs).toISOString()}`;
   const why = keyUsable === false
     ? "this computer's backend has no consent key it can use now, so no consent holds"
-    : "the profile now points elsewhere or pins another host key, it was given at a terminal and this Mac takes " +
-      "consent only at its prompt, or it wasn't sealed by this computer's backend";
+    : LAPSES[entry.lapsed] ?? "the profile now points elsewhere or pins another host key, it was given at a " +
+      "terminal and this Mac takes consent only at its prompt, or this computer's backend can't confirm it gave it";
   return holds
     ? `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)}, given at ${given}. ` +
       `${describeLink(entry.link)} ${DELIVERED_AS}\n`

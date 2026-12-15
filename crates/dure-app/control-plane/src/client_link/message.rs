@@ -96,7 +96,7 @@ pub(crate) fn frame_child_result(
             "dialog_open",
         ),
         ClientOutboxChildOutcomeV1::HeldPrompts => (
-            "has unsent text holding messages",
+            "has an unsent draft",
             "has unsent text at its prompt that holds the messages sent to it; only a person can send or clear it in its terminal there",
             "held_prompts",
         ),

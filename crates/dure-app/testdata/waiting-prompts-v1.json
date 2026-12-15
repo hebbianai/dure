@@ -14,6 +14,16 @@
       "waiting": ["prompt-2", "steer-3"]
     },
     {
+      "case": "Dure's notice steered into the turn and held is a held prompt",
+      "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
+      "rows": [
+        { "cursor": { "epoch": "timeline-1", "sequence": 1 }, "item": { "itemId": "item-1", "turnId": "turn-2", "clientMessageId": "prompt-2", "providerMessageId": null, "body": { "type": "message", "role": "user", "markdown": "Fix the build" }, "createdAtMs": 1 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 2 }, "item": { "itemId": "item-2", "turnId": "turn-2", "clientMessageId": "child-results-1", "providerMessageId": null, "body": { "type": "notice", "notice": { "kind": "child_results", "parts": [{ "agentId": "agent-5", "name": "work-5", "outcome": "turn_completed" }], "revision": "3f2a1b0c4d5e6f70" }, "markdown": "Your child Run **work-5** finished a turn." }, "createdAtMs": 2 } },
+        { "cursor": { "epoch": "timeline-1", "sequence": 3 }, "item": { "itemId": "item-3", "turnId": "turn-2", "clientMessageId": "child-results-1", "providerMessageId": null, "body": { "type": "provider_evidence", "namespace": "provider.claude", "kind": "prompt_state", "value": { "state": "waiting" } }, "createdAtMs": 3 } }
+      ],
+      "waiting": ["child-results-1"]
+    },
+    {
       "case": "the turn's own prompt holds although its message is above the rows",
       "activeTurn": { "turnId": "turn-2", "clientMessageId": "prompt-2" },
       "rows": [

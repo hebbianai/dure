@@ -74,7 +74,15 @@ describe("dure profiles messages", () => {
     expect(prompted.output.join("")).toMatch(/given at this Mac's prompt/);
     const stale = run(["build-box"], { consents: [{ consent, holds: false }] });
     await stale.result;
-    expect(stale.output.join("")).toMatch(/no\s+longer holds: the profile now points elsewhere or pins another host key, it was given at a terminal and this Mac takes consent only at its prompt, or it wasn't sealed by this computer's backend\./);
+    // From a backend that doesn't say why: every cause.
+    expect(stale.output.join("")).toMatch(/no\s+longer holds: the profile now points elsewhere or pins another host key, it was given at a terminal and this Mac takes consent only at its prompt, or this computer's backend can't confirm it gave it\./);
+    // From one that does: that cause alone.
+    const moved = run(["build-box"], { consents: [{ consent, holds: false, lapsed: "moved" }] });
+    await moved.result;
+    expect(moved.output.join("")).toMatch(/no\s+longer holds: the profile now points elsewhere or pins another host key\. Give it again/);
+    const fromTerminal = run(["build-box"], { consents: [{ consent, holds: false, lapsed: "terminal" }] });
+    await fromTerminal.result;
+    expect(fromTerminal.output.join("")).toMatch(/no\s+longer holds: it was given at a terminal, and this Mac takes consent only at its prompt\. Give/);
     const none = run(["build-box"]);
     await none.result;
     expect(none.output.join("")).toBe("No consent to messages from agents on build-box.\n");

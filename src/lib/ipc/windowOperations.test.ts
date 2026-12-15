@@ -71,10 +71,18 @@ describe("the backend operations windows send", () => {
 		expect(asked.filter((capability) => !declared.has(capability))).toEqual([]);
 	});
 
-	it("are refused by the desktop under the code the screens know", () => {
-		const code = '"backend_transport_operation_not_listed"';
-		expect(readFileSync(`${TRANSPORT}.rs`, "utf8")).toContain(code);
-		expect(readFileSync("src/lib/ipc/dureBackend.ts", "utf8")).toContain(code);
+	it("are refused by the desktop under the codes the screens know", () => {
+		for (const name of [
+			"backend_transport_operation_not_listed",
+			"backend_transport_operation_local_only",
+			"backend_transport_operation_full_window_only",
+		]) {
+			const code = `"${name}"`;
+			expect(readFileSync(`${TRANSPORT}.rs`, "utf8")).toContain(code);
+			expect(readFileSync("src/lib/ipc/dureBackend.ts", "utf8")).toContain(
+				code,
+			);
+		}
 	});
 });
 

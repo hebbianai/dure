@@ -493,6 +493,13 @@ pub enum AgentTimelineItemBodyV1 {
         role: AgentTimelineMessageRoleV1,
         markdown: String,
     },
+    /// Dure's own notice, which the agent read as input
+    /// ([`crate::AgentNoticeV1`]). Readers of `agent_conversation.read.v7`
+    /// see it as the user message it was before.
+    Notice {
+        notice: crate::AgentNoticeV1,
+        markdown: String,
+    },
     GoalContinuation {
         objective: String,
         goal_revision: u64,
@@ -609,6 +616,30 @@ impl AgentTimelineItemBodyV1 {
         )
     }
 
+    /// Whether the row is input the agent was given in a turn: the person's
+    /// message, or Dure's notice.
+    pub fn is_turn_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                ..
+            } | Self::Notice { .. }
+        )
+    }
+
+    /// The row as `agent_conversation.read.v7` shows it: a notice is the user
+    /// message it was before notices were typed.
+    pub fn into_v7(self) -> Self {
+        match self {
+            Self::Notice { markdown, .. } => Self::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                markdown,
+            },
+            body => body,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         match self {
             Self::Lifecycle { detail, .. } => {
@@ -617,6 +648,10 @@ impl AgentTimelineItemBodyV1 {
                 }
             }
             Self::Message { markdown, .. } => bounded_text("message.markdown", markdown)?,
+            Self::Notice { notice, markdown } => {
+                notice.validate()?;
+                bounded_text("notice.markdown", markdown)?;
+            }
             Self::QueuedInput { .. } => {}
             Self::GoalContinuation {
                 objective,
@@ -740,6 +775,12 @@ impl AgentTimelineItemBodyV1 {
             Self::Message { role, markdown } => {
                 Box::new(clipped_texts(markdown).map(|markdown| Self::Message {
                     role: role.clone(),
+                    markdown,
+                }))
+            }
+            Self::Notice { notice, markdown } => {
+                Box::new(clipped_texts(markdown).map(|markdown| Self::Notice {
+                    notice: notice.clone(),
                     markdown,
                 }))
             }
@@ -1490,6 +1531,28 @@ pub enum AgentTimelineReadV1 {
         binding: Box<AgentInteractionBindingV1>,
         reason: String,
     },
+}
+
+impl AgentTimelineReadV1 {
+    /// The read as `agent_conversation.read.v7` and `subscribe.v7` answer it:
+    /// a notice is a user message, and a waiting notice is queued input
+    /// without its mark, exactly as before notices were typed.
+    pub fn into_v7(self) -> Self {
+        match self {
+            Self::Page { mut page } => {
+                page.rows = std::mem::take(&mut page.rows)
+                    .into_iter()
+                    .map(|mut row| {
+                        row.item.body = row.item.body.into_v7();
+                        row
+                    })
+                    .collect();
+                page.queued_inputs = page.queued_inputs.into_v7();
+                Self::Page { page }
+            }
+            reset => reset,
+        }
+    }
 }
 
 pub trait AgentTimelineStore: Send + Sync {

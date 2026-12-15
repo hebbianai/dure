@@ -77,10 +77,6 @@ impl AlertOwner {
         if !matches!(alert.occasion, Occasion::Notice(_)) {
             return Raised::Failed("Only a notice is sent within its budget".into());
         }
-        // The push service takes a notice only about an agent.
-        if alert.about.is_none() {
-            return Raised::Failed("A notice names the agent it is from".into());
-        }
         if alert.event_id.is_empty() || alert.event_id.len() > MAX_EVENT_ID_BYTES {
             return Raised::Failed("Invalid notification event identity".into());
         }
