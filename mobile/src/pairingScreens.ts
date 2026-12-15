@@ -296,9 +296,23 @@ export function renderPaste(model: PasteModel, actions: PasteActions): HTMLEleme
   return host;
 }
 
+/**
+ * Why a pairing try failed, on the screen that is waiting for the next one:
+ * the sentence, and the code on a muted line of its own. It stands in the
+ * screen and not in a toast, which would cover the buttons the screen waits on.
+ */
+function failureNotice(notice: Notice): HTMLElement {
+  const banner = element("div", "banner banner--warn pair-notice");
+  banner.setAttribute("role", "alert");
+  banner.append(element("span", undefined, notice.title));
+  if (notice.detail) banner.append(element("span", "pair-notice__detail", notice.detail));
+  return banner;
+}
+
 export interface CodeModel {
   code: string;
-  notice?: string;
+  /** Why the last try failed, under the field. */
+  notice?: Notice;
   busy: boolean;
 }
 
@@ -356,7 +370,7 @@ export function renderCodeEntry(model: CodeModel, actions: CodeActions): HTMLEle
   );
   form.append(field);
 
-  if (model.notice) form.append(element("p", "banner banner--warn", t(model.notice)));
+  if (model.notice) form.append(failureNotice(model.notice));
   form.append(
     element(
       "p",
@@ -458,15 +472,7 @@ export function renderConfirm(model: ConfirmModel, actions: ConfirmActions): HTM
   );
   card.append(facts);
   body.append(card);
-  if (model.notice) {
-    const notice = element("div", "banner banner--warn confirm__notice");
-    notice.setAttribute("role", "alert");
-    notice.append(element("span", undefined, model.notice.title));
-    if (model.notice.detail) {
-      notice.append(element("span", "confirm__notice-detail", model.notice.detail));
-    }
-    body.append(notice);
-  }
+  if (model.notice) body.append(failureNotice(model.notice));
   host.append(body);
 
   const footer = element("div", "confirm__footer");

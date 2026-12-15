@@ -4955,9 +4955,11 @@ describe("v2 페어링 — QR과 코드가 둘 다 있어야", () => {
     await settle();
 
     expect(root.querySelector(".form__input--code")).not.toBeNull();
-    expect(pick(root, ".paste__form .banner--warn").textContent).toBe(
-      `${t("pairing.error.keyNotSaved")} (identity_not_kept)`,
-    );
+    const notice = pick(root, ".paste__form .pair-notice");
+    expect([...notice.children].map((line) => line.textContent)).toEqual([
+      t("pairing.error.keyNotSaved"),
+      "identity_not_kept",
+    ]);
   });
 
   /** v1 QR 은 예전 경로 그대로여야 한다. */
@@ -5370,7 +5372,7 @@ describe("페어링한 컴퓨터", () => {
 
     // Under the card: a toast would stand on Connect and Cancel.
     expect(root.querySelector(".toast")).toBeNull();
-    const notice = pick(root, ".confirm__notice");
+    const notice = pick(root, ".pair-notice");
     expect([...notice.children].map((line) => line.textContent)).toEqual([
       "This pairing code has expired or was already used. Show a new code on the computer and try again",
       "hub_offer_spent",
@@ -5380,7 +5382,7 @@ describe("페어링한 컴퓨터", () => {
     // The next try starts without the last one's reason.
     hubProbeError = undefined;
     pick(root, ".confirm__connect").click();
-    expect(root.querySelector(".confirm__notice")).toBeNull();
+    expect(root.querySelector(".pair-notice")).toBeNull();
     await settle();
   });
 
@@ -5456,7 +5458,7 @@ describe("페어링한 컴퓨터", () => {
       await settle();
 
       expect(root.querySelector(".confirm"), String(error?.code)).not.toBeNull();
-      expect(root.querySelector(".confirm__notice")).toBeNull();
+      expect(root.querySelector(".pair-notice")).toBeNull();
       expect(shown.querySelector<HTMLButtonElement>(".confirm__connect")?.disabled).toBe(false);
     }
   });

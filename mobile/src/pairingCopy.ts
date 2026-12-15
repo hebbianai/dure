@@ -33,12 +33,6 @@ export function describePairingError(error: unknown): Notice {
   return isCommandError(error) ? worded(error) : { title: String(error) };
 }
 
-/** The same on one line, for a screen that shows it inside its own form. */
-export function describePairingErrorLine(error: unknown): string {
-  const { title, detail } = describePairingError(error);
-  return detail === undefined ? title : `${title} (${detail})`;
-}
-
 /**
  * What to say about a computer that is now paired. Nothing when all of it
  * worked.

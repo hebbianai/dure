@@ -74,7 +74,7 @@ import {
   type FolderBrowserScreen,
   type LaunchScreen,
 } from "./folderBrowserFlow";
-import { describePairingError, describePairingErrorLine, pairedNotice } from "./pairingCopy";
+import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
   renderCodeEntry,
@@ -471,7 +471,7 @@ type PairStage =
       kind: "code";
       payload: string;
       code: string;
-      notice?: string;
+      notice?: Notice;
       origin: PairOrigin;
     }
   | { kind: "done"; outcome: PairingOutcome };
@@ -3254,9 +3254,9 @@ export function startApp(root: HTMLElement): () => void {
       setState({
         screen: pairScreen({
           ...stage,
-          notice: t("코드는 {length}글자입니다 — 노트북 화면의 글자를 다시 확인하세요", {
-            length,
-          }),
+          notice: {
+            title: t("코드는 {length}글자입니다 — 노트북 화면의 글자를 다시 확인하세요", { length }),
+          },
         }),
       });
       return;
@@ -3271,7 +3271,7 @@ export function startApp(root: HTMLElement): () => void {
       // person rescan the QR when one character was wrong sends them back to
       // the laptop.
       setState({
-        screen: pairScreen({ ...stage, notice: describePairingErrorLine(error) }),
+        screen: pairScreen({ ...stage, notice: describePairingError(error) }),
       });
     }
   }

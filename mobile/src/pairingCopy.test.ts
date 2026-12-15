@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { HubProbe } from "./ipc";
-import { describePairingError, describePairingErrorLine, pairedNotice } from "./pairingCopy";
+import { describePairingError, pairedNotice } from "./pairingCopy";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
 function speak(language: "en" | "ko"): void {
@@ -29,8 +29,7 @@ describe("describePairingError", () => {
 
   /**
    * A key the phone's secure store does not keep: the phone says what to do in
-   * its own language, not the store's sentence and status. Online pairing shows
-   * the code on a line of its own; the offline code screen on the same line.
+   * its own language, not the store's sentence and status.
    */
   it("words a pairing key this phone could not save, with the advice to reset", () => {
     const notSaved = {
@@ -43,13 +42,11 @@ describe("describePairingError", () => {
       title: "This phone couldn't save the pairing key. Reset device in Settings, then pair again.",
       detail: "identity_not_kept",
     });
-    expect(describePairingErrorLine(notSaved)).toBe(
-      "This phone couldn't save the pairing key. Reset device in Settings, then pair again. (identity_not_kept)",
-    );
     speak("ko");
-    expect(describePairingErrorLine(notSaved)).toBe(
-      "이 휴대폰에 페어링 키를 저장하지 못했습니다. 설정에서 기기를 초기화한 뒤 다시 페어링하세요. (identity_not_kept)",
-    );
+    expect(describePairingError(notSaved)).toEqual({
+      title: "이 휴대폰에 페어링 키를 저장하지 못했습니다. 설정에서 기기를 초기화한 뒤 다시 페어링하세요.",
+      detail: "identity_not_kept",
+    });
   });
 
   it("keeps the sentence of every other failure", () => {
@@ -65,10 +62,6 @@ describe("describePairingError", () => {
       detail: "identity_io",
     });
     expect(describePairingError(new Error("broke"))).toEqual({ title: "Error: broke" });
-    expect(describePairingErrorLine({ code: "pair_code_rejected", message: "Check the code" })).toBe(
-      "Check the code (pair_code_rejected)",
-    );
-    expect(describePairingErrorLine(new Error("broke"))).toBe("Error: broke");
   });
 });
 
