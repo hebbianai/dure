@@ -3,7 +3,7 @@
 //! build.
 
 use crate::census::{
-    ProcessSource, PsProcessSource, SharedSamplerState, complete_snapshot_max_age_ms,
+    LiveProcessSource, ProcessSource, SharedSamplerState, complete_snapshot_max_age_ms,
 };
 use crate::os::process_start_time;
 use crate::server::serve;
@@ -81,7 +81,7 @@ impl SharedProcessSampler {
     }
 
     pub fn with_runtime_dir(runtime_dir: PathBuf) -> io::Result<Self> {
-        Self::with_source(runtime_dir, DEFAULT_FRESHNESS, Arc::new(PsProcessSource))
+        Self::with_source(runtime_dir, DEFAULT_FRESHNESS, Arc::new(LiveProcessSource))
     }
 
     fn with_source(
@@ -683,6 +683,7 @@ mod tests {
                 }],
                 records_truncated: false,
                 session_ids_incomplete: false,
+                ..ProcessTable::default()
             },
         });
         let first = SharedProcessSampler::with_source(
@@ -856,6 +857,7 @@ mod tests {
                 records,
                 records_truncated: false,
                 session_ids_incomplete: false,
+                ..ProcessTable::default()
             },
         });
         let first = SharedProcessSampler::with_source(
@@ -939,6 +941,7 @@ mod tests {
                     }],
                     records_truncated: false,
                     session_ids_incomplete: false,
+                    ..ProcessTable::default()
                 },
             }),
         )
@@ -1191,7 +1194,7 @@ mod tests {
     fn unavailable_peer_uses_a_complete_native_census() {
         let runtime = tempfile::tempdir().unwrap();
         let mut sampler = sampler_behind_peer(&runtime, reply_unavailable);
-        sampler.source = Arc::new(PsProcessSource);
+        sampler.source = Arc::new(LiveProcessSource);
         let pid = std::process::id();
         let snapshot = sampler
             .complete_process_snapshot_containing(pid, MAX_COMPLETE_SNAPSHOT_AGE)

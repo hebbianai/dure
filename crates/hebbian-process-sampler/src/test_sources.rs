@@ -14,7 +14,7 @@ pub(crate) struct CountingSource {
 }
 
 impl ProcessSource for CountingSource {
-    fn sample(&self, _timeout: Duration) -> io::Result<ProcessTable> {
+    fn sample(&self) -> io::Result<ProcessTable> {
         self.samples.fetch_add(1, Ordering::SeqCst);
         Ok(self.table.clone())
     }
@@ -25,7 +25,7 @@ pub(crate) struct FailingSource {
 }
 
 impl ProcessSource for FailingSource {
-    fn sample(&self, _timeout: Duration) -> io::Result<ProcessTable> {
+    fn sample(&self) -> io::Result<ProcessTable> {
         self.samples.fetch_add(1, Ordering::SeqCst);
         Err(io::Error::other("injected sample failure"))
     }
@@ -39,7 +39,7 @@ pub(crate) struct FailsAfterFirstSource {
 }
 
 impl ProcessSource for FailsAfterFirstSource {
-    fn sample(&self, _timeout: Duration) -> io::Result<ProcessTable> {
+    fn sample(&self) -> io::Result<ProcessTable> {
         if self.samples.fetch_add(1, Ordering::SeqCst) == 0 {
             Ok(self.table.clone())
         } else {
@@ -54,7 +54,7 @@ pub(crate) struct SlowSource {
 }
 
 impl ProcessSource for SlowSource {
-    fn sample(&self, _timeout: Duration) -> io::Result<ProcessTable> {
+    fn sample(&self) -> io::Result<ProcessTable> {
         self.samples.fetch_add(1, Ordering::SeqCst);
         thread::sleep(self.delay);
         Ok(ProcessTable::default())
@@ -67,7 +67,7 @@ pub(crate) struct AppearingProcessSource {
 }
 
 impl ProcessSource for AppearingProcessSource {
-    fn sample(&self, _timeout: Duration) -> io::Result<ProcessTable> {
+    fn sample(&self) -> io::Result<ProcessTable> {
         let sample = self.samples.fetch_add(1, Ordering::SeqCst);
         Ok(if sample == 0 {
             ProcessTable::default()
@@ -94,7 +94,7 @@ pub(crate) struct BlockingRefreshSource {
 }
 
 impl ProcessSource for BlockingRefreshSource {
-    fn sample(&self, _timeout: Duration) -> io::Result<ProcessTable> {
+    fn sample(&self) -> io::Result<ProcessTable> {
         if self.samples.fetch_add(1, Ordering::SeqCst) > 0 {
             if let Some(refresh_started) = self.refresh_started.lock().unwrap().take() {
                 refresh_started.send(()).unwrap();
@@ -116,7 +116,7 @@ pub(crate) struct PanickingRefreshSource {
 }
 
 impl ProcessSource for PanickingRefreshSource {
-    fn sample(&self, _timeout: Duration) -> io::Result<ProcessTable> {
+    fn sample(&self) -> io::Result<ProcessTable> {
         let sample = self.samples.fetch_add(1, Ordering::SeqCst);
         if sample == 1 {
             if let Some(refresh_started) = self.refresh_started.lock().unwrap().take() {
