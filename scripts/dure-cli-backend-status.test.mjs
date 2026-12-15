@@ -14,6 +14,10 @@ const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const backendModulePath = fileURLToPath(
   new URL("../cli/lib/backend-status.mjs", import.meta.url),
 );
+/** The release the source CLI under test runs. */
+const CLI_VERSION = JSON.parse(
+  fs.readFileSync(new URL("../cli/package.json", import.meta.url), "utf8"),
+).version;
 const roots = [];
 
 afterEach(() => {
@@ -423,14 +427,17 @@ function installControlPlaneProfile(fx, socketPath) {
   );
 }
 
-function backendPingServer({ generation = "local-v1-status-fixture" } = {}) {
-  let observedRequest;
+/** A backend that answers a ping and, unless `release` is null, its release. */
+function backendPingServer({ generation = "local-v1-status-fixture", release = CLI_VERSION } = {}) {
+  const requests = [];
   const server = createServer((socket) => {
     let source = "";
     socket.on("data", (chunk) => {
       source += chunk.toString("utf8");
       if (!source.includes("\n")) return;
-      observedRequest = JSON.parse(source.trim());
+      const observedRequest = JSON.parse(source.trim());
+      requests.push(observedRequest);
+      const reportsRelease = release !== null && observedRequest.operation === "backend.release";
       socket.end(
         `${JSON.stringify({
           schemaVersion: 1,
@@ -444,12 +451,18 @@ function backendPingServer({ generation = "local-v1-status-fixture" } = {}) {
             capabilities: ["orchestration.invoke"],
             observedAtMs: Date.now(),
           },
-          result: { schemaVersion: 1, status: "ready" },
+          result: reportsRelease
+            ? { schemaVersion: 1, version: release }
+            : { schemaVersion: 1, status: "ready" },
         })}\n`,
       );
     });
   });
-  return { observedRequest: () => observedRequest, server };
+  return {
+    observedRequest: () => requests.find((request) => request.operation === "backend.ping"),
+    requests,
+    server,
+  };
 }
 
 function invocations(fx) {
@@ -499,6 +512,8 @@ describe("Dure backend status CLI", () => {
             kind: "unix_socket",
           },
           heartbeat: { state: "fresh" },
+          // Read without writing the cache, as the check below asserts.
+          release: { state: "current", version: CLI_VERSION },
         },
       });
       expect(backend.observedRequest()).toMatchObject({
@@ -519,6 +534,66 @@ describe("Dure backend status CLI", () => {
       expect(fs.readdirSync(fx.appHome).sort()).toEqual(filesBefore);
     } finally {
       await closeServer(server);
+    }
+  });
+
+  test("names a backend that runs an older release than this CLI instead of a stale session", async () => {
+    const fx = fixture();
+    const socketPath = path.join(fx.root, "older-control-plane.sock");
+    installControlPlaneProfile(fx, socketPath);
+    const { server } = backendPingServer({ release: "0.2.1" });
+    await listen(server, socketPath);
+
+    try {
+      const result = await runAsync(fx, "health", { payload: runtimePayload() });
+
+      expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(1);
+      const report = JSON.parse(result.stdout);
+      const notice = `Backend local runs Dure 0.2.1; this client is ${CLI_VERSION}. ` +
+        "Update it: https://docs.dureai.dev/en/cli-and-automation#update-a-backend";
+      expect(report).toMatchObject({
+        status: "outdated",
+        reasonCodes: ["backend_release_older", "hmux_session_transport_stale"],
+        representativeError: {
+          code: "backend_release_older",
+          message: notice,
+          source: "control_plane_release",
+        },
+        controlPlane: {
+          state: "outdated",
+          reasonCode: "backend_release_older",
+          release: { state: "older", version: "0.2.1", clientVersion: CLI_VERSION },
+        },
+      });
+      expect(formatBackendStatus(report)).toContain(`  release: ${notice}\n`);
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  test("shows the release of a backend that runs this CLI's", async () => {
+    const fx = fixture();
+    const socketPath = path.join(fx.root, "current-control-plane.sock");
+    installControlPlaneProfile(fx, socketPath);
+    const backend = backendPingServer({ release: CLI_VERSION });
+    await listen(backend.server, socketPath);
+
+    try {
+      const result = await runAsync(fx, "health", { payload: payloadForHostState("healthy") });
+
+      expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({
+        status: "ready",
+        controlPlane: {
+          state: "ready",
+          release: { state: "current", version: CLI_VERSION, clientVersion: CLI_VERSION },
+        },
+      });
+      expect(formatBackendStatus(report)).toContain(`  release: Dure ${CLI_VERSION}\n`);
+      expect(backend.requests.map((request) => request.operation)).toEqual(["backend.ping", "backend.release"]);
+    } finally {
+      await closeServer(backend.server);
     }
   });
 

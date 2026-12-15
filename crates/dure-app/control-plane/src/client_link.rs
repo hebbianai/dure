@@ -757,6 +757,11 @@ pub(crate) async fn invoke(
                 "keyUsable": key_usable,
                 "consents": consents,
                 "relays": relays,
+                // Relays given here pass between two real backends: a build
+                // before this one told them apart by a name every backend
+                // shares, and refused each one (#1799). A screen offers
+                // relays only where this is said.
+                "passesRelays": true,
             }))
         }
         _ => Err("backend_operation_unsupported".into()),

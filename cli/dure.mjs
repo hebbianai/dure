@@ -82,6 +82,7 @@ import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
 import { BACKEND_COMMANDS } from "./lib/backend-commands-help.mjs";
+import { CLIENT_COMMANDS_HELP } from "./lib/client-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./lib/profiles-commands-help.mjs";
 import { BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/server-help-sections.mjs";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./lib/command-help.mjs";
@@ -3917,21 +3918,7 @@ Usage:
                                       Share local gh issue reads with a Dure SSH terminal
   dure quick-commands <list|put|remove> ...
                                       Manage saved prompts through the connected app; never executes them
-  dure client observe [--json]     Discover connected-client Spaces and pane IDs
-  dure client space create [--name NAME] [--select] [--json]
-                                      Create a Space in the background; --select selects it
-  dure client space show <space-id> [--json]
-                                      Select the exact Space in its owning window
-  dure client pane <open|create|split|close|move|state|act> ...
-                                      Manage panes in the connected Dure client
-  dure client pane open file PATH (--space ID_OR_NAME | --space-id ID) [--json]
-                                      Open a local document with the GUI file viewer
-  dure client pane open file PATH --window [--json]
-                                      Present a local image, video, document or report in one large window in front
-  dure client pane close --space-id ID --exited [--yes] [--json]
-                                      List a Space's panes whose session exited; --yes closes them
-  dure client workspace open <pane-id> --space-id ID [--target TARGET]
-                                      Open the exact local workspace in an external app
+${CLIENT_COMMANDS_HELP}
   dure perf report [--projection terminal-input] [--json]
   dure perf summary [--json]       One-shot input latency and frame-wait summary
   dure sessions list [--backend ID] [--json]

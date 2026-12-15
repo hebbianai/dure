@@ -4,6 +4,7 @@ import {
 	BackendMessages,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
+import { BackendRelays } from "@/components/settings/BackendRelays";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
 import {
@@ -47,9 +48,11 @@ import type { SshHostConfig } from "@/types";
  * reached. It sets one up on a Host, updates one on an older release to this
  * app's, and pins one another generation replaced again (#1932). Each says
  * whether its agents may message this computer's agents, and turns that on
- * or off (#1799). */
+ * or off, and which other backend's agents they may message through this
+ * computer (#1799). */
 export function BackendsPage({ onClose }: { onClose: () => void }) {
-	const { rows, settled, appVersion, connect } = useBackendsPageState();
+	const { rows, backends, settled, appVersion, connect } =
+		useBackendsPageState();
 	const { read, reload } = useClientLinkConsents();
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
@@ -89,6 +92,12 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 							>
 								<BackendMessages
 									backend={row.backend}
+									read={read}
+									onChanged={reload}
+								/>
+								<BackendRelays
+									backend={row.backend}
+									backends={backends}
 									read={read}
 									onChanged={reload}
 								/>

@@ -77,7 +77,7 @@ export function useBackendsPageState() {
 	/** Whether the rows say every Host's backend: the catalog was read, or
 	 * can't be. */
 	const settled = catalog.kind !== "reading";
-	return { rows, settled, appVersion, connect };
+	return { rows, backends, settled, appVersion, connect };
 }
 
 /** Whether Settings lists Backends: while a backend is configured, or a Host
