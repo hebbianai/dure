@@ -243,6 +243,7 @@ export const ko: Record<string, string> = {
   "home.phoneUpdate.two": "{first}, {second}에 이 버전의 Dure에서 볼 수 없는 기능이 있습니다.",
   "home.phoneUpdate.many": "{computer} 외 {others}대에 이 버전의 Dure에서 볼 수 없는 기능이 있습니다.",
   "home.phoneUpdate.update": "업데이트",
+  "settings.update.available": "업데이트 가능",
   "home.needsYou.title": "확인 필요",
   "home.needsYou.approval": "승인을 기다리는 중",
   "home.needsYou.input": "답을 기다리는 중",

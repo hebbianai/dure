@@ -6,7 +6,8 @@
  */
 
 import type { HubHostNotice, HubHostState } from "@/lib/hub/hostState";
-import type { NetworkChoice, PairedDevice } from "@/lib/ipc";
+import type { NetworkChoice, PairedDevice, PushServiceInUse } from "@/lib/ipc";
+import { pathFromHome } from "@/lib/ui/homePath";
 
 export type MobilePlatform = "ios" | "android";
 
@@ -225,3 +226,38 @@ export const HUB_NOTICES: Record<HubHostNotice["cause"], HubNoticeCopy> = {
 		replacesPage: false,
 	},
 };
+
+/** What Settings → Mobile says about where phone alerts go: a translation ID
+ * and its values, and whether it is a fault. */
+export interface PushServiceLine {
+	id: string;
+	values: Record<string, string>;
+	/** A custom service is a setup the person chose and reads as a note; a
+	 *  file that can't be used is the one fault. */
+	fault: boolean;
+}
+
+/** Nothing for the official service. A custom one is named, because it
+ * receives the alert tokens of every paired phone. A file that can't be used
+ * turns alerts off: the line names it, from `home`, and the way out (#660). */
+export function pushServiceLine(
+	inUse: PushServiceInUse | null | undefined,
+	home: string | null,
+): PushServiceLine | undefined {
+	switch (inUse?.kind) {
+		case "custom":
+			return {
+				id: "settings.mobile.pushService.custom",
+				values: { origin: inUse.origin },
+				fault: false,
+			};
+		case "unusable":
+			return {
+				id: "settings.mobile.pushService.unusable",
+				values: { file: pathFromHome(inUse.file, home) },
+				fault: true,
+			};
+		default:
+			return undefined;
+	}
+}

@@ -13,6 +13,10 @@ export interface ProviderInstallCommand {
 	command: string;
 }
 
+/** Every SSH Host runs Linux or Apple-silicon macOS (the only remote backends
+ * Dure bundles), and the POSIX installers are the same on both. */
+export const SSH_HOST_PLATFORM: DesktopPlatform = "linux";
+
 /** Project a confirmed failure using the original Run's provider and host.
  * Reading the guide neither probes nor executes an installer. */
 export function providerInstallGuidanceForRun(
@@ -21,6 +25,17 @@ export function providerInstallGuidanceForRun(
 	platform: DesktopPlatform = detectDesktopPlatform(),
 ): ProviderInstallCommand | undefined {
 	const failure = asRecord(cause);
+	if (context?.source === "ssh") {
+		// The Host's own preflight names a CLI its login shell cannot find.
+		if (
+			failure?.code !== "remote_provider_preflight_failed" ||
+			failure.reason !== "executable_not_found" ||
+			failure.provider !== context.provider
+		)
+			return undefined;
+		const command = providerInstallCommand(context.provider, SSH_HOST_PLATFORM);
+		return command ? { provider: context.provider, command } : undefined;
+	}
 	if (
 		context?.source !== "local" ||
 		platform === "unknown" ||

@@ -14,6 +14,7 @@ import type { HubLayout, HubProbeSession } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "./censusView";
 import { nextHomeRests } from "./homeProjection";
+import { readAppStore } from "./appStore";
 import { t } from "./i18n";
 
 const NOW = 1_700_000_000_000;
@@ -931,8 +932,22 @@ describe("phone update line", () => {
     ),
   };
 
-  beforeEach(() => localStorage.clear());
+  /** The store lists `version`, as the phone last read it. */
+  const storeLists = (version: string) =>
+    readAppStore({ fetch: async () => Response.json({ results: [{ version }] }) });
+
+  beforeEach(async () => {
+    localStorage.clear();
+    await storeLists("99.0");
+  });
   afterEach(() => localStorage.clear());
+
+  it("holds the line until the store lists a newer phone than this one", async () => {
+    localStorage.clear();
+    expect(renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update")).toBeNull();
+    await storeLists("0.0.1");
+    expect(renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update")).toBeNull();
+  });
 
   it("names the computer that has features this version can't show, on every tab", () => {
     for (const desktop of ["Workspace", "Onchain"]) {

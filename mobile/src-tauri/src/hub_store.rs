@@ -213,11 +213,19 @@ fn save_with(
             let token = entry.token.as_bytes();
             // A token the store holds already is not written again.
             let held = store.read(CredentialKind::ComputerToken, &entry.id);
-            let kept = matches!(held, Ok(Some(ref bytes)) if bytes == token)
-                || credential_store::keep(store, CredentialKind::ComputerToken, &entry.id, token)
-                    .is_ok();
-            if kept {
+            if matches!(held, Ok(Some(ref bytes)) if bytes == token) {
                 entry.token.clear();
+                continue;
+            }
+            match credential_store::keep(store, CredentialKind::ComputerToken, &entry.id, token) {
+                Ok(()) => entry.token.clear(),
+                // A store that takes no plain file beside its own: nothing
+                // is saved, and the error (for a lost key, to reset the
+                // device) is the caller's.
+                Err(error) if !store.may_keep_in_files() => {
+                    return Err(HubStoreError::Io(io::Error::other(error.to_string())));
+                }
+                Err(_) => {}
             }
         }
     }
@@ -564,6 +572,70 @@ mod tests {
             let written = fs::metadata(&path).unwrap().modified().unwrap();
             move_tokens_with(&path, Some(&store)).unwrap();
             assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
+        }
+
+        #[test]
+        fn moves_an_older_builds_tokens_into_sealed_files() {
+            use crate::credential_store::sealed_files::{gcm::GcmSealer, SealedFiles};
+            use crate::credential_store::SEALED_FOLDER;
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            save_with(&path, &document, None).unwrap();
+
+            let store = SealedFiles::new(folder.path().join(SEALED_FOLDER), GcmSealer::default());
+            move_tokens_with(&path, Some(&store)).unwrap();
+            assert_eq!(file_tokens(&path), [""]);
+            assert_eq!(load_with(&path, Some(&store)).unwrap(), document);
+            // No file in the folder holds the token as it is.
+            let mut unread = vec![folder.path().to_path_buf()];
+            let mut files = 0;
+            while let Some(next) = unread.pop() {
+                for item in fs::read_dir(next).unwrap() {
+                    let item = item.unwrap().path();
+                    if item.is_dir() {
+                        unread.push(item);
+                        continue;
+                    }
+                    files += 1;
+                    let bytes = fs::read(&item).unwrap();
+                    assert!(
+                        !bytes.windows(7).any(|window| window == b"token-1"),
+                        "{}",
+                        item.display()
+                    );
+                }
+            }
+            assert_eq!(files, 2);
+        }
+
+        #[test]
+        fn saves_no_token_in_the_file_beside_sealed_ones() {
+            use crate::credential_store::sealed_files::{gcm::GcmSealer, SealedFiles};
+            use crate::credential_store::SEALED_FOLDER;
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let store = SealedFiles::new(folder.path().join(SEALED_FOLDER), GcmSealer::default());
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            save_with(&path, &document, Some(&store)).unwrap();
+            let saved = fs::read(&path).unwrap();
+
+            // The key the token was sealed under is gone: pairing another
+            // computer saves nothing, and says to reset the device.
+            store.sealer().lose_key();
+            let mut paired = load_with(&path, Some(&store)).unwrap();
+            upsert(&mut paired, entry("SHA256:b", "데스크톱")).unwrap();
+            let error = save_with(&path, &paired, Some(&store)).unwrap_err();
+            assert!(error.to_string().contains("Reset device"), "{error}");
+            assert_eq!(fs::read(&path).unwrap(), saved);
+
+            // A token an older build left in the file stays where it was.
+            save_with(&path, &paired, None).unwrap();
+            let unmoved = fs::read(&path).unwrap();
+            assert!(move_tokens_with(&path, Some(&store)).is_err());
+            assert_eq!(fs::read(&path).unwrap(), unmoved);
         }
 
         #[test]

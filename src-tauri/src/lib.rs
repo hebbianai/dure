@@ -2244,6 +2244,7 @@ pub fn run() {
             hub::commands::hub_device_revoke,
             hub::commands::hub_code_withdraw,
             hub::commands::hub_push_agent_notification,
+            hub::commands::hub_push_service,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
             hub::host_state::hub_host_act,

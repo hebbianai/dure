@@ -1,14 +1,15 @@
 #!/bin/sh
-# Spawn saga E2E smoke (test-harness-blueprint §1) — 실행 중인 debug 앱에 대고
-# fake provider로 /spawn/v2 전 과정을 밀폐 검증한다. 토큰 소모 0.
+# Spawn saga E2E smoke (test-harness-blueprint §1): drives the whole /spawn/v2
+# flow against a running debug app with the fake provider, sealed off and
+# spending no tokens.
 #
-# 전제:
-#   1) debug 앱이 fake provider 주입 env와 함께 떠 있어야 한다:
+# Before running:
+#   1) the debug app runs with the fake provider injected:
 #        HEBBIAN_QA_PROVIDER_BIN="$(pwd)/scripts/qa/fake-provider" pnpm tauri dev
-#   2) 앱 store에 로컬 프로젝트가 등록돼 있어야 한다.
-# 사용:
+#   2) the app's store has a local project.
+# Usage:
 #   sh scripts/qa/spawn-saga-smoke.sh <project-name> [scenario-word]
-#   scenario-word 기본 "ok" — fake provider의 첫 프롬프트 단어 스크립팅과 일치.
+#   scenario-word defaults to "ok", the first prompt word the fake provider scripts on.
 set -eu
 
 PROJECT="${1:?usage: spawn-saga-smoke.sh <project-name> [scenario]}"
@@ -37,7 +38,7 @@ status, created = call("POST", "/spawn/v2", {
     "project": project, "name": name, "provider": "claude",
     "prompt": prompt, "useWorktree": True,
 })
-assert status == 202 and created.get("ok"), f"spawn/v2 응답 이상: {status} {created}"
+assert status == 202 and created.get("ok"), f"spawn/v2 answered unexpectedly: {status} {created}"
 receipt_id = created["receiptId"]
 print(f"receiptId={receipt_id}")
 
@@ -51,7 +52,7 @@ while time.time() < deadline:
         final = receipt
         break
     time.sleep(2)
-assert final, "90초 내 terminal state 미도달"
+assert final, "no terminal state within 90 s"
 
 steps = {s["step"]: s for s in final["steps"]}
 evidence = steps.get("prompt_delivery", {}).get("evidence", {}).get("level")
@@ -62,15 +63,15 @@ for s in final["steps"]:
 print(f"evidence={evidence}")
 
 if scenario == "ok":
-    assert final["state"] == "succeeded", f"기대 succeeded, 실제 {final['state']}"
+    assert final["state"] == "succeeded", f"expected succeeded, got {final['state']}"
     bad = [s['step'] for s in final['steps'] if s['status'] not in ('ok', 'skipped')]
-    assert not bad, f"미종결 단계: {bad}"
-    assert evidence == "written_to_pty", f"Host write 증거 미기록: {evidence}"
-    assert delivery.get("state") == "written_to_pty", f"전달 상태 이상: {delivery}"
+    assert not bad, f"steps that did not finish: {bad}"
+    assert evidence == "written_to_pty", f"no evidence of the Host write: {evidence}"
+    assert delivery.get("state") == "written_to_pty", f"unexpected delivery state: {delivery}"
     assert delivery.get("promptDigest") == "sha256:" + hashlib.sha256(prompt.encode()).hexdigest()
     assert delivery.get("promptLen") == len(prompt.encode())
     host_receipt = delivery.get("receipt", {})
-    assert host_receipt.get("terminalEpoch"), f"terminal epoch 누락: {host_receipt}"
+    assert host_receipt.get("terminalEpoch"), f"terminal epoch missing: {host_receipt}"
     assert host_receipt.get("recordId", "").isdigit() and int(host_receipt["recordId"]) > 0
     assert host_receipt.get("inputBaselineOutputSequence", "").isdigit()
     revision = host_receipt.get("initialAgentRuntimeRevision")
