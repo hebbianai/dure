@@ -148,7 +148,8 @@ work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
 a job on a hosted macOS runner (the macOS supply of the Windows installer and
 of the Linux packages, a dispatch on another branch such as the checks the
-Dependabot jobs start, the release build rehearsal, and a pull request that runs
+Dependabot jobs start, the release build rehearsal, a control-plane build for
+macOS QA, and a pull request that runs
 its macOS checks itself, such as one with the label `ci: macos`) first waits for its [hosted macOS
 turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
 oldest first. Only the run at the front uses a runner to wait, because the
@@ -166,6 +167,29 @@ run waited for. Maintainers can [switch this line
 off](ci-switches.md) without a merge. Rerunning only failed
 jobs does not ask for a new turn, so rerun hosted macOS jobs only while no
 release, `main` or merge queue job waits for such a runner.
+
+## A control-plane build for macOS QA
+
+Native QA of a branch on a Mac needs that branch's `dure-control-plane` built
+for macOS. When the Mac has no room to build it,
+[a hosted Mac builds it](../../.github/workflows/control-plane-macos-artifact.yml).
+Dispatch it on the branch, with the full SHA of the branch's head:
+
+```sh
+gh workflow run control-plane-macos-artifact.yml --ref <branch> -f sha=<full SHA>
+gh run download <run id> -n dure-control-plane-macos-<full SHA>
+chmod +x dure-control-plane
+```
+
+The branch must include this workflow, so merge `main` into it first. The SHA
+must be all 40 characters and the commit the run was dispatched at. A branch
+name, a tag, a short SHA or any other commit is refused before the build.
+Building on the branch keeps it in the branch's cache scope. The commit's
+build scripts run with the job's Actions token, so this way they can reach
+only that branch's caches, never `main`'s. The run waits for its hosted macOS
+turn like other runs that aren't main or release work. It reads no secret,
+restores and saves no cache itself, and keeps the debug binary, for Apple
+silicon Macs only, for one day.
 
 ## The label for urgent fixes
 
