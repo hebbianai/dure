@@ -751,6 +751,7 @@ const handlers: Record<string, Handler> = {
     protocol_minor: 6,
     withheld_over_relay: [],
     limitations: [{ kind: "demo", message: "데모 빌드 — 모든 데이터는 지어낸 것입니다" }],
+    install_source: "unknown",
   }),
   // Commands main grew after the demo was scripted (#816, #842, #845). The
   // demo's sessions never rehost, so a session's successor is itself; there is

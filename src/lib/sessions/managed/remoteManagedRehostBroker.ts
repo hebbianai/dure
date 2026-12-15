@@ -12,6 +12,7 @@ import {
 	type RemoteHmuxManagedPaneBindingV1,
 	remoteHmuxManagedBinding,
 } from "@/lib/terminal/terminalBinding";
+import { useStore } from "@/store";
 import type { Provider, TerminalEnvironment } from "@/types";
 
 const REMOTE_REHOST_ROWS = 24;
@@ -55,6 +56,24 @@ function operationId(request: RemoteManagedRehostBrokerRoute): string {
 	const prefix =
 		request.purpose === "credential_switch" ? "remote_switch" : "remote_rehost";
 	return `${prefix}_${shortManagedRuntimeDigest(seed)}${shortManagedRuntimeDigest(`receipt\0${seed}`)}`;
+}
+
+/** The launch features of the SSH Agent whose pane this binding is
+ * (`Agent.launchFeatures`): a rehost starts it with the same ones. */
+function agentLaunchFeatures(
+	binding: RemoteHmuxManagedPaneBindingV1,
+): readonly string[] {
+	const agent = useStore.getState().agents.find((candidate) => {
+		const own = candidate.runtimeBinding;
+		return (
+			own?.runtime === "hmux_managed_v1" &&
+			own.source === "ssh" &&
+			own.hostId === binding.hostId &&
+			own.workspaceId === binding.workspaceId &&
+			own.sessionId === binding.sessionId
+		);
+	});
+	return agent?.launchFeatures ?? [];
 }
 
 function projectReceipt(
@@ -150,7 +169,9 @@ export async function executeRemoteManagedRehostBroker(
 				throw new Error("remote managed conversation identity is required");
 			}
 			await request.prepareInitiate?.();
+			const launchFeatures = agentLaunchFeatures(request.binding);
 			receipt = await remoteHmuxManagedRehost({
+				...(launchFeatures.length > 0 ? { launchFeatures } : {}),
 				...reconcileRequest,
 				sourceFence,
 				providerId: request.providerId,

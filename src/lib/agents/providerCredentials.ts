@@ -1,3 +1,7 @@
+import {
+	type DesktopPlatform,
+	detectDesktopPlatform,
+} from "@/lib/workspace/desktop/desktopPlatform";
 import { PROVIDERS, type Provider } from "@/types";
 
 export type ProviderCredentialAdapterCapability =
@@ -44,8 +48,14 @@ const OVERLAY_ENVIRONMENT_DEFAULTS: Partial<Record<Provider, string>> = {
  */
 export function providerCredentialCapability(
 	provider: Provider,
+	platform: DesktopPlatform = detectDesktopPlatform(),
 ): ProviderCredentialAdapterCapability {
-	const environmentVariable = PROVIDERS[provider].configEnv;
+	// Dure's launcher, which alone moves such a provider onto an account's
+	// folder, is a POSIX shell script: on Windows it keeps its own login.
+	const environmentVariable =
+		PROVIDERS[provider].accountsThroughDure && platform === "windows"
+			? undefined
+			: PROVIDERS[provider].configEnv;
 	const overlayEnvironment = OVERLAY_ENVIRONMENT_DEFAULTS[provider];
 	if (overlayEnvironment) {
 		return {

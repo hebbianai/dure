@@ -590,7 +590,12 @@ describe("remote managed credential switch", () => {
 		useStore.setState((current) => ({
 			agents: current.agents.map((item) =>
 				item.id === "agent-1"
-					? { ...item, accountId: "stale-agent", credentialId: "stale-agent" }
+					? {
+							...item,
+							accountId: "stale-agent",
+							credentialId: "stale-agent",
+							launchFeatures: ["experimental_code_mode"],
+						}
 					: item,
 			),
 		}));
@@ -599,6 +604,9 @@ describe("remote managed credential switch", () => {
 				idleReplacementGuard,
 			}),
 		).resolves.toEqual({ conversationId: "conversation-exact" });
+		expect(mocks.rehost).toHaveBeenCalledWith(
+			expect.objectContaining({ launchFeatures: ["experimental_code_mode"] }),
+		);
 
 		expect(mocks.rehost).toHaveBeenCalledWith(
 			expect.objectContaining({

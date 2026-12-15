@@ -6,6 +6,7 @@ import { waitForHostResources } from "./lib/host-resource-admission.mjs";
 import { ensureHeadroom } from "./lib/build-storage-admission.mjs";
 import { exposeBuildStorageReservation } from "./lib/build-storage-reservation.mjs";
 import { waitForReleaseHostLease } from "./lib/release-host-lease.mjs";
+import { startableCommand } from "./lib/startable-command.mjs";
 import {
   BUILD_STORAGE_CLASSES,
   buildStorageClass,
@@ -82,13 +83,7 @@ export function runWithBuildStorage(
     { label, sleep, log, now },
   );
   if (!headroom.ok) throw new Error(headroom.message);
-  const invocation =
-    process.platform === "win32" && command.command === "corepack"
-      ? {
-          command: environment.ComSpec || environment.COMSPEC || "cmd.exe",
-          args: ["/d", "/s", "/c", command.command, ...command.args],
-        }
-      : command;
+  const invocation = startableCommand(command, { environment });
   const childEnvironment = { ...environment };
   exposeBuildStorageReservation(headroom.reservation, childEnvironment);
   try {

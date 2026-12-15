@@ -52,6 +52,16 @@ const KIMI_SELECTED_ENVIRONMENT_REMOVALS: &[&str] = &[
     "KIMI_WEB_SEARCH_API_KEY",
     "KIMI_WEB_SEARCH_BASE_URL",
 ];
+// agy reads no variable for its folder: the managed launcher turns this one
+// into its folder flag (`provider_account_invocation`).
+const ANTIGRAVITY_STATE_ROOTS: &[&str] = &["DURE_ANTIGRAVITY_CONFIG_DIR"];
+const ANTIGRAVITY_SELECTED_ENVIRONMENT_REMOVALS: &[&str] = &[
+    "AGY_ADC_AUTH",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+];
 
 /// Provider-owned process selectors. Hosts receive only the resulting neutral
 /// environment mutation; provider names and account concepts stop here.
@@ -96,6 +106,13 @@ const PROVIDER_CREDENTIAL_ENVIRONMENT_POLICIES: &[(&str, ProviderCredentialEnvir
             ProviderCredentialEnvironmentPolicyV1 {
                 state_roots: KIMI_STATE_ROOTS,
                 selected_environment_removals: KIMI_SELECTED_ENVIRONMENT_REMOVALS,
+            },
+        ),
+        (
+            "antigravity",
+            ProviderCredentialEnvironmentPolicyV1 {
+                state_roots: ANTIGRAVITY_STATE_ROOTS,
+                selected_environment_removals: ANTIGRAVITY_SELECTED_ENVIRONMENT_REMOVALS,
             },
         ),
     ];
@@ -300,6 +317,14 @@ pub trait ProviderCredentialProfileStore: Send + Sync {
         provider_id: &'a ProviderIdV1,
         launch_reference: &'a str,
     ) -> DomainStoreFuture<'a, Option<ProviderCredentialProfileRegistrationV1>>;
+
+    /// Forgets every reference to one profile directory, as when its account
+    /// is removed, and says how many it forgot.
+    fn unregister_provider_credential_profile_directory<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        profile_directory_name: &'a ProviderCredentialProfileDirectoryNameV1,
+    ) -> DomainStoreFuture<'a, u64>;
 }
 
 fn validate_schema(schema_version: u16) -> Result<(), DomainStoreErrorV1> {
@@ -422,6 +447,19 @@ mod tests {
                 "KIMI_WEB_SEARCH_BASE_URL",
             ]
         );
+
+        let antigravity = provider_credential_environment_policy_v1("antigravity").unwrap();
+        assert_eq!(antigravity.state_roots(), ["DURE_ANTIGRAVITY_CONFIG_DIR"]);
+        assert_eq!(
+            antigravity.selected_environment_removals(),
+            &[
+                "AGY_ADC_AUTH",
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "GOOGLE_GENAI_USE_VERTEXAI",
+            ]
+        );
         assert!(provider_credential_environment_policy_v1("unknown").is_none());
     }
 
@@ -435,6 +473,7 @@ mod tests {
                 "CLAUDE_CONFIG_DIR",
                 "ANTHROPIC_CONFIG_DIR",
                 "KIMI_CODE_HOME",
+                "DURE_ANTIGRAVITY_CONFIG_DIR",
             ]
         );
     }

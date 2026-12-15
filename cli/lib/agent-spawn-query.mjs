@@ -3,16 +3,13 @@ import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
+import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
-import {
-  reportedSpawnParent,
-  spawnParentFields,
-  validRecordedSpawnParents,
-  validSpawnParentClaim,
-} from "./contracts/spawn-parent.mjs";
+import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 import {
   checkoutRegistrationMatches,
@@ -202,15 +199,6 @@ export async function readRunConversation({
 
 function backendRecordsParentClaims(backend) {
   return backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_PARENT_CLAIM_CAPABILITY) === true;
-}
-
-/** A parent claim in the preview fields this backend reads: the claim
- * itself, or the parent an older backend records as reported. */
-function spawnParentClaimFields(claim, backend) {
-  if (claim === undefined) return {};
-  return backendRecordsParentClaims(backend)
-    ? { parentClaim: claim }
-    : spawnParentFields(reportedSpawnParent(claim));
 }
 
 /** Whether a Run's request holds the parent recorded for `claim`: the
@@ -1398,7 +1386,7 @@ export async function collectAgentSpawnQuery({
           executionProfile,
           interactionPreference,
           providerConversationRef,
-          parentFields: spawnParentClaimFields(parent, backend),
+          parentFields: spawnParentRequestFields(parent, backendRecordsParentClaims(backend)),
           sendDelivery,
           includePresentationProject: presentationProjectSupported,
           setupCommand,
@@ -1470,6 +1458,7 @@ export async function collectAgentSpawnQuery({
               ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
               ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
               ...(request.parentClaim ? [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] : []),
+              ...(request.parentClient ? [CLIENT_OUTBOX_CAPABILITY] : []),
               ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
               ...(request.agentNameSupplied ? [AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY] : []),
               ...(request.worktree.kind === "existing_checkout_path"
@@ -1554,9 +1543,7 @@ export function agentSpawnQueryExitCode(report) {
 }
 
 export function formatAgentSpawnQuery(report) {
-  if (report.kind === "dure.agent_spawn.error") {
-    return `Dure agent spawn unavailable: ${report.error.remoteCode ?? report.error.code}${report.error.message ? `\n${report.error.message}` : ""}`;
-  }
+  if (report.kind === "dure.agent_spawn.error") return spawnUnavailableText(report.error);
   if (!report.found) return "Agent spawn receipt not found.";
   const receipt = report.receipt;
   const launch = normalizedLaunch(receipt.plan);

@@ -22,6 +22,12 @@ export const SIGN_IN_CAPABILITY = "provider_credential_profile.sign_in.v1";
 /** The providers such a backend signs in. */
 export const SIGN_IN_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].backendSignIn);
 
+/** `words` as one English list: "a", "a or b", "a, b or c". */
+export function wordList(words, conjunction) {
+  return words.length < 3 ? words.join(` ${conjunction} `)
+    : `${words.slice(0, -1).join(", ")} ${conjunction} ${words.at(-1)}`;
+}
+
 function readBoundedFile(path, maxBytes) {
   let descriptor;
   try {
@@ -491,6 +497,6 @@ function addLine(providerIds, backendId, signsIn) {
       ? `Sign ${provider} in on this backend's host: dure accounts add ${provider} --backend ${backendId} (see dure accounts help)`
       : `Add a login signed in on this backend's host: ${register(provider)} (see dure accounts help)`;
   }
-  return `Sign ${SIGN_IN_PROVIDERS.join(" or ")} in on this backend's host: dure accounts add PROVIDER ` +
+  return `Sign ${wordList(SIGN_IN_PROVIDERS, "or")} in on this backend's host: dure accounts add PROVIDER ` +
     `--backend ${backendId}, or add a login signed in there: ${register("PROVIDER")} (see dure accounts help)`;
 }

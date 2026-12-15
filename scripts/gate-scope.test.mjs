@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { PUSH_GATE_ORDER } from "./lib/push-gate-contract.mjs";
-import { collectScopeEvidence, describeScope } from "./gate-scope.mjs";
+import { collectScopeEvidence, describeScope, suiteLines } from "./gate-scope.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -195,6 +195,27 @@ describe("gate:scope advisory", () => {
     } finally {
       rmSync(fixture, { force: true, recursive: true });
     }
+  });
+
+  it("says what each suite needs and whether this computer can run it", () => {
+    const { commands } = describeScope(["src/App.tsx", "src-tauri/src/main.rs"]);
+    const desktop = commands.find(({ scope }) => scope === "desktop");
+    expect(desktop.needs).toMatchObject({ host: "apple-silicon", onLinux: "verify:push:rust-linux" });
+
+    const onMac = suiteLines(commands, { platform: "darwin", arch: "arm64" }).join("\n");
+    expect(onMac).toContain("frontend                 → pnpm verify:push:frontend\n");
+    expect(onMac).toMatch(
+      /^ {29}needs a Mac with Apple silicon; Rust from rust-toolchain\.toml and 1\.85\.0$/m,
+    );
+    expect(onMac).not.toContain("not this computer");
+
+    const onLinux = suiteLines(commands, { platform: "linux", arch: "x64" }).join("\n");
+    expect(onLinux).toContain(
+      "needs a Mac with Apple silicon; Rust from rust-toolchain.toml and 1.85.0: " +
+        "not this computer; `pnpm verify:push:rust-linux` lints it here",
+    );
+    const onWindows = suiteLines(commands, { platform: "win32", arch: "x64" }).join("\n");
+    expect(onWindows).toMatch(/and 1\.85\.0: not this computer$/m);
   });
 
   it("preserves the changed paths it was asked about", () => {

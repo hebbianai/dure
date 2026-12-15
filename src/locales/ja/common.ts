@@ -69,6 +69,7 @@ export const common: Record<string, string> = {
 	"common.location": "場所",
 	"common.login": "サインイン",
 	"common.loginWithName": "ログイン ・{name}",
+	"common.removeWithName": "削除 ・{name}",
 	"common.name": "名前",
 	"common.newConversation": "新しい会話",
 	"common.newDesktop": "新しいデスクトップ",

@@ -36,6 +36,7 @@ pub mod hub_store;
 mod hub_transport;
 pub mod hub_watch;
 pub mod identity_store;
+pub mod install_source;
 pub mod layout_store;
 mod networks;
 mod offline_pairing;
@@ -171,6 +172,8 @@ pub struct RuntimeInfo {
     pub withheld_over_relay: Vec<&'static str>,
     /// What this build still cannot do, for the standing notice.
     pub limitations: Vec<attach::LimitationReport>,
+    /// Where this copy came from: where Update sends the person.
+    pub install_source: install_source::InstallSource,
 }
 
 #[must_use]
@@ -184,6 +187,7 @@ pub fn runtime_info() -> RuntimeInfo {
         // no attach exists yet. A live attach carries its own authority in
         // `AttachedSession::role`, and that is what the session screen reads.
         limitations: attach::limitation_reports(false),
+        install_source: install_source::install_source(),
     }
 }
 

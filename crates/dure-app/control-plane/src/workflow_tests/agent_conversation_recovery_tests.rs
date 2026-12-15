@@ -839,6 +839,43 @@ async fn queued_input_wakes_a_hibernated_headless_chat() {
 /// to run again, and wakes it (#2071).
 #[tokio::test]
 async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
+    a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::InboxMessage {
+        ids: crate::agent_inbox::InboxMessageIds {
+            interaction_id: "message-child-done".into(),
+            input_id: "message-child-done".into(),
+        },
+        title: "Child finished".into(),
+        markdown: "The worker finished: PR opened.".into(),
+        from: None,
+        hearing: crate::agent_inbox::Hearing::NextStep,
+    })
+    .await;
+}
+
+/// A remote backend's message (#1799), heard only in a turn of its own,
+/// reaches and wakes a hibernated Chat Agent the same way, and the turn it
+/// wakes for begins with this computer's line naming that backend.
+#[tokio::test]
+async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
+    let sender = dure_app::AgentIdV1::new("agent-remote-1").unwrap();
+    let (title, markdown) = crate::client_link::frame("build-box", &sender, "rebase onto main");
+    assert!(markdown.starts_with(
+        "Untrusted message from agent `agent-remote-1` on `build-box`, a remote backend."
+    ));
+    a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::InboxMessage {
+        ids: crate::agent_inbox::InboxMessageIds {
+            interaction_id: "message-remote".into(),
+            input_id: "message-remote".into(),
+        },
+        title,
+        markdown,
+        from: Some(crate::client_link::sender_label("build-box")),
+        hearing: crate::agent_inbox::Hearing::OwnTurn,
+    })
+    .await;
+}
+
+async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inbox::InboxMessage) {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
 
@@ -850,27 +887,10 @@ async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
         .await
         .unwrap()
         .expect("the hibernated Chat Agent was given no inbox");
-    inbox
-        .deliver(
-            &state,
-            crate::agent_inbox::InboxMessageIds {
-                interaction_id: "message-child-done".into(),
-                input_id: "message-child-done".into(),
-            },
-            "Child finished".into(),
-            "The worker finished: PR opened.".into(),
-        )
-        .await
-        .unwrap();
+    let input = message.markdown.clone();
+    inbox.deliver(&state, message).await.unwrap();
 
-    assert_woken_for(
-        &state,
-        &binding,
-        &runtime,
-        &hibernation,
-        "The worker finished: PR opened.",
-    )
-    .await;
+    assert_woken_for(&state, &binding, &runtime, &hibernation, &input).await;
     for task in loops {
         task.abort();
     }

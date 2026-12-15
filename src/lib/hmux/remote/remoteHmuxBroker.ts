@@ -116,6 +116,8 @@ export interface RemoteHmuxManagedCreateRequestV1 {
 	terminalEnvironment: Record<string, string | null>;
 	credentialId?: string;
 	credentialProfileDirectory?: string;
+	/** The Agent's launch features (`Agent.launchFeatures`). */
+	launchFeatures?: readonly string[];
 }
 
 export interface RemoteHmuxManagedCreateReceiptV1 {
@@ -155,6 +157,8 @@ export interface RemoteHmuxManagedRehostRequestV1 {
 	targetCredentialId?: string;
 	targetCredentialProfileDirectory?: string;
 	bridgeNonce: string;
+	/** The Agent's launch features (`Agent.launchFeatures`). */
+	launchFeatures?: readonly string[];
 }
 
 export interface RemoteHmuxManagedRehostReconcileRequestV1 {

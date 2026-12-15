@@ -347,6 +347,7 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountFailed": "変更できませんでした。もう一度お試しください。",
 	"agents.account.interruptAndSwitchNow": "現在の作業を中断して今すぐ切り替え",
 	"agents.account.loginOnHost": "このホストでログイン",
+	"agents.account.conversationStaysOnAccount": "{label} の会話は、始めたアカウントに残ります。別のアカウントを使うには、新しいエージェントを始めてください。",
 	"agents.account.pinnedFromFirstRun": "初回起動から選択したアカウントに固定されます。",
 	"agents.account.scheduleSwitchFailed": "アカウント切り替えの予約に失敗しました: {error}",
 	"agents.account.switchAfterTurn": "現在の作業が終わったら {name} に切り替え",

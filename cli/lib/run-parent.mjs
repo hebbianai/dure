@@ -11,7 +11,12 @@ import {
   validSpawnParent,
   validSpawnParentAgent,
   validSpawnParentClaim,
+  validSpawnParentClient,
 } from "./contracts/spawn-parent.mjs";
+import { appBackendContext } from "./backend-query-context.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
+import { CLIENT_LINK_CAPABILITY } from "./profile-messages-command.mjs";
 
 class RunParentError extends Error {
   constructor(code, message) {
@@ -155,4 +160,59 @@ export function resolveRunParent({
     return { parent: undefined, source: "unsupported" };
   }
   return { parent: caller, source: caller.agentId !== undefined ? "caller_agent" : "caller_session" };
+}
+
+/**
+ * The parent a new Run records, as resolveRunParent decides it, or, for a
+ * Run on a remote backend that this computer's agents may reach
+ * (`client_outbox.v1`, #1799), the calling agent of this computer, as this
+ * computer's own backend names it (`client_link.client`), which the Run
+ * records as `parentClient`. Nothing is recorded here: the agent is
+ * introduced to that backend (introduceCaller) only once the backend started
+ * the Run. When this computer's backend can't name it, the Run records no
+ * parent, as before.
+ */
+export async function resolveRunParentAcrossBackends(options, { identify = identifyCaller } = {}) {
+  const resolved = resolveRunParent(options);
+  if (resolved.parent !== undefined || options.noParent || options.selector !== undefined) return resolved;
+  const caller = callerClaim(options.environment ?? process.env);
+  if (!caller || !recordsClientParents(options.backend)) return resolved;
+  const client = await identify({ caller });
+  return client ? { parent: client, source: "caller_client" } : resolved;
+}
+
+function recordsClientParents(backend) {
+  return backend?.profile?.transport?.kind === "ssh" &&
+    (backend.profile.expected?.capabilities ?? []).includes(CLIENT_OUTBOX_CAPABILITY);
+}
+
+/** This computer as remote backends know it and the calling agent, as this
+ * computer's own backend names them: `{ clientId, agentId }`, or undefined
+ * when it can't. Nothing is recorded. */
+export async function identifyCaller({ caller }, local = {}) {
+  return askLocalBackend("client_link.client", { schemaVersion: 1, agent: caller }, local);
+}
+
+/** Introduces an agent of this computer to the backend `profileId` reaches,
+ * which a consent of the `introduced` scope then opens up; only once that
+ * backend started a Run of the agent's. `{ clientId, agentId }`, or
+ * undefined when this computer's backend can't. */
+export async function introduceCaller({ profileId, caller }, local = {}) {
+  return askLocalBackend("client_link.introduce", { schemaVersion: 1, profileId, agent: caller }, local);
+}
+
+async function askLocalBackend(operation, body, { backend = appBackendContext, request = performBackendProfileRequest } = {}) {
+  const local = await backend();
+  if (local.error || !(local.profile?.expected?.capabilities ?? []).includes(CLIENT_LINK_CAPABILITY)) return undefined;
+  try {
+    const { result } = await request(local.profile, {
+      operation,
+      requiredCapabilities: [CLIENT_LINK_CAPABILITY],
+      body,
+    }, local.transportOptions);
+    const client = { clientId: result?.clientId, agentId: result?.agentId };
+    return validSpawnParentClient(client) ? client : undefined;
+  } catch {
+    return undefined;
+  }
 }
