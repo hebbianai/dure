@@ -3551,6 +3551,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            74 => {
+                // Dure's notices are rows of their own in a conversation,
+                // and a child's record keeps what a notice gave its parent
+                // (#1795), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    74,
+                    75,
+                    &[],
+                    "migrate_v74_to_v75",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

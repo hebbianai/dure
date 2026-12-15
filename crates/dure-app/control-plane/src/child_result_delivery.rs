@@ -585,6 +585,7 @@ async fn deliver_outcome(
                 earlier_input_id: input_id(operation_id, &parent, &observed.marker),
                 marker: observed.marker,
                 outcome: observed.outcome,
+                agent_id: child.agent_id.clone(),
                 name: child.name.clone(),
                 markdown,
             }),
@@ -1653,7 +1654,7 @@ mod tests {
             ),
             (
                 ChildOutcomeV1::HeldPrompts,
-                "fix-12 has unsent text holding messages",
+                "fix-12 has an unsent draft",
                 "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal",
             ),
             (

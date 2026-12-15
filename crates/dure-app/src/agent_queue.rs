@@ -33,6 +33,10 @@ pub struct AgentCancelQueuedTurnV1 {
     pub schema_version: u16,
     pub interaction_session_id: AgentInteractionSessionIdV1,
     pub client_message_id: AgentClientMessageIdV1,
+    /// For Dure's waiting notice: the revision the person saw. A notice that
+    /// changed since is not withdrawn (`agent_conversation.read.v8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,6 +45,9 @@ pub struct AgentQueuedInputV1 {
     pub client_message_id: AgentClientMessageIdV1,
     pub sequence: i64,
     pub preview: String,
+    /// Dure's notice this input is, in `agent_conversation.read.v8`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<crate::AgentNoticeV1>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

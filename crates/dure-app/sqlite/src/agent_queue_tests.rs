@@ -15,6 +15,7 @@ fn cancel(intent: &AgentStartTurnIntentV1) -> AgentCancelQueuedTurnV1 {
         schema_version: 1,
         interaction_session_id: intent.interaction_session_id.clone(),
         client_message_id: intent.client_message_id.clone(),
+        notice_revision: None,
     }
 }
 

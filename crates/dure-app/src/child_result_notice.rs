@@ -5,11 +5,20 @@
 //! waits in the notice, with the words the notice says about it.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
-    AgentClientMessageIdV1, AgentInteractionSessionIdV1, ChildOutcomeV1, DomainStoreErrorV1,
-    MAX_AGENT_TIMELINE_TEXT_BYTES_V1, OperationIdV1,
+    AgentClientMessageIdV1, AgentIdV1, AgentInteractionSessionIdV1, AgentNoticeKindV1,
+    AgentNoticePartV1, AgentNoticeV1, ChildOutcomeV1, DomainStoreErrorV1,
+    MAX_AGENT_NOTICE_PARTS_V1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1, OperationIdV1,
 };
+
+/// How much of a notice the children's sections may take. One child's
+/// section is about a kilobyte; past this, the rest are only named.
+const SECTIONS_BYTES: usize = 64 * 1024;
+/// How many children the notice's first line names.
+const NAMED_CHILDREN: usize = 32;
+const SECTION_BREAK: &str = "\n---\n\n";
 
 pub const CHILD_RESULT_NOTICE_SCHEMA_VERSION_V1: u16 = 1;
 
@@ -30,6 +39,11 @@ pub struct ChildResultNoticeV1 {
     pub heard_turn: Option<String>,
     /// The outcome that waits in the parent's queued notice.
     pub pending: Option<ChildResultPendingNoticeV1>,
+    /// The last outcome a notice gave the parent, with the notice that did.
+    /// A steered notice the provider dropped when the person stopped its
+    /// turn puts it back to wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_part: Option<ChildResultPendingNoticeV1>,
     pub updated_at_ms: i64,
 }
 
@@ -42,6 +56,9 @@ pub struct ChildResultPendingNoticeV1 {
     pub outcome: ChildOutcomeV1,
     /// The notice that holds it.
     pub input_id: AgentClientMessageIdV1,
+    /// The child Agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentIdV1>,
     /// The child's name, for the notice's first line.
     pub name: String,
     /// What the notice tells the parent about this outcome.
@@ -57,7 +74,34 @@ impl ChildResultNoticeV1 {
         if pending.outcome == ChildOutcomeV1::TurnCompleted {
             self.heard_turn = Some(pending.marker.clone());
         }
-        self.heard = Some(pending.marker);
+        self.heard = Some(pending.marker.clone());
+        self.heard_part = Some(pending);
+    }
+
+    /// The outcome one of these notices gave the parent was dropped before
+    /// the parent read it, so it waits again, unless a newer one waits.
+    /// Returns whether it does.
+    pub fn unhear(&mut self, dropped: &[AgentClientMessageIdV1]) -> bool {
+        let Some(part) = &self.heard_part else {
+            return false;
+        };
+        if self.pending.is_some()
+            || !dropped.contains(&part.input_id)
+            || self.heard.as_ref() != Some(&part.marker)
+        {
+            return false;
+        }
+        self.heard = None;
+        if self.heard_turn.as_ref() == Some(&part.marker) {
+            self.heard_turn = None;
+        }
+        // It is in no notice now: the next one to the parent holds it.
+        self.pending = self.heard_part.take().map(|mut part| {
+            part.input_id = AgentClientMessageIdV1::new(format!("{}-dropped", part.input_id))
+                .unwrap_or(part.input_id);
+            part
+        });
+        true
     }
 
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
@@ -73,10 +117,22 @@ impl ChildResultNoticeV1 {
         if self.updated_at_ms < 0 {
             return invalid("updatedAtMs", "must be nonnegative");
         }
-        let Some(pending) = &self.pending else {
-            return Ok(());
+        for pending in [&self.pending, &self.heard_part].into_iter().flatten() {
+            pending.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl ChildResultPendingNoticeV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        let invalid = |field, reason: &str| {
+            Err(DomainStoreErrorV1::InvalidRecord {
+                field,
+                reason: reason.into(),
+            })
         };
-        let texts = [&pending.marker, &pending.name, &pending.markdown];
+        let texts = [&self.marker, &self.name, &self.markdown];
         if texts
             .iter()
             .any(|text| text.is_empty() || text.contains('\0'))
@@ -86,6 +142,89 @@ impl ChildResultNoticeV1 {
         }
         Ok(())
     }
+}
+
+/// The notice that holds these parts' waiting outcomes, and the words the
+/// parent reads: `None` when none of them waits. Parts are listed by name,
+/// and the same set of outcomes always has the same revision.
+pub fn child_results_notice(parts: &[&ChildResultNoticeV1]) -> Option<(AgentNoticeV1, String)> {
+    let mut waiting: Vec<_> = parts
+        .iter()
+        .filter_map(|part| Some((&part.operation_id, part.pending.as_ref()?)))
+        .collect();
+    if waiting.is_empty() {
+        return None;
+    }
+    waiting.sort_by(|(left_run, left), (right_run, right)| {
+        (&left.name, left_run).cmp(&(&right.name, right_run))
+    });
+    let mut revision = Sha256::new();
+    for (run, pending) in &waiting {
+        for value in [run.as_str(), pending.marker.as_str()] {
+            revision.update((value.len() as u64).to_be_bytes());
+            revision.update(value.as_bytes());
+        }
+    }
+    let revision: String = revision.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let entries: Vec<_> = waiting.iter().map(|(_, pending)| *pending).collect();
+    let notice = AgentNoticeV1 {
+        kind: AgentNoticeKindV1::ChildResults,
+        parts: entries
+            .iter()
+            .take(MAX_AGENT_NOTICE_PARTS_V1)
+            .map(|pending| AgentNoticePartV1 {
+                agent_id: pending.agent_id.clone(),
+                name: pending.name.clone(),
+                outcome: pending.outcome,
+            })
+            .collect(),
+        revision,
+    };
+    Some((notice, notice_text(&entries)))
+}
+
+/// What one notice says. A notice about one child says what that child's own
+/// Message says. A notice about several first names them by what became of
+/// each, then gives each one's section, as many as fit.
+fn notice_text(entries: &[&ChildResultPendingNoticeV1]) -> String {
+    if let [only] = entries {
+        return only.markdown.clone();
+    }
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for entry in entries.iter().take(NAMED_CHILDREN) {
+        let phrase = entry.outcome.phrase();
+        match groups.iter_mut().find(|(group, _)| *group == phrase) {
+            Some((_, names)) => names.push(&entry.name),
+            None => groups.push((phrase, vec![&entry.name])),
+        }
+    }
+    let mut line: Vec<String> = groups
+        .iter()
+        .map(|(phrase, names)| format!("{} {phrase}", names.join(", ")))
+        .collect();
+    if entries.len() > NAMED_CHILDREN {
+        line.push(format!("{} more", entries.len() - NAMED_CHILDREN));
+    }
+    let mut text = format!("{} runs need a look: {}\n", entries.len(), line.join(" · "));
+    let mut left_out = 0;
+    for entry in entries {
+        if text.len() + SECTION_BREAK.len() + entry.markdown.len() > SECTIONS_BYTES {
+            left_out += 1;
+            continue;
+        }
+        text.push_str(SECTION_BREAK);
+        text.push_str(&entry.markdown);
+    }
+    if left_out > 0 {
+        text.push_str(SECTION_BREAK);
+        text.push_str(&format!(
+            "{left_out} more are left out for length. `dure wait --children any` says where each child stands.\n"
+        ));
+    }
+    text
 }
 
 #[cfg(test)]
@@ -100,6 +239,7 @@ mod tests {
             heard: Some("turn_completed:epoch:1".into()),
             heard_turn: Some("turn_completed:epoch:1".into()),
             pending,
+            heard_part: None,
             updated_at_ms: 5,
         }
     }
@@ -109,6 +249,7 @@ mod tests {
             marker: "input_required:epoch:1:attention-2".into(),
             outcome: ChildOutcomeV1::InputRequired,
             input_id: AgentClientMessageIdV1::new("child-results-1").unwrap(),
+            agent_id: Some(AgentIdV1::new("agent-5").unwrap()),
             name: "work-5".into(),
             markdown: markdown.into(),
         }
@@ -158,5 +299,126 @@ mod tests {
         record.hear_pending();
         assert_eq!(record.heard.as_deref(), Some("turn_completed:epoch:2"));
         assert_eq!(record.heard_turn.as_deref(), Some("turn_completed:epoch:2"));
+    }
+
+    #[test]
+    fn an_outcome_a_dropped_notice_gave_waits_again_unless_a_newer_one_waits() {
+        let mut record = notice(Some(pending("Your child Run **work-5** needs input.")));
+        record.hear_pending();
+        let steered = AgentClientMessageIdV1::new("child-results-1").unwrap();
+        let other = AgentClientMessageIdV1::new("child-results-2").unwrap();
+        assert!(!record.unhear(std::slice::from_ref(&other)));
+        assert!(record.unhear(std::slice::from_ref(&steered)));
+        assert_eq!(
+            record
+                .pending
+                .as_ref()
+                .map(|pending| pending.marker.as_str()),
+            Some("input_required:epoch:1:attention-2")
+        );
+        assert_eq!(
+            record.pending.as_ref().unwrap().input_id.as_str(),
+            "child-results-1-dropped"
+        );
+        assert_eq!(record.heard, None);
+        // A turn heard before it stays heard.
+        assert_eq!(record.heard_turn.as_deref(), Some("turn_completed:epoch:1"));
+        assert!(!record.unhear(std::slice::from_ref(&steered)));
+    }
+
+    fn waiting(name: &str, outcome: ChildOutcomeV1) -> ChildResultNoticeV1 {
+        ChildResultNoticeV1 {
+            schema_version: 1,
+            operation_id: OperationIdV1::new(format!("run-{name}")).unwrap(),
+            interaction_session_id: AgentInteractionSessionIdV1::new("conversation-1").unwrap(),
+            heard: None,
+            heard_turn: None,
+            pending: Some(ChildResultPendingNoticeV1 {
+                marker: format!("marker-{name}"),
+                outcome,
+                input_id: AgentClientMessageIdV1::new("child-results-1").unwrap(),
+                agent_id: Some(AgentIdV1::new(format!("agent-{name}")).unwrap()),
+                name: name.into(),
+                markdown: format!("Your child Run **{name}** {}.\n", outcome.phrase()),
+            }),
+            heard_part: None,
+            updated_at_ms: 1,
+        }
+    }
+
+    fn render(parts: &[ChildResultNoticeV1]) -> (AgentNoticeV1, String) {
+        child_results_notice(&parts.iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn a_notice_about_one_child_says_what_its_own_message_says() {
+        let (notice, text) = render(&[waiting("work-5", ChildOutcomeV1::TurnCompleted)]);
+        assert_eq!(text, "Your child Run **work-5** finished a turn.\n");
+        assert_eq!(notice.kind, AgentNoticeKindV1::ChildResults);
+        assert_eq!(
+            notice.parts,
+            [AgentNoticePartV1 {
+                agent_id: Some(AgentIdV1::new("agent-work-5").unwrap()),
+                name: "work-5".into(),
+                outcome: ChildOutcomeV1::TurnCompleted,
+            }]
+        );
+        notice.validate().unwrap();
+        let mut heard = waiting("work-5", ChildOutcomeV1::TurnCompleted);
+        heard.hear_pending();
+        assert!(child_results_notice(&[&heard]).is_none());
+    }
+
+    #[test]
+    fn a_notice_about_several_children_names_them_by_what_became_of_each_first() {
+        let parts = [
+            waiting("work-7", ChildOutcomeV1::InputRequired),
+            waiting("work-5", ChildOutcomeV1::TurnCompleted),
+            waiting("work-6", ChildOutcomeV1::TurnCompleted),
+        ];
+        let (notice, text) = render(&parts);
+        assert_eq!(
+            text,
+            "3 runs need a look: work-5, work-6 finished a turn · work-7 needs input\n\
+             \n---\n\nYour child Run **work-5** finished a turn.\n\
+             \n---\n\nYour child Run **work-6** finished a turn.\n\
+             \n---\n\nYour child Run **work-7** needs input.\n"
+        );
+        assert_eq!(
+            notice
+                .parts
+                .iter()
+                .map(|part| part.name.as_str())
+                .collect::<Vec<_>>(),
+            ["work-5", "work-6", "work-7"]
+        );
+        // The same outcomes have the same revision; another outcome does not.
+        let (again, _) = render(&[parts[2].clone(), parts[0].clone(), parts[1].clone()]);
+        assert_eq!(again.revision, notice.revision);
+        let mut changed = parts.clone();
+        changed[0].pending.as_mut().unwrap().marker = "marker-work-7-later".into();
+        assert_ne!(render(&changed).0.revision, notice.revision);
+    }
+
+    #[test]
+    fn a_long_notice_names_every_child_and_leaves_sections_out_past_its_budget() {
+        let parts: Vec<_> = (0..40)
+            .map(|index| {
+                let mut part = waiting(&format!("work-{index:02}"), ChildOutcomeV1::TurnCompleted);
+                part.pending.as_mut().unwrap().markdown = format!("{}\n", "x".repeat(4 * 1024));
+                part
+            })
+            .collect();
+        let (_, text) = render(&parts);
+        let first = text.lines().next().unwrap();
+        assert!(first.starts_with("40 runs need a look: work-00, work-01"));
+        assert!(first.ends_with("work-31 finished a turn · 8 more"));
+        assert!(text.len() <= SECTIONS_BYTES + 512);
+        let shown = text.matches(SECTION_BREAK).count() - 1;
+        assert!(shown > 10 && shown < 40, "{shown}");
+        assert!(text.ends_with(&format!(
+            "{} more are left out for length. `dure wait --children any` says where each child stands.\n",
+            40 - shown
+        )));
     }
 }

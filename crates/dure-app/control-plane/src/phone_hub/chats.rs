@@ -154,6 +154,8 @@ impl ChatBackend for BackendChats {
         let work = Box::pin(async move {
             backend
                 .agent_conversations
+                // The phone reads notices as the person's messages until
+                // its rows read them typed (#2012).
                 .dispatch(&operation, &body)
                 .await
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
