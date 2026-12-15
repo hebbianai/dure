@@ -690,8 +690,9 @@ to this repository. From a fork, ask for them in a comment on the pull request.
   request.** A new advisory hit a dependency of `main`. Maintainers fix it there;
   push again once `main` passes.
 - **The merge queue gave the pull request back.** The queue checks your change
-  on top of the latest `main`. A maintainer comments with what failed; fix it, or
-  merge `main` into your branch for a conflict, and they queue it again.
+  on top of the latest `main`. When those checks fail, a comment on the pull
+  request names the failed jobs and links the run. Fix what failed, or merge
+  `main` into your branch for a conflict, and a maintainer queues it again.
 
 Maintainers follow [the steps for pull requests from
 forks](docs/maintainers/fork-pull-requests.md).
