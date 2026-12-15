@@ -1,6 +1,11 @@
 import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { promptLine } from "@/lib/agents/promptLine";
 import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
+import {
+	remoteAgentName,
+	remoteQuote,
+	remoteSenderName,
+} from "@/lib/interactions/remoteSender";
 import { t } from "@/lib/i18n";
 import type {
 	InboxWakeMessageV1,
@@ -50,15 +55,18 @@ function opening(text: string): { line: string; rest: string } {
 	return { line: "", rest: text };
 }
 
-/** Who sent a message: this app's name for the Agent the backend recorded,
- * else the name `dure send` put ahead of the message when it was sent (an
- * Agent since removed, or a message from before senders were recorded), else
- * the label the sender chose. None of them is an authenticated identity. */
+/** Who sent a message: an agent on another backend, as this computer's link
+ * there read it, unquoted since no sender claimed it; else this app's name
+ * for the Agent the backend recorded, else the name `dure send` put ahead of
+ * the message when it was sent (an Agent since removed, or a message from
+ * before senders were recorded), else the label the sender chose. None of
+ * them is an authenticated identity. */
 function senderName(
-	{ agentId, label }: InboxWakeMessageV1,
+	{ agentId, label, remote }: InboxWakeMessageV1,
 	header: ReturnType<typeof splitDureSendHeader>,
 	agentName: (agentId: string) => string | undefined,
 ): string | undefined {
+	if (remote) return remoteSenderName(remote);
 	const name =
 		(agentId === undefined ? undefined : agentName(agentId)) ??
 		header?.agentName;
@@ -72,20 +80,50 @@ function senderName(
 
 /** `dure send` titles a message with only its header, so such a message is
  * titled by its own first line. A body that opens with its title shows from
- * the next line, so the title never reads twice. */
+ * the next line, so the title never reads twice. A message from an agent on
+ * another backend shows what that agent wrote, titled by its first line,
+ * never the frame a backend here wrote around it for the agent, which names
+ * the sender, and a relaying computer, by ID. */
 function presentInboxMessage(
 	message: InboxWakeMessageV1,
 	agentName: (agentId: string) => string | undefined,
 ): InboxMessagePresentation {
 	const header = splitDureSendHeader(message.title);
 	const sender = senderName(message, header, agentName);
-	const body = opening(message.text);
-	const title = (header ? header.body : message.title).trim() || body.line;
+	const shown = message.framed
+		? framedShown(message)
+		: {
+				title: (header ? header.body : message.title).trim(),
+				text: message.text,
+			};
+	const body = opening(shown.text);
+	const title = shown.title || body.line;
 	return {
 		key: message.interactionId,
 		...(sender ? { sender } : {}),
 		title: title || t("agents.chat.inbox.message"),
-		text: body.line && body.line === title ? body.rest : message.text,
+		text: body.line && body.line === title ? body.rest : shown.text,
+	};
+}
+
+/** A message a link framed around another machine's text: what was
+ * written, when the message ends with it, as a remote agent's message and a
+ * relayed one do. Otherwise a child Run's result, titled as this computer's
+ * backend titled it, in its own words, with the child named as the app
+ * names it, and opening onto the start of its answer. */
+function framedShown(message: InboxWakeMessageV1): {
+	title: string;
+	text: string;
+} {
+	const quote = remoteQuote(message.text);
+	if (quote?.ends) return { title: "", text: quote.text };
+	const { remote } = message;
+	return {
+		title: (remote
+			? message.title.split(remote.agentId).join(remoteAgentName(remote))
+			: message.title
+		).trim(),
+		text: quote?.text ?? "",
 	};
 }
 

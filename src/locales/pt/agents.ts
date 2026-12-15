@@ -306,6 +306,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.inbox.message": "Mensagem recebida",
 	"agents.chat.inbox.digest": "Entrada · {n} mensagens",
 	"agents.chat.inbox.from": "de {sender}",
+	"agents.chat.inbox.remoteSender": "{agent} em {backend}",
 	"agents.chat.inbox.more.one": "mais 1 mensagem não lida",
 	"agents.chat.inbox.more.other": "mais {n} mensagens não lidas",
 	"agents.chat.notice.turn_completed.one": "{names} terminou um turno",

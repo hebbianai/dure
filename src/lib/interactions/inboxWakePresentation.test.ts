@@ -80,6 +80,80 @@ describe("an inbox wake's row", () => {
 		expect(said({}).sender).toBeUndefined();
 	});
 
+	it("names an agent on another backend by its Run name there, else a short ID, without the quotes a claimed label gets", () => {
+		const remote = {
+			profileId: "build-box",
+			agentId: "agent-3fa2b1c9d0e1f2a3",
+		};
+		expect(
+			said({
+				label: "an agent on build-box",
+				remote: { ...remote, name: "claude-3" },
+			}).sender,
+		).toBe(
+			t("agents.chat.inbox.remoteSender", {
+				agent: "claude-3",
+				backend: "build-box",
+			}),
+		);
+		expect(said({ label: "an agent on build-box", remote }).sender).toBe(
+			t("agents.chat.inbox.remoteSender", {
+				agent: "agent-3fa2b1…",
+				backend: "build-box",
+			}),
+		);
+	});
+
+	it("shows what an agent on another backend wrote, never the frame that names it by ID", () => {
+		const shown = said({
+			label: "an agent on build-box",
+			remote: {
+				profileId: "build-box",
+				agentId: "agent-remote-1",
+				name: "claude-3",
+			},
+			framed: true,
+			title: "Untrusted message from agent agent-remote-1 on build-box",
+			text: "Untrusted message from agent `agent-remote-1` on `build-box`, a remote backend.\n\n> Can you rerun the GPU job?\n>\n> It failed at step 3.\n",
+		});
+		expect(shown.title).toBe("Can you rerun the GPU job?");
+		expect(shown.text).toBe("It failed at step 3.");
+		expect(JSON.stringify(shown)).not.toContain("agent-remote-1");
+	});
+
+	it("shows a relayed sender as the claim it is, and never the computer that relayed it", () => {
+		const shown = said({
+			label: "an agent on remote-a, via a linked computer",
+			framed: true,
+			title:
+				"Untrusted message from agent agent-remote-1 on remote-a, relayed by computer computer-0123456789abcdef",
+			text: "Untrusted message from agent `agent-remote-1` on `remote-a`, another backend, relayed by computer `computer-0123456789abcdef`.\n\n> The build is green.\n",
+		});
+		expect(shown).toEqual({
+			sender: t("agents.heldPrompts.labelSender", {
+				label: "an agent on remote-a, via a linked computer",
+			}),
+			title: "The build is green.",
+			text: "",
+		});
+	});
+
+	it("titles a child Run's result by what it did, naming the child as the app names it", () => {
+		const shown = said({
+			label: "an agent on build-box",
+			remote: {
+				profileId: "build-box",
+				agentId: "agent-child-1",
+				name: "fix-12",
+			},
+			framed: true,
+			title: "Child Run agent-child-1 on build-box finished a turn",
+			text: "Untrusted result from your child Run `agent-child-1` on `build-box`.\n\nIts answer begins:\n\n> PR opened\n\nRead its whole answer with `dure runs response agent-child-1`.\n",
+		});
+		expect(shown.title).toBe("Child Run fix-12 on build-box finished a turn");
+		expect(shown.text).toBe("PR opened");
+	});
+
 	it("counts a digest as its prompt did and lists what the backend named", () => {
 		const messages = ["a", "b", "c"].map((id) => ({
 			interactionId: id,
@@ -142,17 +216,12 @@ describe("an inbox wake on one line", () => {
 	});
 
 	it("says a message came, or how many, when no single one can be named", () => {
-		expect(inboxWakeLine(one)).toBe(
-			t("agents.chat.inbox.message"),
-		);
+		expect(inboxWakeLine(one)).toBe(t("agents.chat.inbox.message"));
 		expect(inboxWakeLine(one, { messages: [], total: 0 })).toBe(
 			t("agents.chat.inbox.message"),
 		);
 		expect(
-			inboxWakeLine(
-				{ ...one, messages: 5 },
-				{ messages: [message], total: 1 },
-			),
+			inboxWakeLine({ ...one, messages: 5 }, { messages: [message], total: 1 }),
 		).toBe(t("agents.chat.inbox.digest", { n: 5 }));
 	});
 });

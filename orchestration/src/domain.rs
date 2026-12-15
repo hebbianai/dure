@@ -22,6 +22,12 @@ pub const MAX_SELECT_OPTIONS: usize = 64;
 pub const MAX_SENDER_LABEL_BYTES: usize = 256;
 /// A replace key is at most 64 characters of up to four bytes each.
 pub const MAX_REPLACE_KEY_BYTES: usize = 256;
+/// A remote sender's backend profile: a profile ID's bound.
+pub const MAX_REMOTE_PROFILE_BYTES: usize = 64;
+/// A remote sender's Agent ID: a durable ID's bound.
+pub const MAX_REMOTE_AGENT_ID_BYTES: usize = 160;
+/// A remote sender's Run name: an agent name's bound.
+pub const MAX_REMOTE_AGENT_NAME_BYTES: usize = 64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidationError {
@@ -678,7 +684,9 @@ pub enum DecisionState {
 /// authenticated identity: a process can report any Session. `replace_key`
 /// names a stream of the sender's Messages, such as a status it keeps
 /// updating, in which only the newest unread one matters
-/// (`InteractionRecord::supersedes`).
+/// (`InteractionRecord::supersedes`). `remote` is an agent on another
+/// backend, as the service's link to that backend read it (#1799); never a
+/// value a request names, and never beside `agent`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InteractionSender {
@@ -688,15 +696,40 @@ pub struct InteractionSender {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteSender>,
 }
 
 impl InteractionSender {
+    /// An agent on another backend, as a link read it, with the label a
+    /// client that doesn't read `remote` shows, which also groups its
+    /// Messages ([`SenderSelector`]).
+    #[must_use]
+    pub fn remote(remote: RemoteSender) -> Self {
+        Self {
+            agent: None,
+            label: Some(remote.label()),
+            replace_key: None,
+            remote: Some(remote),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.agent.is_none() && self.label.is_none() && self.replace_key.is_none() {
+        if self.agent.is_none()
+            && self.label.is_none()
+            && self.replace_key.is_none()
+            && self.remote.is_none()
+        {
             return Err(invalid("sender", "empty"));
         }
         if let Some(agent) = &self.agent {
             agent.validate()?;
+        }
+        if let Some(remote) = &self.remote {
+            if self.agent.is_some() {
+                return Err(invalid("sender.remote", "beside_agent"));
+            }
+            remote.validate()?;
         }
         if let Some(label) = &self.label {
             validate_plain_text("sender.label", label, MAX_SENDER_LABEL_BYTES, false)?;
@@ -715,6 +748,76 @@ impl InteractionSender {
             return Err(invalid("sender.replaceKey", "unsupported"));
         }
         Ok(())
+    }
+}
+
+/// An agent on another backend that a Message is from, as the backend that
+/// delivered it read it over its own link there (#1799). Its profile, ID and
+/// name are text from another machine: bounded and checked when recorded,
+/// and never resolved against this backend's own agents. It names no
+/// authenticated identity either. A Message relayed here by a computer has
+/// none: this backend can't tell that computer from any process of its own
+/// user, so a relayed sender is a label, a claim.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteSender {
+    /// This backend's profile of the backend it came from.
+    pub profile_id: String,
+    pub agent_id: String,
+    /// The agent's Run name there, when that backend gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl RemoteSender {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        let profile = self.profile_id.as_bytes();
+        if profile.is_empty()
+            || profile.len() > MAX_REMOTE_PROFILE_BYTES
+            || !(profile[0].is_ascii_lowercase() || profile[0].is_ascii_digit())
+            || !profile[profile.len() - 1].is_ascii_alphanumeric()
+            || !profile.iter().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'_' | b'-')
+            })
+        {
+            return Err(invalid("sender.remote.profileId", "invalid"));
+        }
+        let agent = self.agent_id.as_bytes();
+        if agent.is_empty()
+            || agent.len() > MAX_REMOTE_AGENT_ID_BYTES
+            || !agent[0].is_ascii_alphanumeric()
+            || !agent.iter().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-')
+            })
+        {
+            return Err(invalid("sender.remote.agentId", "invalid"));
+        }
+        if let Some(name) = &self.name {
+            let name = name.as_bytes();
+            if name.is_empty()
+                || name.len() > MAX_REMOTE_AGENT_NAME_BYTES
+                || !name[0].is_ascii_alphanumeric()
+                || !name.iter().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/')
+                })
+            {
+                return Err(invalid("sender.remote.name", "invalid"));
+            }
+        }
+        Ok(())
+    }
+
+    /// What a client that doesn't read `remote` shows, which also groups its
+    /// Messages: an agent on its backend, by this backend's own profile ID.
+    /// Nothing the other machine chose: an inbox's wake writes its senders'
+    /// labels to the agent's terminal, so the agent's ID and name stay in
+    /// `remote`, for a client to show. Every agent of one backend groups
+    /// together.
+    #[must_use]
+    pub fn label(&self) -> String {
+        format!("an agent on {}", self.profile_id)
     }
 }
 

@@ -41,6 +41,40 @@ describe("an inbox wake's receipt", () => {
 		);
 	});
 
+	it("reads an agent on another backend beside the label, and shows by the label one it can't read", () => {
+		const remote = {
+			profileId: "build-box",
+			agentId: "agent-remote-1",
+			name: "claude-3",
+		};
+		const from = (sent: unknown) =>
+			inboxWakeReceipt(
+				{
+					...receipt,
+					messages: [
+						{
+							...message,
+							agentId: undefined,
+							label: "an agent on build-box",
+							remote: sent,
+							framed: true,
+						},
+					],
+				},
+				receipt.reference,
+			)?.messages[0];
+		expect(from(remote)).toMatchObject({ remote, framed: true });
+		for (const unreadable of [
+			{ ...remote, agentId: "" },
+			{ ...remote, name: 3 },
+			{ ...remote, profileId: "p".repeat(161) },
+		]) {
+			const shown = from(unreadable);
+			expect(shown?.label).toBe("an agent on build-box");
+			expect(shown?.remote).toBeUndefined();
+		}
+	});
+
 	it("is refused when it is malformed or answers another wake", () => {
 		expect(inboxWakeReceipt(receipt, "02cd4ff143f1")?.total).toBe(2);
 		expect(inboxWakeReceipt(receipt, "ffffffffffff")).toBeUndefined();

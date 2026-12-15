@@ -19,6 +19,9 @@ mod message_replacements;
 #[path = "interaction_vertical_slice/inbox_digest.rs"]
 mod inbox_digest;
 
+#[path = "interaction_vertical_slice/remote_senders.rs"]
+mod remote_senders;
+
 #[path = "interaction_vertical_slice/inbox_selection.rs"]
 mod inbox_selection;
 

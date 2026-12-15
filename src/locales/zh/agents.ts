@@ -307,6 +307,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.inbox.message": "收件箱消息",
 	"agents.chat.inbox.digest": "收件箱 · {n} 条消息",
 	"agents.chat.inbox.from": "来自 {sender}",
+	"agents.chat.inbox.remoteSender": "{backend} 上的 {agent}",
 	"agents.chat.inbox.more.one": "另有 1 条未读消息",
 	"agents.chat.inbox.more.other": "另有 {n} 条未读消息",
 	"agents.chat.notice.turn_completed.one": "{names}：已完成一个回合",

@@ -307,6 +307,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.inbox.message": "受信トレイのメッセージ",
 	"agents.chat.inbox.digest": "受信トレイ · メッセージ {n} 件",
 	"agents.chat.inbox.from": "{sender} から",
+	"agents.chat.inbox.remoteSender": "{backend} の {agent}",
 	"agents.chat.inbox.more.one": "未読メッセージがほかに 1 件",
 	"agents.chat.inbox.more.other": "未読メッセージがほかに {n} 件",
 	"agents.chat.notice.turn_completed.one": "{names}: ターン完了",
