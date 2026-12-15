@@ -926,8 +926,8 @@ describe("an SSH Host with a Dure backend", () => {
 		expect(mocks.beginManagedRuntimeEnsure).not.toHaveBeenCalled();
 	});
 
-	it("says when a terminal agent there starts without the Code Mode this app has on", async () => {
-		const line = t("agents.hostBackend.codeModeUnused", { host: host.name });
+	it("says when this app's Code Mode setting doesn't reach a terminal agent started there", async () => {
+		const line = t("agents.hostBackend.codeModeSettingNotApplied", { host: host.name });
 		const previous = useStore.getState();
 		const choose = (defaultAgentPane: "chat" | "terminal", features: string[]) =>
 			act(() => {

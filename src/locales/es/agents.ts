@@ -164,8 +164,10 @@ export const agents: Record<string, string> = {
 	"agents.chat.allowForTurn": "Permitir durante este turno",
 	"agents.chat.answerPlaceholder": "Escribe una respuesta",
 	"agents.chat.attachmentRemove": "Quitar adjunto",
-	"agents.chat.attachmentRemoteUnavailable":
-		"Los adjuntos aún no están disponibles en sesiones de Chat remotas.",
+	"agents.chat.attachmentUnavailable": "No se pueden adjuntar archivos en esta conversación.",
+	"agents.chat.attachmentUploading": "Subiendo a {host}…",
+	"agents.chat.attachmentUploadFailed":
+		"No se pudieron subir los archivos a {host}. Vuelve a enviar para reintentarlo.",
 	"agents.chat.effortLabel": "Esfuerzo de razonamiento",
 	"agents.chat.modelLabel": "Modelo",
 	"agents.launch.quotaLimit": "{account} alcanzó su límite de {group}",
@@ -393,7 +395,8 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.unreachable": "No se puede conectar con el backend de Dure en {host}. Ajustes → Backends muestra su estado.",
 	"agents.hostBackend.replaced": "Ahora se ejecuta otro backend en {host}. Vuelve a fijarlo en Ajustes → Backends e inténtalo de nuevo.",
 	"agents.hostBackend.outdated": "El backend de Dure en {host} es demasiado antiguo para iniciar este agente. Actualízalo en Ajustes → Backends e inténtalo de nuevo.",
-	"agents.hostBackend.codeModeUnused": "Code Mode todavía no se usa en los agentes iniciados a través del backend de {host}.",
+	"agents.hostBackend.codeModeSettingNotApplied":
+		"La configuración de Code Mode de esta app todavía no se aplica a los agentes iniciados a través del backend de {host}.",
 	"agents.remote.cliNotFound": "{provider} no está instalado en {host}, o {command} no está en su PATH.",
 	"agents.add.submit": "Añadir agente",
 	"agents.add.title": "Agregar agente",

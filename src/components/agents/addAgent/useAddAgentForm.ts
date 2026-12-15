@@ -108,12 +108,13 @@ export function useAddAgentForm(
   // a backend runs it and its provider has Chat.
   const hostRunsBackend = useHostRunsBackend(hostId);
   const opensAsChat = hostRunsBackend && supportsStructuredChat(provider);
-  // An SSH Host's backend can't be asked for the Code Mode this app has on:
-  // a Run has no field for it (#2263).
+  // An SSH Host's backend can't be sent the Code Mode setting this app has
+  // on: a Run has no field for it (#2263). It applies its own settings, so
+  // its agent may use Code Mode or not.
   const codeModeOn = useStore((state) =>
     providerLaunchFeaturesTurnedOn(provider, state).includes("experimental_code_mode"),
   );
-  const hostLacksCodeMode = hostId !== null && hostRunsBackend && codeModeOn;
+  const codeModeSettingNotSent = hostId !== null && hostRunsBackend && codeModeOn;
   const [runSetup, setRunSetup] = useState(!opensAsChat);
   const [ghState, setGhState] = useState<GhAuthState | null>(null);
   const [ghItems, setGhItems] = useState<GhWorkItem[]>([]);
@@ -285,7 +286,7 @@ export function useAddAgentForm(
     setWorktreeRoot,
     permission,
     setPermission: choosePermission,
-    hostLacksCodeMode,
+    codeModeSettingNotSent,
     runSetup,
     setRunSetup,
     setupCommand,

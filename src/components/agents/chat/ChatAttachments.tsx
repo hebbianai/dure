@@ -1,5 +1,6 @@
 import { File, ImageIcon, X } from "lucide-react";
 import { IconButton } from "@/components/ui/icon-button";
+import { TextShimmer } from "@/components/ui/text-shimmer";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import type { PresentedMessageFile } from "@/lib/agents/chat/messageImages";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
@@ -61,17 +62,21 @@ export function AttachmentChip({
 }
 
 /** The files a chat draft carries, as one row inside the composer box, each
- * by name with a way to take it out. Why the last file could not be added
- * stands above them as one quiet line, until the draft changes. Nothing
- * while there is neither. */
+ * by name with a way to take it out while it can be. Why the last file could
+ * not be added stands above them as one quiet line, until the draft changes;
+ * what is happening to them, such as an upload, moves at the end of the row.
+ * Nothing while there is neither. */
 export function ChatComposerAttachments<T extends Pick<DroppedFilePayload, "fileName">>({
 	attachments,
 	error,
+	status,
 	onRemove,
 }: {
 	attachments: readonly T[];
 	error?: string;
-	onRemove(index: number): void;
+	status?: string;
+	/** Absent while the files can't be taken out, such as during their send. */
+	onRemove?(index: number): void;
 }) {
 	if (attachments.length === 0 && !error) return null;
 	return (
@@ -94,9 +99,17 @@ export function ChatComposerAttachments<T extends Pick<DroppedFilePayload, "file
 						<AttachmentChip
 							key={`${index}:${file.fileName}`}
 							fileName={file.fileName}
-							onRemove={() => onRemove(index)}
+							onRemove={onRemove && (() => onRemove(index))}
 						/>
 					))}
+					{status && (
+						<TextShimmer
+							role="status"
+							className="min-w-0 break-words pl-0.5 text-[0.85em] text-muted-foreground"
+						>
+							{status}
+						</TextShimmer>
+					)}
 				</div>
 			)}
 		</div>

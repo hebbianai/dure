@@ -5,6 +5,7 @@ import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredA
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useSharedConversationAccountsState } from "@/components/agents/chat/useSharedConversationAccountsState";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { CHAT_ATTACHMENTS_UNAVAILABLE } from "@/lib/agents/chat/chatAttachmentTarget";
 import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgentConversation";
 import { switchSharedConversationAccount } from "@/lib/agents/chat/sharedConversationAccounts";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
@@ -155,7 +156,7 @@ function SharedConversationContent({
 			<div className="min-h-0 flex-1">
 				<StructuredAgentChatSurface
 					session={session}
-					attachmentsEnabled={false}
+					attachmentTarget={CHAT_ATTACHMENTS_UNAVAILABLE}
 					disabled={busy}
 					recovery={
 						supported

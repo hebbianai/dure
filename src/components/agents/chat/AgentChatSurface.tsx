@@ -8,6 +8,7 @@ import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnF
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 
 /** A Chat Agent's conversation with its team line, goal and composer below
@@ -19,7 +20,7 @@ export function AgentChatSurface({
 	typography,
 	launchSelection,
 	catalogSource,
-	attachmentsEnabled,
+	attachmentTarget,
 	renderPending,
 	onReady,
 	recovery,
@@ -32,7 +33,7 @@ export function AgentChatSurface({
 	 * runtime independently. */
 	launchSelection?: AgentRuntimeLaunchSelectionView;
 	catalogSource?: ProviderCatalogSource;
-	attachmentsEnabled?: boolean;
+	attachmentTarget?: ChatAttachmentTarget;
 	/** Base font size (px), unitless line-height, and pane background; the
 	 * whole transcript and composer scale via em-relative type and
 	 * inheritance, and the surface shares the terminal palette's background
@@ -70,7 +71,7 @@ export function AgentChatSurface({
 				disabled={disabled}
 				launch={launchSelection}
 				catalogSource={catalogSource}
-				attachmentsEnabled={attachmentsEnabled}
+				attachmentTarget={attachmentTarget}
 				shimmer={switching}
 				onNewConversation={onNewConversation}
 			/>

@@ -27,7 +27,17 @@ import { usePaneInputFocus } from "@/components/workspace/usePaneInputFocus";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
-import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
+import {
+	type ActionErrorPresentation,
+	presentActionError,
+} from "@/lib/agents/chat/actionErrorPresentation";
+import {
+	CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
+	type ChatAttachmentTarget,
+	presentChatAttachmentFailure,
+	sameChatAttachmentTarget,
+	saveChatAttachmentFiles,
+} from "@/lib/agents/chat/chatAttachmentTarget";
 import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
@@ -49,7 +59,6 @@ import {
 } from "@/lib/agents/chat/slashCommands";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
-import { saveChatAttachments } from "@/lib/ipc";
 import { track } from "@/lib/ipc/telemetry";
 import type { Provider } from "@/types";
 
@@ -80,7 +89,9 @@ function submissionAuthority(session: AgentChatSessionView): string | null {
  * pickers on the left, send/interrupt on the right. Edits the shared IDE draft.
  * Only a surface that owns the Agent's launch selection passes `launch`; one
  * without it (the large window, the Work view) offers no pickers and no
- * `/model`, since nothing there could apply a choice. */
+ * `/model`, since nothing there could apply a choice. Attached files are
+ * saved at `attachmentTarget`, where the Agent runs, before the message that
+ * references them is sent. */
 export function ChatComposer({
 	session,
 	paneApi,
@@ -88,7 +99,7 @@ export function ChatComposer({
 	launch,
 	catalogSource,
 	shimmer = false,
-	attachmentsEnabled = true,
+	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	onNewConversation,
 }: {
 	session: AgentChatSessionView;
@@ -97,7 +108,7 @@ export function ChatComposer({
 	launch?: AgentRuntimeLaunchSelectionView;
 	catalogSource?: ProviderCatalogSource;
 	shimmer?: boolean;
-	attachmentsEnabled?: boolean;
+	attachmentTarget?: ChatAttachmentTarget;
 	/** The pane's existing "new conversation" control; `/clear` runs it. */
 	onNewConversation?: () => void;
 }) {
@@ -112,7 +123,8 @@ export function ChatComposer({
 		setAttachments,
 	} = chatDraft;
 	const draft = composed.text;
-	const [attachmentError, setAttachmentError] = useState<string | null>(null);
+	const [attachmentError, setAttachmentError] =
+		useState<ActionErrorPresentation | null>(null);
 	const rows = session.page?.rows;
 	const historyFacts = useMemo(() => {
 		const page = rows ? { rows } : undefined;
@@ -143,12 +155,12 @@ export function ChatComposer({
 	const authority = submissionAuthority(session);
 	const sessionRef = useRef<AgentChatSessionView | null>(session);
 	const authorityRef = useRef<string | null>(authority);
-	const attachmentsEnabledRef = useRef(attachmentsEnabled);
+	const attachmentTargetRef = useRef(attachmentTarget);
 	const blockedRef = useRef(false);
 	const submissionRef = useRef<{ authority: string } | null>(null);
 	sessionRef.current = session;
 	authorityRef.current = authority;
-	attachmentsEnabledRef.current = attachmentsEnabled;
+	attachmentTargetRef.current = attachmentTarget;
 	const provider = binding ? knownProvider(binding.providerId) : null;
 	const launchControlsPresentation = useAgentLaunchControlsPresentation(
 		launch,
@@ -205,10 +217,10 @@ export function ChatComposer({
 		attachments: composed.attachments,
 		setAttachments,
 		scope: disabled || replacementInFlight || draftMoving || !authority ? null : `${authority}:${draftEpoch}`,
-		unavailable: attachmentsEnabled ? undefined : t("agents.chat.attachmentRemoteUnavailable"),
+		unavailable: attachmentTarget.kind === "unavailable" ? t("agents.chat.attachmentUnavailable") : undefined,
 		imageName: (ext, index) => `pasted-${session.page?.finalCursor.sequence ?? 0}-${index + 1}.${ext}`,
 		onText: (text) => setDraft((current) => current + text),
-		onError: setAttachmentError,
+		onError: (message) => setAttachmentError({ message }),
 		onAttach: () => setAttachmentError(null),
 		onReadyToSubmit: () => { void submit(); },
 	});
@@ -216,7 +228,6 @@ export function ChatComposer({
 		() => () => {
 			sessionRef.current = null;
 			authorityRef.current = null;
-			attachmentsEnabledRef.current = false;
 			submissionRef.current = null;
 		},
 		[],
@@ -288,27 +299,44 @@ export function ChatComposer({
 		// in the draft while the provider has exited.
 		if (providerExit) return;
 		setCommandNotice(null);
-		if (!attachmentsEnabled && attachments.length > 0) {
-			setAttachmentError(t("agents.chat.attachmentRemoteUnavailable"));
+		const target = attachmentTarget;
+		if (target.kind === "unavailable" && attachments.length > 0) {
+			setAttachmentError({ message: t("agents.chat.attachmentUnavailable") });
 			return;
 		}
 		if (!authority || submissionRef.current?.authority === authority) return;
 		const submission = { authority };
 		submissionRef.current = submission;
 		setSubmittingAuthority(authority);
-		// Attachments persist to disk first — the delivered text references
-		// them by absolute path, the same contract quick dispatch uses.
+		// Attachments are saved where the Agent runs first — the delivered text
+		// references them by absolute path, the same contract quick dispatch
+		// uses. Files saved for a place the Agent no longer runs are never sent.
 		let input = resolution.kind === "command" ? text.trim() : text;
 		try {
-			if (attachments.length > 0) {
+			if (attachments.length > 0 && target.kind !== "unavailable") {
 				if (!binding) return;
-				const paths = await saveChatAttachments(
-					binding.interactionSessionId,
-					attachments,
-				);
-				if (!attachmentsEnabledRef.current) {
+				let paths: string[];
+				try {
+					paths = await saveChatAttachmentFiles(
+						target,
+						binding.interactionSessionId,
+						attachments,
+					);
+				} catch (cause) {
 					if (authorityRef.current === authority) {
-						setAttachmentError(t("agents.chat.attachmentRemoteUnavailable"));
+						setAttachmentError(presentChatAttachmentFailure(target, cause));
+					}
+					return;
+				}
+				const current = attachmentTargetRef.current;
+				if (!sameChatAttachmentTarget(current, target)) {
+					if (
+						authorityRef.current === authority &&
+						current.kind === "unavailable"
+					) {
+						setAttachmentError({
+							message: t("agents.chat.attachmentUnavailable"),
+						});
 					}
 					return;
 				}
@@ -335,9 +363,9 @@ export function ChatComposer({
 			try {
 				await activeSession.send(input, (returned, cause) => {
 					if (authorityRef.current !== authority) return;
-					setAttachmentError(
-						cause instanceof Error ? cause.message : String(cause),
-					);
+					setAttachmentError({
+						message: cause instanceof Error ? cause.message : String(cause),
+					});
 					setDraft((current) => (current ? current : returned));
 				});
 				if (binding) track("message_sent", { provider: binding.providerId });
@@ -347,9 +375,9 @@ export function ChatComposer({
 			}
 		} catch (cause) {
 			if (authorityRef.current === authority) {
-				setAttachmentError(
-					cause instanceof Error ? cause.message : String(cause),
-				);
+				setAttachmentError({
+					message: cause instanceof Error ? cause.message : String(cause),
+				});
 			}
 		} finally {
 			if (submissionRef.current === submission) {
@@ -437,7 +465,7 @@ export function ChatComposer({
 					)}
 					{attachmentError && (
 						<ChatAlert className="mb-2 items-center">
-							<span className="min-w-0 flex-1">{attachmentError}</span>
+							<ActionErrorText presentation={attachmentError} />
 						</ChatAlert>
 					)}
 					{commandNotice && (
@@ -606,7 +634,16 @@ export function ChatComposer({
 					)}
 					<ChatComposerAttachments
 						attachments={attachments}
-						onRemove={removeAttachment}
+						// A send keeps its files in the draft until they are saved
+						// where the Agent runs; then the message takes them.
+						status={
+							submissionInFlight && attachmentTarget.kind === "host"
+								? t("agents.chat.attachmentUploading", {
+										host: attachmentTarget.hostName,
+									})
+								: undefined
+						}
+						onRemove={submissionInFlight ? undefined : removeAttachment}
 					/>
 				</>
 			}

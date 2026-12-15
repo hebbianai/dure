@@ -6,6 +6,7 @@ import { useChatContentTypography } from "@/components/agents/chat/useChatConten
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 
 /** A Chat Agent's conversation and composer. Presentation only: the pane, its
  * large window and a shared conversation all render it, so runtime side
@@ -14,7 +15,7 @@ export function StructuredAgentChatSurface({
 	session,
 	paneApi,
 	disabled,
-	attachmentsEnabled,
+	attachmentTarget,
 	launchSelection,
 	catalogSource,
 	onReady,
@@ -24,7 +25,7 @@ export function StructuredAgentChatSurface({
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
 	disabled?: boolean;
-	attachmentsEnabled?: boolean;
+	attachmentTarget?: ChatAttachmentTarget;
 	launchSelection?: AgentRuntimeLaunchSelectionView;
 	catalogSource?: ProviderCatalogSource;
 	onReady?: () => void;
@@ -37,7 +38,7 @@ export function StructuredAgentChatSurface({
 			session={session}
 			paneApi={paneApi}
 			disabled={disabled}
-			attachmentsEnabled={attachmentsEnabled}
+			attachmentTarget={attachmentTarget}
 			typography={typography}
 			launchSelection={launchSelection}
 			catalogSource={catalogSource}

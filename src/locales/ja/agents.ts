@@ -165,8 +165,10 @@ export const agents: Record<string, string> = {
 	"agents.chat.allowForTurn": "このターン中は許可",
 	"agents.chat.answerPlaceholder": "回答を入力",
 	"agents.chat.attachmentRemove": "添付を削除",
-	"agents.chat.attachmentRemoteUnavailable":
-		"リモートの Chat セッションでは、添付ファイルはまだ利用できません。",
+	"agents.chat.attachmentUnavailable": "この会話ではファイルを添付できません。",
+	"agents.chat.attachmentUploading": "{host} にアップロード中…",
+	"agents.chat.attachmentUploadFailed":
+		"{host} にファイルをアップロードできませんでした。もう一度送信すると再試行します。",
 	"agents.chat.effortLabel": "推論の強さ",
 	"agents.chat.modelLabel": "モデル",
 	"agents.launch.quotaLimit": "{account} は {group} の上限に達しています",
@@ -394,7 +396,8 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.unreachable": "{host} の Dure バックエンドに接続できません。状態は「設定」→「バックエンド」で確認できます。",
 	"agents.hostBackend.replaced": "{host} では現在別のバックエンドが動作しています。「設定」→「バックエンド」で固定し直してから、もう一度お試しください。",
 	"agents.hostBackend.outdated": "{host} の Dure バックエンドは古いため、このエージェントを開始できません。「設定」→「バックエンド」で更新してから、もう一度お試しください。",
-	"agents.hostBackend.codeModeUnused": "{host} のバックエンドで開始するエージェントでは、まだ Code Mode は使われません。",
+	"agents.hostBackend.codeModeSettingNotApplied":
+		"このアプリの Code Mode 設定は、{host} のバックエンドで開始するエージェントにはまだ適用されません。",
 	"agents.remote.cliNotFound": "{host} に {provider} がインストールされていないか、PATH に {command} が見つかりません。",
 	"agents.add.submit": "エージェントを追加",
 	"agents.add.title": "エージェントを追加",

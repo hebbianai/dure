@@ -289,6 +289,7 @@ describe("StructuredAgentPanel mount", () => {
 			kind: "local",
 			isRepo: true,
 		};
+		useStore.setState({ projects: [mocks.project], sshHosts: [] });
 		mocks.accounts = [];
 		mocks.listConversations.mockReset().mockResolvedValue([]);
 		mocks.sshListConversations.mockReset().mockResolvedValue([]);
@@ -337,7 +338,9 @@ describe("StructuredAgentPanel mount", () => {
 			panelId: "agent:agent-1",
 			projectKind: "local",
 		});
-		expect(mocks.chatProps?.attachmentsEnabled).toBe(true);
+		expect(mocks.chatProps?.attachmentTarget).toEqual({
+			kind: "this_computer",
+		});
 	});
 
 	it("shows the status card instead of the chat view while crowded and keeps owning the session", () => {
@@ -950,7 +953,7 @@ describe("StructuredAgentPanel mount", () => {
 		);
 	});
 
-	it("disables local-path attachments for a remote execution project", () => {
+	it("saves a server project's attachments on its Host", () => {
 		mocks.project = {
 			id: "project-1",
 			name: "Remote Project",
@@ -959,6 +962,10 @@ describe("StructuredAgentPanel mount", () => {
 			sshHostId: "host-1",
 			isRepo: true,
 		};
+		useStore.setState({
+			projects: [mocks.project],
+			sshHosts: [{ id: "host-1", name: "devbox", host: "devbox", port: 22 } as never],
+		});
 
 		render(
 			<StructuredAgentPanel
@@ -972,7 +979,11 @@ describe("StructuredAgentPanel mount", () => {
 			/>,
 		);
 
-		expect(mocks.chatProps?.attachmentsEnabled).toBe(false);
+		expect(mocks.chatProps?.attachmentTarget).toEqual({
+			kind: "host",
+			hostId: "host-1",
+			hostName: "devbox",
+		});
 	});
 
 	it("keeps account and terminal switches available while chat reconnects", () => {

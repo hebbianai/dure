@@ -17,6 +17,10 @@ import type {
 	AgentTimelinePageV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import {
+	CHAT_ATTACHMENTS_UNAVAILABLE,
+	type ChatAttachmentTarget,
+} from "@/lib/agents/chat/chatAttachmentTarget";
 import { chatInputLatency } from "@/lib/agents/chat/chatInputLatency";
 import { t } from "@/lib/i18n";
 import type { AgentConversationInvalidationV1 } from "@/lib/ipc/dureAgentConversation";
@@ -66,6 +70,16 @@ vi.mock("@/lib/ipc", () => ({
 	readClipboardImage: vi.fn(async () => null),
 	saveChatAttachments: vi.fn(async () => ["/saved/pasted-1.png"]),
 }));
+
+vi.mock("@/lib/files/sessionFileTransfer", () => ({
+	saveSessionFiles: vi.fn(async () => ["/tmp/dure-drop-1/pasted-1.png"]),
+}));
+
+const onDevbox: ChatAttachmentTarget = {
+	kind: "host",
+	hostId: "host-1",
+	hostName: "devbox",
+};
 
 function resolveLastLaunchSelection(
 	source: DureAgentRuntimeLaunchSelectionV1 = {
@@ -127,7 +141,7 @@ describe("ChatComposer foreground scheduling", () => {
 describe("ChatComposer attachments", () => {
 	afterEach(() => cleanup());
 
-	it.each(["runtime", "remote"])("retires a pending image capture when its %s changes", async (change) => {
+	it.each(["runtime", "attachment target"])("retires a pending image capture when its %s changes", async (change) => {
 		const { resolvePaste } = await import("@/lib/platform/clipboardImagePaste");
 		let finish!: (value: Awaited<ReturnType<typeof resolvePaste>>) => void;
 		vi.mocked(resolvePaste).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -140,7 +154,13 @@ describe("ChatComposer attachments", () => {
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		const next = session("claude");
 		if (change === "runtime") next.page!.binding.runtime.runtimeGeneration = "replacement";
-		view.rerender(<ChatComposer session={next} disabled={false} attachmentsEnabled={change !== "remote"} />);
+		view.rerender(
+			<ChatComposer
+				session={next}
+				disabled={false}
+				attachmentTarget={change === "runtime" ? undefined : CHAT_ATTACHMENTS_UNAVAILABLE}
+			/>,
+		);
 		await act(async () => { finish({ kind: "image", dataB64: "QUJD", ext: "png" }); });
 		expect(value.send).not.toHaveBeenCalled();
 		expect(next.send).not.toHaveBeenCalled();
@@ -208,12 +228,12 @@ describe("ChatComposer attachments", () => {
 		expect(screen.queryByText(/pasted-.*\.png/)).toBeNull();
 	});
 
-	it("refuses local attachment paths when the execution host is remote", async () => {
+	it("refuses files where the conversation takes none", async () => {
 		render(
 			<ChatComposer
 				session={session("claude")}
 				disabled={false}
-				attachmentsEnabled={false}
+				attachmentTarget={CHAT_ATTACHMENTS_UNAVAILABLE}
 			/>,
 		);
 
@@ -224,12 +244,12 @@ describe("ChatComposer attachments", () => {
 		});
 
 		expect(
-			await screen.findByText(t("agents.chat.attachmentRemoteUnavailable")),
+			await screen.findByText(t("agents.chat.attachmentUnavailable")),
 		).toBeTruthy();
 		expect(screen.queryByText(/pasted-.*\.png/)).toBeNull();
 	});
 
-	it("does not deliver a local attachment path after execution becomes remote", async () => {
+	it("does not deliver files saved on this computer after the conversation stops taking files", async () => {
 		const { saveChatAttachments } = await import("@/lib/ipc");
 		let finishSave: ((paths: string[]) => void) | undefined;
 		vi.mocked(saveChatAttachments).mockImplementationOnce(
@@ -239,9 +259,7 @@ describe("ChatComposer attachments", () => {
 				}),
 		);
 		const value = session("claude");
-		const view = render(
-			<ChatComposer session={value} disabled={false} attachmentsEnabled />,
-		);
+		const view = render(<ChatComposer session={value} disabled={false} />);
 		fireEvent.paste(screen.getByRole("textbox"), {
 			clipboardData: {
 				items: [{ type: "image/png", getAsFile: () => null }],
@@ -258,7 +276,7 @@ describe("ChatComposer attachments", () => {
 			<ChatComposer
 				session={value}
 				disabled={false}
-				attachmentsEnabled={false}
+				attachmentTarget={CHAT_ATTACHMENTS_UNAVAILABLE}
 			/>,
 		);
 		const completeSave = finishSave;
@@ -269,7 +287,7 @@ describe("ChatComposer attachments", () => {
 
 		expect(value.send).not.toHaveBeenCalled();
 		expect(
-			screen.getByText(t("agents.chat.attachmentRemoteUnavailable")),
+			screen.getByText(t("agents.chat.attachmentUnavailable")),
 		).toBeTruthy();
 		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
 			"inspect this",
@@ -341,6 +359,125 @@ describe("ChatComposer attachments", () => {
 		expect(replacement.send).not.toHaveBeenCalled();
 		expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
 			"keep this draft",
+		);
+		expect(screen.getByText(/pasted-.*\.png/)).toBeTruthy();
+	});
+});
+
+describe("ChatComposer attachments for an agent on a Host", () => {
+	beforeEach(async () => {
+		const { saveChatAttachments } = await import("@/lib/ipc");
+		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
+		vi.mocked(saveChatAttachments).mockClear();
+		vi.mocked(saveSessionFiles).mockClear();
+	});
+	afterEach(() => cleanup());
+
+	async function attachAndSend(value: AgentChatSessionView, text: string) {
+		const view = render(
+			<ChatComposer
+				session={value}
+				disabled={false}
+				attachmentTarget={onDevbox}
+			/>,
+		);
+		fireEvent.paste(screen.getByRole("textbox"), {
+			clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] },
+		});
+		await screen.findByText(/pasted-.*\.png/);
+		fireEvent.change(screen.getByRole("textbox"), { target: { value: text } });
+		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+		return view;
+	}
+
+	it("uploads the files to the Host and sends their paths there", async () => {
+		const { saveChatAttachments } = await import("@/lib/ipc");
+		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
+		const value = session("claude");
+		await attachAndSend(value, "look at this");
+		await vi.waitFor(() => expect(value.send).toHaveBeenCalled());
+		expect(saveSessionFiles).toHaveBeenCalledWith("host-1", [
+			expect.objectContaining({ fileName: expect.stringMatching(/pasted-.*\.png/) }),
+		]);
+		expect(saveChatAttachments).not.toHaveBeenCalled();
+		expect(vi.mocked(value.send).mock.calls[0]?.[0]).toBe(
+			"look at this\n\nRead the attached image 1 before starting: /tmp/dure-drop-1/pasted-1.png",
+		);
+	});
+
+	it("says the files are uploading, and keeps them in place, until they are there", async () => {
+		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
+		let finish!: (paths: string[]) => void;
+		vi.mocked(saveSessionFiles).mockImplementationOnce(
+			() => new Promise<string[]>((resolve) => { finish = resolve; }),
+		);
+		const value = session("claude");
+		await attachAndSend(value, "look at this");
+		const status = await screen.findByRole("status");
+		expect(status.textContent).toBe(
+			t("agents.chat.attachmentUploading", { host: "devbox" }),
+		);
+		expect(screen.getByText(/pasted-.*\.png/)).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.attachmentRemove") }),
+		).toBeNull();
+		await act(async () => {
+			finish(["/tmp/dure-drop-1/pasted-1.png"]);
+		});
+		await vi.waitFor(() => expect(value.send).toHaveBeenCalledTimes(1));
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(screen.queryByText(/pasted-.*\.png/)).toBeNull();
+	});
+
+	it("names the Host when an upload fails and keeps the message and its files to send again", async () => {
+		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
+		vi.mocked(saveSessionFiles).mockRejectedValueOnce(
+			"ssh: connect to host devbox port 22: Connection refused",
+		);
+		const value = session("claude");
+		await attachAndSend(value, "look at this");
+		const sentence = await screen.findByText(
+			t("agents.chat.attachmentUploadFailed", { host: "devbox" }),
+		);
+		expect(sentence.textContent).toContain(
+			"ssh: connect to host devbox port 22: Connection refused",
+		);
+		expect(value.send).not.toHaveBeenCalled();
+		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
+			"look at this",
+		);
+		expect(screen.getByText(/pasted-.*\.png/)).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("agents.chat.attachmentRemove") }),
+		).toBeTruthy();
+
+		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+		await vi.waitFor(() => expect(value.send).toHaveBeenCalledTimes(1));
+		expect(saveSessionFiles).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not send files uploaded to a Host the agent no longer runs on", async () => {
+		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
+		let finish!: (paths: string[]) => void;
+		vi.mocked(saveSessionFiles).mockImplementationOnce(
+			() => new Promise<string[]>((resolve) => { finish = resolve; }),
+		);
+		const value = session("claude");
+		const view = await attachAndSend(value, "look at this");
+		await vi.waitFor(() => expect(saveSessionFiles).toHaveBeenCalled());
+		view.rerender(
+			<ChatComposer
+				session={value}
+				disabled={false}
+				attachmentTarget={{ kind: "host", hostId: "host-2", hostName: "build" }}
+			/>,
+		);
+		await act(async () => {
+			finish(["/tmp/dure-drop-1/pasted-1.png"]);
+		});
+		expect(value.send).not.toHaveBeenCalled();
+		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
+			"look at this",
 		);
 		expect(screen.getByText(/pasted-.*\.png/)).toBeTruthy();
 	});
