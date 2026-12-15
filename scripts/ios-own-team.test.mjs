@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "vitest";
 import { ownTeamInvocation, signingOverride, xcconfigSettings } from "./ios-own-team.mjs";
+import { APP_GROUP } from "./ios-push-signing.mjs";
 
 const mobile = path.join(path.dirname(fileURLToPath(import.meta.url)), "../mobile/src-tauri");
 const apple = path.join(mobile, "gen/apple");
@@ -49,6 +50,22 @@ test("hands Tauri the same team and App ID, before any arguments for cargo", () 
   for (const argv of [[], ["init"], ["--config", "x"]]) {
     assert.throws(() => ownTeamInvocation(argv, { team: "ABCDE12345", bundleIdentifier: "com.example.dure" }, {}), /usage/);
   }
+});
+
+/**
+ * Today's literal values, which 0.1.12 was signed with: its configuration and
+ * the computers' tokens live in this App Group, so a build without
+ * Signing.local.xcconfig must keep it exactly. The `#include?` line assigns
+ * nothing, so these settings are Signing.xcconfig without the local file.
+ */
+test("without Signing.local.xcconfig the build keeps today's team, App IDs and App Group", () => {
+  const settings = xcconfigSettings(read("Signing.xcconfig"));
+  const resolve = (value) => value.replace(/\$\((\w+)\)/g, (_, name) => resolve(settings.get(name) ?? ""));
+  assert.equal(resolve("$(DURE_DEVELOPMENT_TEAM)"), "8L5WFHS4F9");
+  assert.equal(resolve("$(DURE_BUNDLE_IDENTIFIER)"), "dev.hebbian.ide.mobile");
+  assert.equal(resolve("$(DURE_BUNDLE_IDENTIFIER).NotificationService"), "dev.hebbian.ide.mobile.NotificationService");
+  assert.equal(resolve("$(DURE_APP_GROUP)"), "group.dev.hebbian.ide.mobile");
+  assert.equal(APP_GROUP, "group.dev.hebbian.ide.mobile");
 });
 
 /** The app is Tauri's and the extension Signing.xcconfig's: their defaults must agree. */

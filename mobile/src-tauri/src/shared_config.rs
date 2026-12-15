@@ -30,12 +30,16 @@ pub const DEFAULT_APP_GROUP: &str = "group.dev.hebbian.ide.mobile";
 pub const APP_GROUP_KEY: &str = "DureAppGroup";
 
 /// The group an Info.plist names, or Dure's own when it names none: an
-/// Info.plist from before the key, or a build setting Xcode left empty.
+/// Info.plist from before the key, or a build setting Xcode left empty
+/// (`group.` alone, from an empty `DURE_BUNDLE_IDENTIFIER`).
 pub fn app_group_or_default(declared: Option<String>) -> String {
-    match declared {
-        Some(group) if group.starts_with("group.") => group,
-        _ => DEFAULT_APP_GROUP.to_string(),
-    }
+    declared
+        .filter(|group| {
+            group
+                .strip_prefix("group.")
+                .is_some_and(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| DEFAULT_APP_GROUP.to_string())
 }
 
 /// This build's App Group, read once from its own bundle: the app's, or the
@@ -166,9 +170,26 @@ mod tests {
             app_group_or_default(Some("group.com.example.dure".into())),
             "group.com.example.dure"
         );
-        for missing in [None, Some(String::new()), Some("com.example.dure".into())] {
+        for missing in [
+            None,
+            Some(String::new()),
+            Some("group.".into()),
+            Some("com.example.dure".into()),
+        ] {
             assert_eq!(app_group_or_default(missing), DEFAULT_APP_GROUP);
         }
+    }
+
+    /// 0.1.12 and earlier keep the configuration folder and the computers'
+    /// tokens in this group, so a build without Signing.local.xcconfig must
+    /// resolve exactly it.
+    #[test]
+    fn without_a_local_override_the_group_is_todays() {
+        const TODAYS: &str = "group.dev.hebbian.ide.mobile";
+        assert_eq!(DEFAULT_APP_GROUP, TODAYS);
+        // What Signing.xcconfig expands DureAppGroup to without the local file.
+        assert_eq!(app_group_or_default(Some(TODAYS.into())), TODAYS);
+        assert_eq!(app_group_or_default(None), TODAYS);
     }
 
     #[test]
