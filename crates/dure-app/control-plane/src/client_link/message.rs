@@ -378,6 +378,10 @@ mod tests {
             "\u{05E9}\u{05DC}\u{05D5}\u{05DD}",
             "\u{5168}\u{89D2}\u{3000}\u{30B9}\u{30DA}\u{30FC}\u{30B9}",
             "non\u{00A0}breaking",
+            "\u{1F44D}\u{1F3FD}",
+            "caf\u{0065}\u{0301}",
+            "\u{0643}\u{064E}\u{062A}\u{064E}\u{0628}\u{064E}",
+            "\u{D55C}\u{AD6D}\u{C5B4}",
         ] {
             assert_eq!(plain(written), written);
         }
