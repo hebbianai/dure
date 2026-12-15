@@ -796,6 +796,7 @@ pub(crate) async fn withdraw_queued_inputs(
                 schema_version: 1,
                 interaction_session_id,
                 client_message_id,
+                notice_revision: None,
             })
             .await;
         let recorded = match (canceled, clock()) {

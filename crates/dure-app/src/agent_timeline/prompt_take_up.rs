@@ -14,16 +14,15 @@ use serde_json::Value;
 
 use super::{
     AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AgentClientMessageIdV1, AgentPromptStateV1,
-    AgentTimelineActiveTurnV1, AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1,
-    AgentTimelineRowV1,
+    AgentTimelineActiveTurnV1, AgentTimelineItemBodyV1, AgentTimelineRowV1,
 };
 
 /// The prompts of the running turn, its own and each steer, that reached the
 /// provider but that it has not taken up yet, by client message id: the
 /// newest prompt-state row on each says [`AgentPromptStateV1::Waiting`]. A
-/// steer counts when its message is among `rows`; the turn's own prompt
-/// counts even when its message is above them. A prompt whose turn ended
-/// waits for nothing.
+/// steer, the person's message or Dure's notice, counts when its row is
+/// among `rows`; the turn's own prompt counts even when its row is above
+/// them. A prompt whose turn ended waits for nothing.
 ///
 /// `rows` must end at the timeline's newest row, as a tail read does. An
 /// older window can hold a prompt's wait without the row that ended it.
@@ -43,10 +42,7 @@ pub fn waiting_prompts(
             continue;
         };
         match &item.body {
-            AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::User,
-                ..
-            } if item.turn_id.as_ref() == Some(&turn.turn_id) => {
+            body if body.is_turn_input() && item.turn_id.as_ref() == Some(&turn.turn_id) => {
                 prompts.insert(id);
             }
             AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }

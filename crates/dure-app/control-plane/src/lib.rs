@@ -3996,9 +3996,12 @@ async fn dispatch_authorized(
             .await;
     }
     if let Some(result) = boxed_operation(|| {
-        state
-            .agent_conversations
-            .dispatch(&request.operation, &request.body)
+        child_result_notices::serve(
+            state,
+            &request.operation,
+            &request.body,
+            agent_conversation_api::ReadForm::of(&request.expected.required_capabilities),
+        )
     })
     .await
     {

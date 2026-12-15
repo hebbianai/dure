@@ -574,6 +574,7 @@ function controllerInterruptReceipt(value, request) {
 		throw hostContractError("turn_interrupt_receipt_invalid");
 	}
 	return Object.freeze({
+		cancelledClientMessageIds: interruptMessageIds(value.cancelledClientMessageIds ?? []),
 		cancelledMessageIds: interruptMessageIds(value.cancelledMessageIds),
 		clientMessageId: request.clientMessageId,
 		interruptRequestId: request.interruptRequestId,
