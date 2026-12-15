@@ -34,7 +34,7 @@ describe("updating a backend", () => {
 			const [channel] = mocks.channels;
 			channel?.onmessage?.({
 				stage: "download",
-				name: "Dure_0.2.121_amd64.deb",
+				name: "Dure_backend_0.2.121_linux_x86_64.tar.gz",
 			});
 			channel?.onmessage?.({ stage: "reboot" });
 			channel?.onmessage?.("install");
@@ -46,7 +46,7 @@ describe("updating a backend", () => {
 			updateDureBackend("vm-1", (stage) => stages.push(stage)),
 		).resolves.toEqual({ kind: "done", version: "0.2.121" });
 		expect(stages).toEqual([
-			{ stage: "download", name: "Dure_0.2.121_amd64.deb" },
+			{ stage: "download", name: "Dure_backend_0.2.121_linux_x86_64.tar.gz" },
 			{ stage: "install" },
 		]);
 		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_update", {

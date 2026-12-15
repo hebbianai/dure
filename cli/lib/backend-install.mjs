@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { createReadStream, mkdtempSync, rmSync } from "node:fs";
+import { closeSync, createReadStream, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -27,8 +27,7 @@ import {
 } from "./backend-profile-add.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
-import { debDataArchive, debInstalledSizeKiB } from "./deb-archive.mjs";
-import { linuxDebPackage } from "./release-assets.mjs";
+import { linuxBackendPayload } from "./release-assets.mjs";
 import {
   ReleaseDownloadError,
   downloadVerifiedReleaseAsset,
@@ -41,8 +40,9 @@ import {
 //
 // 1. Read the host without changing it, and refuse a host this release
 //    cannot run on, or a downgrade, before downloading anything.
-// 2. Download the release's Linux package and verify it here, before any byte
-//    leaves this machine; refuse a host without room for it.
+// 2. Download the release's backend payload for the host's architecture (the
+//    Dure CLI tree alone, about half the Debian package) and verify it here,
+//    before any byte leaves this machine; refuse a host without room for it.
 // 3. Install it the way a source install does (`dure install --global`, then
 //    `dure backend activate`), keeping the global commands it replaces. If
 //    that fails, or the backend now running is not this build, put them back.
@@ -74,7 +74,7 @@ const MESSAGES = Object.freeze({
   backend_install_ssh_failed:
     "the connection to that SSH host failed while installing; run the command again",
   backend_install_package_unreadable:
-    "the release's Linux package has an unexpected layout; nothing was installed",
+    "the release's backend payload has an unexpected layout; nothing was installed",
   backend_install_host_failed: "installing the Dure backend on that SSH host failed",
   backend_install_backend_mismatch:
     "the backend running on that host after activation is not the build just installed",
@@ -118,11 +118,26 @@ async function readHostFacts(run) {
   return parseHostFacts(exchange.stdout);
 }
 
-function readPackage(file) {
+/** A gzip file's unpacked size in KiB, from the size its one member records
+ * last (RFC 1952: ISIZE, modulo 4 GiB, far above any payload). */
+function payloadSizeKiB(file) {
+  const fd = openSync(file, "r");
   try {
-    return { data: debDataArchive(file), installedSizeKiB: debInstalledSizeKiB(file) };
-  } catch (error) {
-    fail("backend_install_package_unreadable", { cause: error, detail: error?.message });
+    const { size } = fstatSync(fd);
+    const magic = Buffer.alloc(2);
+    const trailer = Buffer.alloc(4);
+    if (
+      size < 18 ||
+      readSync(fd, magic, 0, 2, 0) !== 2 ||
+      magic[0] !== 0x1f ||
+      magic[1] !== 0x8b ||
+      readSync(fd, trailer, 0, 4, size - 4) !== 4
+    ) {
+      fail("backend_install_package_unreadable", { detail: "not a gzip archive" });
+    }
+    return Math.ceil(trailer.readUInt32LE(0) / 1024);
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -144,13 +159,13 @@ async function rollBack(run, token) {
   return "Restoring the host's previous Dure commands failed; run dure backend activate there.";
 }
 
-/** Stream the package's data to the host and install it as run `token`, or
- * put back what was there and fail. The package is opened only once the
+/** Stream the payload to the host and install it as run `token`, or put
+ * back what was there and fail. The payload is opened only once the
  * connection reads it, so one refused before it dials opens nothing. */
-async function installOnHost(run, file, data, token) {
+async function installOnHost(run, file, token) {
   const archive = Readable.from(
     (async function* () {
-      yield* createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
+      yield* createReadStream(file);
     })(),
     { objectMode: false },
   );
@@ -223,7 +238,7 @@ async function installRelease(
     downgradeFlag,
   });
   if (assessed.refusal) fail(assessed.refusal.code, { detail: assessed.refusal.detail });
-  const name = linuxDebPackage(assessed.arch, packageVersion);
+  const name = linuxBackendPayload(assessed.arch, packageVersion);
   const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
   try {
     onProgress({ stage: "download", name });
@@ -234,14 +249,13 @@ async function installRelease(
       ...(fetchImpl === undefined ? {} : { fetchImpl }),
       ...(publicKey === undefined ? {} : { publicKey }),
     });
-    const contents = readPackage(asset.file);
-    const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
+    const noRoom = spaceRefusal(assessed.freeKiB, payloadSizeKiB(asset.file));
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
     onProgress({ stage: "install", name: asset.name });
     // Names this run on the host, so its rollback and checks act on its own
     // backup only.
     const token = randomBytes(16).toString("hex");
-    const build = await stream(() => installOnHost(host.run, asset.file, contents.data, token));
+    const build = await stream(() => installOnHost(host.run, asset.file, token));
     return { assessed, asset, build, token };
   } finally {
     rmSync(directory, { recursive: true, force: true });

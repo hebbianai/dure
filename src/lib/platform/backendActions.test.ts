@@ -68,7 +68,7 @@ function pendingUpdate(stages: BackendUpdateProgress[]) {
 describe("updating a backend from Settings", () => {
 	it("shows the stage under way, then the release, and checks the backends again", async () => {
 		const { update, finish } = pendingUpdate([
-			{ stage: "download", name: "Dure_0.2.121_amd64.deb" },
+			{ stage: "download", name: "Dure_backend_0.2.121_linux_x86_64.tar.gz" },
 			{ stage: "install" },
 		]);
 		const recheck = vi.fn();

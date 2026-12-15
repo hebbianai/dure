@@ -31,7 +31,8 @@ import {
   stepRefusal,
   stepRollsBack,
 } from "../cli/lib/backend-install-host.mjs";
-import { LINUX_DEB_DURE_CLI_PAYLOAD } from "../cli/lib/release-assets.mjs";
+import { BACKEND_PAYLOAD_ROOT } from "../cli/lib/release-assets.mjs";
+import { writeGzipTar } from "./lib/gzip-tar.mjs";
 
 const VERSION = "0.2.88";
 const GENERATION = "local-v1-0123456789abcdef0123456789abcdef";
@@ -138,10 +139,14 @@ describe("what the host says about itself", () => {
     );
   });
 
-  it("asks for twice the package's installed size", () => {
-    expect(spaceRefusal(2048, 1024)).toBeNull();
-    expect(spaceRefusal(2047, 1024)).toMatchObject({ code: "backend_install_disk_insufficient" });
-    expect(spaceRefusal(null, 1024).detail).toBe("the host did not report the free space in its home");
+  it("asks for room for the payload twice, and a margin for the backend's own files", () => {
+    const payloadKiB = 260 * 1024;
+    expect(spaceRefusal(584 * 1024, payloadKiB)).toBeNull();
+    expect(spaceRefusal(584 * 1024 - 1, payloadKiB)).toEqual({
+      code: "backend_install_disk_insufficient",
+      detail: "the host's home has 584 MB free; installing needs 584 MB",
+    });
+    expect(spaceRefusal(null, payloadKiB).detail).toBe("the host did not report the free space in its home");
   });
 
   it("keeps lines but drops every other control character", () => {
@@ -151,13 +156,13 @@ describe("what the host says about itself", () => {
 });
 
 /**
- * A package's data archive: the CLI payload, whose Node stands in for
+ * A backend payload's tree: the CLI payload, whose Node stands in for
  * `dure install --global` by replacing the global commands the way promotion
  * does, and a launcher whose `backend activate` fails when the home says so.
  */
-function packageData(root) {
+function payloadTree(root) {
   const tree = join(root, "tree");
-  const payload = join(tree, LINUX_DEB_DURE_CLI_PAYLOAD);
+  const payload = join(tree, BACKEND_PAYLOAD_ROOT);
   mkdirSync(join(payload, "versions", "new", "bin"), { recursive: true });
   writeFileSync(
     join(payload, "versions", "new", "bin", "node"),
@@ -194,9 +199,13 @@ echo "{\\"schemaVersion\\":1,\\"buildId\\":\\"new\\",\\"installRoot\\":\\"$root\
   );
   chmodSync(join(payload, "versions", "new", "bin", "node"), 0o755);
   symlinkSync("versions/new", join(payload, "current"));
-  writeFileSync(join(tree, "usr", "unrelated"), "the desktop app");
-  const archive = join(root, "data.tar.gz");
-  expect(spawnSync("tar", ["-czf", archive, "-C", tree, "."]).status).toBe(0);
+  return tree;
+}
+
+/** The backend payload of `payloadTree`, as a gzip tar. */
+function packageData(root) {
+  const archive = join(root, "payload.tar.gz");
+  expect(spawnSync("tar", ["-czf", archive, "-C", payloadTree(root), BACKEND_PAYLOAD_ROOT]).status).toBe(0);
   return readFileSync(archive);
 }
 
@@ -282,11 +291,13 @@ function hostShell(home, script, input, run = RUN) {
 }
 
 describe("the host scripts under a real shell", () => {
-  it("installs and activates the payload, then reports what is not ready yet", () => {
+  it("installs and activates the payload as the release writes it, then reports what is not ready yet", async () => {
     const root = scratch("dure-backend-install-sh-");
     const home = hostHome(root);
+    const released = join(root, "released.tar.gz");
+    await writeGzipTar({ directory: payloadTree(root), name: BACKEND_PAYLOAD_ROOT, output: released, mode: (stat) => stat.mode & 0o777 });
 
-    const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(root));
+    const installed = hostShell(home, HOST_INSTALL_SCRIPT, readFileSync(released));
     const readiness = hostShell(home, undefined, HOST_READINESS_SCRIPT);
 
     expect(installed.status, installed.stderr.toString()).toBe(0);

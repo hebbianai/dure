@@ -4,7 +4,7 @@ import {
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
-import { LINUX_DEB_DURE_CLI_PAYLOAD } from "./release-assets.mjs";
+import { BACKEND_PAYLOAD_ROOT } from "./release-assets.mjs";
 
 // What `dure backend install` runs on the host and how it reads the answers.
 // Every script is fixed text. What the host prints is data: each string is
@@ -191,10 +191,16 @@ export function assessHost(
   return { arch, installedVersion: installed, runningVersion: running, freeKiB };
 }
 
-/** Room to stage the payload and install it, with the Claude chat runtime:
- * twice the package's installed size. */
-export function spaceRefusal(freeKiB, installedSizeKiB) {
-  const neededKiB = 2 * installedSizeKiB;
+/** Room the backend takes beside the payload when it first starts: its
+ * store, logs and the backup of the commands the install replaces. */
+const BACKEND_MARGIN_KIB = 64 * 1024;
+
+/** Room to install: the staged payload beside its installed copy, with a
+ * margin. `payloadKiB` is the payload's unpacked size. The Claude chat runtime
+ * the readiness step fetches afterwards is not counted: a host without room
+ * for it still gets its backend, and the readiness report names the runtime. */
+export function spaceRefusal(freeKiB, payloadKiB) {
+  const neededKiB = 2 * payloadKiB + BACKEND_MARGIN_KIB;
   if (freeKiB !== null && freeKiB >= neededKiB) return null;
   const megabytes = (kibibytes) => Math.ceil(kibibytes / 1024);
   return {
@@ -207,8 +213,8 @@ export function spaceRefusal(freeKiB, installedSizeKiB) {
 }
 
 /**
- * Steps the host runs in order, under `set -e`, with the package's data
- * archive on stdin. Each step names itself first, so a failure names the step
+ * Steps the host runs in order, under `set -e`, with the release's backend
+ * payload on stdin. Each step names itself first, so a failure names the step
  * and what it printed. Steps that `rollsBack` can change the global commands;
  * a failure there restores what `backup` kept. A step with a `refusal` is
  * refused with its code when it exits with its exit, instead of failing.
@@ -223,7 +229,7 @@ const INSTALL_STEPS = Object.freeze([
   {
     name: "extract",
     rollsBack: false,
-    commands: [`tar -xzf - -C "$staging" ./${LINUX_DEB_DURE_CLI_PAYLOAD} 2>&1`],
+    commands: [`tar -xzf - -C "$staging" ${BACKEND_PAYLOAD_ROOT} 2>&1`],
   },
   {
     name: "backup",
@@ -240,7 +246,7 @@ const INSTALL_STEPS = Object.freeze([
     name: "install",
     rollsBack: true,
     commands: [
-      `payload="$staging/${LINUX_DEB_DURE_CLI_PAYLOAD}/current"`,
+      `payload="$staging/${BACKEND_PAYLOAD_ROOT}/current"`,
       '"$payload/bin/node" "$payload/bin/dure.mjs" install --global --json </dev/null 2>&1 9>&-',
     ],
   },

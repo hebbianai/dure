@@ -342,7 +342,8 @@ On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
 reads the host without changing it and refuses another system, musl or an older
 glibc, a 32-bit userland, too little free space, or a newer installed release
 (unless `--allow-downgrade`). It then installs this CLI's release there: the
-release's Linux package, checked against the release's recorded digest and Dure's
+release's Linux backend payload (the Dure CLI and its backend, without the desktop
+app), checked against the release's recorded digest and Dure's
 release signature, installed in the host user's home without root, and its
 backend activated in the user's login shell, whose environment it keeps. If activation fails, or the backend then running is not that
 build, the host's previous Dure commands are put back. Once the profile is pinned

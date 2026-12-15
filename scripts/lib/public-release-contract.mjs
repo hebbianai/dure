@@ -224,12 +224,24 @@ export function expectedVersionFiles(
 
 const MACOS_ARCHIVE = "Dure.app.tar.gz";
 
-/** The macOS app's four files; `linux` adds every Linux package and its
- * updater signature. latest.json always describes exactly the files present. */
-export function releaseAssetNames(tag, { linux = false } = {}) {
+/** The backend payload of each Linux architecture: the Dure CLI tree the
+ * packages carry at usr/lib/Dure/resources/dure-cli (CLI, its Node runtime,
+ * the control plane, the Claude process relay and Hmux), alone, as a gzip tar
+ * whose one top entry is `dure-cli`. `dure backend install` sends it to a
+ * Linux host in place of the whole Debian package (#2246). latest.json does
+ * not list it: no app updates itself from it. */
+export const LINUX_BACKEND_PAYLOADS = Object.freeze([
+  { arch: "aarch64", file: (version) => `Dure_backend_${version}_linux_aarch64.tar.gz` },
+  { arch: "x86_64", file: (version) => `Dure_backend_${version}_linux_x86_64.tar.gz` },
+]);
+
+/** The macOS app's four files; `linux` adds every Linux package, and
+ * `backend` every backend payload, each with its updater signature.
+ * latest.json always describes exactly the packages present. */
+export function releaseAssetNames(tag, { linux = false, backend = linux } = {}) {
   return [
     ...macosReleaseAssetNames(tag),
-    ...(linux ? linuxReleaseAssetNames(tag) : []),
+    ...(linux ? linuxReleaseAssetNames(tag, { backend }) : []),
   ].sort();
 }
 
@@ -242,12 +254,21 @@ function macosReleaseAssetNames(tag) {
   ].sort();
 }
 
-export function linuxReleaseAssetNames(tag) {
+/** What a release's Linux jobs add: the packages and, unless `backend` is
+ * false, the backend payloads, each with its signature. Releases before
+ * #2246 carry no payloads, so a release has both payloads or neither. */
+export function linuxReleaseAssetNames(tag, { backend = true } = {}) {
   const version = releaseVersion(tag);
-  return LINUX_UPDATER_PACKAGES.flatMap((entry) => [
+  return [...LINUX_UPDATER_PACKAGES, ...(backend ? LINUX_BACKEND_PAYLOADS : [])].flatMap((entry) => [
     entry.file(version),
     `${entry.file(version)}.sig`,
   ]).sort();
+}
+
+/** Whether `names` hold any backend payload of release `tag`. */
+function withBackendPayloads(names, tag) {
+  const version = releaseVersion(tag);
+  return LINUX_BACKEND_PAYLOADS.some((entry) => names.includes(entry.file(version)));
 }
 
 function hashFile(file, algorithm = "sha256") {
@@ -323,7 +344,8 @@ export function verifyUpdaterSignature(file, encodedKey, encodedSignature) {
 export function inspectReleaseFiles(directory, tag, publicKey) {
   const present = fs.readdirSync(directory).sort();
   const linux = present.length !== macosReleaseAssetNames(tag).length;
-  const names = releaseAssetNames(tag, { linux });
+  const backend = linux && withBackendPayloads(present, tag);
+  const names = releaseAssetNames(tag, { linux, backend });
   assert.deepEqual(present, names, "release_asset_set_required");
   const assets = names.map((name) => {
     const file = path.join(directory, name);
@@ -359,6 +381,10 @@ export function inspectReleaseFiles(directory, tag, publicKey) {
         throw new Error(`release_manifest_linux_binding_mismatch: ${entry.platform}`);
       verifyUpdaterSignature(path.join(directory, file), publicKey, packageSignature);
     }
+    for (const entry of backend ? LINUX_BACKEND_PAYLOADS : []) {
+      const file = entry.file(version);
+      verifyUpdaterSignature(path.join(directory, file), publicKey, read(`${file}.sig`));
+    }
   }
   return { assets, bytes, signature, linux };
 }
@@ -368,9 +394,10 @@ export function inspectReleaseFiles(directory, tag, publicKey) {
  * so staging and later verification derive identical latest.json bytes. */
 export function assembleReleaseFiles({ tag, macos, linux, output }) {
   const macosNames = macosReleaseAssetNames(tag);
-  const linuxNames = linuxReleaseAssetNames(tag);
+  const signedLinux = fs.readdirSync(linux).sort();
+  const linuxNames = linuxReleaseAssetNames(tag, { backend: withBackendPayloads(signedLinux, tag) });
   assert.deepEqual(fs.readdirSync(macos).sort(), macosNames, "release_macos_assets_required");
-  assert.deepEqual(fs.readdirSync(linux).sort(), linuxNames, "release_linux_assets_required");
+  assert.deepEqual(signedLinux, linuxNames, "release_linux_assets_required");
   fs.mkdirSync(output);
   const copy = (from, name) => {
     const source = path.join(from, name);

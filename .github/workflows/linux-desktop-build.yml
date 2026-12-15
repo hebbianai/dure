@@ -147,6 +147,8 @@ jobs:
       # linuxdeploy rewrites every ELF file in the AppDir, which breaks the
       # static Hmux executables; put their exact bytes back. Add the Dure CLI
       # payload the build staged to both packages, then repack the AppImage.
+      # Write that payload alone as well: the backend payload that
+      # `dure backend install` sends to a Linux host.
       - name: Finish the AppImage and Debian packages
         run: node scripts/linux-release-packages.mjs finish src-tauri/target/release/bundle "${{ matrix.arch }}"
       - name: Collect the packages

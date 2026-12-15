@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import {
   createReadStream,
@@ -11,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
@@ -30,26 +30,25 @@ import {
 import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { backendSetupProgress } from "../cli/lib/backend-setup-command.mjs";
 import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
-import { debDataArchive, debInstalledSizeKiB } from "../cli/lib/deb-archive.mjs";
 import {
-  LINUX_DEB_DURE_CLI_PAYLOAD,
+  BACKEND_PAYLOAD_ROOT,
   RELEASE_REPOSITORY,
-  linuxDebPackage,
+  linuxBackendPayload,
 } from "../cli/lib/release-assets.mjs";
 import { downloadVerifiedReleaseAsset } from "../cli/lib/release-download.mjs";
 import {
   DURE_UPDATER_PUBLIC_KEY,
   verifyUpdaterSignature,
 } from "../cli/lib/updater-signature.mjs";
-import { LINUX_UPDATER_PACKAGES } from "./lib/beta-release-metadata.mjs";
 import {
+  LINUX_BACKEND_PAYLOADS,
   RELEASE_REPOSITORY as PUBLISHED_REPOSITORY,
   verifyUpdaterSignature as verifyPublishedSignature,
 } from "./lib/public-release-contract.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
 const VERSION = "0.2.88";
-const DEB = `Dure_${VERSION}_amd64.deb`;
+const PAYLOAD = `Dure_backend_${VERSION}_linux_x86_64.tar.gz`;
 const GENERATION = "local-v1-0123456789abcdef0123456789abcdef";
 const SOCKET_PATH = "/home/dure/.dure/backend/control-plane.sock";
 const CAPABILITIES = ["backend.transport.ssh_gateway", "projects.list", "sessions.list"];
@@ -61,7 +60,7 @@ const TRUSTED_KEY = {
 const HOST = { id: "host-vm1", name: "VM", host: "vm.example.test", port: 22, user: "dure", auth: "auto" };
 const BUILD_ID = "0.2.88+8c934ba45c70709e";
 const INSTALL_ROOT = "/home/dure/.local/share/hebbian-ide-cli";
-const INSTALLED_KIB = 1000;
+const PAYLOAD_KIB = 1000;
 const SOURCE_BUILD_GUIDE = "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
 
 const roots = [];
@@ -75,32 +74,9 @@ function scratch(prefix) {
   return root;
 }
 
-/** One `ar` member: a 60-byte header and the data, padded to an even length. */
-function arMember(name, data) {
-  const field = (value, width) => String(value).padEnd(width, " ");
-  const header = `${field(name, 16)}${field(0, 12)}${field(0, 6)}${field(0, 6)}${field(100644, 8)}${field(data.length, 10)}\`\n`;
-  return Buffer.concat([Buffer.from(header, "latin1"), data, data.length % 2 ? Buffer.from("\n") : Buffer.alloc(0)]);
-}
-
-/** A gzip tar holding `./control`, as dpkg-deb writes it. */
-function controlArchive(installedSizeKiB) {
-  const root = scratch("dure-deb-control-");
-  writeFileSync(
-    join(root, "control"),
-    `Package: dure\nVersion: ${VERSION}\nArchitecture: amd64\nInstalled-Size: ${installedSizeKiB}\n`,
-  );
-  const archive = join(root, "control.tar.gz");
-  expect(spawnSync("tar", ["-czf", archive, "-C", root, "./control"]).status).toBe(0);
-  return readFileSync(archive);
-}
-
-function debPackage(data, { dataName = "data.tar.gz", installedSizeKiB = INSTALLED_KIB } = {}) {
-  return Buffer.concat([
-    Buffer.from("!<arch>\n"),
-    arMember("debian-binary", Buffer.from("2.0\n")),
-    arMember("control.tar.gz", controlArchive(installedSizeKiB)),
-    arMember(dataName, data),
-  ]);
+/** A backend payload: one gzip member that unpacks to `kib` KiB. */
+function payloadArchive(kib = PAYLOAD_KIB) {
+  return gzipSync(Buffer.alloc(kib * 1024, 7));
 }
 
 /** A release signing key and a signer that writes Tauri's updater signature. */
@@ -130,14 +106,14 @@ function releaseServer({ bytes, signature, digest, status = 200, draft = false }
       return Response.json({
         draft,
         assets: [
-          { name: DEB, size: bytes.length, digest: `sha256:${digest ?? createHash("sha256").update(bytes).digest("hex")}` },
-          { name: `${DEB}.sig`, size: signature.length, digest: "sha256:0" },
+          { name: PAYLOAD, size: bytes.length, digest: `sha256:${digest ?? createHash("sha256").update(bytes).digest("hex")}` },
+          { name: `${PAYLOAD}.sig`, size: signature.length, digest: "sha256:0" },
         ],
       });
     }
     const base = `https://github.com/hebbianai/dure/releases/download/v${VERSION}/`;
-    if (url === `${base}${DEB}`) return new Response(bytes);
-    if (url === `${base}${DEB}.sig`) return new Response(signature);
+    if (url === `${base}${PAYLOAD}`) return new Response(bytes);
+    if (url === `${base}${PAYLOAD}.sig`) return new Response(signature);
     return new Response("missing", { status: 404 });
   };
   return { fetchImpl };
@@ -158,87 +134,62 @@ describe("the installer's fixed parts", () => {
     expect(DURE_UPDATER_PUBLIC_KEY).toBe(config.plugins.updater.pubkey);
   });
 
-  it("downloads the packages the release scripts publish, from the same repository", () => {
+  it("downloads the backend payloads the release scripts publish, from the same repository", () => {
     for (const arch of ["x86_64", "aarch64"]) {
-      const published = LINUX_UPDATER_PACKAGES.find((entry) => entry.platform === `linux-${arch}-deb`);
-      expect(linuxDebPackage(arch, VERSION)).toBe(published.file(VERSION));
+      const published = LINUX_BACKEND_PAYLOADS.find((entry) => entry.arch === arch);
+      expect(linuxBackendPayload(arch, VERSION)).toBe(published.file(VERSION));
     }
-    expect(linuxDebPackage("riscv64", VERSION)).toBeNull();
+    expect(LINUX_BACKEND_PAYLOADS).toHaveLength(2);
+    expect(linuxBackendPayload("riscv64", VERSION)).toBeNull();
     expect(RELEASE_REPOSITORY).toBe(PUBLISHED_REPOSITORY);
   });
 
   it("accepts and refuses exactly the signatures the release scripts do", () => {
     const root = scratch("dure-signature-");
-    const file = join(root, DEB);
-    writeFileSync(file, "package bytes");
+    const file = join(root, PAYLOAD);
+    writeFileSync(file, "payload bytes");
     const { key, signFor } = releaseKey();
-    const signature = signFor(readFileSync(file), DEB);
+    const signature = signFor(readFileSync(file), PAYLOAD);
     const otherKey = releaseKey().key;
     for (const verifyWith of [verifyUpdaterSignature, verifyPublishedSignature]) {
       expect(() => verifyWith(file, key, signature)).not.toThrow();
       expect(() => verifyWith(file, otherKey, signature)).toThrow("release_updater_signature_invalid");
     }
-    expect(verifyUpdaterSignature(file, key, signature)).toEqual({ timestamp: "1", file: DEB });
+    expect(verifyUpdaterSignature(file, key, signature)).toEqual({ timestamp: "1", file: PAYLOAD });
   });
 
-  it("looks for the CLI payload where Linux packaging puts it", () => {
-    const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  it("unpacks the payload's top entry that Linux packaging writes", () => {
     const packaging = readFileSync(new URL("./linux-release-packages.mjs", import.meta.url), "utf8");
     expect(packaging).toContain('const DURE_CLI = "resources/dure-cli";');
-    expect(LINUX_DEB_DURE_CLI_PAYLOAD).toBe(`usr/lib/${config.productName}/resources/dure-cli`);
-  });
-});
-
-describe("Debian package data", () => {
-  it("finds the data archive's exact byte range and the installed size", () => {
-    const root = scratch("dure-deb-");
-    const data = Buffer.from("gzip bytes of the installed files");
-    const file = join(root, DEB);
-    const bytes = debPackage(data, { installedSizeKiB: 491256 });
-    writeFileSync(file, bytes);
-
-    const { offset, size } = debDataArchive(file);
-
-    expect(bytes.subarray(offset, offset + size)).toEqual(data);
-    expect(debInstalledSizeKiB(file)).toBe(491256);
-  });
-
-  it("refuses another compression and anything that is not a package", () => {
-    const root = scratch("dure-deb-");
-    writeFileSync(join(root, "xz.deb"), debPackage(Buffer.from("x"), { dataName: "data.tar.xz" }));
-    writeFileSync(join(root, "text.deb"), "not an archive");
-
-    expect(() => debDataArchive(join(root, "xz.deb"))).toThrow("deb_archive_compression_unsupported");
-    expect(() => debDataArchive(join(root, "text.deb"))).toThrow("deb_archive_invalid");
+    expect(packaging).toContain("const top = path.basename(DURE_CLI);");
+    expect(BACKEND_PAYLOAD_ROOT).toBe("dure-cli");
   });
 });
 
 describe("streaming to the host", () => {
-  it("sends exactly the file range on the command's stdin", async () => {
+  it("sends exactly the payload's bytes on the command's stdin", async () => {
     const root = scratch("dure-ssh-stream-");
-    const file = join(root, DEB);
-    const bytes = debPackage(Buffer.alloc(300_000, 7));
+    const file = join(root, PAYLOAD);
+    const bytes = payloadArchive(300);
     writeFileSync(file, bytes);
-    const { offset, size } = debDataArchive(file);
 
-    const exchange = await exchangeSshStdio(
-      ["cat"],
-      createReadStream(file, { start: offset, end: offset + size - 1 }),
-      { deadlineMs: 10_000, maxResponseBytes: 1024 * 1024 },
-    );
+    const exchange = await exchangeSshStdio(["cat"], createReadStream(file), {
+      deadlineMs: 10_000,
+      maxResponseBytes: 1024 * 1024,
+    });
 
     expect(exchange.kind).toBe("success");
-    expect(exchange.stdout).toEqual(bytes.subarray(offset, offset + size));
+    expect(exchange.stdout).toEqual(bytes);
   });
 });
 
 describe("verified release download", () => {
-  const bytes = debPackage(Buffer.from("payload"));
+  const bytes = payloadArchive(1);
 
   function download(server, key) {
     return downloadVerifiedReleaseAsset({
       version: VERSION,
-      name: DEB,
+      name: PAYLOAD,
       directory: scratch("dure-release-"),
       fetchImpl: server.fetchImpl,
       publicKey: key,
@@ -247,7 +198,7 @@ describe("verified release download", () => {
 
   it("keeps a package whose digest and signature both match", async () => {
     const { key, signFor } = releaseKey();
-    const asset = await download(releaseServer({ bytes, signature: signFor(bytes, DEB) }), key);
+    const asset = await download(releaseServer({ bytes, signature: signFor(bytes, PAYLOAD) }), key);
 
     expect(readFileSync(asset.file)).toEqual(bytes);
     expect(asset.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
@@ -256,7 +207,7 @@ describe("verified release download", () => {
   it("refuses bytes the release did not record", async () => {
     const { key, signFor } = releaseKey();
     const error = await refusal(
-      download(releaseServer({ bytes, signature: signFor(bytes, DEB), digest: "0".repeat(64) }), key),
+      download(releaseServer({ bytes, signature: signFor(bytes, PAYLOAD), digest: "0".repeat(64) }), key),
     );
     expect(error.code).toBe("release_asset_mismatch");
   });
@@ -264,9 +215,9 @@ describe("verified release download", () => {
   it("refuses a signature by another key or for another file", async () => {
     const { key, signFor } = releaseKey();
     const other = releaseKey();
-    const otherKey = await refusal(download(releaseServer({ bytes, signature: other.signFor(bytes, DEB) }), key));
+    const otherKey = await refusal(download(releaseServer({ bytes, signature: other.signFor(bytes, PAYLOAD) }), key));
     const otherFile = await refusal(
-      download(releaseServer({ bytes, signature: signFor(bytes, `Dure_${VERSION}_arm64.deb`) }), key),
+      download(releaseServer({ bytes, signature: signFor(bytes, `Dure_backend_${VERSION}_linux_aarch64.tar.gz`) }), key),
     );
 
     expect(otherKey.code).toBe("release_signature_invalid");
@@ -276,7 +227,7 @@ describe("verified release download", () => {
 
   it("stops reading a signature that is far larger than any signature", async () => {
     const { key, signFor } = releaseKey();
-    const server = releaseServer({ bytes, signature: signFor(bytes, DEB) });
+    const server = releaseServer({ bytes, signature: signFor(bytes, PAYLOAD) });
     const oversized = async (url) =>
       url.endsWith(".sig") ? new Response(Buffer.alloc(1024 * 1024, 65)) : server.fetchImpl(url);
 
@@ -288,8 +239,8 @@ describe("verified release download", () => {
 
   it("says when this version has no published release", async () => {
     const { key, signFor } = releaseKey();
-    const missing = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, DEB), status: 404 }), key));
-    const draft = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, DEB), draft: true }), key));
+    const missing = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, PAYLOAD), status: 404 }), key));
+    const draft = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, PAYLOAD), draft: true }), key));
 
     expect(missing.code).toBe("release_unavailable");
     expect(draft.code).toBe("release_unavailable");
@@ -451,13 +402,12 @@ function linuxHost({
 }
 
 describe("dure backend install", () => {
-  const data = Buffer.from("the package's data.tar.gz");
-  const bytes = debPackage(data);
+  const bytes = payloadArchive();
 
   const TRUSTED = { ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } };
   const UNTRUSTED = { ...HOST, trust: { state: "untrusted", advice: "Dure stopped trusting its key." } };
 
-  function machine(host, { fetchImpl, signer, allowDowngrade, lookupHost = async () => TRUSTED } = {}) {
+  function machine(host, { fetchImpl, signer, publicKey, allowDowngrade, lookupHost = async () => TRUSTED } = {}) {
     const root = scratch("dure-backend-install-");
     writeFileSync(
       join(root, "backend-profiles.json"),
@@ -469,7 +419,7 @@ describe("dure backend install", () => {
       { mode: 0o600 },
     );
     const { key, signFor } = releaseKey();
-    const server = releaseServer({ bytes, signature: (signer ?? signFor)(bytes, DEB) });
+    const server = releaseServer({ bytes, signature: (signer ?? signFor)(bytes, PAYLOAD) });
     const environment = { DURE_HOME: root };
     const temporaryRoot = scratch("dure-backend-install-download-");
     const requests = [];
@@ -491,7 +441,7 @@ describe("dure backend install", () => {
               requests.push(url);
               return (fetchImpl ?? server.fetchImpl)(url);
             },
-            publicKey: key,
+            publicKey: publicKey ?? key,
             temporaryRoot,
           },
         ),
@@ -505,11 +455,11 @@ describe("dure backend install", () => {
     const report = await run();
 
     expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
-    expect(host.streamed).toEqual([data]);
+    expect(host.streamed).toEqual([bytes]);
     expect(report).toMatchObject({
       kind: "dure.backend.install",
       hostId: HOST.id,
-      release: { version: VERSION, package: DEB },
+      release: { version: VERSION, package: PAYLOAD },
       previousRelease: null,
       cli: { buildId: BUILD_ID },
       profile: { id: "vm-1", expected: { generation: GENERATION } },
@@ -624,14 +574,31 @@ describe("dure backend install", () => {
   });
 
   it("refuses a host without room for the release before streaming it", async () => {
-    const host = linuxHost({ facts: factsOutput({ freeKiB: String(INSTALLED_KIB) }) });
+    const host = linuxHost({ facts: factsOutput({ freeKiB: String(PAYLOAD_KIB) }) });
     const { run } = machine(host);
 
     const error = await refusal(run());
 
     expect(error.code).toBe("backend_install_disk_insufficient");
-    expect(error.message).toContain("installing needs 2 MB");
+    // Twice the payload's 1000 KiB, and 64 MiB for the backend's own files.
+    expect(error.message).toContain("installing needs 66 MB");
     expect(error.message).toContain(SOURCE_BUILD_GUIDE);
+    expect(host.calls).toEqual(["facts"]);
+  });
+
+  it("refuses a payload that is not a gzip archive before streaming it", async () => {
+    const host = linuxHost();
+    const text = Buffer.from("a signed asset that is not an archive");
+    const { key, signFor } = releaseKey();
+    const { run } = machine(host, {
+      fetchImpl: releaseServer({ bytes: text, signature: signFor(text, PAYLOAD) }).fetchImpl,
+      publicKey: key,
+    });
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_package_unreadable");
+    expect(error.message).toContain("not a gzip archive");
     expect(host.calls).toEqual(["facts"]);
   });
 
@@ -775,11 +742,11 @@ describe("dure backend install", () => {
 
 describe("progress with --json", () => {
   it("is one JSON line per stage, the package named while it downloads", () => {
-    expect(backendSetupProgress({ stage: "download", name: DEB })).toEqual({
+    expect(backendSetupProgress({ stage: "download", name: PAYLOAD })).toEqual({
       schemaVersion: 1,
       kind: "dure.backend.install.progress",
       stage: "download",
-      name: DEB,
+      name: PAYLOAD,
     });
     expect(JSON.stringify(backendSetupProgress({ stage: "check" }))).toBe(
       '{"schemaVersion":1,"kind":"dure.backend.install.progress","stage":"check"}',
@@ -836,14 +803,13 @@ function computer({ profile = {} } = {}) {
 }
 
 describe("dure backend update", () => {
-  const data = Buffer.from("the package's data.tar.gz");
-  const bytes = debPackage(data);
+  const bytes = payloadArchive();
 
   /** `computer()`, with `run` updating the host a profile reaches. */
   function updater(host, options) {
     const machine = computer(options);
     const { key, signFor } = releaseKey();
-    const server = releaseServer({ bytes, signature: signFor(bytes, DEB) });
+    const server = releaseServer({ bytes, signature: signFor(bytes, PAYLOAD) });
     return {
       ...machine,
       run: (profileId = "vm-1") =>
@@ -870,7 +836,7 @@ describe("dure backend update", () => {
     const report = await run();
 
     expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
-    expect(host.streamed).toEqual([data]);
+    expect(host.streamed).toEqual([bytes]);
     // Every connection checked the host key against that file's copy alone.
     expect(host.knownHosts).toEqual(host.calls.map(() => PINNED_KEY));
     expect(readFileSync(knownHostsPath, "utf8")).toBe(PINNED_KEY);
@@ -879,7 +845,7 @@ describe("dure backend update", () => {
       hostId: null,
       destination: "dure@vm.example.test:22",
       previousRelease: "0.2.80",
-      release: { version: VERSION, package: DEB },
+      release: { version: VERSION, package: PAYLOAD },
       replaced: true,
     });
     expect(profile().expected.generation).toBe(GENERATION);
