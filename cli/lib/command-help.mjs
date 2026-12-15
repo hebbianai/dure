@@ -7,7 +7,11 @@
 // subcommand: `name`, its `usage` lines (a continuation starts with spaces)
 // and its `summary` lines; `unlisted` leaves it out of the group's listing.
 // A subcommand with two forms has two rows of the same name. Each note is a
-// paragraph `about` the subcommands it explains, or the whole group.
+// paragraph `about` the subcommands it explains, or the whole group; groups
+// that share a note list the same object, and a parent's help shows it once.
+// A group may hold `groups`, child groups by the word that runs each, as
+// `dure client` holds `pane`: its help lists theirs, and a word naming one
+// asks that one.
 
 /** The column a row's description starts at, as `dure --help` lays it out. */
 const DESCRIPTION_COLUMN = 38;
@@ -36,6 +40,9 @@ export function formatCommandRows(rows) {
 /** Whether the group runs subcommand `name`. */
 export const hasCommand = (group, name) => group.rows.some((row) => row.name === name);
 
+/** The group's rows for the subcommands `names`, in the group's order. */
+export const rowsNamed = (group, ...names) => group.rows.filter((row) => names.includes(row.name));
+
 /** Why the group refuses `name`, a subcommand it doesn't run, and what it runs. */
 export const unknownCommand = (group, name) =>
   `Unknown command: ${group.command} ${name}\n\n${formatGroupHelp(group)}`;
@@ -50,36 +57,33 @@ export function commandUsage(group, name) {
 
 const listedRows = (group) => group.rows.filter((row) => !row.unlisted);
 
-/** The notes about the group, or about a subcommand `about` accepts, each
- * its own paragraph. */
-function notesAbout(group, about) {
-  return (group.notes ?? [])
-    .filter((note) => !note.about || note.about.some(about))
-    .map((note) => note.text)
-    .join("\n\n");
+/** The group's notes about the group, or about a subcommand `about` accepts. */
+const notesAbout = (group, about) =>
+  (group.notes ?? []).filter((note) => !note.about || note.about.some(about));
+
+/** `text`, then `notes`, each its own paragraph. */
+function withNotes(text, notes) {
+  return [text, ...notes.map((note) => note.text)].join("\n\n");
 }
 
-const withNotes = (text, notes) => (notes ? `${text}\n\n${notes}` : text);
-
-/** The group's listed usage lines alone, as its parent command's help lists them. */
-export function formatUsageLines(group) {
-  return listedRows(group)
-    .flatMap((row) => row.usage)
-    .map((line) => `  ${line}`)
-    .join("\n");
+/** Help over several groups, as their parent command's: `title`, every
+ * group's listed rows, then the notes about them, each note once. */
+function formatGroupsHelp(title, groups) {
+  const usage = `${title}\n\nUsage:\n${formatCommandRows(groups.flatMap(listedRows))}`;
+  const notes = groups.flatMap((group) => {
+    const rows = listedRows(group);
+    return notesAbout(group, (name) => rows.some((row) => row.name === name));
+  });
+  return withNotes(usage, [...new Set(notes)]);
 }
 
-/** The notes about the group's listed subcommands, as its parent command's help carries them. */
-export function formatGroupNotes(group) {
-  const rows = listedRows(group);
-  return notesAbout(group, (name) => rows.some((row) => row.name === name));
-}
+/** The child group `word` runs, if `group` holds one. */
+export const childGroup = (group, word) =>
+  group.groups && Object.hasOwn(group.groups, word) ? group.groups[word] : undefined;
 
-/** `dure <group> --help`: its title, its listed rows and the notes about them. */
-export function formatGroupHelp(group) {
-  const usage = `${group.title}\n\nUsage:\n${formatCommandRows(listedRows(group))}`;
-  return withNotes(usage, formatGroupNotes(group));
-}
+/** `dure <group> --help`: its title, its and its children's listed rows, and the notes about them. */
+export const formatGroupHelp = (group) =>
+  formatGroupsHelp(group.title, [group, ...Object.values(group.groups ?? {})]);
 
 /** `dure <group> <name> --help`: the subcommand's rows and the notes about it. */
 export function formatSubcommandHelp(group, name) {
@@ -93,6 +97,8 @@ export function formatSubcommandHelp(group, name) {
 export function commandGroupHelp(group, args) {
   const [first, ...rest] = args;
   const named = HELP_WORDS.has(first) ? rest[0] : first;
+  const child = childGroup(group, named);
+  if (child) return HELP_WORDS.has(first) ? formatGroupHelp(child) : commandGroupHelp(child, rest);
   if (first !== undefined && !HELP_WORDS.has(first) && !rest.some(isHelpFlag)) return undefined;
   return hasCommand(group, named) ? formatSubcommandHelp(group, named) : formatGroupHelp(group);
 }

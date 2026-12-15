@@ -9,7 +9,7 @@ import {
   boundedIdentity, boundedPath, humanReceiptIdentity, invalidRequest, readCommandTail,
 } from "./client-command-tail.mjs";
 import { formatKeyWait, keyWaitExitCode, keyWaitTimeoutMs } from "./app-ssh-host-key-wait.mjs";
-import { commandGroupHelp, unknownCommand } from "./command-help.mjs";
+import { unknownCommand } from "./command-help.mjs";
 
 const ADD_COMMAND =
   "dure client host add <SSH_CONFIG_ALIAS> (or --hostname HOST --user USER)";
@@ -138,9 +138,6 @@ function hostKeyCheck(trust, fingerprint) {
   };
 }
 
-/** The `dure client host` actions. */
-export const HOST_ACTIONS = new Set(CLIENT_HOST_COMMANDS.rows.map((row) => row.name));
-
 function tcpPort(value, flag) {
   if (value === undefined) return undefined;
   if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535) {
@@ -166,17 +163,8 @@ function parseHostPortsCommand(tail) {
   return { domain: "host", action: "ports", path: "/ssh/hosts/ports", body, advice: APP_SSH_HOST_ADVICE };
 }
 
-/** `dure client host` and the words after it, as the help they ask for or
- * a request to the app for `add`, `key` or `ports`. */
-export function parseHostCommand(args) {
-  const help = commandGroupHelp(CLIENT_HOST_COMMANDS, args);
-  if (help !== undefined) return { help: true, text: help };
-  const [action, ...tail] = args;
-  if (!HOST_ACTIONS.has(action)) throw invalidRequest(unknownCommand(CLIENT_HOST_COMMANDS, action));
-  return { help: false, ...parseHostAction(action, tail) };
-}
-
-function parseHostAction(action, tail) {
+/** `dure client host add`, `key` or `ports`, as a request to the app. */
+export function parseHostCommand(action, tail) {
   if (action === "ports") return parseHostPortsCommand(tail);
   const fingerprint = (value) => {
     if (value === undefined) return {};

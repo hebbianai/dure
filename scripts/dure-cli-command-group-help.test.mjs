@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { CLIENT_HOST_COMMANDS } from "../cli/lib/app-ssh-hosts.mjs";
 import { BACKEND_COMMANDS } from "../cli/lib/backend-commands-help.mjs";
+import { CLIENT_COMMANDS } from "../cli/lib/client-commands-help.mjs";
 import { formatCommandRows } from "../cli/lib/command-help.mjs";
 import { PROFILES_COMMANDS } from "../cli/lib/profiles-commands-help.mjs";
 
@@ -29,30 +29,39 @@ function runCli(args) {
 
 const topLevelHelp = runCli(["--help"]);
 
-// Each group as it is run, and a call of each subcommand with arguments it
-// refuses, so it answers with its own refusal and reaches nothing: a backend
-// or profiles subcommand prints its own usage, a host one says what its
-// request lacks.
+// Each group as it is run, whether `dure --help` lists all of its rows or
+// some, and a call of each subcommand with arguments it refuses, so it
+// answers with its own refusal and reaches nothing: a backend or profiles
+// subcommand prints its own usage, a client one says what its request lacks.
 const usageOf = (group, name) => group.rows.find((row) => row.name === name).usage[0];
+const clientRefusal = (name) => ({ args: [name, "--no-such-option", "--json"], code: 2, says: "invalid_request" });
 const GROUPS = [
   {
     group: BACKEND_COMMANDS,
     words: ["backend"],
+    topLevel: "all",
     refused: (name) => ({ args: [name, "one", "two", "three"], code: 1, says: usageOf(BACKEND_COMMANDS, name) }),
   },
   {
     group: PROFILES_COMMANDS,
     words: ["profiles"],
+    topLevel: "all",
     refused: (name) => ({ args: [name, "one", "two", "three"], code: 1, says: usageOf(PROFILES_COMMANDS, name) }),
   },
-  {
-    group: CLIENT_HOST_COMMANDS,
-    words: ["client", "host"],
-    refused: (name) => ({ args: [name, "--json"], code: 2, says: "invalid_request" }),
-  },
+  { group: CLIENT_COMMANDS, words: ["client"], topLevel: "all", refused: clientRefusal },
+  ...Object.entries(CLIENT_COMMANDS.groups).map(([word, group]) => ({
+    group,
+    words: ["client", word],
+    topLevel: word === "host" ? "all" : "some",
+    refused: clientRefusal,
+  })),
 ];
 
-describe.each(GROUPS)("$group.command", ({ group, words, refused }) => {
+/** How many lines of `dure --help` start with the row's first usage line. */
+const topLevelMentions = (row) =>
+  topLevelHelp.stdout.split("\n").filter((line) => line === `  ${row.usage[0]}` || line.startsWith(`  ${row.usage[0]}  `)).length;
+
+describe.each(GROUPS)("$group.command", ({ group, words, topLevel, refused }) => {
   const listed = group.rows.filter((row) => !row.unlisted);
   const names = [...new Set(group.rows.map((row) => row.name))];
 
@@ -64,7 +73,10 @@ describe.each(GROUPS)("$group.command", ({ group, words, refused }) => {
     }
     expect(topLevelHelp.status).toBe(0);
     for (const row of listed) {
-      expect(topLevelHelp.stdout.split(formatCommandRows([row]))).toHaveLength(2);
+      // Each mention in dure --help is the row's own lines, once.
+      const mentions = topLevelMentions(row);
+      expect(topLevelHelp.stdout.split(formatCommandRows([row])).length - 1, row.usage[0]).toBe(mentions);
+      expect(mentions, row.usage[0]).toBe(topLevel === "all" ? 1 : Math.min(mentions, 1));
     }
     for (const row of group.rows.filter((row) => row.unlisted)) {
       expect(topLevelHelp.stdout).not.toContain(row.usage[0]);
