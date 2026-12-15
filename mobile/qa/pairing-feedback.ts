@@ -1,9 +1,10 @@
 /**
  * Actual mobile app with disposable IPC fixtures; no camera, pairing or network operations.
  *
- * `?lang=en|ko|auto` picks the language (`auto` follows the device's). `?code=spent|unlisted`
+ * `?lang=en|ko|auto` picks the language (`auto` follows the device's). `?code=spent|unlisted|outdated`
  * pastes a one-time computer code and presses Connect on its confirm screen: the computer no
- * longer takes the code, or it pairs and then cannot be reached for its session list.
+ * longer takes the code, or it pairs and then cannot be reached for its session list, or it
+ * pairs and lists its sessions in a newer format than this version reads.
  */
 import "../src/styles.css";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -26,7 +27,10 @@ const computer = {
   endpoint: "192.168.0.12:0",
   relay_offered: true,
 };
-const unreachable = { code: "hub_unreachable", message: "Unreachable in QA" };
+const unlisted =
+  code === "outdated"
+    ? { code: "hub_phone_outdated", message: "Newer list format in QA" }
+    : { code: "hub_unreachable", message: "Unreachable in QA" };
 let paired = false;
 
 mockIPC((command, args) => {
@@ -34,7 +38,7 @@ mockIPC((command, args) => {
     case "list_servers": return { version: 3, servers: [] };
     case "take_session_census": return [];
     case "hub_list": return paired ? [computer] : [];
-    case "hub_open": throw unreachable;
+    case "hub_open": throw unlisted;
     case "hub_layouts": return {};
     case "sync_push_notifications": return { supported: false, outcomes: [] };
     case "pairing_flow_for":
@@ -42,11 +46,11 @@ mockIPC((command, args) => {
     case "pair_from_scan": throw { code: "pairing_not_a_code", message: "Invalid pairing code" };
     case "hub_preview": return { ...computer, fingerprint: computer.id };
     case "hub_probe":
-      if (code !== "unlisted") throw { code: "hub_offer_spent", message: "Spent pairing code" };
+      if (code !== "unlisted" && code !== "outdated") throw { code: "hub_offer_spent", message: "Spent pairing code" };
       paired = true;
       return {
         ...computer, device_label: "My phone", sessions: [], layout: null, layout_note: null,
-        direct_pairing: null, direct_pairing_error: null, unreachable: [], list_error: unreachable,
+        direct_pairing: null, direct_pairing_error: null, unreachable: [], list_error: unlisted,
       };
     case "plugin:barcode-scanner|check_permissions": return { camera: "granted" };
     case "plugin:barcode-scanner|scan": throw { message: "Camera unavailable in QA", code: "camera_unavailable" };
