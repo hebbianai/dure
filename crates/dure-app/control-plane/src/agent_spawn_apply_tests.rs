@@ -102,11 +102,9 @@ impl AgentSpawnProviderStatePreparer for FixtureProviderStatePreparer {
 
 static FIXTURE_PROVIDER_STATE_PREPARER: FixtureProviderStatePreparer = FixtureProviderStatePreparer;
 
-/// A Claude profile whose trust decision for the workspace, and its answer
-/// to the Code Mode question (`None`: unreadable), are already known.
+/// A Claude profile whose trust decision for the workspace is already known.
 struct ClaudeTrustPreparer {
     trusted: bool,
-    code_mode_consented: Option<bool>,
 }
 
 impl AgentSpawnProviderStatePreparer for ClaudeTrustPreparer {
@@ -123,37 +121,18 @@ impl AgentSpawnProviderStatePreparer for ClaudeTrustPreparer {
         provider_id: &'a ProviderIdV1,
         _execution_profile: &'a AgentExecutionProfileV1,
         _workspace: &'a Path,
-    ) -> ProviderStateReadFuture<'a> {
+    ) -> WorkspaceTrustFuture<'a> {
         let trusted = (provider_id.as_str() == "claude")
             .then_some(self.trusted)
             .ok_or_else(|| "workspace_trust_unavailable".to_string());
         Box::pin(async move { trusted })
     }
-
-    fn launch_feature_consented<'a>(
-        &'a self,
-        provider_id: &'a ProviderIdV1,
-        _execution_profile: &'a AgentExecutionProfileV1,
-        feature: &'a ProviderLaunchFeatureIdV1,
-    ) -> ProviderStateReadFuture<'a> {
-        let consented = self
-            .code_mode_consented
-            .filter(|_| {
-                provider_id.as_str() == "claude" && feature.as_str() == "experimental_code_mode"
-            })
-            .ok_or_else(|| "launch_feature_consent_unavailable".to_string());
-        Box::pin(async move { consented })
-    }
 }
 
-static UNTRUSTED_CLAUDE_WORKSPACE_PREPARER: ClaudeTrustPreparer = ClaudeTrustPreparer {
-    trusted: false,
-    code_mode_consented: None,
-};
-static TRUSTED_CLAUDE_WORKSPACE_PREPARER: ClaudeTrustPreparer = ClaudeTrustPreparer {
-    trusted: true,
-    code_mode_consented: None,
-};
+static UNTRUSTED_CLAUDE_WORKSPACE_PREPARER: ClaudeTrustPreparer =
+    ClaudeTrustPreparer { trusted: false };
+static TRUSTED_CLAUDE_WORKSPACE_PREPARER: ClaudeTrustPreparer =
+    ClaudeTrustPreparer { trusted: true };
 
 #[derive(Default)]
 struct RecordingProviderStatePreparer {
@@ -758,6 +737,7 @@ struct RecordingLauncher {
     provider_state_environments: Arc<Mutex<Vec<ProviderStateEnvironment>>>,
     provider_conversations: Arc<Mutex<Vec<Option<String>>>>,
     startup_gates: Arc<Mutex<Vec<(String, AgentSpawnStartupGateKindV1)>>>,
+    first_run_prompts: Arc<Mutex<Vec<Vec<ProviderLaunchFeatureIdV1>>>>,
     /// What the Host shows about the launch prompt; `None` is a Host that
     /// showed nothing in time.
     launch_prompt: Option<LaunchPromptObservation>,
@@ -809,6 +789,10 @@ impl crate::workflow_launch::CredentialAwareWorkflowSessionLauncher for Recordin
             .lock()
             .unwrap()
             .push(provider_state_environment);
+        self.first_run_prompts
+            .lock()
+            .unwrap()
+            .push(request.first_run_prompts.clone());
         let calls = Arc::clone(&self.calls);
         let initial_prompts = Arc::clone(&self.initial_prompts);
         let working_directories = Arc::clone(&self.working_directories);
@@ -1304,7 +1288,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
             provider_arguments: Vec::new(),
             provider_resume_arguments: None,
             prompt_target: dure_app::AgentProviderPromptTargetV1::ProviderEvent,
-            launch_features: BTreeSet::new(),
+            first_run_prompts: Vec::new(),
             launcher: &launcher,
             provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
             prompt_deliverer: &prompt_deliverer,
@@ -1492,7 +1476,7 @@ fn execution_with_prompt_target<'a>(
             provider_arguments: Vec::new(),
             provider_resume_arguments: None,
             prompt_target,
-            launch_features: BTreeSet::new(),
+            first_run_prompts: Vec::new(),
             launcher,
             provider_state_preparer,
             prompt_deliverer,
@@ -2297,11 +2281,13 @@ async fn prompt_failure_before_any_write_can_retry_the_persisted_stage() {
     assert_eq!(provider_state_preparer.calls.load(Ordering::SeqCst), 1);
 }
 
-/// Claude Code stops at its folder-trust prompt before it reads anything,
+/// A provider stops at its folder-trust prompt before it reads anything,
 /// including the prompt handed to its launch command, and runs no hook until
-/// the person answers (observed on Claude Code 2.1.316). The Hub reads the
-/// trust decision from the selected profile, so it tells the Host the agent
-/// needs input instead of leaving `dure ls` to show a merely waiting agent.
+/// the person answers (observed on Claude Code 2.1.316, whose prompt still
+/// rode its launch command). The Hub reads the trust decision from the
+/// selected profile, so for a launch that carries its prompt, as
+/// Antigravity's does, it tells the Host the agent needs input instead of
+/// leaving `dure ls` to show a merely waiting agent.
 #[tokio::test]
 async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_host() {
     let root = tempfile::tempdir().unwrap();
@@ -2413,8 +2399,9 @@ async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_h
 /// Claude's brief never rides its launch command (#865), so behind the trust
 /// prompt the Host holds it: Claude fires no SessionStart until the person
 /// trusts the folder, and the Host types the brief only after that. The Hub
-/// reports the predicted prompt to the Host, which ends it at Claude's first
-/// report or program status, sends the brief, records the gate with where the
+/// reports nothing to the Host, where a report that input is required would
+/// read as Claude's own stop at sign-in and refuse the brief; Claude reports
+/// the dialog itself. It sends the brief, records the gate with where the
 /// brief stands, and never sends it again.
 #[tokio::test]
 async fn claude_leaves_its_brief_with_the_host_behind_the_trust_prompt() {
@@ -2446,15 +2433,8 @@ async fn claude_leaves_its_brief_with_the_host_behind_the_trust_prompt() {
     .await
     .unwrap();
 
-    let (session_id, _) = native_launch(&held.plan).unwrap();
     assert_eq!(*launcher.initial_prompts.lock().unwrap(), vec![None]);
-    assert_eq!(
-        *launcher.startup_gates.lock().unwrap(),
-        vec![(
-            session_id.to_string(),
-            AgentSpawnStartupGateKindV1::WorkspaceTrust
-        )]
-    );
+    assert!(launcher.startup_gates.lock().unwrap().is_empty());
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
     assert!(held.completed.iter().any(|stage| matches!(
         &stage.evidence,
@@ -2584,7 +2564,10 @@ async fn claude_retries_its_brief_after_trust_on_a_host_that_cannot_hold_it() {
 
 /// Behind Claude's one-time Code Mode question a typed brief is held the same
 /// way: the receipt names the question and says Dure types the brief once it
-/// is answered.
+/// is answered. The launch names the question for the Host, which reads the
+/// account's answer where Claude runs and raises the person's wait while
+/// Claude is silent behind it; the Hub watches for that wait once the Host
+/// holds the brief, and reports nothing itself.
 #[tokio::test]
 async fn claude_leaves_its_brief_with_the_host_behind_the_code_mode_question() {
     let root = tempfile::tempdir().unwrap();
@@ -2593,32 +2576,60 @@ async fn claude_leaves_its_brief_with_the_host_behind_the_code_mode_question() {
         .unwrap();
     let planned = planned_native_claude_prompt_spawn(&store).await;
     let body = apply_body(&planned, "private prompt");
-    let launcher = RecordingLauncher::default();
+    let launcher = RecordingLauncher::showing(LaunchPromptObservation::FirstRunPrompt);
     let prompt_deliverer = HoldingPromptDeliverer::default();
-    let preparer = ClaudeTrustPreparer {
-        trusted: true,
-        code_mode_consented: Some(false),
+    let observer = FixturePromptActivityObserver::observed();
+    let mut execution = execution_with_prompt_target(
+        &launcher,
+        &prompt_deliverer,
+        &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
+        &observer,
+        dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+    );
+    let code_mode = ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap();
+    let AgentSpawnLaunchExecution::NativeCli {
+        first_run_prompts, ..
+    } = &mut execution.launch
+    else {
+        unreachable!("a native launch");
     };
+    *first_run_prompts = vec![code_mode.clone()];
     let held = apply(
         &store,
         authorize(&store, "dure-local", &body).await.unwrap(),
         &body,
-        Some(with_launch_features(
-            execution_with_prompt_target(
-                &launcher,
-                &prompt_deliverer,
-                &preparer,
-                &FixturePromptActivityObserver::observed(),
-                dure_app::AgentProviderPromptTargetV1::ProviderEvent,
-            ),
-            &["experimental_code_mode"],
-        )),
+        Some(execution),
     )
     .await
     .unwrap();
 
+    let (session_id, _) = native_launch(&held.plan).unwrap();
     assert_eq!(*launcher.initial_prompts.lock().unwrap(), vec![None]);
+    assert_eq!(
+        *launcher.first_run_prompts.lock().unwrap(),
+        vec![vec![code_mode]]
+    );
+    assert!(launcher.startup_gates.lock().unwrap().is_empty());
+    assert_eq!(
+        *launcher.launch_prompt_watches.lock().unwrap(),
+        vec![(
+            session_id.to_string(),
+            LaunchPromptWatch::FirstRunPromptWithin(super::FIRST_RUN_PROMPT_RAISE_WINDOW)
+        )]
+    );
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
+    assert!(held.completed.iter().any(|stage| matches!(
+        &stage.evidence,
+        AgentSpawnStageEvidenceV1::RuntimeLaunch {
+            initial_prompt_accepted: false,
+            startup_gate: None,
+            ..
+        }
+    )));
+    assert_eq!(
+        held.state,
+        AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
     let AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
         error_code,
         error_detail,
@@ -2634,6 +2645,61 @@ async fn claude_leaves_its_brief_with_the_host_behind_the_code_mode_question() {
     assert!(
         error_detail.as_deref().is_some_and(|detail| detail
             .contains("Dure holds the prompt and types it once the question is answered")),
+        "{error_detail:?}"
+    );
+}
+
+/// A launch that names the Code Mode question, held while the Host shows no
+/// wait for it within the watch (a long setup command, say), keeps the plain
+/// hold: still never sent again, and naming no question it did not see.
+#[tokio::test]
+async fn a_held_brief_names_no_question_the_host_did_not_show() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_native_claude_prompt_spawn(&store).await;
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::default();
+    let prompt_deliverer = HoldingPromptDeliverer::default();
+    let observer = FixturePromptActivityObserver::observed();
+    let mut execution = execution_with_prompt_target(
+        &launcher,
+        &prompt_deliverer,
+        &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
+        &observer,
+        dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+    );
+    let AgentSpawnLaunchExecution::NativeCli {
+        first_run_prompts, ..
+    } = &mut execution.launch
+    else {
+        unreachable!("a native launch");
+    };
+    *first_run_prompts = vec![ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap()];
+    let held = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(launcher.launch_prompt_watches.lock().unwrap().len(), 1);
+    let AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+        error_code,
+        error_detail,
+        ..
+    } = &held.recovery
+    else {
+        panic!("a held brief must never be sent again, got {held:?}");
+    };
+    assert_eq!(error_code.as_deref(), Some("agent_spawn_prompt_held"));
+    assert!(
+        error_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Dure holds the prompt")),
         "{error_detail:?}"
     );
 }
@@ -3171,196 +3237,4 @@ fn a_refused_account_login_names_its_check() {
         super::spawn_preparation_error(&other),
         "provider_credential_profile_unavailable"
     );
-}
-
-/// The same execution, launching with the provider features the plan froze.
-fn with_launch_features<'a>(
-    mut execution: AgentSpawnExecution<'a>,
-    features: &[&str],
-) -> AgentSpawnExecution<'a> {
-    let AgentSpawnLaunchExecution::NativeCli {
-        launch_features, ..
-    } = &mut execution.launch
-    else {
-        unreachable!("a native launch");
-    };
-    *launch_features = features
-        .iter()
-        .map(|feature| ProviderLaunchFeatureIdV1::new(*feature).unwrap())
-        .collect();
-    execution
-}
-
-async fn apply_claude_code_mode_launch(
-    launcher: &RecordingLauncher,
-    preparer: &ClaudeTrustPreparer,
-    features: &[&str],
-) -> AgentSpawnJournalReceiptV1 {
-    let root = tempfile::tempdir().unwrap();
-    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
-        .await
-        .unwrap();
-    let planned = planned_native_claude_prompt_spawn(&store).await;
-    let body = apply_body(&planned, "private prompt");
-    let prompt_deliverer = FixturePromptDeliverer {
-        calls: Arc::new(AtomicUsize::new(0)),
-        uncertain: false,
-    };
-    apply(
-        &store,
-        authorize(&store, "dure-local", &body).await.unwrap(),
-        &body,
-        Some(with_launch_features(
-            execution_with_prompt_target(
-                launcher,
-                &prompt_deliverer,
-                preparer,
-                &FixturePromptActivityObserver::observed(),
-                dure_app::AgentProviderPromptTargetV1::LaunchArgument,
-            ),
-            features,
-        )),
-    )
-    .await
-    .unwrap()
-}
-
-fn runtime_launch_gate(receipt: &AgentSpawnJournalReceiptV1) -> Option<AgentSpawnStartupGateV1> {
-    receipt
-        .completed
-        .iter()
-        .find_map(|stage| match &stage.evidence {
-            AgentSpawnStageEvidenceV1::RuntimeLaunch { startup_gate, .. } => {
-                Some(startup_gate.clone())
-            }
-            _ => None,
-        })
-        .flatten()
-}
-
-/// Claude Code 2.1.346 asks once per account whether to turn on Code Mode,
-/// which the launch asked for, before it reads anything, and until the person
-/// answers it runs no hook and reports no program status. An account without
-/// Claude's recorded yes predicts that question; a provider that stays silent
-/// through the watch confirms it, and the receipt and the Host say so.
-#[tokio::test]
-async fn a_silent_claude_on_an_account_that_never_answered_code_mode_is_behind_its_prompt() {
-    let launcher = RecordingLauncher::default();
-    let preparer = ClaudeTrustPreparer {
-        trusted: true,
-        code_mode_consented: Some(false),
-    };
-    let applied =
-        apply_claude_code_mode_launch(&launcher, &preparer, &["experimental_code_mode"]).await;
-
-    let (session_id, _) = native_launch(&applied.plan).unwrap();
-    assert_eq!(
-        *launcher.startup_gates.lock().unwrap(),
-        vec![(
-            session_id.to_string(),
-            AgentSpawnStartupGateKindV1::CodeMode
-        )]
-    );
-    assert_eq!(
-        *launcher.launch_prompt_watches.lock().unwrap(),
-        vec![(session_id.to_string(), LaunchPromptWatch::ProviderStart)]
-    );
-    assert_eq!(
-        runtime_launch_gate(&applied),
-        Some(AgentSpawnStartupGateV1 {
-            kind: AgentSpawnStartupGateKindV1::CodeMode,
-            launch_prompt_carried: true,
-        })
-    );
-    assert_eq!(
-        applied.state,
-        AgentSpawnJournalStateV1::PromptDeliveryUncertain
-    );
-    let AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
-        error_code,
-        error_detail,
-        ..
-    } = &applied.recovery
-    else {
-        panic!(
-            "a prompt queued behind the Code Mode prompt must never be replayed, got {applied:?}"
-        );
-    };
-    assert_eq!(
-        error_code.as_deref(),
-        Some("agent_spawn_prompt_behind_code_mode")
-    );
-    assert!(
-        error_detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("Code Mode")),
-        "the failure must name the question, got {error_detail:?}"
-    );
-}
-
-/// Claude Code turns Code Mode off by itself, without asking, where it isn't
-/// offered. A provider that reports its own start within the watch showed no
-/// question, so the Hub claims none and watches the carried prompt as usual.
-#[tokio::test]
-async fn a_claude_that_reports_its_start_shows_no_code_mode_prompt() {
-    let launcher = RecordingLauncher::showing(LaunchPromptObservation::ProviderStarted);
-    let preparer = ClaudeTrustPreparer {
-        trusted: true,
-        code_mode_consented: Some(false),
-    };
-    let applied =
-        apply_claude_code_mode_launch(&launcher, &preparer, &["experimental_code_mode"]).await;
-
-    let (session_id, _) = native_launch(&applied.plan).unwrap();
-    assert!(launcher.startup_gates.lock().unwrap().is_empty());
-    assert_eq!(runtime_launch_gate(&applied), None);
-    assert_eq!(
-        *launcher.launch_prompt_watches.lock().unwrap(),
-        vec![
-            (session_id.to_string(), LaunchPromptWatch::ProviderStart),
-            (
-                session_id.to_string(),
-                LaunchPromptWatch::TurnStartUnrefusedFor(CLAUDE_SIGN_IN_REFUSAL_WINDOW)
-            ),
-        ]
-    );
-}
-
-/// Only an account that has not said yes, on a launch that asks for Code Mode,
-/// predicts the question; an unreadable answer predicts nothing. Claude asks
-/// about the folder first, so an untrusted folder is the gate either way.
-#[tokio::test]
-async fn the_code_mode_question_is_predicted_only_where_claude_asks_it() {
-    for (trusted, consented, features, expected) in [
-        (true, Some(true), &["experimental_code_mode"][..], None),
-        (true, Some(false), &[][..], None),
-        (true, None, &["experimental_code_mode"][..], None),
-        (
-            false,
-            Some(false),
-            &["experimental_code_mode"][..],
-            Some(AgentSpawnStartupGateKindV1::WorkspaceTrust),
-        ),
-    ] {
-        let launcher = RecordingLauncher::default();
-        let preparer = ClaudeTrustPreparer {
-            trusted,
-            code_mode_consented: consented,
-        };
-        let applied = apply_claude_code_mode_launch(&launcher, &preparer, features).await;
-        assert_eq!(
-            runtime_launch_gate(&applied).map(|gate| gate.kind),
-            expected,
-            "trusted {trusted}, consented {consented:?}, features {features:?}"
-        );
-        assert!(
-            !launcher
-                .launch_prompt_watches
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(_, watch)| *watch == LaunchPromptWatch::ProviderStart),
-            "only an unproven prediction waits for the provider's start"
-        );
-    }
 }

@@ -323,7 +323,6 @@ const HOST_CAPABILITIES: &[&str] = &[
     hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
-    hmux_host::local_protocol::AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY,
     "screen_snapshot",
     "live_output",
     "terminal_input",
@@ -389,6 +388,7 @@ fn managed_host_capabilities() -> Vec<String> {
         hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
         MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
+        hmux_host::local_protocol::MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY,
     ]
     .map(str::to_string)
     .to_vec();
@@ -748,6 +748,7 @@ fn launch_managed_with_handoff_and_lineage(
         presentation_source,
         presentation_handoff,
         conversation_identity: request.conversation_identity().cloned(),
+        first_run_prompts: request.first_run_prompts().to_vec(),
     };
     // Run the injectable/fallible pre-spawn check while the durable state is
     // still `prepared`: a definite failure here can be retried immediately.
@@ -2535,6 +2536,13 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     if direct_launch::direct_launch_agent(&packet.provider_id, &provider_identity_program).is_some()
     {
         session_host.observe_direct_agent_launch(&fence)?;
+    }
+    if first_run_prompt::unanswered(
+        &packet.provider_id,
+        &packet.first_run_prompts,
+        &packet.provider_state_environment,
+    ) {
+        session_host.expect_first_run_prompt(&fence)?;
     }
 
     let provider_wake = Arc::new(ProviderWake::default());
@@ -4925,9 +4933,6 @@ fn serve_client(
     let agent_state_report_startup_gate_resolved = selected_capabilities.iter().any(|v| {
         v == hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY
     });
-    let agent_state_report_first_run_prompt = selected_capabilities.iter().any(|v| {
-        v == hmux_host::local_protocol::AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY
-    });
     let reconnect_cursor = selected_capabilities
         .iter()
         .any(|capability| capability == RECONNECT_RESUME_CAPABILITY)
@@ -5239,7 +5244,6 @@ fn serve_client(
             agent_state_report_question_request,
             agent_state_report_turn_failure,
             agent_state_report_startup_gate_resolved,
-            agent_state_report_first_run_prompt,
             agent_state_report_causality,
             agent_state_report_observation_fence,
             provider_conversation_identity,
@@ -5313,7 +5317,6 @@ struct ClientPermissions {
     agent_state_report_question_request: bool,
     agent_state_report_turn_failure: bool,
     agent_state_report_startup_gate_resolved: bool,
-    agent_state_report_first_run_prompt: bool,
     agent_state_report_causality: bool,
     agent_state_report_observation_fence: bool,
     provider_conversation_identity: bool,
@@ -5709,7 +5712,6 @@ fn client_read_loop(
                         question_request: permissions.agent_state_report_question_request,
                         turn_failure: permissions.agent_state_report_turn_failure,
                         startup_gate_resolved: permissions.agent_state_report_startup_gate_resolved,
-                        first_run_prompt: permissions.agent_state_report_first_run_prompt,
                     },
                     report,
                 );

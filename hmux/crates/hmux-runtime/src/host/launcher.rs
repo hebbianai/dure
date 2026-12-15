@@ -131,6 +131,9 @@ pub(crate) struct HostLaunchPacket {
     pub(crate) presentation_handoff: Option<PresentationCheckpointHandoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) conversation_identity: Option<ProviderConversationIdentitySeed>,
+    /// The launch's first-run prompts (`ManagedCreateRequest::first_run_prompts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) first_run_prompts: Vec<String>,
 }
 
 #[cfg(debug_assertions)]

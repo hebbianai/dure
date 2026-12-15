@@ -189,6 +189,20 @@ impl BundledAgentProvider {
             launch_integration(self.integrations.as_ref(), request.provider_id, settings)?;
         let mut plan = native_session_plan(request, project_directory)?;
         plan.launch.executable = preflight.executable;
+        // The features' one-time questions, from the same features as the
+        // settings above, for the Host to wait on while the provider is
+        // behind one.
+        plan.first_run_prompts = request
+            .launch_features
+            .iter()
+            .filter(|feature| {
+                dure_provider_hooks::first_run_prompt::asks_first_run_prompt(
+                    request.provider_id.as_str(),
+                    feature.as_str(),
+                )
+            })
+            .cloned()
+            .collect();
         integrate_session_launch(
             self.integrations.as_ref(),
             request.provider_id,
