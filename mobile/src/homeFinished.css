@@ -19,7 +19,7 @@
   border-radius: inherit;
   background: none;
   color: inherit;
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
   text-align: start;
 }
 
@@ -29,7 +29,7 @@
   align-self: flex-start;
   margin-left: auto;
   color: var(--muted-foreground);
-  font: 400 11px/16px var(--font-ui);
+  font: 400 calc(11 * var(--type-chrome))/1.455 var(--font-ui);
   white-space: nowrap;
 }
 
@@ -38,12 +38,14 @@
   padding-inline-end: 24px;
 }
 
-/* The glyph is the head's 16px icon, centred on its first line and on the
-   card's 12px right edge; the 44px target around it reaches into the card's
-   padding and leaves the card's height alone. */
+/* The glyph is the head's 16px icon, and it and its 44px target keep their
+   size in both Text Size tiers, as the other icons do. It is centred on the
+   time's line (the card's 10px padding and half that line, which grows with
+   the chrome tier, less half the target) and on the card's 12px right edge;
+   the target reaches into the card's padding and leaves its height alone. */
 .finished__dismiss {
   position: absolute;
-  inset-block-start: -4px;
+  inset-block-start: calc(8 * var(--type-chrome) - 12px);
   inset-inline-end: -2px;
   display: grid;
   place-items: center;

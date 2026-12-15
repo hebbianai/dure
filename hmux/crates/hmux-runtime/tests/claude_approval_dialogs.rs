@@ -67,8 +67,9 @@ fn report(event: &Map<String, Value>) -> AgentStateReport {
         .report
 }
 
-/// The Host after it read `recording` and the request of `event`.
-fn host_after(recording: &Value, event: &Map<String, Value>) -> TerminalReplay {
+/// A Host the size of `recording`'s terminal, its provider in the turn that
+/// calls the tool of `event`.
+fn host_in_the_turn_of(recording: &Value, event: &Map<String, Value>) -> TerminalReplay {
     let size = |field: &str| u16::try_from(recording[field].as_u64().unwrap()).unwrap();
     let fence = SessionFence {
         workspace_id: "workspace".into(),
@@ -91,6 +92,12 @@ fn host_after(recording: &Value, event: &Map<String, Value>) -> TerminalReplay {
     replay
         .apply_agent_state_report(reported(&report(&working), 1))
         .unwrap();
+    replay
+}
+
+/// The Host after it read `recording` and the request of `event`.
+fn host_after(recording: &Value, event: &Map<String, Value>) -> TerminalReplay {
+    let mut replay = host_in_the_turn_of(recording, event);
     for read in recording["output"]
         .as_str()
         .unwrap()
@@ -204,6 +211,95 @@ fn a_dialog_takes_no_answer_for_another_command() {
         let keys = admitted_keys(&host_after(recording, &event));
         assert!(keys.is_empty(), "{case}: {other:?} takes {keys:?}");
     }
+}
+
+/// Another agent's approval waits as Claude asks for its plan: the plan is
+/// raised as the program opens the plan's dialog, by the name Claude gives it,
+/// and shows nothing of itself (#1664).
+#[test]
+fn a_plan_asked_behind_another_approval_is_raised_as_its_dialog_opens() {
+    let recordings = recordings(Path::new(KEPT));
+    let recording = &recordings["plan"];
+    let plan = recording["event"].as_object().unwrap();
+    let output = recording["output"].as_str().unwrap();
+    let (before, opens) = output.split_at(output.find("\x1b]7501;state=blocked").unwrap());
+    let mut replay = host_in_the_turn_of(recording, plan);
+    replay.ingest_output(before.as_bytes()).unwrap();
+    // The other agent's dialog, `approve Bash: npm run build`.
+    replay
+        .ingest_output(
+            b"\x1b]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBucG0gcnVuIGJ1aWxk\x07",
+        )
+        .unwrap();
+    let mut other = plan.clone();
+    other.insert("tool_name".into(), "Bash".into());
+    other.insert(
+        "tool_input".into(),
+        serde_json::json!({ "command": "npm run build" }),
+    );
+    replay
+        .apply_agent_state_report(reported(&report(&other), 2))
+        .unwrap();
+    let approval = |replay: &TerminalReplay| {
+        let state = replay.agent_runtime_state().unwrap().clone();
+        assert_eq!(state.attention, AgentRuntimeAttention::ApprovalRequired);
+        state
+    };
+    let waits = approval(&replay);
+    assert_eq!(waits.approval_request.as_ref().unwrap().tool_name, "Bash");
+    replay
+        .apply_agent_state_report(reported(&report(plan), 3))
+        .unwrap();
+    assert_eq!(approval(&replay).attention_id, waits.attention_id);
+    // The other is answered, and the program shows the plan.
+    replay.ingest_output(opens.as_bytes()).unwrap();
+    let raised = approval(&replay);
+    assert_ne!(raised.attention_id, waits.attention_id);
+    assert_eq!(raised.approval_request, None);
+}
+
+/// `text` in standard base64, as the program reports a dialog's name.
+fn base64(text: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::new();
+    for chunk in text.as_bytes().chunks(3) {
+        let byte = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
+        let bits = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        for index in 0..4 {
+            encoded.push(if index <= chunk.len() {
+                char::from(ALPHABET[((bits >> (18 - 6 * index)) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    encoded
+}
+
+/// The adapter names the plan's dialog as Claude does, so the Host follows it
+/// and does not take the plan for the notice of another approval.
+#[test]
+fn the_plan_is_named_as_claude_names_its_dialog() {
+    let fresh = std::env::var_os("DURE_CLAUDE_DIALOG_RECORDINGS").map(PathBuf::from);
+    let mut plans = 0;
+    for directory in [Some(PathBuf::from(KEPT)), fresh].into_iter().flatten() {
+        for (case, recording) in recordings(&directory) {
+            if recording["event"]["tool_name"] != "ExitPlanMode" {
+                continue;
+            }
+            plans += 1;
+            let event = recording["event"].as_object().unwrap();
+            let request = report(event).approval_request.unwrap();
+            let name = &request.dialog.as_ref().unwrap().name;
+            let reported = format!("kind=permission:msg={}", base64(name));
+            assert!(
+                recording["output"].as_str().unwrap().contains(&reported),
+                "{case} of Claude Code {}: {name:?} is not the dialog's name",
+                recording["claude"]
+            );
+        }
+    }
+    assert!(plans > 0, "no recording asks for a plan");
 }
 
 /// A question shows what it asks while the program names its dialog as the

@@ -32,6 +32,7 @@ fn ask_question(replay: &mut TerminalReplay, sequence: u64) {
         dialog: Some(AgentApprovalDialog {
             name: NAME.into(),
             drawing: None,
+            terminal_only: false,
         }),
     });
     replay

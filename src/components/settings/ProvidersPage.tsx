@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { ProviderInstallList } from "@/components/agents/ProviderInstallCommandRow";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { Titled } from "@/components/ui/tooltip";
 import { CodeBlock } from "@/components/common/CodeBlock";
@@ -22,7 +23,17 @@ import {
   type ProviderWiringStatus,
 } from "@/lib/ipc";
 import { activeAccount, supportsAccounts } from "@/lib/agents/providers";
-import { useAvailableProviders } from "@/lib/agents/agentInstalls";
+import {
+  refreshInstalledProviders,
+  useAvailableProviders,
+  useVisibleProviders,
+} from "@/lib/agents/agentInstalls";
+import {
+  missingProviderInstallCommands,
+  type ProviderInstallCommand,
+  providerInstallCommand,
+} from "@/lib/agents/providerInstallCommand";
+import { providerInstallPane } from "@/lib/agents/providerInstallPane";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
 import {
   completionSource,
@@ -39,6 +50,7 @@ import {
   type ProviderCapabilityKey,
 } from "@/lib/settings/providerCapabilities";
 import { t } from "@/lib/i18n";
+import { openCommandTerminalPanel } from "@/lib/workspace/dock/openCommandTerminal";
 import { useStore } from "@/store";
 import { PROVIDERS, type Provider } from "@/types";
 import { cn } from "@/lib/utils";
@@ -316,16 +328,18 @@ function cliStatus(
 
 /** 설정 › 프로바이더 — provider별 CLI·계정·완료 알림 배선의 현재 상태.
  *  전부 읽기 전용 프로브다(상태 조회가 오버레이를 바꾸지 않는다).
- *  Exception: the per-provider ProviderCliUpdateRow is the page's one
- *  mutating action — it runs the channel-correct update command after
- *  re-verifying a fresh detection.
+ *  Exceptions: the per-provider ProviderCliUpdateRow runs the channel-correct
+ *  update command after re-verifying a fresh detection, and Install runs a
+ *  missing CLI's official installer in a terminal pane (providerInstallPane).
  *
  *  시안 2535:65959 개편: provider마다 두르던 720px 카드를 걷어내고, 섹션들을
  *  hairline 한 줄로만 나눈다. 상태는 ✓/– 마크 대신 낱말("설치됨"·"배포됨")로
  *  제목 줄 오른쪽에 붙는다 — 마크는 무엇이 충족됐다는 건지 스스로 말하지 못해
  *  왼쪽 설명을 매번 되짚어 읽어야 했다. */
-export function ProvidersPage() {
+export function ProvidersPage({ onClose }: { onClose: () => void }) {
   const accounts = useStore((state) => state.accounts);
+  const activeSpaceId = useStore((state) => state.activeSpaceId);
+  const installedAgents = useStore((state) => state.installedAgents);
   const activeAccounts = useStore((state) => state.activeAccounts);
   const skipPermissions = useStore((state) => state.skipPermissions);
   const [wiring, setWiring] = useState<ProviderWiringStatus | null>(null);
@@ -338,6 +352,18 @@ export function ProvidersPage() {
   // 무엇을 할 수 있는지" 물어볼 곳이 아예 없었다 — 실행은 되는데 연동 상태를
   // 확인할 화면이 없으니 "인식이 안 된다"로 읽힌다.
   const providers = useAvailableProviders();
+  const visibleProviders = useVisibleProviders();
+  // Installable agents with no section above: the ones not detected that only
+  // join the page once installed. A listed one offers Install in its section.
+  const otherInstalls = missingProviderInstallCommands(
+    visibleProviders,
+    installedAgents,
+  ).filter((entry) => !providers.includes(entry.provider));
+  // The installer pane takes focus, so the page closes once it opens.
+  const install = (entry: ProviderInstallCommand) => {
+    openCommandTerminalPanel(activeSpaceId, providerInstallPane(entry));
+    onClose();
+  };
   // providers는 매 렌더 새 배열이라 그대로 의존성에 넣으면 probe가 무한히
   // 다시 만들어진다 — 내용이 같으면 같은 참조가 되게 키로 묶는다.
   const providerKey = providers.join(",");
@@ -395,6 +421,9 @@ export function ProvidersPage() {
     setWiring(null);
     setWiringFailed(false);
     setPreflights({});
+    // Opening the page re-checks which CLIs are installed too, so one installed
+    // elsewhere, or by an installer whose pane was closed first, joins the list.
+    void refreshInstalledProviders();
     const codexDir = activeAccount("codex")?.dir;
     void providerWiringStatus(codexDir)
       .then(setWiring)
@@ -450,6 +479,10 @@ export function ProvidersPage() {
             (match, inner: string) => (inner.trim() === spec.label ? "" : match),
           );
           const rawFiles = RAW_FILES[provider];
+          const installCommand =
+            preflightDisplay(preflight).key === "missing"
+              ? providerInstallCommand(provider)
+              : undefined;
           return (
             // The section's own 24px between rows, as every settings page.
             <SettingsSection key={provider} first={idx === 0}>
@@ -496,6 +529,12 @@ export function ProvidersPage() {
                 >
                   <StatusChip {...chipTone(cliStatus(preflight))} />
                 </SettingRow>
+                {installCommand && (
+                  <ProviderInstallList
+                    entries={[{ provider, command: installCommand }]}
+                    onInstall={install}
+                  />
+                )}
                 {supportsAccounts(provider) && (
                   <SettingRow
                     title={t("settings.providers.activeAccount.title")}
@@ -616,6 +655,15 @@ export function ProvidersPage() {
             </SettingsSection>
           );
         })}
+        {otherInstalls.length > 0 && (
+          <SettingsSection>
+            <SettingRow
+              title={t("settings.providers.install.title")}
+              desc={t("settings.providers.install.desc")}
+            />
+            <ProviderInstallList entries={otherInstalls} onInstall={install} />
+          </SettingsSection>
+        )}
         {/* 시안에는 없지만(프레임이 두 섹션에서 잘려 있다) 프로브를 다시 돌릴
             길은 이 페이지에만 있다 — 카드를 걷어낸 자리에 같은 리듬의 행으로 남긴다. */}
         <div className="flex w-full items-center justify-between border-t border-border py-6 pr-2">

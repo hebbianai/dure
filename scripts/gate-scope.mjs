@@ -3,7 +3,7 @@
 // this reports the consumer suites relevant to focused development evidence.
 //
 // Usage:
-//   node scripts/gate-scope.mjs                 # origin/main fork point + working tree
+//   node scripts/gate-scope.mjs                 # upstream main fork point + working tree
 //   node scripts/gate-scope.mjs --base <ref>
 //   node scripts/gate-scope.mjs --json
 import { execFileSync } from "node:child_process";
@@ -13,8 +13,10 @@ import { pathToFileURL } from "node:url";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { classifyChangedPaths } from "./lib/push-gate-scope.mjs";
 import { PUSH_GATE_ORDER, pushGatePlan } from "./lib/push-gate-contract.mjs";
+import { upstreamMainRef } from "./lib/upstream-main.mjs";
 
-const DEFAULT_BASE = "origin/main";
+// Shown, and compared as the working tree only, when no upstream main is fetched.
+const UNRESOLVED_BASE = "origin/main";
 const MAX_LISTED_PATHS = 40;
 const GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
 
@@ -181,7 +183,7 @@ function render(result, base, baseResolved, forkPoint, evidence) {
 
 async function main() {
   const args = process.argv.slice(2).filter((argument) => argument !== "--");
-  let base = DEFAULT_BASE;
+  let base = null;
   let asJson = false;
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === "--json") {
@@ -196,6 +198,7 @@ async function main() {
   }
 
   const environment = withoutLocalGitOverrides();
+  base ??= upstreamMainRef(process.cwd(), { environment }) ?? UNRESOLVED_BASE;
   const change = collectChangedPaths(base, environment);
   const { paths, baseResolved, forkPoint } = change;
   const evidence = collectScopeEvidence(change, environment);

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { type UsageRecentReport, usageRecent } from "@/lib/ipc";
+import { refreshWhenBehind } from "@/lib/usage/accountReadingsBehind";
 import { supportsProviderAccountMeter } from "@/lib/usage/accountUsageMeter";
 import type { Provider } from "@/types";
 
-/** Read the existing shared snapshot only when a supported local menu opens.
- * No new collector, per-account request, cache or polling loop. */
+/** Read the existing shared snapshot only when a supported local menu opens,
+ * and the report the account usage check makes again when the readings are
+ * behind its schedule. No new collector, cache or polling loop. */
 export function useAccountUsageReport(provider: Provider, enabled: boolean) {
 	const [snapshot, setSnapshot] = useState<{
 		provider: Provider;
@@ -14,13 +16,18 @@ export function useAccountUsageReport(provider: Provider, enabled: boolean) {
 		setSnapshot(null);
 		if (!enabled || !supportsProviderAccountMeter(provider)) return;
 		let current = true;
-		usageRecent(5)
-			.then((report) => {
-				if (current) setSnapshot({ provider, report });
+		const show = (report: UsageRecentReport) => {
+			if (current) setSnapshot({ provider, report });
+		};
+		// Usage is advisory; account selection remains available on failure.
+		void usageRecent(5)
+			.then(show, () => {})
+			.then(async () => {
+				if (!current) return;
+				const next = await refreshWhenBehind(provider);
+				if (next) show(next);
 			})
-			.catch(() => {
-				// Usage is advisory; account selection remains available.
-			});
+			.catch(() => {});
 		return () => {
 			current = false;
 		};

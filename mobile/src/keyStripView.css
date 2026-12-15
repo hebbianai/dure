@@ -34,7 +34,7 @@
 .key-strip__label {
   padding-left: 4px;
   color: var(--muted-foreground);
-  font: 500 13px/18px var(--font-ui);
+  font: 500 calc(13 * var(--type-chrome))/1.385 var(--font-ui);
 }
 
 /* The preview is the session's own shortcut pill, by the owner's instruction:
@@ -94,7 +94,7 @@
 .key-strip__empty {
   padding: 0 10px;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type-chrome))/1.385 var(--font-ui);
 }
 
 /* `pan-y` on the chip, and nothing on the row: a sideways drag that starts on
@@ -119,6 +119,7 @@
   background: none;
   color: var(--foreground);
   font-family: var(--font-mono);
+  /* A key cap, as the iOS keyboard's: the default size at every Text Size. */
   font-size: 13px;
   transition: background-color 150ms ease;
   -webkit-tap-highlight-color: transparent;
@@ -182,7 +183,7 @@
   margin: 0;
   padding: 0 2px;
   color: var(--muted-foreground);
-  font: 500 11px/18px var(--font-ui);
+  font: 500 calc(11 * var(--type-chrome))/1.637 var(--font-ui);
 }
 
 /* auto-fill rather than a fixed six: 기호 needs five rows and 수정자 needs one,
@@ -206,6 +207,7 @@
   background: var(--glass-keycap);
   color: var(--foreground);
   font-family: var(--font-mono);
+  /* A key cap, as the iOS keyboard's: the default size at every Text Size. */
   font-size: 13px;
   transition: background-color 150ms ease;
   -webkit-tap-highlight-color: transparent;
@@ -232,7 +234,7 @@
   margin: 0;
   padding: 0 4px;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type-chrome))/1.385 var(--font-ui);
 }
 
 .key-strip__reset {
@@ -246,7 +248,7 @@
   border-radius: 12px;
   background: none;
   color: var(--foreground);
-  font: 600 14px/20px var(--font-ui);
+  font: 600 calc(14 * var(--type-chrome))/1.429 var(--font-ui);
   -webkit-tap-highlight-color: transparent;
 }
 

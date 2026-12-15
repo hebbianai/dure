@@ -11,6 +11,10 @@ import {
   useLowDiskOffer,
 } from "@/components/scm/LowDiskSpaceNotice";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
+import {
+  SshKeyAskCorner,
+  useWaitingSshKeyAsks,
+} from "@/components/ssh/SshKeyAskCorner";
 import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -147,6 +151,10 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // question; an update and agents to restore outrank both.
   const lowDiskOffer = useLowDiskOffer();
   const lowDisk = mainWindow && lowDiskOffer !== null;
+  // A server key waiting for the person: an agent may wait on the answer, so
+  // it comes after an update and agents to restore, before the rest.
+  const keyAsks = useWaitingSshKeyAsks(mainWindow);
+  const keyAsk = mainWindow && keyAsks.length > 0;
   return (
     <>
       <RestartPreparationNotice />
@@ -165,8 +173,16 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         />
       ) : null}
       {mainWindow ? (
-        <LowDiskSpaceNotice
+        <SshKeyAskCorner
+          waiting={keyAsks}
           hidden={modalOpen || visibleNotice !== undefined || restoreAll}
+        />
+      ) : null}
+      {mainWindow ? (
+        <LowDiskSpaceNotice
+          hidden={
+            modalOpen || visibleNotice !== undefined || restoreAll || keyAsk
+          }
         />
       ) : null}
       {mainWindow ? (
@@ -179,6 +195,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             visibleNotice !== undefined ||
             onboarding ||
             restoreAll ||
+            keyAsk ||
             lowDisk
           }
         />

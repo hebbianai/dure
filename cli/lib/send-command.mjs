@@ -174,6 +174,7 @@ usage limit or signed out leaves it unread. When you need to know, send with --t
 'dure wait --message <receiptPath> --timeout 0' then reports the message queued, its
 wake held, or read, and without --timeout 0 it waits until the agent reads it.
 Structured chat uses the running app and reports sent, steered, queued or drafted.
+A message queued for a Chat agent that hibernated wakes it on a current backend.
 With --no-enter, review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried.
 A process watchdog timeout has deliveryState=outcome_unknown. Read and inspect the

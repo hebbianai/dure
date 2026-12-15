@@ -84,7 +84,7 @@ pub(crate) use introduce::{CLIENT, INTRODUCE};
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
 #[cfg(test)]
-pub(crate) use message::EntryKey;
+pub(crate) use message::{EntryKey, frame, sender_label};
 
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
