@@ -63,16 +63,21 @@ gh api graphql -f owner=OWNER -f name=REPO -f branch=BASE \
     repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { url } } }'
 ```
 
-- Make sure the labels exist (`--force` makes these commands idempotent; the
-  third is needed only under the review policy):
+- Make sure the labels exist. Each command creates its label only when the
+  repository lacks it, so a label the repository already has keeps its own
+  color and description. Don't add `--force`: it rewrites them. The third label
+  is needed only under the review policy:
 
 ```sh
-gh label create lead:claimed --repo OWNER/REPO --force --color 0E8A16 \
-  --description "A lead agent has started a worker on this issue"
-gh label create needs:founder --repo OWNER/REPO --force --color D93F0B \
-  --description "Needs a product decision from a person"
-gh label create lead:approved --repo OWNER/REPO --force --color 1D76DB \
-  --description "A person approved this pull request for the lead to merge"
+gh api repos/OWNER/REPO/labels/lead:claimed --silent 2>/dev/null ||
+  gh label create lead:claimed --repo OWNER/REPO --color 0E8A16 \
+    --description "A lead agent has started a worker on this issue"
+gh api repos/OWNER/REPO/labels/needs:founder --silent 2>/dev/null ||
+  gh label create needs:founder --repo OWNER/REPO --color D93F0B \
+    --description "Needs a product decision from a person"
+gh api repos/OWNER/REPO/labels/lead:approved --silent 2>/dev/null ||
+  gh label create lead:approved --repo OWNER/REPO --color 1D76DB \
+    --description "A person approved this pull request for the lead to merge"
 ```
 
 ## 2. Split the goal into tracked work items

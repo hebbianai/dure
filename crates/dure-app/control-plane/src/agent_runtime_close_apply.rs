@@ -293,6 +293,12 @@ pub(super) async fn prepare_close_intent(
                 AgentRuntimeBindingAuthorityV1::NativeCli { authority }
             }
         };
+        let source_authority = super::agent_runtime_transition_apply::close_source_authority(
+            state,
+            &source,
+            source_authority,
+        )
+        .await;
         (source, source_authority, None)
     };
     source_authority

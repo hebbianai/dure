@@ -1,19 +1,37 @@
-// i18n coverage gate — every semantic ID that src/ hands to t(), or keeps as a
-// message for a later draw (DeferredText), must exist in all seven catalogs, so English mode never shows an ID or Korean (2026-07-30
-// user report). The reverse direction is locked too: a catalog ID that nothing
-// produces is a dead copy (#1032 — 117 IDs outlived their callers in every
-// catalog), and Korean source text is no longer a key at all (#1000 left only
-// bundled plugin copy, which now carries its own translations, #1124).
-// It scans source text statically, so it finishes in a few hundred ms.
+// i18n coverage gate. Every semantic ID that src/ hands to t(), or keeps as a
+// message for a later draw (DeferredText), must have an English entry, so the
+// app never shows an ID or Korean (2026-07-30 user report). Every English ID
+// must be in the other six catalogs too, or wait in
+// src/locales/pending-translations.json: the app shows its English text until
+// a maintainer translates it, so a contributor adds English only (#1913). The
+// reverse direction is locked too: a catalog ID that nothing produces is a
+// dead copy (#1032: 117 IDs outlived their callers in every catalog), and
+// Korean source text is no longer a key at all (#1000 left only bundled plugin
+// copy, which now carries its own translations, #1124). Failures name the
+// file to edit and the `pnpm i18n:add` / `pnpm i18n:remove` command that
+// edits it (catalogFiles). It scans source text statically, so it finishes in
+// a few hundred ms.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { SEMANTIC_ID } from "@/lib/i18n";
+import { SEMANTIC_ID } from "@/lib/ui/catalogMessage";
 import {
   BRACKETED_PARTICLE_FIX,
   hasBracketedParticle,
 } from "@/test/koreanParticles";
+import {
+  addCommand,
+  DESKTOP_CATALOGS,
+  englishFileFor,
+  pendingFile,
+  readEnglishIds,
+  readPending,
+  removeCommand,
+  stalePending,
+  translationFile,
+  untranslated,
+} from "@/test/catalogFiles";
 import { en } from "./en";
 import { ko } from "./ko";
 import { es } from "./es";
@@ -73,8 +91,9 @@ function messageKeys(node: ts.Expression): string[] {
   return [];
 }
 
-/** 소스의 t("…") 리터럴 키를 소스 표기 그대로 수집한 뒤 JS 문자열로 해석한다.
- *  A kept message's key is a use too: its view hands it to t() when it draws. */
+/** The literal keys of t("…") calls, read as source text and decoded as JS
+ *  strings. A kept message's key is a use too: its view hands it to t() when
+ *  it draws. */
 function collectUsedKeys(): Map<string, string[]> {
   const used = new Map<string, string[]>();
   const call = /\bt\(\s*"((?:[^"\\]|\\.)*)"/g;
@@ -85,7 +104,7 @@ function collectUsedKeys(): Map<string, string[]> {
   };
   for (const source of SOURCES) {
     for (const match of source.text.matchAll(call)) {
-      // 이스케이프(\n 등)를 런타임 문자열로 — en 사전 키와 같은 형태로 만든다.
+      // Decode escapes (\n and the like) so the key matches the catalog's.
       add(JSON.parse(`"${match[1]}"`) as string, source.path);
     }
     if (source.path.startsWith("locales/")) continue;
@@ -150,37 +169,84 @@ function collectSemanticIdProducers(): (key: string) => boolean {
 const USED_KEYS = collectUsedKeys();
 const hasSemanticIdProducer = collectSemanticIdProducers();
 
-const DICTIONARIES: Record<string, Record<string, string>> = { en, zh, ja, es, fr, pt };
+const REPO_ROOT = join(SRC_ROOT, "..");
+const SET = DESKTOP_CATALOGS;
+const ENGLISH_FILES = readEnglishIds(REPO_ROOT, SET);
+const PENDING = readPending(REPO_ROOT, SET);
+const PENDING_FILE = pendingFile(SET);
 
-/** semantic ID는 정본 en에 더해 명시 ko까지 일곱 카탈로그 전부에 있어야 한다. */
-const SEMANTIC_DICTIONARIES: Record<string, Record<string, string>> = {
-	...DICTIONARIES,
-	ko,
+/** The six translations, beside the canonical English catalog. */
+const TRANSLATIONS: Record<string, Record<string, string>> = {
+  ko,
+  zh,
+  ja,
+  es,
+  fr,
+  pt,
+};
+const CATALOGS: Record<string, Record<string, string>> = {
+  en,
+  ...TRANSLATIONS,
 };
 
+/** The English file an ID is in, or belongs in. */
+function englishFile(id: string): string {
+  return englishFileFor(id, ENGLISH_FILES) ?? `${SET.root}/en/<fragment>.ts`;
+}
+
 describe("semantic ID coverage", () => {
-  for (const [name, dictionary] of Object.entries(SEMANTIC_DICTIONARIES)) {
-    it(`모든 semantic ID에 ${name} 카탈로그 항목이 있다`, () => {
-      const missing: string[] = [];
-      for (const [key, files] of USED_KEYS) {
-        if (!SEMANTIC_ID.test(key)) continue;
-        if (dictionary[key] === undefined) missing.push(`${key}  ← ${files[0]}`);
+  it("checks every language the app speaks", () => {
+    expect(Object.keys(TRANSLATIONS).sort()).toEqual([...SET.languages].sort());
+  });
+
+  it("every semantic ID the app uses has an English entry", () => {
+    const missing: string[] = [];
+    for (const [key, files] of USED_KEYS) {
+      if (!SEMANTIC_ID.test(key) || en[key] !== undefined) continue;
+      missing.push(
+        `  ${key}  ← ${files[0]}, belongs in ${englishFile(key)}\n    ${addCommand(SET, key)}`,
+      );
+    }
+    expect(
+      missing,
+      `Semantic IDs with no English entry: ${missing.length}. Add each with the command under it: it writes the English file named and lists the ID in ${PENDING_FILE}, so the other six languages follow after merge.\n${missing.join("\n")}`,
+    ).toEqual([]);
+  });
+
+  it(`every English ID is translated or waits in ${PENDING_FILE}`, () => {
+    const gaps = new Map<string, string[]>();
+    for (const [language, catalog] of Object.entries(TRANSLATIONS)) {
+      for (const id of untranslated(en, catalog, PENDING)) {
+        const files = gaps.get(id) ?? [];
+        files.push(translationFile(SET, englishFile(id), language));
+        gaps.set(id, files);
       }
-      expect(
-        missing,
-        `${name} 카탈로그에 없는 semantic ID ${missing.length}개:\n${missing.join("\n")}`,
-      ).toEqual([]);
-    });
-  }
+    }
+    const listed = [...gaps].map(
+      ([id, files]) => `  ${id}\n${files.map((file) => `    ${file}`).join("\n")}`,
+    );
+    expect(
+      listed,
+      `English IDs with a missing translation that ${PENDING_FILE} does not list: ${gaps.size}. Add each ID to that list and a maintainer translates it after merge (the app shows the English text until then), or add the translation to each file named.\n${listed.join("\n")}`,
+    ).toEqual([]);
+  });
+
+  it(`${PENDING_FILE} lists only IDs still waiting for a translation`, () => {
+    const stale = stalePending(PENDING, en, Object.values(TRANSLATIONS));
+    expect(
+      stale,
+      `Remove these entries from ${PENDING_FILE}:\n${stale.map((line) => `  ${line}`).join("\n")}`,
+    ).toEqual([]);
+  });
 });
 
-/** 역방향: 비-semantic 키를 그대로 되돌려 주는 항목은 막는다 — t()가 이미
- *  키를 반환하므로 아무 일도 안 한다. Korean source text is never a key: no
- *  literal t() call may pass one (koreanLeakGate) and bundled plugins localize
- *  their own copy. A semantic ID that nothing produces is a dead copy, in
- *  every catalog. */
+/** The reverse direction: an entry that returns its own non-semantic key does
+ *  nothing, since t() already returns the key. Korean source text is never a
+ *  key: no literal t() call may pass one (koreanLeakGate) and bundled plugins
+ *  localize their own copy. A semantic ID that nothing produces is a dead
+ *  copy, in every catalog. */
 describe("catalog entries have an effect", () => {
-  for (const [name, dictionary] of Object.entries(SEMANTIC_DICTIONARIES)) {
+  for (const [name, dictionary] of Object.entries(CATALOGS)) {
     it(`no ${name} key is Korean source text`, () => {
       const korean = Object.keys(dictionary).filter((key) => KOREAN.test(key));
       expect(
@@ -188,31 +254,34 @@ describe("catalog entries have an effect", () => {
         `${name} has ${korean.length} Korean keys. Use a semantic ID; plugin copy carries its own translations (PluginLocalizedTextV1):\n${korean.join("\n")}`,
       ).toEqual([]);
     });
-  }
 
-  for (const [name, dictionary] of Object.entries(DICTIONARIES)) {
     it(`no ${name} entry repeats its own non-semantic key`, () => {
       const identity = Object.entries(dictionary)
         .filter(([key, value]) => key === value && !SEMANTIC_ID.test(key))
         .map(([key]) => key);
       expect(
         identity,
-        `${name} 항목이 키를 그대로 되돌린다 — t()가 이미 키를 반환하므로 지워라:\n${identity.join("\n")}`,
+        `${name} entries that return their own key do nothing, since t() already returns the key. Delete them:\n${identity.join("\n")}`,
       ).toEqual([]);
     });
   }
 
-  for (const [name, dictionary] of Object.entries(SEMANTIC_DICTIONARIES)) {
-    it(`every semantic ID in ${name} has a producer`, () => {
-      const dead = Object.keys(dictionary).filter(
-        (key) => SEMANTIC_ID.test(key) && !hasSemanticIdProducer(key),
-      );
-      expect(
-        dead,
-        `${name} has ${dead.length} semantic IDs that no source literal or namespaced template produces. Delete them from all seven catalogs:\n${dead.join("\n")}`,
-      ).toEqual([]);
-    });
-  }
+  it("every semantic ID in a catalog has a producer", () => {
+    const dead = new Map<string, string[]>();
+    for (const [name, dictionary] of Object.entries(CATALOGS)) {
+      for (const key of Object.keys(dictionary)) {
+        if (!SEMANTIC_ID.test(key) || hasSemanticIdProducer(key)) continue;
+        dead.set(key, [...(dead.get(key) ?? []), name]);
+      }
+    }
+    const listed = [...dead].map(
+      ([id, names]) => `  ${id}  (${names.join(", ")})\n    ${removeCommand(SET, id)}`,
+    );
+    expect(
+      listed,
+      `Catalog IDs that no source literal or namespaced template produces: ${dead.size}. Remove each from every language with the command under it.\n${listed.join("\n")}`,
+    ).toEqual([]);
+  });
 });
 
 describe("Korean copy", () => {

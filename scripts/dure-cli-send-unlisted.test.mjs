@@ -212,7 +212,7 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
       "See it with dure runs show agent-chat."],
     ["a dormant terminal Agent, naming the command that wakes it", "worker",
       { "agent-term": { ...terminal("term"), state: "dormant" } },
-      "worker has no running chat or terminal on this backend (transitioning:source_stopped). Nothing was sent. " +
+      "worker has no running chat or terminal on this backend (dormant). Nothing was sent. " +
       "Wake it with dure runtime wake agent-term --operation-id sleep-1 --expected-revision 2 --backend local, " +
       "then send again."],
   ])("still refuses %s and wakes nothing", async (_case, target, agents, message) => {

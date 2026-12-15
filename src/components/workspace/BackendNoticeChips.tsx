@@ -10,8 +10,8 @@ import { cn } from "@/lib/utils";
 /** 타이틀바의 백엔드 정합 칩 — 정상(current)일 땐 아무것도 그리지 않는다.
  *  skew를 조용히 겪으면 pane 이동·attach가 원인 불명으로 깨져 보인다는 것이
  *  2026-07-28 사건의 교훈: 상태를 보이게 하고 처방(재시작)을 tooltip에 싣는다.
- *  An outdated SSH backend gets its own chip, which opens Settings → Backends
- *  (#1751). */
+ *  A replaced or an outdated SSH backend gets its own chip, which opens
+ *  Settings → Backends (#1751, #1932). */
 export function BackendNoticeChips() {
 	const compatibility = useBackendCompatibilityStore((s) => s.compatibility);
 	const backends = useBackendCompatibilityStore((s) => s.backends);

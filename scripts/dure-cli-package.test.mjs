@@ -67,6 +67,7 @@ mod hebbian_bounded_process {
     pub fn arg(&mut self, arg: impl AsRef<std::ffi::OsStr>) -> &mut Self { self.0.get_mut().arg(arg); self }
     pub fn args<I, S>(&mut self, args: I) -> &mut Self where I: IntoIterator<Item=S>, S: AsRef<std::ffi::OsStr> { self.0.get_mut().args(args); self }
     pub fn env(&mut self, key: impl AsRef<std::ffi::OsStr>, value: impl AsRef<std::ffi::OsStr>) -> &mut Self { self.0.get_mut().env(key, value); self }
+    pub fn capture_stderr(&mut self, _: bool) -> &mut Self { self }
     pub fn arguments(&self) -> Vec<std::ffi::OsString> { self.0.borrow().get_args().map(Into::into).collect() }
   }
   ${outputContract}

@@ -1,11 +1,23 @@
-// Mobile catalog coverage. Every literal t() key must resolve, and every catalog
-// entry must be a key the phone can actually look up. Retired screens left about
-// a hundred Korean keys behind once (#1033); this stops that from piling up again.
-// The check reads source text, so it needs no render.
+// Mobile catalog coverage. Every literal t() key must resolve in English, every
+// English semantic ID must be in ko.ts or wait in pending-translations.json (the
+// phone shows its English text until a maintainer translates it, #1913), and
+// every catalog entry must be a key the phone can actually look up. Retired
+// screens left about a hundred Korean keys behind once (#1033); this stops that
+// from piling up again. The check reads source text, so it needs no render.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { SEMANTIC_ID } from "@/lib/ui/catalogMessage";
+import {
+	addCommand,
+	PHONE_CATALOGS,
+	pendingFile,
+	readPending,
+	removeCommand,
+	stalePending,
+	untranslated,
+} from "@/test/catalogFiles";
 import {
 	BRACKETED_PARTICLE_FIX,
 	hasBracketedParticle,
@@ -19,10 +31,9 @@ const SHARED_SRC = resolve(MOBILE_ROOT, "../src");
 const CATALOGS = `${sep}locales${sep}`;
 
 const KOREAN = /[가-힣]/;
-/** `i18n.ts`'s own split: a dotted lowerCamel ID, or Korean source text. A
- * segment may carry `_` because some IDs end in a wire value
- * (`chat.approval.approve_always`). */
-const SEMANTIC_ID = /^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9_]+)+$/;
+const SET = PHONE_CATALOGS;
+const PENDING = readPending(resolve(MOBILE_ROOT, ".."), SET);
+const PENDING_FILE = pendingFile(SET);
 /** A template head such as `chat.approval.` names a family of composed keys. */
 const COMPOSED_PREFIX = /^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9_]+)*\.$/;
 
@@ -223,36 +234,37 @@ describe("mobile catalog coverage", () => {
 		expect(files.some((file) => file.includes(CATALOGS))).toBe(false);
 	});
 
-	it("resolves every literal t() key in English, and every semantic ID in Korean too", () => {
+	it("resolves every literal t() key in English", () => {
 		const missing = [...LOOKUPS]
 			.filter(
 				([key]) =>
-					((SEMANTIC_ID.test(key) || KOREAN.test(key)) &&
-						en[key] === undefined) ||
-					(SEMANTIC_ID.test(key) && ko[key] === undefined),
+					(SEMANTIC_ID.test(key) || KOREAN.test(key)) && en[key] === undefined,
 			)
 			.map(([key, file]) => `${key}  ← ${file}`);
 		expect(
 			missing,
-			`t() keys with no catalog entry:\n${listed(missing)}`,
+			`t() keys with no entry in ${SET.root}/en.ts. Add each semantic ID with ${addCommand(SET)}: it lists the ID in ${PENDING_FILE}, so its Korean can follow after merge.\n${listed(missing)}`,
 		).toEqual([]);
 	});
 
 	it("keeps English and Korean semantic IDs in step", () => {
-		const onlyEnglish = Object.keys(en).filter(
-			(key) => SEMANTIC_ID.test(key) && ko[key] === undefined,
-		);
+		const onlyEnglish = untranslated(en, ko, PENDING);
 		const onlyKorean = Object.keys(ko).filter(
 			(key) => !SEMANTIC_ID.test(key) || en[key] === undefined,
 		);
 		expect(
 			onlyEnglish,
-			`semantic IDs missing from ko.ts:\n${listed(onlyEnglish)}`,
+			`English semantic IDs missing from ${SET.root}/ko.ts and not listed in ${PENDING_FILE}. Add each ID to that list and a maintainer translates it after merge (the phone shows the English text until then), or add its Korean to ko.ts.\n${listed(onlyEnglish)}`,
 		).toEqual([]);
 		expect(
 			onlyKorean,
 			`ko.ts entries that are not English semantic IDs:\n${listed(onlyKorean)}`,
 		).toEqual([]);
+	});
+
+	it(`${PENDING_FILE} lists only IDs still waiting for a translation`, () => {
+		const stale = stalePending(PENDING, en, [ko]);
+		expect(stale, `Remove these entries from ${PENDING_FILE}:\n${listed(stale)}`).toEqual([]);
 	});
 
 	it("has a producer for every catalog key", () => {
@@ -265,7 +277,7 @@ describe("mobile catalog coverage", () => {
 		);
 		expect(
 			dead,
-			`catalog keys nothing the phone bundles can look up — delete them from en.ts and ko.ts:\n${listed(dead)}`,
+			`Catalog keys nothing the phone bundles can look up. Delete them from en.ts and ko.ts (${removeCommand(SET)} does it for a semantic ID):\n${listed(dead)}`,
 		).toEqual([]);
 	});
 

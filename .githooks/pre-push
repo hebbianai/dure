@@ -1,4 +1,0 @@
-#!/bin/sh
-# Local hooks are intentionally non-blocking. Public CI checks every push to
-# main after it lands, and release owns full product verification.
-exit 0
