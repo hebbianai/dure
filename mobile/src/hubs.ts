@@ -11,6 +11,7 @@
 
 import type { HubSessions } from "./allSessions";
 import type { HubProbe, HubRow } from "./ipc";
+import type { KeyAskWire } from "./keyAskWire";
 
 /**
  * 목록에 그릴 컴퓨터 한 줄.
@@ -27,13 +28,18 @@ export function hubTitle(hub: HubRow): string {
  * What a computer that has just answered lists, as Home keeps it: the one
  * shape every read of a paired computer leaves behind.
  */
-export function hubListing(hub: HubRow, probe: HubProbe): HubSessions {
+export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire): HubSessions {
   return {
     hubId: hub.id,
     hubLabel: hubTitle(hub),
     reachable: true,
     sessions: probe.sessions,
     newerPhoneFeature: probe.newer_phone_feature,
+    // Only where the computer takes an answer: an ask the phone can't answer
+    // is the computer's own card.
+    ...(probe.ssh_key_answer && probe.ssh_key_asks?.length
+      ? { keyAsks: probe.ssh_key_asks }
+      : {}),
   };
 }
 

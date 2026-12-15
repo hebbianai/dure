@@ -94,6 +94,8 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
         unreachable: Vec::new(),
         push_registration: None,
         newer_phone_feature: None,
+        ssh_key_asks: Vec::new(),
+        ssh_key_answer: false,
     }
 }
 

@@ -29,6 +29,7 @@ pub mod device_key;
 pub mod device_reset;
 pub mod hub_client;
 pub mod hub_conversation;
+pub mod hub_key_asks;
 mod hub_pairing;
 pub mod hub_session_file;
 pub mod hub_store;
@@ -2808,6 +2809,12 @@ fn describe(
         push_registration: catalog.push_registration,
         newer_phone_feature: Some(ack.newest_phone_feature)
             .filter(|&feature| feature > dure_hub_protocol::hello::NEWEST_PHONE_FEATURE),
+        ssh_key_asks: catalog
+            .ssh_key_asks
+            .iter()
+            .map(hub_key_asks::HubProbeKeyAsk::from)
+            .collect(),
+        ssh_key_answer: catalog.ssh_key_answer,
     }
 }
 
@@ -2908,6 +2915,13 @@ pub struct HubProbe {
     /// then says once that Dure should be updated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newer_phone_feature: Option<u16>,
+    /// Server keys that wait on the person, from the catalog's
+    /// `ssh_key_asks` (#1787). None from an older computer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ssh_key_asks: Vec<hub_key_asks::HubProbeKeyAsk>,
+    /// The computer takes an answer to them (`ssh_key_answer`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ssh_key_answer: bool,
 }
 
 /// 세션 하나가 사이드바에서 앉아 있는 자리.
@@ -3313,6 +3327,7 @@ pub fn run() {
             hub_watch::hub_conversation_watch,
             hub_watch::hub_unwatch,
             hub_conversation::hub_agent_approval_answer,
+            hub_key_asks::hub_ssh_key_answer,
             push::sync_push_notifications,
             push::push_activations,
             push::push_alert_actions,
@@ -3431,6 +3446,39 @@ mod tests {
     /// Home's relations and needs-person cards read what the computer said:
     /// the row's Agent and manager ids in its presentation, and the Host's
     /// exit record beside it. A chat-owned agent has no Host exit to carry.
+    /// The server keys that wait on the person reach the screen as the
+    /// catalog carries them, and say nothing from an older computer.
+    #[test]
+    fn the_keys_that_wait_on_the_person_reach_the_screen() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/dure-hub-protocol/testdata/ssh-key-ask-v1.json"
+        ))
+        .unwrap();
+        let catalog: dure_hub_protocol::catalog::HubCatalog =
+            serde_json::from_value(vector["catalog"].clone()).unwrap();
+        let ack = || dure_hub_protocol::hello::HubHelloAck {
+            hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
+            device_id: "device-1".into(),
+            device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
+        };
+        let probe = describe("hub-1", "Laptop", false, ack(), &catalog);
+        let value = serde_json::to_value(&probe).unwrap();
+        assert_eq!(value["ssh_key_answer"], true);
+        assert_eq!(value["ssh_key_asks"][0]["host_id"], "host-1");
+        assert_eq!(value["ssh_key_asks"][0]["asked_by"], "builder-2");
+        assert_eq!(value["ssh_key_asks"][1]["plain"], false);
+
+        let older = dure_hub_protocol::catalog::HubCatalog {
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
+            ..catalog
+        };
+        let value =
+            serde_json::to_value(describe("hub-1", "Laptop", false, ack(), &older)).unwrap();
+        assert!(value.get("ssh_key_asks").is_none() && value.get("ssh_key_answer").is_none());
+    }
+
     #[test]
     fn a_row_carries_its_agent_ids_and_the_hosts_exit_record() {
         use dure_hub_protocol::catalog::{

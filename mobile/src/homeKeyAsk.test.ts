@@ -1,0 +1,305 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HubProbe } from "./ipc";
+import type { HubKeyAsk, KeyAskWire } from "./keyAskWire";
+
+const native = vi.hoisted(() => ({
+	hubList: vi.fn(),
+	hubLayouts: vi.fn(),
+	listServers: vi.fn(),
+	takeSessionCensus: vi.fn(),
+	hubOpen: vi.fn(),
+	hubSshKeyAnswer: vi.fn(),
+	pushActivations: vi.fn(),
+	pushAlertActions: vi.fn(),
+}));
+const biometric = vi.hoisted(() => ({ authenticate: vi.fn() }));
+vi.mock("./ipc", () => ({ ipc: native }));
+vi.mock("./keyAskWire", () => ({ keyAskCommands: { hubSshKeyAnswer: native.hubSshKeyAnswer } }));
+vi.mock("@tauri-apps/plugin-biometric", () => ({
+	checkStatus: () => Promise.resolve({ isAvailable: true }),
+	authenticate: biometric.authenticate,
+}));
+
+import type { HubSessions } from "./allSessions";
+import { startApp } from "./app";
+import { keyAskCards, keyAskKey, type KeyAskCard } from "./homeKeyAsk";
+import { answerHomeKeyAsk, type HomeKeyAskAnswers } from "./homeKeyAskAnswer";
+import { renderNeedsYou } from "./homeNeedsYou";
+import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
+import {
+	DEFAULT_SETTINGS_PREFERENCES,
+	saveSettingsPreferences,
+} from "./settingsPreferences";
+
+const FINGERPRINT = "SHA256:x80AO2xVZ5LZayXYSMt7RXjxipgrIW+ISwM7oACcd2A";
+
+function ask(patch: Partial<HubKeyAsk> = {}): HubKeyAsk {
+	return {
+		host_id: "host-1",
+		host_label: "Build box",
+		name: "[db.example]:2222",
+		key_type: "ssh-ed25519",
+		fingerprint: FINGERPRINT,
+		since: "2026-12-15T03:01:00Z",
+		asked_by: "builder-2",
+		plain: true,
+		...patch,
+	};
+}
+
+function hub(id: string, asks: HubKeyAsk[], reachable = true): HubSessions {
+	return { hubId: id, hubLabel: `Mac ${id}`, reachable, sessions: [], keyAsks: asks };
+}
+
+const buttonsOf = (root: ParentNode) =>
+	[...root.querySelectorAll(".key-ask button")].map((button) => button.textContent);
+
+describe("keyAskCards", () => {
+	it("lists the keys of computers that answer now, newest first", () => {
+		const cards = keyAskCards([
+			hub("a", [ask({ since: "2026-12-15T03:00:00Z" })]),
+			hub("b", [ask({ host_id: "host-2", since: "2026-12-15T03:02:00Z" })]),
+			hub("gone", [ask({ host_id: "host-3", since: "2026-12-15T03:05:00Z" })], false),
+			{ hubId: "older", hubLabel: "Older", reachable: true, sessions: [] },
+		]);
+		expect(cards.map((card) => [card.hubId, card.ask.host_id])).toEqual([
+			["b", "host-2"],
+			["a", "host-1"],
+		]);
+	});
+
+	it("names each ask by its computer and all four of its facts", () => {
+		const card = (patch: Partial<HubKeyAsk>): KeyAskCard => ({ hubId: "a", hubLabel: "A", ask: ask(patch) });
+		const keys = new Set([
+			keyAskKey(card({})),
+			keyAskKey(card({ since: "2026-12-15T03:02:00Z" })),
+			keyAskKey(card({ fingerprint: "SHA256:other" })),
+			keyAskKey(card({ name: "db" })),
+			keyAskKey(card({ host_id: "host-2" })),
+			keyAskKey({ ...card({}), hubId: "b" }),
+		]);
+		expect(keys.size).toBe(6);
+	});
+});
+
+describe("the key card", () => {
+	const draw = (asks: HubKeyAsk[], answers: HomeKeyAskAnswers = {}, answerKey = vi.fn()) => {
+		const section = renderNeedsYou([], {}, { open: vi.fn(), answerKey }, {
+			cards: keyAskCards([hub("a", asks)]),
+			answers,
+		});
+		document.body.replaceChildren(...(section ? [section] : []));
+		return section;
+	};
+
+	it("shows the server, its key in full and who asked, and offers Decline and Accept", () => {
+		const section = draw([ask()]);
+		const card = section?.querySelector(".key-ask");
+		expect(card?.querySelector(".home-card__agent")?.textContent).toBe("Build box");
+		expect(card?.querySelector(".home-card__project")?.textContent).toBe("Mac a");
+		expect(card?.querySelector(".key-ask__name")?.textContent).toBe("[db.example]:2222");
+		expect(card?.querySelector(".key-ask__fingerprint")?.textContent).toBe(FINGERPRINT);
+		expect(card?.textContent).toContain(t("home.keyAsk.keyType", { type: "ssh-ed25519" }));
+		expect(card?.textContent).toContain(t("home.keyAsk.askedBy", { name: "builder-2" }));
+		expect(card?.textContent).toContain(t("home.keyAsk.effect"));
+		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline"), t("home.keyAsk.accept")]);
+	});
+
+	it("names a server with no label by the name its key is filed under", () => {
+		const section = draw([ask({ host_label: null, asked_by: null })]);
+		expect(section?.querySelector(".home-card__agent")?.textContent).toBe("[db.example]:2222");
+		expect(section?.querySelector(".key-ask__asker")).toBeNull();
+	});
+
+	it("sends a key the computer's card asks twice about to the computer: Decline only", () => {
+		draw([ask({ plain: false })]);
+		expect(document.body.textContent).toContain(t("home.keyAsk.checkOnComputer"));
+		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline")]);
+	});
+
+	it("offers the same answers whoever asked", () => {
+		draw([ask({ asked_by: "someone-else" })]);
+		const named = buttonsOf(document);
+		draw([ask({ asked_by: null })]);
+		expect(buttonsOf(document)).toEqual(named);
+	});
+
+	it("says why an answer did not land, and leaves once one did", () => {
+		const card = keyAskCards([hub("a", [ask()])])[0]!;
+		draw([ask()], { [keyAskKey(card)]: { state: "failed", problem: "home.keyAsk.notTrusted" } });
+		expect(document.querySelector(".needs-you__problem")?.textContent).toBe(t("home.keyAsk.notTrusted"));
+		expect(draw([ask()], { [keyAskKey(card)]: { state: "sent" } })).toBeUndefined();
+	});
+});
+
+describe("answerHomeKeyAsk", () => {
+	const card: KeyAskCard = { hubId: "a", hubLabel: "A", ask: ask() };
+	function port(send: (...args: unknown[]) => Promise<unknown>) {
+		let answers: HomeKeyAskAnswers = {};
+		const admitted: boolean[] = [];
+		return {
+			answers: () => answers,
+			update: (next: HomeKeyAskAnswers) => {
+				answers = next;
+			},
+			admit: async <T>(_key: string, accept: boolean, run: () => Promise<T>) => {
+				admitted.push(accept);
+				return run();
+			},
+			send: send as never,
+			admitted,
+			now: () => answers,
+		};
+	}
+	const result = (outcome: string) => async () => ({ hub_ssh_key_answer_version: 1, outcome });
+
+	it("sends the exact ask and reads the computer again once it landed", async () => {
+		const send = vi.fn(result("accepted"));
+		const answering = port(send);
+		expect(await answerHomeKeyAsk(card, true, answering)).toBe(true);
+		expect(send).toHaveBeenCalledWith("a", card.ask, true);
+		expect(answering.admitted).toEqual([true]);
+		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "sent" });
+	});
+
+	it("never offers an accept of a key that isn't plain", async () => {
+		const send = vi.fn(result("accepted"));
+		const answering = port(send);
+		expect(await answerHomeKeyAsk({ ...card, ask: ask({ plain: false }) }, true, answering)).toBe(false);
+		expect(send).not.toHaveBeenCalled();
+		expect(await answerHomeKeyAsk({ ...card, ask: ask({ plain: false }) }, false, answering)).toBe(true);
+		expect(answering.admitted).toEqual([false]);
+	});
+
+	it.each([
+		["check_on_computer", "home.keyAsk.checkOnComputer", true],
+		["refused", "home.keyAsk.notTrusted", false],
+		["not_unknown", "home.keyAsk.notTrusted", false],
+	])("words %s itself", async (outcome, problem, readAgain) => {
+		const answering = port(vi.fn(result(outcome)));
+		expect(await answerHomeKeyAsk(card, true, answering)).toBe(readAgain);
+		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "failed", problem });
+	});
+
+	it("reads the computer again when the answer may have landed", async () => {
+		for (const outcome of ["stale", "unknown", "declined", "already_trusted"]) {
+			const answering = port(vi.fn(result(outcome)));
+			expect(await answerHomeKeyAsk(card, false, answering)).toBe(true);
+		}
+	});
+
+	it("says the answer did not reach the computer when sending failed", async () => {
+		const answering = port(vi.fn(async () => Promise.reject(new Error("unreachable"))));
+		expect(await answerHomeKeyAsk(card, true, answering)).toBe(false);
+		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "failed", problem: "home.keyAsk.failed" });
+	});
+});
+
+describe("answering a key from home", () => {
+	const paired = { id: "qa-hub", box_label: "QA computer", endpoint: "qa", relay_offered: true };
+	function probe(asks: HubKeyAsk[]): HubProbe & KeyAskWire {
+		return {
+			...paired,
+			device_label: "QA phone",
+			sessions: [],
+			layout_note: null,
+			direct_pairing: null,
+			direct_pairing_error: null,
+			unreachable: [],
+			layout: { desktop_order: ["QA"], placements: {} },
+			ssh_key_asks: asks,
+			ssh_key_answer: true,
+		};
+	}
+	async function settle(): Promise<void> {
+		for (let i = 0; i < 5; i += 1) {
+			await vi.dynamicImportSettled();
+			for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+		}
+	}
+	let root: HTMLElement;
+	let dispose: (() => void) | undefined;
+	const press = (label: string) => {
+		const found = [...root.querySelectorAll(".key-ask button")].find((button) => button.textContent === label);
+		if (!found) throw new Error(`Missing ${label}: ${root.textContent}`);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		(found as HTMLButtonElement).click();
+	};
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.clearAllMocks();
+		localStorage.clear();
+		// The approval setting is off: an accept asks for the owner all the same.
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+		Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+		native.hubList.mockResolvedValue([paired]);
+		native.hubLayouts.mockResolvedValue({});
+		native.listServers.mockResolvedValue({ version: 3, servers: [] });
+		native.takeSessionCensus.mockResolvedValue([]);
+		native.hubOpen.mockResolvedValue(probe([ask()]));
+		native.hubSshKeyAnswer.mockResolvedValue({ hub_ssh_key_answer_version: 1, outcome: "accepted" });
+		native.pushAlertActions.mockResolvedValue(undefined);
+		native.pushActivations.mockResolvedValue(undefined);
+		biometric.authenticate.mockResolvedValue(undefined);
+		root = document.createElement("div");
+		document.body.replaceChildren(root);
+	});
+	afterEach(() => {
+		dispose?.();
+		dispose = undefined;
+		root.remove();
+		vi.useRealTimers();
+	});
+
+	it("accepts only past the owner check, even with the approval setting off", async () => {
+		dispose = startApp(root);
+		await settle();
+		press(t("home.keyAsk.accept"));
+		await settle();
+		expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+		expect(biometric.authenticate.mock.calls[0]?.[0]).toBe(t("home.keyAsk.ownerReason"));
+		expect(native.hubSshKeyAnswer).toHaveBeenCalledWith("qa-hub", ask(), true);
+		expect(root.querySelector(".key-ask")).toBeNull();
+	});
+
+	it("asks for the owner again on each accept", async () => {
+		native.hubSshKeyAnswer.mockResolvedValue({ hub_ssh_key_answer_version: 1, outcome: "refused" });
+		dispose = startApp(root);
+		await settle();
+		press(t("home.keyAsk.accept"));
+		await settle();
+		press(t("home.keyAsk.accept"));
+		await settle();
+		expect(biometric.authenticate).toHaveBeenCalledTimes(2);
+		expect(native.hubSshKeyAnswer).toHaveBeenCalledTimes(2);
+	});
+
+	it("accepts nothing on a phone with no passcode, and says to set one or use the computer", async () => {
+		biometric.authenticate.mockRejectedValue({ code: "passcodeNotSet", message: "Passcode not set" });
+		dispose = startApp(root);
+		await settle();
+		press(t("home.keyAsk.accept"));
+		await settle();
+		expect(native.hubSshKeyAnswer).not.toHaveBeenCalled();
+		expect(root.querySelector(".toast--destructive")?.textContent).toBe(t("home.keyAsk.noOwnerCheck"));
+	});
+
+	it("declines without a sheet while the approval setting is off", async () => {
+		native.hubSshKeyAnswer.mockResolvedValue({ hub_ssh_key_answer_version: 1, outcome: "declined" });
+		dispose = startApp(root);
+		await settle();
+		press(t("home.keyAsk.decline"));
+		await settle();
+		expect(biometric.authenticate).not.toHaveBeenCalled();
+		expect(native.hubSshKeyAnswer).toHaveBeenCalledWith("qa-hub", ask(), false);
+	});
+
+	it("shows nothing from a computer that takes no answer", async () => {
+		native.hubOpen.mockResolvedValue({ ...probe([ask()]), ssh_key_answer: false });
+		dispose = startApp(root);
+		await settle();
+		expect(root.querySelector(".key-ask")).toBeNull();
+	});
+});

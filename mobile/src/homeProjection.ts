@@ -49,6 +49,7 @@ import { queueKey } from "./chatQueue";
 import { homeNodeOf, homeRelations, type HomeRowFold } from "./homeRelations";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
+import { keyAskCards } from "./homeKeyAsk";
 import type { HubProbeSession } from "./ipc";
 import { lifecycleDisplayState } from "./sessionRows";
 
@@ -680,6 +681,7 @@ export function projectHome(
 		choices: spacesFilterChoices(universe.rows, options.filters),
 		hidden: universe.hidden,
 		needsYou: needsYou(universe.rows),
+		keyAsks: keyAskCards(model.hubs),
 		finished: recentlyFinished(universe.rows, now, model.seenResults),
 	};
 }
