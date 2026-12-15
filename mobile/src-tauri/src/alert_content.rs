@@ -17,13 +17,14 @@
 //! an action is pressed.
 
 use crate::{
-    alert_line::{first_line, request_line, whole_request},
+    alert_line::{first_line, notice_body, request_line, whole_request},
     hub_store,
     push::{alerted_request, AlertActions},
     HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
     hello::HubRequest,
+    notice::{HubNoticeAnswer, NoticeStatus},
     push::{
         PushAlertContext, PushApproval, PushKind, PUSH_APPROVAL_CATEGORY,
         PUSH_WHOLE_APPROVAL_CATEGORY,
@@ -53,8 +54,8 @@ pub struct AlertText {
 const NO_ACTIONS: &str = "";
 
 /// Past this, most of the extension's time is spent: a finished turn's
-/// answer is not asked for, so the name still lands before the system gives
-/// up on the alert.
+/// answer is not asked for, and a notice's words not waited for, so the name
+/// still lands before the system gives up on the alert.
 const ANSWER_BUDGET: Duration = Duration::from_secs(12);
 
 /// The new text for the alert whose whole JSON payload is `payload`, read
@@ -82,17 +83,71 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         .sessions
         .iter()
         .find(|row| row.session.session_id == session.as_str())?;
+    if kind == PushKind::Message {
+        let deadline = started + ANSWER_BUDGET;
+        let (subtitle, body) = context
+            .notice
+            .as_ref()
+            .and_then(|notice| ask_notice(&entry, notice.as_str(), deadline))
+            .and_then(|answer| shown_notice(answer, actions.via()))
+            .unwrap_or((None, generic));
+        return alert_saying(&probe, row, None, subtitle, body);
+    }
     let detail = match kind {
         PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
         PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
-        // A notice's text is not asked for yet: its alert keeps the relay's
-        // sentence under the agent's name.
         PushKind::Done | PushKind::Input | PushKind::Message => None,
     };
     compose(&probe, row, context.approval.as_ref(), generic, detail)
 }
+
+/// The notice `notice` as the computer that keeps it answers, asked by its
+/// exact id over the pinned link before `deadline`. None for no answer in
+/// time, or a computer that keeps no notices.
+fn ask_notice(
+    entry: &hub_store::HubEntry,
+    notice: &str,
+    deadline: Instant,
+) -> Option<HubNoticeAnswer> {
+    let relay = entry
+        .relay_endpoint
+        .as_deref()
+        .zip(entry.server_id.as_deref());
+    crate::hub_client::read_notice(
+        &entry.endpoint,
+        relay,
+        &entry.fingerprint,
+        &entry.token,
+        notice,
+        deadline,
+    )
+    .ok()
+}
+
+/// What an alert says for a notice the computer found: its words, and for one
+/// relayed from a server, the line `via` names that server in, by the name
+/// the computer cleaned. None keeps the relay's sentence: the notice is gone,
+/// has no words left to show, or names a server the mirror cannot say.
+fn shown_notice(answer: HubNoticeAnswer, via: &str) -> Option<(Option<String>, String)> {
+    let NoticeStatus::Found { text, server } = answer.status else {
+        return None;
+    };
+    let body = notice_body(&text)?;
+    let subtitle = match server {
+        None => None,
+        // A relayed notice never reads as this computer's.
+        Some(server) if via.contains(SERVER_SLOT) => {
+            Some(via.replacen(SERVER_SLOT, &first_line(&server)?, 1))
+        }
+        Some(_) => return None,
+    };
+    Some((subtitle, body))
+}
+
+/// Where the mirror's "via" line takes the server's name.
+const SERVER_SLOT: &str = "{server}";
 
 /// The relay's text, which says what happened in the phone's language.
 fn generic_body(payload: &[u8]) -> Option<String> {
@@ -111,6 +166,22 @@ fn compose(
     alerted: Option<&PushApproval>,
     generic: String,
     detail: Option<String>,
+) -> Option<AlertText> {
+    let (subtitle, body) = match detail {
+        Some(detail) => (Some(generic), detail),
+        None => (None, generic),
+    };
+    alert_saying(probe, row, alerted, subtitle, body)
+}
+
+/// The alert under the agent's name and project, saying `body` under
+/// `subtitle`.
+fn alert_saying(
+    probe: &HubProbe,
+    row: &HubProbeSession,
+    alerted: Option<&PushApproval>,
+    subtitle: Option<String>,
+    body: String,
 ) -> Option<AlertText> {
     let name = row.session.session_name.as_deref().and_then(first_line);
     let project = row
@@ -131,10 +202,6 @@ fn compose(
         (Some(name), _) => name,
         (None, Some(project)) => project,
         (None, None) => return None,
-    };
-    let (subtitle, body) = match detail {
-        Some(detail) => (Some(generic), detail),
-        None => (None, generic),
     };
     let category = alerted.map(|approval| category(row, approval, &body));
     Some(AlertText {
@@ -516,6 +583,59 @@ mod tests {
         ] {
             assert_eq!(said(presentation, alerted, true), ("x".into(), NO_ACTIONS));
         }
+    }
+
+    fn found(text: &str, server: Option<&str>) -> HubNoticeAnswer {
+        HubNoticeAnswer::found(text.into(), server.map(str::to_string))
+    }
+
+    /// A notice the computer found says its words under the agent's name, and
+    /// one relayed from a server names it only in the fixed "via" line, never
+    /// in the title (the leads' decisions on #1246).
+    #[test]
+    fn a_notice_says_its_words_and_a_relayed_one_names_its_server_beneath() {
+        let via = "via {server}";
+        assert_eq!(
+            shown_notice(found("Tests pass.\n\nShip it?", None), via),
+            Some((None, "Tests pass.\n\nShip it?".into()))
+        );
+        assert_eq!(
+            shown_notice(found("Tests pass.", Some("Build box")), via),
+            Some((Some("via Build box".into()), "Tests pass.".into()))
+        );
+        assert_eq!(
+            shown_notice(found("Tests pass.", Some("빌드 서버")), "{server}에서"),
+            Some((Some("빌드 서버에서".into()), "Tests pass.".into()))
+        );
+        // Gone, nothing left to show, or a relayed one under a mirror that
+        // cannot name its server: the relay's sentence.
+        for (answer, via) in [
+            (HubNoticeAnswer::gone(), via),
+            (found("\u{200B}", None), via),
+            (found("Tests pass.", Some("Build box")), ""),
+        ] {
+            assert_eq!(shown_notice(answer, via), None);
+        }
+
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            ..SessionPresentation::default()
+        };
+        let probe = probe(vec![entry(
+            "managed_1",
+            Some("Fix the login"),
+            presentation,
+        )]);
+        let (subtitle, body) = shown_notice(found("Tests pass.", Some("Build box")), via).unwrap();
+        assert_eq!(
+            alert_saying(&probe, &probe.sessions[0], None, subtitle, body),
+            Some(AlertText {
+                title: "Fix the login · dure".into(),
+                subtitle: Some("via Build box".into()),
+                body: "Tests pass.".into(),
+                category: None,
+            })
+        );
     }
 
     #[test]

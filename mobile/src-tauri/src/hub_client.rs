@@ -465,7 +465,11 @@ pub fn dial_relay(
     server_id: &str,
     budget: Duration,
 ) -> Result<TcpStream, HubClientError> {
-    let mut stream = dial_endpoint(relay_endpoint, budget)?;
+    relay_through(dial_endpoint(relay_endpoint, budget)?, server_id)
+}
+
+/// Asks the relay on `stream` to pair it with the computer `server_id`.
+fn relay_through(mut stream: TcpStream, server_id: &str) -> Result<TcpStream, HubClientError> {
     let framed = frame::encode(
         &RelayHello {
             relay_protocol_version: RELAY_PROTOCOL_VERSION,
@@ -673,7 +677,83 @@ pub fn send_agent_setting(
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
 
-/// Redeems a one-time pairing code: the computer registers this phone under
+/// One notice's words from the computer that keeps them (`NoticeV1`), asked
+/// by its exact id over the pinned link, with the dial, the greeting and the
+/// answer all before `deadline`. An answer that comes later is not used. A
+/// computer that predates notices, or keeps none, closes the connection.
+///
+/// # Errors
+/// When the pin is unusable, the computer is unreachable or out of time, or
+/// it answers in a shape this build does not read.
+pub fn read_notice(
+    endpoint: &str,
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    notice: &str,
+    deadline: Instant,
+) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
+    if !fingerprint::is_fingerprint(pinned_fingerprint) {
+        return Err(HubClientError::UnusablePin);
+    }
+    let (host, _) = split_endpoint(endpoint)?;
+    let (relay_endpoint, server_id) = relay.ok_or(HubClientError::RelayRequired)?;
+    let budget = time_left(deadline)?.min(RELAY_DIAL_TIMEOUT);
+    let stream = dial_endpoint(relay_endpoint, budget)?;
+    before_deadline(&stream, deadline)?;
+    let transport = relay_through(stream, server_id)?;
+    notice_on(transport, host, pinned_fingerprint, token, notice, deadline)
+}
+
+/// [`read_notice`] on a socket already open to the computer.
+///
+/// # Errors
+/// As [`read_notice`].
+pub fn notice_on(
+    transport: TcpStream,
+    host: &str,
+    pinned_fingerprint: &str,
+    token: &str,
+    notice: &str,
+    deadline: Instant,
+) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
+    // Each step may wait only for what is left, so the whole ask ends by
+    // `deadline` whatever the other side does.
+    before_deadline(&transport, deadline)?;
+    let mut tls = attach_tls(transport, pinned_fingerprint, host)?;
+    before_deadline(&tls.sock, deadline)?;
+    let request = HubRequest::NoticeV1 {
+        notice: notice.to_string(),
+    };
+    handshake_for(&mut tls, token, request)?;
+    before_deadline(&tls.sock, deadline)?;
+    let answer = dure_hub_protocol::notice::read(&mut tls)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))?;
+    time_left(deadline)?;
+    Ok(answer)
+}
+
+/// Lets each read and write on `socket` wait only until `deadline`.
+fn before_deadline(socket: &TcpStream, deadline: Instant) -> Result<(), HubClientError> {
+    let left = time_left(deadline)?;
+    socket
+        .set_read_timeout(Some(left))
+        .and_then(|()| socket.set_write_timeout(Some(left)))
+        .map_err(|error| HubClientError::Unreachable(error.to_string()))
+}
+
+/// What is left until `deadline`, or the error that says it passed.
+fn time_left(deadline: Instant) -> Result<Duration, HubClientError> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(HubClientError::Unreachable(
+            "The time for this alert ran out".to_string(),
+        ));
+    }
+    Ok(left)
+}
+
+/// Redeems a one-time pairing code: the computer registers this phone under/// Redeems a one-time pairing code: the computer registers this phone under
 /// `device_label` and answers with the device token it takes from then on.
 ///
 /// `redemption_id` names this redemption, so asking again after a lost answer

@@ -169,3 +169,120 @@ fn a_single_altered_character_in_the_pin_is_enough_to_stop_it() {
     );
     let _ = hub.served.join();
 }
+
+/// What a fake computer does with a phone's `NoticeV1`.
+enum NoticeServe {
+    Answer(dure_hub_protocol::notice::HubNoticeAnswer),
+    /// A computer that predates notices: it reads the request and closes.
+    Close,
+    /// One that says nothing for this long.
+    Silent(std::time::Duration),
+}
+
+/// A computer that takes one `NoticeV1`. Its thread returns the notice id
+/// the phone asked for.
+struct NoticeHub {
+    endpoint: String,
+    fingerprint: String,
+}
+
+fn start_notice_hub(serve: NoticeServe) -> (NoticeHub, thread::JoinHandle<Option<String>>) {
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["hub.invalid".to_string()]).expect("certificate");
+    let certificate_der = CertificateDer::from(certified.cert.der().to_vec());
+    let fingerprint = fingerprint::of_der(&certificate_der);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+        certified.signing_key.serialize_der(),
+    ));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![certificate_der], key)
+    .expect("server config");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let endpoint = listener.local_addr().expect("address").to_string();
+    let served = thread::spawn(move || {
+        let (stream, _) = listener.accept().ok()?;
+        let connection = rustls::ServerConnection::new(Arc::new(config)).ok()?;
+        let mut tls = rustls::StreamOwned::new(connection, stream);
+        let received = hello::read_hello(&mut tls).ok()?;
+        let hello::HubRequest::NoticeV1 { notice } = received.request else {
+            return None;
+        };
+        match serve {
+            NoticeServe::Close => return Some(notice),
+            NoticeServe::Silent(for_how_long) => {
+                thread::sleep(for_how_long);
+                return Some(notice);
+            }
+            NoticeServe::Answer(answer) => {
+                tls.write_all(&hello::encode_ack("device-1", "phone").ok()?)
+                    .ok()?;
+                tls.write_all(&dure_hub_protocol::notice::encode(&answer).ok()?)
+                    .ok()?;
+                tls.flush().ok()?;
+            }
+        }
+        Some(notice)
+    });
+    (
+        NoticeHub {
+            endpoint,
+            fingerprint,
+        },
+        served,
+    )
+}
+
+fn ask_notice(
+    hub: &NoticeHub,
+    within: std::time::Duration,
+) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
+    let stream = TcpStream::connect(&hub.endpoint).expect("test hub");
+    hub_client::notice_on(
+        stream,
+        "127.0.0.1",
+        &hub.fingerprint,
+        "device-token",
+        "n.7f3a",
+        std::time::Instant::now() + within,
+    )
+}
+
+/// The phone asks the pinned computer for the notice by its exact id and
+/// reads the words it answers, or that the notice is gone.
+#[test]
+fn a_phone_reads_a_notice_by_its_exact_id() {
+    use dure_hub_protocol::notice::HubNoticeAnswer;
+    for answer in [
+        HubNoticeAnswer::found("Tests pass.".into(), Some("Build box".into())),
+        HubNoticeAnswer::gone(),
+    ] {
+        let (hub, served) = start_notice_hub(NoticeServe::Answer(answer.clone()));
+        let read = ask_notice(&hub, std::time::Duration::from_secs(10)).expect("answer");
+        assert!(read == answer);
+        assert_eq!(served.join().unwrap().as_deref(), Some("n.7f3a"));
+    }
+}
+
+/// An older computer, or one that says nothing before the alert's time runs
+/// out, gives the phone no words: the alert keeps its sentence.
+#[test]
+fn a_notice_that_is_not_answered_in_time_is_not_read() {
+    let (older, served) = start_notice_hub(NoticeServe::Close);
+    assert!(ask_notice(&older, std::time::Duration::from_secs(10)).is_err());
+    served.join().unwrap();
+
+    let (silent, served) = start_notice_hub(NoticeServe::Silent(std::time::Duration::from_secs(3)));
+    let started = std::time::Instant::now();
+    assert!(ask_notice(&silent, std::time::Duration::from_millis(500)).is_err());
+    let waited = started.elapsed();
+    assert!(
+        waited < std::time::Duration::from_secs(2),
+        "the ask waited {waited:?} past its deadline"
+    );
+    served.join().unwrap();
+}
