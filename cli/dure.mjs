@@ -81,8 +81,9 @@ import {
 import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
-import { BACKEND_COMMANDS, BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/backend-commands-help.mjs";
+import { BACKEND_COMMANDS } from "./lib/backend-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./lib/profiles-commands-help.mjs";
+import { BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/server-help-sections.mjs";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./lib/command-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,5 +96,12 @@ describe.each(GROUPS)("$group.command", ({ group, words, refused }) => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(`Unknown command: ${group.command} no-such-command`);
     expect(result.stderr).toContain(formatCommandRows(listed));
+  });
+});
+
+// Runs after every case above, in file order.
+describe("help and the refusals above", () => {
+  it("write nothing under the disposable HOME, DURE_HOME or Hmux discovery root", () => {
+    expect(readdirSync(root)).toEqual([]);
   });
 });
