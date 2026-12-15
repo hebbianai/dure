@@ -88,15 +88,17 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     await sleep(ms);
     return expectAlerts([], what, 0);
   }
-  /** Waits until the newest notification saying `text` is withdrawn: Zoe's
-   * app asks the server that showed it to close it by the id it answered,
-   * and that server says it closed it for that call (reason 3). */
-  async function expectWithdrawn(text, what, ms = 30_000) {
+  /** Waits until the newest notification saying `text` is withdrawn after
+   * the bus logged `since` messages: Zoe's app then asks the server that
+   * showed it to close it by the id it answered, and that server says it
+   * closed it for that call (reason 3). One closed before, as it was shown,
+   * does not count. */
+  async function expectWithdrawn(text, since, what, ms = 30_000) {
     const deadline = Date.now() + ms;
     for (;;) {
       const shown = notifications().filter((notice) => String(notice.body).includes(text));
       const notice = shown[shown.length - 1];
-      const all = messages();
+      const all = messages().slice(since);
       const of = (message, member) =>
         notice?.id !== undefined && message.member === member && message.numbers[0] === notice.id;
       const asked = all.some((message) => message.kind === "method call" && of(message, "CloseNotification") && message.destination === notice.server);
@@ -332,15 +334,17 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     await zoeInWork();
     const [edited] = await adaPosts("dm", ["The meeting is at 3"]);
     await expectAlerts(["The meeting is at 3"], "a direct message, before Ada edits it");
+    const beforeEdit = messages().length;
     await adaChanges(edited, "The meeting is at 4");
-    await expectWithdrawn("The meeting is at 3", "its edit");
+    await expectWithdrawn("The meeting is at 3", beforeEdit, "its edit");
     await expectQuiet("its edit", HELD_MS);
     // In the direct conversation: the run's own deletion is in plans, later.
     const [deleted] = await adaPosts("dm", ["a message Ada takes back"]);
     await expectAlerts(["a message Ada takes back"], "a direct message, before Ada deletes it");
     displayShot("before-withdrawal");
+    const beforeDeletion = messages().length;
     await adaChanges(deleted, "delete");
-    await expectWithdrawn("a message Ada takes back", "its deletion");
+    await expectWithdrawn("a message Ada takes back", beforeDeletion, "its deletion");
     displayShot("withdrawn");
     await expectQuiet("its deletion", HELD_MS);
     const withdrawn = await joiner.call("POST", "/execute/async", {

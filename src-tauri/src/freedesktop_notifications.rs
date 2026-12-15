@@ -43,6 +43,30 @@ fn kept() -> MutexGuard<'static, Option<Connection>> {
         .expect("notification connection lock poisoned")
 }
 
+/// The kept connection, opened now when there is none. It is opened under
+/// the lock, so two notifications never open two connections.
+fn connection() -> Result<Connection, String> {
+    let mut kept = kept();
+    if let Some(connection) = kept.as_ref() {
+        return Ok(connection.clone());
+    }
+    let connection = open()?;
+    *kept = Some(connection.clone());
+    Ok(connection)
+}
+
+/// Forgets this connection once it broke, so the next notification opens
+/// another; one opened meanwhile stays.
+fn forget(broken: &Connection) {
+    let mut kept = kept();
+    if kept
+        .as_ref()
+        .is_some_and(|connection| connection.unique_name() == broken.unique_name())
+    {
+        *kept = None;
+    }
+}
+
 /// A connection to the session bus whose calls wait so long for an answer.
 fn open() -> Result<Connection, String> {
     zbus::blocking::connection::Builder::session()
@@ -82,15 +106,7 @@ fn hints(sound: Option<&str>) -> HashMap<&'static str, Value<'_>> {
 
 /// Shows one notification and says how its server names it.
 fn notify(title: &str, body: &str, sound: Option<&str>) -> Result<Delivered, String> {
-    let mut kept = kept();
-    let connection = match kept.clone() {
-        Some(connection) => connection,
-        None => {
-            let connection = open()?;
-            *kept = Some(connection.clone());
-            connection
-        }
-    };
+    let connection = connection()?;
     let app = app_name();
     let no_actions: &[&str] = &[];
     let reply = connection
@@ -111,9 +127,8 @@ fn notify(title: &str, body: &str, sound: Option<&str>) -> Result<Delivered, Str
             ),
         )
         .inspect_err(|error| {
-            // A connection that broke is opened again for the next one.
             if broke(error) {
-                *kept = None;
+                forget(&connection);
             }
         })
         .map_err(|error| format!("notification server: {error}"))?;
@@ -153,8 +168,9 @@ pub(crate) fn dispatch(
 /// Closes these notifications, each on the server that showed it. One the
 /// person closed already, or whose server is gone, stays as it is.
 pub(crate) fn withdraw(delivered: &[Delivered]) {
-    // None was shown on a connection that is not kept.
-    let Some(connection) = kept().clone() else {
+    // The server's name and id find it, from the connection that showed it
+    // or, once that one broke, from the next.
+    let Ok(connection) = connection() else {
         return;
     };
     for each in delivered {
