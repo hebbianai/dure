@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
+use crate::host_pass::{HostPass, HostReader};
 use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionRequestIdV1,
     AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentProviderEventCommitV1,
@@ -97,6 +98,19 @@ pub(super) fn report_child(
     attention: (&str, Option<&str>),
     turns: &str,
 ) {
+    report_child_at(state, authority, "3", lifecycle, activity, attention, turns);
+}
+
+/// [`report_child`] at the Host's runtime revision `revision`.
+fn report_child_at(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    revision: &str,
+    lifecycle: &str,
+    activity: &str,
+    attention: (&str, Option<&str>),
+    turns: &str,
+) {
     let (attention, attention_id) = attention;
     let session = json!({
         "schema_version": 1,
@@ -115,7 +129,7 @@ pub(super) fn report_child(
         "controllerInputPending": false,
         "agentRuntimeState": {
             "terminal_epoch": authority.terminal_epoch,
-            "revision": "3",
+            "revision": revision,
             "observed_through_output_seq": "9",
             "turn_completed_count": turns,
             "lifecycle": if lifecycle == "exited" { "exited" } else { "running" },
@@ -133,6 +147,43 @@ pub(super) fn report_child(
         session.to_string(),
     )
     .unwrap();
+}
+
+/// The Host pass reads the child's Host through the fixture's probe batch:
+/// what the Host reports now, or nothing when its Host does not answer.
+async fn host_pass_reads_child(
+    state: &ServiceState,
+    pass: &mut HostPass,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    answers: bool,
+) {
+    let root = &state.hmux_identity.discovery_root;
+    let results = if answers {
+        let session = root.join(format!("session-{}.json", authority.binding.session_id));
+        let shown: Value = serde_json::from_str(&fs::read_to_string(session).unwrap()).unwrap();
+        vec![json!({
+            "sessionId": authority.binding.session_id,
+            "workspaceId": authority.runtime_workspace_id,
+            "status": "healthy",
+            "runnerPrincipal": authority.runner_principal,
+            "runnerInstance": authority.runner_instance,
+            "channelEpoch": authority.channel_epoch,
+            "hostInstanceId": authority.host_instance_id,
+            "terminalEpoch": authority.terminal_epoch,
+            "agentRuntimeState": shown["agentRuntimeState"],
+        })]
+    } else {
+        Vec::new()
+    };
+    fs::write(
+        root.join(PROBE_RECEIPT),
+        json!({ "results": results }).to_string(),
+    )
+    .unwrap();
+    let mut reader = state.child_hosts.reader();
+    pass.read(state, &mut [&mut reader as &mut dyn HostReader])
+        .await
+        .unwrap();
 }
 
 /// The parent reads its inbox, as it does after a wake, so the next outcome
@@ -301,6 +352,93 @@ async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 4);
+}
+
+#[tokio::test]
+async fn a_terminal_child_is_inspected_again_only_once_the_host_pass_reads_it_changed() {
+    let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let parent = ChildParent::Session(AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    });
+    let epoch = authority.terminal_epoch.clone();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let mut pass = HostPass::default();
+    let report = |revision, lifecycle, activity, turns| {
+        report_child_at(
+            &state,
+            &authority,
+            revision,
+            lifecycle,
+            activity,
+            ("none", None),
+            turns,
+        );
+    };
+
+    // Delivery inspects the working child once, and the pass then reads its
+    // Host unchanged.
+    report("3", "ready", "working", "0");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    host_pass_reads_child(&state, &mut pass, &authority, true).await;
+
+    // Its turn ends, but no pass read that yet. The kept inspection stands,
+    // so delivery does not ask the Host and reports nothing.
+    report("4", "ready", "waiting", "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(prompt_deliverer.requests().is_empty());
+
+    // The pass reads the new revision: the child is inspected again and its
+    // turn reported.
+    host_pass_reads_child(&state, &mut pass, &authority, true).await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let turn = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &parent,
+        &format!("turn_completed:{epoch}:1"),
+    );
+    assert_eq!(
+        parent_message(&state, &context, &turn).await["common"]["title"],
+        "fix-12 finished a turn"
+    );
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+    parent_reads_inbox(&state, &context, "read-turn").await;
+
+    // Its Host exits. The pass can't read it, so it is inspected again and
+    // its exit reported.
+    report("5", "exited", "waiting", "1");
+    host_pass_reads_child(&state, &mut pass, &authority, false).await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let exited = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &parent,
+        &format!("exited:{epoch}"),
+    );
+    assert_eq!(
+        parent_message(&state, &context, &exited).await["common"]["title"],
+        "fix-12 exited"
+    );
+    assert_eq!(prompt_deliverer.requests().len(), 2);
 }
 
 #[tokio::test]

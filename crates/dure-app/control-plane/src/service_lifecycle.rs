@@ -721,6 +721,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         run_links: Default::default(),
+        child_hosts: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
