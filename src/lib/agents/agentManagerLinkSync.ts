@@ -7,6 +7,12 @@
 // was closed reaches the Work view. Nothing here reads names or messages,
 // and an Agent its backend records nothing for stays as it is.
 //
+// An Agent on a remote backend that an agent of this computer started there
+// (#1799) has that agent as its Run parent by this computer's own record
+// (`client_link.runs`), never by the remote's word. It is read with every ask
+// of that backend and recorded first, so the Work view keeps the Run under
+// its parent also while that backend can't be reached.
+//
 // A choice this client recorded before backends kept them is handed to the
 // backend once, the first time it answers that it has none; a choice the
 // backend refuses (it no longer knows the Agent or its manager, or the
@@ -28,6 +34,11 @@ import {
 } from "@/lib/ipc/dureAgentManager";
 import { agentRunParentsUnsupported } from "@/lib/ipc/dureAgentRunParents";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import {
+	clientLinkRunsUnsupported,
+	type RecordedRunV1,
+	readRecordedRuns,
+} from "@/lib/ipc/dureClientLinkRuns";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -52,6 +63,11 @@ export interface AgentManagerLinkSyncDependencies {
 		backendProfileId: string,
 		agentIds: readonly string[],
 	): Promise<AgentManagerLinksReadV1>;
+	/** The Runs this computer recorded starting on remote backends whose
+	 * child is one of these Agents. */
+	readRecordedRuns(
+		agentIds: readonly string[],
+	): Promise<readonly RecordedRunV1[]>;
 	record(reported: ReadonlyMap<string, AgentManagerLinkV1>): void;
 	/** Hands choices this client recorded to their backend. */
 	choose(
@@ -115,6 +131,7 @@ const defaultDependencies: AgentManagerLinkSyncDependencies = {
 		}),
 	read: (backendProfileId, agentIds) =>
 		readAgentManagerLinks(backendProfileId, agentIds),
+	readRecordedRuns: (agentIds) => readRecordedRuns(agentIds),
 	record: (reported) =>
 		useStore.setState((state) => {
 			const agents = withReportedAgentManagerLinks(state.agents, reported);
@@ -207,6 +224,8 @@ export function installAgentManagerLinkSync(
 	const answered = new Map<string, AgentManagerLinkV1 | undefined>();
 	const failed = new Map<string, Failure>();
 	const unsupported = new Set<string>();
+	/** This computer's backend records no Runs on remote backends. */
+	let recordsUnsupported = false;
 	/** Agents whose choice this client already handed to their backend. */
 	const handedOver = new Set<string>();
 	/** Each Agent's choice a move from this window is waiting on its backend
@@ -278,6 +297,32 @@ export function installAgentManagerLinkSync(
 		}
 	};
 
+	/** Records, as their Run parent, the agent of this computer that started
+	 * each of these Agents on the remote backend `profileId` reaches, as this
+	 * computer recorded it. A failed read is read again with the next ask. */
+	const recordRecordedRuns = async (
+		profileId: string,
+		agentIds: readonly string[],
+	) => {
+		if (recordsUnsupported || profileId === "local") return;
+		let runs: readonly RecordedRunV1[];
+		try {
+			runs = await deps.readRecordedRuns(agentIds);
+		} catch (error) {
+			if (clientLinkRunsUnsupported(error)) recordsUnsupported = true;
+			return;
+		}
+		if (disposed) return;
+		const links = new Map<string, AgentManagerLinkV1>();
+		for (const run of runs) {
+			if (run.profileId !== profileId) continue;
+			links.set(run.childAgentId, {
+				runParent: { agentId: run.parentAgentId },
+			});
+		}
+		if (links.size > 0) deps.record(links);
+	};
+
 	const ask = async (profileId: string, agentIds: readonly string[]) => {
 		for (
 			let offset = 0;
@@ -285,6 +330,8 @@ export function installAgentManagerLinkSync(
 			offset += AGENT_MANAGER_BATCH
 		) {
 			const batch = agentIds.slice(offset, offset + AGENT_MANAGER_BATCH);
+			await recordRecordedRuns(profileId, batch);
+			if (disposed) return;
 			let read: AgentManagerLinksReadV1;
 			try {
 				read = await deps.read(profileId, batch);

@@ -44,6 +44,7 @@
 		"backend.release": "backend.release.v1",
 		"backend.scope": "backend.scope.v1",
 		"browser.resource": "browser.resource.v1",
+		"client_link.runs": "client_link.v1",
 		"client_view.authority.read": "client_view.authority.read",
 		"client_view.generation.advance": "client_view.generation.advance",
 		"client_view.read": "client_view.read",

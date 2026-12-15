@@ -63,6 +63,9 @@ function fixture(agents: Agent[]) {
 	const choose = vi.fn<AgentManagerLinkSyncDependencies["choose"]>(
 		async () => undefined,
 	);
+	const readRecordedRuns = vi.fn<
+		AgentManagerLinkSyncDependencies["readRecordedRuns"]
+	>(async () => []);
 	const write = (next: readonly Agent[]) => {
 		if (next === current) return;
 		current = [...next];
@@ -75,6 +78,7 @@ function fixture(agents: Agent[]) {
 			return () => listeners.delete(listener);
 		},
 		read,
+		readRecordedRuns,
 		// As the store does: the answer lands in the Agent list, which
 		// notifies its listeners.
 		record: (reported) => {
@@ -101,6 +105,7 @@ function fixture(agents: Agent[]) {
 	return {
 		deps,
 		read,
+		readRecordedRuns,
 		choose,
 		recorded,
 		setAgents(next: Agent[]) {
@@ -125,6 +130,82 @@ function fixture(agents: Agent[]) {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const nothingRecorded = () => ({
+	links: new Map<string, AgentManagerLinkV1>(),
+	unread: new Set<string>(),
+	choices: true,
+});
+
+describe("a Run an agent of this computer started on a remote backend", () => {
+	it("sits under that agent by this computer's record, never another profile's", async () => {
+		const f = fixture([
+			managedAgentFixture({ id: "lead-here" }),
+			chatAgent("worker-there", "build-box"),
+			chatAgent("worker-elsewhere", "gpu-box"),
+		]);
+		f.read.mockImplementation(async () => nothingRecorded());
+		f.readRecordedRuns.mockImplementation(async (agentIds) =>
+			agentIds.flatMap((childAgentId) => [
+				{ profileId: "build-box", childAgentId, parentAgentId: "lead-here" },
+			]),
+		);
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		expect(f.agent("worker-there")?.runParent).toEqual({
+			agentId: "lead-here",
+		});
+		// Recorded over build-box: not this Agent's, which runs on gpu-box.
+		expect(f.agent("worker-elsewhere")?.runParent).toBeUndefined();
+		// This computer's own Agents are never looked up there.
+		expect(f.readRecordedRuns.mock.calls.map(([ids]) => [...ids])).toEqual([
+			["worker-there"],
+			["worker-elsewhere"],
+		]);
+		stop();
+	});
+
+	it("keeps its parent while that backend can't be reached", async () => {
+		const f = fixture([chatAgent("worker-there", "build-box")]);
+		f.read.mockRejectedValue(
+			new DureBackendRequestError("backend_transport_unreachable", "down", {
+				kind: "transport",
+			}),
+		);
+		f.readRecordedRuns.mockResolvedValue([
+			{
+				profileId: "build-box",
+				childAgentId: "worker-there",
+				parentAgentId: "lead-here",
+			},
+		]);
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		expect(f.agent("worker-there")?.runParent).toEqual({
+			agentId: "lead-here",
+		});
+		stop();
+	});
+
+	it("isn't read again from a backend of this computer that keeps no such record", async () => {
+		const f = fixture([chatAgent("worker-there", "build-box")]);
+		f.read.mockImplementation(async () => nothingRecorded());
+		f.readRecordedRuns.mockRejectedValue(
+			new DureBackendRequestError(
+				"backend_transport_capability_missing",
+				"missing",
+				{ kind: "transport" },
+				{ capability: "client_link.v1" },
+			),
+		);
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		await f.announce("build-box", ["worker-there"]);
+		expect(f.readRecordedRuns).toHaveBeenCalledTimes(1);
+		expect(f.asked()).toHaveLength(2);
+		stop();
+	});
+});
 
 describe("installAgentManagerLinkSync", () => {
 	it("asks each backend once about the Agents it runs and records the answer", async () => {

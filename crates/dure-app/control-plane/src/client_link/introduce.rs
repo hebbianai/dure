@@ -8,7 +8,8 @@
 //! accepted from that backend, and only for the agent that started it.
 //! `client_link.client` names this computer as the remote backends know it,
 //! and the calling agent, which the Run records as its parent, and records
-//! nothing.
+//! nothing. `client_link.runs` reads the recorded Runs back for a client
+//! that draws each under the agent that started it.
 
 use dure_app::{AgentIdV1, ClientLinkIntroductionV1, ClientLinkRunV1, DomainStore, OperationIdV1};
 use serde::Deserialize;
@@ -21,6 +22,10 @@ use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const INTRODUCE: &str = "client_link.introduce";
 pub(crate) const RECORD_RUN: &str = "client_link.record_run";
+pub(crate) const RUNS: &str = "client_link.runs";
+
+/// The most child agents one `client_link.runs` read asks about.
+const MAX_CHILDREN: usize = 128;
 pub(crate) const CLIENT: &str = "client_link.client";
 
 #[derive(Deserialize)]
@@ -135,6 +140,54 @@ pub(super) async fn record_run(
         "schemaVersion": dure_app::CLIENT_LINK_SCHEMA_VERSION_V1,
         "clientId": client.client_id,
         "agentId": agent_id,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RunsBodyV1 {
+    schema_version: u16,
+    agent_ids: Vec<AgentIdV1>,
+}
+
+/// Which of these child agents a Run this computer recorded started, and the
+/// agent of this computer that started each, on which profile: only while
+/// that profile still expects the backend the Run was recorded on. A client
+/// draws the Run under its parent from this, this computer's own record,
+/// never from what the remote says.
+pub(super) async fn runs(
+    state: &ServiceState,
+    body: RunsBodyV1,
+) -> Result<Value, BackendDispatchError> {
+    WIRE.schema(body.schema_version)?;
+    if body.agent_ids.is_empty() || body.agent_ids.len() > MAX_CHILDREN {
+        return Err(WIRE.request_invalid());
+    }
+    let recorded = state
+        .store
+        .client_link_runs_of_children(&body.agent_ids)
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
+    let mut expected = std::collections::BTreeMap::new();
+    let mut runs = Vec::new();
+    for run in recorded {
+        let backend = expected.entry(run.profile_id.clone()).or_insert_with(|| {
+            profile_now(state, &run.profile_id)
+                .ok()
+                .map(|(destination, _)| destination.backend_id)
+        });
+        if backend.as_deref() != Some(run.backend_id.as_str()) {
+            continue;
+        }
+        runs.push(json!({
+            "profileId": run.profile_id,
+            "childAgentId": run.child_agent_id,
+            "parentAgentId": run.parent_agent_id,
+        }));
+    }
+    Ok(json!({
+        "schemaVersion": dure_app::CLIENT_LINK_SCHEMA_VERSION_V1,
+        "runs": runs,
     }))
 }
 
