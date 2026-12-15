@@ -50,6 +50,9 @@ function MiniSelect({
         aria-label={label}
         value={value}
         onValueChange={(nextValue) => onChange(nextValue)}
+        // The list grows to its longest option, such as an unnamed login with
+        // its ID, rather than cutting it at the narrow control's width.
+        contentClassName="w-max max-w-[min(24rem,var(--radix-select-content-available-width))]"
       >
         {options.map((option) => (
           <SelectOption key={option.value} value={option.value}>
