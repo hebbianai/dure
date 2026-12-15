@@ -54,6 +54,7 @@ const codeResults = {
   LINUX_LINTS_RESULT: "RUN_LINUX_LINTS",
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   MOBILE_RUST_RESULT: "RUN_MOBILE_RUST_CHECKS",
+  WINDOWS_RESULT: "RUN_WINDOWS_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
@@ -126,6 +127,7 @@ function results(
     relay = runCodeChecks,
     sharedProtocol = runCodeChecks,
     mobileRust = runCodeChecks,
+    windows = desktop,
     macosInQueue = false,
     linuxLints = runCodeChecks,
   } = {},
@@ -137,6 +139,7 @@ function results(
     RUN_LINUX_LINTS: linuxLints,
     RUN_SHARED_PROTOCOL_CHECKS: sharedProtocol,
     RUN_MOBILE_RUST_CHECKS: mobileRust,
+    RUN_WINDOWS_CHECKS: windows,
     RUN_HMUX_CHECKS: hmux,
     RUN_APP_CHECKS: app,
     RUN_DESKTOP_CHECKS: desktop,
@@ -267,6 +270,16 @@ describe("public CI main pushes", () => {
         reason: "main-cache-refill",
       });
     }
+    // The Windows compile check's cache refills on Windows alone: no Mac, no
+    // macOS turn, no other job.
+    expect(planPublicCi({ ...checked, staleMainCacheJobs: ["runWindowsChecks"] })).toMatchObject({
+      ...Object.fromEntries(refilled.map((job) => [job, false])),
+      runWindowsChecks: true,
+      runLinuxLints: false,
+      runMacosTurn: false,
+      macosInQueue: false,
+      reason: "main-cache-refill",
+    });
     // An unknown name adds nothing.
     expect(planPublicCi({ ...checked, staleMainCacheJobs: ["runCodeChecks", "nope"] })).toMatchObject({ reason: "checked-in-merge-queue" });
     // Pull requests and merge queue entries never fill main's caches.
@@ -858,6 +871,42 @@ describe("public CI workflow wiring", () => {
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
   });
 
+  it("compiles the desktop app's Windows program on Windows, standing in for the sidecars tauri-build copies", () => {
+    const job = workflow.jobs.windows;
+    expect([job.needs].flat()).toEqual(["plan"]);
+    expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
+    expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
+    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    // PowerShell, a Windows job's default: the vendored OpenSSL's build needs
+    // Strawberry Perl, and Git Bash puts its own perl first.
+    expect(job.defaults).toBeUndefined();
+    for (const step of job.steps) expect(step.shell, step.name).toBeUndefined();
+    expect(job.steps.map((step) => step.run).filter(Boolean).at(-1)).toBe("pnpm app:windows:check");
+    // The program the installer builds; the app's tests don't build on Windows.
+    expect(packageScripts["app:windows:check"]).toBe(
+      "cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins",
+    );
+    const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    expect(cache.with.workspaces.trim().split("\n")).toEqual(["src-tauri"]);
+    expect(cache.with["shared-key"]).toBe("windows-check-${{ matrix.os }}");
+    expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
+    // Every sidecar and resource tauri.windows.conf.json names gets a stand-in.
+    const { bundle: windowsBundle } = JSON.parse(
+      readFileSync(resolve(repositoryRoot, "src-tauri/tauri.windows.conf.json"), "utf8"),
+    );
+    const standIn = job.steps.find((step) => step.name === "Stand in for the sidecars").run;
+    const programs = /foreach \(\$program in (.+)\)/.exec(standIn)[1].split(",").map((name) => name.trim().replaceAll('"', ""));
+    expect(windowsBundle.externalBin.map((binary) => posix.basename(binary)).sort()).toEqual(programs.sort());
+    for (const binary of windowsBundle.externalBin) {
+      expect(standIn).toContain(`"src-tauri/${posix.dirname(binary)}/$program-x86_64-pc-windows-msvc.exe"`);
+    }
+    // Its resource folders are in the repository, so they need none.
+    const tracked = execFileSync("git", ["ls-files", "src-tauri/resources"], { cwd: repositoryRoot, encoding: "utf8" });
+    for (const folder of Object.keys(windowsBundle.resources)) {
+      expect(tracked.split("\n").some((file) => file.startsWith(`src-tauri/${folder}`)), folder).toBe(true);
+    }
+  });
+
   const LINUX_LINTS = "sh scripts/ci-rust-linux-lints.sh";
   const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
   const STAND_INS = ["dist/index.html", ...bundle.externalBin.map((binary) => `src-tauri/${binary}-x86_64-unknown-linux-gnu`)];
@@ -1244,15 +1293,25 @@ describe("public CI required result", () => {
   });
 
   it("accepts a pull request that leaves its macOS checks to the merge queue, and nothing less", () => {
-    const left = { hmux: false, desktop: false, macosInQueue: true };
+    // The Windows compile check takes no Mac, so it stays on the pull request.
+    const left = { hmux: false, desktop: false, windows: true, macosInQueue: true };
     expect(runRequiredCheck(results(true, left)).status).toBe(0);
     expect(runRequiredCheck({ ...results(true, left), SHARED_PROTOCOL_RESULT: "skipped" }).status).toBe(1);
     expect(runRequiredCheck({ ...results(true, left), MOBILE_RUST_RESULT: "skipped" }).status).toBe(1);
+    expect(runRequiredCheck({ ...results(true, left), WINDOWS_RESULT: "skipped" }).status).toBe(1);
     expect(runRequiredCheck({ ...results(true, left), MACOS_IN_QUEUE_RESULT: "failure" }).status).toBe(1);
   });
 
   it("holds each Rust workspace job to its own plan output", () => {
-    const none = { hmux: false, app: false, desktop: false, relay: false, sharedProtocol: false, mobileRust: false };
+    const none = {
+      hmux: false,
+      app: false,
+      desktop: false,
+      relay: false,
+      sharedProtocol: false,
+      mobileRust: false,
+      windows: false,
+    };
     for (const selected of [null, ...Object.keys(none)]) {
       const plan = selected ? { ...none, [selected]: true } : none;
       const environment = results(true, plan);
@@ -1265,6 +1324,7 @@ describe("public CI required result", () => {
         "RELAY_RESULT",
         "SHARED_PROTOCOL_RESULT",
         "MOBILE_RUST_RESULT",
+        "WINDOWS_RESULT",
         "MACOS_TURN_RESULT",
         "LINUX_LINTS_RESULT",
       ]) {
@@ -1439,10 +1499,26 @@ describe("public CI change planning", () => {
         const here = plan([path]);
         const queue = plan([path], { eventName: "merge_group" });
         expect(here, path).toMatchObject({ runHmuxChecks: false, runDesktopChecks: false, runMacosTurn: false, macosInQueue: true });
-        for (const key of ["runCodeChecks", "runAppChecks", "runRelayChecks", "runSharedProtocolChecks", "runMobileRustChecks"]) {
+        for (const key of [
+          "runCodeChecks",
+          "runAppChecks",
+          "runRelayChecks",
+          "runSharedProtocolChecks",
+          "runMobileRustChecks",
+          "runWindowsChecks",
+        ]) {
           expect(here[key], `${path}: ${key}`).toBe(queue[key]);
         }
       }
+      // The Windows compile check takes no Mac: a change to the desktop's code
+      // runs it on the pull request, where the desktop checks wait for the queue.
+      expect(plan(["src-tauri/src/windows.rs"])).toMatchObject({
+        runDesktopChecks: false, runWindowsChecks: true, macosInQueue: true,
+      });
+      expect(plan(["src-tauri/src/windows.rs"], { eventName: "merge_group" })).toMatchObject({
+        runDesktopChecks: true, runWindowsChecks: true,
+      });
+      expect(plan(["src/app.ts"]).runWindowsChecks).toBe(false);
       // The phone's Linux checks stay on the pull request, and its iOS build,
       // the job's macOS part, waits for the queue.
       expect(plan(["mobile/src-tauri/src/lib.rs"])).toMatchObject({
@@ -1723,7 +1799,8 @@ describe("public CI change planning", () => {
     expect(JSON.parse(stdout).runCodeChecks).toBe(false);
     expect(readFileSync(output, "utf8")).toBe(
       "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_desktop_checks=false\nrun_relay_checks=false\n" +
-        "run_shared_protocol_checks=false\nrun_mobile_rust_checks=false\nrun_macos_turn=false\nmacos_in_queue=false\n" +
+        "run_shared_protocol_checks=false\nrun_mobile_rust_checks=false\nrun_windows_checks=false\nrun_macos_turn=false\n" +
+        "macos_in_queue=false\n" +
         "run_linux_lints=false\n" +
         `comparison_base=${fixture.base}\n`,
     );
