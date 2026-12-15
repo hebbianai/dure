@@ -45,6 +45,7 @@ pub(crate) const CLI_CAPABILITIES: &[&str] = &[
     semantic_input::DRAFT_GUARDED_COMMAND_INPUT_CAPABILITY,
     semantic_keys::CAPABILITY,
     semantic_keys::DRAFT_GUARDED_CAPABILITY,
+    semantic_keys::DRAFT_GUARDED_OPTION_CAPABILITY,
     "session_inspection_v1",
     #[cfg(unix)]
     hmux_client::SESSION_FILE_ROUTE_CAPABILITY,
@@ -138,6 +139,7 @@ mod tests {
             "draft_guarded_command_input_v1",
             "semantic_key_input_v1",
             "draft_guarded_key_input_v1",
+            "draft_guarded_option_key_input_v1",
             "session_inspection_v1",
             "session_probe_status_v1",
             "exact_session_probe_batch_v1",
