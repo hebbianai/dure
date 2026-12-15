@@ -49,6 +49,7 @@ impl Desk {
         let HubRequest::RedeemOfferV1 {
             redemption_id,
             device_label,
+            ..
         } = request
         else {
             let (_, label) = self.devices.iter().find(|(known, _)| known == token)?;
@@ -122,6 +123,7 @@ impl TestHub {
             relay_endpoint: Some(self.relay.clone()),
             server_id: Some(SERVER_ID.into()),
             direct_pairing_payload: Some("hmux-pair:1?a=192.168.0.12&p=47821".into()),
+            host: Default::default(),
         };
         offer::decode(&offer::encode(&drawn)).unwrap()
     }

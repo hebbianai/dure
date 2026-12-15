@@ -24,6 +24,7 @@
 use crate::push::{AlertRoute, AlertState, PushApi};
 use base64::Engine as _;
 use dure_hub_protocol::push::PushSubscription;
+use dure_hub_protocol::redemption::KnownAs;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq as _;
@@ -343,6 +344,12 @@ pub struct DeviceToken {
     /// phone's next sync the device is then a v1 one again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_api: Option<PushApi>,
+    /// Who this phone said it is at the computer that drew its code, for a
+    /// full Host's own hub (`redemption::KnownAs`, #2247), so that computer
+    /// can remove it here too. It groups devices and opens nothing. A build
+    /// from before it drops it when it rewrites the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_as: Option<KnownAs>,
 }
 
 impl DeviceToken {
@@ -453,6 +460,7 @@ impl std::fmt::Debug for DeviceToken {
             .field("registered", &self.registered)
             .field("refused", &self.refused)
             .field("push_api", &self.push_api)
+            .field("known_as", &self.known_as)
             .finish()
     }
 }
@@ -483,6 +491,7 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         registered: false,
         refused: false,
         push_api: None,
+        known_as: None,
     })
 }
 

@@ -32,7 +32,7 @@
 use super::devices::DeviceRegistry;
 use super::identity::{DeviceToken, IdentityError, Redeemed, random_token};
 use super::listener::{self, TlsConnection};
-use dure_hub_protocol::redemption::{self, RedemptionId};
+use dure_hub_protocol::redemption::{self, KnownAs, RedemptionId};
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::sync::{Mutex, MutexGuard};
@@ -191,13 +191,14 @@ impl PairingCodes {
         Ok(registry.revoke(device_id)? || withdrawn)
     }
 
-    /// The device of the phone that redeems `secret` as `name`.
+    /// The device of the phone that redeems `secret` as `name`, which said
+    /// it is `known_as` at the computer that drew the code.
     fn redeem(
         &self,
         registry: &DeviceRegistry,
         secret: &str,
         name: &RedemptionId,
-        label: &str,
+        phone: &Phone<'_>,
         now: Moment,
     ) -> Result<DeviceToken, Unredeemed> {
         // Without a name every phone would be the one that redeemed the code.
@@ -216,12 +217,16 @@ impl PairingCodes {
         }
         match found.and_then(|index| drawn.get_mut(index)) {
             Some(code) if code.redeemed_by.is_none() => {
-                let label = phone_label(label).unwrap_or_else(|| code.label.clone());
+                let label = phone_label(phone.label).unwrap_or_else(|| code.label.clone());
                 let device = registry.register_redeemed(
                     code.device_id.clone(),
                     label,
                     now.unix_ms(),
                     repeat,
+                    phone
+                        .known_as
+                        .filter(|known_as| known_as.is_well_formed())
+                        .cloned(),
                 )?;
                 code.redeemed_by = Some(name.clone());
                 Ok(device)
@@ -248,6 +253,13 @@ impl PairingCodes {
                 repeated.ok_or(Unredeemed::Refused)
             }
         }
+    }
+
+    /// Whether a code drawn here still counts: a phone may still redeem it,
+    /// so the hub stays where phones reach it.
+    #[must_use]
+    pub fn any_open(&self) -> bool {
+        !self.current(Moment::now()).is_empty()
     }
 
     /// The codes that still count at `now`. The others are forgotten.
@@ -286,6 +298,26 @@ fn redemption_digest(secret: &str, name: &RedemptionId) -> String {
         .collect()
 }
 
+/// What a phone that redeems a code says of itself: the name it gives
+/// itself, and who it is at the computer that drew the code. A stranger's
+/// words until the redemption registers it: a name of another shape is not
+/// kept.
+pub(super) struct Phone<'a> {
+    pub(super) label: &'a str,
+    pub(super) known_as: Option<&'a KnownAs>,
+}
+
+#[cfg(test)]
+impl<'a> Phone<'a> {
+    /// A phone that says only what it calls itself.
+    fn named(label: &'a str) -> Self {
+        Self {
+            label,
+            known_as: None,
+        }
+    }
+}
+
 /// Answer a phone that greeted with a code's secret.
 ///
 /// How the connection ends is the answer when there is no document:
@@ -300,11 +332,11 @@ pub(super) fn serve(
     codes: Option<&PairingCodes>,
     secret: &str,
     name: &RedemptionId,
-    label: &str,
+    phone: &Phone<'_>,
 ) {
     let redeemed = codes
         .ok_or(Unredeemed::Refused)
-        .and_then(|codes| codes.redeem(registry, secret, name, label, Moment::now()));
+        .and_then(|codes| codes.redeem(registry, secret, name, phone, Moment::now()));
     let device = match redeemed {
         Ok(device) => device,
         Err(Unredeemed::Refused) => {

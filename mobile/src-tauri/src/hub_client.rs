@@ -821,6 +821,7 @@ pub fn redeem_offer(
     let request = HubRequest::RedeemOfferV1 {
         redemption_id,
         device_label,
+        known_as: None,
     };
     handshake_for(&mut tls, secret, request).map_err(|error| match error {
         // A clean close, which only the computer can send.
