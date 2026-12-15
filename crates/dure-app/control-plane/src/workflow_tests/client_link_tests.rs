@@ -2047,10 +2047,9 @@ async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
         "client_link_relay_same_backend"
     );
 
-    // The same host, port, user, endpoint and backend under another ID.
-    let mut same = remote_profile("remote-b", false);
-    same["expected"]["backendId"] = json!("backend-remote-a");
-    same["expected"]["generation"] = json!("generation-remote-a");
+    // The same host, port, user and endpoint under another ID, whichever
+    // backend it expects there.
+    let same = remote_profile("remote-b", false);
     replace_catalog_profiles(
         &state.home,
         vec![

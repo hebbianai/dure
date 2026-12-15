@@ -244,12 +244,17 @@ impl ClientLinkRelayEndV1 {
     }
 
     /// Whether `other` reaches the same backend: the one it expects, or the
-    /// same place. Two profiles of one backend are no pair to relay
+    /// same place (host, port, user and endpoint), whichever backend each
+    /// expects there. Two profiles of one backend are no pair to relay
     /// between.
     #[must_use]
     pub fn reaches_the_backend_of(&self, other: &Self) -> bool {
-        self.destination.backend_id == other.destination.backend_id
-            || self.destination == other.destination
+        let (here, there) = (&self.destination, &other.destination);
+        here.backend_id == there.backend_id
+            || (here.host == there.host
+                && here.port == there.port
+                && here.user == there.user
+                && here.endpoint == there.endpoint)
     }
 
     /// Whether the profile still points at `destination` and pins

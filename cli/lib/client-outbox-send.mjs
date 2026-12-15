@@ -6,7 +6,7 @@
  * `--to-client --via PROFILE AGENT_ID` leaves it for the computer to relay to
  * the agent with that Agent ID on another backend it reaches by PROFILE; this
  * backend hands it only to a computer that relays, and settles it
- * unsupported for one that doesn't.
+ * unsupported when one that doesn't reads.
  *
  * The message goes into this backend's client outbox (`client_outbox.v1`).
  * The computer reads it over the backend profile it holds, delivers it to
@@ -28,6 +28,9 @@ const CLIENT_ID = /^[a-z0-9-]{16,64}$/;
 // A backend profile ID, as the computer's catalog spells it
 // (crates/dure-app/protocol/src/backend_profile.rs).
 const PROFILE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+// An Agent ID, as every backend checks it
+// (crates/dure-app/protocol/src/domain_id.rs).
+const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 
 /** A send `--to-client` starts with it: `dure send --to-client AGENT
  * [--client ID] <text...>`, `--to-client --parent` for the agent of a
@@ -65,6 +68,8 @@ export function extractToClient(args) {
     // `--parent` names the recipient, so it goes nowhere but first: elsewhere
     // the shared parser would take the next word of the message as its value.
     if (argument === "--parent") throw new Error("--parent goes right after --to-client, in place of the agent");
+    // So does `--via`: elsewhere it would be read as the message's words.
+    if (argument === "--via") throw new Error("--via goes right after --to-client, in place of the agent");
     if (argument !== "--client") {
       remaining.push(argument);
       continue;
@@ -101,9 +106,9 @@ async function linkedClients(backend, request) {
   }
 }
 
-/** Leaves `text` on a computer for `to`, `{ agent }` or `{ parent: true }`,
- * and returns the backend's receipt: the entry, the computer it is for and
- * `queued`. */
+/** Leaves `text` on a computer for `to`, `{ agent }`, `{ parent: true }` or
+ * `{ relay: { profileId, agentId } }`, and returns the backend's receipt:
+ * the entry, the computer it is for and `queued`. */
 export async function sendToClient({
   to, text, clientId, backend, environment = process.env, request = performBackendProfileRequest,
 }) {
@@ -113,8 +118,8 @@ export async function sendToClient({
     if (!PROFILE.test(relay.profileId ?? "")) {
       throw refusal(`--via takes a backend profile ID as the computer names it: 1 to 64 lowercase letters, digits, '.', '_' or '-'; '${String(relay.profileId).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
     }
-    if (!AGENT.test(relay.agentId ?? "")) {
-      throw refusal(`--via takes the Agent ID of the agent on that backend; '${String(relay.agentId).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
+    if (!AGENT_ID.test(relay.agentId ?? "")) {
+      throw refusal(`--via takes the Agent ID of the agent on that backend: 1 to 160 letters, digits, '.', '_', ':' or '-'; '${String(relay.agentId).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
     }
   } else if (!to?.parent && !AGENT.test(agent ?? "")) {
     throw refusal(`--to-client takes an agent name or Agent ID of 1 to 64 letters, digits, '.', '_', '-' or '/'; '${String(agent).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
@@ -196,7 +201,7 @@ export function formatToClient(to, receipt, { json = false } = {}) {
   if (to.relay) {
     return `Left for ${to.relay.agentId} on ${to.relay.profileId}, through computer ${receipt.clientId}: entry ` +
       `${receipt.entryId}, ${receipt.state}. That computer passes it on only if it relays messages from this ` +
-      "backend to that one; one that doesn't settles it unsupported.\n";
+      "backend to that one; for one that doesn't, this backend settles it unsupported.\n";
   }
   const whom = to.parent ? "the agent that started this one" : to.agent;
   return `Left for ${whom} on computer ${receipt.clientId}: entry ${receipt.entryId}, ${receipt.state}. ` +

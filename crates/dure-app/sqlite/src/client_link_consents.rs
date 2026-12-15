@@ -271,8 +271,10 @@ impl SqliteDomainStore {
     }
 
     /// Every relay consent, by pair, read as [`Self::client_link_consents`]
-    /// reads consents: a row whose record doesn't read or names another
-    /// pair than the one it is kept under is left out. The limit is every
+    /// reads consents: a row whose record doesn't read, doesn't validate
+    /// (a pair of one backend, kept before that was refused) or names
+    /// another pair than the one it is kept under is left out, so that it
+    /// never stops the whole set from being written again. The limit is every
     /// pair, one way, of the 64 profiles whose consents are read.
     pub async fn client_link_relay_consents(
         &self,
@@ -289,7 +291,7 @@ impl SqliteDomainStore {
             let Ok(relay) = serde_json::from_str::<ClientLinkRelayConsentV1>(&record) else {
                 continue;
             };
-            if relay.is_pair(&from, &to) {
+            if relay.is_pair(&from, &to) && relay.validate().is_ok() {
                 relays.push(relay);
             }
         }
@@ -529,6 +531,7 @@ mod tests {
         let end = |profile: &str| dure_app::ClientLinkRelayEndV1 {
             profile_id: profile.into(),
             destination: ClientLinkDestinationV1 {
+                host: format!("{profile}.example.test"),
                 backend_id: format!("backend-{profile}"),
                 ..consent(profile, ClientLinkScopeV1::Any).destination
             },
@@ -619,6 +622,24 @@ mod tests {
         .await
         .unwrap();
         assert!(store.client_link_relay_consents().await.unwrap().is_empty());
+        // A pair of one backend, kept before that was refused, is left out
+        // too, so writing the set again still works.
+        let mut one_backend = relay("build-box", "ci-box");
+        one_backend.to.destination.backend_id = one_backend.from.destination.backend_id.clone();
+        sqlx::query(
+            "INSERT INTO client_link_relay_consents (from_profile_id, to_profile_id, \
+             record_json) VALUES ('build-box', 'ci-box', ?1)",
+        )
+        .bind(serde_json::to_string(&one_backend).unwrap())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        let read = store.client_link_relay_consents().await.unwrap();
+        assert!(read.is_empty());
+        store
+            .replace_client_link_consents(&[], &read, &[])
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

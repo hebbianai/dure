@@ -172,8 +172,9 @@ that an agent of a computer started here (dure run --backend there) sends to tha
 and --to-client --parent sends to that agent itself, by its Agent ID. Otherwise the message
 goes to the one computer that reads this backend, and with several, --client names one.
 --to-client --via PROFILE AGENT_ID leaves it for that computer to relay to the agent with
-that Agent ID on another backend it reaches by PROFILE (names there aren't looked up). A
-computer that doesn't relay settles it unsupported. Nothing is written to a terminal.
+that Agent ID on another backend it reaches by PROFILE (names there aren't looked up). When a
+computer that doesn't relay reads, this backend settles it unsupported. Nothing is written
+to a terminal.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a
 turn that stops the same way. On current Hosts a tracked message waits instead

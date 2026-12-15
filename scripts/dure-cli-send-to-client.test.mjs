@@ -37,6 +37,11 @@ describe("dure send --to-client flags", () => {
     for (const args of [["--to-client", "--via"], ["--to-client", "--via", "gpu-box"], ["--to-client", "--via", "gpu-box", "--client"]]) {
       expect(() => extractToClient(args)).toThrow(/--via requires the computer's profile ID/);
     }
+    // Anywhere but first, --via would be read as the message's words.
+    for (const args of [["--to-client", "claude-7", "--via", "gpu-box", "hi"], ["--to-client", "--parent", "--via", "gpu-box", "claude-7", "hi"]]) {
+      expect(() => extractToClient(args)).toThrow(/--via goes right after --to-client/);
+    }
+    expect(extractToClient(["--to-client", "claude-7", "say", "--", "--via"]).remaining).toEqual(["say", "--", "--via"]);
     // --parent names the recipient: anywhere else it would eat a word of the message.
     expect(() => extractToClient(["--to-client", "claude-1", "--parent", "PR", "opened"])).toThrow(/goes right after --to-client/);
     expect(() => extractToClient(["--to-client", "--parent", "--client", "computer-0123456789", "hi"]))
@@ -87,11 +92,15 @@ describe("sendToClient", () => {
       content: { kind: "message", text: "ping" },
       sender: { agentId: "agent-work" },
     });
-    for (const relay of [{ profileId: "GPU box", agentId: "claude-7" }, { profileId: "gpu-box", agentId: "a b" }]) {
+    // An Agent ID as every backend checks it: a ':' is one, a '/' isn't.
+    await sendToClient({ to: { relay: { profileId: "gpu-box", agentId: "agent:7f3a" } }, text: "ping", backend: backend(),
+      environment: insideChatAgent, request });
+    expect(request.mock.calls[1][1].body.recipient).toEqual({ relay: { profileId: "gpu-box", agentId: "agent:7f3a" } });
+    for (const relay of [{ profileId: "GPU box", agentId: "claude-7" }, { profileId: "gpu-box", agentId: "team/claude-7" }, { profileId: "gpu-box", agentId: "a".repeat(161) }]) {
       await expect(sendToClient({ to: { relay }, text: "ping", backend: backend(), environment: insideChatAgent, request }))
         .rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     }
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(2);
     // A backend from before --via refuses it as invalid: update it.
     await expect(sendToClient({ to: { relay: { profileId: "gpu-box", agentId: "claude-7" } }, text: "ping", backend: backend(),
       environment: insideChatAgent, request: vi.fn(async () => { throw remote("client_outbox_request_invalid"); }) }))
@@ -203,8 +212,8 @@ describe("dure send --to-client", () => {
       text: "tests pass", clientId: undefined, backend: hostBackend });
     expect(output.mock.calls[0][0]).toBe(
       `Left for claude-7 on gpu-box, through computer ${receipt.clientId}: entry ${receipt.entryId}, queued. ` +
-      "That computer passes it on only if it relays messages from this backend to that one; one that doesn't " +
-      "settles it unsupported.\n");
+      "That computer passes it on only if it relays messages from this backend to that one; for one that doesn't, " +
+      "this backend settles it unsupported.\n");
   });
 
   it("leaves it for the agent that started this one with --parent", async () => {
