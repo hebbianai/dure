@@ -81,8 +81,8 @@ stand in for the sidecars, which tauri-build copies and the check never runs.
 The process sampler, which Hmux, the app core and the desktop app link without
 its tests, is formatted, tested and linted on Linux with `pnpm sampler:verify`,
 the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
-code differs on macOS, so the desktop checks also run `pnpm sampler:test` there
-when the plan selects the sampler: a step of a job that takes a hosted Mac
+code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
+`pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
 anyway, instead of a job that would take another.
 Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the

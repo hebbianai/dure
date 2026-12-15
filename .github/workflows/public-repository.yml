@@ -563,11 +563,11 @@ jobs:
 
   # The process sampler's own formatting, tests and lints
   # (crates/hebbian-process-sampler and its agent provider crate). Hmux, the
-  # app core and the desktop app link it without its tests. They start real
-  # processes (/bin/sh, sleep, ps) and need nothing else installed. It takes no
-  # Mac, so pull requests run it too. Its census code differs on macOS, so the
-  # desktop checks also run its tests there; a pull request leaves them to its
-  # merge queue entry.
+  # app core and the desktop app link it without its tests. Its tests start
+  # real processes (/bin/sh, sleep, ps) and need nothing else installed. It
+  # takes no Mac, so pull requests run it too. Its census code differs on
+  # macOS, so the desktop checks also test and lint it there; a pull request
+  # leaves them to its merge queue entry.
   sampler:
     name: Sampler checks (${{ matrix.os }})
     needs: plan
@@ -793,8 +793,8 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('hmux-runtime-build-{0}-{1}-', runner.os, runner.arch) || '' }}
       - name: Stand in for the Hmux CLI
         # The checks run the staged hmux-runtime, but only need the CLI's file:
-        # tauri-build copies it. The stand-in leaves a mark and fails, and the
-        # last step fails on a mark. `pnpm verify:push:desktop` stages the CLI.
+        # tauri-build copies it. The stand-in leaves a mark and fails, and a
+        # later step fails on a mark. `pnpm verify:push:desktop` stages the CLI.
         id: stand-in
         run: |
           runs="$RUNNER_TEMP/hmux-stand-in-runs"
@@ -823,13 +823,13 @@ jobs:
         with:
           path: hmux/target/agent-tools-build
           key: ${{ steps.runtime-build-cache.outputs.cache-primary-key }}
-      - name: Test the process sampler on macOS
-        # The sampler checks run its tests on Linux; its census code differs
-        # here. A step of this job, which runs on a hosted Mac anyway, instead
-        # of a job that takes another. The plan selects this job whenever it
-        # selects the sampler.
+      - name: Test and lint the process sampler on macOS
+        # The sampler checks run on Linux; its census code differs here, and
+        # Linux clippy never compiles the macOS code. A step of this job, which
+        # runs on a hosted Mac anyway, instead of a job that takes another. The
+        # plan selects this job whenever it selects the sampler.
         if: needs.plan.outputs.run_sampler_checks == 'true'
-        run: pnpm sampler:test
+        run: pnpm sampler:test && pnpm sampler:clippy
 
   relay:
     name: Relay checks

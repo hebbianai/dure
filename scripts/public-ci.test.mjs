@@ -777,7 +777,7 @@ describe("public CI workflow wiring", () => {
     const gateAt = job.steps.findIndex((step) => step.run === `pnpm ${gate}`);
     expect(job.steps.slice(gateAt + 1).map((step) => step.name)).toEqual(
       name === "desktop"
-        ? ["Check that no check ran the stand-in", "Keep the Hmux runtime build's dependencies", "Test the process sampler on macOS"]
+        ? ["Check that no check ran the stand-in", "Keep the Hmux runtime build's dependencies", "Test and lint the process sampler on macOS"]
         : [],
     );
     expect(packageScripts[gate]).toBeTypeOf("string");
@@ -935,7 +935,7 @@ describe("public CI workflow wiring", () => {
     expect(RUST_JOB_SCOPES.runDesktopChecks).toEqual(expect.arrayContaining(RUST_JOB_SCOPES.runSamplerChecks));
     const desktop = workflow.jobs.desktop;
     expect(desktop["runs-on"]).toBe("macos-15");
-    const macos = desktop.steps.filter((step) => step.run === "pnpm sampler:test");
+    const macos = desktop.steps.filter((step) => step.run === "pnpm sampler:test && pnpm sampler:clippy");
     expect(macos).toHaveLength(1);
     for (const [selected, runs] of [["true", true], ["false", false], ["", false]]) {
       const context = { needs: { plan: { outputs: { run_sampler_checks: selected } } } };
