@@ -780,6 +780,9 @@ struct ServiceState {
     agent_operations: agent_operation_lock::AgentOperationLocks,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
+    /// What the Host pass read of the terminal children whose inspections
+    /// child-result delivery keeps.
+    child_hosts: Arc<child_result_delivery::ChildHosts>,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     /// The client outbox's wake signal, read slots and waiting reads.

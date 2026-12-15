@@ -3,15 +3,16 @@
 //! A native terminal Agent's state lives only in its Host. Every 15 s, with
 //! mutation authority, the pass lists the Agents, probes their exact Hosts in
 //! bounded batches and hands each reading to the readers that asked for that
-//! Agent. Account recovery is one reader. The pass lists recovery's candidates
-//! unless a reader widens it to every open native terminal Agent; a reader
-//! still sees only the Agents it asks for.
+//! Agent. Account recovery is one reader; child-result delivery is another,
+//! for the terminal children it keeps an inspection of. The pass lists
+//! recovery's candidates unless a reader widens it to every open native
+//! terminal Agent; a reader still sees only the Agents it asks for.
 //!
 //! Between two passes the same loop reads a few Agents again, for the readers
-//! that read between passes (the phone hub's watch): every 5 s, the Agents
-//! whose last reading showed them working, and at once, the Agents someone
-//! nudged it to read ([`Nudges`]). Such a read lists nothing and completes no
-//! pass.
+//! that read between passes (the phone hub's watch, child-result delivery):
+//! every 5 s, the Agents whose last reading showed them working, and at once,
+//! the Agents someone nudged it to read ([`Nudges`]). Such a read lists
+//! nothing and completes no pass.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -28,7 +29,7 @@ use crate::hmux_session_inspection::{
 };
 use crate::{ServiceState, query_hmux_sessions};
 
-const PASS_INTERVAL: Duration = Duration::from_secs(15);
+pub(crate) const PASS_INTERVAL: Duration = Duration::from_secs(15);
 /// The quick pace, between two passes, of the Agents last read working.
 const QUICK_INTERVAL: Duration = Duration::from_secs(5);
 /// One probe batch, the most targets `hmux session probe-batch` takes.
