@@ -5,9 +5,12 @@
 //! Host exactly once and keeps the inspection. The Host pass
 //! ([`crate::host_pass`]) already reads the same Hosts in batches: every 15 s,
 //! and every 5 s while they work. So delivery doesn't inspect a child again
-//! until the pass reads its Host at another runtime revision, or a complete
-//! pass reads nothing of it, for example because its Host exited. Then the
-//! child's next inspection is due, and delivery is woken at once.
+//! until the pass reads its Host showing another outcome than the kept
+//! inspection, by delivery's own rules ([`super::shown_outcome`]), or a
+//! complete pass reads nothing of it, for example because its Host exited.
+//! Then the child's next inspection is due, and delivery is woken at once.
+//! Progress a working agent makes changes the Host's state, but not its
+//! outcome, so it costs no inspection.
 //!
 //! The pass only vouches while it runs. When no pass completed for three of
 //! its intervals, every inspection is due on each tick, as if there were no
@@ -28,30 +31,6 @@ use crate::host_pass::{Between, HostReader, HostReading, PASS_INTERVAL};
 /// How long a complete pass vouches for the inspections it read unchanged.
 const VOUCHES_FOR: Duration = Duration::from_secs(PASS_INTERVAL.as_secs() * 3);
 
-/// The runtime a Host showed: its terminal generation, and its count of the
-/// changes to what it publishes about the agent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HostRuntime {
-    terminal_epoch: String,
-    revision: Option<String>,
-}
-
-impl HostRuntime {
-    pub(crate) fn inspected(inspection: &HmuxSessionInspection) -> Self {
-        Self {
-            terminal_epoch: inspection.terminal_epoch.clone(),
-            revision: inspection.runtime_revision().map(str::to_owned),
-        }
-    }
-
-    fn read(reading: &HostReading) -> Self {
-        Self {
-            terminal_epoch: reading.terminal_epoch().to_owned(),
-            revision: Some(reading.runtime.revision().to_owned()),
-        }
-    }
-}
-
 /// The inspections that are due.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Due {
@@ -69,8 +48,8 @@ pub(crate) struct ChildHosts {
 
 #[derive(Default)]
 struct Known {
-    /// The children delivery keeps an inspection of, by the runtime it shows.
-    held: BTreeMap<AgentIdV1, HostRuntime>,
+    /// The inspections delivery keeps.
+    held: BTreeMap<AgentIdV1, HmuxSessionInspection>,
     /// The held children whose next inspection is due.
     due: BTreeSet<AgentIdV1>,
     /// When the last complete pass ended.
@@ -85,7 +64,7 @@ impl ChildHosts {
     }
 
     /// The inspections delivery keeps now, which replace those it kept.
-    pub(crate) fn hold(&self, held: BTreeMap<AgentIdV1, HostRuntime>) {
+    pub(crate) fn hold(&self, held: BTreeMap<AgentIdV1, HmuxSessionInspection>) {
         let mut known = self.known();
         known.due.retain(|agent_id| held.contains_key(agent_id));
         known.held = held;
@@ -125,14 +104,14 @@ impl ChildHosts {
         self.known().held.contains_key(agent_id)
     }
 
-    /// Whether `reading` shows the runtime of the inspection delivery keeps.
+    /// Whether `reading` shows the outcome of the inspection delivery keeps.
     /// When it shows another, that inspection is due.
     fn unchanged(&self, reading: &HostReading) -> bool {
         let mut known = self.known();
-        let Some(held) = known.held.get(&reading.agent_id) else {
+        let Some(kept) = known.held.get(&reading.agent_id) else {
             return false;
         };
-        if *held == HostRuntime::read(reading) {
+        if shows_the_kept_outcome(kept, reading) {
             return true;
         }
         known.due.insert(reading.agent_id.clone());
@@ -157,6 +136,20 @@ impl ChildHosts {
             self.due.notify_one();
         }
     }
+}
+
+/// Whether the Host, as `reading` shows it now, still shows the outcome of
+/// the `kept` inspection of the same Host generation. A state the Host could
+/// not publish is no evidence: it makes the exact inspection due.
+fn shows_the_kept_outcome(kept: &HmuxSessionInspection, reading: &HostReading) -> bool {
+    if reading.terminal_epoch() != kept.terminal_epoch
+        || !reading.runtime.is_well_formed(&kept.terminal_epoch)
+    {
+        return false;
+    }
+    let mut now = kept.clone();
+    now.agent_runtime_state = Some(reading.runtime.clone());
+    super::shown_outcome(&now) == super::shown_outcome(kept)
 }
 
 /// Child-result delivery's reader of the Host pass: it reads the Hosts of the
@@ -193,14 +186,15 @@ impl HostReader for ChildHostReader {
         self.hosts.end(&unchanged, complete);
     }
 
-    /// Every read between two passes: the working children again 5 s after
-    /// the last read, as long as they work, and the sessions someone nudged.
-    fn reads_between(&mut self, _: &ServiceState, _: Between) -> bool {
-        true
+    /// The working children are read again 5 s after the last read, as long
+    /// as they work. A nudged read is the phone hub's: delivery leaves it to
+    /// the watch, which may still be busy with its last read.
+    fn reads_between(&mut self, _: &ServiceState, between: Between) -> bool {
+        between == Between::Quick && self.hosts.holds_any()
     }
 
     fn reads_working(&self) -> bool {
-        true
+        self.hosts.holds_any()
     }
 }
 

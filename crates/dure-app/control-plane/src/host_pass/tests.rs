@@ -647,6 +647,49 @@ async fn the_quick_pace_reads_only_the_working_agents_for_the_readers_that_read_
     assert_eq!(hosts.probes(), vec![names(&["b", "c", "a"])]);
 }
 
+/// Two readers read between passes, and one sits a quick read out, as the
+/// phone hub's watch does while a screen is attached or its task is behind.
+/// The working Agent keeps its quick pace for that reader.
+#[tokio::test]
+async fn a_reader_that_sits_a_quick_read_out_keeps_its_quick_pace() {
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.show("a", working());
+    let mut watch = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut children = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut pass = HostPass::default();
+    pass.read(
+        &hosts.state,
+        &mut [
+            &mut watch as &mut dyn HostReader,
+            &mut children as &mut dyn HostReader,
+        ],
+    )
+    .await
+    .unwrap();
+    for sits_out in [true, false] {
+        watch.between = !sits_out;
+        pass.read_working(
+            &hosts.state,
+            &mut [
+                &mut watch as &mut dyn HostReader,
+                &mut children as &mut dyn HostReader,
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(children.last(), (false, names(&["a"])));
+    }
+    assert_eq!(watch.last(), (false, names(&["a"])));
+    assert_eq!(watch.passes.len(), 2, "one pass and the quick read it took");
+}
+
 /// The loop, as the backend runs it: a pass at once, the Agent it is nudged
 /// to read at once, and the Agents the pass read working at the quick pace,
 /// all before the next pass. Nudges for one session that come before the

@@ -501,7 +501,8 @@ impl HostPass {
 
     /// Probes `targets` in batches and hands each reading to the readers that
     /// asked for its Agent. Keeps the Agents read working for the quick pace,
-    /// for the readers that read them so, and returns the sessions with a
+    /// for the readers that read them so; a reader that sat a read between
+    /// passes out keeps the pace it had. Returns the sessions with a
     /// reading one of its readers acts on. Each batch's readers are asked
     /// that before they are handed any of its readings.
     async fn read_targets(
@@ -533,15 +534,25 @@ impl HostPass {
                 for &index in &target.readers {
                     readers[index].read(state, &reading);
                 }
-                self.working
-                    .retain(|working| working.agent_id != target.agent_id);
-                let pacing = target
-                    .readers
+                // A reader that sat this read out was not shown it, so the
+                // Agent's last reading it saw still keeps its pace.
+                let mut pacing = self
+                    .working
                     .iter()
-                    .copied()
-                    .filter(|&index| readers[index].reads_working())
-                    .collect::<Vec<_>>();
-                if reading.working() && !pacing.is_empty() {
+                    .position(|working| working.agent_id == target.agent_id)
+                    .map(|at| self.working.remove(at).readers)
+                    .unwrap_or_default();
+                pacing.retain(|index| !target.readers.contains(index));
+                if reading.working() {
+                    pacing.extend(
+                        target
+                            .readers
+                            .iter()
+                            .copied()
+                            .filter(|&index| readers[index].reads_working()),
+                    );
+                }
+                if !pacing.is_empty() {
                     self.working.push(Target {
                         agent_id: target.agent_id.clone(),
                         authority: target.authority.clone(),

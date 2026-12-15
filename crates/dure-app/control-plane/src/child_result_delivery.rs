@@ -22,8 +22,9 @@
 //! through its Host, a chat child through its committed conversation. A chat
 //! conversation is read again only after it changed, so an idle chat child
 //! costs no reads. A terminal child's Host is inspected again only after the
-//! Host pass read it changed or could not read it ([`host_reads`]), so a
-//! child costs no Hmux process of its own while the pass reads it unchanged.
+//! Host pass read it showing another outcome or could not read it
+//! ([`host_reads`]), so a child costs no Hmux process of its own while the
+//! pass reads the same outcome.
 //!
 //! A parent that asks where its children stand (`agent_spawn.children`) is
 //! answered from the same reading ([`settlement`]), so waiting for a child
@@ -59,7 +60,7 @@ use crate::{BackendDispatchError, ServiceState, now_ms};
 
 mod host_reads;
 pub(crate) use host_reads::ChildHosts;
-use host_reads::{Due, HostRuntime};
+use host_reads::Due;
 
 const TICK: Duration = Duration::from_secs(5);
 const RETRY_BASE_MS: i64 = 5_000;
@@ -171,10 +172,7 @@ impl ChildResultDeliveries {
                 .filter(|child| !child.finished)
                 .filter_map(|child| {
                     let reading = child.terminal.as_ref()?;
-                    Some((
-                        child.agent_id.clone(),
-                        HostRuntime::inspected(&reading.inspection),
-                    ))
+                    Some((child.agent_id.clone(), reading.inspection.clone()))
                 })
                 .collect(),
         );
@@ -198,7 +196,7 @@ struct LinkedChild {
     /// conversation changes.
     conversation: Option<ConversationReading>,
     /// The last exact inspection of the child's terminal Host, kept until the
-    /// Host pass reads that Host changed or cannot read it.
+    /// Host pass reads that Host showing another outcome or cannot read it.
     terminal: Option<TerminalReading>,
 }
 
@@ -398,6 +396,7 @@ async fn deliver_outcome(
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
     // A parent that hears nothing needs no observation of the child.
     if notify == ChildResultNotifyV1::None {
+        child.terminal = None;
         return Ok(());
     }
     let turns_reported = ChildOutcome::TurnCompleted.reported_under(notify);
@@ -701,6 +700,14 @@ fn chat_outcome(
         ),
         result,
     })
+}
+
+/// The outcome a terminal child's Host shows, by its marker, before
+/// [`heard_first`] puts an unheard turn ahead of it. Two inspections that
+/// show the same one tell a parent nothing new.
+fn shown_outcome(inspection: &HmuxSessionInspection) -> Option<String> {
+    classify(inspection)
+        .map(|outcome| outcome_marker(outcome, &inspection.terminal_epoch, inspection))
 }
 
 /// The outcome the Host reports, if any. Working, starting and background
