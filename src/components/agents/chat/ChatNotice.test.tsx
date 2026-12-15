@@ -123,4 +123,21 @@ describe("Dure's notice", () => {
 		fireEvent.click(dismiss);
 		expect(onDismiss).toHaveBeenCalledOnce();
 	});
+
+	it("shows its Dismiss to keyboard focus as well as to a pointer", () => {
+		const onDismiss = vi.fn();
+		render(<QueuedNotice notice={finished} onDismiss={onDismiss} />);
+		const dismiss = screen.getByRole("button", {
+			name: t("agents.chat.notice.dismiss"),
+		});
+		// Hidden until hover, it is in the tab order and shows when focused.
+		expect(dismiss.tabIndex).toBeGreaterThanOrEqual(0);
+		expect(dismiss.closest("[aria-hidden='true'],[inert]")).toBeNull();
+		expect(dismiss.classList).toContain("opacity-0");
+		expect(dismiss.classList).toContain("focus-visible:opacity-100");
+		dismiss.focus();
+		expect(document.activeElement).toBe(dismiss);
+		fireEvent.click(dismiss);
+		expect(onDismiss).toHaveBeenCalledOnce();
+	});
 });
