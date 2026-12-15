@@ -105,13 +105,6 @@ export function relinkBackendHost(links, profileId, hostId) {
   return next;
 }
 
-/** Every link the catalog in Dure home `root` holds; none where it has no
- * `backend-hosts.json`. */
-export function readBackendHostLinks(root) {
-  const source = readOwnerFile(join(root, BACKEND_HOST_LINKS_FILE), MAX_BACKEND_HOST_LINKS_BYTES);
-  return source === null ? new Map() : parseBackendHostLinks(source);
-}
-
 /** Applies `change` (links → links) to the catalog in Dure home `root`, and
  * writes the result back when it differs, refusing when another writer
  * changed the file since it was read. Answers whether it wrote. */

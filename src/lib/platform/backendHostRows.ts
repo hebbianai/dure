@@ -7,7 +7,16 @@ import {
 	type BackendStatus,
 	backendsByAttention,
 } from "@/lib/platform/backendStatus";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import type { SshHostConfig } from "@/types";
+
+/** Whether this app can reach a Host's backend: the Windows app has no
+ * backend profile client yet, so it lists no Host to set one up on. */
+export function hostsCanHaveBackends(
+	platform = detectDesktopPlatform(),
+): boolean {
+	return platform !== "windows";
+}
 
 /** Whether a Host without a backend can have one set up from this app: as
  * backend profile `profileId`, or not, and why. A Host that signs in with a
@@ -60,6 +69,19 @@ export function backendHostRows(
 			return { kind: "host", host, setup: { profileId } };
 		});
 	return [...backendRows, ...hostRows];
+}
+
+/** The profile whose backend SSH Host `hostId` has, if any: the one its
+ * Host's row shows. */
+export function hostBackendProfileId(
+	hostId: string,
+	backends: readonly BackendStatus[],
+	hosts: readonly SshHostConfig[],
+): string | undefined {
+	const evidence = backends.map((backend) => backend.profile);
+	return backends.find(
+		(backend) => sshHostOfProfile(backend.profile, evidence, hosts)?.id === hostId,
+	)?.profileId;
 }
 
 const MAX_PROFILE_ID = 64;

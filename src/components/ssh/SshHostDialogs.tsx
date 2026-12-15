@@ -26,6 +26,10 @@ import { errorMessage } from "@/lib/payloadGuards";
 import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } from "@/lib/ssh/remoteDirectoryBrowser";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { askBackendSetup } from "@/lib/platform/backendActions";
+import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { Badge } from "@/components/ui/badge";
 import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { ErrorText } from "@/components/ui/error-text";
@@ -85,6 +89,8 @@ export function AddSshHostDialog({
   const [keyPath, setKeyPath] = useState(seed?.keyPath ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Off until installs are smaller and agents isolated (#1949 slices 6, 9).
+  const [setUpBackend, setSetUpBackend] = useState(false);
   const [configOptions, setConfigOptions] = useState<SshConfigOption[]>([]);
   const [configPick, setConfigPick] = useState("");
   const hostInput = useRef<HTMLInputElement>(null);
@@ -224,6 +230,10 @@ export function AddSshHostDialog({
       },
     });
 
+  // A new Host can have a backend set up, unless it signs in with a
+  // password, which only this app holds.
+  const offersBackend = !existing && auth !== "password" && hostsCanHaveBackends();
+
   const submit = async () => {
     if (!host.trim() || !user.trim() || !parsedPort.ok) return;
     setBusy(true);
@@ -248,14 +258,19 @@ export function AddSshHostDialog({
           next: data,
           password,
         });
-      } else if (alias) {
-        await registerSshConfigHostDurably({
-          ...data,
-          sshConfigAlias: alias,
-          followsSshConfig: true,
-        }, password);
       } else {
-        await createSshHostDurably(data, password);
+        const { host: added } = alias
+          ? await registerSshConfigHostDurably({
+              ...data,
+              sshConfigAlias: alias,
+              followsSshConfig: true,
+            }, password)
+          : await createSshHostDurably(data, password);
+        // Settings → Backends asks before it installs anything.
+        if (offersBackend && setUpBackend) {
+          askBackendSetup(added.id);
+          openSettingsPage("backends");
+        }
       }
       onClose();
     } catch (submitError) {
@@ -426,6 +441,25 @@ export function AddSshHostDialog({
                 </Button>
               </div>
             </FormField>
+          )}
+          {offersBackend && (
+            <div className="flex items-start justify-between gap-4">
+              <label htmlFor={`${fieldId}-backend`} className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-xs font-medium text-foreground">
+                  {t("ssh.hostDialog.setupBackend")}
+                </span>
+                <span className="text-meta text-muted-foreground">
+                  {t("ssh.hostDialog.setupBackendHint")}
+                </span>
+              </label>
+              <Switch
+                id={`${fieldId}-backend`}
+                size="sm"
+                className="mt-0.5"
+                checked={setUpBackend}
+                onCheckedChange={setSetUpBackend}
+              />
+            </div>
           )}
           {movesAcceptedKey && (
             <p className="text-meta text-muted-foreground">

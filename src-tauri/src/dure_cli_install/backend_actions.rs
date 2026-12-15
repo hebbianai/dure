@@ -1,11 +1,13 @@
 //! What the app runs for a backend profile with its own channel CLI. Settings
-//! → Backends sets one up on an SSH Host (`dure backend install <ID> --host
-//! <HOST> --json`, which installs this release there and pins a profile
-//! linked to that Host), updates one (`dure backend update <ID> --json`,
-//! through that profile's pinned files alone) and pins one again (`dure
-//! backend repin <ID> --json`, #1932). Removing a Host takes its profile out
-//! (`dure profiles remove <ID> --json`). Each stage line an install prints on
-//! stderr reaches the window that asked; its report or refusal is the answer.
+//! → Backends checks an SSH Host (`dure backend install <ID> --host <HOST>
+//! --check --json`, which says whether the install would go ahead and the
+//! room it needs), sets one up there (the same without `--check`, which
+//! installs this release and pins a profile linked to that Host), updates one
+//! (`dure backend update <ID> --json`, through that profile's pinned files
+//! alone) and pins one again (`dure backend repin <ID> --json`, #1932).
+//! Removing a Host takes its profile out (`dure profiles remove <ID> --json`).
+//! Each stage line an install prints on stderr reaches the window that asked;
+//! its report or refusal is the answer.
 
 use super::{required_channel_cli, use_app_catalog, valid_token, MAX_INSTALL_OUTPUT_BYTES};
 use hebbian_bounded_process::CommandSpec;
@@ -25,6 +27,8 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(90 * 60);
 const REPIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Removing a profile connects to nothing.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Above the CLI's own deadlines for reading the host and the release.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const STAGES: [&str; 4] = ["download", "install", "connect", "check"];
 const MAX_MESSAGE_CHARS: usize = 2_048;
 const INSTALL_API: Reports = Reports {
@@ -43,6 +47,7 @@ static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// What the app runs for a backend profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BackendAction {
+    Check,
     Setup,
     Update,
     Repin,
@@ -61,16 +66,36 @@ impl BackendAction {
     /// The CLI's words before the profile ID.
     fn command(self) -> [&'static str; 2] {
         match self {
-            Self::Setup => ["backend", "install"],
+            Self::Check | Self::Setup => ["backend", "install"],
             Self::Update => ["backend", "update"],
             Self::Repin => ["backend", "repin"],
             Self::Remove => ["profiles", "remove"],
         }
     }
 
+    /// Whether it acts on an app SSH Host, which it names with `--host`.
+    fn takes_host(self) -> bool {
+        matches!(self, Self::Check | Self::Setup)
+    }
+
+    /// Its flags after the host, before `--json`.
+    fn flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Check => &["--check"],
+            _ => &[],
+        }
+    }
+
+    /// Whether it changes the profile, so one at a time runs for it. A check
+    /// changes nothing.
+    fn claims(self) -> bool {
+        self != Self::Check
+    }
+
     fn timeout(self) -> Duration {
         match self {
             Self::Setup | Self::Update => INSTALL_TIMEOUT,
+            Self::Check => CHECK_TIMEOUT,
             Self::Repin => REPIN_TIMEOUT,
             Self::Remove => REMOVE_TIMEOUT,
         }
@@ -79,6 +104,7 @@ impl BackendAction {
     /// The reports it prints, and the kind of the one that says it was done.
     fn reports(self) -> (Reports, &'static str) {
         match self {
+            Self::Check => (INSTALL_API, "dure.backend.install.check"),
             Self::Setup => (INSTALL_API, "dure.backend.install"),
             Self::Update => (INSTALL_API, "dure.backend.update"),
             Self::Repin => (PROFILES_API, "dure.backend_profiles.repin"),
@@ -86,9 +112,10 @@ impl BackendAction {
         }
     }
 
-    /// Whether it installs a release, so its report names it.
-    fn installs(self) -> bool {
-        matches!(self, Self::Setup | Self::Update)
+    /// Whether a report of it done may come with exit 1: a check that found
+    /// the host can't take the release ran, and says no.
+    fn done_on_refusal(self) -> bool {
+        self == Self::Check
     }
 }
 
@@ -104,6 +131,17 @@ pub(crate) struct BackendUpdated {
     version: String,
 }
 
+/// What a check says of an SSH Host: the room the install needs there and
+/// what is free, once it got that far, and why the host can't take this
+/// release, if it can't.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BackendSetupCheck {
+    needed_bytes: Option<u64>,
+    free_bytes: Option<u64>,
+    refusal: Option<BackendUpdateError>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct BackendUpdateError {
     code: String,
@@ -117,6 +155,20 @@ fn refusal(code: &str, message: impl Into<String>) -> BackendUpdateError {
     }
 }
 
+/// Whether this release's backend would install on app SSH Host `host_id`
+/// as backend profile `profile_id`, and the room it needs there. Nothing is
+/// written, here or on the host.
+#[tauri::command(async)]
+pub(crate) async fn dure_backend_setup_check(
+    host_id: String,
+    profile_id: String,
+) -> Result<BackendSetupCheck, BackendUpdateError> {
+    run_action(BackendAction::Check, profile_id, Some(host_id), |command| {
+        run_command(BackendAction::Check, command, |_| {}).map(checked)
+    })
+    .await
+}
+
 /// Sets up the Dure backend of this release on app SSH Host `host_id`, as
 /// backend profile `profile_id`, linked to that Host.
 #[tauri::command(async)]
@@ -125,13 +177,7 @@ pub(crate) async fn dure_backend_setup(
     profile_id: String,
     on_stage: Channel<BackendUpdateStage>,
 ) -> Result<BackendUpdated, BackendUpdateError> {
-    installed(
-        BackendAction::Setup,
-        profile_id,
-        Some(host_id),
-        on_stage,
-    )
-    .await
+    installed(BackendAction::Setup, profile_id, Some(host_id), on_stage).await
 }
 
 #[tauri::command(async)]
@@ -171,12 +217,16 @@ async fn installed(
     on_stage: Channel<BackendUpdateStage>,
 ) -> Result<BackendUpdated, BackendUpdateError> {
     run_action(action, profile_id, host_id, move |command| {
-        let version = run_command(action, command, |stage| {
+        let report = run_command(action, command, |stage| {
             // A window that closed stops listening; the install goes on.
             let _ = on_stage.send(stage);
         })?;
-        version
-            .map(|version| BackendUpdated { version })
+        report
+            .release
+            .filter(|release| valid_token(&release.version))
+            .map(|release| BackendUpdated {
+                version: release.version,
+            })
             .ok_or_else(|| exited(action, None))
     })
     .await
@@ -191,7 +241,7 @@ async fn run_action<T: Send + 'static>(
     run: impl FnOnce(&CommandSpec) -> Result<T, BackendUpdateError> + Send + 'static,
 ) -> Result<T, BackendUpdateError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _running = claim(&profile_id)?;
+        let _running = action.claims().then(|| claim(&profile_id)).transpose()?;
         let channel = crate::app_channel::current_name().map_err(|error| {
             refusal(
                 "backend_update_cli_unavailable",
@@ -251,8 +301,8 @@ fn claim(profile_id: &str) -> Result<Running, BackendUpdateError> {
     Ok(Running(profile_id.to_string()))
 }
 
-/// `host_id` is the app SSH Host a set-up links the profile to; only Set up
-/// takes one, and it must.
+/// `host_id` is the app SSH Host a check or set-up acts on; only they take
+/// one, and they must.
 fn backend_command(
     action: BackendAction,
     cli: &Path,
@@ -269,22 +319,23 @@ fn backend_command(
     }
     let mut command = CommandSpec::new(cli);
     command.args(action.command()).arg(profile_id);
-    match (action, host_id) {
+    match (action.takes_host(), host_id) {
         // An ID the app makes, which never reads as an option.
-        (BackendAction::Setup, Some(host_id))
+        (true, Some(host_id))
             if crate::ssh::accepted::valid_host_id(host_id) && !host_id.starts_with('-') =>
         {
             command.args(["--host", host_id]);
         }
-        (BackendAction::Setup, _) | (_, Some(_)) => {
+        (false, None) => {}
+        _ => {
             return Err(refusal(
                 "backend_update_host_invalid",
                 "the SSH Host identity is invalid",
             ));
         }
-        (_, None) => {}
     }
     command
+        .args(action.flags())
         .arg("--json")
         .env(crate::app_channel::APP_CHANNEL_ENV, channel)
         .capture_stderr(true);
@@ -293,12 +344,12 @@ fn backend_command(
 }
 
 /// Runs the command, passing on each stage line it prints, and reads its
-/// answer: the release it installed for an action that installs one.
+/// report that it was done (`answer`).
 fn run_command(
     action: BackendAction,
     command: &CommandSpec,
     mut on_stage: impl FnMut(BackendUpdateStage),
-) -> Result<Option<String>, BackendUpdateError> {
+) -> Result<Report, BackendUpdateError> {
     let mut read = 0;
     let output = hebbian_bounded_process::run_watching_stderr(
         command,
@@ -369,11 +420,20 @@ struct Report {
     kind: String,
     release: Option<Release>,
     error: Option<ReportError>,
+    space: Option<Space>,
+    refusal: Option<ReportError>,
 }
 
 #[derive(Deserialize)]
 struct Release {
     version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Space {
+    needed_bytes: u64,
+    free_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -393,33 +453,47 @@ fn exited(action: BackendAction, status: Option<ExitStatus>) -> BackendUpdateErr
     )
 }
 
-/// The report on stdout: done, with the release now running for an action
-/// that installs one, or the CLI's refusal with its own code.
+/// The report on stdout that says the action was done, or the CLI's refusal
+/// with its own code.
 fn answer(
     action: BackendAction,
     status: ExitStatus,
     stdout: &[u8],
-) -> Result<Option<String>, BackendUpdateError> {
+) -> Result<Report, BackendUpdateError> {
     let exited = || exited(action, Some(status));
     let (reports, done) = action.reports();
     let report: Report = serde_json::from_slice(stdout).map_err(|_| exited())?;
     if report.schema_version != 1 || report.api_version != reports.api_version {
         return Err(exited());
     }
-    match (report.kind.as_str(), report.release, report.error) {
-        (kind, release, None) if kind == done && status.success() => match release {
-            Some(release) if action.installs() && valid_token(&release.version) => {
-                Ok(Some(release.version))
-            }
-            _ if !action.installs() => Ok(None),
-            _ => Err(exited()),
-        },
-        (kind, None, Some(error))
-            if kind == reports.error_kind && !status.success() && valid_token(&error.code) =>
+    let finished = status.success()
+        || (action.done_on_refusal() && status.code() == Some(1) && report.refusal.is_some());
+    if report.kind == done && report.error.is_none() && finished {
+        return Ok(report);
+    }
+    match report.error {
+        Some(error)
+            if report.kind == reports.error_kind
+                && report.release.is_none()
+                && !status.success()
+                && valid_token(&error.code) =>
         {
             Err(cli_refusal(error))
         }
         _ => Err(exited()),
+    }
+}
+
+/// What a check's report says, or a failure when it says nothing a check
+/// says.
+fn checked(report: Report) -> BackendSetupCheck {
+    BackendSetupCheck {
+        needed_bytes: report.space.as_ref().map(|space| space.needed_bytes),
+        free_bytes: report.space.and_then(|space| space.free_bytes),
+        refusal: report
+            .refusal
+            .filter(|refusal| valid_token(&refusal.code))
+            .map(cli_refusal),
     }
 }
 

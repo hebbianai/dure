@@ -51,6 +51,7 @@ import {
   executeSshHostRemoval,
 } from "@/lib/agents/resourceLifecycle";
 import {
+  forgetSshHostBackendProfile,
   planSshHostRemoval,
   sshHostRemovalSessionCount,
   type SshHostRemovalPlan,
@@ -411,6 +412,10 @@ export function SshPane() {
                       ]
                     : []),
                   t("ssh.removeHost.keepsRemoteData"),
+                  // This computer's profile for it goes; the backend stays.
+                  ...(plan.backendProfileId === undefined
+                    ? []
+                    : [t("ssh.removeHost.keepsBackend")]),
                 ].join(" ")}
                 confirmLabel={t("ssh.removeHost.confirmLabel")}
                 busy={removingHost}
@@ -419,6 +424,15 @@ export function SshPane() {
                     setRemovingHost(true);
                     try {
                       await executeSshHostRemoval(plan);
+                      const left = await forgetSshHostBackendProfile(plan);
+                      if (left)
+                        await messageDialog(
+                          t("ssh.removeHost.profileLeft", {
+                            profile: plan.backendProfileId ?? "",
+                            error: left.message || left.code,
+                          }),
+                          { title: t("ssh.removeHost.failedTitle"), kind: "warning" },
+                        );
                     } catch (error) {
                       await messageDialog(
                         t("ssh.removeHost.cleanupFailed", {

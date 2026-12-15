@@ -283,6 +283,38 @@ function settled(
 			};
 }
 
+/** Keeps on a Host's row what a check of it found: that it can't take this
+ * app's release, as a Set up refused there, until the next Set up. */
+export function noteBackendSetupRefused(
+	profileId: string,
+	refusal: { readonly code: string; readonly message: string },
+): void {
+	if (useBackendActionStore.getState().runs[profileId]?.phase === "running")
+		return;
+	setRun(
+		profileId,
+		settled("setup", backendStatusBasis(undefined), {
+			kind: "refused",
+			...refusal,
+		}),
+	);
+}
+
+interface BackendSetupRequest {
+	/** The SSH Host whose Set up confirmation Settings → Backends opens next,
+	 * as Add Host asks for it. */
+	readonly hostId: string | null;
+}
+
+export const useBackendSetupRequestStore = create<BackendSetupRequest>(() => ({
+	hostId: null,
+}));
+
+/** Asks Settings → Backends to open the Set up confirmation for `hostId`. */
+export function askBackendSetup(hostId: string): void {
+	useBackendSetupRequestStore.setState({ hostId });
+}
+
 /** Runs `action` for the backend `status` describes, unless this window is
  * already running one for it. Once it is done the backends are checked
  * again, so its status follows. */

@@ -19,6 +19,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import {
+	checkDureBackendSetup,
 	removeDureBackendProfile,
 	repinDureBackend,
 	setupDureBackend,
@@ -161,6 +162,50 @@ describe("removing a backend profile", () => {
 		await expect(removeDureBackendProfile("vm-1")).resolves.toMatchObject({
 			kind: "refused",
 			code: "backend_profiles_selection_not_found",
+		});
+	});
+});
+
+describe("checking a Host before setting a backend up there", () => {
+	it("reads the room the install needs and what is free, or why the host can't take it", async () => {
+		mocks.invoke.mockResolvedValueOnce({
+			neededBytes: 1060481024,
+			freeBytes: 137763823616,
+			refusal: null,
+		});
+		await expect(checkDureBackendSetup("ssh-vm", "build-box")).resolves.toEqual({
+			kind: "checked",
+			neededBytes: 1060481024,
+			freeBytes: 137763823616,
+			refusal: null,
+		});
+		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_setup_check", {
+			hostId: "ssh-vm",
+			profileId: "build-box",
+		});
+
+		mocks.invoke.mockResolvedValueOnce({
+			neededBytes: null,
+			freeBytes: -1,
+			refusal: { code: "backend_install_host_is_mac", message: "Linux only" },
+		});
+		await expect(checkDureBackendSetup("ssh-vm", "build-box")).resolves.toEqual({
+			kind: "checked",
+			neededBytes: null,
+			freeBytes: null,
+			refusal: { code: "backend_install_host_is_mac", message: "Linux only" },
+		});
+	});
+
+	it("keeps the CLI's code when the check couldn't run", async () => {
+		mocks.invoke.mockRejectedValueOnce({
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
+		});
+		await expect(checkDureBackendSetup("ssh-vm", "build-box")).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
 		});
 	});
 });

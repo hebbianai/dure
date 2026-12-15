@@ -763,7 +763,8 @@ mod tests {
         ];
         let summary = serde_json::to_value(ProfileSummary::of(&selected.profile, &links)).unwrap();
         assert_eq!(summary["hostId"], "ssh-build");
-        let unlinked = serde_json::to_value(ProfileSummary::of(&selected.profile, &links[..1])).unwrap();
+        let unlinked =
+            serde_json::to_value(ProfileSummary::of(&selected.profile, &links[..1])).unwrap();
         assert!(unlinked.get("hostId").is_none());
     }
 

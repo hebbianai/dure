@@ -10,6 +10,7 @@ import { useStore } from "@/store";
 
 vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
   isMacPlatform: () => false,
+  detectDesktopPlatform: () => "linux",
 }));
 
 vi.mock("@/components/settings/AccountsPage", () => ({

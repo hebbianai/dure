@@ -1,0 +1,142 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { DialogActionFooter } from "@/components/common/DialogActionFooter";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
+import { DureLoader } from "@/components/ui/dure-loader";
+import { ErrorText } from "@/components/ui/error-text";
+import { t } from "@/lib/i18n";
+import {
+	type BackendSetupCheck,
+	checkDureBackendSetup,
+} from "@/lib/ipc/dureBackendActions";
+import {
+	backendActionFailure,
+	noteBackendSetupRefused,
+	startBackendSetup,
+} from "@/lib/platform/backendActions";
+import { formatBytes } from "@/lib/usage/systemResources";
+import type { SshHostConfig } from "@/types";
+
+/** Asks before setting a backend up on `host`, as profile `profileId`: it
+ * checks the Host first and says the room the install needs there and what
+ * it adds. A Host that can't take this release is refused here, and its row
+ * keeps the reason. */
+export function BackendSetupDialog({
+	host,
+	profileId,
+	appVersion,
+	onClose,
+	onConnect,
+}: {
+	host: SshHostConfig;
+	profileId: string;
+	appVersion: string | undefined;
+	onClose: () => void;
+	/** Opens a terminal on the Host, so its key can be accepted. */
+	onConnect: () => void;
+}) {
+	const [check, setCheck] = useState<BackendSetupCheck | null>(null);
+	// Only the latest check speaks, and none once the dialog has closed.
+	const latest = useRef(0);
+	const runCheck = useCallback(() => {
+		const mine = ++latest.current;
+		setCheck(null);
+		void checkDureBackendSetup(host.id, profileId).then((checked) => {
+			if (latest.current !== mine) return;
+			setCheck(checked);
+			if (checked.kind === "checked" && checked.refusal)
+				noteBackendSetupRefused(profileId, checked.refusal);
+		});
+	}, [host.id, profileId]);
+	useEffect(() => {
+		runCheck();
+		return () => {
+			latest.current += 1;
+		};
+	}, [runCheck]);
+
+	const failure =
+		check?.kind === "refused"
+			? backendActionFailure("setup", check.code)
+			: check?.refusal
+				? backendActionFailure("setup", check.refusal.code)
+				: null;
+	const ready = check?.kind === "checked" && check.refusal === null;
+	const values = { host: host.name, user: host.user, version: appVersion ?? "" };
+	return (
+		<Dialog open onOpenChange={(open) => !open && onClose()}>
+			<DialogContent
+				className="sm:max-w-md"
+				showCloseButton={false}
+				data-backend-setup-dialog={
+					check === null ? "checking" : ready ? "ready" : "refused"
+				}
+			>
+				<DialogHeader>
+					<DialogTitle>
+						{t("settings.backends.setup.dialog.title", values)}
+					</DialogTitle>
+					<DialogDescription>
+						{t("settings.backends.setup.dialog.service", values)}
+					</DialogDescription>
+				</DialogHeader>
+				<div className="flex flex-col gap-3 text-xs text-muted-foreground">
+					{check === null && (
+						<p className="flex items-center gap-2" aria-live="polite">
+							<DureLoader decorative />
+							{t("settings.backends.setup.dialog.checking", values)}
+						</p>
+					)}
+					{check?.kind === "checked" && check.neededBytes !== null && (
+						<p className="text-foreground">
+							{check.freeBytes === null
+								? t("settings.backends.setup.dialog.spaceUnknown", {
+										...values,
+										needed: formatBytes(check.neededBytes),
+									})
+								: t("settings.backends.setup.dialog.space", {
+										...values,
+										needed: formatBytes(check.neededBytes),
+										free: formatBytes(check.freeBytes),
+									})}
+						</p>
+					)}
+					{failure !== null && (
+						<ErrorText>{t(`settings.backends.setup.failed.${failure}`)}</ErrorText>
+					)}
+					<p>{t("settings.backends.setup.dialog.account", values)}</p>
+				</div>
+				{failure === "hostKey" ? (
+					<DialogActionFooter
+						onCancel={onClose}
+						confirmLabel={t("settings.backends.setup.dialog.connect")}
+						onConfirm={onConnect}
+					/>
+				) : check?.kind === "refused" ? (
+					<DialogActionFooter
+						onCancel={onClose}
+						confirmLabel={t("settings.backends.setup.dialog.retry")}
+						onConfirm={runCheck}
+					/>
+				) : (
+					<DialogActionFooter
+						onCancel={onClose}
+						confirmLabel={t("settings.backends.setup.dialog.confirm")}
+						busyLabel={t("settings.backends.setup.dialog.confirm")}
+						busy={check === null}
+						disabled={!ready}
+						onConfirm={() => {
+							void startBackendSetup(host.id, profileId);
+							onClose();
+						}}
+					/>
+				)}
+			</DialogContent>
+		</Dialog>
+	);
+}

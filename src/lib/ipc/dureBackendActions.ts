@@ -1,5 +1,6 @@
 // What the app's own channel CLI runs for a backend profile. Settings →
-// Backends' Set up runs `dure backend install <ID> --host <HOST>`, which
+// Backends' Set up first checks the Host (`dure backend install <ID> --host
+// <HOST> --check`), then runs `dure backend install <ID> --host <HOST>`, which
 // installs this app's release on that SSH Host and pins a profile linked to
 // it (#1949); Update runs `dure backend update <ID>`, which installs it on the
 // host the profile reaches; Pin again runs `dure backend repin <ID>`, which
@@ -51,7 +52,9 @@ function progress(value: unknown): BackendUpdateProgress | null {
 }
 
 /** The CLI's refusal, or a failed action when it gave none. */
-function refused(error: unknown): BackendActionOutcome {
+function refused(
+	error: unknown,
+): Extract<BackendActionOutcome, { kind: "refused" }> {
 	const refusal = record(error);
 	return {
 		kind: "refused",
@@ -94,6 +97,52 @@ async function changeProfile(
 	try {
 		await invoke(command, { profileId });
 		return { kind: "done", version: null };
+	} catch (error) {
+		return refused(error);
+	}
+}
+
+/** What a check of an SSH Host found (`dure backend install --check`). */
+export type BackendSetupCheck =
+	| {
+			readonly kind: "checked";
+			/** The room the install needs in the host's home, and what is free
+			 * there; unknown when the host was refused before the release was
+			 * read, or did not say. */
+			readonly neededBytes: number | null;
+			readonly freeBytes: number | null;
+			/** Why the host can't take this release; null when it can. */
+			readonly refusal: { readonly code: string; readonly message: string } | null;
+	  }
+	| Extract<BackendActionOutcome, { kind: "refused" }>;
+
+const byteCount = (value: unknown): number | null =>
+	Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null;
+
+/** Whether this app's release would install on registered SSH Host `hostId`
+ * as profile `profileId`, and the room it needs there. Changes nothing.
+ * Full app windows only. */
+export async function checkDureBackendSetup(
+	hostId: string,
+	profileId: string,
+): Promise<BackendSetupCheck> {
+	try {
+		const answer = record(
+			await invoke("dure_backend_setup_check", { hostId, profileId }),
+		);
+		const refusal = record(answer?.refusal);
+		return {
+			kind: "checked",
+			neededBytes: byteCount(answer?.neededBytes),
+			freeBytes: byteCount(answer?.freeBytes),
+			refusal:
+				refusal && typeof refusal.code === "string"
+					? {
+							code: refusal.code,
+							message: typeof refusal.message === "string" ? refusal.message : "",
+						}
+					: null,
+		};
 	} catch (error) {
 		return refused(error);
 	}

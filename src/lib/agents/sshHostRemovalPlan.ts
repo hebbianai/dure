@@ -3,6 +3,12 @@ import {
 	captureSshHostRemovalScope,
 	type SshHostRemovalScopeSnapshot,
 } from "@/lib/agents/sshHostRemovalScope";
+import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
+import {
+	recheckBackends,
+	useBackendCompatibilityStore,
+} from "@/lib/platform/backendCompatibilityStore";
+import { hostBackendProfileId } from "@/lib/platform/backendHostRows";
 import { classifyTerminalPaneHost } from "@/lib/terminal/paneHostIdentity";
 import { desktopLayoutSnapshot } from "@/lib/workspace/desktop/desktopLifecycle";
 import {
@@ -15,6 +21,9 @@ import type { Agent } from "@/types";
 
 export interface SshHostRemovalPlan {
 	hostId: string;
+	/** This computer's profile for the Host's backend, which goes with the
+	 * Host; the backend on the host keeps running. */
+	backendProfileId?: string;
 	scope: SshHostRemovalScopeSnapshot;
 	projectIds: readonly string[];
 	agents: readonly Agent[];
@@ -78,11 +87,30 @@ export function planSshHostRemoval(hostId: string): SshHostRemovalPlan {
 		}
 	}
 
+	const backendProfileId = hostBackendProfileId(
+		hostId,
+		useBackendCompatibilityStore.getState().backends,
+		state.sshHosts,
+	);
 	return {
 		hostId,
+		...(backendProfileId === undefined ? {} : { backendProfileId }),
 		scope,
 		projectIds: [...projectIds],
 		agents,
 		panes,
 	};
+}
+
+/** Takes the removed Host's backend profile out of this computer's backend
+ * profiles, with its link to the Host; the backend on the host keeps
+ * running. Answers the CLI's refusal, or nothing when it went or there was
+ * none. */
+export async function forgetSshHostBackendProfile(
+	plan: SshHostRemovalPlan,
+): Promise<{ readonly code: string; readonly message: string } | undefined> {
+	if (plan.backendProfileId === undefined) return undefined;
+	const outcome = await removeDureBackendProfile(plan.backendProfileId);
+	recheckBackends();
+	return outcome.kind === "refused" ? outcome : undefined;
 }
