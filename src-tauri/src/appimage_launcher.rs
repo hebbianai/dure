@@ -7,60 +7,48 @@
 //! need all of that, so the app keeps it. The Hmux Hosts and the Dure CLI the
 //! app starts run the person's programs, so they get the person's values back
 //! through `hebbian_bounded_process::launcher_environment`.
+//!
+//! Every value and list entry inside the image's folder is the launcher's,
+//! whichever variable holds it, so one a later launcher adds is undone too.
+//! The tables below name only what that rule cannot see.
 
 use hebbian_bounded_process::launcher_environment::{self, PersonValue};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-/// How the launcher changes a variable.
-enum Change {
-    /// It sets its own value, and the person's value, if any, is lost.
-    Sets,
-    /// It puts the image's folders, then these entries, in front of the
-    /// person's list.
-    Prepends(&'static [&'static str]),
-}
-
-const LAUNCHER_VARIABLES: &[(&str, Change)] = &[
+/// Values the launcher sets that do not name the image's folder. The person's
+/// value, if any, is lost.
+const LAUNCHER_VALUES: &[&str] = &[
     // The AppImage runtime.
-    ("APPDIR", Change::Sets),
-    ("APPIMAGE", Change::Sets),
-    ("ARGV0", Change::Sets),
-    ("OWD", Change::Sets),
+    "APPIMAGE",
+    "ARGV0",
+    "OWD",
     // AppRun.
-    ("PYTHONHOME", Change::Sets),
-    ("PYTHONDONTWRITEBYTECODE", Change::Sets),
-    ("PATH", Change::Prepends(&[])),
-    ("LD_LIBRARY_PATH", Change::Prepends(&[])),
-    ("PYTHONPATH", Change::Prepends(&[])),
-    ("PERLLIB", Change::Prepends(&[])),
-    ("QT_PLUGIN_PATH", Change::Prepends(&[])),
-    ("GST_PLUGIN_SYSTEM_PATH", Change::Prepends(&[])),
-    ("GST_PLUGIN_SYSTEM_PATH_1_0", Change::Prepends(&[])),
-    // AppRun after the GTK hook, which adds the system's data folder too.
-    ("GSETTINGS_SCHEMA_DIR", Change::Prepends(&[])),
-    ("XDG_DATA_DIRS", Change::Prepends(&["/usr/share"])),
+    "PYTHONDONTWRITEBYTECODE",
     // The GTK hook.
-    ("GTK_DATA_PREFIX", Change::Sets),
-    ("GTK_THEME", Change::Sets),
-    ("GI_TYPELIB_PATH", Change::Sets),
-    ("GIO_MODULE_DIR", Change::Sets),
-    ("GTK_EXE_PREFIX", Change::Sets),
-    ("GTK_PATH", Change::Sets),
-    ("GTK_IM_MODULE_FILE", Change::Sets),
-    ("GDK_PIXBUF_MODULE_FILE", Change::Sets),
+    "GTK_THEME",
 ];
+
+/// An entry the launcher puts right after the image's folders in a list.
+const LAUNCHER_ENTRIES: &[(&str, &str)] = &[
+    // The GTK hook adds the system's data folder.
+    ("XDG_DATA_DIRS", "/usr/share"),
+];
+
+/// Lists in which an empty entry stands for the current folder.
+const SEARCH_LISTS: &[&str] = &["PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "PERLLIB"];
 
 /// The folder of the image `executable` runs from, as `APPDIR` spells it and
 /// as the file system resolves it, for AppRun names it the second way; `None`
-/// outside an AppImage.
+/// outside an AppImage. An image's folder holds its AppRun, so an `APPDIR`
+/// left over in the person's environment names no image.
 fn launcher_image(
     environment: &BTreeMap<OsString, OsString>,
     executable: &Path,
 ) -> Option<Vec<PathBuf>> {
     let named = PathBuf::from(environment.get(OsStr::new("APPDIR"))?);
-    if !named.is_absolute() {
+    if !named.is_absolute() || !named.join("AppRun").exists() {
         return None;
     }
     let mut image = vec![named];
@@ -75,32 +63,34 @@ fn launcher_image(
         .then_some(image)
 }
 
-/// The person's value of each variable the launcher changed, in the order of
-/// [`LAUNCHER_VARIABLES`].
+/// The person's value of every variable the launcher changed.
 fn person_values(
     environment: &BTreeMap<OsString, OsString>,
     image: &[PathBuf],
 ) -> Vec<PersonValue> {
-    LAUNCHER_VARIABLES
+    environment
         .iter()
-        .filter_map(|(name, change)| {
-            let value = environment.get(OsStr::new(name))?;
-            let person_value = match change {
-                Change::Sets => None,
-                Change::Prepends(entries) => person_list(value, image, entries),
-            };
-            (person_value.as_ref() != Some(value)).then(|| (OsString::from(name), person_value))
-        })
+        .filter_map(|(name, value)| person_value(name, value, image))
         .collect()
 }
 
-/// `value` without the image's folders and the launcher's `entries` in front
-/// of the person's list; `None` when the person had none.
-fn person_list(value: &OsStr, image: &[PathBuf], entries: &[&str]) -> Option<OsString> {
-    let mut list = std::env::split_paths(value)
+/// The person's value of `name`, or `None` when the launcher left it alone.
+/// What remains of a list without the image's entries is the person's; no
+/// value is left when the person had none.
+fn person_value(name: &OsStr, value: &OsStr, image: &[PathBuf]) -> Option<PersonValue> {
+    let named = |names: &[&str]| names.iter().any(|candidate| name == *candidate);
+    if named(LAUNCHER_VALUES) {
+        return Some((name.to_owned(), None));
+    }
+    let entries = std::env::split_paths(value).collect::<Vec<_>>();
+    let mut list = entries
+        .iter()
         .filter(|entry| !image.iter().any(|folder| entry.starts_with(folder)))
         .collect::<Vec<_>>();
-    for entry in entries {
+    if list.len() == entries.len() {
+        return None;
+    }
+    if let Some((_, entry)) = LAUNCHER_ENTRIES.iter().find(|(list, _)| name == *list) {
         if list
             .first()
             .is_some_and(|first| first.as_os_str() == *entry)
@@ -108,10 +98,15 @@ fn person_list(value: &OsStr, image: &[PathBuf], entries: &[&str]) -> Option<OsS
             list.remove(0);
         }
     }
-    if list.iter().all(|entry| entry.as_os_str().is_empty()) {
-        return None;
+    if named(SEARCH_LISTS) {
+        list.retain(|entry| !entry.as_os_str().is_empty());
     }
-    std::env::join_paths(list).ok()
+    let person_value = if list.iter().all(|entry| entry.as_os_str().is_empty()) {
+        None
+    } else {
+        std::env::join_paths(list).ok()
+    };
+    Some((name.to_owned(), person_value))
 }
 
 /// Records the person's values for the programs the app starts for the
@@ -212,16 +207,16 @@ mod tests {
             .collect()
     }
 
-    /// `environment` as the app's programs get it when the app runs
-    /// `executable`.
+    fn image_at(folder: &str) -> Vec<PathBuf> {
+        vec![PathBuf::from(folder)]
+    }
+
+    /// `environment` as the programs the app starts from `image` get it.
     fn given_back(
         mut environment: BTreeMap<OsString, OsString>,
-        executable: &Path,
+        image: &[PathBuf],
     ) -> BTreeMap<OsString, OsString> {
-        let Some(image) = launcher_image(&environment, executable) else {
-            return environment;
-        };
-        for (name, value) in person_values(&environment, &image) {
+        for (name, value) in person_values(&environment, image) {
             match value {
                 Some(value) => environment.insert(name, value),
                 None => environment.remove(&name),
@@ -232,16 +227,17 @@ mod tests {
 
     #[test]
     fn the_app_s_programs_get_the_person_s_environment_back() {
-        let executable = Path::new(IMAGE).join("usr/bin/dure-desktop");
         let mut person = environment(PERSON, IMAGE);
         // The GTK hook replaced the person's theme, so it can only be removed.
         person.remove(OsStr::new("GTK_THEME"));
-        assert_eq!(given_back(environment(APP, IMAGE), &executable), person);
+        assert_eq!(
+            given_back(environment(APP, IMAGE), &image_at(IMAGE)),
+            person
+        );
     }
 
     #[test]
     fn lists_the_person_did_not_have_are_removed_again() {
-        let executable = Path::new(IMAGE).join("usr/bin/dure-desktop");
         let app = [
             ("APPDIR", "{image}"),
             ("LD_LIBRARY_PATH", "{image}/usr/lib/:{image}/lib64/:"),
@@ -252,28 +248,97 @@ mod tests {
             ("PATH", "{image}/usr/bin/:/usr/bin:/bin"),
         ];
         assert_eq!(
-            given_back(environment(&app, IMAGE), &executable),
+            given_back(environment(&app, IMAGE), &image_at(IMAGE)),
             environment(&[("PATH", "/usr/bin:/bin")], IMAGE)
         );
     }
 
     #[test]
-    fn a_program_outside_the_image_changes_nothing() {
-        let app = environment(APP, IMAGE);
+    fn search_lists_keep_no_empty_entry() {
+        // The person's lists began or ended with a separator, or were empty.
+        let app = [
+            ("PATH", "{image}/usr/bin/:{image}/sbin/::/usr/bin"),
+            ("LD_LIBRARY_PATH", "{image}/usr/lib/:/opt/person/lib:"),
+            ("PYTHONPATH", "{image}/usr/share/pyshared/:"),
+            ("PERLLIB", "{image}/usr/share/perl5/::/opt/person/perl::"),
+            // Elsewhere an empty entry can mean something, so it stays.
+            ("MANPATH", "{image}/usr/share/man::/usr/share/man"),
+        ];
         assert_eq!(
-            given_back(app.clone(), Path::new("/usr/bin/dure-desktop")),
-            app
+            given_back(environment(&app, IMAGE), &image_at(IMAGE)),
+            environment(
+                &[
+                    ("LD_LIBRARY_PATH", "/opt/person/lib"),
+                    ("MANPATH", ":/usr/share/man"),
+                    ("PATH", "/usr/bin"),
+                    ("PERLLIB", "/opt/person/perl"),
+                ],
+                IMAGE
+            )
         );
-        // Another image's folder whose name starts like this one's.
-        let sibling = format!("{IMAGE}-other/usr/bin/dure-desktop");
-        assert_eq!(given_back(app.clone(), Path::new(&sibling)), app);
-        let mut without_image = app;
-        without_image.remove(OsStr::new("APPDIR"));
-        let executable = Path::new(IMAGE).join("usr/bin/dure-desktop");
+    }
+
+    #[test]
+    fn anything_else_inside_the_image_is_the_launcher_s() {
+        let app = [
+            (
+                "FUTURE_PLUGIN_PATH",
+                "{image}/usr/lib/future:/opt/person/future",
+            ),
+            ("FUTURE_MODULE_FILE", "{image}/usr/lib/future/modules.cache"),
+            ("FUTURE_PREFIX", "{image}"),
+            // Values outside the image stay, whatever they look like.
+            ("EDITOR", "/usr/bin/vi"),
+            ("PROXY", "http://proxy.example:8080"),
+            ("THEME", "Adwaita:dark"),
+        ];
         assert_eq!(
-            given_back(without_image.clone(), &executable),
-            without_image
+            given_back(environment(&app, IMAGE), &image_at(IMAGE)),
+            environment(
+                &[
+                    ("EDITOR", "/usr/bin/vi"),
+                    ("FUTURE_PLUGIN_PATH", "/opt/person/future"),
+                    ("PROXY", "http://proxy.example:8080"),
+                    ("THEME", "Adwaita:dark"),
+                ],
+                IMAGE
+            )
         );
+    }
+
+    /// A folder laid out as an image's: its AppRun and the app's program.
+    fn image_folder(parent: &Path) -> (PathBuf, PathBuf) {
+        let folder = parent.join("image");
+        std::fs::create_dir_all(folder.join("usr/bin")).unwrap();
+        std::fs::write(folder.join("AppRun"), "").unwrap();
+        let program = folder.join("usr/bin/dure-desktop");
+        (folder, program)
+    }
+
+    fn with_appdir(folder: &Path) -> BTreeMap<OsString, OsString> {
+        BTreeMap::from([("APPDIR".into(), folder.into())])
+    }
+
+    #[test]
+    fn only_a_program_inside_an_image_s_folder_runs_from_the_image() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let (folder, program) = image_folder(&root);
+        assert_eq!(
+            launcher_image(&with_appdir(&folder), &program),
+            Some(vec![folder.clone()])
+        );
+        let outside = Path::new("/usr/bin/dure-desktop");
+        assert_eq!(launcher_image(&with_appdir(&folder), outside), None);
+        // Another folder whose name starts like the image's.
+        let sibling = root.join("image-other/usr/bin/dure-desktop");
+        assert_eq!(launcher_image(&with_appdir(&folder), &sibling), None);
+        assert_eq!(launcher_image(&BTreeMap::new(), &program), None);
+        let relative = BTreeMap::from([("APPDIR".into(), "image".into())]);
+        assert_eq!(launcher_image(&relative, &program), None);
+        // A folder without AppRun is no image, as with `APPDIR=/usr` left over
+        // when the installed package runs from `/usr/bin`.
+        assert_eq!(launcher_image(&with_appdir(&root), &program), None);
     }
 
     /// AppRun names the image by its resolved folder, while `APPDIR` can reach
@@ -282,26 +347,22 @@ mod tests {
     #[test]
     fn both_spellings_of_the_image_s_folder_are_the_launcher_s() {
         let directory = tempfile::tempdir().unwrap();
-        let resolved = std::fs::canonicalize(directory.path())
-            .unwrap()
-            .join("image");
-        std::fs::create_dir(&resolved).unwrap();
-        let linked = directory.path().join("linked-image");
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let (resolved, program) = image_folder(&root);
+        let linked = root.join("linked-image");
         std::os::unix::fs::symlink(&resolved, &linked).unwrap();
+        let image = launcher_image(&with_appdir(&linked), &program).unwrap();
+        assert_eq!(image, [linked.clone(), resolved.clone()]);
         let (resolved, linked) = (resolved.to_str().unwrap(), linked.to_str().unwrap());
         let app = environment(
-            &[
-                ("APPDIR", linked),
-                (
-                    "LD_LIBRARY_PATH",
-                    &format!("{resolved}/usr/lib/:{linked}//usr/lib:/opt/person/lib"),
-                ),
-            ],
+            &[(
+                "LD_LIBRARY_PATH",
+                &format!("{resolved}/usr/lib/:{linked}//usr/lib:/opt/person/lib"),
+            )],
             resolved,
         );
-        let executable = Path::new(resolved).join("usr/bin/dure-desktop");
         assert_eq!(
-            given_back(app, &executable),
+            given_back(app, &image),
             environment(&[("LD_LIBRARY_PATH", "/opt/person/lib")], resolved)
         );
     }
@@ -351,9 +412,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_session_started_from_the_appimage_gets_the_person_s_environment() {
+        // The test program stands in for the app inside an image's folder.
         let executable = std::env::current_exe().unwrap();
-        // The test program stands in for the app inside the image.
-        let image = executable.parent().unwrap().to_str().unwrap().to_owned();
+        let image_parent = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
+        let (folder, program) = image_folder(image_parent.path());
+        std::fs::hard_link(&executable, &program).unwrap();
+        let image = folder.to_str().unwrap().to_owned();
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("session-environment");
         let mut app = environment(APP, &image);
@@ -361,7 +425,7 @@ mod tests {
             "PATH".into(),
             format!("{image}/usr/bin/:/usr/bin:/bin").into(),
         );
-        let status = std::process::Command::new(&executable)
+        let status = std::process::Command::new(&program)
             .args([
                 "--exact",
                 "appimage_launcher::tests::appimage_launcher_probe",
