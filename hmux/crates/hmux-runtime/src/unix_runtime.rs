@@ -86,10 +86,10 @@ use hmux_host::local_protocol::{
     MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
     ManagedAuthorizationGrantReceipt, ManagedProviderStopConversationFence,
     ManagedProviderStopQuiescenceFence, ManagedProviderStopReceipt, ManagedProviderStopReceiptState,
-    ORDERED_SNAPSHOT_REFRESH_CAPABILITY, OperationReceiptReason,
+    OperationReceiptReason,
     PROTOCOL_V1, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY, ProcessProof,
-    RECONNECT_RESUME_CAPABILITY, RECOVERED_PRESENTATION_CAPABILITY, ResizeReceipt,
+    RECONNECT_RESUME_CAPABILITY, ResizeReceipt,
     ResizeReceiptState, RetryPosture, RuntimeContext, SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
     SESSION_RETIREMENT_ADMIN_CAPABILITY, SESSION_RETIREMENT_CAPABILITY,
     SHARED_TERMINAL_INPUT_CAPABILITY, STANDALONE_TERMINATION_CAPABILITY, ScreenSnapshotProfile,
@@ -102,7 +102,7 @@ use hmux_host::local_protocol::{
 #[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
     AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
-    AgentPromptCapabilitySelection, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+    AgentPromptCapabilitySelection,
     PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, select_managed_agent_prompt_capability,
 };
 use hmux_host::local_transport::{FrameReader, TransportError};
@@ -310,7 +310,6 @@ const DISCOVERY_ROOT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const DISCOVERY_ROOT_REAP_GRACE: Duration = Duration::from_secs(2);
 const MANAGED_AUTHORIZATION_GRANT_TTL: Duration = Duration::from_secs(15);
 const MAX_MANAGED_AUTHORIZATION_GRANTS: usize = 64;
-const PROVIDER_RUNTIME_ENVIRONMENT_CAPABILITY: &str = "provider_runtime_environment_v1";
 const HOST_CAPABILITIES: &[&str] = &[
     hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
@@ -325,14 +324,12 @@ const HOST_CAPABILITIES: &[&str] = &[
     "live_output",
     "terminal_input",
     "terminal_resize",
-    "terminal_control",
     SHARED_TERMINAL_INPUT_CAPABILITY,
     WORKING_DIRECTORY_PROJECTION_CAPABILITY,
     WORKING_DIRECTORY_FRAME_CAPABILITY,
     EXECUTION_LOCATION_PROJECTION_CAPABILITY,
     AGENT_IDENTITY_PROJECTION_CAPABILITY,
     AGENT_RUNTIME_STATE_CAPABILITY,
-    ORDERED_SNAPSHOT_REFRESH_CAPABILITY,
     SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
     AGENT_STATE_REPORT_CAPABILITY,
     AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
@@ -341,8 +338,6 @@ const HOST_CAPABILITIES: &[&str] = &[
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
     PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
-    "provider_exit_inspection",
-    RECOVERED_PRESENTATION_CAPABILITY,
     RECONNECT_RESUME_CAPABILITY,
 ];
 
@@ -379,7 +374,6 @@ fn advertised_base_capabilities() -> Vec<String> {
 fn managed_host_capabilities() -> Vec<String> {
     let capabilities = [
         managed_starting_generation::PROVIDER_RELEASE_BARRIER_CAPABILITY,
-        PROVIDER_RUNTIME_ENVIRONMENT_CAPABILITY,
         PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
         PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
         MANAGED_PROVIDER_STOP_CAPABILITY,
@@ -402,7 +396,6 @@ fn managed_host_capabilities() -> Vec<String> {
             AGENT_PROMPT_CAPABILITY,
             PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
             AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
-            LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
         ]
         .map(str::to_string),
     );
@@ -6241,6 +6234,44 @@ mod tests {
                 hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1,
             );
         }
+    }
+
+    #[test]
+    fn no_unix_host_lists_a_retired_capability() {
+        for session_class in [SessionClass::Standalone, SessionClass::Managed] {
+            let listed = managed_create_failure::effective_host_capabilities(host_capabilities(
+                session_class,
+            ));
+            for retired in hmux_host::local_protocol::RETIRED_CAPABILITIES_V1 {
+                assert!(
+                    !listed.iter().any(|capability| capability == retired),
+                    "a {session_class:?} Host lists the retired capability {retired}",
+                );
+            }
+        }
+    }
+
+    /// The oldest public desktop (v0.2.29) asks for both prompt lanes when it
+    /// sends a prompt, and still gets the targeted one from a Host that no
+    /// longer lists `initial_agent_prompt_v1`.
+    #[cfg(feature = "terminal-state-stream")]
+    #[test]
+    fn the_oldest_public_prompt_observer_still_gets_the_targeted_lane() {
+        let requested = [
+            AGENT_PROMPT_CAPABILITY,
+            PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+            hmux_host::local_protocol::LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+        ]
+        .map(str::to_string);
+        assert_eq!(
+            select_managed_agent_prompt_capability(
+                AttachMode::Observer,
+                true,
+                &effective_managed_host_capabilities(),
+                &requested,
+            ),
+            Some(AgentPromptCapabilitySelection::Targeted)
+        );
     }
 
     #[cfg(feature = "terminal-state-stream")]

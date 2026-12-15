@@ -803,7 +803,11 @@ refuses a list longer than its own limit.
   cleanup may remove the session once it has exited. A phone counts only its
   hello_acks, which list no more than its own hello asked for.
 - Retiring a capability that no supported peer needs any more buys room without
-  a raise.
+  a raise. Retired names are listed in `RETIRED_CAPABILITIES_V1`, no Host lists
+  them, and a retired name never comes back with another meaning, because an
+  older client may still ask for it. `oldest_public_peer` in `hmux-runtime` runs
+  the oldest public `hmux` (v0.2.29) against this build's Hosts; it is ignored
+  by default and its header says how to build that `hmux`.
 
 ## Branches and releases
 

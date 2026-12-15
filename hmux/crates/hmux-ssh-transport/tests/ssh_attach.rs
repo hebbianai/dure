@@ -338,7 +338,6 @@ impl ScriptedHost {
                     "live_output".to_string(),
                     "terminal_input".to_string(),
                     "terminal_resize".to_string(),
-                    "terminal_control".to_string(),
                 ],
                 fence(),
                 1,

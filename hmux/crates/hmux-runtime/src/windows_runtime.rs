@@ -61,7 +61,7 @@ use hmux_host::local_protocol::{
 #[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
     AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AgentRuntimeStateSource,
-    LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
     select_managed_agent_prompt_capability,
 };
 use hmux_local_platform::transport::windows_named_pipe::WindowsNamedPipeListener;
@@ -168,7 +168,6 @@ const HOST_CAPABILITIES: &[&str] = &[
     "live_output",
     "terminal_input",
     "terminal_resize",
-    "terminal_control",
     SHARED_TERMINAL_INPUT_CAPABILITY,
     SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
     RECONNECT_RESUME_CAPABILITY,
@@ -254,7 +253,6 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         [
             AGENT_PROMPT_CAPABILITY,
             AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
-            LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
         ]
         .map(str::to_string),
     );
