@@ -77,11 +77,11 @@ pub(crate) async fn pending_on(
         });
     }
     let rows = sqlx::query(
-        "SELECT client_message_id, queued_sequence, substr(json_extract(record_json, '$.intent.input'), 1, 512) AS preview \
+        "SELECT client_message_id, queued_sequence, substr(json_extract(record_json, '$.intent.input'), 1, ?3) AS preview \
          FROM agent_queued_turns WHERE interaction_session_id = ?1 AND state = 'queued' AND queued_sequence > ?2 \
          ORDER BY queued_sequence LIMIT 65",
     )
-    .bind(session.as_str()).bind(after_sequence).fetch_all(&mut *connection).await
+    .bind(session.as_str()).bind(after_sequence).bind(PREVIEW_CHARS as i64).fetch_all(&mut *connection).await
     .map_err(|error| map_sqlx("read_queued_turns", error))?;
     let has_more = rows.len() > 64;
     let notices = crate::child_result_notices::waiting_notices_on(connection, session).await?;
@@ -153,11 +153,13 @@ pub(crate) async fn cancel_pending_on(
     .await
     .map_err(|error| map_sqlx("cancel_queued_turns", error))?;
     for source in queued {
-        let record = decode(&source)?;
+        let intent =
+            crate::child_result_notices::as_it_reads_on(connection, decode(&source)?.intent)
+                .await?;
         record_state_on(
             connection,
             binding,
-            &record.intent,
+            &intent,
             AgentQueuedTurnStateV1::Canceled,
             at_ms,
         )
@@ -299,13 +301,10 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             required_binding(&mut tx, session).await?;
             let receipt = if let Some(mut receipt) = receipt_on(&mut tx, session, message).await? {
                 // Dure's notice that waits says what waits in it now.
-                if receipt.state == AgentQueuedTurnStateV1::Queued
-                    && let Some(text) = crate::child_result_notices::queued_notice_text_on(
-                        &mut tx, session, message,
-                    )
-                    .await?
-                {
-                    receipt.intent.input = text;
+                if receipt.state == AgentQueuedTurnStateV1::Queued {
+                    receipt.intent =
+                        crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent)
+                            .await?;
                 }
                 Some(AgentInputReceiptV1::Queued { receipt })
             } else {
@@ -391,7 +390,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| map_sqlx("cancel_queued_turn", error))?;
-            let receipt = receipt_on(
+            let mut receipt = receipt_on(
                 &mut tx,
                 &request.interaction_session_id,
                 &request.client_message_id,
@@ -411,6 +410,9 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 }
                 AgentQueuedTurnStateV1::Queued => {}
             }
+            // Withdrawn as it reads now, before what waits in it is heard.
+            receipt.intent =
+                crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent).await?;
             crate::child_result_notices::withdraw_notice_on(
                 &mut tx,
                 &request.interaction_session_id,
@@ -507,31 +509,33 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             let Some(source) = source else {
                 return Ok(None);
             };
-            let queued = decode(&source)?;
+            let mut queued = decode(&source)?.intent;
+            // Dure's notice says what waits in it now, which is heard in this
+            // same transaction, and is recorded taken as it said it.
+            let taken = crate::child_result_notices::take_notice_on(
+                &mut tx,
+                session,
+                &queued.client_message_id,
+            )
+            .await?;
+            if let Some((_, text)) = &taken {
+                queued.input.clone_from(text);
+            }
             record_state_on(
                 &mut tx,
                 &binding,
-                &queued.intent,
+                &queued,
                 AgentQueuedTurnStateV1::Dispatched,
                 dispatched_at_ms,
             )
             .await?;
-            let mut intent = AgentStartTurnIntentV1 {
+            let intent = AgentStartTurnIntentV1 {
                 runtime: binding.runtime,
                 requested_at_ms: dispatched_at_ms,
-                ..queued.intent
+                ..queued
             };
-            // Dure's notice says what waits in it now, which is heard in this
-            // same transaction.
-            let taken = crate::child_result_notices::take_notice_on(
-                &mut tx,
-                session,
-                &intent.client_message_id,
-            )
-            .await?;
             let prepared = match taken {
-                Some((notice, text)) => {
-                    intent.input = text;
+                Some((notice, _)) => {
                     let body = AgentTimelineItemBodyV1::Notice {
                         notice,
                         markdown: intent.input.clone(),

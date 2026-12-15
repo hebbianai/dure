@@ -20,8 +20,9 @@ pub enum AgentQueuedTurnStateV1 {
 pub struct AgentQueuedTurnRecordV1 {
     /// Admission input. Dispatch binds the same conversation's current
     /// runtime in the existing turn-effect transaction, retaining this
-    /// receipt. Dure's notice says what its children's records hold when it
-    /// is read or taken, not the text it was queued with.
+    /// receipt. Dure's notice says what its children's records hold: read
+    /// while it waits, and written so when a turn takes it or it is
+    /// withdrawn.
     pub intent: AgentStartTurnIntentV1,
     pub state: AgentQueuedTurnStateV1,
     pub timeline_cursor: AgentTimelineCursorV1,

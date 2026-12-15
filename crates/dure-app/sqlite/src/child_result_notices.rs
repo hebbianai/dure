@@ -326,15 +326,24 @@ pub(crate) async fn withdraw_notice_on(
     put_on(connection, &parts).await
 }
 
-/// What a queued input of Dure's says now, rendered from the outcomes that
-/// wait in it: `None` for input that holds none.
-pub(crate) async fn queued_notice_text_on(
+/// A queued input as it reads now: Dure's notice says what waits in it, as
+/// the outcomes that wait in it render, and any other input what it was
+/// queued with. Every record and receipt of queued input is written or read
+/// through this, so none keeps words of a notice's own.
+pub(crate) async fn as_it_reads_on(
     connection: &mut SqliteConnection,
-    session: &AgentInteractionSessionIdV1,
-    input: &AgentClientMessageIdV1,
-) -> Result<Option<String>, DomainStoreErrorV1> {
-    let parts = held_by_on(connection, session, input).await?;
-    Ok(child_results_notice(&parts.iter().collect::<Vec<_>>()).map(|(_, text)| text))
+    mut intent: AgentStartTurnIntentV1,
+) -> Result<AgentStartTurnIntentV1, DomainStoreErrorV1> {
+    let parts = held_by_on(
+        connection,
+        &intent.interaction_session_id,
+        &intent.client_message_id,
+    )
+    .await?;
+    if let Some((_, text)) = child_results_notice(&parts.iter().collect::<Vec<_>>()) {
+        intent.input = text;
+    }
+    Ok(intent)
 }
 
 /// The notices that wait in the conversation's queue, by input, each with

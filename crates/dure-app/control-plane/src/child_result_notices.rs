@@ -270,6 +270,8 @@ impl<'a> Notice<'a> {
                     let queued = refused_steer_requeue_id(&id).map_err(failed)?;
                     let state = self.input_state(&queued).await?;
                     self.repoint(&id, &queued);
+                    // Its copy in the queue reads as Dure's notice from now.
+                    self.revised = true;
                     (queued, state)
                 }
                 state => (id, state),
@@ -414,7 +416,7 @@ impl<'a> Notice<'a> {
             return;
         }
         self.hold(waiting);
-        self.revised = self.said_by(waiting, &self.read) != self.said_by(waiting, &self.parts);
+        self.revised |= self.said_by(waiting, &self.read) != self.said_by(waiting, &self.parts);
     }
 
     /// Delivers every waiting part as a new notice: into a running turn that
@@ -517,7 +519,16 @@ impl<'a> Notice<'a> {
             .store
             .replace_child_result_notices(&changes)
             .await
-            .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?;
+            .map_err(|error| {
+                BackendDispatchError::from(match error {
+                    // A turn took the notice, a person withdrew it, or
+                    // another pass wrote first: the next pass reads again.
+                    dure_app::DomainStoreErrorV1::IdentityConflict { .. } => {
+                        "child_result_notice_moved_on"
+                    }
+                    _ => "child_result_notice_store_failed",
+                })
+            })?;
         self.recorded = self.parts.clone();
         Ok(())
     }

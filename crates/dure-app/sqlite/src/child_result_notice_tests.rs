@@ -1,7 +1,7 @@
 use dure_app::{
-    AgentCancelQueuedTurnV1, AgentInputReceiptV1, AgentQueuedTurnStore, AgentTimelineMessageRoleV1,
-    CURRENT_STORE_SCHEMA_VERSION, ChildOutcomeV1, ChildResultNoticeV1, ChildResultPendingNoticeV1,
-    OperationIdV1,
+    AgentCancelQueuedTurnV1, AgentInputReceiptV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore,
+    AgentTimelineMessageRoleV1, CURRENT_STORE_SCHEMA_VERSION, ChildOutcomeV1, ChildResultNoticeV1,
+    ChildResultPendingNoticeV1, OperationIdV1,
 };
 
 use super::*;
@@ -285,6 +285,120 @@ async fn a_queued_notice_reads_as_its_records_say_and_takes_no_part_once_it_left
         .replace_child_result_notices(&[(None, notice("work-7", Some("child-results-2")))])
         .await
         .unwrap();
+}
+
+/// A notice is recorded taken, or withdrawn, as it read then: its receipts
+/// say what a reader saw, not what it was queued with. Once withdrawn, it
+/// takes no part.
+#[tokio::test]
+async fn a_notice_is_taken_and_withdrawn_as_it_read_then_and_takes_no_part_after() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("notice-receipts.sqlite")).await;
+    let conversation = interaction_binding().interaction_session_id;
+    let inspect = |id: &AgentClientMessageIdV1| {
+        let (store, conversation, id) = (&store, &conversation, id.clone());
+        async move {
+            let Some(AgentInputReceiptV1::Queued { receipt }) =
+                store.inspect_agent_input(conversation, &id).await.unwrap()
+            else {
+                panic!("queued input")
+            };
+            receipt
+        }
+    };
+
+    // Withdrawn by a person after work-6 joined.
+    let withdrawn = queued_notice(
+        "child-results-1",
+        "Your child Run **work-5** finished a turn.",
+    );
+    store.enqueue_agent_turn(&withdrawn).await.unwrap();
+    store
+        .put_child_result_notices(&[
+            notice("work-5", Some("child-results-1")),
+            notice("work-6", Some("child-results-1")),
+        ])
+        .await
+        .unwrap();
+    let shown = inspect(&withdrawn.client_message_id).await.intent.input;
+    assert!(shown.starts_with("2 runs need a look: work-5, work-6 finished a turn\n"));
+    let canceled = store
+        .cancel_queued_agent_turn(
+            &AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: conversation.clone(),
+                client_message_id: withdrawn.client_message_id.clone(),
+                notice_revision: None,
+            },
+            300,
+        )
+        .await
+        .unwrap();
+    assert_eq!(canceled.state, AgentQueuedTurnStateV1::Canceled);
+    assert_eq!(canceled.intent.input, shown);
+    assert_eq!(
+        inspect(&withdrawn.client_message_id).await.intent.input,
+        shown
+    );
+    assert!(matches!(
+        store
+            .replace_child_result_notices(&[(None, notice("work-7", Some("child-results-1")))])
+            .await,
+        Err(DomainStoreErrorV1::IdentityConflict { .. })
+    ));
+
+    // Taken by a turn after work-8 joined.
+    let taken = queued_notice(
+        "child-results-2",
+        "Your child Run **work-7** finished a turn.",
+    );
+    store.enqueue_agent_turn(&taken).await.unwrap();
+    store
+        .put_child_result_notices(&[
+            notice("work-7", Some("child-results-2")),
+            notice("work-8", Some("child-results-2")),
+        ])
+        .await
+        .unwrap();
+    let started = store
+        .prepare_queued_agent_turn(&conversation, &runtime(1), 400)
+        .await
+        .unwrap()
+        .unwrap();
+    let dispatched = inspect(&taken.client_message_id).await;
+    assert_eq!(dispatched.state, AgentQueuedTurnStateV1::Dispatched);
+    assert_eq!(dispatched.intent.input, started.intent.input);
+    assert!(
+        dispatched
+            .intent
+            .input
+            .starts_with("2 runs need a look: work-7, work-8 finished a turn\n")
+    );
+}
+
+/// A notice's preview is cut where a person's input of the same words is.
+#[tokio::test]
+async fn a_long_notice_previews_as_much_as_a_persons_input_of_the_same_words() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("notice-preview-cut.sqlite")).await;
+    let words = format!("결과를 확인하세요 · {}", "작업이 끝났습니다. ".repeat(80));
+    assert!(words.chars().count() > 512);
+    let mut part = notice("work-5", Some("child-results-1"));
+    part.pending.as_mut().unwrap().markdown = words.clone();
+    store
+        .enqueue_agent_turn(&queued_notice("child-results-1", "queued words"))
+        .await
+        .unwrap();
+    store.put_child_result_notices(&[part]).await.unwrap();
+    store
+        .enqueue_agent_turn(&queued_notice("person-1", &words))
+        .await
+        .unwrap();
+    let inputs = tail(&store).await.queued_inputs.inputs;
+    assert!(inputs[0].notice.is_some());
+    assert_eq!(inputs[0].preview, inputs[1].preview);
+    assert_eq!(inputs[0].preview.chars().count(), 512);
+    assert!(words.starts_with(&inputs[0].preview));
 }
 
 #[tokio::test]
