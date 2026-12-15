@@ -121,7 +121,6 @@ describe("SSH Host backend routes", () => {
 	});
 
 	it("takes the profile pinned for a Host over others at its address", async () => {
-		const twin: SshHostConfig = { ...hosts[0], id: "host-a-twin", name: "A2" };
 		const pinned = route("profile-pinned", A);
 		const backends = runtime(
 			[
@@ -131,11 +130,53 @@ describe("SSH Host backend routes", () => {
 			{ "profile-old": route("profile-old", A), "profile-pinned": pinned },
 		);
 
-		// Two Hosts at one address: the link tells them apart.
 		await expect(
-			resolveSshHostDureBackendRouteAuthority("host-a", [...hosts, twin], backends),
+			resolveSshHostDureBackendRouteAuthority("host-a", hosts, backends),
 		).resolves.toEqual(pinned);
 		expect(backends.resolve.mock.calls).toEqual([["profile-pinned"]]);
+	});
+
+	it("starts nothing on a backend whose address another Host has too, whose runs it couldn't show", async () => {
+		// Runs are placed on a Host by the address their backend dials, which
+		// names both Hosts here: an agent started there would run unseen.
+		const twin: SshHostConfig = { ...hosts[0], id: "host-a-twin", name: "A2" };
+		const both = [...hosts, twin];
+		const pinned = sshProfile("profile-pinned", A, { hostId: "host-a" });
+		const backends = runtime([pinned], {
+			"profile-pinned": route("profile-pinned", A),
+		});
+
+		await expect(
+			resolveSshHostDureBackendRouteAuthority("host-a", both, backends),
+		).rejects.toMatchObject({ code: "backend_host_shared" });
+		await expect(
+			resolveSshHostDureBackendRouteAuthority("host-a-twin", both, backends),
+		).rejects.toMatchObject({ code: "backend_host_shared" });
+		expect(backends.resolve).not.toHaveBeenCalled();
+		expect(hostBackend("host-a", [pinned], both)).toEqual({
+			kind: "shared",
+			profileId: "profile-pinned",
+			pinned: true,
+			twinHostId: "host-a-twin",
+		});
+		expect(hostBackend("host-a-twin", [pinned], both)).toEqual({
+			kind: "shared",
+			profileId: "profile-pinned",
+			pinned: false,
+			twinHostId: "host-a",
+		});
+
+		// One pinned before Hosts were recorded: the same, pinned for neither.
+		const old = sshProfile("profile-old", A);
+		expect(hostBackend("host-a", [old], both)).toMatchObject({
+			kind: "shared",
+			profileId: "profile-old",
+			pinned: false,
+		});
+		// No backend at that address: nothing shared.
+		expect(hostBackend("host-a", [sshProfile("profile-b", B)], both)).toEqual({
+			kind: "none",
+		});
 	});
 
 	it("gives a pinned profile no Host once their addresses differ", () => {

@@ -39,8 +39,9 @@ export type BackendCatalog =
 
 /** A Host row's offer: Set up as backend profile `profileId`, saying when
  * the Host's backend was set up for its earlier address, or when several
- * profiles reach it and none was chosen; no Set up, and why; or its backend
- * is there and its state not read yet. A Host that signs in with a password
+ * profiles reach it and none was chosen; no Set up, and why, also where
+ * another Host has its backend's address; or its backend is there and its
+ * state not read yet. A Host that signs in with a password
  * can't have one: only this app holds the password, and the CLI and this
  * computer's backend reach a Host's backend without the app. */
 export type HostSetup =
@@ -50,6 +51,8 @@ export type HostSetup =
 			readonly note?: "moved" | "ambiguous";
 	  }
 	| { readonly kind: "blocked"; readonly reason: "password" | "unreadable" }
+	/** Its backend dials an address another registered Host, `twin`, has. */
+	| { readonly kind: "blocked"; readonly reason: "shared"; readonly twin: string }
 	| { readonly kind: "checking" };
 
 export type BackendHostRow =
@@ -107,6 +110,16 @@ export function backendHostRows(
 			if (catalog.kind === "unreadable")
 				return [row(host, { kind: "blocked", reason: "unreadable" })];
 			const backend = backendOf(host);
+			if (backend.kind === "shared") {
+				const twin = hosts.find(({ id }) => id === backend.twinHostId);
+				return [
+					row(host, {
+						kind: "blocked",
+						reason: "shared",
+						twin: twin?.name ?? backend.twinHostId,
+					}),
+				];
+			}
 			if (backend.kind === "one")
 				return listed.has(backend.profileId)
 					? []

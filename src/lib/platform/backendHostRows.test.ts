@@ -149,6 +149,21 @@ describe("the rows of Settings → Backends", () => {
 		]);
 	});
 
+	it("says where another Host has the backend's address, and offers no Set up there", () => {
+		const twin = host("ssh-build-2", "Build box 2", "build.example.test");
+		const rows = backendHostRows(
+			[status("build")],
+			read(profile("build", "build.example.test", "ssh-build")),
+			[BUILD, twin],
+			[],
+		);
+		expect(summary(rows)).toEqual([
+			["build", undefined],
+			["ssh-build", { kind: "blocked", reason: "shared", twin: "Build box 2" }],
+			["ssh-build-2", { kind: "blocked", reason: "shared", twin: "Build box" }],
+		]);
+	});
+
 	it("gives each Host it can set up a profile ID nothing has yet", () => {
 		const twin = host("ssh-twin", "Build box", "twin.example.test");
 		const rows = backendHostRows(

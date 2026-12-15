@@ -226,11 +226,16 @@ export type DureBackendReachFailure =
 	| "unreachable"
 	| "replaced"
 	| "outdated"
-	| "moved";
+	| "moved"
+	| "shared";
 
 /** The code a request to a Host's backend fails with when the profile pinned
  * for the Host still dials the address the Host had then. */
 export const HOST_BACKEND_MOVED_CODE = "backend_host_moved";
+
+/** The code a request to a Host's backend fails with when another registered
+ * Host has the same address, so its runs couldn't be shown on one Host. */
+export const HOST_BACKEND_SHARED_CODE = "backend_host_shared";
 
 /** Reads `error`'s transport code, which a request made of several calls (a
  * Run) keeps on an error of its own. Undefined for every other failure: the
@@ -243,6 +248,7 @@ export function dureBackendReachFailure(
 	if (UNREACHABLE_CODES.includes(code)) return "unreachable";
 	if (code === REPLACED_CODE) return "replaced";
 	if (code === HOST_BACKEND_MOVED_CODE) return "moved";
+	if (code === HOST_BACKEND_SHARED_CODE) return "shared";
 	return CAPABILITY_MISSING_CODES.includes(code) ? "outdated" : undefined;
 }
 

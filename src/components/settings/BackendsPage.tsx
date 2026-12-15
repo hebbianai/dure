@@ -422,6 +422,28 @@ function BackendRow({
 /** A Host with no backend this app can use: one quiet line with Set up…, or
  * why there is none to set up; a Set up under way or refused says so below
  * it. */
+/** The key of a Host row's state word; none where its line says it all:
+ * while it is set up (the button and the stage say so), and when the
+ * catalog can't be read (no one can tell whether it has a backend). */
+function hostStatus(
+	setup: HostSetup,
+	run: BackendActionRun | undefined,
+): string | null {
+	if (run?.phase === "running") return null;
+	switch (setup.kind) {
+		case "checking":
+			return "settings.backends.status.checking";
+		case "offer":
+			return `settings.backends.status.${setup.note ?? "none"}`;
+		case "blocked":
+			return setup.reason === "unreadable"
+				? null
+				: setup.reason === "shared"
+					? "settings.backends.status.shared"
+					: "settings.backends.status.none";
+	}
+}
+
 function HostRow({
 	host,
 	setup,
@@ -443,7 +465,14 @@ function HostRow({
 				: undefined;
 	const step =
 		(setup.kind === "offer" ? actionLine(run) : null) ??
-		(note ? { text: t(`settings.backends.host.${note}`) } : null);
+		(note
+			? {
+					text: t(`settings.backends.host.${note}`, {
+						twin: setup.kind === "blocked" && setup.reason === "shared" ? setup.twin : "",
+					}),
+				}
+			: null);
+	const status = hostStatus(setup, run);
 	return (
 		<div
 			data-backend-host-row={host.id}
@@ -456,18 +485,7 @@ function HostRow({
 				desc={step ? <StepLine step={step} /> : undefined}
 			>
 				<RowControls
-					// While it is set up, the button and the stage say so.
-					status={
-						run?.phase === "running"
-							? null
-							: t(
-									setup.kind === "checking"
-										? "settings.backends.status.checking"
-										: setup.kind === "offer" && setup.note
-											? `settings.backends.status.${setup.note}`
-											: "settings.backends.status.none",
-								)
-					}
+					status={status && t(status)}
 					warns={false}
 					action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
 					running={run?.phase === "running"}

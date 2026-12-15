@@ -1,6 +1,6 @@
 // What the app's own channel CLI runs for a backend profile. Settings →
-// Backends' Set up first checks the Host (`dure backend install <ID> --host
-// <HOST> --check`), then runs `dure backend install <ID> --host <HOST>`, which
+// Backends' Set up first checks the Host (`dure backend check <ID> --host
+// <HOST>`), then runs `dure backend install <ID> --host <HOST>`, which
 // installs this app's release on that SSH Host and pins a profile linked to
 // it (#1949); Update runs `dure backend update <ID>`, which installs it on the
 // host the profile reaches; Pin again runs `dure backend repin <ID>`, which
@@ -102,7 +102,7 @@ async function changeProfile(
 	}
 }
 
-/** What a check of an SSH Host found (`dure backend install --check`). */
+/** What a check of an SSH Host found (`dure backend check`). */
 export type BackendSetupCheck =
 	| {
 			readonly kind: "checked";

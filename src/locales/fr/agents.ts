@@ -394,6 +394,7 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.replaced": "Un autre backend s'exécute maintenant sur {host}. Épinglez-le à nouveau dans Paramètres → Backends, puis réessayez.",
 	"agents.hostBackend.outdated": "Le backend Dure sur {host} est trop ancien pour démarrer cet agent. Mettez-le à jour dans Paramètres → Backends, puis réessayez.",
 	"agents.hostBackend.moved": "Le backend de {host} a été configuré pour l'adresse qu'il avait avant. Configurez-le de nouveau dans Réglages → Backends.",
+	"agents.hostBackend.shared": "Un autre hôte a l'adresse de {host} : cette application ne pourrait pas afficher les agents de ce backend. Retirez l'un des deux hôtes pour l'utiliser.",
 	"agents.hostBackend.codeModeUnused": "Code Mode n'est pas encore utilisé pour les agents démarrés via le backend de {host}.",
 	"agents.remote.cliNotFound": "{provider} n'est pas installé sur {host}, ou {command} n'est pas dans son PATH.",
 	"agents.add.submit": "Ajouter un agent",

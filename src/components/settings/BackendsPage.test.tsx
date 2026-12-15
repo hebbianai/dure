@@ -421,6 +421,18 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(hostRow("ssh-gpu")?.textContent).toContain(
 			"This computer's backend profiles can't be read now",
 		);
+		expect(hostRow("ssh-gpu")?.textContent).not.toContain("No backend");
+		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
+	});
+
+	it("says where another Host has the backend's address, without a Set up", async () => {
+		const twin = sshHost("ssh-build-2", "Build 2", { host: build.host });
+		await showRead([pinned()], [], [build, twin]);
+		expect(hostRow("ssh-build")?.textContent).toContain(
+			"Build 2 has the same address, so this app can't tell which of the two its agents run on.",
+		);
+		expect(hostRow("ssh-build")?.textContent).toContain("Address shared");
+		expect(hostRow("ssh-build")?.textContent).not.toContain("No backend");
 		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
 	});
 

@@ -6,6 +6,7 @@ import {
 } from "@/lib/cli/backendPresentationTarget";
 import {
 	HOST_BACKEND_MOVED_CODE,
+	HOST_BACKEND_SHARED_CODE,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
@@ -129,11 +130,19 @@ type ProfileHostEvidence = Pick<
 
 /** What runs on a registered SSH Host, as the catalog says: no backend; the
  * profile that is its backend; several profiles pinned before Hosts were
- * recorded, none of them chosen; or the profile pinned for it, which still
- * dials the address the Host had then. */
+ * recorded, none of them chosen; the profile pinned for it, which still
+ * dials the address the Host had then; or a backend at an address another
+ * registered Host has too (`twinHostId`), whose runs this app can't place
+ * on one Host. `pinned` says whether that one was pinned for this Host. */
 export type HostBackend =
 	| { readonly kind: "none" }
 	| { readonly kind: "one" | "moved"; readonly profileId: string }
+	| {
+			readonly kind: "shared";
+			readonly profileId: string;
+			readonly pinned: boolean;
+			readonly twinHostId: string;
+	  }
 	| { readonly kind: "ambiguous"; readonly profileIds: readonly string[] };
 
 /** What runs on SSH Host `hostId`, by `profiles`, the whole catalog. The
@@ -144,11 +153,11 @@ export function hostBackend(
 	hosts: readonly SshHostConfig[],
 ): HostBackend {
 	const pinned = profiles.find((profile) => profile.hostId === hostId);
-	if (pinned)
-		return {
-			kind: pinnedForHost(pinned, hosts) ? "one" : "moved",
-			profileId: pinned.id,
-		};
+	if (pinned && !pinnedForHost(pinned, hosts))
+		return { kind: "moved", profileId: pinned.id };
+	const shared = sharedAddress(hostId, pinned, profiles, hosts);
+	if (shared) return shared;
+	if (pinned) return { kind: "one", profileId: pinned.id };
 	const reaching = profiles.filter(
 		(profile) => sshHostOfProfile(profile, profiles, hosts)?.id === hostId,
 	);
@@ -158,6 +167,62 @@ export function hostBackend(
 		: { kind: "ambiguous", profileIds: reaching.map((profile) => profile.id) };
 }
 
+
+/** The backend at SSH Host `hostId`'s address when another registered Host
+ * has that address too. A run is placed on a Host by the address its
+ * backend dials (`resolveBackendPresentationSshHost`), which then names two
+ * Hosts: an agent started there would run where this app can't show it. The
+ * profile pinned for the Host, else one pinned for none, else one pinned for
+ * the other Host, that dials it. */
+function sharedAddress(
+	hostId: string,
+	pinned: ProfileHostEvidence | undefined,
+	profiles: readonly ProfileHostEvidence[],
+	hosts: readonly SshHostConfig[],
+): HostBackend | undefined {
+	const host = hosts.find((candidate) => candidate.id === hostId);
+	if (!host) return undefined;
+	const dials = (profile: ProfileHostEvidence, candidate: SshHostConfig) =>
+		pinnedForHost({ ...profile, hostId: candidate.id }, [candidate]) !==
+		undefined;
+	const dialling = profiles.filter((candidate) => dials(candidate, host));
+	const profile =
+		pinned ??
+		dialling.find((candidate) => candidate.hostId === undefined) ??
+		dialling[0];
+	if (!profile || placementFailure(profile.target, hosts) !== AMBIGUOUS)
+		return undefined;
+	const twin = hosts.find(
+		(candidate) => candidate.id !== hostId && dials(profile, candidate),
+	);
+	return twin
+		? {
+				kind: "shared",
+				profileId: profile.id,
+				pinned: profile === pinned,
+				twinHostId: twin.id,
+			}
+		: undefined;
+}
+
+const AMBIGUOUS = "client_backend_host_ambiguous";
+
+/** Why runs on `target`'s backend can't be placed on one registered Host,
+ * by the rule run placement uses; undefined when they can. */
+function placementFailure(
+	target: BackendPresentationTarget,
+	hosts: readonly SshHostConfig[],
+): string | undefined {
+	if (target.source !== "ssh") return undefined;
+	try {
+		resolveBackendPresentationSshHost(target, hosts, (code) => {
+			throw Object.assign(new Error(code), { code });
+		});
+		return undefined;
+	} catch (error) {
+		return asRecord(error)?.code as string | undefined;
+	}
+}
 
 /** The registered Host `target` names, when its coordinates agree with the
  * Host's, by the rule every SSH route is checked with. */
@@ -232,6 +297,11 @@ export async function resolveSshHostDureBackendRouteAuthority(
 			throw Object.assign(
 				new Error("the Host's backend profile dials the Host's earlier address"),
 				{ code: HOST_BACKEND_MOVED_CODE },
+			);
+		case "shared":
+			throw Object.assign(
+				new Error("another registered Host has the address of this Host's backend"),
+				{ code: HOST_BACKEND_SHARED_CODE },
 			);
 		default:
 			return undefined;

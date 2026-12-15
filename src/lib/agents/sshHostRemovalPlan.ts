@@ -96,7 +96,9 @@ export function planSshHostRemoval(hostId: string): SshHostRemovalPlan {
 
 /** The profile that is SSH Host `hostId`'s backend, as this computer's
  * catalog says now, or none, also when it can't be read or several reach the
- * Host and none was chosen. `host` stands in for the Host once it is gone. */
+ * Host and none was chosen. Of a backend at an address another Host shares,
+ * only one pinned for this Host. `host` stands in for the Host once it is
+ * gone. */
 async function hostBackendProfileId(
 	hostId: string,
 	host: SshHostConfig | undefined,
@@ -114,7 +116,9 @@ async function hostBackendProfileId(
 	} catch {
 		return undefined;
 	}
-	return backend.kind === "one" || backend.kind === "moved"
+	return backend.kind === "one" ||
+		backend.kind === "moved" ||
+		(backend.kind === "shared" && backend.pinned)
 		? backend.profileId
 		: undefined;
 }
