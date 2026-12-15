@@ -123,7 +123,7 @@ impl AlertOwner {
                     continue;
                 }
                 // With no service at all, sending refuses each phone for good.
-                if !device.registered && push.configured() {
+                if device.alerted().is_none() && push.configured() {
                     later.insert(device.device_id);
                 } else {
                     now.insert(device.device_id);

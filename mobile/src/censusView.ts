@@ -1,6 +1,7 @@
 /** Home chrome stays fixed while the selected top-level group scrolls. */
 
 import type { CensusFailure, CensusRow } from "./census";
+import type { UnreadHubs } from "./hubs";
 import type { HubLayout } from "./ipc";
 import type { HubSessions, UnifiedRow, UnifiedSource } from "./allSessions";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
@@ -56,8 +57,8 @@ export interface CensusModel {
    * about the census, and `census.ts` is where that judgement already lives.
    */
   readonly emptyMessage: string;
-  /** Paired computers that have not listed their sessions yet (`unreadHubs`). */
-  readonly awaiting?: readonly string[];
+  /** The paired computers whose sessions are not listed (`unreadHubs`). */
+  readonly unread?: Pick<UnreadHubs, "awaiting" | "outdated">;
   /**
    * The selected tab. Presentation state, so it lives in the phone's store.
    *
@@ -266,7 +267,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   for (const computer of silentComputers(tabRows)) body.append(renderSilentComputerNotice(computer, "p"));
   // Then, on every tab, the paired computers that have features this version
   // can't show: it is about this phone, not about these rows.
-  const update = renderPhoneUpdateLine(model.hubs, actions);
+  const update = renderPhoneUpdateLine(model.hubs, model.unread?.outdated ?? [], actions);
   if (update) body.append(update);
   // Above the groups and outside them: a wait in another Space, or behind a
   // filter, still waits, so the section reads every row (`needsYou`).
@@ -306,10 +307,19 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     const filtered = Object.values(options.filters).some(values => values.length);
     // A filter hides nothing while no session has been read.
     const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
+    // Sessions on a computer this version can't read may be running. With no
+    // other computer, an agent started there wouldn't show either.
+    const outdated = new Set(model.unread?.outdated.map((hub) => hub.hubId));
+    const unreadable = unread && outdated.size > 0;
+    const startable = !unreadable || model.hubs.some((hub) => !outdated.has(hub.hubId));
     body.append(
-      unread && model.awaiting?.length
-        ? awaitingBody(model, model.awaiting)
-        : emptyBody(model, filtered ? t("spaces.empty.noMatches") : hidden),
+      unread && model.unread?.awaiting.length
+        ? awaitingBody(model, model.unread.awaiting)
+        : emptyBody(
+            model,
+            unreadable ? t("home.phoneUpdate.empty") : filtered ? t("spaces.empty.noMatches") : hidden,
+            startable,
+          ),
     );
   }
   screen.append(body);
@@ -358,6 +368,9 @@ function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => 
  *
  * - a paired computer has not listed its sessions yet → not this screen but
  *   `awaitingBody`: there may be sessions, and the app is still asking;
+ * - a computer lists them in a format this version can't read → that they
+ *   appear once the phone is updated, under the line that says why
+ *   (`phoneUpdate.ts`): there may be sessions;
  * - a computer answered, nothing failed, and it has nothing running → the
  *   mockup's sentence, with that computer's own name;
  * - anything else → the sentence `census.ts` already decided, which knows the
@@ -365,10 +378,12 @@ function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => 
  *   answering. Painting "연결됨" over a census that failed would be the screen
  *   claiming a success it did not have.
  *
- * The second line is unconditional because the FAB it points at is: `app.ts`
- * draws it for every home screen that gets this far.
+ * The second line points at the FAB, which `app.ts` draws for every home
+ * screen that gets this far. It is left out (`startable`) only where every
+ * paired computer lists in a format this version can't read: an agent started
+ * there would not show either.
  */
-function emptyBody(model: CensusModel, note: string | undefined): HTMLElement {
+function emptyBody(model: CensusModel, note: string | undefined, startable: boolean): HTMLElement {
   const block = element("div", "home__empty");
   // The Dure mark, not `loader()`. This screen has finished asking; a spinner
   // here would say it is still fetching the list it just finished fetching.
@@ -392,8 +407,10 @@ function emptyBody(model: CensusModel, note: string | undefined): HTMLElement {
         : t("{hub}에 연결됨.", { hub: connected }),
     ),
   );
-  body.append(element("br"));
-  body.append(element("span", undefined, t("+를 눌러 에이전트를 시작하세요.")));
+  if (startable) {
+    body.append(element("br"));
+    body.append(element("span", undefined, t("+를 눌러 에이전트를 시작하세요.")));
+  }
   block.append(body);
   return block;
 }

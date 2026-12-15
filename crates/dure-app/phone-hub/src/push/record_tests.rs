@@ -1,0 +1,251 @@
+use super::*;
+use crate::push::test_grant::TestPhoneKey;
+use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference};
+
+const HUB: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn subscription(token: &str, preference: PushPreference) -> PushSubscription {
+    PushSubscription {
+        token: token.repeat(32).try_into().unwrap(),
+        environment: ApnsEnvironment::Sandbox,
+        preference,
+        language: PushLanguage::En,
+    }
+}
+
+/// The phone signs a new grant at each sync. One of the same key and no
+/// older epoch keeps alerts going while the service is asked; another key,
+/// or an older epoch, waits for the service's answer.
+#[test]
+fn a_renewed_grant_keeps_the_registration_and_another_key_waits_for_it() {
+    let key = TestPhoneKey::default();
+    let wish = subscription("aa", PushPreference::All);
+    let grant = key.grant(HUB, &wish, 2, 100, 200);
+    let registered = PushApi::V2 {
+        grant: Some(grant.clone()),
+        registered: true,
+    };
+    assert_eq!(registered.handed(Some(grant.clone())), registered);
+    for (renewal, kept) in [
+        (key.grant(HUB, &wish, 2, 150, 250), true),
+        (key.grant(HUB, &wish, 3, 150, 250), true),
+        (key.grant(HUB, &wish, 1, 150, 250), false),
+        (
+            TestPhoneKey::default().grant(HUB, &wish, 2, 150, 250),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            registered.handed(Some(renewal.clone())),
+            PushApi::V2 {
+                grant: Some(renewal),
+                registered: kept
+            }
+        );
+    }
+    // Nothing registered stays nothing registered.
+    let waiting = PushApi::V2 {
+        grant: Some(grant.clone()),
+        registered: false,
+    };
+    let renewed = key.grant(HUB, &wish, 2, 150, 250);
+    assert_eq!(
+        waiting.handed(Some(renewed.clone())),
+        PushApi::V2 {
+            grant: Some(renewed),
+            registered: false
+        }
+    );
+    assert_eq!(
+        registered.handed(None),
+        PushApi::V2 {
+            grant: None,
+            registered: false
+        }
+    );
+    // A V1 phone that hands one over is a V2 phone from then on.
+    assert_eq!(
+        PushApi::V1Fallback.handed(Some(grant.clone())),
+        PushApi::V2 {
+            grant: Some(grant),
+            registered: false
+        }
+    );
+}
+
+#[test]
+fn a_v1_request_keeps_a_grant_only_while_it_names_the_subscription() {
+    let key = TestPhoneKey::default();
+    let all = subscription("aa", PushPreference::All);
+    let grant = key.grant(HUB, &all, 1, 100, 200);
+    let record = PushApi::V2 {
+        grant: Some(grant.clone()),
+        registered: true,
+    };
+    // The language is no part of a grant.
+    let other_language = PushSubscription {
+        language: PushLanguage::Ko,
+        ..all.clone()
+    };
+    assert_eq!(record.kept_for(Some(&other_language)), record);
+    for changed in [
+        subscription("aa", PushPreference::Approvals),
+        subscription("bb", PushPreference::All),
+        PushSubscription {
+            environment: ApnsEnvironment::Production,
+            ..all.clone()
+        },
+    ] {
+        assert_eq!(
+            record.kept_for(Some(&changed)),
+            PushApi::V2 {
+                grant: None,
+                registered: false
+            },
+            "{changed:?}"
+        );
+    }
+    // Off: the phone stays a V2 one, with no grant.
+    assert_eq!(
+        record.kept_for(None),
+        PushApi::V2 {
+            grant: None,
+            registered: false
+        }
+    );
+    assert_eq!(PushApi::V1Fallback.kept_for(None), PushApi::V1Fallback);
+}
+
+#[test]
+fn a_grant_fits_only_this_computer_and_the_subscription_it_names() {
+    let key = TestPhoneKey::default();
+    let wish = subscription("aa", PushPreference::All);
+    let grant = key.grant(HUB, &wish, 1, 100, 200);
+    assert!(fits(&grant, &wish, HUB));
+    let other_hub = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    assert!(!fits(&grant, &wish, other_hub));
+    assert!(!fits(
+        &grant,
+        &subscription("aa", PushPreference::Approvals),
+        HUB
+    ));
+    assert_eq!(expires_at(&grant), Some(200));
+    // A later claims version is the phone's and the service's to agree on.
+    let later = PushGrant::new(
+        key.public_point(),
+        br#"{"version":2}"#.to_vec(),
+        vec![1; 70],
+    )
+    .unwrap();
+    assert!(fits(&later, &wish, other_hub));
+    assert_eq!(expires_at(&later), None);
+    let malformed = PushGrant::new(key.public_point(), b"{}".to_vec(), vec![1; 70]).unwrap();
+    assert!(!fits(&malformed, &wish, HUB));
+}
+
+#[test]
+fn the_record_reads_back_and_one_a_later_build_keeps_sends_nothing() {
+    let key = TestPhoneKey::default();
+    let grant = key.grant(HUB, &subscription("aa", PushPreference::All), 1, 100, 200);
+    for record in [
+        PushApi::V2 {
+            grant: Some(grant),
+            registered: true,
+        },
+        PushApi::V2 {
+            grant: None,
+            registered: false,
+        },
+        PushApi::V1Fallback,
+    ] {
+        let wire = serde_json::to_value(&record).unwrap();
+        assert_eq!(serde_json::from_value::<PushApi>(wire).unwrap(), record);
+    }
+    assert_eq!(
+        serde_json::to_value(PushApi::V1Fallback).unwrap(),
+        serde_json::json!({ "api": "v1_fallback" })
+    );
+    // A record this build cannot read, as a later build may keep, is kept as
+    // it was: neither the device list nor the record is lost.
+    for raw in [
+        serde_json::json!({ "api": "v3", "token": "x" }),
+        serde_json::json!({ "api": "v2", "grant": { "key": "not a key" } }),
+        serde_json::json!("v2"),
+    ] {
+        let read: PushApi = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(read, PushApi::Unknown(raw.clone()));
+        assert_eq!(serde_json::to_value(&read).unwrap(), raw);
+    }
+}
+
+/// A device list written with the record reads in a build from before it,
+/// which sees a phone the service has not taken over v1 and sends it
+/// nothing. One from before it reads here as a phone that never spoke V2.
+#[test]
+fn a_list_with_the_record_reads_in_a_build_from_before_it() {
+    #[derive(serde::Deserialize)]
+    struct Before {
+        push: Option<PushSubscription>,
+        #[serde(default)]
+        registered: bool,
+    }
+    let wish = subscription("aa", PushPreference::All);
+    let device = crate::identity::DeviceToken {
+        push: Some(wish.clone()),
+        push_api: Some(PushApi::V2 {
+            grant: Some(TestPhoneKey::default().grant(HUB, &wish, 1, 1, 2)),
+            registered: true,
+        }),
+        ..crate::identity::mint_token("phone-1".into(), "Phone".into()).unwrap()
+    };
+    let written = serde_json::to_value(&device).unwrap();
+    let before: Before = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!((before.push, before.registered), (Some(wish), false));
+    let mut older = written;
+    older.as_object_mut().unwrap().remove("push_api");
+    let read: crate::identity::DeviceToken = serde_json::from_value(older).unwrap();
+    assert_eq!(read.push_api, None);
+    assert!(read.asked_by_computer());
+}
+
+/// A device in a log shows neither its pairing token nor the grant's
+/// claims: the grant by its key id alone.
+#[test]
+fn a_device_in_a_log_shows_no_token() {
+    let wish = subscription("aa", PushPreference::All);
+    let grant = TestPhoneKey::default().grant(HUB, &wish, 1, 1, 2);
+    let device = crate::identity::DeviceToken {
+        push_api: Some(PushApi::V2 {
+            grant: Some(grant.clone()),
+            registered: true,
+        }),
+        ..crate::identity::mint_token("phone-1".into(), "Phone".into()).unwrap()
+    };
+    let shown = format!("{device:?}");
+    assert!(!shown.contains(&device.token), "{shown}");
+    assert!(shown.contains(grant.key_id().as_str()), "{shown}");
+    let wire = serde_json::to_value(&grant).unwrap();
+    assert!(!shown.contains(wire["claims"].as_str().unwrap()), "{shown}");
+
+    // A record this build cannot read may hold a grant and a token: none of
+    // it reaches a log.
+    let unread = PushApi::Unknown(serde_json::json!({
+        "api": "v3",
+        "grant": wire,
+        "token": "ab".repeat(32),
+    }));
+    let device = crate::identity::DeviceToken {
+        push_api: Some(unread),
+        ..device
+    };
+    let shown = format!("{device:?}");
+    assert!(shown.contains("Unknown(<unread record>)"), "{shown}");
+    for secret in [
+        wire["claims"].as_str().unwrap(),
+        wire["signature"].as_str().unwrap(),
+        wire["key"].as_str().unwrap(),
+        &"ab".repeat(32),
+    ] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+}

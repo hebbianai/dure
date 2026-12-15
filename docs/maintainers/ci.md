@@ -1,0 +1,195 @@
+# How the public checks run
+
+This page describes how the public workflow selects, orders and records its
+checks. What a contributor runs, and what a pull request needs before it merges,
+is in [Checks and review](../../CONTRIBUTING.md#checks-and-review).
+
+## Which jobs a change selects
+
+The workflow pins its action versions in
+[public-repository.yml](../../.github/workflows/public-repository.yml). It runs for
+pushes to `main`, pull requests targeting `main`, entries of `main`'s merge
+queue, and manual dispatches.
+Documentation-only changes run change classification and documentation checks;
+code suites are skipped. Code, dependency and CI changes, uncertain comparisons,
+and manual dispatches run the complete public checks, except that the Hmux job
+runs only when Hmux, a crate it links, the terminal-state protocol or the one CLI
+command its tests run is affected,
+the app core job only when the app core, a crate it links or a file its tests
+read, such as a module of the `dure` CLI, is affected, the desktop job only when `src-tauri` or
+a crate it links or tests against is affected, the relay job only when the
+relay or the shared protocol it routes is affected, and the shared-protocol job
+only when that protocol, the hub client, the team scenarios or a crate they
+build is affected. Shared inputs, CI changes, uncertain comparisons and manual
+dispatches select all five. A change that selects no job on a hosted macOS
+runner, such as a frontend change, waits for none. The existing
+[scope classifier](../../scripts/lib/push-gate-scope.mjs) owns path classification, and
+a test holds it to each Rust job's `Cargo.lock`: when a job starts to link another
+crate of this repository, give that crate's path the job's scope there.
+
+On a pull request, the selected jobs that run on macOS wait for its merge queue
+entry unless it has the label `ci: macos`, as
+[macOS checks on a pull request](#macos-checks-on-a-pull-request) says.
+
+## The required result
+
+The required `Public repository checks` result runs for every pull request, merge
+queue entry, push and manual dispatch. It requires successful classification and documentation
+checks, plus every selected frontend, script, mobile web, dependency advisory,
+Linux lint, shared-protocol, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
+cancelled required job cannot pass this result. A newer update to the same pull
+request cancels its older run, and that cancelled run fails this result. A merge
+queue entry checks its own change on top of `main` and the entries ahead of it,
+and its run finishes unless GitHub replaces or removes the entry. Pushes to `main` share one queue: the running push run always finishes, and a newer
+push replaces the push run waiting behind it, so push runs no longer overlap. A
+rerun of an older push run queues on its own and replaces nothing. Pushes and
+manual dispatches, including dispatches on a tag or another branch, check from
+the newest earlier `main` commit that a successful push or dispatch run of this
+workflow on `main` checked, so they also cover the range of any run that was
+replaced; a failed or cancelled run never moves that starting point. From there
+the starting point moves up through the commits the merge queue checked on top
+of their parent. When that covers every pushed commit, the push run repeats no
+code check; a commit that skipped the queue, and everything above it, is checked
+by the push run. The lookup
+reads the 100 newest successful push, dispatch and merge queue runs each and
+searches the 500 first-parent commits before the run's commit. If the lookup
+fails, the run fails; if it finds no checked commit, the run starts from the
+oldest commit searched and runs the complete checks. Manual dispatches are never
+cancelled. Mobile web, app core and relay
+checks run on Linux, and the shared desktop/mobile protocol and the hub client
+that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
+ARM64, the only host on which the pinned Ghostty build inputs can prepare the
+terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
+Hmux programs the app bundles, CI's desktop checks build only the runtime, which
+some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
+with a program that fails the job if a check runs it. These jobs use hosted runners with read-only repository permissions; they do
+not use publisher credentials or maintainer machines. Platform-native
+desktop/mobile packaging and device acceptance remain separate checks.
+Pull requests that change the Linux packaging path also run the
+[Linux package workflow](../../.github/workflows/linux-desktop.yml): it builds the
+AppImage and Debian packages for x86_64 and arm64 and starts each AppImage under
+a virtual display. It is not part of `Public repository checks`.
+
+## macOS checks on a pull request
+
+A pull request runs no macOS checks unless it has the label `ci: macos`, or the
+repository has the label `ci: macos on every pull request`
+([switch](ci-switches.md#leaving-macos-checks-to-the-merge-queue)). Without
+either, the Hmux and desktop jobs and the macOS part of the shared-protocol job
+run on its merge queue entry, on the commit the queue then puts on `main`, and
+the pull request shows the check `macOS checks run in the merge queue`
+([decision](../../scripts/lib/pull-request-macos-checks.mjs)). When its labels
+can't be read, or the change can't be compared, it runs them. A manual dispatch on a branch,
+`gh workflow run public-repository.yml --ref <branch>`, runs the complete checks
+on that branch.
+
+The label and the dispatch both wait for a free Mac behind the merge queue. In
+these checks the label decides only where the selected macOS checks run; a
+change that selects none still runs none there. It also builds the Windows
+installer on the pull request (below). Every other event runs all the checks it
+selects, and only those runs count as evidence for a commit of `main`.
+Maintainers can [switch this
+off](ci-switches.md) without a merge.
+
+## The Windows installer
+
+The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds
+the installer and starts the packaged app. It is not part of
+`Public repository checks`, and the merge queue does not run it. It
+builds `main` every night, opening an issue when that fails. It builds a pull
+request, except Dependabot's ([below](#dependabot-pull-requests)), only when a
+label on it or on the repository asks for its macOS checks
+([above](#macos-checks-on-a-pull-request)) or its labels can't be read, because
+its inputs take a hosted macOS runner for 17 minutes that the merge queue would
+otherwise wait for. For a change to Windows code, set the label before the push or start it on
+the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
+ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
+all jobs of the pull request's `Windows desktop installer` run.
+
+## Dependency advisories
+
+The `Dependency advisories` check audits the shipped Cargo and npm lockfiles. A
+new advisory against one of their dependencies fails it on every code pull
+request, so on a pull request that changes nothing the failed audits read, its
+summary says that the failure comes from `main`.
+[The same audit](../../.github/workflows/dependency-advisories-of-main.yml) runs on
+`main` every night and opens an issue while it fails.
+
+## The line for hosted macOS runners
+
+Hosted macOS runners are the account's scarcest runners, and main and release
+work gets them first: the Release workflow on `main`, and the public checks on
+`main`, on an entry of its merge queue or on a release tag. Every other run with
+a job on a hosted macOS runner (the macOS supply of the Windows installer and
+of the Linux packages, a dispatch on another branch such as the checks the
+Dependabot jobs start, the release build rehearsal, and a pull request that runs
+its macOS checks itself, such as one with the label `ci: macos`) first waits for its [hosted macOS
+turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
+oldest first. Only the run at the front uses a runner to wait, because the
+number of jobs the account may run at once is limited. It starts its macOS jobs
+when no release still has to get the runners for its builds, when neither `main`
+nor its merge queue has a hosted macOS job waiting for a runner, and when the
+run that had its turn before has its runners. So at most one run's jobs stand in
+front of the merge queue's.
+
+The wait can delay checks but never skips or fails them. It ends when neither
+`main` nor the merge queue has moved for 90 minutes and the run before has
+waited for a runner as long, when GitHub can't be read and the run has waited
+that long in all, or after 5 hours at the front; its step summary says what the
+run waited for. Maintainers can [switch this line
+off](ci-switches.md) without a merge. Rerunning only failed
+jobs does not ask for a new turn, so rerun hosted macOS jobs only while no
+release, `main` or merge queue job waits for such a runner.
+
+## The label for urgent fixes
+
+The label `ci: urgent` is for a fix that a release waits for. **Only a
+maintainer sets it.** Write access is enough to set a label, so this is a
+rule, not a permission: contributors and agents who work on a pull request ask
+for it and don't set it themselves. The public checks of a labelled pull request
+don't wait in the line and only let a release get the runners for its builds
+first. If they already stand in the line, they start again from the beginning.
+The label goes away when the pull request closes. In [a few
+cases](ci-switches.md#the-label-for-urgent-pull-requests), such
+as a fork or a conflict, a maintainer does both by hand.
+
+## Dependabot pull requests
+
+Dependabot pull requests skip the Windows desktop installer when they open or
+update, so a batch of dependency bumps does not crowd those runners during the
+day. Each night the
+[Dependabot Windows installer batch](../../.github/workflows/dependabot-windows-batch.yml)
+starts it once on the branch of every open Dependabot pull request that touches
+its paths and has no build of its head yet, and the result shows on the pull
+request. To get it sooner, run
+`gh workflow run windows-desktop.yml --ref <dependabot-branch>`. Merge a
+Dependabot pull request whose installer run was skipped only after that build
+passes.
+
+## Cancelled and rebuilt runs
+
+Every workflow that pull requests run keeps one run in flight per pull request:
+a newer update cancels the older run. Runs for pushes,
+dispatches, releases and schedules are never cancelled by a newer run. When an
+entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
+the entries behind it with new runs; the
+[merge queue cleanup](../../.github/workflows/merge-queue-cleanup.yml) then cancels the
+old ones, which nothing waits for. It has a [switch](ci-switches.md)
+as well.
+
+## Pushes to `main`
+
+Repository roles `maintain` and `admin` can push directly to `main` and merge
+without the queue or the required CI result. This exception covers the pull-request
+and status-check requirements; force-push, deletion and linear-history rules
+remain in the separate branch-protection ruleset. The existing administrator
+`komojini` retains the previously configured full ruleset bypass.
+
+Every push to `main` starts a run of the same checks. A maintainer's direct push
+gets every check its range selects. For commits the merge queue put there, the
+run confirms that the queue checked each of them on top of a checked commit and
+repeats no code check. These runs do not block the push and nobody needs to
+wait for them; they record exact-commit evidence, which official releases require
+(see the [release guide](releasing.md)). Contributors with lower
+access remain subject to the required checks and the pull-request workflow in
+[Checks and review](../../CONTRIBUTING.md#checks-and-review).
