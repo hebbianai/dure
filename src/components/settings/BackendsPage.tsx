@@ -1,5 +1,6 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 import {
 	BackendMessages,
 	useClientLinkConsents,
@@ -214,7 +215,9 @@ function actionLine(run: BackendActionRun | undefined): RowLine | null {
 			};
 		case "failed":
 			return {
-				text: t(`settings.backends.${run.action}.failed.${run.failure}`),
+				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
+					command: LINGERING_FIX_COMMAND,
+				}),
 				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)
@@ -475,6 +478,9 @@ function HostRow({
 		undefined,
 		useBackendActionStore((state) => state.runs[hostRunKey(host.id)]),
 	);
+	const stopsAtLogout = useBackendActionStore(
+		(state) => state.stopsAtLogout[host.id] === true,
+	);
 	const note =
 		setup.kind === "blocked"
 			? setup.reason
@@ -487,6 +493,13 @@ function HostRow({
 			? {
 					text: t(`settings.backends.host.${note}`, {
 						twin: setup.kind === "blocked" && setup.reason === "shared" ? setup.twin : "",
+					}),
+				}
+			: null) ??
+		(setup.kind === "offer" && stopsAtLogout
+			? {
+					text: t("settings.backends.host.stopsAtLogout", {
+						command: LINGERING_FIX_COMMAND,
 					}),
 				}
 			: null);

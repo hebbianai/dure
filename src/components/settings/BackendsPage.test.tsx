@@ -115,7 +115,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.clearAllMocks();
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
-	useBackendActionStore.setState({ runs: {} });
+	useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} });
 	useStore.setState({ sshHosts: [] });
 });
 
@@ -460,6 +460,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			kind: "checked",
 			neededBytes: 1060481024,
 			freeBytes: 137763823616,
+			stopsAtLogout: false,
 			refusal: null,
 		});
 		let stage: (progress: { stage: "download"; name: string }) => void = () => {};
@@ -499,6 +500,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			kind: "checked",
 			neededBytes: null,
 			freeBytes: null,
+			stopsAtLogout: false,
 			refusal: {
 				code: "backend_install_host_is_mac",
 				message: "dure backend install sets up Linux hosts",
@@ -529,6 +531,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			kind: "checked",
 			neededBytes: 612_368_384,
 			freeBytes: 412_090_368,
+			stopsAtLogout: false,
 			refusal: {
 				code: "backend_install_disk_insufficient",
 				message: "that host does not have room for this release",
@@ -540,6 +543,63 @@ describe("BackendsPage with SSH Hosts", () => {
 		await act(async () => {});
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("says agents on a Host stop at logout, in the confirmation and then on its row", async () => {
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "checked",
+			neededBytes: 1060481024,
+			freeBytes: 137763823616,
+			stopsAtLogout: true,
+			refusal: null,
+		});
+		await showRead([], [], [gpu]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		expect(screen.getByRole("dialog").textContent).toContain(
+			'GPU ends dure\'s processes at logout. Set up first asks it to keep the backend and its agents running; where only an administrator can allow that, run "sudo loginctl enable-linger $USER" there.',
+		);
+		// The install asks the host first, so Set up goes ahead.
+		expect(
+			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
+		).toBe(false);
+
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(hostRow("ssh-gpu")?.textContent).toContain(
+			'Agents on this Host stop at logout. To keep them running, run "sudo loginctl enable-linger $USER" there once.',
+		);
+		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).toBeNull();
+		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("says how to let agents keep running when the host refused to, and keeps Set up again", async () => {
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "checked",
+			neededBytes: 1060481024,
+			freeBytes: 137763823616,
+			stopsAtLogout: true,
+			refusal: null,
+		});
+		vi.mocked(setupDureBackend).mockResolvedValue({
+			kind: "refused",
+			code: "backend_install_lingering_refused",
+			message: "that host ends this user's processes at logout",
+		});
+		await showRead([], [], [gpu]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		fireEvent.click(screen.getByRole("button", { name: "Set up" }));
+		await act(async () => {});
+		const refused = hostRow("ssh-gpu");
+		expect(refused?.textContent).toContain(
+			'This host ends the account\'s processes at logout, and only an administrator can let them keep running. Run "sudo loginctl enable-linger $USER" there once, then try again.',
+		);
+		// The refusal says it all: the row's own line about logout gives way.
+		expect(refused?.textContent).not.toContain("Agents on this Host stop at logout");
+		expect(refused?.querySelector(".text-destructive")).not.toBeNull();
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
 	});
 
@@ -583,6 +643,7 @@ describe("BackendsPage with SSH Hosts", () => {
 				kind: "checked",
 				neededBytes: 612_368_384,
 				freeBytes: 137_763_823_616,
+				stopsAtLogout: false,
 				refusal: null,
 			});
 		const onClose = vi.fn();

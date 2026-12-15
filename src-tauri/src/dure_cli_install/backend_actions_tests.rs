@@ -125,8 +125,19 @@ fn a_check_says_the_room_the_install_needs_or_why_the_host_cant_take_it() {
         Ok(BackendSetupCheck {
             needed_bytes: Some(1_060_481_024),
             free_bytes: Some(137_763_823_616),
+            stops_at_logout: false,
             refusal: None,
         })
+    );
+    // A host that ends the user's processes at logout says so; a CLI from
+    // before #1948 says nothing, as above.
+    let ends_at_logout = ready.replace(
+        r#""refusal":null"#,
+        r#""stopsAtLogout":true,"refusal":null"#,
+    );
+    assert_eq!(
+        check_of(&ends_at_logout, 0).map(|check| check.stops_at_logout),
+        Ok(true)
     );
     // A host that can't take the release is a check that ran: exit 1.
     let mac = r#"{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.check","hostId":"ssh-vm","release":{"version":"0.2.131"},"space":null,"refusal":{"code":"backend_install_host_is_mac","message":"dure backend install sets up Linux hosts"}}"#;
@@ -135,6 +146,7 @@ fn a_check_says_the_room_the_install_needs_or_why_the_host_cant_take_it() {
         Ok(BackendSetupCheck {
             needed_bytes: None,
             free_bytes: None,
+            stops_at_logout: false,
             refusal: Some(refusal(
                 "backend_install_host_is_mac",
                 "dure backend install sets up Linux hosts"
