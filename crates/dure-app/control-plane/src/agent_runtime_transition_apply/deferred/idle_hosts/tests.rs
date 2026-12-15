@@ -14,6 +14,18 @@ async fn pass(hosts: &FakeHosts, reader: &mut UnreadHostReader) {
         .unwrap();
 }
 
+/// What Hmux answers for the session of FakeHosts' Agent `name` with
+/// `liveness`, as `hmux session probe-batch` reports a session it found no
+/// live Host for (`dead`) or could not probe in time (`unknown`).
+fn verdict(name: &str, liveness: &str) -> serde_json::Value {
+    serde_json::json!({
+        "sessionId": format!("{name}-session"),
+        "workspaceId": format!("{name}-workspace"),
+        "liveness": liveness,
+        "status": if liveness == "dead" { "not_found" } else { "unprobed" },
+    })
+}
+
 async fn authority(hosts: &FakeHosts, agent_id: &AgentIdV1) -> AgentCheckpointBindingAuthorityV1 {
     hosts
         .state
@@ -25,12 +37,13 @@ async fn authority(hosts: &FakeHosts, agent_id: &AgentIdV1) -> AgentCheckpointBi
 }
 
 #[tokio::test]
-async fn a_complete_pass_tells_which_hosts_did_not_answer_healthy() {
+async fn a_complete_pass_tells_which_hosts_hmux_found_dead() {
     let mut hosts = FakeHosts::new().await;
     // Every open native Agent, not only recovery's candidates.
     let answering = hosts.add("a", RECOVERING).await;
     let silent = hosts.add("b", OTHER).await;
     hosts.show("a", resting(1));
+    hosts.answer("b", verdict("b", "dead"));
     let unread = Arc::new(UnreadHosts::default());
     let mut reader = unread.reader();
     unread.read_while(true);
@@ -52,8 +65,9 @@ async fn a_complete_pass_tells_which_hosts_did_not_answer_healthy() {
 
 #[tokio::test]
 async fn without_an_idle_policy_the_reader_reads_nothing_and_vouches_for_nothing() {
-    let hosts = FakeHosts::new().await;
+    let mut hosts = FakeHosts::new().await;
     let silent = hosts.add("b", OTHER).await;
+    hosts.answer("b", verdict("b", "dead"));
     let unread = Arc::new(UnreadHosts::default());
     let mut reader = unread.reader();
     assert!(!reader.widens(&hosts.state));
@@ -70,14 +84,21 @@ async fn without_an_idle_policy_the_reader_reads_nothing_and_vouches_for_nothing
 }
 
 #[tokio::test]
-async fn an_incomplete_pass_vouches_for_nothing_new() {
-    let hosts = FakeHosts::new().await;
+async fn a_host_hmux_could_not_tell_about_is_not_found_dead() {
+    let mut hosts = FakeHosts::new().await;
     let silent = hosts.add("b", OTHER).await;
     let unread = Arc::new(UnreadHosts::default());
     let mut reader = unread.reader();
     unread.read_while(true);
-    // A pass that fails, here on a receipt it cannot read, proves no Host
-    // unread.
+    // Hmux could not probe it in time.
+    hosts.answer("b", verdict("b", "unknown"));
+    pass(&hosts, &mut reader).await;
+    assert!(!unread.unread(&silent, &authority(&hosts, &silent).await));
+    // The whole batch failed: the pass reads nothing, and proves nothing.
+    hosts.print(None);
+    pass(&hosts, &mut reader).await;
+    assert!(!unread.unread(&silent, &authority(&hosts, &silent).await));
+    // A pass that fails on a receipt it cannot read proves nothing either.
     hosts.print(Some("{}"));
     assert!(
         HostPass::default()
@@ -90,8 +111,9 @@ async fn an_incomplete_pass_vouches_for_nothing_new() {
 
 #[tokio::test]
 async fn a_complete_pass_vouches_for_three_of_its_intervals() {
-    let hosts = FakeHosts::new().await;
+    let mut hosts = FakeHosts::new().await;
     let silent = hosts.add("b", OTHER).await;
+    hosts.answer("b", verdict("b", "dead"));
     let authority = authority(&hosts, &silent).await;
     let unread = Arc::new(UnreadHosts::default());
     let mut reader = unread.reader();

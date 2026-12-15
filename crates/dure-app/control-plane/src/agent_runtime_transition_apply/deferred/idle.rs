@@ -88,7 +88,7 @@ pub(crate) struct IdleRuntime {
     // A disable receipt waits for admitted work; observation never waits for a stop.
     admission: Mutex<()>,
     status: Mutex<IdleStatus>,
-    /// What the Host pass could not read, through the scan's reader of it.
+    /// What the Host pass found dead, through the scan's reader of it.
     hosts: Arc<UnreadHosts>,
 }
 
@@ -474,7 +474,7 @@ type Captured = (IdleSource, HibernateBodyV1, Option<Duration>);
 
 /// The Agents whose exact Host generation the scan found gone, missing or
 /// exited with no successor to publish, and why it could not observe them
-/// then. While the Host pass still cannot read that generation
+/// then. While the Host pass still finds that generation dead
 /// ([`UnreadHosts`]), the scan answers the Agent from this finding instead of
 /// asking Hmux again, and only tries to publish a successor. In memory only:
 /// a restarted backend inspects each once.
@@ -520,7 +520,7 @@ impl GoneSources {
 }
 
 /// Captures the Agent's idle source. With `gone`, a source the scan already
-/// found gone, and that the Host pass still cannot read, is not inspected
+/// found gone, and that the Host pass still finds dead, is not inspected
 /// again: it fails with the reason it failed with then, unless a successor
 /// can be published now.
 async fn capture(
@@ -811,7 +811,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_gone_source_is_not_inspected_again_while_the_host_pass_cannot_read_it() {
+    async fn a_gone_source_is_not_inspected_again_while_the_host_pass_finds_it_dead() {
         let mut hosts = crate::host_pass::tests::FakeHosts::new().await;
         let agent = hosts.add("a", crate::host_pass::tests::OTHER).await;
         hosts.state.runtime_idle.hosts.read_while(true);
@@ -822,10 +822,15 @@ mod tests {
             .unwrap_err();
         assert!(gone.0.contains_key(&agent), "{found}");
 
-        // The pass finds its Host unreadable. Hmux would answer a show
-        // otherwise now, but the scan doesn't ask it.
-        let no_host = r#"{"results":[]}"#;
-        host_pass_reads(&hosts, no_host).await;
+        // The pass finds its Host dead. Hmux would answer a show otherwise
+        // now, but the scan doesn't ask it.
+        let dead = serde_json::json!({ "results": [{
+            "sessionId": "a-session",
+            "workspaceId": "a-workspace",
+            "liveness": "dead",
+            "status": "not_found",
+        }] });
+        host_pass_reads(&hosts, &dead.to_string()).await;
         let inspected = capture(&hosts.state, &agent, None).await.unwrap_err();
         assert_ne!(inspected, found);
         assert_eq!(

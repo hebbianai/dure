@@ -1,13 +1,13 @@
-//! Which native Agents' Hosts the Host pass could not read, for the idle
-//! scan.
+//! Which native Agents' Hosts the Host pass found dead, for the idle scan.
 //!
 //! While an idle policy is set, the idle scan's reader of the Host pass
 //! ([`crate::host_pass`]) asks for every open native terminal Agent. A
-//! complete pass then tells which exact Host generations did not answer
-//! healthy. The scan inspects such a generation exactly once. After that it
+//! complete pass then tells which exact Host generations Hmux reported dead.
+//! A Host Hmux could not probe in time, or a batch that failed, proves
+//! nothing. The scan inspects a dead generation exactly once. After that it
 //! answers the Agent from that inspection for as long as each pass, every
-//! 15 s, still finds it unreadable. A Host that answers again is inspected at
-//! the next page turn.
+//! 15 s, still finds it dead. A Host that answers again, or that Hmux can't
+//! tell about, is inspected at the next page turn.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,8 +31,8 @@ pub(crate) struct UnreadHosts {
     last: Mutex<Option<Unread>>,
 }
 
-/// The exact Host generations of one complete pass that did not answer
-/// healthy, and when the pass ended.
+/// The exact Host generations Hmux reported dead in one complete pass, and
+/// when the pass ended.
 struct Unread {
     hosts: BTreeMap<AgentIdV1, AgentCheckpointBindingAuthorityV1>,
     at: Instant,
@@ -53,8 +53,7 @@ impl UnreadHosts {
         }
     }
 
-    /// Whether a recent complete pass found this exact Host generation
-    /// unreadable.
+    /// Whether a recent complete pass found this exact Host generation dead.
     pub(crate) fn unread(
         &self,
         agent_id: &AgentIdV1,
@@ -69,7 +68,7 @@ impl UnreadHosts {
         UnreadHostReader {
             hosts: Arc::clone(self),
             listed: BTreeMap::new(),
-            read: BTreeSet::new(),
+            gone: BTreeSet::new(),
         }
     }
 
@@ -83,8 +82,8 @@ pub(crate) struct UnreadHostReader {
     hosts: Arc<UnreadHosts>,
     /// The Agents this pass probes for the scan, by the generation probed.
     listed: BTreeMap<AgentIdV1, AgentCheckpointBindingAuthorityV1>,
-    /// The Agents this pass read healthy.
-    read: BTreeSet<AgentIdV1>,
+    /// The Agents whose Host this pass found dead.
+    gone: BTreeSet<AgentIdV1>,
 }
 
 impl HostReader for UnreadHostReader {
@@ -107,15 +106,18 @@ impl HostReader for UnreadHostReader {
         true
     }
 
-    fn read(&mut self, _: &ServiceState, reading: &HostReading) {
-        self.read.insert(reading.agent_id.clone());
+    /// A Host that answers is no news: only a dead one is kept.
+    fn read(&mut self, _: &ServiceState, _: &HostReading) {}
+
+    fn gone(&mut self, _: &ServiceState, agent_id: &AgentIdV1) {
+        self.gone.insert(agent_id.clone());
     }
 
     fn finish(&mut self, complete: bool) {
         let mut listed = std::mem::take(&mut self.listed);
-        let read = std::mem::take(&mut self.read);
+        let gone = std::mem::take(&mut self.gone);
         if complete && self.hosts.reads() {
-            listed.retain(|agent_id, _| !read.contains(agent_id));
+            listed.retain(|agent_id, _| gone.contains(agent_id));
             *self.hosts.last() = Some(Unread {
                 hosts: listed,
                 at: Instant::now(),

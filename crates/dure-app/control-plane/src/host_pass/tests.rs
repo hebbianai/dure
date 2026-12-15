@@ -211,6 +211,26 @@ impl FakeHosts {
         );
     }
 
+    /// Binds `name` to the session of `other`, as a legacy duplicate is.
+    pub(crate) async fn share_session(&self, name: &str, other: &str) {
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE agent_checkpoint_binding_authorities SET session_id = ?2, \
+             runtime_workspace_id = ?3 WHERE agent_id = ?1",
+        )
+        .bind(name)
+        .bind(format!("{other}-session"))
+        .bind(format!("{other}-workspace"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+
     async fn set_runner_principal(&self, name: &str, principal: &str) {
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
@@ -315,6 +335,8 @@ struct Recorder {
     ended: Option<tokio::sync::mpsc::UnboundedSender<(bool, Vec<String>)>>,
     /// The Agents the pass skipped for an unreadable authority.
     unread: Vec<String>,
+    /// The Agents whose Host Hmux reported dead.
+    gone: Vec<String>,
 }
 
 impl Recorder {
@@ -346,6 +368,10 @@ impl HostReader for Recorder {
 
     fn unread(&mut self, _: &ServiceState, agent: &NativeTerminalAgentV1) {
         self.unread.push(agent.agent_id.as_str().into());
+    }
+
+    fn gone(&mut self, _: &ServiceState, agent_id: &AgentIdV1) {
+        self.gone.push(agent_id.as_str().into());
     }
 
     fn read(&mut self, _: &ServiceState, reading: &HostReading) {
@@ -468,6 +494,55 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
     );
     assert_eq!(recorder.last(), (false, Vec::new()));
     assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
+}
+
+/// Only Hmux's own verdict that a session has no live Host tells a reader
+/// a Host is gone; a Host it could not probe in time is no news.
+#[tokio::test]
+async fn the_pass_tells_a_reader_which_hosts_hmux_found_dead() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b", "c"] {
+        hosts.add(name, OTHER).await;
+    }
+    hosts.show("a", resting(1));
+    for (name, liveness, status) in [("b", "dead", "not_found"), ("c", "unknown", "unprobed")] {
+        hosts.answer(
+            name,
+            json!({
+                "sessionId": format!("{name}-session"),
+                "workspaceId": format!("{name}-workspace"),
+                "liveness": liveness,
+                "status": status,
+            }),
+        );
+    }
+    let mut recorder = Recorder::widening();
+    HostPass::default()
+        .read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+    assert_eq!(recorder.gone, names(&["b"]));
+}
+
+/// Hmux refuses a batch that names a session twice, so Agents bound to one
+/// session, such as legacy duplicates, share one target.
+#[tokio::test]
+async fn agents_bound_to_one_session_are_probed_as_one_target() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b"] {
+        hosts.add(name, OTHER).await;
+    }
+    hosts.share_session("b", "a").await;
+    hosts.show("a", resting(1));
+    let mut recorder = Recorder::widening();
+    HostPass::default()
+        .read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    // The Host answers for its own generation only.
+    assert_eq!(recorder.last(), (true, names(&["a"])));
 }
 
 /// More Agents than one batch takes: the store lists them in pages, and the
