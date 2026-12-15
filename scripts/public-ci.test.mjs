@@ -1713,14 +1713,14 @@ describe("public CI change planning", () => {
   });
 
   it.each([
-    // The sampler's workspace, the executable vector its tests read and the
-    // bounded process crate it links.
+    // The sampler's workspace and the executable vector its tests read.
     ["crates/hebbian-process-sampler/src/client.rs", true],
     ["crates/hebbian-process-sampler/Cargo.lock", true],
     ["crates/hebbian-process-sampler/agent-provider/src/lib.rs", true],
     // The one sampler path that no build of the desktop app reads.
     ["crates/hebbian-process-sampler/testdata/agent-executables-v1.json", true],
-    ["crates/hebbian-bounded-process/src/lib.rs", true],
+    // A crate it links no more.
+    ["crates/hebbian-bounded-process/src/lib.rs", false],
     // The shared inputs that select every job.
     ["rust-toolchain.toml", true],
     [".cargo/config.toml", true],
@@ -2196,7 +2196,8 @@ describe("Rust job inputs", () => {
     expect(crates.runAppChecks).toContain("hmux/crates/hmux-local-platform");
     expect(crates.runDesktopChecks).toContain("crates/dure-hub-client");
     expect(crates.runRelayChecks).toContain("crates/dure-hub-protocol");
-    expect(crates.runSamplerChecks).toContain("crates/hebbian-bounded-process");
+    expect(crates.runSamplerChecks).toContain("crates/hebbian-process-sampler/agent-provider");
+    expect(crates.runSamplerChecks).not.toContain("crates/hebbian-bounded-process");
     // The desktop job's macOS step builds the sampler's workspace with its tests.
     expect(rustJobs.find(({ key }) => key === "runDesktopChecks").manifests).toContain(
       "crates/hebbian-process-sampler/Cargo.toml",

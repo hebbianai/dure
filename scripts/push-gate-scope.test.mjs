@@ -153,7 +153,6 @@ describe("push-gate-scope", () => {
       "desktop",
       "hmux-core",
       "process",
-      "sampler",
     ]);
     // The control plane links the sampler.
     expect(classifyChangedPaths(["crates/hebbian-process-sampler/src/lib.rs"])).toEqual([
