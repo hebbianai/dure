@@ -1933,8 +1933,8 @@ The Run receipt executionProfile identifies the credential reference and generat
 ${RUN_LAUNCH_SELECTION_HELP}
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
-interactionProfile, parent, parentAgent, sendDelivery, startupGate (login or workspace_trust when the provider is
-stopped at sign-in or at its folder-trust prompt) and error (stage, code and detail of the
+interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust or code_mode: the provider is
+stopped at sign-in, its folder-trust prompt or its one-time Code Mode question) and error (stage, code and detail of the
 failure when the Run stopped short); a value the receipt cannot vouch for is null. The full receipt,
 presentation and registration follow unchanged. source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.

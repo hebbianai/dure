@@ -1,7 +1,10 @@
 /** Reads a failed turn's provider cause from the rows the backend records
  * with that turn's failure; turnFailureReason words it. */
 
-import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import type {
+	AgentTimelineItemBodyV1,
+	AgentTimelineRowV1,
+} from "@/lib/agents/chat/agentConversationTypes";
 import type {
 	AgentTimelineFailureV1,
 	TurnFailureCause,
@@ -9,21 +12,30 @@ import type {
 } from "@/lib/agents/chat/turnFailureReason";
 
 /** dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1 */
-const CAUSE_EVIDENCE_KIND = "turn_failure_cause";
+export const TURN_FAILURE_CAUSE_EVIDENCE_KIND = "turn_failure_cause";
 /** dure_app::AGENT_PROVIDER_ERROR_CODE_V1 */
 const PROVIDER_ERROR_CODE = "provider_assistant_error";
+
+/** What a failed turn's cause is read from in a timeline row: the prompt the
+ * row belongs to and its body. The phone's chat reads its rows as these. */
+export interface TurnFailureCauseRow {
+	readonly item: {
+		readonly clientMessageId: string | null;
+		readonly body: AgentTimelineItemBodyV1;
+	};
+}
 
 /** Whether `row` is part of the cause of the failed turn that sent
  * `clientMessageId`, shown with that failure rather than as a row of its own. */
 export function isTurnFailureCauseRow(
-	row: AgentTimelineRowV1,
+	row: TurnFailureCauseRow,
 	clientMessageId: string | null,
 ): boolean {
 	const body = row.item.body;
 	return (
 		clientMessageId !== null &&
 		row.item.clientMessageId === clientMessageId &&
-		((body.type === "provider_evidence" && body.kind === CAUSE_EVIDENCE_KIND) ||
+		((body.type === "provider_evidence" && body.kind === TURN_FAILURE_CAUSE_EVIDENCE_KIND) ||
 			(body.type === "error" && body.code === PROVIDER_ERROR_CODE))
 	);
 }
@@ -31,7 +43,7 @@ export function isTurnFailureCauseRow(
 /** The provider's cause of the failed turn that sent `clientMessageId`, from
  * the cause rows the backend records before that turn's failure. */
 export function turnFailureCause(
-	rows: readonly AgentTimelineRowV1[],
+	rows: readonly TurnFailureCauseRow[],
 	clientMessageId: string | null,
 ): TurnFailureCause | undefined {
 	let cause: TurnFailureCause | undefined;

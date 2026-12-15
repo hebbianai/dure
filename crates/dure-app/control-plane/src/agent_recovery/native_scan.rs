@@ -10,6 +10,14 @@
 //! readings also watch the runtimes a switch started that the owner waits on,
 //! such as at a question only a person can answer, and wake the owner when
 //! one changes. Agents the pass lists for other readers are not its own.
+//!
+//! An Agent of a provider that reports its quotas per group of models (agy,
+//! #1925) is read whatever its provider's policy, and a turn its Host saw
+//! end on an error with no reason is an episode too: the owner decides from
+//! the account's usage reading whether it was the group's limit. While a
+//! newer reading may decide such an episode again, a pass wakes the owner
+//! again once the app wrote its readings since, and the owner compares the
+//! account's reading with the one it decided on.
 
 use std::collections::BTreeSet;
 
@@ -17,30 +25,35 @@ use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1};
 use dure_app_sqlite::NativeTerminalAgentV1;
 use tokio::sync::mpsc;
 
+use super::limit_episodes::{Episode, LimitEpisodes};
 use crate::ServiceState;
 use crate::hmux_session_inspection::AgentRuntimeState;
 use crate::host_pass::{HostReader, HostReading};
 
-/// One Host failure episode already sent to the owner by this process.
-type Episode = (AgentIdV1, String, String);
-
 /// Recovery's reader of the Host pass.
 pub(crate) struct NativeFailures {
     wake: mpsc::UnboundedSender<AgentIdV1>,
+    /// The Host failure episodes already sent to the owner by this process.
     sent: BTreeSet<Episode>,
     /// The open episodes this pass read.
     failing: BTreeSet<Episode>,
     /// The Agents of this pass whose switched runtime the owner waits on.
     watched: BTreeSet<AgentIdV1>,
+    /// The Agents of this pass whose provider reports its quotas per group
+    /// of models.
+    quota_groups: BTreeSet<AgentIdV1>,
+    limits: LimitEpisodes,
 }
 
 impl NativeFailures {
-    pub(crate) fn new(wake: mpsc::UnboundedSender<AgentIdV1>) -> Self {
+    pub(crate) fn new(wake: mpsc::UnboundedSender<AgentIdV1>, limits: LimitEpisodes) -> Self {
         Self {
             wake,
             sent: BTreeSet::new(),
             failing: BTreeSet::new(),
             watched: BTreeSet::new(),
+            quota_groups: BTreeSet::new(),
+            limits,
         }
     }
 }
@@ -52,8 +65,11 @@ impl HostReader for NativeFailures {
         agent: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
-        if !agent.recovery_candidate {
+        if !agent.recovery_candidate && !agent.reads_quota_groups {
             return false;
+        }
+        if agent.reads_quota_groups {
+            self.quota_groups.insert(agent.agent_id.clone());
         }
         // An unfinished attempt is the owner's until it settles, and is only
         // probed while the owner waits for its Host to change.
@@ -81,7 +97,19 @@ impl HostReader for NativeFailures {
             }
             return;
         }
-        let Some(attention_id) = recoverable_failure(&reading.runtime) else {
+        let untyped = if self.quota_groups.contains(&reading.agent_id) {
+            let untyped = reading.runtime.settled_untyped_error();
+            self.limits.saw(
+                &reading.agent_id,
+                untyped.map(|attention_id| (reading.terminal_epoch(), attention_id)),
+            );
+            untyped
+        } else {
+            None
+        };
+        let Some(attention_id) =
+            recoverable_failure(&reading.runtime).or_else(|| untyped.map(str::to_owned))
+        else {
             return;
         };
         let episode = (
@@ -89,7 +117,7 @@ impl HostReader for NativeFailures {
             reading.terminal_epoch().to_owned(),
             attention_id,
         );
-        if !self.sent.contains(&episode) {
+        if !self.sent.contains(&episode) || self.limits.awaits_reading(&episode) {
             let _ = self.wake.send(episode.0.clone());
         }
         self.failing.insert(episode);
@@ -98,9 +126,13 @@ impl HostReader for NativeFailures {
     fn finish(&mut self, complete: bool) {
         let failing = std::mem::take(&mut self.failing);
         self.watched.clear();
-        // Each episode is sent at most once per process; one that ended is
-        // forgotten, so the set only holds failures that are still open.
+        self.quota_groups.clear();
+        // Each episode is sent at most once per process, unless a newer
+        // usage reading may decide it again; one that ended is forgotten, so
+        // the set only holds failures that are still open, and so do the
+        // decisions.
         if complete {
+            self.limits.retain_open(&failing);
             self.sent = failing;
         }
     }
@@ -115,7 +147,7 @@ pub(crate) async fn scan(
 ) -> Result<(), &'static str> {
     let mut failures = NativeFailures {
         sent: std::mem::take(sent),
-        ..NativeFailures::new(wake.clone())
+        ..NativeFailures::new(wake.clone(), state.native_limits.clone())
     };
     let outcome = crate::host_pass::HostPass::default()
         .read(state, &mut [&mut failures as &mut dyn HostReader])
@@ -191,6 +223,94 @@ mod tests {
         assert_eq!(
             failure(serde_json::json!({ "lifecycle": "sleeping" })),
             None
+        );
+    }
+
+    #[test]
+    fn an_error_with_no_reason_is_an_episode_of_its_own() {
+        let untyped = |state: serde_json::Value| {
+            serde_json::from_value::<AgentRuntimeState>(state)
+                .unwrap()
+                .settled_untyped_error()
+                .map(str::to_owned)
+        };
+        // agy names no reason; one this backend does not know reads the same.
+        for detail in [None, Some(("turn_failure", "a_future_reason"))] {
+            assert_eq!(
+                untyped(runtime_state("error", detail)).as_deref(),
+                Some("attention-3")
+            );
+        }
+        // A typed reason is the Host's own, recoverable or not.
+        for reason in ["usage_limit", "provider_error"] {
+            assert_eq!(
+                untyped(runtime_state("error", Some(("turn_failure", reason)))),
+                None
+            );
+        }
+        let mut busy = runtime_state("error", None);
+        busy["background_work"] = true.into();
+        assert_eq!(untyped(busy), None);
+        assert_eq!(untyped(runtime_state("input_required", None)), None);
+    }
+
+    /// Only a provider that reports its quotas per group of models has an
+    /// error with no reason read, whatever its policy.
+    #[tokio::test]
+    async fn an_error_with_no_reason_wakes_the_owner_only_for_quota_groups() {
+        let mut hosts = FakeHosts::new().await;
+        hosts.add("a", RECOVERING).await;
+        hosts.add("g", "antigravity").await;
+        let mut error = resting(3);
+        error["attention"] = "error".into();
+        error["attention_id"] = "attention-3".into();
+        for name in ["a", "g"] {
+            hosts.show(name, error.clone());
+        }
+        let mut sent = BTreeSet::new();
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["g"]);
+        assert_eq!(hosts.probes(), [["a", "g"]]);
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
+        // While a newer reading may decide it, and whether the app wrote
+        // one since cannot be told, each pass asks the owner again.
+        let g = AgentIdV1::new("g").unwrap();
+        let limits = hosts.state.native_limits.clone();
+        limits.decide(
+            &g,
+            "g-terminal",
+            "attention-3",
+            super::super::limit_episodes::LimitDecisionV1::Undecided { read_at_ms: None },
+            None,
+        );
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["g"]);
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["g"]);
+        // Its next episode drops that decision.
+        error["attention_id"] = "attention-4".into();
+        hosts.show("g", error);
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["g"]);
+        assert!(!limits.unchanged(&g, None, None));
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
+    }
+
+    /// An Agent listed only because its provider reports quota groups costs
+    /// only its own reading when its authority cannot be read; a policy's
+    /// candidate still fails the pass, as before.
+    #[tokio::test]
+    async fn an_unreadable_quota_group_agent_without_a_policy_skips_only_itself() {
+        let mut hosts = FakeHosts::new().await;
+        hosts.add("a", RECOVERING).await;
+        hosts.add("g", "antigravity").await;
+        hosts.show("a", usage_limit("attention-3"));
+        hosts.corrupt_authority("g").await;
+        let mut sent = BTreeSet::new();
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+        assert_eq!(hosts.probes(), [["a"]]);
+        hosts.mend_authority("g").await;
+        hosts.corrupt_authority("a").await;
+        let (wake, _woken) = mpsc::unbounded_channel();
+        assert_eq!(
+            scan(&hosts.state, &wake, &mut sent).await,
+            Err("host_pass_store_failed")
         );
     }
 
@@ -332,7 +452,7 @@ mod tests {
         let attempt_id = unfinished_attempt(&hosts, &agent_id).await;
         watch(&hosts, &agent_id, 3);
         let (wake, mut woken) = mpsc::unbounded_channel();
-        let mut failures = NativeFailures::new(wake);
+        let mut failures = NativeFailures::new(wake, hosts.state.native_limits.clone());
         assert_eq!(read_with(&hosts, &mut failures, &mut woken).await, NOBODY);
 
         hosts

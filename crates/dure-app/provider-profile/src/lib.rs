@@ -56,6 +56,48 @@ pub fn workspace_trusted(
         .find(|record| record.provider == provider)
         .map(|record| (record.read)(&root.join(record.path), workspace))
 }
+
+/// Where a provider records a person's answer to the one-time prompt it shows
+/// before it turns on a launch feature, relative to its profile folder or
+/// home, and how to read that record.
+struct LaunchFeatureConsentRecord {
+    provider: &'static str,
+    feature: &'static str,
+    path: &'static str,
+    read: fn(&Path) -> Result<bool, String>,
+}
+
+/// Claude Code asks once per account before it turns on Code Mode, and keeps
+/// the answer in its global config beside project trust.
+const LAUNCH_FEATURE_CONSENT_RECORDS: &[LaunchFeatureConsentRecord] =
+    &[LaunchFeatureConsentRecord {
+        provider: "claude",
+        feature: "experimental_code_mode",
+        path: ".claude.json",
+        read: claude_shared_state::code_mode_consented,
+    }];
+
+/// Whether `provider` asks a person before it turns on launch `feature`, in a
+/// record Dure reads.
+pub fn asks_launch_feature_consent(provider: &str, feature: &str) -> bool {
+    LAUNCH_FEATURE_CONSENT_RECORDS
+        .iter()
+        .any(|record| record.provider == provider && record.feature == feature)
+}
+
+/// Whether a person already said yes to `provider`'s one-time prompt for
+/// launch `feature` in its profile folder or home `root`, or `None` when it
+/// asks no such question Dure reads. This never answers the prompt.
+pub fn launch_feature_consented(
+    provider: &str,
+    feature: &str,
+    root: &Path,
+) -> Option<Result<bool, String>> {
+    LAUNCH_FEATURE_CONSENT_RECORDS
+        .iter()
+        .find(|record| record.provider == provider && record.feature == feature)
+        .map(|record| (record.read)(&root.join(record.path)))
+}
 #[cfg(test)]
 mod codex_config_tests;
 mod overlay_topology;

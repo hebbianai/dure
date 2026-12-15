@@ -11,13 +11,11 @@
 //! The key is made only while no sealed file exists. Once one does, a key
 //! the sealer cannot find is an error, never a reason to make another: a new
 //! key would leave every file unopenable, and a keystore that only failed to
-//! answer would lose them all. For the same reason a sealer that fails beside
-//! sealed files is refused, never "not available", which would leave the
-//! run to plain files beside them ([`super::platform`]), and a credential it
-//! cannot keep then is an error for the caller, never a plain file
-//! ([`CredentialStore::may_keep_in_files`]). Listing and removing
-//! need no key, so a sweep, an unpairing or a clear still removes the files
-//! of a lost key, and once none is left the next write makes a new one.
+//! answer would lose them all. A credential this store cannot keep is an
+//! error for the caller, never a plain file ([`super::store_credential`]).
+//! Listing and removing need no key, so a sweep, an unpairing or a clear
+//! still removes the files of a lost key, or of a keystore that cannot be
+//! reached, and once none is left the next write makes a new key.
 
 use super::{CredentialError, CredentialKind, CredentialStore};
 use std::fs;
@@ -103,12 +101,7 @@ impl<S: Sealer> SealedFiles<S> {
 
     /// The key, made only while nothing is sealed under one.
     fn prepare(&self) -> Result<(), CredentialError> {
-        let holds = self.holds_any()?;
-        match self.sealer.ready(!holds) {
-            // Beside sealed files the store is here: failing, not missing.
-            Err(CredentialError::Unavailable(code)) if holds => Err(CredentialError::Refused(code)),
-            outcome => outcome,
-        }
+        self.sealer.ready(!self.holds_any()?)
     }
 
     fn seal(
@@ -229,21 +222,8 @@ impl<S: Sealer> CredentialStore for SealedFiles<S> {
         remove_if_there(&path).and(remove_if_there(Path::new(&staging)))
     }
 
-    /// Only while nothing is sealed: a plain file beside sealed ones would
-    /// hold a credential outside the store, and would never move in while it
-    /// fails. A folder that cannot be read counts as holding some.
-    fn may_keep_in_files(&self) -> bool {
-        matches!(self.holds_any(), Ok(false))
-    }
-
-    /// Also the ask at start ([`super::platform`]): with no key and none to
-    /// be made, there is no store this run. A missing key still lists, so
-    /// the files sealed under it can be removed.
+    /// Needs no key, and makes none.
     fn names(&self, kind: CredentialKind) -> Result<Vec<String>, CredentialError> {
-        match self.prepare() {
-            Ok(()) | Err(CredentialError::KeyMissing) => {}
-            Err(error) => return Err(error),
-        }
         let entries = match fs::read_dir(self.kind_folder(kind)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -360,7 +340,7 @@ pub mod gcm {
 mod tests {
     use super::gcm::GcmSealer;
     use super::*;
-    use crate::credential_store::{keep, none_now, platform, testing};
+    use crate::credential_store::{keep, platform, testing};
 
     fn store(folder: &Path) -> SealedFiles<GcmSealer> {
         SealedFiles::new(folder.join("credentials"), GcmSealer::default())
@@ -592,40 +572,35 @@ mod tests {
         );
     }
 
+    /// Before anything is sealed or beside sealed files, a keystore that
+    /// cannot be reached seals nothing; what is sealed still lists and goes.
     #[test]
-    fn a_keystore_failing_beside_sealed_files_is_refused_not_missing() {
+    fn a_keystore_that_cannot_be_reached_seals_nothing() {
         let folder = tempfile::tempdir().unwrap();
-        let credentials: &'static SealedFiles<GcmSealer> =
-            Box::leak(Box::new(store(folder.path())));
-        keep(
-            credentials,
-            CredentialKind::SshKey,
-            "pairing-identity.key",
-            b"key",
-        )
-        .unwrap();
-        *credentials.sealer.unreachable.lock().unwrap() = true;
+        let store = store(folder.path());
+        *store.sealer.unreachable.lock().unwrap() = true;
+        let unreachable = Err(CredentialError::Unavailable(-102));
         assert_eq!(
-            credentials.names(CredentialKind::SshKey),
-            Err(CredentialError::Refused(-102))
+            store.write(CredentialKind::SshKey, "a.key", b"key"),
+            unreachable
         );
-        // So a run that starts now keeps to the store, and mints no key
-        // into a file beside the sealed one.
-        let _store = testing::use_store(credentials);
-        assert!(platform(CredentialKind::SshKey).is_some());
-        assert!(!none_now(CredentialKind::SshKey));
-    }
+        assert_eq!(store.names(CredentialKind::SshKey), Ok(Vec::new()));
+        assert_eq!(*store.sealer.made.lock().unwrap(), 0);
 
-    #[test]
-    fn a_keystore_failing_before_anything_is_sealed_leaves_the_run_to_files() {
-        let folder = tempfile::tempdir().unwrap();
-        let credentials: &'static SealedFiles<GcmSealer> =
-            Box::leak(Box::new(store(folder.path())));
-        *credentials.sealer.unreachable.lock().unwrap() = true;
-        let _store = testing::use_store(credentials);
-        assert!(platform(CredentialKind::SshKey).is_none());
-        assert!(none_now(CredentialKind::SshKey));
-        assert_eq!(*credentials.sealer.made.lock().unwrap(), 0);
+        *store.sealer.unreachable.lock().unwrap() = false;
+        keep(&store, CredentialKind::SshKey, "a.key", b"key").unwrap();
+        *store.sealer.unreachable.lock().unwrap() = true;
+        assert_eq!(
+            store.write(CredentialKind::ComputerToken, "SHA256:a", b"token"),
+            unreachable
+        );
+        assert_eq!(
+            store.names(CredentialKind::SshKey),
+            Ok(vec!["a.key".to_string()])
+        );
+        store.remove(CredentialKind::SshKey, "a.key").unwrap();
+        assert!(every_file(&folder.path().join("credentials")).is_empty());
+        assert_eq!(*store.sealer.made.lock().unwrap(), 1);
     }
 
     #[test]

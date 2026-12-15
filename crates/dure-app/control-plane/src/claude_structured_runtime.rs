@@ -1118,31 +1118,10 @@ where
                 detail: failure.detail,
                 ..ClaudeStructuredReplacementFailureV1::from(map_credential_error(failure.error))
             })?;
-        Ok(self
-            .launch_environment(provider_id, &prepared_profile.environment())
-            .await?)
-    }
-
-    /// The environment a Claude process starts with, with the launch
-    /// defaults as they stand now: read at every start, so a change reaches
-    /// new and resumed conversations, and a running one keeps what it
-    /// started with.
-    async fn launch_environment(
-        &self,
-        provider_id: &ProviderIdV1,
-        mutation: &ProviderStateEnvironment,
-    ) -> Result<BTreeMap<String, String>, ClaudeStructuredRuntimeErrorV1> {
-        let defaults = self
-            .store
-            .provider_launch_defaults()
-            .await
-            .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
-        launching_claude_environment(
+        Ok(prepared_claude_environment(
             &self.configuration.environment,
-            mutation,
-            &defaults,
-            provider_id,
-        )
+            &prepared_profile.environment(),
+        )?)
     }
 
     /// Returns the replacement carrier rather than the bare error: this is the
@@ -1430,12 +1409,10 @@ where
             )
             .await
             .map_err(map_credential_error)?;
-        let environment = self
-            .launch_environment(
-                &authoritative_binding.provider_id,
-                &prepared_profile.environment(),
-            )
-            .await?;
+        let environment = prepared_claude_environment(
+            &self.configuration.environment,
+            &prepared_profile.environment(),
+        )?;
         let conversation_observer = self.relay_conversation_observer(&relay);
         let attachment = self
             .host
@@ -1574,12 +1551,10 @@ where
         workspace: Option<&dure_app::WorkspaceRecordV1>,
     ) -> Result<ClaudeStructuredOpenReceiptV1, ClaudeStructuredReplacementFailureV1> {
         let dispatch = replacement_dispatch(transition, &request)?;
-        let environment = self
-            .launch_environment(
-                &transition.intent.source.provider_id,
-                &provider_state_environment,
-            )
-            .await?;
+        let environment = prepared_claude_environment(
+            &self.configuration.environment,
+            &provider_state_environment,
+        )?;
         let failed_target = self.failed_target_binding(transition)?;
         request.provider_conversation_ref = replacement_provider_conversation_ref(
             request.provider_conversation_ref.as_deref(),
@@ -2649,25 +2624,6 @@ fn prepared_claude_environment(
         return Err(ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable);
     }
     validate_environment(&environment)?;
-    Ok(environment)
-}
-
-/// The backend's own environment less what never reaches a conversation, the
-/// credential's changes, and what the provider features `defaults` turn on
-/// set.
-fn launching_claude_environment(
-    base: &BTreeMap<String, String>,
-    mutation: &ProviderStateEnvironment,
-    defaults: &dure_app::ProviderLaunchDefaultsV1,
-    provider_id: &ProviderIdV1,
-) -> Result<BTreeMap<String, String>, ClaudeStructuredRuntimeErrorV1> {
-    let mut environment = prepared_claude_environment(base, mutation)?;
-    environment.extend(
-        dure_provider_adapter::native_provider_launch_feature_environment(
-            provider_id,
-            defaults.launch_features(provider_id),
-        ),
-    );
     Ok(environment)
 }
 

@@ -1819,7 +1819,12 @@ describe("closing a column", () => {
 	});
 
 	it("closes the focused column on Esc, but not while the person types in it", async () => {
-		useWorkViewStore.setState({ pinned: ["a"], selected: "d" });
+		// a's row is closed, so the list draws none of the agents below it.
+		useWorkViewStore.setState({
+			pinned: ["a"],
+			selected: "d",
+			managerRowsOpen: { a: false },
+		});
 		renderWork();
 		const conversation = within(column("d")).getByRole("region", {
 			name: t("work.conversation.label"),
@@ -1853,7 +1858,7 @@ describe("closing a column", () => {
 		expect(document.activeElement).toBe(selection);
 		fireEvent.keyDown(selection, { key: "Escape" });
 		expect(columnKeys()).toEqual([]);
-		// d is folded under a at the top level.
+		// d is folded under a's closed row.
 		expect(document.activeElement).toBe(listRow("a"));
 	});
 
@@ -1928,8 +1933,12 @@ describe("closing a column", () => {
 	});
 
 	it("returns focus to the nearest manager's row when the list folds the closed agent away", () => {
-		// The list shows top-level agents only, so c's row is folded under a.
-		useWorkViewStore.setState({ depth: "top", selected: "c" });
+		// a's row is closed, so c's row is folded under it.
+		useWorkViewStore.setState({
+			depth: "top",
+			selected: "c",
+			managerRowsOpen: { a: false },
+		});
 		renderWork();
 		expect(listRow("c")).toBeNull();
 		fireEvent.keyDown(

@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import type operations from "../../../src-tauri/src/dure_backend_transport/operations.json";
 import { t } from "@/lib/i18n";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import {
@@ -10,6 +9,7 @@ import {
 	selectedDureBackendRoute,
 } from "@/lib/ipc/dureBackendRoute";
 import { asRecord as record } from "@/lib/payloadGuards";
+import type operations from "../../../src-tauri/src/dure_backend_transport/operations.json";
 
 export type DureBackendInvoke = (
 	command: string,
@@ -18,8 +18,12 @@ export type DureBackendInvoke = (
 
 /** The operations a screen may send. The desktop reads the same file and
  * refuses any other name, so a new operation needs a line in it, with the
- * capability the backend declares for it. */
-export type DureBackendOperation = keyof (typeof operations)["screens"];
+ * capability the backend declares for it. Those under `local` go to the
+ * backend on this computer alone: a backend over SSH isn't checked for
+ * their capabilities. */
+export type DureBackendOperation =
+	| keyof (typeof operations)["screens"]
+	| keyof (typeof operations)["local"];
 
 /** What a QA page may send as well. A release refuses these. */
 export type DureBackendQaOperation =
@@ -250,11 +254,11 @@ export function dureBackendInvokeFailure(
 		? { kind: "operation", disposition }
 		: code === OPERATION_NOT_LISTED
 			? { kind: "operation", disposition: "terminal" }
-		: backendCode === "backend_transport_authority_changed"
-			? { kind: "authority_changed" }
-			: backendCode && !backendCode.startsWith("backend_transport_")
-				? { kind: "operation", disposition: "retry_same" }
-				: { kind: "transport" };
+			: backendCode === "backend_transport_authority_changed"
+				? { kind: "authority_changed" }
+				: backendCode && !backendCode.startsWith("backend_transport_")
+					? { kind: "operation", disposition: "retry_same" }
+					: { kind: "transport" };
 	return new DureBackendRequestError(code, message, failure, details);
 }
 

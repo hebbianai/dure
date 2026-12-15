@@ -3,9 +3,8 @@
  * key: the platform's store that keeps it (`identity_store.rs`), and that it
  * is a software key, not one held in the Secure Enclave or the Keystore.
  *
- * Each phone reads only its own platform's sentence. The plain file a phone
- * falls back to when its store fails is left out, as `identity_store.rs`
- * records.
+ * Each phone reads only its own platform's sentence: a phone writes the key
+ * nowhere but that store (`identity_store.rs`).
  */
 
 import { onAndroid } from "./devicePlatform";

@@ -242,6 +242,48 @@ it("lists the Agents recovery keeps on their account", async () => {
 	});
 });
 
+/** #1925: every terminal Agent a quota group's limit stopped that nothing
+ * continues, beside the waits. An entry it cannot read, or one a newer
+ * backend extended, costs only itself; a backend that predates the list
+ * omits it. */
+it("lists the limits reached that nothing continues, entry by entry", async () => {
+	const limit = {
+		agentId: "agent-1",
+		terminalEpoch: "terminal-epoch-1",
+		attentionId: "attention-3",
+		resetsAtMs: 1_800_000_000_000,
+	};
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(
+			envelope({
+				waits: [],
+				signedOutSwitches: [],
+				limitsReached: [
+					limit,
+					{ ...limit, agentId: "agent-2", resetsAtMs: "soon" },
+					{ ...limit, agentId: "agent-3", attentionId: "" },
+					{ ...limit, agentId: "agent-4", kind: "limit_reached", group: "Gemini" },
+				],
+			}),
+		)
+		.mockResolvedValueOnce(envelope({ waits: [], signedOutSwitches: [] }))
+		.mockResolvedValueOnce(
+			envelope({ waits: [], signedOutSwitches: [], limitsReached: {} }),
+		);
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.waits()).resolves.toEqual({
+		waits: [],
+		signedOutSwitches: [],
+		held: [],
+		limitsReached: [limit, { ...limit, agentId: "agent-4" }],
+	});
+	await expect(client.waits()).resolves.not.toHaveProperty("limitsReached");
+	await expect(client.waits()).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+});
+
 it("reads why recovery holds an agent and every move it made", async () => {
 	const side = (name: string, organization: unknown) => ({ name, organization });
 	const invoke = vi

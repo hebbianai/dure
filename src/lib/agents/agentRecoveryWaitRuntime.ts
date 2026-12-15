@@ -136,6 +136,7 @@ export function mergeRecoveryWaits(
 	} satisfies AgentRecoveryFacts;
 	const held: Record<string, RecoveryHold> = {};
 	const kept: Record<string, boolean> = {};
+	const limitsReached: Record<string, number> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
 		const report = reported.get(profileId);
 		// A backend that keeps failing reports nothing.
@@ -155,6 +156,10 @@ export function mergeRecoveryWaits(
 			(entry) => entry.agentId === agentId,
 		);
 		if (move) facts.signedOutSwitches[agentId] = move;
+		const limit = report.lists.limitsReached?.find(
+			(entry) => entry.agentId === agentId,
+		);
+		if (limit) limitsReached[agentId] = limit.resetsAtMs;
 	}
 	// Each absent when it names no Agent, so facts without them stay as
 	// they were.
@@ -162,6 +167,7 @@ export function mergeRecoveryWaits(
 		...facts,
 		...(Object.keys(held).length ? { held } : {}),
 		...(Object.keys(kept).length ? { kept } : {}),
+		...(Object.keys(limitsReached).length ? { limitsReached } : {}),
 	};
 }
 

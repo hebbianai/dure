@@ -225,6 +225,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
+        hmux_host::local_protocol::AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY,
         AGENT_RUNTIME_STATE_CAPABILITY,
         AGENT_STATE_REPORT_CAPABILITY,
         AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
@@ -2677,6 +2678,9 @@ fn serve_client(
     let agent_state_report_startup_gate_resolved = selected_capabilities.iter().any(|v| {
         v == hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY
     });
+    let agent_state_report_first_run_prompt = selected_capabilities.iter().any(|v| {
+        v == hmux_host::local_protocol::AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY
+    });
     let termination = selected_capabilities
         .iter()
         .any(|capability| capability == STANDALONE_TERMINATION_CAPABILITY);
@@ -2986,6 +2990,7 @@ fn serve_client(
                             question_request: agent_state_report_question_request,
                             turn_failure: agent_state_report_turn_failure,
                             startup_gate_resolved: agent_state_report_startup_gate_resolved,
+                            first_run_prompt: agent_state_report_first_run_prompt,
                         },
                         report,
                     );

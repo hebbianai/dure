@@ -1,0 +1,138 @@
+//! What a provider itself reported about a failed turn, which a timeline
+//! keeps as [`AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1`] evidence in that
+//! turn, before its failure.
+//!
+//! It is evidence rather than a body of its own, so a reader that does not
+//! know it leaves it out. The provider's words follow as the turn's
+//! [`AGENT_PROVIDER_ERROR_CODE_V1`] error row, which every reader shows as is;
+//! a reader that knows this kind leads with its own sentence for the cause
+//! and shows those words beneath it. The desktop chat reads it in
+//! `src/lib/agents/chat/turnFailureCause.ts`, and the phone hub sends it as a
+//! row of its own from [`AgentTurnFailureCauseV1::read`].
+
+use serde::{Deserialize, Serialize};
+
+use super::AgentTimelineItemBodyV1;
+
+/// The provider evidence kind of a failed turn's cause, with an
+/// [`AgentTurnFailureCauseV1`] as its value.
+pub const AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1: &str = "turn_failure_cause";
+
+/// The error row code for what the provider itself said about a failure, in
+/// its own words.
+pub const AGENT_PROVIDER_ERROR_CODE_V1: &str = "provider_assistant_error";
+
+/// The provider's own class for a failure and the HTTP status of the request
+/// that failed, each `null` when the provider gave none.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTurnFailureCauseV1 {
+    pub error: Option<String>,
+    pub status: Option<u16>,
+    /// The runtime version the provider required when it refused the model
+    /// for the runtime Dure pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_runtime_version: Option<String>,
+}
+
+impl AgentTurnFailureCauseV1 {
+    /// The cause `body` holds when it is a failed turn's cause evidence that
+    /// reads as one; `None` for any other body.
+    #[must_use]
+    pub fn read(body: &AgentTimelineItemBodyV1) -> Option<Self> {
+        let AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. } = body else {
+            return None;
+        };
+        if kind != AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1 {
+            return None;
+        }
+        serde_json::from_value(value.clone()).ok()
+    }
+
+    /// The evidence body of this cause under `namespace`.
+    #[must_use]
+    pub fn into_body(self, namespace: &str) -> AgentTimelineItemBodyV1 {
+        AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace: namespace.to_owned(),
+            kind: AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1.to_owned(),
+            value: serde_json::to_value(self).unwrap_or_default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_cause_reads_only_from_its_own_evidence() {
+        let cause = AgentTurnFailureCauseV1 {
+            error: Some("model_not_found".into()),
+            status: Some(404),
+            required_runtime_version: None,
+        };
+        let body = cause.clone().into_body("provider.claude");
+        assert_eq!(AgentTurnFailureCauseV1::read(&body), Some(cause));
+        let evidence = |kind: &str, value| AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace: "provider.claude".into(),
+            kind: kind.into(),
+            value,
+        };
+        assert_eq!(
+            AgentTurnFailureCauseV1::read(&evidence("prompt_state", json!({ "error": null }))),
+            None
+        );
+        assert_eq!(
+            AgentTurnFailureCauseV1::read(&evidence(
+                AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1,
+                json!({ "error": 7, "status": null })
+            )),
+            None
+        );
+        assert_eq!(
+            AgentTurnFailureCauseV1::read(&AgentTimelineItemBodyV1::Error {
+                code: AGENT_PROVIDER_ERROR_CODE_V1.into(),
+                message: "words".into(),
+            }),
+            None
+        );
+    }
+
+    /// The value keeps the shape released readers take: `error` and `status`
+    /// as `null` when missing, the required version only when known.
+    #[test]
+    fn the_value_names_a_missing_class_and_status_as_null() {
+        let AgentTimelineItemBodyV1::ProviderEvidence { value, .. } = AgentTurnFailureCauseV1 {
+            error: None,
+            status: Some(529),
+            required_runtime_version: None,
+        }
+        .into_body("provider.claude") else {
+            panic!("evidence");
+        };
+        assert_eq!(value, json!({ "error": null, "status": 529 }));
+        let required = AgentTurnFailureCauseV1 {
+            error: Some("unknown".into()),
+            status: Some(400),
+            required_runtime_version: Some("2.1.290".into()),
+        };
+        let AgentTimelineItemBodyV1::ProviderEvidence { value, .. } =
+            required.clone().into_body("provider.claude")
+        else {
+            panic!("evidence");
+        };
+        assert_eq!(
+            value,
+            json!({ "error": "unknown", "status": 400, "requiredRuntimeVersion": "2.1.290" })
+        );
+        assert_eq!(
+            AgentTurnFailureCauseV1::read(&AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: "provider.claude".into(),
+                kind: AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1.into(),
+                value,
+            }),
+            Some(required)
+        );
+    }
+}
