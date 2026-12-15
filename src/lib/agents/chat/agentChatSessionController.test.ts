@@ -938,9 +938,11 @@ describe("AgentChatSessionController", () => {
 				await expect(reopened.retryTurn()).rejects.toThrow(
 					"original backend unavailable",
 				);
+				// The retained composer input is still the person's own.
 				expect(secondClient.transport.startTurn).toHaveBeenCalledWith(
 					original.request,
 					original.routeAuthority,
+					"person",
 				);
 				expect([...storedSubmissions.values()]).toEqual([original]);
 			} else {
@@ -3313,6 +3315,52 @@ const written = (write: (...args: never[]) => unknown, call = 0) =>
 	vi.mocked(write as DureAgentConversationClient["startTurn"]).mock.calls[
 		call
 	]![0];
+
+describe("whose message the backend is told an input is", () => {
+	/** The input origin each write of `write` passed. */
+	const origins = (write: (...args: never[]) => unknown) =>
+		vi
+			.mocked(write as DureAgentConversationClient["startTurn"])
+			.mock.calls.map((call) => call[2]);
+
+	it("marks every write of the composer's input as the person's", async () => {
+		const idle = client();
+		const composer = await started(idle);
+		await composer.send("hello");
+		await composer.queueMessage("later");
+		const busy = client(running());
+		await (await started(busy)).send("also");
+		// Queued at a turn boundary, it is still the person's.
+		const boundary = client();
+		vi.mocked(boundary.transport.startTurn).mockRejectedValueOnce(
+			refusal("agent_conversation_conflict"),
+		);
+		await (await started(boundary)).send("first");
+
+		expect(origins(idle.transport.startTurn)).toEqual(["person"]);
+		expect(origins(idle.transport.enqueueTurn)).toEqual(["person"]);
+		expect(origins(busy.transport.steerTurn)).toEqual(["person"]);
+		expect(origins(boundary.transport.startTurn)).toEqual(["person"]);
+		expect(origins(boundary.transport.enqueueTurn)).toEqual(["person"]);
+	});
+
+	it("never marks input from a sender outside the pane, such as dure send", async () => {
+		const idle = client();
+		await (await started(idle)).deliverFromSender("hello");
+		const busy = client(running());
+		await (await started(busy)).deliverFromSender("also");
+		const boundary = client();
+		vi.mocked(boundary.transport.startTurn).mockRejectedValueOnce(
+			refusal("agent_conversation_conflict"),
+		);
+		await (await started(boundary)).deliverFromSender("first");
+
+		expect(origins(idle.transport.startTurn)).toEqual([undefined]);
+		expect(origins(busy.transport.steerTurn)).toEqual([undefined]);
+		expect(origins(boundary.transport.startTurn)).toEqual([undefined]);
+		expect(origins(boundary.transport.enqueueTurn)).toEqual([undefined]);
+	});
+});
 
 describe("input whose sender keeps its own text", () => {
 	it("starts a turn while none runs and steers the running one", async () => {

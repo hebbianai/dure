@@ -23,7 +23,7 @@ async fn long_failed_input_survives_pagination_and_store_reopen() {
     let path = root.path().join("failed-input.sqlite");
     let store = provision(&path).await;
     let intent = start_turn();
-    store.record_agent_turn_intent(&intent).await.unwrap();
+    store.record_agent_turn_intent(&intent, None).await.unwrap();
     for sequence in 1..=130 {
         store
             .apply_agent_provider_event(&provider_event(
@@ -92,7 +92,10 @@ async fn long_failed_input_survives_pagination_and_store_reopen() {
 async fn current_turn_boundaries_replace_failure_even_on_historical_pages() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("current-boundary.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     store
         .apply_agent_provider_event(&provider_event(
             1,
@@ -140,7 +143,10 @@ async fn current_turn_boundaries_replace_failure_even_on_historical_pages() {
     redirected.turn_id = AgentTurnIdV1::new("human-turn").unwrap();
     redirected.client_message_id = AgentClientMessageIdV1::new("human-input").unwrap();
     redirected.input = "A new direction".into();
-    store.record_agent_turn_intent(&redirected).await.unwrap();
+    store
+        .record_agent_turn_intent(&redirected, None)
+        .await
+        .unwrap();
     assert_eq!(tail(&store).await.latest_failure, None);
 }
 
@@ -148,7 +154,10 @@ async fn current_turn_boundaries_replace_failure_even_on_historical_pages() {
 async fn unknown_failures_and_unrelated_input_never_resurrect_old_recovery() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("failure-identity.sqlite")).await;
-    store.record_agent_turn_intent(&start_turn()).await.unwrap();
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
     store
         .apply_agent_provider_event(&provider_event(
             1,
@@ -234,7 +243,7 @@ async fn a_turn_its_runtime_replacement_closed_clears_once_the_replacement_is_re
             .await
             .unwrap();
         let intent = start_turn();
-        store.record_agent_turn_intent(&intent).await.unwrap();
+        store.record_agent_turn_intent(&intent, None).await.unwrap();
         if exit_recorded {
             store
                 .apply_agent_provider_event(&provider_event(

@@ -44,6 +44,14 @@ impl AgentProviderCommands for GoalCommands {
             if self.held_agent.as_deref() == Some(binding.agent_id.as_str()) {
                 self.hold.notified().await;
             }
+            // After any event a test committed in the conversation itself.
+            let sequence = self
+                .service
+                .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+                .await
+                .unwrap()
+                .committed_through_sequence
+                + 1;
             if count >= 2
                 && let Some(goal) = self.store.agent_goal(&binding.agent_id).await.unwrap()
             {
@@ -70,7 +78,7 @@ impl AgentProviderCommands for GoalCommands {
                     interaction_session_id: binding.interaction_session_id.clone(),
                     event: AgentProviderEventIdentityV1 {
                         runtime: binding.runtime.clone(),
-                        sequence: count as i64,
+                        sequence,
                     },
                     source_fingerprint: format!("goal-event-{count}"),
                     recorded_at_ms: now_ms().unwrap(),
@@ -314,7 +322,11 @@ async fn unsupported_steering_reaches_the_client_without_private_provider_detail
         input: "Original work".into(),
         requested_at_ms: now_ms().unwrap(),
     };
-    state.store.record_agent_turn_intent(&active).await.unwrap();
+    state
+        .store
+        .record_agent_turn_intent(&active, None)
+        .await
+        .unwrap();
     let steer = AgentStartTurnIntentV1 {
         client_message_id: dure_app::AgentClientMessageIdV1::new("steering-input").unwrap(),
         input: "Next direction".into(),
@@ -545,7 +557,12 @@ async fn queued_input_runs_after_a_store_failure_when_the_active_turn_ends() {
         let start = tokio::spawn({
             let state = Arc::clone(&state);
             let active = active.clone();
-            async move { state.agent_conversations.start_turn_intent(&active).await }
+            async move {
+                state
+                    .agent_conversations
+                    .start_turn_intent(&active, None)
+                    .await
+            }
         });
         tokio::time::timeout(Duration::from_secs(3), async {
             while provider_calls(&commands).is_empty() {
@@ -731,6 +748,115 @@ async fn agent_puts(state: &Arc<ServiceState>, id: &str, revision: u64, status: 
     )
     .await;
     response["result"]["receipt"]["goal"].clone()
+}
+
+/// A message to the agent `id` from the app's backend operation: the
+/// person's own from the composer (`origin` "person"), or another sender's
+/// the app carries, such as `dure send`, which goes the same way unmarked.
+async fn app_message(state: &Arc<ServiceState>, id: &str, origin: Option<&str>) -> Value {
+    let mut capabilities = vec!["agent_conversation.start_turn"];
+    capabilities.extend(origin.map(|_| dure_app::AGENT_PERSON_INPUT_CAPABILITY_V1));
+    let mut request = test_request(
+        state,
+        "agent_conversation.start_turn",
+        &capabilities,
+        json!({
+            "schemaVersion": 1, "interactionSessionId": format!("conversation-{id}"),
+            "runtime": { "runtimeGeneration": format!("runtime-{id}"), "providerEpoch": "epoch-1" },
+            "turnId": "message-turn", "clientMessageId": "message",
+            "input": "Write it to the other folder instead.", "requestedAtMs": now_ms().unwrap(),
+        }),
+    );
+    if let Some(origin) = origin {
+        request["inputOrigin"] = json!(origin);
+    }
+    let response: Value =
+        serde_json::from_slice(&exchange_over_test_connection(Arc::clone(state), &request).await)
+            .unwrap();
+    assert_eq!(
+        response["result"]["receipt"]["state"], "accepted",
+        "{response}"
+    );
+    response
+}
+
+#[tokio::test]
+async fn the_persons_own_message_from_the_app_lifts_their_pause_and_a_send_does_not() {
+    // A pause the person caused: a request they declined, or their Pause.
+    for (cause, origin, lifted) in [
+        ("decline", None, false),
+        ("decline", Some("person"), true),
+        ("pause", None, false),
+        ("pause", Some("person"), true),
+    ] {
+        let (_root, state, _) = goal_fixture(None, false).await;
+        put(&state, "goal-b", 0, "active").await;
+        match cause {
+            "decline" => person_declines(&state, "goal-b").await,
+            _ => assert_eq!(put(&state, "goal-b", 1, "paused").await["status"], "paused"),
+        }
+        let kept = agent_puts(&state, "goal-b", 1 + u64::from(cause == "pause"), "active").await;
+        assert_eq!(kept["status"], "paused", "{cause}");
+        app_message(&state, "goal-b", origin).await;
+        let revision = kept["revision"].as_u64().unwrap();
+        let next = agent_puts(&state, "goal-b", revision, "active").await;
+        let expected = if lifted { "active" } else { "paused" };
+        assert_eq!(next["status"], expected, "{cause} {origin:?}: {next}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_off_the_persons_route_that_carries_the_mark_is_refused() {
+    let (_root, state, commands) = goal_fixture(None, false).await;
+    put(&state, "goal-b", 0, "active").await;
+    person_declines(&state, "goal-b").await;
+    let refused = |response: &Value| {
+        response["kind"] == BACKEND_ERROR_KIND
+            && response["error"]["code"] == "backend_request_invalid"
+    };
+    // The agents' goal tool, a linked computer's relay, and any operation that
+    // takes no turn input; with the capability named, or a turn input without it.
+    let capability = dure_app::AGENT_PERSON_INPUT_CAPABILITY_V1;
+    for (operation, capabilities) in [
+        (
+            "orchestration.invoke",
+            vec!["orchestration.invoke", capability],
+        ),
+        (crate::client_link::RELAY_DELIVER, vec![capability]),
+        ("agent_goal.put", vec!["agent_goal.v1", capability]),
+        (
+            "agent_conversation.continue_turn",
+            vec!["agent_conversation.continue_turn", capability],
+        ),
+        (
+            "agent_conversation.start_turn",
+            vec!["agent_conversation.start_turn"],
+        ),
+    ] {
+        let mut request = test_request(&state, operation, &capabilities, json!({}));
+        request["inputOrigin"] = json!("person");
+        let response: Value = serde_json::from_slice(
+            &exchange_over_test_connection(Arc::clone(&state), &request).await,
+        )
+        .unwrap();
+        assert!(refused(&response), "{operation}: {response}");
+    }
+    // A route the backend doesn't know isn't read as no mark.
+    let mut request = test_request(
+        &state,
+        "agent_conversation.start_turn",
+        &["agent_conversation.start_turn", capability],
+        json!({}),
+    );
+    request["inputOrigin"] = json!("agent");
+    assert!(
+        exchange_over_test_connection(Arc::clone(&state), &request)
+            .await
+            .is_empty()
+    );
+    assert!(commands.calls.lock().unwrap().is_empty());
+    let kept = agent_puts(&state, "goal-b", 1, "active").await;
+    assert_eq!(kept["status"], "paused");
 }
 
 #[tokio::test]

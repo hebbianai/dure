@@ -29,7 +29,10 @@ import type {
 	AgentConversationStartTurnV1,
 	DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import {
+	type DureBackendInputOriginV1,
+	DureBackendRequestError,
+} from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 interface SubmissionControllerOptions {
@@ -59,6 +62,11 @@ const STEER_UNSUPPORTED = "agent_conversation_steer_unsupported";
 interface AgentChatRetention {
 	turn?: AgentChatDeliverySubmission;
 }
+
+/** The composer's input is the person's own message, and the backend is
+ * told so: their new message lifts a goal pause they caused. A sender's
+ * input, such as `dure send` the app carries, is not the person's. */
+const COMPOSER_INPUT_ORIGIN: DureBackendInputOriginV1 = "person";
 
 /** The first write of one input: a new turn or queued input, or a steer
  * into the running turn. */
@@ -246,19 +254,22 @@ export class AgentChatSubmissionController {
 	 * conversation did not take because a turn started or ended between the
 	 * read that chose that write and the write goes into its queue: a new
 	 * turn as the same input, under the same IDs, and a steer as a new input,
-	 * since a refused steer may be recorded under its ID. With `retention`, the
-	 * session retains each new turn or queued input before it is written,
-	 * until it is delivered; a new turn's queued copy shares its record. The
-	 * caller holds `sending` and refreshes once it is released.
+	 * since a refused steer may be recorded under its ID. With `composer`, the
+	 * input is the composer's: each write says it is the person's own
+	 * message, and the session retains each new turn or queued input before
+	 * it is written, until it is delivered; a new turn's queued copy shares
+	 * its record. The caller holds `sending` and refreshes once it is
+	 * released.
 	 */
 	private async deliver(
 		first: AgentChatInputWrite,
-		retention?: AgentChatRetention,
+		composer?: AgentChatRetention,
 	): Promise<AgentInputDelivery> {
 		let refusal: DureBackendRequestError | undefined;
+		const inputOrigin = composer ? COMPOSER_INPUT_ORIGIN : undefined;
 		const retain = async (turn: AgentChatDeliverySubmission) => {
-			if (!retention) return;
-			retention.turn = turn;
+			if (!composer) return;
+			composer.turn = turn;
 			await this.retain(turn);
 		};
 		const outcomeOf = async (
@@ -277,7 +288,7 @@ export class AgentChatSubmissionController {
 		};
 		const writeTurn = (turn: AgentChatDeliverySubmission) =>
 			outcomeOf(turn.kind === "start" ? "sent" : "queued", () =>
-				this.requestTurn(turn),
+				this.requestTurn(turn, inputOrigin),
 			);
 		let request: AgentConversationStartTurnV1;
 		let route: DureBackendRouteAuthorityV1;
@@ -302,7 +313,7 @@ export class AgentChatSubmissionController {
 			written = this.steerUnsupported
 				? { refused: STEER_UNSUPPORTED }
 				: await outcomeOf("steered", () =>
-						this.client.steerTurn(request, route),
+						this.client.steerTurn(request, route, inputOrigin),
 					);
 			if ("refused" in written && written.refused === STEER_UNSUPPORTED)
 				this.steerUnsupported = true;
@@ -321,7 +332,7 @@ export class AgentChatSubmissionController {
 			throw "uncertain" in outcome
 				? deliveryUnconfirmed()
 				: (refusal ?? deliveryUnconfirmed());
-		if (retention?.turn) await this.release(retention.turn);
+		if (composer?.turn) await this.release(composer.turn);
 		return outcome.delivery;
 	}
 
@@ -528,14 +539,22 @@ export class AgentChatSubmissionController {
 	}
 
 	/** Asks the backend to take the turn; anything short of that throws. */
-	private async requestTurn(turn: AgentChatDeliverySubmission): Promise<void> {
+	private async requestTurn(
+		turn: AgentChatDeliverySubmission,
+		inputOrigin: DureBackendInputOriginV1 | undefined,
+	): Promise<void> {
 		if (turn.kind === "enqueue") {
-			await this.client.enqueueTurn(turn.request, turn.routeAuthority);
+			await this.client.enqueueTurn(
+				turn.request,
+				turn.routeAuthority,
+				inputOrigin,
+			);
 			return;
 		}
 		const state = await this.client.startTurn(
 			turn.request,
 			turn.routeAuthority,
+			inputOrigin,
 		);
 		if (state !== "accepted") throw deliveryUnconfirmed({ state });
 	}

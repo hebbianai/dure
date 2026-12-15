@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentClientMessageIdV1, AgentIdV1, AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1,
-    AgentStartTurnIntentV1, AgentTimelineCursorV1, AgentTurnEffectReceiptV1, DomainStoreFuture,
+    AgentClientMessageIdV1, AgentIdV1, AgentInputOriginV1, AgentInteractionSessionIdV1,
+    AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1, AgentTimelineCursorV1,
+    AgentTurnEffectReceiptV1, DomainStoreFuture,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,9 +103,13 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         message: &'a AgentClientMessageIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentInputReceiptV1>>;
 
+    /// Queues input for a later turn. The person's own message (`origin`)
+    /// is marked when it is queued, and counts as theirs once a turn takes
+    /// it.
     fn enqueue_agent_turn<'a>(
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
 
     fn cancel_queued_agent_turn<'a>(

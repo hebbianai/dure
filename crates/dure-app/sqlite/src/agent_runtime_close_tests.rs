@@ -603,15 +603,19 @@ async fn retained_close_reopens_the_source_and_preserves_exact_attempt_history()
             .is_empty()
     );
     store
-        .record_agent_turn_intent(&AgentStartTurnIntentV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: binding().interaction_session_id,
-            runtime: binding().runtime,
-            turn_id: AgentTurnIdV1::new("turn-after-retained-close").unwrap(),
-            client_message_id: AgentClientMessageIdV1::new("message-after-retained-close").unwrap(),
-            input: "source remains open".into(),
-            requested_at_ms: 121,
-        })
+        .record_agent_turn_intent(
+            &AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding().interaction_session_id,
+                runtime: binding().runtime,
+                turn_id: AgentTurnIdV1::new("turn-after-retained-close").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("message-after-retained-close")
+                    .unwrap(),
+                input: "source remains open".into(),
+                requested_at_ms: 121,
+            },
+            None,
+        )
         .await
         .unwrap();
 
@@ -824,7 +828,7 @@ async fn admitted_close_fences_interaction_reopen_replacement_and_commands() {
         requested_at_ms: 105,
     };
     store
-        .record_agent_turn_intent(&prepared_before_close)
+        .record_agent_turn_intent(&prepared_before_close, None)
         .await
         .unwrap();
     let queued_before_close = AgentStartTurnIntentV1 {
@@ -833,7 +837,7 @@ async fn admitted_close_fences_interaction_reopen_replacement_and_commands() {
         ..prepared_before_close.clone()
     };
     let queued = store
-        .enqueue_agent_turn(&queued_before_close)
+        .enqueue_agent_turn(&queued_before_close, None)
         .await
         .unwrap();
     store
@@ -843,14 +847,14 @@ async fn admitted_close_fences_interaction_reopen_replacement_and_commands() {
 
     assert!(
         store
-            .record_agent_turn_intent(&prepared_before_close)
+            .record_agent_turn_intent(&prepared_before_close, None)
             .await
             .is_ok()
     );
 
     assert_eq!(
         store
-            .enqueue_agent_turn(&queued_before_close)
+            .enqueue_agent_turn(&queued_before_close, None)
             .await
             .unwrap(),
         queued
@@ -862,7 +866,7 @@ async fn admitted_close_fences_interaction_reopen_replacement_and_commands() {
     };
     assert!(
         matches!(
-            store.enqueue_agent_turn(&after_close).await,
+            store.enqueue_agent_turn(&after_close, None).await,
             Err(DomainStoreErrorV1::IdentityConflict { .. })
         ),
         "new queued work must respect the existing close admission"
@@ -893,15 +897,18 @@ async fn admitted_close_fences_interaction_reopen_replacement_and_commands() {
     ));
     assert!(matches!(
         store
-            .record_agent_turn_intent(&AgentStartTurnIntentV1 {
-                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                interaction_session_id: binding().interaction_session_id,
-                runtime: binding().runtime,
-                turn_id: AgentTurnIdV1::new("turn-after-close").unwrap(),
-                client_message_id: AgentClientMessageIdV1::new("message-after-close").unwrap(),
-                input: "must not run".into(),
-                requested_at_ms: 120,
-            })
+            .record_agent_turn_intent(
+                &AgentStartTurnIntentV1 {
+                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                    interaction_session_id: binding().interaction_session_id,
+                    runtime: binding().runtime,
+                    turn_id: AgentTurnIdV1::new("turn-after-close").unwrap(),
+                    client_message_id: AgentClientMessageIdV1::new("message-after-close").unwrap(),
+                    input: "must not run".into(),
+                    requested_at_ms: 120,
+                },
+                None
+            )
             .await,
         Err(DomainStoreErrorV1::IdentityConflict { .. })
     ));

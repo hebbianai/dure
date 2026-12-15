@@ -1,10 +1,11 @@
 use dure_app::{
-    AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
-    AgentProviderRuntimeFenceV1, AgentQueuedInputPageV1, AgentQueuedInputV1,
-    AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1,
-    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
-    AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1, DomainStoreFuture,
+    AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInputOriginV1,
+    AgentInputReceiptV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
+    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentQueuedInputPageV1,
+    AgentQueuedInputV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore,
+    AgentRuntimeSelectionV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
+    DomainStoreFuture,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
@@ -322,6 +323,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
     fn enqueue_agent_turn<'a>(
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
         Box::pin(async move {
             intent.validate()?;
@@ -366,6 +368,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 intent.requested_at_ms,
             )
             .await?;
+            crate::agent_person_inputs::record_on(&mut tx, intent, origin).await?;
             tx.commit()
                 .await
                 .map_err(|error| map_sqlx("enqueue_agent_turn", error))?;
