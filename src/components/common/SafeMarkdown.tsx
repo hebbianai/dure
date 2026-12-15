@@ -53,7 +53,8 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 						type="button"
 						variant="link"
 						size="xs"
-						className="h-auto whitespace-normal p-0 align-baseline"
+						// The text's own size: a link reads as part of its sentence.
+						className="h-auto whitespace-normal p-0 align-baseline text-[length:inherit]"
 						onClick={() => onOpenExternal(href)}
 					>
 						{children}

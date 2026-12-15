@@ -13,6 +13,7 @@ import {
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
+import { ChatNotice } from "@/components/agents/chat/ChatNotice";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
@@ -410,6 +411,14 @@ function TimelineRow({
 				<ChatConversationSummary
 					summary={body}
 					recordedAtMs={projected.timeline.item.createdAtMs}
+					rowKey={projected.key}
+				/>
+			);
+		case "notice":
+			return (
+				<ChatNotice
+					notice={body.notice}
+					markdown={body.markdown}
 					rowKey={projected.key}
 				/>
 			);

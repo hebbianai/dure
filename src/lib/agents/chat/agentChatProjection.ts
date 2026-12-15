@@ -402,6 +402,7 @@ function finishTurn(
 function isTurnContent(row: AgentTimelineRowV1): boolean {
 	switch (row.item.body.type) {
 		case "message":
+		case "notice":
 		case "goal_continuation":
 		case "inbox_wake":
 		case "conversation_summary":

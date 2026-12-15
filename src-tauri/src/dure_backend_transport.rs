@@ -13,7 +13,9 @@ pub(crate) mod subscription;
 
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
-use operation_capability::{operation_body_capability, window_operation_capability};
+use operation_capability::{
+    declared_form, operation_body_capability, window_operation_capability,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -303,7 +305,10 @@ impl DureBackendTransportState {
         body: &Value,
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        let required_capabilities = required_capabilities(selected, operation.capability)?;
+        let required_capabilities = required_capabilities(
+            selected,
+            declared_form(operation.capability, &selected.profile.expected.capabilities),
+        )?;
         let request_id = request_id()?;
         let request_source = serialize_request(
             selected,

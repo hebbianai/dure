@@ -776,6 +776,61 @@ describe("agent chat projection", () => {
 		expect(transcriptTailFacts(projected).activeTurnRunningTool).toBeNull();
 	});
 
+	it("counts Dure's notice neither as the person's prompt nor as when they sent it", () => {
+		const transcript = page(4);
+		const turnRow = (
+			sequence: number,
+			itemId: string,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId,
+				turnId: "turn-1",
+				clientMessageId: "message-1",
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence * 1000,
+			},
+		});
+		transcript.rows = [
+			turnRow(1, "turn-start", {
+				type: "lifecycle",
+				state: "turn_started",
+				detail: null,
+			}),
+			turnRow(2, "user-2", {
+				type: "message",
+				role: "user",
+				markdown: "Fix three issues with workers",
+			}),
+			turnRow(3, "notice-3", {
+				type: "notice",
+				notice: {
+					kind: "child_results",
+					parts: [
+						{ agentId: "agent-5", name: "work-5", outcome: "turn_completed" },
+					],
+					revision: "3f2a",
+				},
+				markdown: "Your child Run **work-5** finished a turn.",
+			}),
+		];
+		const projected = projectAgentChatTranscript(transcript.rows);
+		const [turn] = projected;
+		// The notice is part of the agent's turn, where it read it.
+		expect(turn?.kind === "turn" && turn.rows.map(({ key }) => key)).toContain(
+			"timeline:timeline-1:3",
+		);
+		const facts = transcriptTailFacts(projected, {
+			turnId: "turn-1",
+			clientMessageId: "message-1",
+		});
+		// The chip stays on the person's prompt, and the timer counts from it.
+		expect(facts.lastUserKey).toBe("timeline:timeline-1:2");
+		expect(facts.lastUserAtMs).toBe(2000);
+	});
+
 	it("segments consecutive tool rows into one strip without reordering", () => {
 		const row = (key: string, type: "tool" | "message") => ({
 			key,

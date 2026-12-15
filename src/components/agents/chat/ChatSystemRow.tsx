@@ -42,17 +42,26 @@ export function ChatSystemRow({
 	icon: Icon,
 	line,
 	disclosureKey,
+	attention = false,
 	children,
 	...props
 }: Omit<ComponentProps<"div">, "className"> &
-	ComponentProps<typeof ChatSystemLine> & { icon: LucideIcon }) {
+	ComponentProps<typeof ChatSystemLine> & {
+		icon: LucideIcon;
+		/** Something the person or the agent should act on: the icon takes
+		 * the attention colour. */
+		attention?: boolean;
+	}) {
 	return (
 		<div {...props} className="w-full text-[0.92em] text-muted-foreground">
 			<ChatSystemLine
 				disclosureKey={disclosureKey}
 				line={
 					<>
-						<Icon aria-hidden="true" className="mr-0.5 size-3.5 shrink-0" />
+						<Icon
+							aria-hidden="true"
+							className={`mr-0.5 size-3.5 shrink-0${attention ? " text-status-warn" : ""}`}
+						/>
 						{line}
 					</>
 				}
