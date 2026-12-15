@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 use super::{
     DureBackendTransportError, FileIdentity, MAX_SSH_REFERENCE_CATALOG_BYTES, ProfileAuth,
-    ProfileTrust, SshReferences, ssh_route, valid_profile_id,
+    ProfileTrust, SshReferences, pinned_keys, ssh_route, valid_profile_id,
 };
 
 #[cfg(test)]
@@ -73,6 +73,16 @@ pub fn unavailable() -> DureBackendTransportError {
     )
 }
 
+/// A profile whose pinned copy of host keys is gone, or holds none: Dure
+/// stopped trusting every key it pinned, or it was never pinned again after
+/// a refused refresh (#2232).
+pub fn not_pinned() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_host_key_not_pinned",
+        "the backend profile pins no host key",
+    )
+}
+
 fn same_snapshot(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
     left.dev() == right.dev()
         && left.ino() == right.ino()
@@ -110,10 +120,35 @@ fn material_identity(path: PathBuf) -> Result<FileIdentity, DureBackendTransport
     material_identity_with_hook(path, || {})
 }
 
+/// The identity of the known_hosts file a profile pins its host keys in.
+/// One that isn't there, or pins no key, is refused as
+/// [`not_pinned`]; any other failure as [`unavailable`].
+fn pinned_known_hosts(path: PathBuf) -> Result<FileIdentity, DureBackendTransportError> {
+    if valid_path(&path)
+        && std::fs::symlink_metadata(&path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err(not_pinned());
+    }
+    let (identity, source) = material_with_hook(path, || {})?;
+    if !pinned_keys::pins_a_key(&source) {
+        return Err(not_pinned());
+    }
+    Ok(identity)
+}
+
 pub(crate) fn material_identity_with_hook(
     path: PathBuf,
     after_open: impl FnOnce(),
 ) -> Result<FileIdentity, DureBackendTransportError> {
+    material_with_hook(path, after_open).map(|(identity, _)| identity)
+}
+
+/// A material file's identity and the bytes it was taken from.
+fn material_with_hook(
+    path: PathBuf,
+    after_open: impl FnOnce(),
+) -> Result<(FileIdentity, Vec<u8>), DureBackendTransportError> {
     if !valid_path(&path) {
         return Err(unavailable());
     }
@@ -146,7 +181,7 @@ pub(crate) fn material_identity_with_hook(
     {
         return Err(unavailable());
     }
-    Ok(FileIdentity {
+    let identity = FileIdentity {
         path,
         digest: Sha256::digest(&source).into(),
         device: after.dev(),
@@ -156,7 +191,8 @@ pub(crate) fn material_identity_with_hook(
         modified_nanoseconds: after.mtime_nsec(),
         changed_seconds: after.ctime(),
         changed_nanoseconds: after.ctime_nsec(),
-    })
+    };
+    Ok((identity, source))
 }
 
 fn matches_identity(metadata: &std::fs::Metadata, identity: &FileIdentity) -> bool {
@@ -366,7 +402,7 @@ fn from_catalog(
     let ProfileTrust::KnownHosts { reference } = trust else {
         return Err(unavailable());
     };
-    let known_hosts_file = material_identity(reference_path(
+    let known_hosts_file = pinned_known_hosts(reference_path(
         &references,
         reference,
         Kind::KnownHostsFile,
@@ -404,7 +440,7 @@ pub fn resolve(
         return Err(unavailable());
     }
     let known_hosts_file =
-        material_identity(compatibility.known_hosts_file.ok_or_else(unavailable)?)?;
+        pinned_known_hosts(compatibility.known_hosts_file.ok_or_else(unavailable)?)?;
     let identity_file = match auth {
         ProfileAuth::IdentityFile { .. } => Some(material_identity(
             compatibility.identity_file.ok_or_else(unavailable)?,

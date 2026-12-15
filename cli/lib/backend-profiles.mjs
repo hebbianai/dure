@@ -82,8 +82,9 @@ const MESSAGES = Object.freeze({
     "only a certificate authority vouches for that SSH host, and a backend profile " +
     "needs the host's own key",
   backend_profiles_add_host_key_changed:
-    "the keys Dure trusts for that SSH host changed while Dure connected to it, " +
-    "so the profile was not added or refreshed",
+    "the keys Dure trusts for that SSH host changed while Dure connected to it",
+  backend_profiles_add_home_mismatch:
+    "a key you stop trusting in the Dure app would not leave a profile kept here",
   backend_profiles_add_host_invalid: "that is not an SSH host ID the Dure app makes",
   backend_profiles_add_host_key_unknown: "no key is trusted for that SSH host",
   backend_profiles_add_key_unavailable:
@@ -130,6 +131,9 @@ const NEXT_STEPS = Object.freeze({
     `computer, run \`dure backend activate\`, then retry. Steps: ${BACKEND_SETUP_GUIDE}`,
   backend_profiles_add_host_key_changed:
     "Check the host's key in Dure, then run the same command again with the same ID and --host",
+  backend_profiles_add_home_mismatch:
+    "Run it with DURE_ORCHESTRATION_HOME unset or set to the app's folder, or start the app " +
+    "with DURE_HOME set to this CLI's folder",
   backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
   backend_profiles_repin_other_backend:
@@ -149,6 +153,7 @@ export class BackendProfileError extends Error {
     const nextStep = NEXT_STEPS[code];
     super(nextStep === undefined ? stated : `${stated}. ${nextStep}`, options);
     this.code = code;
+    this.detail = options.detail;
     this.name = "BackendProfileError";
   }
 }
@@ -758,12 +763,17 @@ export function backendProfilesErrorReport(error) {
   };
 }
 
+/** What a listed profile that pins no host key says, and how to pin one again. */
+const pinsNoKey = (id) =>
+  `pins no host key; add it again with dure profiles add ${id} --host <SSH host ID>`;
+
 export function formatBackendProfilesReport(report) {
   if (report.kind === "dure.backend_profiles.list") {
     const lines = [`Dure backend profiles: ${report.profiles.length}`];
     for (const profile of report.profiles) {
       lines.push(
-        `  ${profile.default ? "*" : "-"} ${profile.id} (${profile.transport.kind})`,
+        `  ${profile.default ? "*" : "-"} ${profile.id} (${profile.transport.kind})` +
+          (profile.hostKeysPinned === false ? `: ${pinsNoKey(profile.id)}` : ""),
       );
     }
     return lines.join("\n");
@@ -775,6 +785,7 @@ export function formatBackendProfilesReport(report) {
     `  transport: ${profile.transport.kind}`,
     `  auth: ${profile.auth.kind}`,
     `  trust: ${profile.trust.kind}`,
+    ...(profile.hostKeysPinned === false ? [`  host keys: ${pinsNoKey(profile.id)}`] : []),
     `  backend: ${profile.expected.backendId}@${profile.expected.generation}`,
   ].join("\n");
 }

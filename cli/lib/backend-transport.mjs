@@ -803,7 +803,10 @@ export async function performBackendProfileRequest(
         profileId: profile.id,
         trust: { ...profile.trust },
       });
-    } catch {
+    } catch (error) {
+      // A profile that pins no host key says so, with the way to pin one
+      // again (#2232); any other failure to read its material stays opaque.
+      if (error?.code === "backend_transport_host_key_not_pinned") throw error;
       fail("backend_transport_reference_unavailable");
     }
     exchange = await exchangeOverSshProfile(

@@ -6,13 +6,15 @@
 //! connections ask again; open ones stay until they close. Each backend
 //! profile pinned to it loses its copy too, and stops connecting until it is
 //! added again ([`profile_pins`]). The Host's key details name those profiles.
+//! It stays listed as withdrawn until Dure trusts it again, so a copy that
+//! gets it later loses it at the next start ([`super::withdrawn`]).
 //!
 //! Only the app's windows change them. The CLI's control server reads the
 //! lines for `dure client host key --wait`, and changes nothing.
 
 use super::{profile_pins, read_bounded, replace, DureKeys, Locked, Said};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
@@ -226,10 +228,12 @@ impl Locked<'_> {
         };
         let mut gone = Vec::new();
         let mut kept = String::new();
+        let mut still_trusted = BTreeSet::new();
         for line in String::from_utf8_lossy(&bytes).lines() {
-            match parse(line).filter(|key| goes(key)) {
-                Some(key) => gone.push(key),
-                None => {
+            match parse(line) {
+                Some(key) if goes(&key) => gone.push(key),
+                other => {
+                    still_trusted.extend(other.map(|key| key.fingerprint));
                     kept.push_str(line);
                     kept.push('\n');
                 }
@@ -238,16 +242,33 @@ impl Locked<'_> {
         if gone.is_empty() {
             return Ok(gone);
         }
-        // The profiles lose it first: where they can't, Dure still trusts
-        // it, and the person is told and tries again. They are gone over
-        // again once Dure's line went, for a copy the CLI pinned meanwhile.
+        // Listed first, so a withdrawal cut short once Dure's line went still
+        // reaches every copy at the next start. A key Dure still trusts for
+        // another Host leaves the copies all the same, and isn't listed.
+        // The profiles lose every listed key first: where they can't, Dure
+        // still trusts it, the list goes back, and the person is told and
+        // tries again. They are gone over again once Dure's line went, for a
+        // copy an older CLI pinned meanwhile.
         let drop_trust = || replace(&self.keys.dir, &path, kept.as_bytes());
         match self.keys.dir.parent() {
             Some(root) => {
-                let fingerprints = gone.iter().map(|key| key.fingerprint.clone()).collect();
-                profile_pins::take_out_around(root, &fingerprints, drop_trust, || {
+                let listing = self.list_withdrawn(
+                    gone.iter()
+                        .filter(|key| !still_trusted.contains(&key.fingerprint))
+                        .map(|key| (key.fingerprint.as_str(), key.key_type.as_str())),
+                );
+                let mut fingerprints: BTreeSet<String> =
+                    gone.iter().map(|key| key.fingerprint.clone()).collect();
+                if let Some(listing) = &listing {
+                    fingerprints.extend(listing.listed.difference(&still_trusted).cloned());
+                }
+                let taken = profile_pins::take_out_around(root, &fingerprints, drop_trust, || {
                     replace(&self.keys.dir, &path, &bytes)
-                })?;
+                });
+                if let (Err(_), Some(listing)) = (&taken, listing) {
+                    self.put_back_withdrawn(listing);
+                }
+                taken?;
             }
             None => drop_trust()?,
         }
@@ -528,6 +549,84 @@ mod tests {
         assert_eq!(still.len(), 1);
         assert_eq!(still[0].fingerprint, db);
         assert_eq!(still[0].pinned_by_profiles, vec!["db-backend"]);
+        // Dure still trusts it, so it isn't listed as withdrawn either.
+        assert!(keys.withdrawn_fingerprints().is_empty());
+    }
+
+    /// The copy an older CLI writes after a withdrawal, or one whose CLI was
+    /// stopped before it took the copy away, loses the key at the next
+    /// withdrawal and at the next start (#2232).
+    #[test]
+    fn a_withdrawn_key_stays_listed_and_leaves_a_copy_written_after_it() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let db = accept(&keys, "db.example", b"db", "host-1");
+        let web = accept(&keys, "web.example", b"web", "host-2");
+        let pinned = |profile: &str| {
+            profile_pins::pinned(root.path())
+                .into_iter()
+                .find(|(pinned_by, _)| pinned_by == profile)
+                .map(|(_, keys)| keys)
+                .unwrap()
+        };
+        keys.take_back(|key| key.fingerprint == db).unwrap();
+        assert_eq!(keys.withdrawn_fingerprints(), BTreeSet::from([db.clone()]));
+
+        pin_profile(root.path(), "late", "db.example", b"db");
+        keys.take_back(|key| key.fingerprint == web).unwrap();
+        assert!(pinned("late").is_empty());
+        assert_eq!(
+            keys.withdrawn_fingerprints(),
+            BTreeSet::from([db.clone(), web])
+        );
+
+        pin_profile(root.path(), "later", "db.example", b"db");
+        assert!(pinned("later").contains(&db));
+        keys.sweep_withdrawn().unwrap();
+        assert!(pinned("later").is_empty());
+    }
+
+    /// Accepted again, a key leaves the list once every copy that took it
+    /// while Dure didn't trust it has lost it; a copy pinned after that keeps
+    /// it through the next start.
+    #[test]
+    fn a_key_accepted_again_leaves_the_list_after_the_copies_lose_it() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let db = accept(&keys, "db.example", b"db", "host-1");
+        keys.take_back(|key| key.fingerprint == db).unwrap();
+        pin_profile(root.path(), "meanwhile", "other.example", b"db");
+
+        assert_eq!(accept(&keys, "db.example", b"db", "host-1"), db);
+
+        assert!(keys.withdrawn_fingerprints().is_empty());
+        let pins = profile_pins::pinned(root.path());
+        assert_eq!(pins, vec![("meanwhile".to_string(), BTreeSet::new())]);
+        pin_profile(root.path(), "after", "db.example", b"db");
+        keys.sweep_withdrawn().unwrap();
+        assert!(profile_pins::pinned(root.path())
+            .iter()
+            .any(|(profile, pinned)| profile == "after" && pinned.contains(&db)));
+    }
+
+    /// A key accepted for two Hosts and withdrawn for one leaves every copy,
+    /// as before, but isn't listed: Dure still trusts it for the other.
+    #[test]
+    fn a_key_still_trusted_for_another_host_leaves_the_copies_unlisted() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let db = accept(&keys, "db.example", b"db", "host-1");
+        accept(&keys, "db-alias.example", b"db", "host-2");
+        pin_profile(root.path(), "db-backend", "db.example", b"db");
+
+        keys.take_back(|key| key.host_id == "host-1").unwrap();
+
+        assert!(keys.withdrawn_fingerprints().is_empty());
+        assert_eq!(
+            profile_pins::pinned(root.path()),
+            vec![("db-backend".to_string(), BTreeSet::new())]
+        );
+        assert_eq!(keys.accepted().unwrap()[0].fingerprint, db);
     }
 
     #[test]

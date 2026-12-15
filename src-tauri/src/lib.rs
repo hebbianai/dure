@@ -2416,6 +2416,7 @@ pub fn run() {
             ssh::route::ssh_config_alias_route,
             ssh::refusal::ssh_host_refusal,
             ssh::trust::ssh_host_trusted_keys,
+            ssh::trust::profile_pin::ssh_profile_pin,
             ssh::trust::ssh_host_key_check,
             ssh::trust::ssh_host_key_given,
             ssh::accepted::listing::ssh_dure_accepted_keys,
