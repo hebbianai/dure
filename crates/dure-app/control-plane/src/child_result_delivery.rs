@@ -2,9 +2,11 @@
 //! finishes a turn and waits, needs input or approval, exits or is stopped,
 //! its parent hears once. A terminal parent's exact Session receives one
 //! durable Message through the same path as `dure send --track`, and is woken
-//! to read it. A Chat parent receives the same text in its conversation: a
-//! running turn takes it at the provider's next step, and otherwise it starts
-//! the parent's next turn ([`crate::agent_inbox`]).
+//! to read it ([`crate::agent_inbox`]). A Chat parent receives the same text
+//! in its conversation: a running turn takes it at the provider's next step,
+//! and otherwise it waits in the parent's queue in one notice for all its
+//! children, each child with its newest outcome
+//! ([`crate::child_result_notices`]).
 //!
 //! The parent link is the Run's recorded request: the exact Session that
 //! started it, or the Agent, which is reached on the runtime it runs on now.
@@ -50,6 +52,7 @@ use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::child_result_notices::{ChildNoticeState, NoticeOutcome, NoticeUpdate};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
 use crate::{BackendDispatchError, ServiceState, now_ms};
@@ -143,11 +146,14 @@ struct LinkedChild {
     agent_id: AgentIdV1,
     name: String,
     parent: ChildParent,
-    /// The marker of the last outcome the parent received.
+    /// The marker of the last outcome the parent received, or that waits
+    /// for it in a Chat parent's notice.
     delivered: Option<String>,
     /// The marker of the last finished turn the parent received, which a
     /// dialog the child's program opens after it does not replace.
     heard_turn: Option<String>,
+    /// The outcome that waits in a Chat parent's notice.
+    waiting: Option<WaitingNotice>,
     failures: u32,
     retry_at_ms: i64,
     /// The child ended or the parent is gone: nothing more will be sent.
@@ -157,9 +163,57 @@ struct LinkedChild {
     conversation: Option<ConversationReading>,
 }
 
+impl LinkedChild {
+    fn back_off(&mut self, now: i64) {
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at_ms = now.saturating_add(retry_delay_ms(self.failures));
+    }
+
+    /// Takes in where its outcomes stand with its Chat parent. `reported` is
+    /// the outcome it handed over in this pass, if any.
+    fn take_in(
+        &mut self,
+        conversation: &AgentInteractionSessionIdV1,
+        notice: &ChildNoticeState,
+        reported: Option<&(String, ChildOutcome)>,
+    ) {
+        let outcome_of = |marker: &str| {
+            reported
+                .filter(|(reported, _)| reported == marker)
+                .map(|(_, outcome)| *outcome)
+                .or_else(|| {
+                    self.waiting
+                        .as_ref()
+                        .filter(|waiting| waiting.marker == marker)
+                        .and_then(|waiting| waiting.outcome)
+                })
+        };
+        if let Some(outcome) = notice.heard.as_deref().and_then(outcome_of) {
+            if outcome == ChildOutcome::TurnCompleted {
+                self.heard_turn.clone_from(&notice.heard);
+            }
+            self.finished = outcome.ends_run();
+        }
+        self.waiting = notice.waiting.as_ref().map(|marker| WaitingNotice {
+            conversation: conversation.clone(),
+            marker: marker.clone(),
+            outcome: outcome_of(marker),
+        });
+        self.delivered = notice.waiting.clone().or_else(|| notice.heard.clone());
+    }
+}
+
+/// A child's outcome that waits in its Chat parent's notice.
+struct WaitingNotice {
+    conversation: AgentInteractionSessionIdV1,
+    marker: String,
+    /// Unknown for an outcome a restarted control plane did not observe.
+    outcome: Option<ChildOutcome>,
+}
+
 struct ConversationReading {
     interaction_session_id: AgentInteractionSessionIdV1,
-    outcome: Option<ObservedOutcome>,
+    observation: Observation,
 }
 
 /// Who started a Run, as its request records it.
@@ -196,20 +250,132 @@ pub(crate) async fn tick(
 ) -> Result<(), BackendDispatchError> {
     refresh_children(state, deliveries).await?;
     deliveries.forget_changed_conversations();
+    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
     for (operation_id, child) in &mut deliveries.children {
-        let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
-        if child.finished || child.retry_at_ms > now {
-            continue;
+        if !child.finished && child.retry_at_ms <= now {
+            match deliver_outcome(state, operation_id, child).await {
+                Ok(None) => child.failures = 0,
+                Ok(Some(notice)) => notices
+                    .entry(notice.conversation())
+                    .or_default()
+                    .add(operation_id, notice),
+                Err(_) => child.back_off(now),
+            }
         }
-        match deliver_outcome(state, operation_id, child).await {
-            Ok(()) => child.failures = 0,
-            Err(_) => {
-                child.failures = child.failures.saturating_add(1);
-                child.retry_at_ms = now.saturating_add(retry_delay_ms(child.failures));
+        // What the queue did with a waiting notice is taken in either way.
+        if let Some(waiting) = &child.waiting {
+            notices.entry(waiting.conversation.clone()).or_default();
+        }
+    }
+    for (conversation, notices) in notices {
+        let ConversationNotices {
+            binding,
+            updates,
+            reported,
+            members,
+        } = notices;
+        let delivered = deliver_notices(state, &conversation, binding, updates).await;
+        let Ok(states) = delivered else {
+            for operation_id in &members {
+                if let Some(child) = deliveries.children.get_mut(operation_id) {
+                    child.back_off(now);
+                }
+            }
+            continue;
+        };
+        let states: BTreeMap<_, _> = states
+            .into_iter()
+            .map(|notice| (notice.operation_id.clone(), notice))
+            .collect();
+        for (operation_id, child) in &mut deliveries.children {
+            match states.get(operation_id) {
+                Some(notice) => child.take_in(&conversation, notice, reported.get(operation_id)),
+                None if child
+                    .waiting
+                    .as_ref()
+                    .is_some_and(|waiting| waiting.conversation == conversation) =>
+                {
+                    child.waiting = None;
+                }
+                None => {}
+            }
+            if members.contains(operation_id) {
+                child.failures = 0;
             }
         }
     }
     Ok(())
+}
+
+/// The changes to one Chat parent's notice in a pass.
+#[derive(Default)]
+struct ConversationNotices {
+    binding: Option<AgentInteractionBindingV1>,
+    updates: Vec<NoticeUpdate>,
+    /// The outcome each child handed over, by its marker.
+    reported: BTreeMap<OperationIdV1, (String, ChildOutcome)>,
+    members: BTreeSet<OperationIdV1>,
+}
+
+impl ConversationNotices {
+    fn add(&mut self, operation_id: &OperationIdV1, notice: ChildNotice) {
+        if let ChildNoticeTarget::Binding(binding) = notice.target {
+            self.binding = Some(*binding);
+        }
+        if let (Some(reported), Some(outcome)) = (&notice.update.outcome, notice.outcome) {
+            self.reported
+                .insert(operation_id.clone(), (reported.marker.clone(), outcome));
+        }
+        self.members.insert(operation_id.clone());
+        self.updates.push(notice.update);
+    }
+}
+
+/// A change to a child's part in its Chat parent's notice.
+struct ChildNotice {
+    target: ChildNoticeTarget,
+    update: NoticeUpdate,
+    outcome: Option<ChildOutcome>,
+}
+
+/// The conversation that holds the notice: the one the parent was found on
+/// now, or the one an outcome already waits in.
+enum ChildNoticeTarget {
+    Binding(Box<AgentInteractionBindingV1>),
+    Waiting(AgentInteractionSessionIdV1),
+}
+
+impl ChildNotice {
+    fn conversation(&self) -> AgentInteractionSessionIdV1 {
+        match &self.target {
+            ChildNoticeTarget::Binding(binding) => binding.interaction_session_id.clone(),
+            ChildNoticeTarget::Waiting(conversation) => conversation.clone(),
+        }
+    }
+}
+
+/// Delivers one Chat parent's notice, on the conversation's current binding.
+async fn deliver_notices(
+    state: &ServiceState,
+    conversation: &AgentInteractionSessionIdV1,
+    binding: Option<AgentInteractionBindingV1>,
+    updates: Vec<NoticeUpdate>,
+) -> Result<Vec<ChildNoticeState>, BackendDispatchError> {
+    let binding = match binding {
+        Some(binding) => binding,
+        None => match state
+            .agent_conversations
+            .binding(conversation)
+            .await
+            .map_err(|error| BackendDispatchError::from(error.code()))?
+        {
+            Some(binding) => binding,
+            // The conversation is gone, and what waited in it with it.
+            None => return Ok(Vec::new()),
+        },
+    };
+    crate::child_result_notices::update(state, &binding, updates).await
 }
 
 fn retry_delay_ms(failures: u32) -> i64 {
@@ -235,6 +401,7 @@ async fn refresh_children(
                 parent: link.parent,
                 delivered: None,
                 heard_turn: None,
+                waiting: None,
                 failures: 0,
                 retry_at_ms: 0,
                 finished: false,
@@ -304,6 +471,22 @@ impl ChildOutcome {
         }
     }
 
+    /// What became of the child, in a few words after its name, for the
+    /// first line of a notice about several children.
+    fn brief(self) -> &'static str {
+        match self {
+            Self::TurnCompleted => "finished",
+            Self::InputRequired => "needs input",
+            Self::DialogOpen => "has a dialog open",
+            Self::HeldPrompts => "has unsent text holding messages",
+            Self::ApprovalRequired => "needs approval",
+            Self::Error => "stopped on an error",
+            Self::Exited => "exited",
+            Self::SessionEnded => "ended its session",
+            Self::Stopped => "was stopped",
+        }
+    }
+
     fn code(self) -> &'static str {
         match self {
             Self::TurnCompleted => "turn_completed",
@@ -328,33 +511,58 @@ struct ObservedOutcome {
     result: Option<AnswerSource>,
 }
 
+/// What a child reports now.
+#[derive(Clone)]
+enum Observation {
+    Outcome(ObservedOutcome),
+    /// Nothing: it is working, or has done nothing to report yet.
+    Working,
+    /// It can't be read now, so what it reported last stands.
+    Unknown,
+}
+
+/// Hands the child's newest outcome to its parent: a terminal parent's
+/// Message is sent here, and a change to a Chat parent's notice is returned
+/// for [`crate::child_result_notices`].
 async fn deliver_outcome(
     state: &ServiceState,
     operation_id: &OperationIdV1,
     child: &mut LinkedChild,
-) -> Result<(), BackendDispatchError> {
+) -> Result<Option<ChildNotice>, BackendDispatchError> {
+    let nothing = |child: &LinkedChild| {
+        child.waiting.as_ref().map(|waiting| ChildNotice {
+            target: ChildNoticeTarget::Waiting(waiting.conversation.clone()),
+            update: NoticeUpdate {
+                operation_id: operation_id.clone(),
+                outcome: None,
+            },
+            outcome: None,
+        })
+    };
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
     // A parent that hears nothing needs no observation of the child.
     if notify == ChildResultNotifyV1::None {
-        return Ok(());
+        return Ok(nothing(child));
     }
     let turns_reported = ChildOutcome::TurnCompleted.reported_under(notify);
-    let Some(observed) = observe_child(state, child, turns_reported).await? else {
-        return Ok(());
+    let observed = match observe_child(state, child, turns_reported).await? {
+        Observation::Outcome(observed) => observed,
+        Observation::Working => return Ok(nothing(child)),
+        Observation::Unknown => return Ok(None),
     };
-    if child.delivered.as_deref() == Some(observed.marker.as_str()) {
-        child.finished = observed.outcome.ends_run();
-        return Ok(());
-    }
     // An outcome held back is not recorded as delivered: a policy that
     // reports it still does while it is the child's current outcome.
     if !observed.outcome.reported_under(notify) {
-        return Ok(());
+        return Ok(nothing(child));
+    }
+    if child.delivered.as_deref() == Some(observed.marker.as_str()) {
+        child.finished = observed.outcome.ends_run();
+        return Ok(None);
     }
     let Some(inbox) = AgentInbox::of(state, &child.parent).await? else {
         // The parent is gone; no later outcome can reach it.
         child.finished = true;
-        return Ok(());
+        return Ok(None);
     };
     let final_response = match &observed.result {
         Some(source) => source.read(state).await,
@@ -368,35 +576,54 @@ async fn deliver_outcome(
         observed.interface,
         final_response.as_deref(),
     );
-    let ids = InboxMessageIds {
-        interaction_id: interaction_id(operation_id, &child.parent, &observed.marker),
-        input_id: input_id(operation_id, &child.parent, &observed.marker),
+    let binding = match inbox {
+        AgentInbox::Conversation(binding) => binding,
+        inbox => {
+            let ids = InboxMessageIds {
+                interaction_id: interaction_id(operation_id, &child.parent, &observed.marker),
+                input_id: input_id(operation_id, &child.parent, &observed.marker),
+            };
+            inbox
+                .deliver(
+                    state,
+                    InboxMessage {
+                        ids,
+                        title,
+                        markdown: description_markdown,
+                        from: None,
+                        hearing: Hearing::NextStep,
+                    },
+                )
+                .await?;
+            if observed.outcome == ChildOutcome::TurnCompleted {
+                child.heard_turn = Some(observed.marker.clone());
+            }
+            child.delivered = Some(observed.marker);
+            child.finished = observed.outcome.ends_run();
+            return Ok(None);
+        }
     };
-    inbox
-        .deliver(
-            state,
-            InboxMessage {
-                ids,
-                title,
+    Ok(Some(ChildNotice {
+        target: ChildNoticeTarget::Binding(Box::new(binding)),
+        update: NoticeUpdate {
+            operation_id: operation_id.clone(),
+            outcome: Some(NoticeOutcome {
+                earlier_input_id: input_id(operation_id, &child.parent, &observed.marker),
+                marker: observed.marker,
+                name: child.name.clone(),
+                brief: observed.outcome.brief(),
                 markdown: description_markdown,
-                from: None,
-                hearing: Hearing::NextStep,
-            },
-        )
-        .await?;
-    if observed.outcome == ChildOutcome::TurnCompleted {
-        child.heard_turn = Some(observed.marker.clone());
-    }
-    child.delivered = Some(observed.marker);
-    child.finished = observed.outcome.ends_run();
-    Ok(())
+            }),
+        },
+        outcome: Some(observed.outcome),
+    }))
 }
 
 async fn observe_child(
     state: &ServiceState,
     child: &mut LinkedChild,
     turns_reported: bool,
-) -> Result<Option<ObservedOutcome>, BackendDispatchError> {
+) -> Result<Observation, BackendDispatchError> {
     let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
         ChildRuntime::Terminal(selection, authority) => (selection, authority),
         ChildRuntime::Chat(binding) => return observe_chat_child(state, child, &binding).await,
@@ -404,7 +631,7 @@ async fn observe_child(
             operation_id,
             interface,
         } => {
-            return Ok(Some(ObservedOutcome {
+            return Ok(Observation::Outcome(ObservedOutcome {
                 outcome: ChildOutcome::Stopped,
                 interface,
                 marker: stopped_marker(&operation_id),
@@ -413,13 +640,18 @@ async fn observe_child(
         }
         // Nothing to report: a removed child is nobody's to hear about, and
         // one between runtimes reports once it settles.
-        ChildRuntime::Gone | ChildRuntime::Changing => return Ok(None),
+        ChildRuntime::Gone | ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
     let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
-        return Ok(None);
+        return Ok(Observation::Unknown);
     };
     let Some(outcome) = classify(&inspection) else {
-        return Ok(None);
+        // A Host that reports no response state says nothing either way.
+        return Ok(if inspection.agent_runtime_state.is_some() {
+            Observation::Working
+        } else {
+            Observation::Unknown
+        });
     };
     let outcome = heard_first(
         outcome,
@@ -437,7 +669,7 @@ async fn observe_child(
     let result = answered
         .then(|| terminal_source(&selection, &authority, Some(&inspection)))
         .flatten();
-    Ok(Some(ObservedOutcome {
+    Ok(Observation::Outcome(ObservedOutcome {
         outcome,
         interface: AgentInterface::Terminal,
         marker,
@@ -451,21 +683,22 @@ async fn observe_chat_child(
     state: &ServiceState,
     child: &mut LinkedChild,
     binding: &AgentInteractionBindingV1,
-) -> Result<Option<ObservedOutcome>, BackendDispatchError> {
+) -> Result<Observation, BackendDispatchError> {
     if let Some(reading) = &child.conversation
         && reading.interaction_session_id == binding.interaction_session_id
     {
-        return Ok(reading.outcome.clone());
+        return Ok(reading.observation.clone());
     }
     let Some((_, outcome)) = read_chat(state, binding).await? else {
         // The conversation moved to another runtime; observe it later.
-        return Ok(None);
+        return Ok(Observation::Unknown);
     };
+    let observation = outcome.map_or(Observation::Working, Observation::Outcome);
     child.conversation = Some(ConversationReading {
         interaction_session_id: binding.interaction_session_id.clone(),
-        outcome: outcome.clone(),
+        observation: observation.clone(),
     });
-    Ok(outcome)
+    Ok(observation)
 }
 
 /// A chat child's conversation tail and the outcome it reports, or `None`
@@ -1615,12 +1848,13 @@ mod tests {
             }),
             delivered: None,
             heard_turn: None,
+            waiting: None,
             failures: 0,
             retry_at_ms: 0,
             finished: false,
             conversation: Some(ConversationReading {
                 interaction_session_id: session(id),
-                outcome: None,
+                observation: Observation::Working,
             }),
         };
         let (sender, changes) = broadcast::channel(2);
@@ -1677,7 +1911,7 @@ mod tests {
         for child in deliveries.children.values_mut() {
             child.conversation = Some(ConversationReading {
                 interaction_session_id: session(&child.name),
-                outcome: None,
+                observation: Observation::Working,
             });
         }
         for _ in 0..3 {

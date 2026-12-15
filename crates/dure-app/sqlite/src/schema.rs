@@ -2212,6 +2212,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_link_delivery::CREATE_ALL[2],
     crate::client_link_delivery::CREATE_ALL[3],
     crate::client_link_delivery::CREATE_ALL[4],
+    crate::child_result_notices::CREATE_ALL[0],
+    crate::child_result_notices::CREATE_ALL[1],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3510,6 +3512,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     72,
                     &crate::client_link_delivery::CREATE_ALL,
                     "migrate_v71_to_v72",
+                )
+                .await?;
+            }
+            72 => {
+                // What each Chat parent's conversation holds of its
+                // children's outcomes (#1795), which an older host cannot
+                // read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    72,
+                    73,
+                    &crate::child_result_notices::CREATE_ALL,
+                    "migrate_v72_to_v73",
                 )
                 .await?;
             }

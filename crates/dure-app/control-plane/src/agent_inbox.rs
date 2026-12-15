@@ -9,9 +9,11 @@
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
-//! same Message again finds it already delivered. Child results
-//! ([`crate::child_result_delivery`]) and the low disk warning
-//! ([`crate::storage_warning`]) are sent this way.
+//! same Message again finds it already delivered. The low disk warning
+//! ([`crate::storage_warning`]) is sent this way, and child results
+//! ([`crate::child_result_delivery`]) to a terminal parent. A Chat parent
+//! hears its children in one notice ([`crate::child_result_notices`]), which
+//! is given as input the way [`input_intent`] writes it.
 
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
@@ -251,8 +253,27 @@ async fn give_input(
     input: String,
     hearing: Hearing,
 ) -> Result<(), BackendDispatchError> {
+    let intent = input_intent(binding, id, input)?;
+    let given = match hearing {
+        Hearing::NextStep => state
+            .agent_conversations
+            .deliver_input(&intent)
+            .await
+            .map(|_| ()),
+        Hearing::OwnTurn => state.agent_conversations.queue_input(&intent).await,
+    };
+    given.map_err(|error| error.code().into())
+}
+
+/// The turn one piece of Dure's input starts in the conversation, or joins
+/// as a steer. Its ID is the turn's and the input's.
+pub(crate) fn input_intent(
+    binding: &AgentInteractionBindingV1,
+    id: String,
+    input: String,
+) -> Result<AgentStartTurnIntentV1, BackendDispatchError> {
     let invalid = |_| BackendDispatchError::from("agent_inbox_input_invalid");
-    let intent = AgentStartTurnIntentV1 {
+    Ok(AgentStartTurnIntentV1 {
         schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
         interaction_session_id: binding.interaction_session_id.clone(),
         runtime: binding.runtime.clone(),
@@ -261,12 +282,7 @@ async fn give_input(
         input,
         requested_at_ms: now_ms()
             .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-    };
-    let given = match hearing {
-        Hearing::NextStep => state.agent_conversations.deliver_input(&intent).await,
-        Hearing::OwnTurn => state.agent_conversations.queue_input(&intent).await,
-    };
-    given.map_err(|error| error.code().into())
+    })
 }
 
 /// A replay carries a new open time, so the same key is a conflict rather
