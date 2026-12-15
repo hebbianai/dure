@@ -33,8 +33,10 @@
 //! the toolchain this backend validated, and this backend's own chat agents
 //! (`chats.rs`), and it sends phone alerts (`alerts.rs`): the screen's, and
 //! those its own watch raises for this computer's terminal agents
-//! (`watch.rs`). On the rows no screen holds, its catalog shows the approval
-//! each of those agents waits on as the pass last read it (`live_states.rs`).
+//! (`watch.rs`). On the rows no screen holds, its catalog shows what each of
+//! those agents' Hosts showed as the pass last read it: its state, its
+//! activity time and the approval it waits on, beside what recovery does
+//! for it (`live_states.rs`).
 //!
 //! # The screen
 //!
@@ -130,7 +132,17 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 /// - `one_time_codes.v1`: it draws codes that register the phone that redeems
 ///   them, and takes back one nobody redeemed ([`DRAW_CODE`],
 ///   [`WITHDRAW_CODE`], #1407).
-pub(crate) const FEATURES: [&str; 4] = ["host.v1", "screen.v1", "alerts.v1", "one_time_codes.v1"];
+/// - `live_states.v1`: the catalog gives each terminal agent's row no screen
+///   holds its state, its activity time and what recovery does for it, as
+///   the hub's pass read them, with the app open or closed
+///   (`live_states.rs`, #1246 S4). No request needs it.
+pub(crate) const FEATURES: [&str; 5] = [
+    "host.v1",
+    "screen.v1",
+    "alerts.v1",
+    "one_time_codes.v1",
+    live_states::FEATURE,
+];
 
 /// Listed beside [`FEATURES`] where the person may turn team chat on or off
 /// ([`team_switch`]): the app shows the switch only then.
@@ -148,13 +160,10 @@ pub(crate) const TEAM_LINK: &str = "team_link.v1";
 pub(crate) const TEAM_HOST: &str = "team_host.v1";
 
 /// What `phone_hub.status` lists now.
-fn features(switch: TeamSwitch, notices_on: bool, live_states_on: bool) -> Vec<&'static str> {
+fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
     if notices_on {
         features.push(notices::FEATURE);
-    }
-    if live_states_on {
-        features.push(live_states::FEATURE);
     }
     if switch.offered.is_some() {
         features.push(TEAM_LINK_CHOICE);
@@ -314,9 +323,6 @@ struct Hosting {
     registrations: Arc<Registrations>,
     /// Whether this backend takes notices (`notices.rs`).
     notices_on: bool,
-    /// Whether this backend reads its agents' rows for its phones
-    /// (`live_states.rs`).
-    live_states_on: bool,
     screen: ScreenHost,
     /// The one-time codes drawn while this backend hosts.
     codes: Arc<PairingCodes>,
@@ -384,7 +390,7 @@ impl Hosting {
             remotes: Arc::new(ScreenBoxes::new(Arc::clone(&self.screen.link))),
             unplaced,
             rows: Some(Arc::clone(&self.rows)),
-            live_states: self.live_states_on,
+            live_states: true,
             recovery,
         }
     }
@@ -920,7 +926,6 @@ impl PhoneHubService {
             rows,
             registrations: Arc::default(),
             notices_on: self.notices.on(),
-            live_states_on: live_states::offered(),
             codes: Arc::default(),
             backend,
         };
@@ -1146,7 +1151,7 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
     };
     json!({
         "schemaVersion": 1,
-        "features": features(hosting.switch, hosting.notices_on, hosting.live_states_on),
+        "features": features(hosting.switch, hosting.notices_on),
         "home": home,
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),

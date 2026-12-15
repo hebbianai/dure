@@ -10,12 +10,10 @@ use dure_phone_hub::layout::SessionPlacement;
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 
 impl Watched {
-    /// The reader of a build that lists `live_states.v1`. It counts by the
-    /// rows' clock, which is the watch's ([`Watched::later`]).
+    /// The rows' reader. It counts by the rows' clock, which is the watch's
+    /// ([`Watched::later`]).
     async fn reader(&self) -> LiveStates {
-        let mut hosting = self.hosts.state.phone_hub.hosting.lock().await;
-        hosting.as_mut().expect("the hub hosts").live_states_on = true;
-        LiveStates::start(true)
+        LiveStates::new()
     }
 }
 
@@ -128,30 +126,12 @@ async fn a_phone_that_asked_in_the_last_day_gets_its_rows() {
     assert!(watched.hosts.probes().is_empty(), "the ask is a day old");
 }
 
-/// The reader is off in a build that does not list the feature: it never
-/// widens the pass, whoever looks.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_off_reader_reads_nothing() {
-    let mut watched = Watched::new().await;
-    watched.hosts.add("a", OTHER).await;
-    watched.hosts.show("a", shows("a", 1, "working", 0));
-    let mut live = LiveStates::start(false);
-    let _ = watched.hosts.probes();
-    watched.pass_of(&mut [&mut live]).await;
-    assert!(watched.hosts.probes().is_empty());
-    assert_eq!(watched.presentations(&["a"]).await, [None]);
-    assert!(
-        !crate::phone_hub::features(TeamSwitch::default(), false, false)
-            .contains(&live_states::FEATURE)
-    );
-}
-
-/// A build that reads rows says so in `phone_hub.status`.
+/// Every build reads rows, and says so in `phone_hub.status`.
 #[test]
-fn a_build_that_reads_rows_lists_it() {
+fn every_build_lists_that_it_reads_rows() {
+    assert!(crate::phone_hub::FEATURES.contains(&live_states::FEATURE));
     assert!(
-        crate::phone_hub::features(TeamSwitch::default(), false, true)
-            .contains(&live_states::FEATURE)
+        crate::phone_hub::features(TeamSwitch::default(), false).contains(&live_states::FEATURE)
     );
 }
 

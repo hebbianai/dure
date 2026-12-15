@@ -142,7 +142,13 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(
         status["features"],
-        json!(["host.v1", "screen.v1", "alerts.v1", "one_time_codes.v1"])
+        json!([
+            "host.v1",
+            "screen.v1",
+            "alerts.v1",
+            "one_time_codes.v1",
+            "live_states.v1"
+        ])
     );
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);

@@ -12,10 +12,11 @@
 //! reads to the alert watch.
 //!
 //! The alert watch writes the same rows, of every reading it is handed
-//! (`RowsWriter`), and reads the pass for them while its own task is behind:
-//! the approvals a phone answers from its alerts come from there in every
-//! build. While the watch keeps up, a nudged read after a phone answered
-//! takes the request away at once; otherwise the next pass does.
+//! (`RowsWriter`), and reads the pass for them while its own task is behind.
+//! So an approval is in the rows before its alert goes, and a nudged read,
+//! which this reader leaves to the watch, refreshes them too: while the
+//! watch keeps up, the nudged read after a phone answered takes the request
+//! away at once; otherwise the next pass does.
 //!
 //! Both count time by the rows' own clock, which also dates each reading
 //! and the readers' first sight of a sign-out.
@@ -33,25 +34,13 @@ use super::Alerting;
 use crate::ServiceState;
 use crate::host_pass::{Between, HostReader, HostReading};
 
-/// Turns the reader on in a debug build, until it ships (#1246 S4 PR 6).
-const QA_VARIABLE: &str = "DURE_QA_LIVE_STATES";
-
-/// What `phone_hub.status` lists while this build reads rows for its
-/// phones.
+/// What `phone_hub.status` lists: this backend reads rows for its phones.
 pub(crate) const FEATURE: &str = "live_states.v1";
 
 /// How long after a phone asked for the catalog the pass is widened for it.
 const ASKED_WIDENS_MS: u64 = 24 * 60 * 60 * 1_000;
 /// How long after a phone asked the working agents are read between passes.
 const ASKED_QUICK_MS: u64 = 2 * 60 * 1_000;
-
-/// Whether this build reads rows for its phones.
-pub(crate) fn offered() -> bool {
-    // Tests turn it on by hand, whatever the environment says.
-    cfg!(debug_assertions)
-        && !cfg!(test)
-        && std::env::var_os(QA_VARIABLE).is_some_and(|set| set == "1")
-}
 
 /// The Host's revision of a reading, which orders two of one generation.
 #[derive(Deserialize)]
@@ -162,19 +151,13 @@ impl RowsWriter {
 
 /// The reader. It runs in the pass's task and writes the hub's rows.
 pub(crate) struct LiveStates {
-    on: bool,
     rows: RowsWriter,
 }
 
 impl LiveStates {
     /// The reader of this backend's hub.
     pub(crate) fn new() -> Self {
-        Self::start(offered())
-    }
-
-    pub(super) fn start(on: bool) -> Self {
         Self {
-            on,
             rows: RowsWriter::new(Writer::Rows),
         }
     }
@@ -185,10 +168,9 @@ impl HostReader for LiveStates {
     /// alerts or asked for the catalog in the last day, and then reads every
     /// open terminal agent.
     fn widens(&mut self, state: &ServiceState) -> bool {
-        let alerting = self
-            .on
-            .then(|| state.phone_hub.alerting())
-            .flatten()
+        let alerting = state
+            .phone_hub
+            .alerting()
             .filter(|alerting| alerting.looked_at(ASKED_WIDENS_MS));
         self.rows
             .begin(alerting.as_ref().map(|alerting| &alerting.rows));
