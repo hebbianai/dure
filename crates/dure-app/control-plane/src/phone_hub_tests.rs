@@ -23,6 +23,9 @@ use std::time::Duration;
 #[path = "phone_hub/who_hosts_tests.rs"]
 mod who_hosts;
 
+#[path = "phone_hub/host_hub_tests.rs"]
+mod host_hub;
+
 /// A toolchain nobody runs: these tests never reach a Host.
 fn toolchain(root: &Path) -> HmuxToolchainIdentity {
     HmuxToolchainIdentity {
@@ -147,6 +150,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
             "screen.v1",
             "alerts.v1",
             "one_time_codes.v1",
+            "host_hub.v1",
             "live_states.v1"
         ])
     );

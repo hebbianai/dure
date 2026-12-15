@@ -25,6 +25,11 @@ const MAX_CACHE_BYTES = 4 * 1024;
 const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const UNKNOWN = Object.freeze({ state: "unknown" });
 
+/** Whether `value` is a release as a backend reports it: `major.minor.patch`. */
+export function isBackendRelease(value) {
+  return typeof value === "string" && RELEASE_VERSION.test(value);
+}
+
 function cacheFile(profileId, environment) {
   const digest = createHash("sha256").update(profileId).digest("hex");
   return dureCacheFile(environment, CACHE_NAMESPACE, digest);

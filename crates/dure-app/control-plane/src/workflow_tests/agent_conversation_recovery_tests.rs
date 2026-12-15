@@ -849,6 +849,7 @@ async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
         markdown: "The worker finished: PR opened.".into(),
         from: None,
         hearing: crate::agent_inbox::Hearing::NextStep,
+        chat_notice: false,
     })
     .await;
 }
@@ -870,8 +871,14 @@ async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
         },
         title,
         markdown,
-        from: Some(crate::client_link::sender_label("build-box")),
+        from: Some(agent_orchestration::domain::InteractionSender::remote(
+            crate::client_link::remote_sender(
+                "build-box",
+                &dure_app::ClientOutboxSenderV1::of(sender.clone(), "claude-3"),
+            ),
+        )),
         hearing: crate::agent_inbox::Hearing::OwnTurn,
+        chat_notice: true,
     })
     .await;
 }

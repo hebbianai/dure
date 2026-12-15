@@ -245,7 +245,7 @@ jobs:
           CACHE_HIT: ${{ steps.zsh-packages.outputs.cache-hit }}
         run: |
           if [ "$CACHE_HIT" != true ]; then
-            sudo apt-get update
+            sh scripts/ci-apt-update.sh
             mkdir -p ~/zsh-packages
             (cd ~/zsh-packages && apt-get download zsh zsh-common)
           fi
@@ -698,7 +698,7 @@ jobs:
         # on loopback, as hmux's route lab does on macOS.
         run: |
           if [ ! -x /usr/sbin/sshd ]; then
-            sudo apt-get update
+            sh scripts/ci-apt-update.sh
             sudo apt-get install -y --no-install-recommends openssh-server
           fi
       - name: Verify app core

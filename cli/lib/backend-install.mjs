@@ -24,6 +24,7 @@ import {
 } from "./backend-install-host.mjs";
 import {
   backendProfileAddErrorReport,
+  hostLinkLines,
   withPinnedProfileHost,
   withRegisteredSshHost,
 } from "./backend-profile-add.mjs";
@@ -60,8 +61,8 @@ import {
 // One computer at a time: the host holds a lock while it installs. A release
 // older than the one installed or running there is refused.
 //
-// `dure backend install --check` makes the same refusals without changing the
-// host or downloading the package: it reads the host and the package's first
+// `dure backend check` makes the same refusals without changing the host or
+// downloading the package: it reads the host and the package's first
 // bytes, and says how much room the install needs there and how much is free,
 // and whether the install will first ask the host to let the user linger.
 
@@ -318,6 +319,7 @@ async function reportInstall(kind, host, { assessed, asset, build, token }, { pa
     apiVersion: API_VERSION,
     kind,
     hostId: added.hostId,
+    ...(added.hostLinked === undefined ? {} : { hostLinked: added.hostLinked }),
     release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
     previousRelease: assessed.runningVersion ?? assessed.installedVersion,
     cli: { buildId: build.buildId },
@@ -495,6 +497,7 @@ export function formatBackendInstallReport(report) {
     `${update ? "Updated" : "Installed"} Dure ${report.release.version} (${report.cli.buildId}) on ${where}${previous}`,
     `  package: ${report.release.package} sha256:${report.release.sha256}`,
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
+    ...hostLinkLines(report),
     `  backend: ${expected.backendId}@${expected.generation}`,
     ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,

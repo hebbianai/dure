@@ -16,8 +16,9 @@ import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 
 // Commands that set up a backend. `profiles add` pins the backend already
 // running on a registered app SSH host; `backend install` installs this CLI's
-// release there first. Both read the host from the connected app and report
-// the same way. `backend update` installs this CLI's release on the host a
+// release there first, and `backend check` says whether it would, changing
+// nothing. They read the host from the connected app and report the same
+// way. `backend update` installs this CLI's release on the host a
 // profile reaches, through that profile alone; `backend repin` pins that
 // profile to the backend now running there, after it was replaced from
 // another computer. `backend prepare` runs on the backend's own host.
@@ -87,8 +88,8 @@ async function runHostCommand(
 ) {
   const args = opts.rest.slice(1);
   const request = parseBackendProfileAddArguments(args.filter((arg) => !flags.includes(arg)));
-  // `--check` belongs to the command that reads only.
-  if (!request || opts.backendSpecified || (opts.check && !readsOnly)) context.fail(help);
+  // `--check` is no option of these: `dure backend check` checks.
+  if (!request || opts.backendSpecified || opts.check) context.fail(help);
   await reportOutcome(
     opts,
     () =>
@@ -137,41 +138,51 @@ export function runProfilesAddCommand(opts, context) {
   });
 }
 
-/** `dure backend install <ID> --host <HOST>`: install this release there, then
- * pin it; with `--check`, only say whether it would and how much room it
- * needs there. */
+/** `dure backend install <ID> --host <HOST>`: install this release there, then pin it. */
 export async function runBackendInstallCommand(opts, context) {
-  const {
-    backendInstallErrorReport,
-    checkSshBackendInstall,
-    formatBackendInstallCheckReport,
-    formatBackendInstallReport,
-    installSshBackend,
-  } = await import("./backend-install.mjs");
-  // The CLI's own option parser reads `--check`.
-  const check = opts.check === true;
+  const { backendInstallErrorReport, formatBackendInstallReport, installSshBackend } =
+    await import("./backend-install.mjs");
   return runHostCommand(opts, context, formatSubcommandHelp(BACKEND_COMMANDS, "install"), {
-    perform: check ? checkSshBackendInstall : installSshBackend,
-    format: check ? formatBackendInstallCheckReport : formatBackendInstallReport,
+    perform: installSshBackend,
+    format: formatBackendInstallReport,
     errorReport: backendInstallErrorReport,
     flags: ["--allow-downgrade"],
-    readsOnly: check,
   });
 }
 
-/** The one profile ID a command over an existing profile takes. */
-function profileIdArgument(opts, context, usage) {
-  const args = opts.rest.slice(1);
+/** `dure backend check <ID> --host <HOST>`: whether `dure backend install`
+ * would install this release there, and how much room it needs there; it
+ * changes nothing. A command of its own, not an option of install, so that a
+ * CLI from before it refuses it instead of installing. */
+export async function runBackendCheckCommand(opts, context) {
+  const { backendInstallErrorReport, checkSshBackendInstall, formatBackendInstallCheckReport } =
+    await import("./backend-install.mjs");
+  return runHostCommand(opts, context, formatSubcommandHelp(BACKEND_COMMANDS, "check"), {
+    perform: checkSshBackendInstall,
+    format: formatBackendInstallCheckReport,
+    errorReport: backendInstallErrorReport,
+    flags: ["--allow-downgrade"],
+    readsOnly: true,
+  });
+}
+
+/** The one profile ID a command over an existing profile takes, and the
+ * boolean `flags` it allows, by their option names. */
+function profileIdArguments(opts, context, usage, flags = []) {
+  const args = opts.rest.slice(1).filter((arg) => !flags.includes(arg));
   if (args.length !== 1 || args[0].startsWith("-") || opts.backendSpecified || opts.check) {
     context.fail(`Usage: ${usage}`);
   }
-  return args[0];
+  return {
+    profileId: args[0],
+    ...Object.fromEntries(flags.map((flag) => [optionName(flag), opts.rest.includes(flag)])),
+  };
 }
 
 /** `dure profiles remove <ID>`: take SSH profile `<ID>` out, with the host
  * keys it pinned. It needs no app and connects to nothing. */
 export async function runProfilesRemoveCommand(opts, context) {
-  const profileId = profileIdArgument(opts, context, commandUsage(PROFILES_COMMANDS, "remove"));
+  const { profileId } = profileIdArguments(opts, context, commandUsage(PROFILES_COMMANDS, "remove"));
   await reportOutcome(
     opts,
     async () => ({
@@ -194,7 +205,7 @@ function formatProfileRemoveReport({ profileId, removed }) {
 /** `dure backend update <ID>`: install this release on the host profile `<ID>`
  * reaches, then pin it again. */
 export async function runBackendUpdateCommand(opts, context) {
-  const profileId = profileIdArgument(opts, context, backendUsage("update"));
+  const { profileId } = profileIdArguments(opts, context, backendUsage("update"));
   const { backendInstallErrorReport, formatBackendInstallReport, updateSshBackend } = await import(
     "./backend-install.mjs"
   );
@@ -209,11 +220,12 @@ export async function runBackendUpdateCommand(opts, context) {
   );
 }
 
-/** `dure backend repin <ID>`: pin profile `<ID>` to the backend now running
- * on its host, installing nothing. */
+/** `dure backend repin <ID> [--if-updated]`: pin profile `<ID>` to the
+ * backend now running on its host, installing nothing; with --if-updated,
+ * only when it is the same instance on the same or a newer release. */
 export async function runBackendRepinCommand(opts, context) {
-  const profileId = profileIdArgument(opts, context, backendUsage("repin"));
-  await reportOutcome(opts, () => repinSshBackendProfile({ profileId }, {}), {
+  const request = profileIdArguments(opts, context, backendUsage("repin"), ["--if-updated"]);
+  await reportOutcome(opts, () => repinSshBackendProfile(request, {}), {
     format: formatBackendProfileRepinReport,
     errorReport: backendProfileAddErrorReport,
   });

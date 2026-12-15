@@ -10,16 +10,13 @@
 
 import { execFileSync } from "node:child_process";
 import {
-  closeSync,
   existsSync,
-  fstatSync,
-  openSync,
   readdirSync,
   realpathSync,
   statfsSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { readVerifiedDescriptorText } from "../../cli/lib/fd-verified-read.mjs";
+import { readAgentRegistryFile } from "../../cli/lib/agent-registry-file.mjs";
 import {
   directoryGeneration,
   directoryGenerationAuthority,
@@ -55,9 +52,7 @@ const MAX_TARGET_DEPTH = 5;
 /** A worktree has landed once its changes are in this ref — by ancestry or,
  *  after a squash merge, by content. */
 const LANDING_TARGET = "origin/main";
-const MAX_SESSION_REGISTRY_BYTES = 512 * 1024;
 const MAX_SESSION_REGISTRIES = 256;
-const MAX_SESSION_REFERENCES = 512;
 const MAX_SESSION_PATH_BYTES = 4_096;
 const APP_CHANNEL_NAME = /^[a-z0-9-]{1,64}$/;
 const SKIP_DIRECTORIES = new Set([
@@ -95,9 +90,6 @@ export function listWorktrees(cwd) {
   return readGitWorktreeInventory(cwd).map((entry) => entry.path);
 }
 
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function normalizedSessionPath(path) {
   if (
@@ -116,45 +108,18 @@ function normalizedSessionPath(path) {
   }
 }
 
+/** The worktrees one registry's Agents use. Its states are those of
+ * `readAgentRegistryFile`: only an `available` read lists every Agent. */
 function readSessionRegistry(path) {
-  let descriptor;
-  try {
-    descriptor = openSync(path, "r");
-    const before = fstatSync(descriptor, { bigint: true });
-    if (
-      !before.isFile() ||
-      before.size < 1n ||
-      before.size > BigInt(MAX_SESSION_REGISTRY_BYTES)
-    ) {
-      return { state: "invalid", worktrees: [] };
-    }
-    const text = readVerifiedDescriptorText(descriptor, before);
-    if (text === null) return { state: "changed", worktrees: [] };
-    const value = JSON.parse(text);
-    if (
-      !record(value) ||
-      !Array.isArray(value.agents) ||
-      value.agents.length > MAX_SESSION_REFERENCES
-    ) {
-      return { state: "invalid", worktrees: [] };
-    }
-    const worktrees = [];
-    for (const agent of value.agents) {
-      const worktree = record(agent)
-        ? normalizedSessionPath(agent.worktree)
-        : null;
-      if (worktree === null) return { state: "invalid", worktrees: [] };
-      worktrees.push(worktree);
-    }
-    return { state: "available", worktrees };
-  } catch (error) {
-    return {
-      state: error?.code === "ENOENT" ? "absent" : "invalid",
-      worktrees: [],
-    };
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
+  const read = readAgentRegistryFile(path);
+  if (read.state !== "available") return { state: read.state, worktrees: [] };
+  const worktrees = [];
+  for (const agent of read.registry.agents) {
+    const worktree = normalizedSessionPath(agent.worktree);
+    if (worktree === null) return { state: "invalid", worktrees: [] };
+    worktrees.push(worktree);
   }
+  return { state: "available", worktrees };
 }
 
 function sessionRegistryPaths(root) {
@@ -199,6 +164,10 @@ function readSessionRegistryCensus(root) {
     }
     if (registry.state === "changed") {
       return { status: "incomplete", reason: "session-registry-changed" };
+    }
+    // Some Agents couldn't be read: their worktrees may still be in use.
+    if (registry.state === "partial") {
+      return { status: "incomplete", reason: "session-registry-partial" };
     }
     for (const worktree of registry.worktrees) {
       referenceCounts.set(worktree, (referenceCounts.get(worktree) ?? 0) + 1);

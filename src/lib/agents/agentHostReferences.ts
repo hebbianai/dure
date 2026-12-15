@@ -14,22 +14,33 @@ export function agentSshHostId(
 	return project?.kind === "ssh" ? project.sshHostId : undefined;
 }
 
-/** Whether an Agent runs in the place a provider conversation is kept. One
- * that names neither a runtime nor a known project runs nowhere we know. */
+/** Where an Agent runs: on this computer (no `hostId`) or on an SSH Host.
+ * Undefined for one that names neither a runtime nor a known project: it
+ * runs nowhere we know. */
+export function agentLocation(
+	agent: Parameters<typeof agentSshHostId>[0],
+	projects: Parameters<typeof agentSshHostId>[1],
+): { hostId?: string } | undefined {
+	if (
+		!agent.runtimeBinding &&
+		!projects.some((project) => project.id === agent.projectId)
+	)
+		return undefined;
+	const hostId = agentSshHostId(agent, projects);
+	return hostId === undefined ? {} : { hostId };
+}
+
+/** Whether an Agent runs in the place a provider conversation is kept. */
 export function agentRunsWhere(
 	agent: Parameters<typeof agentSshHostId>[0],
 	projects: Parameters<typeof agentSshHostId>[1],
 	place: { executionLocation: "local" | "ssh"; hostId?: string },
 ): boolean {
-	if (
-		!agent.runtimeBinding &&
-		!projects.some((project) => project.id === agent.projectId)
-	)
-		return false;
-	const hostId = agentSshHostId(agent, projects);
+	const location = agentLocation(agent, projects);
+	if (!location) return false;
 	return place.executionLocation === "local"
-		? hostId === undefined
-		: hostId !== undefined && hostId === place.hostId;
+		? location.hostId === undefined
+		: location.hostId !== undefined && location.hostId === place.hostId;
 }
 
 /** Typed SSH Host registrations required by one Agent runtime. */

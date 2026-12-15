@@ -98,6 +98,11 @@ struct Record {
     /// does.
     #[serde(default)]
     rules: AlertRules,
+    /// The agents the person muted, by agent id, as a computer last told a
+    /// full Host's own hub, which no screen tells (#2247). A screen's mutes
+    /// are in its sidebar instead.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    muted: BTreeSet<String>,
 }
 
 /// What the watch heard of one agent, in one epoch.
@@ -624,14 +629,34 @@ impl AlertOwner {
         self.write(&mut state);
     }
 
+    /// A computer told a full Host's own hub the person's rules and the
+    /// agents they muted (`phone_hub.alert_rules`, #2247): they hold until it
+    /// tells others, and are written at once, as a screen's are.
+    pub(crate) fn follow_choices(&self, rules: AlertRules, muted: BTreeSet<String>) {
+        let mut state = self.state();
+        if state.record.rules == rules && state.record.muted == muted {
+            return;
+        }
+        state.record.rules = rules;
+        state.record.muted = muted;
+        state.unwritten = true;
+        self.write(&mut state);
+    }
+
+    /// Whether a computer told this hub that the person muted `agent_id`.
+    pub(crate) fn told_muted(&self, agent_id: &str) -> bool {
+        self.state().record.muted.contains(agent_id)
+    }
+
     /// The hub's home is a new one: nothing was sent from it, and the watch
-    /// seeds it. The person's rules stay, and a record holding them is
+    /// seeds it. The person's choices stay, and a record holding them is
     /// written at once: a screen that tells the same rules again writes
     /// nothing.
     pub(crate) fn home_is_new(&self) {
         let mut state = self.state();
         state.record = Record {
             rules: state.record.rules,
+            muted: std::mem::take(&mut state.record.muted),
             ..Record::empty()
         };
         state.on_disk = false;
@@ -643,7 +668,7 @@ impl AlertOwner {
         state.chats_current = false;
         state.chats_look = Look::default();
         state.chats_look.start(FirstLook::Seed);
-        if state.record.rules != AlertRules::default() {
+        if state.record.rules != AlertRules::default() || !state.record.muted.is_empty() {
             state.unwritten = true;
             self.write(&mut state);
         }

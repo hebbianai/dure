@@ -19,6 +19,7 @@ import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatToolBurst } from "@/components/agents/chat/ChatToolBurst";
 import { useProviderHistoryGap } from "@/components/agents/chat/ProviderHistoryGapContext";
+import { useMessageFilesHost } from "@/components/agents/chat/ChatAttachmentTargetContext";
 import { CodeBlock } from "@/components/common/CodeBlock";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -150,13 +151,14 @@ function UserBubble({
 	/** The message above it is queued too. */
 	followsQueued?: boolean;
 }) {
+	const filesHost = useMessageFilesHost();
 	const { sent, message } = useMemo(() => {
 		const sent = splitDureSendHeader(markdown);
 		return {
 			sent,
-			message: presentUserMessage(sent ? sent.body : markdown, images),
+			message: presentUserMessage(sent ? sent.body : markdown, images, filesHost),
 		};
-	}, [markdown, images]);
+	}, [markdown, images, filesHost]);
 	const frame = queued
 		? "queued"
 		: !sent &&
@@ -186,7 +188,7 @@ function UserBubble({
 				</span>
 			)}
 			{sent && <DureSendCaption header={sent} className={words} />}
-			{message.images.length > 0 || message.files.length > 0 ? (
+			{message.images.length > 0 || message.files.length > 0 || message.imagesOnHost ? (
 				<span className="flex flex-col gap-1.5">
 					{message.images.length > 0 && (
 						<ChatMessageImages
@@ -195,8 +197,8 @@ function UserBubble({
 							align={frame === "pictures" ? "end" : "start"}
 						/>
 					)}
-					{message.files.length > 0 && (
-						<ChatMessageFiles files={message.files} align="start" />
+					{(message.files.length > 0 || message.imagesOnHost) && (
+						<ChatMessageFiles files={message.files} imagesOnHost={message.imagesOnHost} align="start" />
 					)}
 					{message.text && (
 						<span lang={messageLang(message.text)} className={words}>

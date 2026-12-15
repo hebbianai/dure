@@ -5,6 +5,7 @@ import {
   commandUsage,
   formatCommandRows,
   formatGroupHelp,
+  formatGroupRows,
   formatSubcommandHelp,
   groupRow,
   hasCommand,
@@ -58,6 +59,10 @@ describe("command group help", () => {
     expect(help).toContain(formatCommandRows(GROUP.rows.slice(0, 4)));
     expect(help).toContain("Every demo command says this.\n\nPair says this.");
     expect(help).not.toContain("quiet");
+  });
+
+  it("gives dure --help the listed rows alone", () => {
+    expect(formatGroupRows(GROUP)).toBe(formatCommandRows(GROUP.rows.slice(0, 4)));
   });
 
   it.each([

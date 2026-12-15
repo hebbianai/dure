@@ -35,6 +35,16 @@
 //! `dure-hub:4` code holds a secret instead: good for one phone, for a few
 //! minutes, and only to ask for a token (`redemption.rs`). [`OfferGrant`] is
 //! that difference, and each scheme carries exactly one kind.
+//!
+//! # A full Host's own hub
+//!
+//! A `dure-hub:5` code is drawn by a full Host's own hub, the one its Dure
+//! backend runs (#2247), and shown by the computer that reached that Host
+//! over SSH. Beside a one-time secret it names the account the hub runs as,
+//! as that computer checked it ([`HostPairing`]): the phone tells that
+//! account's rows from another machine's by it, and never by what a hub says
+//! of itself. Later fields go under a higher [`HostPairing::field_version`],
+//! never a `dure-hub:6`: a reader keeps what it knows and ignores the rest.
 
 use crate::frame::FrameError;
 use base64::Engine as _;
@@ -44,6 +54,22 @@ use serde::{Deserialize, Serialize};
 // 정의하면 QR 을 검사하는 규칙과 붙을 때 비교하는 규칙이 갈릴 수 있고, 그 둘이
 // 갈리면 스캔은 되는데 접속만 안 되는 상태가 된다.
 pub use crate::fingerprint::is_fingerprint;
+
+/// A full Host's own hub's code (#2247): a one-use secret and the account the
+/// hub runs as ([`HostPairing`]). The scheme rose so that a phone that cannot
+/// tell that account's rows from another machine's says the app needs an
+/// update, rather than pairing and listing them twice.
+pub const PAIRING_SCHEME_V5: &str = "dure-hub:5";
+
+/// The fields of a `dure-hub:5` code this build writes and reads
+/// ([`HostPairing::field_version`]).
+pub const HOST_PAIRING_FIELDS: u16 = 1;
+
+/// The most host keys a code names for one machine.
+const MOST_HOST_KEYS: usize = 16;
+
+/// The longest account name a code carries, in bytes.
+const LONGEST_USER: usize = 256;
 
 /// A code with a one-use secret ([`OfferGrant::Secret`]). The scheme rose so
 /// that a phone that cannot redeem says the app needs an update. Under an
@@ -148,6 +174,54 @@ pub struct HubOffer {
     /// 이 폰이 노트북과 무관하게 SSH/Tailscale 서버에 붙게 하는 기존 온라인 초대.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_pairing_payload: Option<String>,
+    /// What only a full Host's own hub's code carries. Empty in a computer's.
+    #[serde(flatten)]
+    pub host: HostPairing,
+}
+
+impl HubOffer {
+    /// The scheme this code is written in: a full Host's own hub's, by the
+    /// account it names, or else its grant's.
+    fn scheme(&self) -> &'static str {
+        if self.host.machine.is_some() {
+            PAIRING_SCHEME_V5
+        } else {
+            self.grant.scheme()
+        }
+    }
+}
+
+/// What a `dure-hub:5` code carries beyond a computer's code (#2247). A
+/// computer's code never names an account; the other fields a later one may
+/// carry too.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HostPairing {
+    /// The fields the code was written with ([`HOST_PAIRING_FIELDS`]). A later
+    /// build adds fields under a higher number: a reader that knows fewer
+    /// reads the fields it knows, and may tell the person that a newer app
+    /// shows more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_version: Option<u16>,
+    /// The account the hub runs as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<HostMachine>,
+    /// The hub of the computer that drew the code, by its certificate
+    /// fingerprint, when it has one: the phone names its own device there
+    /// when it redeems the code (`redemption::KnownAs`), so that computer can
+    /// remove it here too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn_by: Option<String>,
+}
+
+/// The account a full Host's hub runs as, as the computer that drew its code
+/// reached it over SSH: the user it logged in as, and the host keys it
+/// checked that machine against. Two rows are one account's when the user is
+/// the same and a host key is shared. The hub never says this of itself.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HostMachine {
+    pub user: String,
+    /// `SHA256:<base64>`, as OpenSSH prints them.
+    pub host_key_fingerprints: Vec<String>,
 }
 
 /// Leaves out the direct pairing invitation, which carries its own token.
@@ -159,6 +233,7 @@ impl std::fmt::Debug for HubOffer {
             .field("fingerprint", &self.fingerprint)
             .field("grant", &self.grant)
             .field("box_label", &self.box_label)
+            .field("host", &self.host)
             .finish()
     }
 }
@@ -211,7 +286,7 @@ pub fn encode(offer: &HubOffer) -> String {
     let body = serde_json::to_vec(offer).expect("HubOffer 는 언제나 직렬화된다");
     format!(
         "{}?o={}",
-        offer.grant.scheme(),
+        offer.scheme(),
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
     )
 }
@@ -232,6 +307,7 @@ pub fn decode(text: &str) -> Result<HubOffer, OfferError> {
     // 이 빌드가 읽는 판 전부를 시도한다. 어느 것도 아니면 이름공간은 맞으나
     // 판이 새로운 것 — 이 앱의 코드이되 이 빌드가 못 읽는다.
     let (scheme, encoded) = [
+        PAIRING_SCHEME_V5,
         PAIRING_SCHEME_V4,
         PAIRING_SCHEME_V3,
         PAIRING_SCHEME_V2,
@@ -252,17 +328,26 @@ pub fn decode(text: &str) -> Result<HubOffer, OfferError> {
         .map_err(|_| OfferError::Malformed("본문이 이 판의 JSON 이 아닙니다"))?;
 
     validate(&offer)?;
+    let one_time = scheme == PAIRING_SCHEME_V4 || scheme == PAIRING_SCHEME_V5;
     // A one-time code that held a token would be a permanent credential in a
     // code the person was told expires.
-    if (scheme == PAIRING_SCHEME_V4) != matches!(offer.grant, OfferGrant::Secret(_)) {
+    if one_time != matches!(offer.grant, OfferGrant::Secret(_)) {
         return Err(OfferError::Malformed(
             "The code's credential does not belong to its version",
         ));
     }
     // Phones reach a computer only through the relay, so a one-time code
     // without one could never be redeemed.
-    if scheme == PAIRING_SCHEME_V4 && offer.relay_endpoint.is_none() {
+    if one_time && offer.relay_endpoint.is_none() {
         return Err(OfferError::Malformed("The code names no relay"));
+    }
+    if scheme == PAIRING_SCHEME_V5 {
+        validate_host(&offer)?;
+    } else if offer.host.machine.is_some() {
+        // The phone would read a computer's rows as one account's.
+        return Err(OfferError::Malformed(
+            "Only a server's code names the account it runs as",
+        ));
     }
     if scheme == PAIRING_SCHEME_V3 && offer.direct_pairing_payload.is_none() {
         return Err(OfferError::Malformed("직접 서버 페어링 초대가 없습니다"));
@@ -322,6 +407,53 @@ fn validate(offer: &HubOffer) -> Result<(), OfferError> {
     Ok(())
 }
 
+/// What a full Host's own hub's code must carry beside the rest: the fields
+/// it was written with, and the account it runs as. It carries no direct
+/// server invitation: the phone reaches that Host through its hub.
+fn validate_host(offer: &HubOffer) -> Result<(), OfferError> {
+    let host = &offer.host;
+    if host.field_version.is_none_or(|version| version == 0) {
+        return Err(OfferError::Malformed("The code names no field version"));
+    }
+    let Some(machine) = &host.machine else {
+        return Err(OfferError::Malformed("The code names no account"));
+    };
+    if machine.user.is_empty()
+        || machine.user.len() > LONGEST_USER
+        || machine.user.chars().any(char::is_control)
+    {
+        return Err(OfferError::Malformed(
+            "The code's account has no usable name",
+        ));
+    }
+    if machine.host_key_fingerprints.is_empty()
+        || machine.host_key_fingerprints.len() > MOST_HOST_KEYS
+        || !machine
+            .host_key_fingerprints
+            .iter()
+            .all(|fingerprint| is_fingerprint(fingerprint))
+    {
+        return Err(OfferError::Malformed(
+            "The code's host keys are missing or not fingerprints",
+        ));
+    }
+    if host
+        .drawn_by
+        .as_deref()
+        .is_some_and(|computer| !is_fingerprint(computer))
+    {
+        return Err(OfferError::Malformed(
+            "The code names its computer by no fingerprint",
+        ));
+    }
+    if offer.direct_pairing_payload.is_some() {
+        return Err(OfferError::Malformed(
+            "A server's code carries no direct server invitation",
+        ));
+    }
+    Ok(())
+}
+
 /// `호스트:포트` 를 가른다.
 ///
 /// **폰의 다이얼러도 이 함수를 쓴다.** 두 벌로 두면 QR 이 받아들인 주소를
@@ -368,6 +500,27 @@ mod tests {
                 "hmux-pair:1?a=192.168.0.12&p=47821&t=token&k=ssh-ed25519&f=fingerprint&e=1"
                     .to_string(),
             ),
+            host: HostPairing::default(),
+        }
+    }
+
+    /// A full Host's own hub's code, as the computer that reached it draws it.
+    fn hosts() -> HubOffer {
+        HubOffer {
+            endpoint: "build.example:0".to_string(),
+            fingerprint: crate::fingerprint::of_der(b"the host's certificate"),
+            grant: OfferGrant::Secret("secret-1".to_string()),
+            box_label: "Build box".to_string(),
+            direct_pairing_payload: None,
+            host: HostPairing {
+                field_version: Some(HOST_PAIRING_FIELDS),
+                machine: Some(HostMachine {
+                    user: "dev".to_string(),
+                    host_key_fingerprints: vec![crate::fingerprint::of_der(b"an ssh host key")],
+                }),
+                drawn_by: Some(offer().fingerprint),
+            },
+            ..offer()
         }
     }
 
@@ -445,6 +598,185 @@ mod tests {
         assert!(encode(&offer()).starts_with("dure-hub:3?o="));
         assert!(encode(&one_time()).starts_with("dure-hub:4?o="));
         assert_eq!(decode(&encode(&one_time())).expect("decodes"), one_time());
+    }
+
+    /// A full Host's own hub's code has a scheme of its own, so a phone that
+    /// cannot tell its account's rows apart says the app needs an update. The
+    /// bytes are what phones read for months: the account as a user and the
+    /// fingerprints of its host keys, never the keys.
+    #[test]
+    fn a_hosts_code_is_written_in_its_own_scheme_with_its_account() {
+        let encoded = encode(&hosts());
+        assert!(encoded.starts_with("dure-hub:5?o="), "{encoded}");
+        assert_eq!(decode(&encoded), Ok(hosts()));
+        assert_eq!(
+            serde_json::to_value(hosts()).expect("a value"),
+            serde_json::json!({
+                "endpoint": "build.example:0",
+                "fingerprint": hosts().fingerprint,
+                "secret": "secret-1",
+                "box_label": "Build box",
+                "relay_endpoint": "relay.example:8787",
+                "server_id": "server-1",
+                "field_version": 1,
+                "machine": {
+                    "user": "dev",
+                    "host_key_fingerprints": [crate::fingerprint::of_der(b"an ssh host key")],
+                },
+                "drawn_by": offer().fingerprint,
+            })
+        );
+        let undrawn = HubOffer {
+            host: HostPairing {
+                drawn_by: None,
+                ..hosts().host
+            },
+            ..hosts()
+        };
+        assert_eq!(decode(&encode(&undrawn)), Ok(undrawn));
+    }
+
+    /// A later build adds fields under a higher field version, never a new
+    /// scheme. This build reads such a code with what it knows, so the phone
+    /// still pairs.
+    #[test]
+    fn a_hosts_code_from_a_later_build_still_reads() {
+        let mut body = serde_json::to_value(hosts()).expect("a value");
+        body["field_version"] = 7.into();
+        body["a_later_field"] = serde_json::json!({ "kind": "a_later_kind" });
+        body["machine"]["a_later_field"] = true.into();
+        let later = HubOffer {
+            host: HostPairing {
+                field_version: Some(7),
+                ..hosts().host
+            },
+            ..hosts()
+        };
+        assert_eq!(decode(&code(PAIRING_SCHEME_V5, &body)), Ok(later));
+    }
+
+    /// Without what tells its account apart, a server's code is no code: the
+    /// phone could not tell its rows from another machine's. Nor does it
+    /// hold what a computer's code may: a device token, or an invitation
+    /// to the servers.
+    #[test]
+    fn a_hosts_code_without_its_account_is_refused() {
+        let machine = || hosts().host.machine.expect("an account");
+        let with_machine = |machine: HostMachine| HubOffer {
+            host: HostPairing {
+                machine: Some(machine),
+                ..hosts().host
+            },
+            ..hosts()
+        };
+        let broken = [
+            HubOffer {
+                host: HostPairing {
+                    field_version: None,
+                    ..hosts().host
+                },
+                ..hosts()
+            },
+            HubOffer {
+                host: HostPairing {
+                    field_version: Some(0),
+                    ..hosts().host
+                },
+                ..hosts()
+            },
+            HubOffer {
+                host: HostPairing {
+                    machine: None,
+                    ..hosts().host
+                },
+                ..hosts()
+            },
+            with_machine(HostMachine {
+                user: String::new(),
+                ..machine()
+            }),
+            with_machine(HostMachine {
+                user: "dev\nroot".to_string(),
+                ..machine()
+            }),
+            with_machine(HostMachine {
+                user: "d".repeat(LONGEST_USER + 1),
+                ..machine()
+            }),
+            with_machine(HostMachine {
+                host_key_fingerprints: Vec::new(),
+                ..machine()
+            }),
+            with_machine(HostMachine {
+                host_key_fingerprints: vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5".to_string()],
+                ..machine()
+            }),
+            with_machine(HostMachine {
+                host_key_fingerprints: vec![crate::fingerprint::of_der(b"key"); MOST_HOST_KEYS + 1],
+                ..machine()
+            }),
+            HubOffer {
+                host: HostPairing {
+                    drawn_by: Some("my laptop".to_string()),
+                    ..hosts().host
+                },
+                ..hosts()
+            },
+            HubOffer {
+                grant: OfferGrant::Token("token-1".to_string()),
+                ..hosts()
+            },
+            HubOffer {
+                relay_endpoint: None,
+                server_id: None,
+                ..hosts()
+            },
+            HubOffer {
+                direct_pairing_payload: offer().direct_pairing_payload,
+                ..hosts()
+            },
+        ];
+        for broken in broken {
+            let body = serde_json::to_value(&broken).expect("a value");
+            assert!(
+                matches!(
+                    decode(&code(PAIRING_SCHEME_V5, &body)),
+                    Err(OfferError::Malformed(_))
+                ),
+                "{broken:?}"
+            );
+        }
+    }
+
+    /// A computer's code that named an account would have the phone read the
+    /// computer's rows as that account's. Its other fields a later computer's
+    /// code may carry too, and this build reads such a code as before.
+    #[test]
+    fn a_computers_code_names_no_account() {
+        for (scheme, computer) in [
+            (PAIRING_SCHEME_V3, offer()),
+            (PAIRING_SCHEME_V4, one_time()),
+        ] {
+            let mut body = serde_json::to_value(&computer).expect("a value");
+            let mut named = body.clone();
+            named["machine"] = serde_json::to_value(hosts().host.machine).expect("a value");
+            assert!(
+                matches!(decode(&code(scheme, &named)), Err(OfferError::Malformed(_))),
+                "{scheme}"
+            );
+            body["field_version"] = 2.into();
+            body["drawn_by"] = offer().fingerprint.into();
+            body["a_later_field"] = 1.into();
+            let later = HubOffer {
+                host: HostPairing {
+                    field_version: Some(2),
+                    machine: None,
+                    drawn_by: Some(offer().fingerprint),
+                },
+                ..computer
+            };
+            assert_eq!(decode(&code(scheme, &body)), Ok(later));
+        }
     }
 
     /// The bytes phones in the field read. A code with a token keeps the

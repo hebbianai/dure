@@ -12,7 +12,7 @@ use dure_app::{
     AgentExecutionProfileV1, AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1,
     ProviderLaunchPermissionOverrideV1,
 };
-use hebbian_bounded_process::launch_umask;
+use hebbian_bounded_process::person_launch;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -447,7 +447,7 @@ impl SlackConnectorService {
         }
         // The connector is a `dure` command, which starts the backend when it
         // finds none running.
-        launch_umask::restore(command.as_std_mut());
+        person_launch::restore(command.as_std_mut());
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(_) => {

@@ -31,7 +31,7 @@ import {
   absentSettingsPages,
   settingsNavigationGroups,
 } from "@/components/settings/settingsNav";
-import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
 import { useBasicFoldedSettingsPages } from "@/components/workspace/useInterfaceMode";
 import { ProvidersPage } from "@/components/settings/ProvidersPage";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
@@ -64,7 +64,7 @@ export function SettingsDialog({
   const offered = useTeamSpace()?.offered === true;
   useEffect(() => teamSpace.look(), []);
   const teamMounted = Boolean(teamFlows) || offered;
-  const sshBackends = useBackendCompatibilityStore((state) => state.backends.length > 0);
+  const sshBackends = useBackendsPageShown();
   const absent = useMemo(
     () => absentSettingsPages({ teamMounted, sshBackends }),
     [teamMounted, sshBackends],
@@ -256,7 +256,7 @@ export function SettingsDialog({
             {page === "shortcuts" && <ShortcutsPage />}
             {page === "storage" && <StoragePage />}
             {page === "environments" && <EnvironmentsPage />}
-            {page === "backends" && <BackendsPage />}
+            {page === "backends" && <BackendsPage onClose={onClose} />}
             {page === "usage" && <StatsPage />}
             {page === "agentTooling" && <AgentToolingPage />}
             {page === "providers" && <ProvidersPage onClose={onClose} />}

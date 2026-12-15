@@ -90,8 +90,9 @@ pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN, RUNS};
 #[cfg(test)]
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
+pub(crate) use message::framed_by_a_link;
 #[cfg(test)]
-pub(crate) use message::{EntryKey, Kind, frame, sender_label};
+pub(crate) use message::{EntryKey, Kind, frame, remote_sender};
 #[cfg(test)]
 pub(crate) use relay::Relayed;
 pub(crate) use relay::{RELAY_DELIVER, RemoteInboxes, SshInboxes};

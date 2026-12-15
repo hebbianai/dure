@@ -5,28 +5,26 @@ import {
 	ChatSystemSeparator,
 	ChatSystemText,
 } from "@/components/agents/chat/ChatSystemRow";
+import { ChatSenderLine } from "@/components/agents/chat/ChatSenderLine";
 import { useInboxWake } from "@/components/agents/chat/useInboxWake";
-import { messageLang, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import {
 	type InboxMessagePresentation,
 	inboxWakeLabel,
 } from "@/lib/interactions/inboxWakePresentation";
 import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
 
-/** Who sent a message and its title, in what is left of one line. */
+/** Who sent a message and its title, on one line. */
 function MessageLine({ message }: { message: InboxMessagePresentation }) {
 	return (
-		<>
-			{message.sender && (
-				<span className="max-w-[50%] shrink-0 truncate">
-					{t("agents.chat.inbox.from", { sender: message.sender })}
-				</span>
-			)}
-			{message.sender && <ChatSystemSeparator />}
-			<span lang={messageLang(message.title)} className="min-w-0 truncate">
-				{message.title}
-			</span>
-		</>
+		<ChatSenderLine
+			sender={
+				message.sender
+					? t("agents.chat.inbox.from", { sender: message.sender })
+					: undefined
+			}
+			title={message.title}
+		/>
 	);
 }
 

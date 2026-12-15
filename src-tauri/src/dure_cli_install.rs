@@ -1,4 +1,4 @@
-pub(crate) mod backend_update;
+pub(crate) mod backend_actions;
 mod commands;
 
 pub(crate) use commands::resolve_channel_dure_payload;

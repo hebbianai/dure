@@ -1,0 +1,195 @@
+// The `dure sessions` commands, which list and inspect a backend's Sessions
+// without the app and list recent provider sessions, in the command-help.mjs
+// shape. `dure ls` (and `dure list`) and `dure inspect` run its list and show.
+
+import { commandGroupHelp } from "./command-help.mjs";
+
+/** The `dure sessions` subcommands, each with the forms that run it. */
+export const SESSIONS_COMMANDS = Object.freeze({
+  command: "dure sessions",
+  title: "dure sessions — list and inspect backend Sessions without the app, and list recent provider sessions",
+  rows: [
+    {
+      name: "list",
+      usage: [
+        "dure ls [--cursor start|CURSOR] [--backend ID | --all-backends] [--json] [--deadline-ms N] [--probe-budget-ms N] [--alive] [--hide-provider ID...]",
+      ],
+      summary: ["List managed backend sessions and their liveness"],
+    },
+    {
+      name: "list",
+      usage: ["dure sessions list [--cursor start|CURSOR] [--backend ID] [--json] [--deadline-ms N] [--probe-budget-ms N]"],
+      summary: ["Query local or remote sessions with bounded reads, without the app daemon"],
+    },
+    {
+      name: "show",
+      usage: ["dure sessions show <session-id> [--workspace ID] [--backend ID] [--json]"],
+      summary: ["Inspect the exact session runtime and its Agent/pane projection"],
+    },
+    {
+      name: "show",
+      usage: ["dure inspect <session-id> [--workspace ID] [--backend ID] [--json]"],
+      summary: ["Alias for sessions show; same read-only receipt"],
+    },
+    {
+      name: "recent",
+      usage: ["dure sessions recent [--json]"],
+      summary: ["List recent provider-native sessions (requires the app)"],
+    },
+  ],
+  notes: [
+    {
+      about: ["list", "show"],
+      text: `List and inspect read canonical backend Sessions without requiring a running app.`,
+    },
+    {
+      about: ["show"],
+      text: `inspect accepts a Session ID, not a pane ID. For a pane use:
+  dure client pane state <pane-id> --json
+  dure client observe --json
+Observe includes each pane's session/workspace binding; keep its backend for SSH.
+dure spaces show <space-id> joins every pane in a Space to its session liveness.`,
+    },
+    {
+      about: ["show"],
+      text: `inspect --json includes conversationId and runtime.conversationIdentity when the
+Host has observed them. It does not guess a provider's conversation log path.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `IDLE and idleSinceMs say how long, and since when (Unix ms), the Host has seen an
+agent waiting at a quiet prompt; runtime.semanticIdleMs is the raw age. IDLE shows
+- and idleSinceMs is null while the agent works or needs input or approval, and
+when the Host cannot say.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `CPU and PROCS, and processLoad ({cpuPercent, processCount, windowMs}), say how
+much the Session's provider process tree used over the Host's last few seconds:
+percent of one CPU, so two busy cores read 200%, and its live processes,
+including sub-agents, shells and test runs. Sessions of every project on the
+backend are listed; add --all-backends for the other backends. They show - and
+processLoad is null until the Host has measured once, for exited Sessions, and
+for Hosts that predate the fact.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `ACTIVITY shows error:usage_limit, error:rate_limit or error:provider_error, and
+runtime.agentRuntimeState.turnFailure the same reason, when the agent's last
+turn failed and its provider said why. Claude reports its 5-hour, weekly and
+per-model limits as rate_limit. The reason stays until another turn starts: the
+provider does not retry, a reset alone does not wake the agent, and a message
+sent before the reset starts a turn that stops the same way. On current Hosts
+inbox wakes wait for the reset instead when this machine's usage readings record
+it, and are delivered within minutes after it. Hosts that predate the reason show
+error.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `A Chat runtime's provider runs in a Session whose Host is never told when a
+turn starts. On such a row, ACTIVITY is what the Agent's conversation says, as
+the backend that runs it reads it and the app shows it: working during a turn,
+otherwise waiting or the attention it needs. chatRuntime holds it
+({agentId, name, interactionSessionId, timelineEpoch, lifecycle, activity,
+attention, attentionId, turnCompletedSequence, accountReference}); it is null
+on every other row and from backends that predate it. name is the Agent's name
+as that backend records it, null from backends that predate it.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
+wakes, the Host refused because unsent text stands at the agent's prompt, and
+since when. They wait until that text is sent or cleared in the terminal; Dure
+never sends it. HELD shows - and heldPrompts is null when none are held, and
+for Hosts that predate the fact.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `CONTINUES and recoveryWaits ([{agentId, attemptId, resumeAtMs}]) say when the
+backend's recovery continues the row's Agents by itself after the usage limit
+that stopped them resets (see dure recovery --help), read from the backend
+that owns the row; plain dure ls asks this machine's backend only when it
+already runs. CONTINUES shows - and recoveryWaits is [] when none of them
+waits; CONTINUES shows unknown and recoveryWaits is null when that backend
+cannot say.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `FAILURE names the failure Hmux recorded when a Session's provider ended, by its
+code and correlation ID. dure sessions show also prints the failure's summary
+and, when the provider said (a Claude Chat Session's does), how the provider's
+program ended and its last 32 stderr lines (at most 8 KiB), with what looks like
+a credential taken out (failure.providerDiagnostic: {exitCode, signal,
+stderrTail, stderrTruncated}, null otherwise). Only show reads them; listings
+leave them out.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `AGENTS and ACCOUNT name the Session's Agents and the account each runs on, as
+the app lists them (clientProjection). For a live Session the app names none
+for, they name the Chat runtime's Agent, by the name its backend records, and
+the account it was started on (chatRuntime), or for a terminal Session, such
+as a Run started without a window, they come from this machine's backend when
+it already runs (backendProjection, null otherwise; a backend reached over SSH
+is not asked, and dure runs show <session-id> names the Agent there). ACCOUNT
+shows unknown when no Agent is bound to the Session's exact runtime.`,
+    },
+    {
+      about: ["list"],
+      text: `For durable Runs after restart, including headless Runs, use dure runs list.`,
+    },
+    {
+      about: ["list"],
+      text: `Plain dure ls lists every live Session first, reading the rest of the census when
+its first page of 128 rows is full, and fills the page with Sessions that are not
+alive. aliveComplete means no live Session is missing from the listing; when rows
+are left out, the last line says whether live ones can be among them.`,
+    },
+    {
+      about: ["list"],
+      text: `Use --cursor start for the first ordered page, then pagination.nextCursor until null.
+Pages are live observations ordered by workspace/session ID, not a frozen snapshot.
+complete means the census succeeded; inventoryComplete means no more rows remain
+after this page, and observationComplete means every returned row was probed.`,
+    },
+    {
+      about: ["recent"],
+      text: `Recent lists provider history through the connected app. It is not a liveness
+check; use dure ls --alive for live sessions. With --json, a failure prints one
+{kind: "dure.sessions.recent.error", error: {code, message, nextAction}} object
+on stderr.`,
+    },
+    {
+      about: ["list"],
+      text: `Filtering options (dure ls only):
+  --alive                   Show only alive sessions from every census page (exclude exited and unknown)
+  --hide-provider ID        Hide sessions from the specified provider ID (can be repeated)
+  --all-backends            List every configured backend profile in one table with a
+                            BACKEND column; --json adds backendProfileId to each row
+                            and a backends array with each backend's status. A backend
+                            that cannot be reached is reported with its error and does
+                            not hide the others. --deadline-ms applies to each backend.
+                            Exits 2 only when no backend answered. To page one backend,
+                            use --backend ID with --cursor. Not with --backend or --cursor.`,
+    },
+    { about: ["list"], text: "dure list is the same command as dure ls." },
+  ],
+});
+
+/** The top-level commands that run a `dure sessions` subcommand. */
+const SESSIONS_FORMS = Object.freeze({ ls: "list", list: "list", inspect: "show" });
+
+/** The help `dure <command> <args...>` asks for when the command is
+ * `dure sessions`, one of its top-level forms, or `help` naming either, as
+ * `dure help ls` does; undefined when it asks for none. */
+export function sessionsCommandHelp(command, args) {
+  if (command === "help") {
+    const [named, ...rest] = args;
+    return named === "sessions" || Object.hasOwn(SESSIONS_FORMS, named) ? sessionsCommandHelp(named, ["--help", ...rest]) : undefined;
+  }
+  if (command === "sessions") return commandGroupHelp(SESSIONS_COMMANDS, args);
+  if (!Object.hasOwn(SESSIONS_FORMS, command)) return undefined;
+  const [first, ...rest] = args;
+  // `dure ls --help` asks for list's help, not the group's.
+  return commandGroupHelp(SESSIONS_COMMANDS, first === "help" ? [first, SESSIONS_FORMS[command], ...rest] : [SESSIONS_FORMS[command], ...args]);
+}

@@ -1,8 +1,12 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   agentMayRunOn,
   agentSelector,
   ambiguousAgentsMessage,
+  loadSessionClientProjection,
   matchingAgents,
   qualifiedAgentName,
 } from "../cli/lib/client-registry.mjs";
@@ -130,5 +134,39 @@ describe("ambiguous name refusal", () => {
   it("qualifies an Agent by project and display name", () => {
     expect(qualifiedAgentName({ ...live, displayName: "Code reviewer" })).toBe("alpha/Code reviewer");
     expect(qualifiedAgentName({ name: "session-1" })).toBe("session-1");
+  });
+});
+
+describe("the app's Agent list the CLI loads", () => {
+  // The app writer's layout, as the shared vector holds it.
+  const [header, presentation, open] = readFileSync(
+    new URL("./fixtures/agent-registry-line-v1.json", import.meta.url),
+    "utf8",
+  ).split("\n");
+  const written = (agents) => {
+    const path = join(mkdtempSync(join(tmpdir(), "client-registry-")), "agents.json");
+    writeFileSync(
+      path,
+      `${[header, presentation, open, ...agents.map((line, index) => (index < agents.length - 1 ? `${line},` : line)), "]}"].join("\n")}\n`,
+    );
+    return path;
+  };
+
+  it("finds one Agent among 600 that take more than 512 KiB", () => {
+    const agents = Array.from({ length: 600 }, (_, index) =>
+      JSON.stringify({ ...agent(`agent-${index}`, `worker-${index}`, "alpha"), displayName: `Worker ${index} ${"x".repeat(900)}` }),
+    );
+    const projection = loadSessionClientProjection({ registryPath: written(agents) });
+    expect(projection.state).toBe("available");
+    expect(projection.agents).toHaveLength(600);
+    expect(matchingAgents(projection, "alpha/worker-517").map((found) => found.id)).toEqual(["agent-517"]);
+  });
+
+  it("says partial when an Agent couldn't be read, and lists the rest", () => {
+    const projection = loadSessionClientProjection({
+      registryPath: written([JSON.stringify(live), '{"id":"cut']),
+    });
+    expect(projection.state).toBe("partial");
+    expect(projection.agents.map((found) => found.id)).toEqual(["agent-live"]);
   });
 });

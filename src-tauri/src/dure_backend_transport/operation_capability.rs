@@ -199,15 +199,19 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
 }
 
-/// Capabilities whose newer form the app asks for wherever the backend
-/// declares it. A backend that predates the newer form answers the older,
-/// which the app still reads: a conversation read without typed notices
-/// (#1795). A read of the conversation's queue has no capability of its own
-/// for them; it asks for the read's, which only a backend with typed queued
-/// notices declares.
+/// Capabilities whose newer forms the app asks for wherever the backend
+/// declares one, the newest first. A backend that predates a newer form
+/// answers an older one, which the app still reads: a conversation read
+/// without typed notices (#1795), or without a remote agent's message as a
+/// notice (#1799). A read of the conversation's queue has no capability of
+/// its own for them; it asks for the read's, which only a backend with typed
+/// queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
+    ("agent_conversation.read.v7", "agent_conversation.read.v9"),
     ("agent_conversation.read.v7", "agent_conversation.read.v8"),
+    ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v9"),
     ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
+    ("agent_conversation.read_queue", "agent_conversation.read.v9"),
     ("agent_conversation.read_queue", "agent_conversation.read.v8"),
 ];
 
@@ -230,6 +234,28 @@ pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// A backend that declares a conversation read's newer forms is asked for
+    /// the newest it has; an older one keeps answering the form it has.
+    #[test]
+    fn a_conversation_read_asks_for_the_newest_form_the_backend_has() {
+        let declared = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let newest = declared(&[
+            "agent_conversation.read.v7",
+            "agent_conversation.read.v8",
+            "agent_conversation.read.v9",
+            "agent_conversation.subscribe.v7",
+            "agent_conversation.subscribe.v8",
+            "agent_conversation.subscribe.v9",
+        ]);
+        for (capability, typed) in [
+            ("agent_conversation.read.v7", "agent_conversation.read.v9"),
+            ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v9"),
+            ("agent_conversation.read_queue", "agent_conversation.read.v9"),
+        ] {
+            assert_eq!(super::declared_form(capability, &newest), typed);
+        }
+    }
+
     /// A backend that declares a conversation read's newer form is asked for
     /// it; an older one keeps answering the form it has.
     #[test]

@@ -63,6 +63,7 @@ import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import type { ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
 import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
+import { HostCodeModeLine } from "./HostCodeModeLine";
 import { HostLoginsNote } from "./HostLoginsNote";
 import { HostRail } from "./HostRail";
 import { type HostLaunch, LaunchFailureHelp } from "./LaunchFailureHelp";
@@ -337,11 +338,14 @@ export function AddAgentBody({
       (!gitBlocked && (existingMode
         ? selectedExistingWorktree !== undefined
         : view.canStart)),
-    // Where the agent starts, and on whose logins, waits for the Host.
+    // Where the agent starts, and on whose logins, waits for the Host. A
+    // Run takes the Host backend's Code Mode as it starts, so it waits for a
+    // change sent there too.
     busy:
       busy ||
       repository.state?.status === "checking" ||
-      !form.hostBackendKnown,
+      !form.hostBackendKnown ||
+      form.hostCodeMode?.writing === true,
   });
 
   const recoverStaleOwnership = async (candidate: ExistingWorktreeCandidate) => {
@@ -661,8 +665,8 @@ export function AddAgentBody({
   }, []);
 
   // Chat agents never use Code Mode, and setup needs a terminal.
-  const codeModeUnusedOn =
-    form.hostLacksCodeMode &&
+  const codeModeHost =
+    form.hostCodeMode &&
     (setupLine !== null || agentSpawnRuntime(form.provider, uiPrefs) === "terminal")
       ? sshHosts.find((host) => host.id === form.hostId)
       : undefined;
@@ -800,10 +804,8 @@ export function AddAgentBody({
                 </SelectOption>
               ))}
             </SelectField>
-            {codeModeUnusedOn && (
-              <p className="text-meta leading-4 break-words text-muted-foreground">
-                {t("agents.hostBackend.codeModeUnused", { host: codeModeUnusedOn.name })}
-              </p>
+            {form.hostCodeMode && codeModeHost && (
+              <HostCodeModeLine host={codeModeHost.name} {...form.hostCodeMode} />
             )}
           </div>
 

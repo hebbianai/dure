@@ -20,6 +20,11 @@ fn app_identity(app_data: &Path) -> (HubCertificate, String, String) {
     (certificate, server_id, token)
 }
 
+/// The released app's channel, as owner of a home.
+fn stable() -> HomeOwner {
+    HomeOwner::App("stable".into())
+}
+
 fn hosted(home: &HubHome, lock: &HostLock) -> HostedIdentity {
     match home.state(lock) {
         HomeState::Hosted(hosted) => *hosted,
@@ -233,10 +238,10 @@ fn a_home_whose_volume_was_renumbered_is_no_copy() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
-    home.create(&lock, "stable").unwrap();
+    home.create(&lock, &stable()).unwrap();
     let here = hosted(&home, &lock);
     let relay = Some("relay.example:8787".to_string());
-    home.remember_relay(&lock, &here, relay.clone(), "stable")
+    home.remember_relay(&lock, &here, relay.clone(), &stable())
         .unwrap();
     renumber(&home);
 
@@ -246,7 +251,7 @@ fn a_home_whose_volume_was_renumbered_is_no_copy() {
 
     let fingerprint = after.certificate.fingerprint();
     fs::write(home.directory().join(KEY), b"broken").unwrap();
-    home.start_over(&lock, "stable").unwrap();
+    home.start_over(&lock, &stable()).unwrap();
     assert_eq!(home.retired(&lock), [fingerprint]);
 }
 
@@ -293,7 +298,7 @@ fn a_first_identity_is_minted_only_where_none_is() {
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
 
-    home.create(&lock, "stable").unwrap();
+    home.create(&lock, &stable()).unwrap();
     let minted = hosted(&home, &lock);
     assert!(minted.registry.load().unwrap().is_empty());
     assert_eq!(
@@ -306,7 +311,7 @@ fn a_first_identity_is_minted_only_where_none_is() {
     assert!(!dure_home.path().join(MINTING_DIRECTORY).exists());
 
     assert!(
-        home.create(&lock, "stable").is_err(),
+        home.create(&lock, &stable()).is_err(),
         "a second identity was minted"
     );
     assert_eq!(
@@ -346,11 +351,11 @@ fn starting_over_takes_the_team_name_away_with_the_certificate() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
-    home.create(&lock, "stable").unwrap();
+    home.create(&lock, &stable()).unwrap();
     let team = identity::load_or_create_team_server_id(&home.directory()).unwrap();
     fs::remove_file(home.directory().join(DEVICES)).unwrap();
 
-    home.start_over(&lock, "stable").unwrap();
+    home.start_over(&lock, &stable()).unwrap();
     assert!(matches!(
         identity::load_team_server_id(&hosted(&home, &lock).directory),
         Err(IdentityError::Missing(TEAM_SERVER_ID_FILE))
@@ -367,14 +372,14 @@ fn starting_over_remembers_the_identity_it_set_aside() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
-    home.create(&lock, "stable").unwrap();
+    home.create(&lock, &stable()).unwrap();
     assert!(home.retired(&lock).is_empty());
     let first = identity::load_certificate(&home.directory())
         .unwrap()
         .fingerprint();
     // Broken by its key: the certificate still says which it was.
     fs::remove_file(home.directory().join(KEY)).unwrap();
-    home.start_over(&lock, "stable").unwrap();
+    home.start_over(&lock, &stable()).unwrap();
     let second = identity::load_certificate(&home.directory())
         .unwrap()
         .fingerprint();
@@ -382,7 +387,7 @@ fn starting_over_remembers_the_identity_it_set_aside() {
     assert_eq!(home.retired(&lock), [first.as_str()]);
     // Broken by its certificate: nothing says which it was.
     fs::remove_file(home.directory().join(CERTIFICATE_FILE)).unwrap();
-    home.start_over(&lock, "stable").unwrap();
+    home.start_over(&lock, &stable()).unwrap();
     assert_eq!(home.retired(&lock), [first.as_str()]);
     // Owner-only, and kept beside the home, not in it.
     let retired = dure_home.path().join(RETIRED);
@@ -401,7 +406,9 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
     let other = tempfile::tempdir().unwrap();
     let theirs = HubHome::in_dure_home(other.path());
     let their_lock = theirs.lock_host_in_test();
-    theirs.create(&their_lock, "beta").unwrap();
+    theirs
+        .create(&their_lock, &HomeOwner::App("beta".into()))
+        .unwrap();
     let their_certificate = fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap();
 
     // A link to it: not a home of its own.
@@ -410,7 +417,7 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
     let lock = home.lock_host_in_test();
     std::os::unix::fs::symlink(theirs.directory(), home.directory()).unwrap();
     assert!(matches!(home.state(&lock), HomeState::Broken(_)));
-    home.start_over(&lock, "stable").unwrap();
+    home.start_over(&lock, &stable()).unwrap();
     assert!(home.retired(&lock).is_empty());
     assert!(matches!(home.state(&lock), HomeState::Hosted(_)));
     assert_eq!(
@@ -431,7 +438,7 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
         fs::set_permissions(&to, fs::Permissions::from_mode(0o600)).unwrap();
     }
     assert!(matches!(home.state(&lock), HomeState::Broken(_)));
-    home.start_over(&lock, "stable").unwrap();
+    home.start_over(&lock, &stable()).unwrap();
     assert!(home.retired(&lock).is_empty());
 }
 
@@ -442,9 +449,9 @@ fn starting_over_never_writes_over_a_list_it_cannot_read() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
-    home.create(&lock, "stable").unwrap();
+    home.create(&lock, &stable()).unwrap();
     fs::remove_file(home.directory().join(KEY)).unwrap();
-    home.start_over(&lock, "stable").unwrap();
+    home.start_over(&lock, &stable()).unwrap();
     let first = home.retired(&lock);
     assert_eq!(first.len(), 1);
     let retired = dure_home.path().join(RETIRED);
@@ -452,9 +459,45 @@ fn starting_over_never_writes_over_a_list_it_cannot_read() {
     // Loosened by something else: unreadable as a private record.
     fs::set_permissions(&retired, fs::Permissions::from_mode(0o644)).unwrap();
     fs::remove_file(home.directory().join(KEY)).unwrap();
-    home.start_over(&lock, "stable").unwrap();
+    home.start_over(&lock, &stable()).unwrap();
     assert!(matches!(home.state(&lock), HomeState::Hosted(_)));
     assert_eq!(fs::read(&retired).unwrap(), kept);
     fs::set_permissions(&retired, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(home.retired(&lock), first);
+}
+
+/// A full Host's own hub's home names no app channel, so no app attaches as
+/// its screen. A backend that predates it reads the record all the same, as
+/// a home nobody's app owns. It stays the Host's whoever turns it on later,
+/// and Start over begins the Host's again.
+#[test]
+fn a_hosts_own_hub_is_nobodys_apps_home() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host_in_test();
+    home.create(&lock, &HomeOwner::Host).unwrap();
+    let record = hosted(&home, &lock).record.expect("a record");
+    assert_eq!(record.owner(), HomeOwner::Host);
+    assert_eq!(record.owner().screen_channel(), None);
+    let written: serde_json::Value =
+        serde_json::from_slice(&fs::read(home.directory().join(RECORD)).unwrap()).unwrap();
+    assert_eq!(written["owner_channel"], HOST_OWNER);
+
+    let here = hosted(&home, &lock);
+    let relay = Some("relay.example:8787".to_string());
+    let kept = home
+        .remember_relay(&lock, &here, relay.clone(), &stable())
+        .unwrap();
+    assert_eq!(
+        (kept.owner(), kept.relay_endpoint),
+        (HomeOwner::Host, relay)
+    );
+
+    fs::write(home.directory().join(KEY), b"broken").unwrap();
+    home.start_over(&lock, &HomeOwner::Host).unwrap();
+    assert_eq!(
+        hosted(&home, &lock).record.expect("a record").owner(),
+        HomeOwner::Host
+    );
+    assert_eq!(stable().screen_channel(), Some("stable"));
 }

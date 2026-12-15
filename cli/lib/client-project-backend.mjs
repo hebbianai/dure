@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
+import { readBackendHostLinks } from "./backend-host-links.mjs";
 import {
-  backendProfileAddCommand, backendProfilesForSshHost, loadBackendProfiles, selectBackendProfile,
+  backendProfileAddCommand, backendProfilesForSshHost, loadBackendProfiles,
+  resolveBackendProfilesPath, selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -64,12 +66,24 @@ function localBackendProfile(loadProfiles, environment) {
   return profile;
 }
 
+/** Links only narrow which profile is a host's backend: a link file this
+ * CLI can't read (a later release's, a hand edit) leaves each profile matched
+ * by address, as before links, as the app does. */
+function readableLinks(loadLinks, environment) {
+  try {
+    return loadLinks({ environment });
+  } catch {
+    return new Map();
+  }
+}
+
 /** The backend profiles that reach an app SSH host from here; none when the
  * app cannot say where that host is or there is no profile catalog. */
-async function sshHostBackendProfiles(hostId, { environment, loadProfiles, lookupHost }) {
+async function sshHostBackendProfiles(hostId, { environment, loadProfiles, loadLinks, lookupHost }) {
   try {
     const host = await lookupHost(hostId);
-    return host ? backendProfilesForSshHost(loadProfiles({ environment }), host) : [];
+    if (!host) return [];
+    return backendProfilesForSshHost(loadProfiles({ environment }), host, readableLinks(loadLinks, environment));
   } catch {
     return [];
   }
@@ -107,6 +121,8 @@ export async function clientProjectBackendGuidance(registration, {
   environment = process.env,
   requestBackend = performBackendProfileRequest,
   loadProfiles = loadBackendProfiles,
+  loadLinks = ({ environment: env }) =>
+    readBackendHostLinks(dirname(resolveBackendProfilesPath({ environment: env }))),
   lookupHost = async () => null,
   registerBackend = false,
 } = {}) {
@@ -114,7 +130,7 @@ export async function clientProjectBackendGuidance(registration, {
   const pending = registerBackend ? "failed" : "not_requested";
   if (!validProjectPath(project?.path)) return { state: "unavailable", reason: "project_path_invalid", registration: pending };
   const suggestedId = `project-${createHash("sha256").update(project.path).digest("hex").slice(0, 12)}`;
-  const reaching = hostId === "local" ? [] : await sshHostBackendProfiles(hostId, { environment, loadProfiles, lookupHost });
+  const reaching = hostId === "local" ? [] : await sshHostBackendProfiles(hostId, { environment, loadProfiles, loadLinks, lookupHost });
   const sshProfile = reaching.length === 1 ? reaching[0] : undefined;
   const backendProfileId = sshProfile?.id ?? "local";
   const guidance = {

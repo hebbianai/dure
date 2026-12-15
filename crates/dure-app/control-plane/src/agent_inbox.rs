@@ -26,8 +26,9 @@ use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, exact_orchestration_context,
-    now_ms, open_exact_session_message, query_hmux_sessions,
+    now_ms, open_session_message, query_hmux_sessions,
 };
+use agent_orchestration::domain::InteractionSender;
 
 /// The recipient can't receive now: it is stopped, changing runtime, or its
 /// Session exited while the Agent lives on. It may receive again, so the
@@ -39,10 +40,16 @@ pub(crate) struct InboxMessage {
     pub(crate) ids: InboxMessageIds,
     pub(crate) title: String,
     pub(crate) markdown: String,
-    /// Who it is from, as a Session inbox shows it, when not Dure itself:
-    /// words this backend chose, never the sender's own.
-    pub(crate) from: Option<String>,
+    /// Who it is from when not Dure itself, as this backend records it: an
+    /// agent on another backend as its link there read it, or a relay's
+    /// claimed sender (#1799). Never a request's claim.
+    pub(crate) from: Option<InteractionSender>,
     pub(crate) hearing: Hearing,
+    /// Whether a Chat shows it as Dure's notice of who it is from: a
+    /// Message from an agent on another backend (#1799). A child Run's
+    /// result from there is not one yet, since that notice would say what
+    /// became of the Run; it reads as its framed text.
+    pub(crate) chat_notice: bool,
 }
 
 /// When a conversation's agent hears a Message.
@@ -144,6 +151,12 @@ impl AgentInbox {
                     message.ids.input_id,
                     message.markdown,
                     message.hearing,
+                    message
+                        .from
+                        .as_ref()
+                        .filter(|_| message.chat_notice)
+                        .and_then(notice_sender)
+                        .as_ref(),
                 )
                 .await
             }
@@ -216,9 +229,8 @@ async fn open_message(
         ..
     } = message;
     let interaction_id = ids.interaction_id;
-    let sender = from.map(crate::message_sender::MessageSenderClaimV1::labelled);
     let context = exact_orchestration_context(state, &session).await?;
-    let opened = open_exact_session_message(
+    let opened = open_session_message(
         state,
         ExactSessionMessageOpenBody {
             schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
@@ -230,8 +242,9 @@ async fn open_message(
             description_markdown: markdown,
             opened_at_ms: now_ms()
                 .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-            sender,
+            sender: None,
         },
+        from,
     )
     .await;
     match opened {
@@ -246,19 +259,38 @@ async fn open_message(
 /// ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`])
 /// or only in a turn of its own
 /// ([`crate::agent_conversation_api::AgentConversationApi::queue_input`]).
+/// One `from` someone waits as Dure's notice of who it is from (#1799);
+/// the agent's input is `input`, as this backend framed it.
 async fn give_input(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     id: String,
     input: String,
     hearing: Hearing,
+    from: Option<&dure_app::AgentNoticeSenderV1>,
 ) -> Result<(), BackendDispatchError> {
     let intent = input_intent(binding, id, input)?;
     let given = match hearing {
         Hearing::NextStep => state.agent_conversations.deliver_input(&intent).await,
-        Hearing::OwnTurn => state.agent_conversations.queue_input(&intent).await,
+        Hearing::OwnTurn => state.agent_conversations.queue_input(&intent, from).await,
     };
     given.map_err(|error| error.code().into())
+}
+
+/// Who a Message is from, as a Chat shows Dure's notice of it: the label, and
+/// the agent on another backend a link read, when it read one.
+fn notice_sender(sender: &InteractionSender) -> Option<dure_app::AgentNoticeSenderV1> {
+    Some(dure_app::AgentNoticeSenderV1 {
+        label: sender.label.clone()?,
+        remote: sender
+            .remote
+            .as_ref()
+            .map(|remote| dure_app::AgentNoticeRemoteSenderV1 {
+                profile_id: remote.profile_id.clone(),
+                agent_id: remote.agent_id.clone(),
+                name: remote.name.clone(),
+            }),
+    })
 }
 
 /// The turn one piece of Dure's input starts in the conversation, or joins

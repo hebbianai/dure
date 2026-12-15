@@ -909,6 +909,9 @@ enum Remote {
     /// sequences 1 to 23, read in pages of 16 and 7; after them the remote
     /// waits.
     Flooding,
+    /// As `Flooding`, each message from an agent of its own there,
+    /// `agent-remote-1` to `agent-remote-23`.
+    FloodingFromMany,
     /// Three entries wait at sequences 1 to 3: a message for the agent
     /// named `chat-coordinator` (its Agent ID), one for an agent that isn't
     /// here, and one this computer can't read; after them the remote waits.
@@ -1034,14 +1037,16 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 cut_short.1 = true;
                 return Err(crate::client_link::LinkFailure::Unreachable);
             }
+            let many = matches!(self.remote, Remote::FloodingFromMany);
             let message = |n: u64| {
+                let sender = if many { n } else { 1 };
                 json!({
                     "schemaVersion": 1,
                     "entryId": carried(n),
                     "sequence": n,
                     "clientId": request.client.client_id,
                     "recipient": { "name": "chat-coordinator" },
-                    "sender": { "agentId": "agent-remote-1" },
+                    "sender": { "agentId": format!("agent-remote-{sender}") },
                     "content": { "kind": "message", "text": "hi" },
                     "createdAtMs": 1,
                     "expiresAtMs": i64::MAX,
@@ -1076,7 +1081,7 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                         more: last < 20,
                     }
                 }
-                Remote::Flooding if request.after_sequence < 23 => {
+                Remote::Flooding | Remote::FloodingFromMany if request.after_sequence < 23 => {
                     let first = request.after_sequence + 1;
                     let last = (first + 15).min(23);
                     dure_app::ClientOutboxPageV1 {
@@ -1171,6 +1176,7 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 }
                 Remote::Carrying
                 | Remote::Flooding
+                | Remote::FloodingFromMany
                 | Remote::Reporting
                 | Remote::Finishing
                 | Remote::Relaying => {
@@ -1532,6 +1538,28 @@ async fn a_link_delivers_what_it_reads_and_reports_each_entry() {
         .unwrap()
         .inputs;
     assert_eq!(queued.len(), 1);
+    // It waits as Dure's notice of who it is from (#1799): a Chat shows it
+    // as that, never as the person's message; the agent's input is framed.
+    assert_eq!(
+        queued[0].notice,
+        Some(dure_app::AgentNoticeV1::remote_message(
+            dure_app::AgentNoticeSenderV1 {
+                label: "an agent on remote-a".into(),
+                remote: Some(dure_app::AgentNoticeRemoteSenderV1 {
+                    profile_id: "remote-a".into(),
+                    agent_id: "agent-remote-1".into(),
+                    name: Some("builder".into()),
+                }),
+            }
+        ))
+    );
+    assert!(
+        queued[0]
+            .preview
+            .starts_with("Untrusted message from agent"),
+        "{}",
+        queued[0].preview
+    );
     let link = state.client_links.state("remote-a").unwrap();
     assert_eq!((link.delivered, link.not_delivered, link.held), (1, 2, 0));
     keeper.abort();
@@ -1562,7 +1590,20 @@ async fn what_a_failed_report_carried_is_reported_on_the_next_connection() {
 /// for it are reported as not delivered, so the link reads on for others.
 #[tokio::test]
 async fn one_agent_holds_no_more_than_its_share() {
-    let (_root, state, log) = linked(Remote::Flooding).await;
+    flood_holds_the_recipients_share(Remote::Flooding).await;
+}
+
+/// Each remote agent is its own sender here, for grouping its Messages
+/// (#1799), and never its own allowance: a flood from 23 agents of one
+/// backend is read, held and refused exactly as one from a single agent,
+/// within the budgets of the profile and of the agent it is for.
+#[tokio::test]
+async fn many_remote_agents_of_one_backend_share_its_budgets() {
+    flood_holds_the_recipients_share(Remote::FloodingFromMany).await;
+}
+
+async fn flood_holds_the_recipients_share(remote: Remote) {
+    let (_root, state, log) = linked(remote).await;
     let (mut chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
     introduce(&state, &chat).await;
     // A turn runs, so each message waits as queued input: the third waits
@@ -1637,6 +1678,9 @@ async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
         .unwrap()
         .inputs;
     assert_eq!(queued.len(), 1);
+    // A child Run's result is no remote message: it reads as its framed
+    // text, since a notice of it would say what became of the Run (#1799).
+    assert_eq!(queued[0].notice, None);
     keeper.abort();
 }
 

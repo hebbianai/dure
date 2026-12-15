@@ -51,7 +51,9 @@ import {
   executeSshHostRemoval,
 } from "@/lib/agents/resourceLifecycle";
 import {
+  forgetSshHostBackendProfile,
   planSshHostRemoval,
+  sshHostHasBackendProfile,
   sshHostRemovalSessionCount,
   type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
@@ -184,6 +186,15 @@ export function SshPane() {
   const [confirmingRemoveHost, setConfirmingRemoveHost] =
     useState<SshHostRemovalPlan | null>(null);
   const [removingHost, setRemovingHost] = useState(false);
+  /** The armed Host, once its backend profile, which goes with it, is known. */
+  const [removalHasBackend, setRemovalHasBackend] = useState<string | null>(null);
+  const armRemoval = (hostId: string) => {
+    setConfirmingRemoveHost(planSshHostRemoval(hostId));
+    setRemovalHasBackend(null);
+    void sshHostHasBackendProfile(hostId).then((has) => {
+      if (has) setRemovalHasBackend(hostId);
+    });
+  };
   const [scan, setScan] = useState<SshConfigScan | null>(null);
   const [dropActive, setDropActive] = useState(false);
 
@@ -392,15 +403,24 @@ export function SshPane() {
             const sessionCount = sshHostRemovalSessionCount(plan);
             const cleansUp =
               plan.projectIds.length + plan.agents.length + sessionCount > 0;
+            const keepsBackend = removalHasBackend === plan.hostId;
             return (
               <InlineConfirmRow
                 key={h.id}
+                // A Host with a backend: no sentence may be cut, whatever
+                // its name's length, so the row grows instead.
+                wholeQuestion={keepsBackend}
                 question={[
                   // A key accepted in Dure goes with its Host: the question
                   // says so in its first words, inside the two-line clamp.
                   acceptedKeys.has(h.id)
                     ? t("ssh.removeHost.confirmWithKey", { name: h.name })
-                    : t("ssh.removeHost.confirm", { name: h.name }),
+                    : keepsBackend
+                      ? t("ssh.removeHost.confirmNamed", { name: h.name })
+                      : t("ssh.removeHost.confirm", { name: h.name }),
+                  // Its backend stays, said next. This computer's profile
+                  // for it goes with the Host.
+                  ...(keepsBackend ? [t("ssh.removeHost.keepsBackend")] : []),
                   ...(cleansUp
                     ? [
                         t("ssh.removeHost.cleanupSummary", {
@@ -419,6 +439,12 @@ export function SshPane() {
                     setRemovingHost(true);
                     try {
                       await executeSshHostRemoval(plan);
+                      const left = await forgetSshHostBackendProfile(plan);
+                      if (left)
+                        await messageDialog(
+                          t("ssh.removeHost.profileLeft", { error: left.message }),
+                          { title: t("ssh.removeHost.failedTitle"), kind: "warning" },
+                        );
                     } catch (error) {
                       await messageDialog(
                         t("ssh.removeHost.cleanupFailed", {
@@ -520,7 +546,7 @@ export function SshPane() {
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     variant="destructive"
-                    onClick={() => setConfirmingRemoveHost(planSshHostRemoval(h.id))}
+                    onClick={() => armRemoval(h.id)}
                   >
                     <Trash2 />
                     <span className="text-xs">{t("ssh.removeHost.action")}</span>
