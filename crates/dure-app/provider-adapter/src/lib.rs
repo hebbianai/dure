@@ -4,6 +4,7 @@
 //! resulting argv. Keeping the reviewed provider spellings here prevents
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
+pub mod claude_permission_mode;
 pub mod cli_channel;
 mod launch_features;
 pub mod managed_environment;

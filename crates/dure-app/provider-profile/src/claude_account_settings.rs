@@ -5,10 +5,11 @@
 //! environment and the working directory are, this step sets the settings that
 //! depend on them: the per-project memory directory of a Dure account
 //! ([`crate::claude_memory`]) and the account's stored permission mode
-//! ([`crate::claude_permission_mode`]).
+//! ([`dure_provider_adapter::claude_permission_mode`]).
 
 use super::claude_memory::{self, MemoryUpdate};
 use super::{claude_permission_mode, claude_settings};
+use dure_provider_adapter::claude_permission_mode::{declare, declares};
 use hmux_runtime_contract::ProviderStateEnvironment;
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -85,8 +86,8 @@ fn compose(
         .unwrap_or_default();
     let read = document.clone();
     memory.apply(&mut document);
-    if value.is_some_and(|value| composed(value)) || !claude_permission_mode::declares(&document) {
-        claude_permission_mode::declare(&mut document, mode);
+    if value.is_some_and(|value| composed(value)) || !declares(&document) {
+        declare(&mut document, mode);
     }
     // Keep settings contents out of argv and durable command recipes.
     let published = match (memory.profile(), value) {
