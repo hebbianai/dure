@@ -19,6 +19,7 @@ import {
 	type ClientLinkConsentViewV1,
 	type ClientLinkScope,
 	type ClientLinkStateV1,
+	clientLinkConsentsUnsupported,
 	putClientLinkConsent,
 	readClientLinkConsents,
 	removeClientLinkConsent,
@@ -31,20 +32,44 @@ import { momentLabel } from "@/lib/ui/moment";
  * links' counts. */
 const REREAD_MS = 15_000;
 
-/** The consents this computer's backend keeps, read while the page is open:
- * `undefined` until the first read, `null` when the backend can't keep them. */
+/** What the page knows of the consents this computer's backend keeps. A
+ * read that fails after one succeeded keeps what that one read. */
+export type ClientLinkConsentsRead =
+	| { readonly kind: "reading" }
+	| { readonly kind: "unsupported" }
+	| { readonly kind: "unreadable" }
+	| { readonly kind: "read"; readonly consents: ClientLinkConsentsV1 };
+
+/** The consents this computer's backend keeps, read while the page is open.
+ * Only the latest read started counts: an earlier one that ends later
+ * would show what a change since replaced. */
 export function useClientLinkConsents(): {
-	readonly consents: ClientLinkConsentsV1 | null | undefined;
+	readonly read: ClientLinkConsentsRead;
 	readonly reload: () => Promise<void>;
 } {
-	const [consents, setConsents] = useState<ClientLinkConsentsV1 | null>();
+	const [read, setRead] = useState<ClientLinkConsentsRead>({
+		kind: "reading",
+	});
 	const mounted = useRef(true);
+	const latest = useRef(0);
 	const reload = useCallback(async () => {
+		latest.current += 1;
+		const started = latest.current;
+		const current = () => mounted.current && started === latest.current;
 		try {
-			const read = await readClientLinkConsents();
-			if (mounted.current) setConsents(read);
-		} catch {
-			if (mounted.current) setConsents(null);
+			const consents = await readClientLinkConsents();
+			if (current()) setRead({ kind: "read", consents });
+		} catch (error) {
+			if (!current()) return;
+			setRead((known) =>
+				known.kind === "read"
+					? known
+					: {
+							kind: clientLinkConsentsUnsupported(error)
+								? "unsupported"
+								: "unreadable",
+						},
+			);
 		}
 	}, []);
 	useEffect(() => {
@@ -56,7 +81,7 @@ export function useClientLinkConsents(): {
 			clearInterval(timer);
 		};
 	}, [reload]);
-	return { consents, reload };
+	return { read, reload };
 }
 
 /** What each backend refusal says, by its code; anything else is generic. */
@@ -87,10 +112,22 @@ function codeOf(error: unknown): string | undefined {
 	return error instanceof DureBackendRequestError ? error.code : undefined;
 }
 
+/** What a failure says. Only the backend's own refusal says nothing
+ * changed; with its answer lost or unreadable, the change may have been
+ * made, so the line is read again. */
 function refusalText(error: unknown): string {
-	const code = codeOf(error);
-	const key = (code && REFUSALS[code]) ?? "other";
-	return t(`settings.backends.messages.failed.${key}`);
+	if (!(error instanceof DureBackendRequestError)) {
+		return t("settings.backends.messages.failed.transport");
+	}
+	if (error.failure.kind === "contract") {
+		return t("settings.backends.messages.failed.invalid");
+	}
+	if (error.failure.kind !== "operation") {
+		return t("settings.backends.messages.failed.transport");
+	}
+	return t(
+		`settings.backends.messages.failed.${REFUSALS[error.code] ?? "other"}`,
+	);
 }
 
 /** Why no prompt opened. A prompt the person or the system declined at
@@ -102,21 +139,25 @@ function beforeAnyPromptText(error: unknown): string {
 	return `${refusalText(error)} ${t("settings.backends.messages.failed.noPrompt")}`;
 }
 
+/** What a consent's link is doing, as `dure profiles messages` says it. */
 function linkText(link: ClientLinkStateV1 | undefined): string {
-	if (!link || link.phase === "linking") {
+	if (!link) return t("settings.backends.messages.link.notYet");
+	const why = t(
+		`settings.backends.messages.link.why.${link.lastFailure ?? "other"}`,
+	);
+	if (link.phase === "parked") {
+		return t("settings.backends.messages.link.parked", { why });
+	}
+	if (link.phase === "retrying") {
+		return t("settings.backends.messages.link.notLinked", { why });
+	}
+	if (link.phase !== "reading" || link.lastReadAtMs === null) {
 		return t("settings.backends.messages.link.linking");
 	}
-	if (link.phase === "reading" && link.lastReadAtMs !== null) {
-		return t("settings.backends.messages.link.reading", {
-			delivered: link.delivered,
-			notDelivered: link.notDelivered,
-			held: link.held,
-		});
-	}
-	return t("settings.backends.messages.link.notLinked", {
-		why: t(
-			`settings.backends.messages.link.why.${link.lastFailure ?? "unreachable"}`,
-		),
+	return t("settings.backends.messages.link.reading", {
+		delivered: link.delivered,
+		notDelivered: link.notDelivered,
+		held: link.held,
 	});
 }
 
@@ -126,11 +167,11 @@ function linkText(link: ClientLinkStateV1 | undefined): string {
  * the backend alone decides how the person is asked. */
 export function BackendMessages({
 	backend,
-	consents,
+	read,
 	onChanged,
 }: {
 	backend: BackendStatus;
-	consents: ClientLinkConsentsV1 | null | undefined;
+	read: ClientLinkConsentsRead;
 	onChanged: () => Promise<void>;
 }) {
 	const [asking, setAsking] = useState(false);
@@ -138,17 +179,19 @@ export function BackendMessages({
 	const [error, setError] = useState<string>();
 	// What a change did to this backend's other consents.
 	const [notice, setNotice] = useState<string>();
-	if (consents === undefined) return null;
-	if (consents === null) {
+	if (read.kind === "reading") return null;
+	if (read.kind !== "read") {
 		return (
 			<p
 				className="text-xs text-muted-foreground"
-				data-backend-messages="unsupported"
+				data-backend-messages={read.kind}
 			>
-				{t("settings.backends.messages.unsupported")}
+				{t(`settings.backends.messages.${read.kind}`)}
 			</p>
 		);
 	}
+	const { consents } = read;
+	const { remote } = backend;
 	const consent = consents.consents.find(
 		(candidate) => candidate.profileId === backend.profileId,
 	);
@@ -166,6 +209,8 @@ export function BackendMessages({
 			await onChanged();
 		} catch (failure) {
 			setError(refusalText(failure));
+			// A lost answer may hide a change: show what the backend holds.
+			await onChanged().catch(() => undefined);
 		} finally {
 			setTurningOff(false);
 		}
@@ -190,7 +235,9 @@ export function BackendMessages({
 					)}
 				</p>
 				<div className="flex shrink-0 gap-1.5">
-					{state !== "on" && (
+					{/* The person types the profile's host: without it, there
+					    is nothing to ask. */}
+					{state !== "on" && remote && (
 						<Button size="sm" variant="outline" onClick={() => setAsking(true)}>
 							{t(
 								state === "lapsed"
@@ -221,9 +268,10 @@ export function BackendMessages({
 					{notice}
 				</p>
 			)}
-			{asking && (
+			{asking && remote && (
 				<TurnOnDialog
-					backend={backend}
+					profileId={backend.profileId}
+					remote={remote}
 					asks={consents.asks}
 					onClose={() => setAsking(false)}
 					onRefresh={onChanged}
@@ -269,13 +317,16 @@ type Step =
  * prompt, showing the code the backend chose for it, or with the host they
  * type, which the backend checks against the profile. */
 function TurnOnDialog({
-	backend,
+	profileId,
+	remote,
 	asks,
 	onClose,
 	onRefresh,
 	onGiven,
 }: {
-	backend: BackendStatus;
+	profileId: string;
+	/** Where the profile points, as this app read it. */
+	remote: { readonly host: string; readonly user: string };
 	asks: ClientLinkConsentsV1["asks"];
 	onClose: () => void;
 	/** Reads the consents again, the dialog staying open. */
@@ -287,15 +338,14 @@ function TurnOnDialog({
 	const [typed, setTyped] = useState("");
 	const [step, setStep] = useState<Step>({ kind: "choose" });
 	const [error, setError] = useState<string>();
-	const host = backend.remote?.host ?? backend.profileId;
-	const user = backend.remote?.user ?? "";
+	const { host, user } = remote;
 	const busy = step.kind !== "choose";
 	const askAtThePrompt = async () => {
 		setError(undefined);
 		setStep({ kind: "opening" });
 		let asked: { askId: string; code: string };
 		try {
-			asked = await askClientLinkConsent(backend.profileId, scope);
+			asked = await askClientLinkConsent(profileId, scope);
 		} catch (failure) {
 			setError(beforeAnyPromptText(failure));
 			setStep({ kind: "choose" });
@@ -333,14 +383,12 @@ function TurnOnDialog({
 		setStep({ kind: "giving" });
 		let given: { readonly othersDropped: boolean };
 		try {
-			given = await putClientLinkConsent(
-				backend.profileId,
-				scope,
-				typed.trim(),
-			);
+			given = await putClientLinkConsent(profileId, scope, typed.trim());
 		} catch (failure) {
 			setError(refusalText(failure));
 			setStep({ kind: "choose" });
+			// A lost answer may hide a change: show what the backend holds.
+			await onRefresh().catch(() => undefined);
 			return;
 		}
 		await onGiven(given);
@@ -348,19 +396,21 @@ function TurnOnDialog({
 	return (
 		<Dialog
 			open
+			// Open until the backend answers: while this Mac's prompt shows,
+			// its code stays here, and how the prompt ended is said here.
 			onOpenChange={(open) => {
-				if (!open && step.kind !== "giving" && step.kind !== "opening")
-					onClose();
+				if (!open && !busy) onClose();
 			}}
 		>
 			<DialogContent
+				className="sm:max-w-md"
 				showCloseButton={false}
 				data-backend-messages-dialog={step.kind}
 			>
 				<DialogHeader>
 					<DialogTitle>
 						{t("settings.backends.messages.dialog.title", {
-							profile: backend.profileId,
+							profile: profileId,
 						})}
 					</DialogTitle>
 					<DialogDescription>
@@ -368,24 +418,30 @@ function TurnOnDialog({
 					</DialogDescription>
 				</DialogHeader>
 				<div className="flex flex-col gap-3">
-					<Segmented<ClientLinkScope>
-						value={scope}
-						onChange={(value) => {
-							if (!busy) setScope(value);
-						}}
-						variant="pills"
-						aria-label={t("settings.backends.messages.dialog.scopeLabel")}
-						options={[
-							{
-								value: "introduced",
-								label: t("settings.backends.messages.scope.introduced"),
-							},
-							{
-								value: "any",
-								label: t("settings.backends.messages.scope.any"),
-							},
-						]}
-					/>
+					<div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+						<span aria-hidden>
+							{t("settings.backends.messages.dialog.scopeLabel")}
+						</span>
+						<Segmented<ClientLinkScope>
+							value={scope}
+							onChange={(value) => {
+								if (!busy) setScope(value);
+							}}
+							// Chips hug their labels and wrap: the scopes' words are long.
+							variant="chips"
+							aria-label={t("settings.backends.messages.dialog.scopeLabel")}
+							options={[
+								{
+									value: "introduced",
+									label: t("settings.backends.messages.scope.introduced"),
+								},
+								{
+									value: "any",
+									label: t("settings.backends.messages.scope.any"),
+								},
+							]}
+						/>
+					</div>
 					{asks === "terminal" && (
 						<label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
 							{t("settings.backends.messages.terminal.label", { host })}
@@ -401,14 +457,24 @@ function TurnOnDialog({
 						</label>
 					)}
 					{step.kind === "prompt" && (
-						<p
-							className="text-sm text-foreground"
+						// As `dure profiles messages` does: the code on its own,
+						// then what to do with it.
+						<div
+							className="flex flex-col gap-1.5"
 							data-backend-messages-code={step.code}
 						>
-							{t("settings.backends.messages.presence.code", {
-								code: step.code,
-							})}
-						</p>
+							<span className="text-xs text-muted-foreground">
+								{t("settings.backends.messages.presence.codeLabel")}
+							</span>
+							<span className="font-mono text-2xl font-semibold tracking-[0.2em] text-foreground tabular-nums">
+								{step.code}
+							</span>
+							<p className="text-sm text-foreground">
+								{t("settings.backends.messages.presence.code", {
+									code: step.code,
+								})}
+							</p>
+						</div>
 					)}
 					{step.kind === "opening" && (
 						<p className="text-xs text-muted-foreground">

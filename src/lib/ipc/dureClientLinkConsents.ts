@@ -10,6 +10,7 @@ import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
 	DureBackendRequestError,
+	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
 import { asRecord } from "@/lib/payloadGuards";
 
@@ -63,6 +64,16 @@ const invalid = () =>
 		t("settings.backends.messages.failed.invalid"),
 		{ kind: "contract" },
 	);
+
+/** Whether this computer's backend predates consent: it doesn't declare
+ * `client_link.v1`, or doesn't know the operation. */
+export function clientLinkConsentsUnsupported(error: unknown): boolean {
+	return (
+		dureBackendCapabilityMissing(error, "client_link.v1") ||
+		(error instanceof DureBackendRequestError &&
+			error.code === "backend_operation_unsupported")
+	);
+}
 
 function requester(invokeCommand?: DureBackendInvoke) {
 	return createDureBackendRequester({

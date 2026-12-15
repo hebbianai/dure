@@ -5,6 +5,7 @@ import {
 	cleanup,
 	fireEvent,
 	render,
+	renderHook,
 	screen,
 	waitFor,
 } from "@testing-library/react";
@@ -15,16 +16,22 @@ import type { ClientLinkConsentsV1 } from "@/lib/ipc/dureClientLinkConsents";
 import {
 	askClientLinkConsent,
 	putClientLinkConsent,
+	readClientLinkConsents,
 	removeClientLinkConsent,
 	waitClientLinkConsent,
 } from "@/lib/ipc/dureClientLinkConsents";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
-import { BackendMessages } from "./BackendMessages";
+import {
+	BackendMessages,
+	type ClientLinkConsentsRead,
+	useClientLinkConsents,
+} from "./BackendMessages";
 
 vi.mock("@/lib/ipc/dureClientLinkConsents", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("@/lib/ipc/dureClientLinkConsents")
 	>()),
+	readClientLinkConsents: vi.fn(),
 	askClientLinkConsent: vi.fn(),
 	waitClientLinkConsent: vi.fn(),
 	putClientLinkConsent: vi.fn(),
@@ -61,10 +68,17 @@ const given = {
 	},
 };
 
-function show(read: ClientLinkConsentsV1 | null) {
+function show(
+	read: ClientLinkConsentsV1 | ClientLinkConsentsRead,
+	shown: BackendStatus = backend,
+) {
 	const onChanged = vi.fn(async () => {});
 	render(
-		<BackendMessages backend={backend} consents={read} onChanged={onChanged} />,
+		<BackendMessages
+			backend={shown}
+			read={"kind" in read ? read : { kind: "read", consents: read }}
+			onChanged={onChanged}
+		/>,
 	);
 	return onChanged;
 }
@@ -75,9 +89,15 @@ const refused = (code: string) =>
 		disposition: "terminal",
 	});
 
+const lost = () =>
+	new DureBackendRequestError("client_link_transport_failed", "lost", {
+		kind: "transport",
+	});
+
 beforeEach(() => setLang("en"));
 afterEach(() => {
 	cleanup();
+	vi.mocked(readClientLinkConsents).mockReset();
 	vi.mocked(askClientLinkConsent).mockReset();
 	vi.mocked(waitClientLinkConsent).mockReset();
 	vi.mocked(putClientLinkConsent).mockReset();
@@ -136,7 +156,7 @@ describe("BackendMessages", () => {
 	});
 
 	it("says when this computer's backend can't keep the consent", () => {
-		show(null);
+		show({ kind: "unsupported" });
 		expect(
 			screen.getByText(t("settings.backends.messages.unsupported")),
 		).toBeTruthy();
@@ -301,5 +321,123 @@ describe("BackendMessages", () => {
 		expect(
 			screen.getByText(t("settings.backends.messages.othersDropped")),
 		).toBeTruthy();
+	});
+
+	it("is linking until the first read of a new link lands, not unreachable", () => {
+		show(
+			consents("presence", [
+				{ ...given, link: { ...given.link, lastReadAtMs: null } },
+			]),
+		);
+		expect(
+			screen.getByText(t("settings.backends.messages.link.linking")),
+		).toBeTruthy();
+	});
+
+	it("offers nothing to turn on without the host the person would type", () => {
+		show(consents("terminal"), { ...backend, remote: null } as BackendStatus);
+		expect(screen.getByText(t("settings.backends.messages.off"))).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("stays open while this Mac's prompt shows, until the backend says how it ended", async () => {
+		let answer: (given: { othersDropped: boolean }) => void = () => {};
+		vi.mocked(askClientLinkConsent).mockResolvedValue({
+			askId: "a".repeat(32),
+			code: "4821",
+		});
+		vi.mocked(waitClientLinkConsent).mockImplementation(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		show(consents("presence"));
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.backends.messages.turnOn"),
+			}),
+		);
+		await act(async () =>
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("settings.backends.messages.presence.continue"),
+				}),
+			),
+		);
+		fireEvent.keyDown(document.activeElement ?? document.body, {
+			key: "Escape",
+		});
+		expect(document.querySelector("[data-backend-messages-code]")).toBeTruthy();
+		await act(async () => answer({ othersDropped: false }));
+		await waitFor(() =>
+			expect(
+				document.querySelector("[data-backend-messages-dialog]"),
+			).toBeNull(),
+		);
+	});
+
+	it("says it can't tell whether a change was made when the backend's answer is lost, and reads the line again", async () => {
+		vi.mocked(putClientLinkConsent).mockRejectedValue(lost());
+		vi.mocked(removeClientLinkConsent).mockRejectedValue(lost());
+		const onChanged = show(consents("terminal", [given]));
+		await act(async () =>
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("settings.backends.messages.turnOff"),
+				}),
+			),
+		);
+		expect(
+			screen.getByText(t("settings.backends.messages.failed.transport")),
+		).toBeTruthy();
+		expect(onChanged).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("useClientLinkConsents", () => {
+	it("keeps what it read when a later read fails, and only the latest read started counts", async () => {
+		const first = consents("presence", [given]);
+		const second = consents("presence");
+		let late: (read: ClientLinkConsentsV1) => void = () => {};
+		vi.mocked(readClientLinkConsents)
+			.mockResolvedValueOnce(first)
+			.mockRejectedValueOnce(lost())
+			.mockImplementationOnce(() => new Promise((resolve) => (late = resolve)))
+			.mockResolvedValueOnce(second);
+		const { result } = renderHook(() => useClientLinkConsents());
+		await waitFor(() =>
+			expect(result.current.read).toEqual({ kind: "read", consents: first }),
+		);
+		await act(() => result.current.reload());
+		expect(result.current.read).toEqual({ kind: "read", consents: first });
+		// A read that started before a change ends after the read that
+		// followed it: what it read is left out.
+		let stale: Promise<void> = Promise.resolve();
+		act(() => {
+			stale = result.current.reload();
+		});
+		await act(() => result.current.reload());
+		await act(async () => {
+			late(first);
+			await stale;
+		});
+		expect(result.current.read).toEqual({ kind: "read", consents: second });
+	});
+
+	it("says whether this computer's backend predates consent or can't be read now", async () => {
+		vi.mocked(readClientLinkConsents).mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"backend_operation_unsupported",
+				"unsupported",
+				{ kind: "operation", disposition: "terminal" },
+			),
+		);
+		const older = renderHook(() => useClientLinkConsents());
+		await waitFor(() =>
+			expect(older.result.current.read).toEqual({ kind: "unsupported" }),
+		);
+		vi.mocked(readClientLinkConsents).mockRejectedValueOnce(lost());
+		const away = renderHook(() => useClientLinkConsents());
+		await waitFor(() =>
+			expect(away.result.current.read).toEqual({ kind: "unreadable" }),
+		);
 	});
 });

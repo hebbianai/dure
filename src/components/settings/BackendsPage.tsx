@@ -44,7 +44,7 @@ import { cn } from "@/lib/utils";
  * message this computer's agents, and turns that on or off (#1799). */
 export function BackendsPage() {
 	const backends = useBackendCompatibilityStore((state) => state.backends);
-	const { consents, reload } = useClientLinkConsents();
+	const { read, reload } = useClientLinkConsents();
 	const appVersion = useBackendCompatibilityStore(
 		(state) => state.compatibility?.backend?.packageVersion,
 	);
@@ -68,7 +68,7 @@ export function BackendsPage() {
 						>
 							<BackendMessages
 								backend={backend}
-								consents={consents}
+								read={read}
 								onChanged={reload}
 							/>
 						</BackendRow>
