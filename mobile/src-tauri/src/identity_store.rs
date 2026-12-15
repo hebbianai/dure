@@ -821,6 +821,42 @@ mod tests {
             );
         }
 
+        /// A key that is not text is an error that says where it stops
+        /// being text, never one that carries the key: an error's `Debug`
+        /// reaches logs and panics.
+        #[test]
+        fn a_key_that_is_not_text_is_refused_without_its_bytes() {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let credentials = store();
+            let _platform = testing::use_store(credentials);
+            let secret = b"secret-key-body";
+            let mut kept = KEY.as_bytes().to_vec();
+            kept.extend_from_slice(secret);
+            kept.push(0xff);
+            let name = key_path(root, "server-1", KeyRole::Attach);
+            let name = name.file_name().unwrap().to_str().unwrap();
+            credentials
+                .write(CredentialKind::SshKey, name, &kept)
+                .unwrap();
+
+            let error = load(root, "server-1", KeyRole::Attach).unwrap_err();
+
+            // `Vec<u8>`'s `Debug` lists each byte in decimal.
+            let listed = |bytes: &[u8]| {
+                bytes
+                    .iter()
+                    .map(u8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            for shown in [format!("{error:?}"), error.to_string()] {
+                assert!(!shown.contains(&listed(secret)), "{shown}");
+                assert!(!shown.contains("secret-key-body"), "{shown}");
+            }
+            assert!(matches!(error, IdentityStoreError::Io { .. }), "{error:?}");
+        }
+
         #[test]
         fn says_a_key_cannot_be_read_while_the_phone_is_locked() {
             let directory = tempfile::tempdir().unwrap();
