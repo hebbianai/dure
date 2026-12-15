@@ -389,6 +389,13 @@ export function checksTableProblems({
     jobs.get(job).where === "queue" ||
     keysOfJob(job).some((key) => plan.hostedMacosJobs.includes(key) && !plan.partlyMacosJobs.includes(key));
   const partlyMacos = (job) => keysOfJob(job).some((key) => plan.partlyMacosJobs.includes(key));
+  // The platforms besides macOS that a partly macOS job's matrix lists for the
+  // pull request; Linux and Windows when its text doesn't say.
+  const platformsOf = (job) => {
+    const os = [...jobs.get(job).text.matchAll(/^\s*-?\s*os:(.*)$/gm)].map(([, value]) => value).join(" ");
+    const named = [/ubuntu|linux/i.test(os) && "Linux", /windows/i.test(os) && "Windows"].filter(Boolean);
+    return named.length > 0 ? named : ["Linux", "Windows"];
+  };
   const onThePullRequest = (job) => jobs.get(job).where === "public" && !queueOnly(job) && !partlyMacos(job);
 
   for (const script of names.keys()) {
@@ -466,8 +473,12 @@ export function checksTableProblems({
     } else if (rowJobs.length > 0 && allOnThePullRequest && /merge queue/.test(row.where)) {
       problems.push(`${file}: the checks table says that the merge queue runs a job that ${whose}, but none of those jobs needs a hosted macOS runner.`);
     }
-    if (partly.length > 0 && !/Linux and Windows/.test(row.where)) {
-      problems.push(`${file}: the checks table doesn't say that a job that ${whose} runs on Linux and Windows for the pull request.`);
+    const platforms = [...new Set(partly.flatMap(platformsOf))];
+    const unlisted = ["Linux", "Windows"].filter((name) => !platforms.includes(name) && new RegExp(`\\b${name}\\b`).test(row.where));
+    if (partly.length > 0 && platforms.some((name) => !row.where.includes(name))) {
+      problems.push(`${file}: the checks table doesn't say that a job that ${whose} runs on ${platforms.join(" and ")} for the pull request.`);
+    } else if (partly.length > 0 && unlisted.length > 0) {
+      problems.push(`${file}: the checks table says that a job that ${whose} runs on ${unlisted.join(" and ")} for the pull request, but none of those jobs does.`);
     } else if (partly.length === 0 && /Linux and Windows/.test(row.where)) {
       problems.push(
         inQueue.length > 0

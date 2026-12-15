@@ -365,6 +365,44 @@ describe("checksTableProblems", () => {
     ).toEqual([]);
   });
 
+  it("takes the platforms of a partly macOS job from its matrix", () => {
+    const withPhoneJob = publicWorkflow.replace(
+      "  advisories:",
+      [
+        "  phone:",
+        "    name: Phone Rust checks (${{ matrix.os }})",
+        "    if: ${{ needs.plan.outputs.run_phone_checks == 'true' }}",
+        "    strategy:",
+        "      matrix:",
+        "        os: [ubuntu-24.04, macos-15]",
+        "        exclude:",
+        "          - os: ${{ needs.plan.outputs.run_macos_turn == 'true' && 'none' || 'macos-15' }}",
+        "    steps:",
+        "      - run: pnpm verify:push:phone",
+        "  advisories:",
+      ].join("\n"),
+    );
+    const phonePlan = {
+      ...plan,
+      rustJobScopes: { ...plan.rustJobScopes, runPhoneChecks: ["phone"] },
+      hostedMacosJobs: [...plan.hostedMacosJobs, "runPhoneChecks"],
+      partlyMacosJobs: [...plan.partlyMacosJobs, "runPhoneChecks"],
+    };
+    const phoneRow = (where) =>
+      problems({
+        plan: phonePlan,
+        workflows: { ...workflows, ".github/workflows/public.yml": withPhoneJob },
+        markdown: withRows({ [PHONE]: `| \`verify:push:phone\` | Phone Rust checks | ${where} | x |` }),
+      });
+    expect(phoneRow("Runs on Linux; on macOS in the merge queue")).toEqual([]);
+    expect(phoneRow("Runs on Linux and Windows; on macOS in the merge queue")).toEqual([
+      "GUIDE.md: the checks table says that a job that `verify:push:phone` selects runs on Windows for the pull request, but none of those jobs does.",
+    ]);
+    expect(phoneRow("Runs; on macOS in the merge queue")).toEqual([
+      "GUIDE.md: the checks table doesn't say that a job that `verify:push:phone` selects runs on Linux for the pull request.",
+    ]);
+  });
+
   it("names a plan output that no job of the public checks reads", () => {
     expect(problems({ plan: { ...plan, rustJobScopes: { ...plan.rustJobScopes, runPhoneChecks: ["phone"] } } })).toEqual([
       "GUIDE.md: no job of the public checks runs on the plan's runPhoneChecks.",
