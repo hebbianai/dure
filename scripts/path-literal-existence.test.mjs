@@ -17,7 +17,7 @@ const repoRoot = path.resolve(
 	"..",
 );
 
-const SCAN_ROOTS = ["scripts", "tools", ".githooks"];
+const SCAN_ROOTS = ["scripts", "tools"];
 const SCAN_EXTENSIONS = new Set([".mjs", ".sh"]);
 // 데모 저장소 스캐폴딩은 가짜 repo 안에 src/… 파일을 "생성"한다 — 이 저장소의
 // src/를 참조하는 게 아니므로 실존 검사 대상이 아니다.

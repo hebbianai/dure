@@ -913,7 +913,6 @@ describe("push-gate-scope", () => {
       "tools/release/publish.mjs",
       "src/contracts/generated/unknown-contract.ts",
       ".cargo/config.toml",
-      ".githooks/pre-push",
       "scripts/lib/main-merge-queue.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
       "scripts/lib/script-test-projects.mjs",

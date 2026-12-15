@@ -9,8 +9,8 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /** fork-point 대비 변경량. Agents 탭이 아니라 세션이 보이는 어느 행에서도 쓴다.
- * `onClick` is the diff-window launcher; leave it out where that window
- * cannot open (SSH worktrees) and the counters render as a plain indicator. */
+ * `onClick` is the diff-window launcher; where a row leaves it out, the
+ * counters render as a plain indicator. */
 export function AgentDiffBadge({
 	agentId,
 	onClick,

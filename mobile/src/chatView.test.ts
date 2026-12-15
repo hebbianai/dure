@@ -159,7 +159,7 @@ describe("images in the person's messages", () => {
     const thumbs = bubble.querySelectorAll<HTMLButtonElement>(".chat__image");
     expect(thumbs).toHaveLength(2);
     // The phone's row: one 6rem height, the width the aspect makes it.
-    expect([thumbs[0].style.width, thumbs[0].style.height]).toEqual(["10.6875rem", "6rem"]);
+    expect([thumbs[0].style.width, thumbs[0].style.height]).toEqual(["171px", "96px"]);
     expect(thumbs[0].querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
     expect(readImage).toHaveBeenCalledWith("conversation-1", pasted(0));
     expect(readImage).toHaveBeenCalledWith("conversation-1", pasted(1));

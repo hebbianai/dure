@@ -14,6 +14,7 @@ use base64::Engine as _;
 
 mod kept;
 mod offered;
+mod plan;
 mod question;
 
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
@@ -155,6 +156,7 @@ fn approval_event(sequence: u64, command: u64) -> AgentStateReportObservation {
                 hint: "esc to cancel".into(),
                 keys: vec!["1".into(), "Escape".into()],
             })),
+            terminal_only: false,
         }),
         dialog_name: None,
     });

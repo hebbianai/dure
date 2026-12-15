@@ -288,7 +288,7 @@ pub fn create_branch(worktree: &str, name: &str) -> Result<(), String> {
 /// - **detached HEAD 는 거절한다.** 올릴 브랜치가 없다.
 /// - **훅을 돌리지 않는다.** `--no-verify` 를 쓰는 이유는 [`commit`] 과 같다 —
 ///   pre-push 훅은 저장소가 들고 온 스크립트이고, 저장소를 클론한 사람이 폰의
-///   주인이 아닐 수 있다. 이 저장소에도 `.githooks/pre-push` 가 있다.
+///   주인이 아닐 수 있다.
 ///
 /// # 왜 원격을 우리가 고르나
 ///

@@ -5,8 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SshConfigScan, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
-  backendSupports: vi.fn(async (feature: string) => feature === "ssh.host-accepted-keys-v1"),
+  backendSupports: vi.fn(async (feature: string) =>
+    feature === "ssh.host-accepted-keys-v1" || feature === "ssh.host-key-asks-v1"),
   sshDureAcceptedKeys: vi.fn(async (): Promise<import("@/lib/ipc").SshAcceptedKey[]> => []),
+  sshHostKeyAsks: vi.fn(async (): Promise<import("@/lib/ipc").SshKeyAsk[]> => []),
+  sshHostKeyAskAgain: vi.fn(async () => true),
   sshHostKeysForget: vi.fn(async () => 0),
   sshHostKeyWithdraw: vi.fn(async () => 1),
   sshCredentialClaimActivate: vi.fn(),
@@ -33,6 +36,8 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   sshConfigHosts: mocks.sshConfigHosts,
   backendSupports: mocks.backendSupports,
   sshDureAcceptedKeys: mocks.sshDureAcceptedKeys,
+  sshHostKeyAsks: mocks.sshHostKeyAsks,
+  sshHostKeyAskAgain: mocks.sshHostKeyAskAgain,
   sshHostKeysForget: mocks.sshHostKeysForget,
   sshHostKeyWithdraw: mocks.sshHostKeyWithdraw,
   sshSecretCopy: mocks.sshSecretCopy,
@@ -283,6 +288,53 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     );
     // Nothing pressed inside the popover reached the row behind it.
     expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
+  });
+
+  it("marks a Host whose key waits for the person, and asks again about a declined one from its row", async () => {
+    const waiting: SshHostConfig = {
+      id: "db-host",
+      name: "Database",
+      host: "db.example.com",
+      port: 2222,
+      user: "me",
+      auth: "auto",
+    };
+    const declined: SshHostConfig = { ...waiting, id: "web-host", name: "Web", host: "web.example.com" };
+    useStore.setState({ sshHosts: [waiting, declined] });
+    const ask = (host: SshHostConfig, state: "waiting" | "declined") => ({
+      name: `[${host.host}]:2222`,
+      hostId: host.id,
+      keyType: "ssh-ed25519",
+      fingerprint: `SHA256:${host.id}-key`,
+      state,
+      since: "2026-12-14T10:00:00Z",
+      earlier: [],
+      replaces: [],
+      changedBefore: [],
+    });
+    mocks.sshHostKeyAsks.mockResolvedValue([ask(waiting, "waiting"), ask(declined, "declined")]);
+    render(<SshPane />);
+
+    const row = (address: string) =>
+      document.querySelector<HTMLElement>(`[data-ssh-host="${address}"]`)!;
+    // A waiting key is answered on the corner's card, not from the row.
+    await within(row("me@db.example.com:2222")).findByRole("img", { name: "응답을 기다리는 키" });
+    expect(within(row("me@db.example.com:2222")).queryByRole("button", { name: "거절한 키" })).toBeNull();
+
+    fireEvent.click(within(row("me@web.example.com:2222")).getByRole("button", { name: "거절한 키" }));
+    const facts = await screen.findByRole("dialog", { name: "거절한 키" });
+    expect(facts.textContent).toContain("ssh-ed25519 SHA256:web-host-key");
+    fireEvent.click(within(facts).getByRole("button", { name: "다시 묻기" }));
+    // About the key the row shows, under its name, and no other.
+    await waitFor(() =>
+      expect(mocks.sshHostKeyAskAgain).toHaveBeenCalledWith(
+        "web-host",
+        "[web.example.com]:2222",
+        "SHA256:web-host-key",
+      ),
+    );
+    expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
+    mocks.sshHostKeyAsks.mockResolvedValue([]);
   });
 
   it("asks to remove a Host and stop trusting its key in one question, without a cleanup line of zeros", async () => {

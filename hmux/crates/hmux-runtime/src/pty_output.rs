@@ -3,6 +3,7 @@ use std::sync::MutexGuard;
 use hmux_host::terminal_replay::IngestedTerminalOutput;
 #[cfg(feature = "terminal-state-stream")]
 use hmux_host::terminal_replay::ProgramStatusRead;
+use hmux_local_platform::transport::fd::SelfPipe;
 
 use super::*;
 
@@ -13,20 +14,20 @@ use super::*;
 const MAX_SETTLE_READS: usize = 16;
 
 pub(super) fn output_loop(state: Arc<ServerState>) {
-    const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
+    let wake = state.pty_input_serial.output_wake();
     loop {
         // Avoid spinning on POLLOUT while a compound user frame owns the
-        // writer. A new input frame also drains earlier replies itself.
-        let replies_ready = pty_io::try_lock_input(&state.pty_input_serial).is_some()
-            && lock_pty_writer_preserving_liveness(&state.pty_io, "reply readiness")
-                .has_replies();
-        match poll_fd(
+        // writer. A new input frame also drains earlier replies itself, and
+        // the end of every frame wakes this loop to look again.
+        let replies_ready = state.pty_input_serial.try_lock_for_output().is_some()
+            && lock_pty_writer_preserving_liveness(&state.pty_io, "reply readiness").has_replies();
+        match poll_pty_or_wake(
             state.pty_fd,
             libc::POLLIN
                 | libc::POLLHUP
                 | libc::POLLERR
                 | if replies_ready { libc::POLLOUT } else { 0 },
-            READ_POLL_INTERVAL,
+            wake,
         ) {
             Ok(false) => continue,
             Ok(true) => {}
@@ -41,7 +42,7 @@ pub(super) fn output_loop(state: Arc<ServerState>) {
         // transaction. Resize takes the same lock across its kernel and Host
         // mutations, so bytes read at one geometry cannot be interpreted at
         // another geometry.
-        let input = pty_io::try_lock_input(&state.pty_input_serial);
+        let input = state.pty_input_serial.try_lock_for_output();
         let mut pty_io = lock_pty_writer_preserving_liveness(&state.pty_io, "output");
         if input.is_some() {
             flush_replies(&mut pty_io);
@@ -421,6 +422,33 @@ impl MutationStop {
             );
         }
     }
+}
+
+/// Sleeps until the PTY has one of `events` or `wake` is raised, with no
+/// timeout. Returns whether the PTY is ready; a raise is taken here.
+fn poll_pty_or_wake(pty_fd: RawFd, events: libc::c_short, wake: &SelfPipe) -> io::Result<bool> {
+    let mut descriptors = [
+        libc::pollfd {
+            fd: pty_fd,
+            events,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: wake.read_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    // SAFETY: descriptors points to two initialized pollfds for the duration
+    // of the call.
+    let result = unsafe { libc::poll(descriptors.as_mut_ptr(), 2, -1) };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if descriptors[1].revents != 0 {
+        wake.clear();
+    }
+    Ok(descriptors[0].revents != 0)
 }
 
 fn flush_replies(writer: &mut pty_io::PtyIo) {

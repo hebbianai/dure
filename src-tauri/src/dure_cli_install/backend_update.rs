@@ -1,8 +1,9 @@
-//! Settings → Backends' Update. The app's own channel CLI runs
+//! Settings → Backends' Update and Re-pin. The app's own channel CLI runs
 //! `dure backend update <ID> --json`, which installs this release on the host
 //! the profile reaches through that profile's pinned files alone and pins the
-//! profile again. Each stage line it prints on stderr reaches the window that
-//! asked; its report or refusal is the answer.
+//! profile again, or `dure backend repin <ID> --json`, which only pins it to
+//! the backend now running there (#1932). Each stage line the update prints on
+//! stderr reaches the window that asked; its report or refusal is the answer.
 
 use super::{required_channel_cli, use_app_catalog, valid_token, MAX_INSTALL_OUTPUT_BYTES};
 use hebbian_bounded_process::CommandSpec;
@@ -18,13 +19,39 @@ use tauri::ipc::Channel;
 /// readiness, pin), so the CLI ends every slow step itself and can roll back.
 /// This only ends a CLI that hangs.
 const BACKEND_UPDATE_TIMEOUT: Duration = Duration::from_secs(90 * 60);
+/// Above the CLI's own deadlines for reading the host's backend and asking it.
+const BACKEND_REPIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const STAGES: [&str; 4] = ["download", "install", "connect", "check"];
 const MAX_MESSAGE_CHARS: usize = 2_048;
 const API_VERSION: &str = "dure.backend-install/v1";
+const PROFILES_API_VERSION: &str = "dure.backend-profiles/v1";
 
-/// Profiles with an update running in this app, so a second Update of the
-/// same backend from another window waits for the first.
+/// Profiles with an update or a re-pin running in this app, so a second one
+/// of the same backend from another window waits for the first.
 static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// What Settings → Backends runs for a backend profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BackendAction {
+    Update,
+    Repin,
+}
+
+impl BackendAction {
+    fn subcommand(self) -> &'static str {
+        match self {
+            Self::Update => "update",
+            Self::Repin => "repin",
+        }
+    }
+
+    fn timeout(self) -> Duration {
+        match self {
+            Self::Update => BACKEND_UPDATE_TIMEOUT,
+            Self::Repin => BACKEND_REPIN_TIMEOUT,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct BackendUpdateStage {
@@ -34,10 +61,8 @@ pub(crate) struct BackendUpdateStage {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct BackendUpdated {
     version: String,
-    previous_version: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -58,6 +83,27 @@ pub(crate) async fn dure_backend_update(
     profile_id: String,
     on_stage: Channel<BackendUpdateStage>,
 ) -> Result<BackendUpdated, BackendUpdateError> {
+    run_action(BackendAction::Update, profile_id, move |command| {
+        update_backend(command, BackendAction::Update.timeout(), |stage| {
+            // A window that closed stops listening; the update goes on.
+            let _ = on_stage.send(stage);
+        })
+    })
+    .await
+}
+
+#[tauri::command(async)]
+pub(crate) async fn dure_backend_repin(profile_id: String) -> Result<(), BackendUpdateError> {
+    run_action(BackendAction::Repin, profile_id, repin_backend).await
+}
+
+/// Runs `action` for `profile_id` with this channel's CLI, one at a time per
+/// profile in this app, reading the CLI's answer with `run`.
+async fn run_action<T: Send + 'static>(
+    action: BackendAction,
+    profile_id: String,
+    run: impl FnOnce(&CommandSpec) -> Result<T, BackendUpdateError> + Send + 'static,
+) -> Result<T, BackendUpdateError> {
     tauri::async_runtime::spawn_blocking(move || {
         let _running = claim(&profile_id)?;
         let channel = crate::app_channel::current_name().map_err(|error| {
@@ -69,27 +115,26 @@ pub(crate) async fn dure_backend_update(
         let home = dirs::home_dir().ok_or_else(|| {
             refusal(
                 "backend_update_cli_unavailable",
-                "resolve home for the Dure backend update failed",
+                "resolve home for the Dure backend command failed",
             )
         })?;
         let cli = required_channel_cli(&channel, &home)
             .map_err(|message| refusal("backend_update_cli_unavailable", message))?;
         let (app_root, _) = crate::app_home::app_root_resolution()
             .map_err(|message| refusal("backend_update_cli_unavailable", message))?;
-        update_backend(
-            &update_command(&cli, &channel, &app_root, &profile_id)?,
-            BACKEND_UPDATE_TIMEOUT,
-            |stage| {
-                // A window that closed stops listening; the update goes on.
-                let _ = on_stage.send(stage);
-            },
-        )
+        run(&backend_command(
+            action,
+            &cli,
+            &channel,
+            &app_root,
+            &profile_id,
+        )?)
     })
     .await
     .map_err(|error| {
         refusal(
             "backend_update_failed",
-            format!("Dure backend update task failed: {error}"),
+            format!("Dure backend {} task failed: {error}", action.subcommand()),
         )
     })?
 }
@@ -113,13 +158,14 @@ fn claim(profile_id: &str) -> Result<Running, BackendUpdateError> {
     if !running.insert(profile_id.to_string()) {
         return Err(refusal(
             "backend_update_running",
-            "this backend is already updating",
+            "this backend is already updating or being pinned again",
         ));
     }
     Ok(Running(profile_id.to_string()))
 }
 
-fn update_command(
+fn backend_command(
+    action: BackendAction,
     cli: &Path,
     channel: &str,
     app_root: &Path,
@@ -133,7 +179,7 @@ fn update_command(
     }
     let mut command = CommandSpec::new(cli);
     command
-        .args(["backend", "update", profile_id, "--json"])
+        .args(["backend", action.subcommand(), profile_id, "--json"])
         .env(crate::app_channel::APP_CHANNEL_ENV, channel)
         .capture_stderr(true);
     use_app_catalog(&mut command, app_root);
@@ -207,7 +253,6 @@ struct Report {
     api_version: String,
     kind: String,
     release: Option<Release>,
-    previous_release: Option<String>,
     error: Option<ReportError>,
 }
 
@@ -237,29 +282,85 @@ fn answer(status: ExitStatus, stdout: &[u8]) -> Result<BackendUpdated, BackendUp
     }
     match (report.kind.as_str(), report.release, report.error) {
         ("dure.backend.update", Some(release), None)
-            if status.success()
-                && valid_token(&release.version)
-                && report.previous_release.as_deref().is_none_or(valid_token) =>
+            if status.success() && valid_token(&release.version) =>
         {
             Ok(BackendUpdated {
                 version: release.version,
-                previous_version: report.previous_release,
             })
         }
         ("dure.backend.install.error", None, Some(error))
             if !status.success() && valid_token(&error.code) =>
         {
-            Err(refusal(
-                &error.code,
-                error
-                    .message
-                    .chars()
-                    .take(MAX_MESSAGE_CHARS)
-                    .collect::<String>(),
-            ))
+            Err(cli_refusal(error))
         }
         _ => Err(exited()),
     }
+}
+
+/// Runs `dure backend repin <ID> --json`: its report says the profile now
+/// pins the backend running there, or its refusal keeps the CLI's code.
+fn repin_backend(command: &CommandSpec) -> Result<(), BackendUpdateError> {
+    let output = hebbian_bounded_process::run(
+        command,
+        BackendAction::Repin.timeout(),
+        MAX_INSTALL_OUTPUT_BYTES,
+    )
+    .map_err(|error| {
+        refusal(
+            "backend_update_process_failed",
+            format!("run Dure backend repin failed: {}", error.stage()),
+        )
+    })?;
+    if output.exceeded_limit {
+        return Err(refusal(
+            "backend_update_output_limit",
+            "Dure backend repin output exceeded its limit",
+        ));
+    }
+    repin_answer(output.status, &output.stdout)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfilesReport {
+    schema_version: u32,
+    api_version: String,
+    kind: String,
+    error: Option<ReportError>,
+}
+
+fn repin_answer(status: ExitStatus, stdout: &[u8]) -> Result<(), BackendUpdateError> {
+    let exited = || {
+        refusal(
+            "backend_update_failed",
+            format!("Dure backend repin exited with {status}"),
+        )
+    };
+    let report: ProfilesReport = serde_json::from_slice(stdout).map_err(|_| exited())?;
+    if report.schema_version != 1 || report.api_version != PROFILES_API_VERSION {
+        return Err(exited());
+    }
+    match (report.kind.as_str(), report.error) {
+        ("dure.backend_profiles.repin", None) if status.success() => Ok(()),
+        ("dure.backend_profiles.error", Some(error))
+            if !status.success() && valid_token(&error.code) =>
+        {
+            Err(cli_refusal(error))
+        }
+        _ => Err(exited()),
+    }
+}
+
+/// The CLI's own refusal, with its sentence bounded for the details.
+fn cli_refusal(error: ReportError) -> BackendUpdateError {
+    refusal(
+        &error.code,
+        error
+            .message
+            .chars()
+            .take(MAX_MESSAGE_CHARS)
+            .collect::<String>(),
+    )
 }
 
 #[cfg(test)]

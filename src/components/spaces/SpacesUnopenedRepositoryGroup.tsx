@@ -125,10 +125,6 @@ export const SpacesUnopenedRepositoryGroup = memo(
 							displayState={row.state}
 							unread={row.unread}
 							projectName={row.projectName}
-							remote={projects.some(
-								(project) =>
-									project.id === row.agent.projectId && project.kind === "ssh",
-							)}
 							detail={row.detail}
 							conversation={row.conversation}
 							onOpen={onOpen}

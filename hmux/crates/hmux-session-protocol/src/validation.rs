@@ -3356,6 +3356,7 @@ mod tests {
                     hint: "esc to cancel".into(),
                     keys: vec!["1".into(), "Escape".into()],
                 })),
+                terminal_only: false,
             }),
             dialog_name: Some("approve Bash: cargo test --all".into()),
         };

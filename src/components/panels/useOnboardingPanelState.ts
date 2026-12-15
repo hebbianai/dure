@@ -4,7 +4,6 @@
 // selector stays its own useStore subscription so rerender semantics match
 // the previous inline wiring exactly.
 import { useStore } from "@/store";
-import type { Provider } from "@/types";
 
 export function useOnboardingPanelState() {
 	const projects = useStore((s) => s.projects);
@@ -16,15 +15,7 @@ export function useOnboardingPanelState() {
 		installedAgents,
 		accounts,
 		activeAccounts,
-		publishInstalledAgents,
 	};
-}
-
-// Call-time store write used by the re-probe effect — wraps exactly the
-// useStore.getState() access the component previously inlined. Module-scope
-// so its identity is stable across renders.
-function publishInstalledAgents(providers: Provider[]) {
-	useStore.getState().setInstalledAgents(providers);
 }
 
 /** The first run is still on: no project yet and the guide not closed. The

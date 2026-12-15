@@ -273,7 +273,9 @@ below. It needs the app running on this machine, which keeps the host list. It
 reads the key the server shows with a handshake that logs in to nothing, and
 `registration.trust` says whether that key is trusted (`known`, `unknown`, `changed`
 or `unchecked`), with its fingerprint and, for an unknown key, the person's one-time
-command to check and accept it. A changed key comes with no command.
+command to check and accept it. An unknown key also waits on a card in the app,
+where the person accepts or declines it; `trust.ask.state` says `waiting` or
+`declined`. A changed key comes with no command and no card.
 `dure client host key APP_SSH_HOST_ID` checks a registered host's key again.
 With `--fingerprint SHA256:...` either command trusts the server's key if it is
 exactly that one and the host is new to Dure: nothing is on file for it, and

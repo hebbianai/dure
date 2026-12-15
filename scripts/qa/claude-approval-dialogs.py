@@ -95,6 +95,9 @@ CASES = {
     # Its own questions, which a card shows while the program names their dialog,
     # by the first question also once the person moved on to the next.
     'question': (ask(DATABASE), 100, {'takes': False}),
+    # A plan, reviewed with its own options in plan mode.
+    'plan': (('ExitPlanMode', {'plan': '# Release\n\n1. Run the checks.\n2. Tag the release.'}), 100,
+             {'mode': 'plan', 'takes': False}),
     'questions': (ask(CHECKS, DATABASE), 60, {'takes': False, 'after': [b'\x1b[C']}),
 }
 
@@ -192,7 +195,7 @@ class Reply(BaseHTTPRequestHandler):
 class Claude:
     """The installed Claude Code in a terminal of its own."""
 
-    def __init__(self, executable, root, project, columns, api):
+    def __init__(self, executable, root, project, columns, api, mode='default'):
         home = root / 'home'
         (home / '.claude').mkdir(parents=True)
         self.hooks = root / 'hooks.jsonl'
@@ -209,7 +212,7 @@ class Claude:
         # One write each, as two agents can ask at once.
         keep = f"""printf '%s\\n' "$(cat)" >> '{self.hooks}'"""
         (home / '.claude' / 'settings.json').write_text(json.dumps({
-            'permissions': {'defaultMode': 'default', 'ask': ['Bash']},
+            'permissions': {'defaultMode': mode, 'ask': ['Bash']},
             'hooks': {'PermissionRequest': [{'hooks': [{'type': 'command', 'command': keep, 'timeout': 5}]}]}}))
         environment = {
             'PATH': os.environ.get('PATH', os.defpath), 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
@@ -282,7 +285,7 @@ def record_in(root, case, executable, version):
     agents = [call, *([rest['beside']] if 'beside' in rest else [])] if 'before' in rest else []
     api = StandIn(call, int(rest.get('reads', False)), agents, project)
     threading.Thread(target=api.serve_forever, daemon=True).start()
-    claude = Claude(executable, root, project, columns, api)
+    claude = Claude(executable, root, project, columns, api, rest.get('mode', 'default'))
     try:
         claude.wait(lambda: '❯'.encode() in claude.output, f'{case}: Claude did not come to its prompt')
         claude.read(1.5)

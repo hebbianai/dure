@@ -10,7 +10,8 @@ use hmux_session_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY;
 use hmux_session_protocol::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY;
 use hmux_session_protocol::{
     AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY, AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
-    AgentApprovalRequest, AgentQuestionRequest,
+    AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY, AgentApprovalRequest,
+    AgentQuestionRequest,
 };
 use hmux_session_protocol::{
     AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
@@ -76,7 +77,9 @@ pub struct AgentStateReport {
     /// What the provider asks the person to approve: the tool, a bounded
     /// summary of its input and the answers offered. Only beside `waiting`
     /// with `approval_required`. Hosts without
-    /// `agent_state_report_approval_request_v1` receive the report without it.
+    /// `agent_state_report_approval_request_v1` receive the report without it,
+    /// and so do those without `agent_state_report_terminal_only_request_v1`
+    /// when it is asked in its dialog alone (`AgentApprovalDialog::terminal_only`).
     pub approval_request: Option<AgentApprovalRequest>,
     /// What the provider asks the person with a question of its own: each
     /// question and the options it offers. Only beside `waiting` with
@@ -142,8 +145,9 @@ impl AgentStateReport {
     /// detail only says more about the same activity and attention, so a
     /// Host that predates it receives the report without it: the same
     /// waiting, input-required report without a startup gate, the same
-    /// approval without its request, the same question without what it
-    /// asks, the same error without why the turn failed, the same idle
+    /// approval without its request, or without one it asks in its dialog
+    /// alone, the same question without what it asks, the same error without
+    /// why the turn failed, the same idle
     /// report without the gate it resolves (the Host keeps the gate until
     /// the next turn, as before), and background work as the plain working
     /// report.
@@ -155,7 +159,10 @@ impl AgentStateReport {
         if !supports(AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY) {
             self.startup_gate = None;
         }
-        if !supports(AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY) {
+        if !supports(AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY)
+            || (self.asks_in_its_dialog_alone()
+                && !supports(AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY))
+        {
             self.approval_request = None;
         }
         if !supports(AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY) {
@@ -168,6 +175,15 @@ impl AgentStateReport {
             self.resolved_startup_gate = None;
         }
         self
+    }
+
+    /// Whether its approval is asked in its dialog alone, such as Claude
+    /// Code's plan review.
+    fn asks_in_its_dialog_alone(&self) -> bool {
+        self.approval_request
+            .as_ref()
+            .and_then(|request| request.dialog.as_ref())
+            .is_some_and(|dialog| dialog.terminal_only)
     }
 }
 
@@ -607,6 +623,9 @@ impl LocalSession {
         }
         if report.approval_request.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY);
+        }
+        if report.asks_in_its_dialog_alone() {
+            optional_capabilities.push(AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY);
         }
         if report.question_request.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY);
@@ -1222,6 +1241,52 @@ mod tests {
                 ..report
             }
         );
+    }
+
+    /// Claude Code's plan review, asked in its dialog alone.
+    fn plan_report() -> AgentStateReport {
+        AgentStateReport {
+            attention: AgentRuntimeAttention::ApprovalRequired,
+            turn_failure: None,
+            approval_request: Some(AgentApprovalRequest {
+                tool_name: "ExitPlanMode".into(),
+                summary: String::new(),
+                choices: vec![
+                    hmux_session_protocol::AgentApprovalChoice::Approve,
+                    hmux_session_protocol::AgentApprovalChoice::Deny,
+                ],
+                whole: false,
+                dialog: Some(hmux_session_protocol::AgentApprovalDialog {
+                    name: "approve plan".into(),
+                    drawing: None,
+                    terminal_only: true,
+                }),
+                dialog_name: None,
+            }),
+            ..failed_turn_report()
+        }
+    }
+
+    /// A Host that cannot tell a request asked in its dialog alone receives
+    /// the approval without it, as it always has, and would otherwise show
+    /// the request where it can not be read or answered.
+    #[test]
+    fn hosts_without_the_terminal_only_capability_get_the_approval_without_its_request() {
+        let report = plan_report();
+        let current = report.clone().for_host(|capability| {
+            capability == AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY
+                || capability == AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY
+        });
+        assert_eq!(current, report);
+        let without = AgentStateReport {
+            approval_request: None,
+            ..report.clone()
+        };
+        let older = report
+            .clone()
+            .for_host(|capability| capability == AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY);
+        assert_eq!(older, without);
+        assert_eq!(report.for_host(|_| false), without);
     }
 
     #[test]
