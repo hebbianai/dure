@@ -10,12 +10,12 @@ use dure_phone_hub::layout::SessionPlacement;
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 
 impl Watched {
-    /// The reader of a build that lists `live_states.v1`, on the wall clock
-    /// the catalog serves by.
+    /// The reader of a build that lists `live_states.v1`. It counts by the
+    /// rows' clock, which is the watch's ([`Watched::later`]).
     async fn reader(&self) -> LiveStates {
         let mut hosting = self.hosts.state.phone_hub.hosting.lock().await;
         hosting.as_mut().expect("the hub hosts").live_states_on = true;
-        LiveStates::start(true, Arc::new(crate::phone_hub::alerts::now_ms))
+        LiveStates::start(true)
     }
 }
 
@@ -49,6 +49,7 @@ impl Watched {
                 Arc::new(Census(names.iter().map(|name| listed(name)).collect())),
                 hosting.kept.layout(),
                 Arc::new(NoUnplacedAgents),
+                Arc::new(NoAgentRecovery),
             )
         };
         let catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
@@ -122,8 +123,7 @@ async fn a_phone_that_asked_in_the_last_day_gets_its_rows() {
     assert_eq!(watched.hosts.probes(), [["a"]]);
     assert_eq!(watched.rows(&["a"]).await, [row("a", Some("working"))]);
 
-    let rows = Arc::clone(&watched.alerting().rows);
-    rows.asked(crate::phone_hub::alerts::now_ms() - DAY_MS - 1);
+    watched.later(Duration::from_millis(DAY_MS + 1));
     watched.pass_of(&mut [&mut live]).await;
     assert!(watched.hosts.probes().is_empty(), "the ask is a day old");
 }
@@ -135,7 +135,7 @@ async fn an_off_reader_reads_nothing() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", shows("a", 1, "working", 0));
-    let mut live = LiveStates::start(false, Arc::new(crate::phone_hub::alerts::now_ms));
+    let mut live = LiveStates::start(false);
     let _ = watched.hosts.probes();
     watched.pass_of(&mut [&mut live]).await;
     assert!(watched.hosts.probes().is_empty());
@@ -168,7 +168,8 @@ async fn a_row_is_dated_by_its_turns_and_a_silent_pass_costs_it_nothing() {
     assert_eq!(watched.rows(&["a"]).await, [row("a", Some("waiting"))]);
 
     watched.hosts.show("a", shows("a", 2, "working", 0));
-    let before = crate::phone_hub::alerts::now_ms();
+    watched.later(Duration::from_secs(1));
+    let before = watched.alerting().rows.now_ms();
     watched.pass_of(&mut [&mut live]).await;
     let rows = watched.rows(&["a"]).await;
     assert_eq!(rows[0].1.as_deref(), Some("working"));
@@ -308,8 +309,7 @@ async fn the_quick_pace_needs_no_screen_and_a_phone_that_looks() {
     let state = &watched.hosts.state;
     assert!(live.reads_between(state, Between::Quick));
 
-    let rows = Arc::clone(&watched.alerting().rows);
-    rows.asked(crate::phone_hub::alerts::now_ms() - 2 * 60 * 1_000 - 1);
+    watched.later(Duration::from_millis(2 * 60 * 1_000 + 1));
     assert!(!live.reads_between(state, Between::Quick));
     assert!(
         !live.reads_between(state, Between::Nudged),
@@ -372,4 +372,144 @@ async fn the_watch_stopping_costs_the_rows_nothing() {
         .await;
     assert_eq!(watched.rows(&["a"]).await, dated);
     watch.settled().await;
+}
+
+/// What recovery did for this backend's agents when a test read it.
+struct Recorded(dure_phone_hub::watched_rows::Recovery);
+
+impl dure_phone_hub::host::AgentRecovery for Recorded {
+    fn read(&self, _: Duration) -> dure_phone_hub::watched_rows::Recovery {
+        self.0.clone()
+    }
+}
+
+impl Watched {
+    /// The row of the Agent `name` as a phone lists it, with what recovery
+    /// does for it, read as the hub's catalog reads it at the watch's time.
+    async fn listing(&self, name: &str) -> SessionPresentation {
+        let recovery = crate::phone_hub::recovery::recovery(
+            &self.hosts.state.store,
+            self.clock.load(Ordering::SeqCst),
+        )
+        .await;
+        let sessions = {
+            let hosting = self.hosts.state.phone_hub.hosting.lock().await;
+            let hosting = hosting.as_ref().expect("the hub hosts");
+            hosting.local_sessions(
+                Arc::new(Census(vec![listed(name)])),
+                hosting.kept.layout(),
+                Arc::new(NoUnplacedAgents),
+                Arc::new(Recorded(recovery)),
+            )
+        };
+        let mut catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
+            .await
+            .unwrap();
+        catalog.sessions.remove(0).presentation.unwrap_or_default()
+    }
+
+    /// The row of `name`'s state word and the two sign-in flags beside it.
+    async fn signing(&self, name: &str) -> (Option<String>, Option<bool>, Option<bool>) {
+        let row = self.listing(name).await;
+        (row.display_state, row.signed_out, row.switching_account)
+    }
+}
+
+/// A sign-out recovery is moving reads connecting, switching account, and
+/// raises no alert, for as long as each other: both count its grace from
+/// the readers' one first sight of it. Here the rows' reader saw it 30 s
+/// before the watch first read the agent (S4 design 7).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_recovery_is_moving_reads_switching_and_raises_no_alert() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.show("r", signed_out("attention-1"));
+    let mut live = watched.reader().await;
+    watched.pass_of(&mut [&mut live]).await;
+    let switching = (Some("connecting".to_owned()), None, Some(true));
+    assert_eq!(watched.signing("r").await, switching);
+    assert_eq!(watched.pushes.take(), [], "the watch has not read it");
+
+    watched.later(Duration::from_secs(30));
+    assert_eq!(watched.pass().await, [], "recovery has 15 s left");
+    assert_eq!(watched.signing("r").await, switching);
+
+    watched.later(Duration::from_secs(15));
+    assert_eq!(
+        watched.pass().await,
+        [alert("input", "r", "r-terminal:attention:attention-1")],
+        "the grace counts from the rows' first sight"
+    );
+    assert_eq!(
+        watched.signing("r").await,
+        (Some("input".to_owned()), Some(true), None)
+    );
+}
+
+/// When recovery continues an agent after its usage limit resets reaches
+/// its row beside the Host's `error`, as the desktop's screen publishes it:
+/// the phone then leaves the error out of Needs you (S4 design 1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_says_when_recovery_continues_its_agent() {
+    let mut watched = Watched::new().await;
+    let store = &watched.hosts.state.store;
+    let policy = store
+        .provider_recovery_policy(&ProviderIdV1::new(RECOVERING).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: policy.schema_version,
+                provider_id: policy.provider_id,
+                expected_revision: policy.revision,
+                idempotency_key: "continue-after-reset".into(),
+                enabled: false,
+                accounts: Vec::new(),
+                continue_after_reset: true,
+                groups: policy.groups,
+            },
+            150,
+        )
+        .await
+        .unwrap();
+    let agent_id = watched.hosts.add("r", RECOVERING).await;
+    let limit = AgentNativeTurnFailureV1 {
+        terminal_epoch: "r-terminal".into(),
+        attention_id: "attention-1".into(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: 200,
+        turn_completed_count: Some(0),
+        limit_resets_at_ms: Some(10_000),
+        source_credential_generation: None,
+    };
+    let store = &watched.hosts.state.store;
+    store
+        .prepare_agent_recovery(&agent_id, 300, Some(&limit))
+        .await
+        .unwrap()
+        .unwrap();
+    let waits = store.agent_recovery_waits().await.unwrap();
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    let resume_at_ms = u64::try_from(waits[0].resume_at_ms).unwrap();
+
+    watched
+        .hosts
+        .show("r", state("r-terminal", 0, Some(("error", "attention-1"))));
+    let mut live = watched.reader().await;
+    watched.pass_of(&mut [&mut live]).await;
+    let row = watched.listing("r").await;
+    assert_eq!(row.display_state.as_deref(), Some("error"));
+    assert_eq!(row.continues_at_ms, Some(resume_at_ms));
+
+    // An agent recovery does not wait for is said nothing of.
+    watched.hosts.add("a", OTHER).await;
+    watched
+        .hosts
+        .show("a", state("a-terminal", 0, Some(("error", "attention-1"))));
+    watched.pass_of(&mut [&mut live]).await;
+    let row = watched.listing("a").await;
+    assert_eq!(row.display_state.as_deref(), Some("error"));
+    assert_eq!(row.continues_at_ms, None);
 }

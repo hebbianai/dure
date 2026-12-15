@@ -148,6 +148,7 @@ pub fn local_sessions(
         // The screen publishes each row's approval and state itself.
         rows: None,
         live_states: false,
+        recovery: Arc::new(dure_phone_hub::host::NoAgentRecovery),
     }
 }
 

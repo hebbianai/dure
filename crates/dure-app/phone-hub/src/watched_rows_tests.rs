@@ -67,6 +67,7 @@ impl Rows {
         let terminal_epoch = reading.terminal_epoch.clone();
         self.rows.read(Read {
             key,
+            agent_id: &agent(key),
             workspace_id: WORKSPACE,
             terminal_epoch: &terminal_epoch,
             revision,
@@ -83,11 +84,41 @@ impl Rows {
     }
 
     fn served_by(&self, key: &str, now_ms: u64, states: bool) -> Option<SessionPresentation> {
+        self.serving(key, now_ms, states, &Recovery::default())
+    }
+
+    /// As [`Self::served`], with what `recovery` does for the agents.
+    fn served_with(
+        &self,
+        key: &str,
+        now_ms: u64,
+        recovery: &Recovery,
+    ) -> Option<SessionPresentation> {
+        self.serving(key, now_ms, true, recovery)
+    }
+
+    fn serving(
+        &self,
+        key: &str,
+        now_ms: u64,
+        states: bool,
+        recovery: &Recovery,
+    ) -> Option<SessionPresentation> {
         let mut rows = vec![row(key)];
-        self.rows
-            .serve(&mut rows, &self.layout.get_with_screen().1, now_ms, states);
+        self.rows.serve(
+            &mut rows,
+            &self.layout.get_with_screen().1,
+            now_ms,
+            states,
+            recovery,
+        );
         rows.remove(0).presentation
     }
+}
+
+/// The Agent the readers read in the session `key`.
+fn agent(key: &str) -> String {
+    format!("{key}-agent")
 }
 
 /// This box's catalog row of `key`, in the generation the readings name.
@@ -157,6 +188,226 @@ fn the_flags_beside_the_state_are_served() {
     assert_eq!(served.held_prompts, None);
 }
 
+/// A running Host at the provider's sign-in, as the episode
+/// `attention_id`.
+fn signed_out(attention_id: &str) -> Reading {
+    let mut reading = reading(EPOCH, "waiting", "input_required", 0);
+    reading.startup_gate = Some(hmux_session_protocol::AgentStartupGate::Login);
+    reading.attention_id = Some(attention_id.to_owned());
+    reading
+}
+
+/// Recovery's record of the agent read in `key`: it moves an expired
+/// sign-in in the readings' generation, has taken `moving` and stopped on
+/// `stopped`.
+fn moves(key: &str, moving: Option<&str>, stopped: Option<&str>) -> Recovery {
+    Recovery {
+        sign_out_moves: [(
+            agent(key),
+            row_state::SignOutMove {
+                terminal_epoch: EPOCH.into(),
+                moving_attention_id: moving.map(str::to_owned),
+                stopped_attention_id: stopped.map(str::to_owned),
+            },
+        )]
+        .into(),
+        ..Recovery::default()
+    }
+}
+
+/// A row's state word and the two sign-in flags beside it.
+fn signing(served: Option<SessionPresentation>) -> (Option<String>, Option<bool>, Option<bool>) {
+    let served = served.expect("a served row");
+    (
+        served.display_state,
+        served.signed_out,
+        served.switching_account,
+    )
+}
+
+fn connecting_to_switch() -> (Option<String>, Option<bool>, Option<bool>) {
+    (Some("connecting".into()), None, Some(true))
+}
+
+fn signed_out_waits() -> (Option<String>, Option<bool>, Option<bool>) {
+    (Some("input".into()), Some(true), None)
+}
+
+/// A sign-out recovery lists and has not taken reads connecting, switching
+/// account, for 45 s from the readers' first sight of it; then it waits for
+/// a person. With no record, it waits at once (design 7).
+#[test]
+fn a_sign_out_recovery_lists_reads_switching_for_its_grace() {
+    let rows = Rows::new();
+    let listed = moves("a", None, None);
+    rows.read("a", 1, signed_out("attention-1"), T0);
+    assert_eq!(
+        signing(rows.served_with("a", T0, &listed)),
+        connecting_to_switch()
+    );
+    assert_eq!(
+        signing(rows.served_with("a", T0, &Recovery::default())),
+        signed_out_waits()
+    );
+
+    rows.read("a", 1, signed_out("attention-1"), T0 + 30_000);
+    assert_eq!(
+        signing(rows.served_with("a", T0 + 44_999, &listed)),
+        connecting_to_switch()
+    );
+    assert_eq!(
+        signing(rows.served_with("a", T0 + 45_000, &listed)),
+        signed_out_waits(),
+        "the grace counts from the first sight, not the last reading"
+    );
+}
+
+/// A sign-out recovery took reads switching however long it takes; the one
+/// it stopped on waits at once, and so does one in another generation or of
+/// another agent.
+#[test]
+fn a_sign_out_recovery_took_reads_switching_until_it_stops() {
+    let rows = Rows::new();
+    rows.read("a", 1, signed_out("attention-1"), T0);
+    rows.read("a", 1, signed_out("attention-1"), T0 + 59_000);
+    let took = moves("a", Some("attention-1"), None);
+    assert_eq!(
+        signing(rows.served_with("a", T0 + 60_000, &took)),
+        connecting_to_switch()
+    );
+
+    let stopped = moves("a", None, Some("attention-1"));
+    assert_eq!(
+        signing(rows.served_with("a", T0 + 60_000, &stopped)),
+        signed_out_waits()
+    );
+
+    let mut elsewhere = moves("a", Some("attention-1"), None);
+    for move_ in elsewhere.sign_out_moves.values_mut() {
+        move_.terminal_epoch = "terminal-2".into();
+    }
+    assert_eq!(
+        signing(rows.served_with("a", T0 + 60_000, &elsewhere)),
+        signed_out_waits()
+    );
+    assert_eq!(
+        signing(rows.served_with("a", T0 + 60_000, &moves("b", Some("attention-1"), None))),
+        signed_out_waits()
+    );
+}
+
+/// The first sight of a sign-out stands while the readings show that
+/// episode, whatever their revision. Another episode, or one seen again after
+/// a reading that showed none, is seen anew.
+#[test]
+fn a_sign_outs_first_sight_stands_while_its_episode_does() {
+    let rows = Rows::new();
+    let first = signed_out("attention-1");
+    assert_eq!(rows.rows.sign_out_age("a", &first, T0), 0, "never read");
+    rows.read("a", 1, first.clone(), T0);
+    rows.read("a", 2, first.clone(), T0 + 30_000);
+    assert_eq!(rows.rows.sign_out_age("a", &first, T0 + 45_000), 45_000);
+    assert_eq!(
+        signing(rows.served_with("a", T0 + 45_000, &moves("a", None, None))),
+        signed_out_waits()
+    );
+
+    let second = signed_out("attention-2");
+    assert_eq!(
+        rows.rows.sign_out_age("a", &second, T0 + 50_000),
+        0,
+        "the store holds another episode"
+    );
+    rows.read("a", 3, second.clone(), T0 + 50_000);
+    assert_eq!(rows.rows.sign_out_age("a", &second, T0 + 60_000), 10_000);
+    assert_eq!(rows.rows.sign_out_age("a", &first, T0 + 60_000), 0);
+
+    rows.read("a", 4, idle(0), T0 + 65_000);
+    rows.read("a", 5, second.clone(), T0 + 70_000);
+    assert_eq!(rows.rows.sign_out_age("a", &second, T0 + 75_000), 5_000);
+    assert_eq!(rows.rows.sign_out_age("a", &idle(0), T0 + 75_000), 0);
+}
+
+/// A row let go keeps its sign-out's first sight, so the grace still ends:
+/// one let go for newer rows, for a reading the rule cannot read, or while
+/// nobody writes. A complete pass that no longer lists the agent lets go of
+/// it too.
+#[test]
+fn a_sign_outs_first_sight_outlasts_its_row() {
+    let rows = Rows::new();
+    let sign_out = signed_out("attention-1");
+    rows.read("a", 1, sign_out.clone(), T0);
+    for other in 0..MAX_HELD {
+        rows.read(&format!("other-{other}"), 1, idle(0), T0 + 1_000);
+    }
+    assert_eq!(rows.served("a", T0 + 1_000), None, "let go for newer rows");
+    rows.read("a", 1, sign_out.clone(), T0 + 30_000);
+    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 45_000), 45_000);
+    assert_eq!(
+        signing(rows.served_with("a", T0 + 45_000, &moves("a", None, None))),
+        signed_out_waits()
+    );
+
+    rows.rows.forget("a");
+    assert_eq!(
+        rows.served("a", T0 + 45_000),
+        None,
+        "let go of what it read"
+    );
+    rows.read("a", 2, sign_out.clone(), T0 + 50_000);
+    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 50_000), 50_000);
+
+    rows.rows.joins(Writer::Rows);
+    rows.rows.leaves(Writer::Rows);
+    assert_eq!(rows.served("a", T0 + 50_000), None, "nobody writes");
+    rows.read("a", 3, sign_out.clone(), T0 + 55_000);
+    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 55_000), 55_000);
+
+    rows.rows.keep_only(&BTreeSet::new());
+    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 55_000), 0);
+}
+
+/// When recovery continues the agent after its usage limit resets is served
+/// beside its state, as the desktop's screen publishes it: only on the row
+/// of that agent, only with states, and never on a row the screen holds.
+#[test]
+fn when_recovery_continues_is_served_beside_the_state() {
+    let rows = Rows::new();
+    rows.read("a", 1, reading(EPOCH, "waiting", "error", 0), T0);
+    let waits = Recovery {
+        continues_at_ms: [(agent("a"), T0 + 3_600_000)].into(),
+        ..Recovery::default()
+    };
+    let served = rows.served_with("a", T0, &waits).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("error"));
+    assert_eq!(served.continues_at_ms, Some(T0 + 3_600_000));
+
+    let another = Recovery {
+        continues_at_ms: [(agent("b"), T0 + 3_600_000)].into(),
+        ..Recovery::default()
+    };
+    assert_eq!(
+        rows.served_with("a", T0, &another).unwrap().continues_at_ms,
+        None
+    );
+    // A row a build without live states serves, for its approval.
+    rows.asking("b", 1, blocked(), Some(asks("attention-1")), T0);
+    let waits_b = Recovery {
+        continues_at_ms: [(agent("b"), T0 + 3_600_000)].into(),
+        ..moves("b", Some("attention-1"), None)
+    };
+    let served = rows.serving("b", T0, false, &waits_b).unwrap();
+    assert!(served.approval.is_some());
+    assert_eq!(
+        (served.display_state, served.continues_at_ms),
+        (None, None),
+        "a build without live states serves no recovery"
+    );
+
+    rows.layout.publish(seating(&["a"]));
+    assert_eq!(rows.served_with("a", T0, &waits), None);
+}
+
 /// A turn dates the row once: a reading that shows nothing new keeps the
 /// time, and the turn's end dates it again.
 #[test]
@@ -202,6 +453,7 @@ fn a_new_generation_dates_nothing() {
         &rows.layout.get_with_screen().1,
         T0 + 2_000,
         true,
+        &Recovery::default(),
     );
     let served = served.remove(0).presentation.unwrap();
     assert_eq!(served.display_state.as_deref(), Some("working"));
@@ -249,6 +501,7 @@ fn nothing_is_invented_for_a_row_the_reader_cannot_vouch_for() {
 
     rows.rows.read(Read {
         key: "elsewhere",
+        agent_id: "elsewhere-agent",
         workspace_id: "another-workspace",
         terminal_epoch: EPOCH,
         revision: 1,
@@ -261,6 +514,7 @@ fn nothing_is_invented_for_a_row_the_reader_cannot_vouch_for() {
     // A Host whose state names another generation than its binding does.
     rows.rows.read(Read {
         key: "misnamed",
+        agent_id: "misnamed-agent",
         workspace_id: WORKSPACE,
         terminal_epoch: EPOCH,
         revision: 1,
@@ -369,11 +623,17 @@ fn a_catalog_serves_by_the_layout_it_read() {
     let (_, before) = rows.layout.get_with_screen();
     rows.layout.publish(seating(&["a"]));
     let mut served = vec![row("a")];
-    rows.rows.serve(&mut served, &before, T0, true);
+    rows.rows
+        .serve(&mut served, &before, T0, true, &Recovery::default());
     assert_eq!(state(served[0].presentation.as_ref()), Some("working"));
     let mut served = vec![row("a")];
-    rows.rows
-        .serve(&mut served, &rows.layout.get_with_screen().1, T0, true);
+    rows.rows.serve(
+        &mut served,
+        &rows.layout.get_with_screen().1,
+        T0,
+        true,
+        &Recovery::default(),
+    );
     assert_eq!(served[0].presentation, None);
 }
 
@@ -483,6 +743,7 @@ fn an_approval_follows_the_generation_its_binding_names() {
     let rows = Rows::new();
     rows.rows.read(Read {
         key: "a",
+        agent_id: "a-agent",
         workspace_id: WORKSPACE,
         terminal_epoch: EPOCH,
         revision: 1,
@@ -672,6 +933,22 @@ fn session(session_id: &str) -> SessionDescriptor {
 /// This box's `sessions` and the remote box's, as a phone lists them from a
 /// build without `live_states.v1`.
 fn listed(rows: Option<&Rows>, sessions: Vec<SessionDescriptor>) -> HubCatalog {
+    listed_by(
+        rows,
+        sessions,
+        false,
+        Arc::new(crate::host::NoAgentRecovery),
+    )
+}
+
+/// As [`listed`], from a build that lists `live_states.v1` or not, where
+/// `recovery` says what recovery does.
+fn listed_by(
+    rows: Option<&Rows>,
+    sessions: Vec<SessionDescriptor>,
+    live_states: bool,
+    recovery: Arc<dyn crate::host::AgentRecovery>,
+) -> HubCatalog {
     let LocalSessions {
         box_id,
         box_label,
@@ -690,7 +967,8 @@ fn listed(rows: Option<&Rows>, sessions: Vec<SessionDescriptor>) -> HubCatalog {
         remotes,
         unplaced,
         rows: rows.map(|rows| Arc::clone(&rows.rows)),
-        live_states: false,
+        live_states,
+        recovery,
     }
     .catalog()
 }
@@ -721,12 +999,13 @@ fn approvals(catalog: &HubCatalog) -> Vec<(String, String, Value)> {
 #[test]
 fn the_catalog_serves_an_approval_on_its_sessions_row_alone() {
     let rows = Rows::new();
-    let now = now_ms();
+    let now = rows.rows.now_ms();
     rows.asking("seated", 1, blocked(), Some(asks("attention-1")), now);
     let before = reading("terminal-before", "waiting", "approval_required", 0);
     rows.asking("unseated", 1, before, Some(asks("attention-2")), now);
     rows.rows.read(Read {
         key: "other",
+        agent_id: "other-agent",
         workspace_id: "another-workspace",
         terminal_epoch: EPOCH,
         revision: 1,
@@ -780,10 +1059,52 @@ fn without_an_approval_read_the_catalog_is_as_where_nothing_reads() {
 
     let rows = Rows::new();
     assert_eq!(listed(Some(&rows), sessions()), nothing_reads);
-    let now = now_ms();
+    let now = rows.rows.now_ms();
     rows.asking("seated", 1, blocked(), Some(asks("attention-1")), now);
     rows.read("seated", 2, idle(0), now);
     rows.read("unseated", 1, working(0), now);
     rows.asking("elsewhere", 1, blocked(), Some(asks("attention-2")), now);
     assert_eq!(listed(Some(&rows), sessions()), nothing_reads);
+}
+
+/// What recovery does, counting how often the catalog asked.
+struct Asked {
+    times: std::sync::atomic::AtomicUsize,
+    recovery: Recovery,
+}
+
+impl crate::host::AgentRecovery for Asked {
+    fn read(&self, _: Duration) -> Recovery {
+        self.times.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.recovery.clone()
+    }
+}
+
+/// Only a build that lists `live_states.v1` asks what recovery does, once a
+/// list, and its rows say it; a build without it never asks, so its catalog
+/// costs no read of recovery's records.
+#[test]
+fn only_a_build_with_live_states_asks_what_recovery_does() {
+    let rows = Rows::new();
+    let now = rows.rows.now_ms();
+    rows.read("unseated", 1, signed_out("attention-1"), now);
+    let asked = Arc::new(Asked {
+        times: std::sync::atomic::AtomicUsize::new(0),
+        recovery: moves("unseated", None, None),
+    });
+    let ours = |catalog: HubCatalog| {
+        catalog
+            .sessions
+            .into_iter()
+            .find(|row| row.box_id == BOX_ID && row.session_id == "unseated")
+            .and_then(|row| row.presentation)
+    };
+
+    let off = listed_by(Some(&rows), vec![session("unseated")], false, asked.clone());
+    assert_eq!(asked.times.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(state(ours(off).as_ref()), None);
+
+    let on = listed_by(Some(&rows), vec![session("unseated")], true, asked.clone());
+    assert_eq!(asked.times.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(signing(ours(on)), connecting_to_switch());
 }
