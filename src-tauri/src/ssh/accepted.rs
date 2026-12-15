@@ -48,6 +48,7 @@ pub(crate) mod asks;
 pub(crate) mod listing;
 mod profile_pins;
 pub(crate) use listing::tell_windows_of_changes;
+#[cfg(not(windows))]
 pub(crate) use profile_pins::end_app_links_of_profiles_that_lose_a_key;
 
 const RECORD_VERSION: u32 = 1;

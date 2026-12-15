@@ -36,19 +36,18 @@ type TellLost = Box<dyn Fn(&Path, &[String]) + Send + Sync>;
 
 static ON_LOST: OnceLock<TellLost> = OnceLock::new();
 
-fn tell_lost_to(tell: impl Fn(&Path, &[String]) + Send + Sync + 'static) {
-    let _ = ON_LOST.set(Box::new(tell));
-}
-
 /// Each profile of `app`'s own root that loses a key here also loses the
 /// app's own links to it: its cached request connection closes and its
 /// subscriptions connect again, which its copy now refuses. A session
 /// already attached through it (`dure attach`, its own process) stays
-/// until it closes, as the key popover says.
+/// until it closes, as the key popover says. The Windows app has no backend
+/// transport of its own (`lib.rs` is not its crate root), so it holds no
+/// such links.
+#[cfg(not(windows))]
 pub(crate) fn end_app_links_of_profiles_that_lose_a_key(app: &tauri::AppHandle) {
     use tauri::Manager as _;
     let app = app.clone();
-    tell_lost_to(move |root, profiles| {
+    let tell = move |root: &Path, profiles: &[String]| {
         // Only the root the app's own requests read profiles from.
         let ours = crate::dure_backend_transport::app_root().is_ok_and(|own| own == root);
         if !ours {
@@ -63,7 +62,8 @@ pub(crate) fn end_app_links_of_profiles_that_lose_a_key(app: &tauri::AppHandle) 
                 transport.end_links_of_withdrawn_profiles(&profiles).await;
             }
         });
-    });
+    };
+    let _ = ON_LOST.set(Box::new(tell));
 }
 
 /// One profile's copy.
@@ -359,11 +359,11 @@ mod tests {
         // only this one's are counted.
         static TOLD: std::sync::Mutex<Vec<(PathBuf, Vec<String>)>> =
             std::sync::Mutex::new(Vec::new());
-        tell_lost_to(|root, profiles| {
+        let _ = ON_LOST.set(Box::new(|root: &Path, profiles: &[String]| {
             TOLD.lock()
                 .unwrap()
                 .push((root.to_path_buf(), profiles.to_vec()))
-        });
+        }));
         let root = tempfile::tempdir().unwrap();
         let told = || {
             TOLD.lock()
