@@ -2049,9 +2049,9 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
     assert_eq!(
         presence.asked.lock().unwrap()[2].0,
         format!(
-            "allow messages from agents on the server {HOST} (port 22, user dure_runner) to \
-             reach agents on the server {GPU} (port 22, user dure_runner) through this Mac (code \
-             {code})"
+            "allow messages from agents on the server {HOST} (port 22, user dure_runner, profile \
+             remote-a) to reach agents on the server {GPU} (port 22, user dure_runner, profile \
+             remote-b) through this Mac (code {code})"
         )
     );
     let given = wait(&state, &asked_for).await.unwrap();
@@ -2074,15 +2074,16 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
     );
 }
 
-/// Two profiles that reach one backend are no pair to relay between: by
-/// the backend each expects, through another host, or by the same place.
+/// Two profiles that reach one backend are no pair to relay between: one
+/// backend under another host name, which expects the same generation, or
+/// the same place.
 #[tokio::test]
 async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     write_ssh_reference_fixture(&state.home);
     let mut alias = remote_profile("remote-b", false);
     alias["transport"]["host"] = json!(GPU);
-    alias["expected"]["backendId"] = json!("backend-remote-a");
+    alias["expected"]["generation"] = json!("generation-remote-a");
     write_catalog_profiles(
         &state.home,
         vec![
@@ -2259,6 +2260,58 @@ async fn nothing_is_relayed_without_the_relays_consent() {
     keeper.abort();
 }
 
+/// A relay holds only while its two profiles expect two backends. Once B's
+/// profile is repinned to A's generation, one backend under two host names
+/// at a fixed TCP endpoint the two consents still hold for, the relay lists
+/// as not holding, and every relay settles not delivered without reaching
+/// B. No gate is left held: a withdrawal after them, which closes A's, B's
+/// and the relay's gates, completes.
+#[tokio::test]
+async fn a_relay_settles_not_delivered_once_a_repin_makes_a_and_b_one_backend() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    let (_root, state, log, inboxes) = relaying(
+        Remote::Relaying,
+        true,
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered),
+        FAST,
+    )
+    .await;
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+    let mut repinned = remote_profile("remote-b", false);
+    repinned["transport"]["host"] = json!(GPU);
+    repinned["expected"]["generation"] = json!("generation-remote-a");
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            repinned,
+        ],
+    );
+    let listing = listed(&state).await;
+    for consent in listing["consents"].as_array().unwrap() {
+        assert_eq!(consent["holds"], true, "{consent}");
+    }
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 20).await;
+    assert!(inboxes.given().is_empty());
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        withdraw_relay(&state, "remote-a", "remote-b"),
+    )
+    .await
+    .expect("no gate is left held");
+    keeper.abort();
+}
+
 /// Withdrawing B's consent, or the relay's, while relays are held settles
 /// them not delivered, and nothing more goes to B.
 #[tokio::test]
@@ -2365,4 +2418,54 @@ async fn a_gate_stays_closed_while_its_change_runs() {
     done.send(()).unwrap();
     closing.await.unwrap();
     assert_eq!(*gate.try_read().unwrap(), 1);
+}
+
+/// Profiles as real backends fill them: every backend names itself
+/// `dure-local`, so that name never tells two apart. Two at different places,
+/// each expecting its own generation, are two backends, and a relay between
+/// them is given; one backend under two host names expects one generation,
+/// and a relay between its two profiles is refused.
+#[tokio::test]
+async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    write_ssh_reference_fixture(&state.home);
+    let real = |profile: &str, host: &str, generation: &str| {
+        let mut real = remote_profile(profile, false);
+        real["transport"]["host"] = json!(host);
+        real["expected"]["backendId"] = json!("dure-local");
+        real["expected"]["generation"] = json!(generation);
+        real
+    };
+    write_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            real("remote-a", HOST, "generation-1"),
+            real("remote-b", GPU, "generation-2"),
+        ],
+    );
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+
+    // remote-b turns out to be remote-a's backend under another host name.
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            real("remote-a", HOST, "generation-1"),
+            real("remote-b", GPU, "generation-1"),
+        ],
+    );
+    withdraw_relay(&state, "remote-a", "remote-b").await;
+    assert_eq!(
+        refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
+        "client_link_relay_same_backend"
+    );
 }

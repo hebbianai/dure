@@ -210,32 +210,45 @@ fn seed_recipient(runtime: &tokio::runtime::Runtime, root: &Path) {
     .unwrap();
 }
 
-/// Adds profile `build-box`, which reaches the remote through `machine`, to
+/// What a profile of a remote expects it to declare: its connection, and
+/// `extra` (`client_outbox.v1`, which an older one lacks, and
+/// `client_link.relay.v1`).
+fn capabilities<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    [
+        "backend.connection.persistent",
+        "backend.transport.ssh_gateway",
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    .collect()
+}
+
+/// Adds the profile `profile` of `remote`, reached through `machine`, to
 /// the computer's catalog, as `dure profiles add` writes one for a backend
-/// that advertises `outbox` (`client_outbox.v1`, which an older one lacks).
-fn add_profile(computer: &Path, lab: &Path, machine: &Machine, remote: &Descriptor, outbox: bool) {
-    let known_hosts = computer.join("build-box.known_hosts");
+/// that advertises `capabilities`.
+fn add_profile(
+    computer: &Path,
+    lab: &Path,
+    machine: &Machine,
+    remote: &Descriptor,
+    profile: &str,
+    capabilities: &[&str],
+) {
+    let known_hosts = computer.join(format!("{profile}.known_hosts"));
     fs::write(
         &known_hosts,
         format!("[127.0.0.1]:{} {}\n", machine.port, machine.host_key),
     )
     .unwrap();
-    let identity = computer.join("build-box.key");
+    let identity = computer.join(format!("{profile}.key"));
     fs::copy(lab.join("client_key"), &identity).unwrap();
     for file in [&known_hosts, &identity] {
         fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let capabilities: Vec<&str> = [
-        "backend.connection.persistent",
-        "backend.transport.ssh_gateway",
-    ]
-    .into_iter()
-    .chain(outbox.then_some("client_outbox.v1"))
-    .collect();
     let catalog_path = computer.join("backend-profiles.json");
     let mut catalog: Value = serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
     catalog["profiles"].as_array_mut().unwrap().push(json!({
-        "id": PROFILE,
+        "id": profile,
         "default": false,
         "transport": {
             "kind": "ssh",
@@ -245,8 +258,8 @@ fn add_profile(computer: &Path, lab: &Path, machine: &Machine, remote: &Descript
             "endpoint": { "kind": "unix_socket", "path": remote.socket_path },
             "connectTimeoutMs": 5_000
         },
-        "auth": { "kind": "identity_file", "reference": "credential-profile:build-box" },
-        "trust": { "kind": "known_hosts", "reference": "known-hosts-profile:build-box" },
+        "auth": { "kind": "identity_file", "reference": format!("credential-profile:{profile}") },
+        "trust": { "kind": "known_hosts", "reference": format!("known-hosts-profile:{profile}") },
         "expected": {
             "backendId": remote.backend_id,
             "generation": remote.generation,
@@ -268,12 +281,12 @@ fn add_profile(computer: &Path, lab: &Path, machine: &Machine, remote: &Descript
         });
     let list = references["references"].as_array_mut().unwrap();
     list.push(json!({
-        "reference": "known-hosts-profile:build-box",
+        "reference": format!("known-hosts-profile:{profile}"),
         "kind": "known_hosts_file",
         "path": known_hosts,
     }));
     list.push(json!({
-        "reference": "credential-profile:build-box",
+        "reference": format!("credential-profile:{profile}"),
         "kind": "identity_file",
         "path": identity,
     }));
@@ -375,7 +388,7 @@ fn kill_backend(root: &Path) -> Option<Descriptor> {
 
 /// When a test fails, stops each backend the lab started (`kill_backend`).
 /// It exists before the first backend starts.
-struct StopOnFailure([PathBuf; 2]);
+struct StopOnFailure(Vec<PathBuf>);
 
 impl Drop for StopOnFailure {
     fn drop(&mut self) {
@@ -387,6 +400,27 @@ impl Drop for StopOnFailure {
     }
 }
 
+/// The remote machine: a private `sshd` whose `ForceCommand` runs this
+/// build's `gateway`, and the computer's key for it.
+fn remote_machine(lab: &Path) -> Machine {
+    keygen(&lab.join("client_key"));
+    fs::copy(lab.join("client_key.pub"), lab.join("authorized_keys")).unwrap();
+    let gateway = lab.join("gateway");
+    write_fixture_executable(
+        &gateway,
+        format!(
+            "#!/bin/sh\nset -f\nset -- $SSH_ORIGINAL_COMMAND\nshift\nexec '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_dure-control-plane")
+        )
+        .as_bytes(),
+    );
+    Machine::start(
+        lab,
+        "remote",
+        &format!("ForceCommand {}\n", gateway.display()),
+    )
+}
+
 impl Lab {
     fn start(outbox: bool) -> Self {
         let temporary = tempfile::Builder::new()
@@ -395,7 +429,7 @@ impl Lab {
             .unwrap();
         fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let lab = temporary.path().to_owned();
-        let stop_on_failure = StopOnFailure([lab.join("remote"), lab.join("computer")]);
+        let stop_on_failure = StopOnFailure(vec![lab.join("remote"), lab.join("computer")]);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (remote, _) = backend_home(&lab, "remote", |root| {
             let hmux = root.join("hmux");
@@ -408,23 +442,20 @@ impl Lab {
             write_session_query_fixture(root)
         });
         seed_recipient(&runtime, &computer);
-        keygen(&lab.join("client_key"));
-        fs::copy(lab.join("client_key.pub"), lab.join("authorized_keys")).unwrap();
-        let gateway = lab.join("gateway");
-        write_fixture_executable(
-            &gateway,
-            format!(
-                "#!/bin/sh\nset -f\nset -- $SSH_ORIGINAL_COMMAND\nshift\nexec '{}' \"$@\"\n",
-                env!("CARGO_BIN_EXE_dure-control-plane")
-            )
-            .as_bytes(),
-        );
-        let machine = Machine::start(
+        let machine = remote_machine(&lab);
+        let expected = if outbox {
+            capabilities(&["client_outbox.v1"])
+        } else {
+            capabilities(&[])
+        };
+        add_profile(
+            &computer,
             &lab,
-            "remote",
-            &format!("ForceCommand {}\n", gateway.display()),
+            &machine,
+            &read_descriptor(&remote),
+            PROFILE,
+            &expected,
         );
-        add_profile(&computer, &lab, &machine, &read_descriptor(&remote), outbox);
         Self {
             runtime,
             machine,
@@ -771,5 +802,218 @@ fn an_older_remote_is_never_read() {
     });
     assert_eq!(link["phase"], "parked", "{link}");
     assert_eq!(lab.machine.logins(), "", "nothing logged in");
+    lab.stop();
+}
+
+/// The profile of the backend relays go to.
+const RELAY_TO: &str = "gpu-box";
+
+/// A relay (#1799 slice 4b): the agent on remote A leaves a message for the
+/// agent on remote B, and the computer, which links to both, passes it on.
+/// A and B are two backends of this build on homes of their own behind one
+/// `sshd`, each its own socket and backend; the computer reaches A as
+/// `build-box` and B as `gpu-box`.
+struct RelayLab {
+    runtime: tokio::runtime::Runtime,
+    _machine: Machine,
+    from: PathBuf,
+    to: PathBuf,
+    computer: PathBuf,
+    _stop_on_failure: StopOnFailure,
+    _temporary: tempfile::TempDir,
+}
+
+impl RelayLab {
+    /// With B's profile listing relays when `b_takes_relays`.
+    fn start(b_takes_relays: bool) -> Self {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-client-relay-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let lab = temporary.path().to_owned();
+        let stop_on_failure =
+            StopOnFailure(vec![lab.join("a"), lab.join("b"), lab.join("computer")]);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let failing_hmux = |root: &Path| {
+            let hmux = root.join("hmux");
+            write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
+            hmux
+        };
+        let (from, _) = backend_home(&lab, "a", failing_hmux);
+        seed_agent(&runtime, &from, SENDER, "workspace-remote-sender");
+        let (to, _) = backend_home(&lab, "b", |root| {
+            write_provider_runtime_integration_fixture(root);
+            write_session_query_fixture(root)
+        });
+        seed_recipient(&runtime, &to);
+        let (computer, _) = backend_home(&lab, "computer", failing_hmux);
+        let machine = remote_machine(&lab);
+        add_profile(
+            &computer,
+            &lab,
+            &machine,
+            &read_descriptor(&from),
+            PROFILE,
+            &capabilities(&["client_outbox.v1"]),
+        );
+        let to_expects = if b_takes_relays {
+            capabilities(&["client_outbox.v1", "client_link.relay.v1"])
+        } else {
+            capabilities(&["client_outbox.v1"])
+        };
+        add_profile(
+            &computer,
+            &lab,
+            &machine,
+            &read_descriptor(&to),
+            RELAY_TO,
+            &to_expects,
+        );
+        Self {
+            runtime,
+            _machine: machine,
+            from,
+            to,
+            computer,
+            _stop_on_failure: stop_on_failure,
+            _temporary: temporary,
+        }
+    }
+
+    /// The person turns on messages from both backends and the relay from A
+    /// to B, as at a terminal on Linux: by typing the host.
+    fn consent(&self) {
+        for profile in [PROFILE, RELAY_TO] {
+            ask(
+                &self.computer,
+                "client_link.consent.put",
+                &["client_link.v1"],
+                json!({ "schemaVersion": 1, "profileId": profile, "scope": "any", "typedHost": "127.0.0.1" }),
+            )
+            .unwrap();
+        }
+        let relay = ask(
+            &self.computer,
+            "client_link.relay.put",
+            &["client_link.v1"],
+            json!({
+                "schemaVersion": 1,
+                "fromProfileId": PROFILE,
+                "toProfileId": RELAY_TO,
+                "typedHost": "127.0.0.1"
+            }),
+        )
+        .unwrap();
+        assert_eq!(relay["relay"]["to"]["profileId"], RELAY_TO, "{relay}");
+    }
+
+    /// Waits until both remotes take messages for this computer: once its
+    /// links read there.
+    fn linked(&self) {
+        for remote in [&self.from, &self.to] {
+            until(Duration::from_secs(20), "the link's first read", || {
+                let clients = ask(
+                    remote,
+                    "client_outbox.clients",
+                    &["client_outbox.v1"],
+                    json!({ "schemaVersion": 1 }),
+                )
+                .unwrap();
+                (!clients["clients"].as_array().unwrap().is_empty()).then_some(())
+            });
+        }
+    }
+
+    /// Leaves a relay on A for the agent on B: its entry ID.
+    fn relay(&self, text: &str) -> String {
+        let sent = ask(
+            &self.from,
+            "client_outbox.send",
+            &["client_outbox.v1"],
+            json!({
+                "schemaVersion": 1,
+                "recipient": { "relay": { "profileId": RELAY_TO, "agentId": RECIPIENT } },
+                "content": { "kind": "message", "text": text },
+                "sender": { "agentId": SENDER }
+            }),
+        )
+        .unwrap();
+        sent["entryId"].as_str().unwrap().to_owned()
+    }
+
+    /// The Messages B opened for relays, by interaction ID.
+    fn relayed_messages(&self) -> Vec<String> {
+        let database = self.to.join("backend/application-state.sqlite3");
+        self.runtime.block_on(async {
+            let mut connection =
+                SqliteConnection::connect(&format!("sqlite://{}?mode=ro", database.display()))
+                    .await
+                    .unwrap();
+            let rows: Vec<(String,)> = sqlx::query_as(
+                "SELECT interaction_id FROM workflow_interactions \
+                 WHERE interaction_id LIKE 'message.client-relay.%' ORDER BY interaction_id",
+            )
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+            rows.into_iter().map(|(id,)| id).collect()
+        })
+    }
+
+    fn stop(self) {
+        for root in [&self.computer, &self.from, &self.to] {
+            stop_owned_service(root, &read_descriptor(root));
+        }
+    }
+}
+
+#[test]
+fn a_relay_from_an_agent_on_one_remote_reaches_an_agent_on_another_over_ssh() {
+    let lab = RelayLab::start(true);
+    lab.consent();
+    lab.linked();
+    let entry = lab.relay("the build is green");
+    let (state, took) = settled(&lab.from, &entry, Duration::from_secs(30));
+    assert_eq!(state, "delivered");
+    eprintln!("relayed in {took:?}");
+    assert_eq!(lab.relayed_messages().len(), 1);
+
+    // B's consent withdrawn: nothing more reaches B.
+    let withdrawn = ask(
+        &lab.computer,
+        "client_link.consent.remove",
+        &["client_link.v1"],
+        json!({ "schemaVersion": 1, "profileId": RELAY_TO }),
+    )
+    .unwrap();
+    assert_eq!(withdrawn["removed"], true, "{withdrawn}");
+    // The relay went with it: it is given only beside both profiles'.
+    let listed = ask(
+        &lab.computer,
+        "client_link.consents",
+        &["client_link.v1"],
+        json!({ "schemaVersion": 1 }),
+    )
+    .unwrap();
+    assert_eq!(listed["relays"], json!([]), "{listed}");
+    let refused = lab.relay("and now?");
+    let (state, _) = settled(&lab.from, &refused, Duration::from_secs(30));
+    assert_eq!(state, "not_delivered");
+    assert_eq!(lab.relayed_messages().len(), 1);
+    lab.stop();
+}
+
+/// A backend whose profile lists no relays, as one of an older build, is
+/// never handed one: the computer settles it unsupported before dialling B.
+#[test]
+fn a_relay_to_a_backend_whose_profile_lists_no_relays_settles_unsupported() {
+    let lab = RelayLab::start(false);
+    lab.consent();
+    lab.linked();
+    let entry = lab.relay("the build is green");
+    let (state, _) = settled(&lab.from, &entry, Duration::from_secs(30));
+    assert_eq!(state, "unsupported");
+    assert!(lab.relayed_messages().is_empty());
     lab.stop();
 }

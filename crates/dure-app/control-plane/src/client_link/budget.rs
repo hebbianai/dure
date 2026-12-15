@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use dure_app::AgentIdV1;
+use dure_app::{AgentIdV1, ClientLinkDestinationV1};
 use tokio::time::Instant;
 
 use super::message::Kind;
@@ -253,12 +253,16 @@ fn forget_paid_back<K>(pairs: &mut HashMap<K, Pair>, now: Instant) {
 
 /// The budgets of the agents on other backends that relays go to, shared by
 /// every profile that relays to them: 6 a minute and 30 an hour each,
-/// whoever relays.
+/// whoever relays. A backend is known by its place, which every profile of
+/// it names alike ([`ClientLinkDestinationV1::place`]).
 #[derive(Debug)]
 pub(crate) struct RelayRecipients {
     rates: Rates,
-    agents: HashMap<(String, AgentIdV1), Pair>,
+    agents: HashMap<(Place, AgentIdV1), Pair>,
 }
+
+/// A backend's place: host, port, user and endpoint.
+type Place = (String, u16, String, String);
 
 impl RelayRecipients {
     pub(crate) fn new(rates: Rates) -> Self {
@@ -268,22 +272,36 @@ impl RelayRecipients {
         }
     }
 
-    /// When the agent `agent` on the backend `to` reaches may be given
-    /// another relay.
-    pub(crate) fn ready_at(&mut self, to: &str, agent: &AgentIdV1, now: Instant) -> Instant {
+    /// When the agent `agent` on the backend at `to` may be given another
+    /// relay.
+    pub(crate) fn ready_at(
+        &mut self,
+        to: &ClientLinkDestinationV1,
+        agent: &AgentIdV1,
+        now: Instant,
+    ) -> Instant {
         self.agent(to, agent, now).ready_at(now)
     }
 
     /// Spends one of that agent's: a relay given to it.
-    pub(crate) fn spend(&mut self, to: &str, agent: &AgentIdV1, now: Instant) {
+    pub(crate) fn spend(&mut self, to: &ClientLinkDestinationV1, agent: &AgentIdV1, now: Instant) {
         self.agent(to, agent, now).take(now);
     }
 
-    fn agent(&mut self, to: &str, agent: &AgentIdV1, now: Instant) -> &mut Pair {
+    fn agent(
+        &mut self,
+        to: &ClientLinkDestinationV1,
+        agent: &AgentIdV1,
+        now: Instant,
+    ) -> &mut Pair {
         let rates = self.rates;
         forget_paid_back(&mut self.agents, now);
+        let (host, port, user, endpoint) = to.place();
         self.agents
-            .entry((to.to_owned(), agent.clone()))
+            .entry((
+                (host.to_owned(), port, user.to_owned(), endpoint.to_owned()),
+                agent.clone(),
+            ))
             .or_insert_with(|| Pair::new(rates.recipient, rates.recipient_hour, now))
     }
 }
@@ -412,5 +430,36 @@ mod tests {
         );
         let paid = start + Duration::from_secs(5 * 17);
         assert_eq!(budgets.profile_ready_at(paid), paid);
+    }
+
+    /// An agent on B is known by B's place, not by the backend its profile
+    /// expects, which every backend names alike: one name at two places is
+    /// two budgets, and one place is one budget whatever its profile
+    /// expects.
+    #[test]
+    fn an_agent_on_b_is_known_by_bs_place() {
+        let start = Instant::now();
+        let mut recipients = RelayRecipients::new(Rates::STANDARD);
+        let at = |host: &str, backend_id: &str| ClientLinkDestinationV1 {
+            host: host.into(),
+            port: 22,
+            user: "dev".into(),
+            endpoint: "unix /home/dev/.dure/backend.sock".into(),
+            backend_id: backend_id.into(),
+        };
+        let one = agent("agent-b-1");
+        for _ in 0..6 {
+            assert_eq!(
+                recipients.ready_at(&at("gpu.example.test", "dure-local"), &one, start),
+                start
+            );
+            recipients.spend(&at("gpu.example.test", "dure-local"), &one, start);
+        }
+        assert!(recipients.ready_at(&at("gpu.example.test", "dure-local"), &one, start) > start);
+        assert!(recipients.ready_at(&at("gpu.example.test", "elsewhere"), &one, start) > start);
+        assert_eq!(
+            recipients.ready_at(&at("ci.example.test", "dure-local"), &one, start),
+            start
+        );
     }
 }
