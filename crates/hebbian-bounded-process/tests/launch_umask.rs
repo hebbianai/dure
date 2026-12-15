@@ -1,7 +1,7 @@
 #![cfg(unix)]
 //! A umask belongs to the whole process, so this binary holds one test.
 
-use hebbian_bounded_process::{CommandSpec, launch_umask, run};
+use hebbian_bounded_process::{CommandSpec, launch_umask, person_launch, run};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -19,7 +19,7 @@ fn umask_of_bounded_command() -> String {
 fn umask_of_restored_command() -> String {
     let mut command = Command::new("/bin/sh");
     command.args(["-c", "umask"]);
-    launch_umask::restore(&mut command);
+    person_launch::restore(&mut command);
     let output = command.output().unwrap();
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }

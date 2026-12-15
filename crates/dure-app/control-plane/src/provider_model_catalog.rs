@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use hebbian_bounded_process::launch_umask;
+use hebbian_bounded_process::person_launch;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -174,7 +174,7 @@ pub(crate) async fn read(
         &environment,
     );
     command.args(source.arguments());
-    launch_umask::restore(command.as_std_mut());
+    person_launch::restore(command.as_std_mut());
     let mut process = CatalogProcess(
         command
             .spawn()
