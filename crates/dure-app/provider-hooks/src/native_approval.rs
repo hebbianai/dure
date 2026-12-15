@@ -228,10 +228,18 @@ pub fn is_drawn_as_written(text: &str) -> bool {
                 && c != '\n'
                 && (c.is_control()
                     || c.is_whitespace()
-                    || is_program_status_format_char(c)
-                    || is_right_to_left(c)
-                    || draws_nothing(c))
+                    || draws_as_nothing(c)
+                    || is_right_to_left(c))
         })
+}
+
+/// Whether `character` is drawn as nothing, or as a blank, though it is no
+/// space: a format character (Unicode's Cf, bidirectional controls among
+/// them), another default ignorable code point, or one that system fonts leave
+/// blank. Text from elsewhere that a person reads leaves these out.
+#[must_use]
+pub fn draws_as_nothing(character: char) -> bool {
+    is_program_status_format_char(character) || draws_nothing(character)
 }
 
 /// The blocks Unicode sets apart for right-to-left scripts, such as Arabic and
