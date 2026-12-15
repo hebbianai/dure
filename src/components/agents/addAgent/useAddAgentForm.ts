@@ -29,6 +29,7 @@ import { probeSetupCommand } from "@/lib/agents/setupRun";
 import { listDir, listRemoteDir } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import {
+  accountChoiceLabel,
   appAccountChoices,
   backendAddLoginCommand,
   registryLoginChoices,
@@ -90,6 +91,12 @@ export function useAddAgentForm(
       state.activeAccounts[selectedProvider],
     );
   });
+  // Whether the person chose the account, rather than it being preselected.
+  const [accountChosen, setAccountChosen] = useState(false);
+  const chooseAccount = useCallback((id: string | null) => {
+    setAccountId(id);
+    setAccountChosen(true);
+  }, []);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [worktreeRoot, setWorktreeRoot] = useState<WorktreeRoot>(DEFAULT_WORKTREE_ROOT);
   const [permission, setPermission] = useState<AgentPermission>("inherit");
@@ -98,6 +105,7 @@ export function useAddAgentForm(
   }, []);
   const chooseProvider = useCallback((next: Provider) => {
     setProvider(next);
+    setAccountChosen(false);
     const state = useStore.getState();
     setAccountId(
       initialAgentLaunchAccountId(
@@ -143,13 +151,14 @@ export function useAddAgentForm(
     [projects, hostId],
   );
   // On an SSH Host's backend a new agent starts on that backend's own
-  // logins (#1432), read again each time the picker opens; elsewhere on this
-  // computer's accounts, which a Host without a backend is given a copy of.
+  // logins (#1432), read and observed again each time the picker opens;
+  // elsewhere on this computer's accounts, which a Host without a backend is
+  // given a copy of.
   const onHostBackend = hostId !== null && hostRunsBackend;
   const hostLogins = useBackendLogins(
     hostId === null ? undefined : hostBackend.profileId,
     provider,
-    { open: advancedOpen, observe: false },
+    { open: advancedOpen, observe: true },
   );
   const credentialAccounts = useMemo(
     () =>
@@ -164,11 +173,27 @@ export function useAddAgentForm(
   );
   // A deleted or provider-mismatched profile immediately falls back to the
   // explicit default. The store repeats authoritative validation at launch.
-  const accountId = credentialAccounts?.some(
+  // A login its backend found signed out is never preselected; a person may
+  // still choose it.
+  const offeredAccount = credentialAccounts?.find(
     (account) => account.id === selectedAccountId,
-  )
-    ? selectedAccountId
-    : null;
+  );
+  const accountId =
+    offeredAccount &&
+    (accountChosen || offeredAccount.reading?.signedIn !== false)
+      ? offeredAccount.id
+      : null;
+  const credentialOptions = useMemo(
+    () =>
+      credentialAccounts?.map((account) => ({
+        value: account.id,
+        label: accountChoiceLabel(account),
+        ...(account.reading?.signedIn === false
+          ? { trailing: t("agents.status.signedOut") }
+          : {}),
+      })),
+    [credentialAccounts],
+  );
   // This computer's account the launch takes along; none to a Host's backend.
   const selectedAccount = onHostBackend
     ? undefined
@@ -315,8 +340,8 @@ export function useAddAgentForm(
     provider,
     setProvider: chooseProvider,
     accountId,
-    setAccountId,
-    credentialAccounts,
+    setAccountId: chooseAccount,
+    credentialOptions,
     selectedAccount,
     hostLoginsNote,
     advancedOpen,

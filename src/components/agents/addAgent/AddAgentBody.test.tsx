@@ -876,6 +876,8 @@ describe("an SSH Host with a Dure backend", () => {
 	let requests: Array<{ operation: string; route: unknown; body: Record<string, unknown> }>;
 	/** The logins the Host's backend registered; a throw is a failed read. */
 	let registered: () => string[];
+	/** The logins it observed signed out, when asked to observe them. */
+	let signedOut: string[];
 	/** A backend of its own for each test: what a window read of one stays. */
 	let profileId = "";
 	let backends = 0;
@@ -885,6 +887,7 @@ describe("an SSH Host with a Dure backend", () => {
 		spawn = () => undefined;
 		overlay = async () => ({});
 		registered = () => [];
+		signedOut = [];
 		profileId = `build-${++backends}`;
 		const hostBackend = createAgentRunBackendFixture({ projectId: repo.id, profileId });
 		const localInvoke = invokeMock.getMockImplementation()!;
@@ -915,6 +918,9 @@ describe("an SSH Host with a Dure backend", () => {
 						profiles: registered().map((referenceId) => ({
 							schemaVersion: 1, providerId, referenceId, credentialGeneration: `generation-${referenceId}`,
 						})),
+						...(request.body?.observeLogins
+							? { logins: signedOut.map((referenceId) => ({ credentialGeneration: `generation-${referenceId}`, signedIn: false })) }
+							: {}),
 					},
 				};
 			}
@@ -1037,6 +1043,26 @@ describe("an SSH Host with a Dure backend", () => {
 		});
 		expect(mocks.preflightRemoteAccountLaunch).not.toHaveBeenCalled();
 		expect(invokeMock).not.toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({ operation: "provider_credential_profile.register" }));
+	});
+
+	it("never preselects a login that backend found signed out", async () => {
+		const shared = { ...claudeWork, id: "claude-work" };
+		registered = () => ["claude-work"];
+		signedOut = ["claude-work"];
+		useStore.setState({ accounts: [shared], activeAccounts: { claude: shared.id } });
+		const onClose = vi.fn();
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+		// Opening the choice observes the backend's logins.
+		fireEvent.click(await screen.findByRole("button", { name: t("common.advanced") }));
+		await waitFor(() =>
+			expect(screen.getByRole("combobox", { name: t("agents.account.credential") }).textContent)
+				.toBe(t("agents.account.defaultCli")),
+		);
+		await waitForSubmitEnabled();
+		await act(async () => { fireEvent.click(submitButton()); });
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		const preview = requests.find(({ operation }) => operation === "agent_spawn.preview")!;
+		expect(preview.body).toMatchObject({ executionProfile: { kind: "provider_default" } });
 	});
 
 	it("offers none of this computer's accounts there, and names the command that adds a login", async () => {

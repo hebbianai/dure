@@ -12,6 +12,13 @@ import {
   type WorktreeRoot,
 } from "@/lib/agents/addAgentForm";
 
+/** A choice, with quiet words after its name such as its state. */
+interface MiniSelectOption {
+  value: string;
+  label: string;
+  trailing?: string;
+}
+
 /** 라벨 + 설명 + 오른쪽 컨트롤 한 줄 (시안 2256:29172 Header). */
 function Row({
   label,
@@ -40,12 +47,14 @@ function MiniSelect({
   label,
 }: {
   value: string;
-  options: readonly { value: string; label: string }[];
+  options: readonly MiniSelectOption[];
   onChange: (value: string) => void;
   label: string;
 }) {
   return (
-    <div className="w-[180px] shrink-0">
+    // At least the column's width, and wider for a value that needs it:
+    // no choice is cut short.
+    <div className="max-w-[min(20rem,60%)] min-w-[180px] shrink-0">
       <SelectField
         aria-label={label}
         value={value}
@@ -55,7 +64,11 @@ function MiniSelect({
         contentClassName="w-max max-w-[min(24rem,var(--radix-select-content-available-width))]"
       >
         {options.map((option) => (
-          <SelectOption key={option.value} value={option.value}>
+          <SelectOption
+            key={option.value}
+            value={option.value}
+            trailing={option.trailing}
+          >
             {option.label}
           </SelectOption>
         ))}
@@ -94,7 +107,7 @@ export function AdvancedSection({
   onPermissionChange: (value: AgentPermission) => void;
   credentialId: string | null;
   /** undefined면 이 provider는 안전한 per-process 계정 선택을 지원하지 않는다. */
-  credentialOptions?: readonly { value: string; label: string }[];
+  credentialOptions?: readonly MiniSelectOption[];
   onCredentialChange: (value: string | null) => void;
   /** Under the account choice: what it can't offer, and why. */
   credentialNote?: React.ReactNode;

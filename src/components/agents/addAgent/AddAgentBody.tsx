@@ -15,7 +15,6 @@ import {
   runPreparedCanonicalAddAgentPresenting,
   shouldRetryCanonicalAddAgentAction,
 } from "@/lib/agents/addAgentCanonicalRun";
-import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Agent, Project, Provider, SshHostConfig } from "@/types";
@@ -805,7 +804,7 @@ export function AddAgentBody({
           </div>
 
           {(interfaceMode === "pro" ||
-            (form.credentialAccounts?.length ?? 0) > 1) && (
+            (form.credentialOptions?.length ?? 0) > 1) && (
           <AdvancedSection
             open={form.advancedOpen}
             onToggle={() => form.setAdvancedOpen(!form.advancedOpen)}
@@ -817,10 +816,7 @@ export function AddAgentBody({
             permission={form.permission}
             onPermissionChange={form.setPermission}
             credentialId={form.accountId}
-            credentialOptions={form.credentialAccounts?.map((account) => ({
-              value: account.id,
-              label: accountChoiceLabel(account),
-            }))}
+            credentialOptions={form.credentialOptions}
             onCredentialChange={form.setAccountId}
             credentialNote={
               form.hostLoginsNote && <HostLoginsNote {...form.hostLoginsNote} />

@@ -30,7 +30,13 @@ export function HostLoginsNote({
 						name={host}
 					/>
 				</span>
-				<Button type="button" variant="ghost" size="xs" onClick={retry}>
+				<Button
+					type="button"
+					variant="ghost"
+					size="xs"
+					className="text-meta"
+					onClick={retry}
+				>
 					<RotateCw />
 					{t("common.retry")}
 				</Button>
