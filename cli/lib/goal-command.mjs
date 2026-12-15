@@ -17,7 +17,10 @@ const GOAL_HELP = `dure goal — continue an explicit goal in the same conversat
 
 Use revision 0 for the first goal. Read the current revision before changing it.
 Active goals continue after successful segments, also when a tool failed inside
-one: the agent assesses its result. A request the person declines pauses the goal.
+one: the agent assesses its result. A request the person declines pauses the goal
+until a person resumes it; a change made from an agent's own shell keeps it paused.
+Dure tells the two apart by route, not identity: any process of the same user can
+still act as the person.
 Pausing stops future continuation; already admitted work keeps running. Failed
 segments are not automatically retried.
 Goals need a structured conversation such as the app's chat; an agent running a
