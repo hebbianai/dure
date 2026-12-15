@@ -1916,6 +1916,56 @@ async fn a_relay_holds_only_where_both_profiles_pointed() {
         relays(&state).await,
         [("remote-a>remote-b".to_owned(), true)]
     );
+
+    // B is pointed elsewhere and its own consent given again there: the
+    // relay, given for where B pointed, doesn't follow it.
+    let mut moved = remote_profile("remote-b", false);
+    moved["transport"]["host"] = json!("tpu.example.test");
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            moved,
+        ],
+    );
+    give(&state, put("remote-b", Some("tpu.example.test")))
+        .await
+        .unwrap();
+    assert!(holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
+}
+
+/// A backend that asks at the prompt honours no relay a terminal gave,
+/// even beside profile consents given at its prompt.
+#[tokio::test]
+async fn a_mac_honours_no_relay_a_terminal_gave() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    profiles_on_two_hosts(&state);
+    let presence = prompt(Ok(()));
+    state.consent_asking = shows(&presence);
+    for profile in ["remote-a", "remote-b"] {
+        let asked_for = ask(&state, profile, "introduced").await.unwrap();
+        wait(&state, &asked_for).await.unwrap();
+        pause_ends(&state, 0).await;
+    }
+    state.consent_asking = ConsentAsking::Terminal;
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+    state.consent_asking = shows(&presence);
+    assert!(holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
 }
 
 /// On a Mac a relay is asked for at the system's prompt, as a profile's

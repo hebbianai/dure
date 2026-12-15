@@ -348,28 +348,25 @@ impl Prompt {
     }
 
     /// Shows the prompt for `asked`, in `words` with its code, one at a
-    /// time: claims it in the store, unless the pause still holds, chooses
-    /// its code, and answers with the code and the ask's ID once the prompt
-    /// is showing. A task of its own waits for the person, records what the
-    /// prompt ended as, and keeps what was asked for when the person
-    /// passed, whether or not anyone waits for it. Words that can't be shown
-    /// whole aren't shown at all. Nothing here falls back to another way of
-    /// asking.
+    /// time: chooses its code and the words, claims the prompt in the store,
+    /// unless the pause still holds, and answers with the code and the ask's
+    /// ID once the prompt is showing. A task of its own waits for the
+    /// person, records what the prompt ended as, and keeps what was asked
+    /// for when the person passed, whether or not anyone waits for it.
+    /// Words that can't be shown whole aren't shown at all, and cost no
+    /// pause. Nothing here falls back to another way of asking.
     async fn show(
         &self,
         state: &ServiceState,
         asked: Asked,
-        words: impl Fn(&str, &Languages) -> Option<String>,
+        words: impl FnOnce(&str, &Languages) -> Option<String>,
     ) -> Result<Value, BackendDispatchError> {
-        // Every code has four digits: words that fit with this one fit with
-        // any.
-        if words("0000", &self.asker.languages()).is_none() {
-            return Err(
-                BackendDispatchError::terminal("client_link_relay_words_too_long").with_message(
-                    "the two servers' names are too long for this Mac's prompt to show whole",
-                ),
-            );
-        }
+        let code = random_code()?;
+        let words = words(&code, &self.asker.languages()).ok_or_else(|| {
+            BackendDispatchError::terminal("client_link_relay_words_too_long").with_message(
+                "the two servers' names are too long for this Mac's prompt to show whole",
+            )
+        })?;
         // A consent that can't be sealed isn't asked for: the person's pass
         // and the pause it costs would be spent for nothing.
         on_the_key(
@@ -384,9 +381,7 @@ impl Prompt {
         };
         let now = clock()?;
         let claim = claim_prompt(&state.store, now).await?;
-        let code = random_code()?;
         let ask_id = random_id()?;
-        let words = words(&code, &self.asker.languages()).unwrap_or_default();
         let (tell, answer) = watch::channel(None);
         let shown = Arc::new(AtomicU8::new(UNDECIDED));
         let decided = Arc::clone(&shown);
@@ -627,16 +622,12 @@ pub(crate) fn relay_prompt_words(
         ("to_user", to.user.clone()),
         ("code", code.to_owned()),
     ];
-    PHRASES
+    let words = PHRASES
         .words_within(languages, |copy| {
-            let words = fill(&copy["allow_relay"], &values);
-            if words.encode_utf16().count() <= dure_presence::MAX_WORDS_UTF16 {
-                Ok(words)
-            } else {
-                Err(())
-            }
+            Ok::<_, ()>(fill(&copy["allow_relay"], &values))
         })
-        .ok()
+        .ok()?;
+    (words.encode_utf16().count() <= dure_presence::MAX_WORDS_UTF16).then_some(words)
 }
 
 #[derive(Deserialize)]
@@ -1752,6 +1743,24 @@ mod tests {
                 "{language}"
             );
         }
+        // Too long in the account's language, not in the computer's: the
+        // computer's alone.
+        let long = |host: char| ClientLinkDestinationV1 {
+            host: host.to_string().repeat(170),
+            ..gpu.clone()
+        };
+        let words = relay_prompt_words(
+            &long('h'),
+            &long('g'),
+            "4821",
+            &Languages {
+                computer: Some("en".into()),
+                account: Some("es".into()),
+            },
+        )
+        .unwrap();
+        assert!(words.starts_with("allow messages") && words.ends_with("(code 4821)"));
+        assert!(!words.contains("permitir"));
     }
 
     /// The system cuts a prompt's reason at 512 UTF-16 units: in every pair

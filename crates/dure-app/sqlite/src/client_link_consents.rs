@@ -272,13 +272,14 @@ impl SqliteDomainStore {
 
     /// Every relay consent, by pair, read as [`Self::client_link_consents`]
     /// reads consents: a row whose record doesn't read or names another
-    /// pair than the one it is kept under is left out.
+    /// pair than the one it is kept under is left out. The limit is every
+    /// pair, one way, of the 64 profiles whose consents are read.
     pub async fn client_link_relay_consents(
         &self,
     ) -> Result<Vec<ClientLinkRelayConsentV1>, DomainStoreErrorV1> {
         let rows = sqlx::query_as::<_, (String, String, String)>(
             "SELECT from_profile_id, to_profile_id, record_json FROM client_link_relay_consents \
-             ORDER BY from_profile_id, to_profile_id LIMIT 256",
+             ORDER BY from_profile_id, to_profile_id LIMIT 4032",
         )
         .fetch_all(&self.pool)
         .await
