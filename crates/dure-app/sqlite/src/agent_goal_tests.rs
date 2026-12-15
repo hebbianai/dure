@@ -817,7 +817,8 @@ async fn an_agent_cannot_resume_a_persons_pause_and_can_resume_its_own() {
     .await;
     assert_eq!(pauser(&store).await, Some((2, "person".into())));
     // Each change of the agent's is a new revision; the person's row moves to
-    // it in the same transaction, and the goal stays as the person left it.
+    // it in the same transaction, and the goal stays paused with the
+    // person's detail; only the agent's objective is kept.
     let mut revision = paused.revision;
     for status in [
         AgentGoalStatusV1::Active,
@@ -825,11 +826,26 @@ async fn an_agent_cannot_resume_a_persons_pause_and_can_resume_its_own() {
         AgentGoalStatusV1::Failed,
         AgentGoalStatusV1::Active,
     ] {
-        let kept = put_goal_as(&store, AgentGoalWriter::Agent, revision, status).await;
+        let objective = format!("Revised while paused: {status:?}");
+        let kept = store
+            .put_agent_goal(
+                &AgentGoalPutRequestV1 {
+                    expected_revision: revision,
+                    idempotency_key: format!("revise-{revision}"),
+                    objective: objective.clone(),
+                    status,
+                    detail: Some("Retrying touch qa-file".into()),
+                    ..goal_request()
+                },
+                AgentGoalWriter::Agent,
+                160,
+            )
+            .await
+            .unwrap();
         revision = kept.revision;
         assert_eq!(kept.status, AgentGoalStatusV1::Paused, "{status:?}");
         assert_eq!(kept.detail, None, "the person's pause keeps its own detail");
-        assert_eq!(kept.objective, goal_request().objective);
+        assert_eq!(kept.objective, objective, "the agent's objective is kept");
         assert_eq!(
             pauser(&store).await,
             Some((revision as i64, "person".into()))
@@ -884,7 +900,7 @@ async fn an_agent_cannot_resume_a_persons_pause_and_can_resume_its_own() {
 
 #[tokio::test]
 async fn a_pauser_row_of_another_revision_holds_nothing() {
-    // A goal an older host changed without the table: its row names an older
+    // A goal changed without its row, by a writer that skips it: the row names an older
     // revision, so the goal reads as no one's pause, as before the table.
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("store.sqlite")).await;
@@ -1091,6 +1107,7 @@ async fn schema_47_migration_retains_the_existing_conversation_and_accepts_an_ex
         .await
         .unwrap();
     for statement in [
+        "DROP TABLE agent_goal_pausers",
         "DROP TABLE agent_goal_mutations",
         "DROP TABLE agent_goals",
         "UPDATE store_metadata SET schema_version = 47, min_reader_version = 47, min_writer_version = 47",

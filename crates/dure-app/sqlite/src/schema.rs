@@ -3586,7 +3586,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             76 => {
                 // Who paused each goal, so an agent's change can't undo a
                 // person's Pause (#2240). The goal record clients read is
-                // unchanged; an older host ignores the table.
+                // unchanged; an older host cannot read the store.
                 migrate_schema(
                     pool,
                     &mut backup,

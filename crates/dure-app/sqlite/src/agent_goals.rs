@@ -31,8 +31,9 @@ CREATE TABLE IF NOT EXISTS agent_goal_mutations (
 "#;
 
 /// Who paused each goal, at the goal revision the pause is. A row describes
-/// the goal only while its revision is the goal's, so a goal an older host
-/// changed without it is read as no one's pause. It goes with the goal.
+/// the goal only while its revision is the goal's, so a goal changed without
+/// its row (by any writer that skips it) is read as no one's pause. It goes
+/// with the goal.
 pub(crate) const CREATE_PAUSERS: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_goal_pausers (
     agent_id TEXT PRIMARY KEY REFERENCES agent_goals(agent_id) ON DELETE CASCADE,
@@ -142,8 +143,9 @@ async fn put_on(
         }),
     };
     // Only a person lifts a pause a person caused. Whatever an agent's change
-    // asks, the goal stays paused as the person left it, and what paused it
-    // stays in view, until a person changes the goal.
+    // asks, the goal stays paused with the person's detail, and what paused it
+    // stays in view, until a person changes the goal; only the objective the
+    // agent sets is kept.
     let person_pause = match (writer, &current) {
         (AgentGoalWriter::Agent, Some(current)) => {
             person_pause_on(connection, &binding, current).await?

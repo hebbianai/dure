@@ -106,8 +106,8 @@ pub trait AgentGoalStore: Send + Sync {
 
     /// Records `request` from `writer`. While a person's pause holds the goal
     /// (their own Pause, or a request they declined since the goal was set),
-    /// an agent's change leaves the goal paused as the person left it; a
-    /// person's change lifts it.
+    /// an agent's change leaves the goal paused with the person's detail,
+    /// keeping only the objective it sets; a person's change lifts it.
     fn put_agent_goal<'a>(
         &'a self,
         request: &'a AgentGoalPutRequestV1,
