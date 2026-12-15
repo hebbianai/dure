@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { CLIENT_OUTBOX_CAPABILITY, extractToClient, sendToClient } from "../cli/lib/client-outbox-send.mjs";
+import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 
 afterEach(() => vi.restoreAllMocks());
@@ -21,12 +22,20 @@ function remote(code) {
 describe("dure send --to-client flags", () => {
   it("reads the agent and computer before the shared parser and leaves the rest", () => {
     expect(extractToClient(["--to-client", "claude-1", "--client", "computer-0123456789", "hi", "--", "--to-client"]))
-      .toEqual({ toClient: "claude-1", clientId: "computer-0123456789", remaining: ["hi", "--", "--to-client"] });
+      .toEqual({ toClient: { agent: "claude-1" }, clientId: "computer-0123456789", remaining: ["hi", "--", "--to-client"] });
+    expect(extractToClient(["--to-client", "--parent", "done", "--", "--parent"]))
+      .toEqual({ toClient: { parent: true }, clientId: undefined, remaining: ["done", "--", "--parent"] });
     // An ordinary send keeps every word, flags its text names included.
     for (const args of [["lead", "hi"], ["lead", "pass", "--client", "x"], ["lead", "use", "--to-client", "claude-1"]]) {
       expect(extractToClient(args)).toEqual({ toClient: undefined, clientId: undefined, remaining: args });
     }
     expect(() => extractToClient(["--to-client"])).toThrow(/requires an agent/);
+    expect(() => extractToClient(["--to-client", "--client", "x", "hi"])).toThrow(/requires an agent name or Agent ID, or --parent/);
+    // --parent names the recipient: anywhere else it would eat a word of the message.
+    expect(() => extractToClient(["--to-client", "claude-1", "--parent", "PR", "opened"])).toThrow(/goes right after --to-client/);
+    expect(() => extractToClient(["--to-client", "--parent", "--client", "computer-0123456789", "hi"]))
+      .toThrow(/takes no --client/);
+    expect(extractToClient(["--to-client", "claude-1", "say", "--", "--parent"]).remaining).toEqual(["say", "--", "--parent"]);
     expect(() => extractToClient(["--to-client", "claude-1", "--client"])).toThrow(/requires a computer ID/);
   });
 });
@@ -34,7 +43,7 @@ describe("dure send --to-client flags", () => {
 describe("sendToClient", () => {
   it("leaves the message with the agent this process runs as", async () => {
     const request = vi.fn(async () => ({ result: receipt }));
-    await expect(sendToClient({ agent: "claude-1", text: "the build is green", backend: backend(),
+    await expect(sendToClient({ to: { agent: "claude-1" }, text: "the build is green", backend: backend(),
       environment: insideChatAgent, request })).resolves.toEqual(receipt);
     expect(request).toHaveBeenCalledWith({ id: "local", expected: { capabilities: [CLIENT_OUTBOX_CAPABILITY] } }, {
       operation: "client_outbox.send",
@@ -46,21 +55,29 @@ describe("sendToClient", () => {
       },
       requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
     }, {});
-    await sendToClient({ agent: "claude-1", text: "hi", clientId: "computer-0123456789", backend: backend(),
+    await sendToClient({ to: { agent: "claude-1" }, text: "hi", clientId: "computer-0123456789", backend: backend(),
       environment: insideTerminalAgent, request });
     expect(request.mock.calls[1][1].body).toMatchObject({
       clientId: "computer-0123456789",
       sender: { session: { sessionId: "session-1", workspaceId: "workspace-1" } },
     });
+    // To the agent of a computer that started this one: the backend finds it.
+    await sendToClient({ to: { parent: true }, text: "done", backend: backend(), environment: insideChatAgent, request });
+    expect(request.mock.calls[2][1].body).toEqual({
+      schemaVersion: 1,
+      parent: true,
+      content: { kind: "message", text: "done" },
+      sender: { agentId: "agent-work" },
+    });
   });
 
   it("sends nothing it can't vouch for", async () => {
     const request = vi.fn();
-    const refused = (options) => sendToClient({ agent: "claude-1", text: "hi", backend: backend(),
+    const refused = (options) => sendToClient({ to: { agent: "claude-1" }, text: "hi", backend: backend(),
       environment: insideChatAgent, request, ...options });
     await expect(refused({ environment: {} })).rejects.toMatchObject({ code: "dure_send_to_client_no_sender" });
-    await expect(refused({ agent: "[dure send · from lead]" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
-    await expect(refused({ agent: "lead‮" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "[dure send · from lead]" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "lead‮" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     for (const text of ["\u001b[2J", "one\u2028two", "para\u2029graph", "evil\u202etxt", "iso\u2067late"]) {
       await expect(refused({ text })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     }
@@ -68,7 +85,7 @@ describe("sendToClient", () => {
     await expect(refused({ clientId: "Laptop" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     await expect(refused({ backend: backend([]) })).rejects.toMatchObject({ code: "dure_send_to_client_unsupported" });
     expect(request).not.toHaveBeenCalled();
-    await expect(sendToClient({ agent: "claude-1", text: "line one\n\tline two", backend: backend(),
+    await expect(sendToClient({ to: { agent: "claude-1" }, text: "line one\n\tline two", backend: backend(),
       environment: insideChatAgent, request: async () => ({ result: receipt }) })).resolves.toEqual(receipt);
   });
 
@@ -77,7 +94,7 @@ describe("sendToClient", () => {
       if (operation === "client_outbox.clients") return { result: { schemaVersion: 1, clients } };
       throw remote(code);
     });
-    const send = (request) => sendToClient({ agent: "claude-1", text: "hi", backend: backend(),
+    const send = (request) => sendToClient({ to: { agent: "claude-1" }, text: "hi", backend: backend(),
       environment: insideChatAgent, request });
     await expect(send(refusedWith("client_outbox_no_linked_client"))).rejects.toThrow(/No computer reads messages from this backend yet/);
     await expect(send(refusedWith("client_outbox_client_ambiguous", [
@@ -85,6 +102,16 @@ describe("sendToClient", () => {
       { clientId: "desktop-0123456789abcdef", label: "desk", lastSeenAtMs: 2 },
     ]))).rejects.toThrow("laptop-0123456789abcdef (\"work laptop\"), desktop-0123456789abcdef (\"desk\"). Name one with --client ID");
     await expect(send(refusedWith("client_outbox_full"))).rejects.toMatchObject({ code: "client_outbox_full" });
+    // Without --client, the computer was the one whose agent started this one.
+    await expect(send(refusedWith("client_outbox_client_unknown"))).rejects.toThrow(/whose agent started this one doesn't read messages/);
+    await expect(sendToClient({ to: { agent: "claude-1" }, text: "hi", clientId: "computer-0123456789", backend: backend(),
+      environment: insideChatAgent, request: refusedWith("client_outbox_client_unknown") })).rejects.toThrow(/No computer with that ID/);
+    await expect(sendToClient({ to: { parent: true }, text: "hi", backend: backend(), environment: insideChatAgent,
+      request: refusedWith("client_outbox_no_parent_client") })).rejects.toMatchObject({ code: "client_outbox_no_parent_client" });
+    // A backend from before --parent refuses it as invalid: update it.
+    await expect(sendToClient({ to: { parent: true }, text: "hi", backend: backend(), environment: insideChatAgent,
+      request: refusedWith("client_outbox_request_invalid") })).rejects.toMatchObject({ code: "dure_send_to_client_unsupported" });
+    await expect(send(refusedWith("client_outbox_request_invalid"))).rejects.toBeInstanceOf(BackendTransportError);
     await expect(send(refusedWith("client_outbox_sender_unknown"))).rejects.toMatchObject({ code: "client_outbox_sender_unknown" });
   });
 });
@@ -120,11 +147,35 @@ describe("dure send --to-client", () => {
     // The outbox is this host's own backend's: the one a target with no
     // runtime binding is on, whichever profile is selected.
     expect(c.targetBackend).toHaveBeenCalledWith();
-    expect(c.sendToClient).toHaveBeenCalledWith({ agent: "claude-1", text: "the build is green", clientId: undefined,
+    expect(c.sendToClient).toHaveBeenCalledWith({ to: { agent: "claude-1" }, text: "the build is green", clientId: undefined,
       backend: hostBackend });
     expect(c.loadRegistry).not.toHaveBeenCalled();
     expect(c.send).not.toHaveBeenCalled();
     expect(JSON.parse(output.mock.calls[0][0])).toEqual({ schemaVersion: 1, kind: "dure.send.to_client", agent: "claude-1", receipt });
+  });
+
+  it("reports a failed --parent send as JSON when --json follows it", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    // The CLI's own parser, which takes a value after `--parent` for dure run.
+    const c = { ...collaborators(), parseOptions: parseOpts };
+    c.sendToClient = vi.fn(async () => {
+      throw Object.assign(new Error("no parent"), { code: "client_outbox_no_parent_client" });
+    });
+    await runSendCommand(["--to-client", "--parent", "--json", "done"], c);
+    const report = JSON.parse(output.mock.calls[0][0]);
+    expect(report).toMatchObject({ apiVersion: "dure.send/v1", ok: false });
+  });
+
+  it("leaves it for the agent that started this one with --parent", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const c = collaborators();
+    await runSendCommand(["--to-client", "--parent", "PR", "opened"], c);
+    expect(c.failures).toEqual([]);
+    expect(c.sendToClient).toHaveBeenCalledWith({ to: { parent: true }, text: "PR opened", clientId: undefined,
+      backend: hostBackend });
+    expect(output.mock.calls[0][0]).toBe(
+      `Left for the agent that started this one on computer ${receipt.clientId}: entry ${receipt.entryId}, queued. ` +
+      "That computer delivers it to its agent's inbox when it next reads this backend.\n");
   });
 
   it("refuses options that only an ordinary send has", async () => {

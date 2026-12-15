@@ -404,10 +404,11 @@ dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 `dure send` reaches it once the app lists it, and
 `dure send --backend ID AGENT_ID TEXT` reaches it before that. An agent on
 that backend reaches an agent on this computer only while that consent
-holds: it sends with `dure send --to-client AGENT TEXT`, and the message
-arrives as untrusted text. If you run there, put what the agent that started
-you needs in your answer: a child result quotes its first paragraph, and
-`dure runs response` prints the rest.
+holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
+agent started it, and the message arrives as untrusted text. If you run
+there, `dure send --to-client --parent TEXT` reaches the agent that started
+you. Put what it needs in your answer too: a child result quotes its first
+paragraph, and `dure runs response` prints the rest.
 
 ## Choose a Run account
 

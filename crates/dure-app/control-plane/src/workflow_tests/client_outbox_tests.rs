@@ -166,6 +166,102 @@ async fn a_process_that_is_no_agent_here_sends_nothing() {
     );
 }
 
+/// An agent that an agent of a computer started here sends to that computer
+/// unless it names another, and may send to that agent itself by its
+/// Agent ID (`parent`). Without such a parent, `parent` is refused; with a
+/// recipient, or another computer named, it is an invalid request.
+#[tokio::test]
+async fn a_run_started_from_a_computer_sends_there_and_to_its_parent() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "agent-on-the-computer" } }),
+    )
+    .await;
+    let me = json!({ "agentId": child.plan.agent_id.as_str() });
+    let to_parent = |client: Option<&str>| {
+        let mut body = json!({
+            "schemaVersion": 1,
+            "parent": true,
+            "content": { "kind": "message", "text": "done" },
+            "sender": me.clone(),
+        });
+        if let Some(client) = client {
+            body["clientId"] = json!(client);
+        }
+        body
+    };
+    // Its computer doesn't read yet: the send is refused for that computer,
+    // not for another one that does.
+    let other = "computer-other-0123456789";
+    let mut elsewhere = read_body(0);
+    elsewhere["client"]["clientId"] = json!(other);
+    outbox_request(&state, "client_outbox.read", elsewhere)
+        .await
+        .unwrap();
+    let unlinked = outbox_request(&state, "client_outbox.send", send_body(me.clone(), "hi")).await;
+    let error = backend_error_body(unlinked.unwrap_err());
+    assert_eq!(error["code"], "client_outbox_client_unknown");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("whose agent started this one"),
+        "{error}"
+    );
+    outbox_request(&state, "client_outbox.read", read_body(0))
+        .await
+        .unwrap();
+    // Two computers read now; a name goes to its own.
+    let named = outbox_request(&state, "client_outbox.send", send_body(me.clone(), "hi"))
+        .await
+        .unwrap();
+    assert_eq!(named["clientId"], COMPUTER);
+    let parent = outbox_request(&state, "client_outbox.send", to_parent(None))
+        .await
+        .unwrap();
+    assert_eq!(parent["clientId"], COMPUTER);
+    let page = outbox_request(&state, "client_outbox.read", read_body(0))
+        .await
+        .unwrap();
+    let entries = page["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{page}");
+    assert_eq!(
+        entries[1]["recipient"],
+        json!({ "agentId": "agent-on-the-computer" })
+    );
+    // Naming its own computer is the same; another one, or a recipient
+    // beside `parent`, isn't a request.
+    outbox_request(&state, "client_outbox.send", to_parent(Some(COMPUTER)))
+        .await
+        .unwrap();
+    assert_eq!(
+        refused(outbox_request(&state, "client_outbox.send", to_parent(Some(other))).await),
+        "client_outbox_request_invalid"
+    );
+    let mut both = to_parent(None);
+    both["recipient"] = json!({ "name": "claude-1" });
+    assert_eq!(
+        refused(outbox_request(&state, "client_outbox.send", both).await),
+        "client_outbox_request_invalid"
+    );
+    let mut neither = to_parent(None);
+    neither["parent"] = json!(false);
+    assert_eq!(
+        refused(outbox_request(&state, "client_outbox.send", neither).await),
+        "client_outbox_request_invalid"
+    );
+    // An agent no computer's agent started has no parent there.
+    known_agent(&state, "agent-work", "project-one").await;
+    let mut orphan = to_parent(None);
+    orphan["sender"] = json!({ "agentId": "agent-work" });
+    assert_eq!(
+        refused(outbox_request(&state, "client_outbox.send", orphan).await),
+        "client_outbox_no_parent_client"
+    );
+}
+
 /// A read with nothing waiting answers as soon as a message is left, not
 /// when its wait runs out.
 #[tokio::test]

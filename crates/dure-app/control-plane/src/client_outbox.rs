@@ -2,7 +2,10 @@
 //!
 //! - `client_outbox.send`: an agent here leaves a message for an agent on a
 //!   computer that uses this backend. The backend names the sending agent
-//!   itself, from the Session or Agent the sending process runs as.
+//!   itself, from the Session or Agent the sending process runs as. A sender
+//!   that an agent of a computer started (its Run's `parentClient`) leaves
+//!   it for that computer unless it names another, and may send to that
+//!   agent itself (`parent`).
 //! - `client_outbox.status`: where one entry stands, for its sender.
 //! - `client_outbox.clients`: the computers linked now.
 //! - `client_outbox.read`: a computer asks for its waiting entries, and
@@ -24,10 +27,11 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
 
 use dure_app::{
-    AgentSpawnParentClientV1, CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1,
-    CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxContentV1, ClientOutboxReadRequestV1,
-    ClientOutboxRecipientV1, ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1,
-    ClientOutboxSenderV1, ClientOutboxSettleRequestV1, DomainStore,
+    AgentIdV1, AgentSpawnJournalStore as _, AgentSpawnParentClientV1,
+    CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
+    ClientOutboxContentV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
+    ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
+    ClientOutboxSettleRequestV1, DomainStore,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -146,7 +150,14 @@ struct SendBodyV1 {
     schema_version: u16,
     #[serde(default)]
     client_id: Option<String>,
-    recipient: ClientOutboxRecipientV1,
+    /// Who it is for on the computer, by Agent ID or name; absent with
+    /// `parent`.
+    #[serde(default)]
+    recipient: Option<ClientOutboxRecipientV1>,
+    /// For the agent of a computer that started the sender's Run, by its
+    /// Agent ID, on that computer.
+    #[serde(default)]
+    parent: bool,
     content: ClientOutboxContentV1,
     sender: CallerAgentClaimV1,
 }
@@ -207,16 +218,57 @@ pub(crate) async fn invoke(
 }
 
 async fn send(state: &ServiceState, body: SendBodyV1) -> Result<Value, BackendDispatchError> {
+    WIRE.schema(body.schema_version)?;
+    // One recipient, or `parent`, never both.
+    if body.recipient.is_some() == body.parent {
+        return Err(WIRE.request_invalid());
+    }
+    let sender = sender(state, body.sender).await?;
+    // The sender's Run is read only when it decides something.
+    let started_by = if body.parent || body.client_id.is_none() {
+        parent_client(state, &sender.agent_id).await?
+    } else {
+        None
+    };
+    let named = body.client_id.is_some();
+    let (client_id, recipient) = match (body.recipient, started_by) {
+        // A sender a computer's agent started leaves it for that computer,
+        // unless it names another.
+        (Some(recipient), started_by) => (
+            body.client_id
+                .or_else(|| started_by.map(|parent| parent.client_id)),
+            recipient,
+        ),
+        (None, Some(parent)) => {
+            if body
+                .client_id
+                .as_ref()
+                .is_some_and(|named| *named != parent.client_id)
+            {
+                return Err(WIRE.request_invalid());
+            }
+            (
+                Some(parent.client_id),
+                ClientOutboxRecipientV1::AgentId(parent.agent_id),
+            )
+        }
+        (None, None) => {
+            return Err(
+                BackendDispatchError::terminal("client_outbox_no_parent_client").with_message(
+                    "the agent this process runs as wasn't started by an agent of a computer",
+                ),
+            );
+        }
+    };
     let request = ClientOutboxSendRequestV1 {
         schema_version: body.schema_version,
-        client_id: body.client_id,
-        recipient: body.recipient,
+        client_id,
+        recipient,
         content: body.content,
     };
     request
         .validate()
         .map_err(|error| WIRE.store_error(error))?;
-    let sender = sender(state, body.sender).await?;
     let sent = state
         .store
         .client_outbox_send(&random_id()?, &random_id()?, &request, &sender, clock()?)
@@ -228,8 +280,28 @@ async fn send(state: &ServiceState, body: SendBodyV1) -> Result<Value, BackendDi
             state.client_outbox.changes.notify_waiters();
             WIRE.encode(&status)
         }
+        Err(ClientOutboxSendRefusalV1::ClientUnknown) if !named => Err(BackendDispatchError::terminal(
+            ClientOutboxSendRefusalV1::ClientUnknown.code(),
+        )
+        .with_message(
+            "the computer whose agent started this one doesn't read messages from this backend now",
+        )),
         Err(refusal) => Err(refused(refusal)),
     }
+}
+
+/// The agent of a computer that started `agent`'s Run here, as the Run
+/// recorded it, if one did.
+async fn parent_client(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Result<Option<AgentSpawnParentClientV1>, BackendDispatchError> {
+    Ok(state
+        .store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .map_err(|error| WIRE.store_error(error))?
+        .and_then(|receipt| receipt.plan.request.parent_client))
 }
 
 /// Leaves the latest result of a Run an agent of `parent`'s computer started
