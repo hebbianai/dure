@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 1,
+  "about": "How one input to an agent's conversation settles at a turn boundary. Read by agentInputOutcome and settleAgentInput in cli/lib/contracts/agent-input-delivery.mjs, which dure send and the desktop chat use, and by the phone hub's copy (crates/dure-app/phone-hub/src/agent_chat_delivery.rs). An outcome is {\"delivery\": \"sent\" | \"steered\" | \"queued\"}, {\"failed\": true, \"steered\": bool}, {\"uncertain\": true} or {\"refused\": code}. Each record is read against `sent`, the input it was written as. Each settle starts from the outcome of the first write and lists what the conversation keeps under the input's ID (null for nothing), whether that is read, whether the input goes into the queue, which takes it as {\"delivery\": \"queued\"}, and the outcome.",
+  "sent": { "clientMessageId": "message-1", "turnId": "turn-new" },
+  "records": [
+    {
+      "case": "a new turn it accepted",
+      "input": { "kind": "turn", "state": "accepted", "turnId": "turn-new", "clientMessageId": "message-1" },
+      "outcome": { "delivery": "sent" }
+    },
+    {
+      "case": "a steer it accepted",
+      "input": { "kind": "turn", "state": "accepted", "turnId": "turn-running", "clientMessageId": "message-1" },
+      "outcome": { "delivery": "steered" }
+    },
+    {
+      "case": "a queued input",
+      "input": { "kind": "queued", "state": "queued", "turnId": "turn-new", "clientMessageId": "message-1" },
+      "outcome": { "delivery": "queued" }
+    },
+    {
+      "case": "a queued input it started",
+      "input": { "kind": "queued", "state": "dispatched", "turnId": "turn-new", "clientMessageId": "message-1" },
+      "outcome": { "delivery": "queued" }
+    },
+    {
+      "case": "a canceled queued input",
+      "input": { "kind": "queued", "state": "canceled", "turnId": "turn-new", "clientMessageId": "message-1" },
+      "outcome": { "uncertain": true }
+    },
+    {
+      "case": "a steer its provider refused",
+      "input": { "kind": "turn", "state": "failed", "turnId": "turn-running", "clientMessageId": "message-1" },
+      "outcome": { "failed": true, "steered": true }
+    },
+    {
+      "case": "a new turn its provider refused",
+      "input": { "kind": "turn", "state": "failed", "turnId": "turn-new", "clientMessageId": "message-1" },
+      "outcome": { "failed": true, "steered": false }
+    },
+    {
+      "case": "a turn not yet confirmed",
+      "input": { "kind": "turn", "state": "prepared", "turnId": "turn-new", "clientMessageId": "message-1" },
+      "outcome": { "uncertain": true }
+    },
+    {
+      "case": "a turn whose provider may not have it",
+      "input": { "kind": "turn", "state": "uncertain", "turnId": "turn-running", "clientMessageId": "message-1" },
+      "outcome": { "uncertain": true }
+    },
+    {
+      "case": "another input's turn",
+      "input": { "kind": "turn", "state": "accepted", "turnId": "turn-new", "clientMessageId": "message-2" },
+      "outcome": { "uncertain": true }
+    },
+    {
+      "case": "another input's queued input",
+      "input": { "kind": "queued", "state": "queued", "turnId": "turn-new", "clientMessageId": "message-2" },
+      "outcome": { "uncertain": true }
+    }
+  ],
+  "settles": [
+    {
+      "case": "the provider has no mid-turn channel",
+      "written": { "refused": "agent_conversation_steer_unsupported" },
+      "kept": null, "readsKept": false, "queues": true,
+      "outcome": { "delivery": "queued" }
+    },
+    {
+      "case": "the provider exited",
+      "written": { "refused": "agent_conversation_runtime_unavailable" },
+      "kept": null, "readsKept": false, "queues": true,
+      "outcome": { "delivery": "queued" }
+    },
+    {
+      "case": "a turn started or ended under the write and nothing was kept",
+      "written": { "refused": "agent_conversation_conflict" },
+      "kept": null, "readsKept": true, "queues": true,
+      "outcome": { "delivery": "queued" }
+    },
+    {
+      "case": "the provider refused a steer the conversation kept",
+      "written": { "refused": "agent_conversation_provider_failed" },
+      "kept": { "failed": true, "steered": true }, "readsKept": true, "queues": true,
+      "outcome": { "delivery": "queued" }
+    },
+    {
+      "case": "the answer was a steer its provider refused",
+      "written": { "failed": true, "steered": true },
+      "kept": null, "readsKept": false, "queues": true,
+      "outcome": { "delivery": "queued" }
+    },
+    {
+      "case": "the conversation kept a new turn under a conflict",
+      "written": { "refused": "agent_conversation_conflict" },
+      "kept": { "delivery": "sent" }, "readsKept": true, "queues": false,
+      "outcome": { "delivery": "sent" }
+    },
+    {
+      "case": "the conversation kept a turn not yet confirmed",
+      "written": { "refused": "agent_conversation_conflict" },
+      "kept": { "uncertain": true }, "readsKept": true, "queues": false,
+      "outcome": { "uncertain": true }
+    },
+    {
+      "case": "the conversation kept a new turn its provider refused",
+      "written": { "refused": "agent_conversation_conflict" },
+      "kept": { "failed": true, "steered": false }, "readsKept": true, "queues": false,
+      "outcome": { "failed": true, "steered": false }
+    },
+    {
+      "case": "the provider refused and nothing was kept",
+      "written": { "refused": "agent_conversation_provider_failed" },
+      "kept": null, "readsKept": true, "queues": false,
+      "outcome": { "refused": "agent_conversation_provider_failed" }
+    },
+    {
+      "case": "a steer it took",
+      "written": { "delivery": "steered" },
+      "kept": null, "readsKept": false, "queues": false,
+      "outcome": { "delivery": "steered" }
+    },
+    {
+      "case": "an answer it could not confirm",
+      "written": { "uncertain": true },
+      "kept": null, "readsKept": false, "queues": false,
+      "outcome": { "uncertain": true }
+    },
+    {
+      "case": "a new turn its provider refused",
+      "written": { "failed": true, "steered": false },
+      "kept": null, "readsKept": false, "queues": false,
+      "outcome": { "failed": true, "steered": false }
+    },
+    {
+      "case": "a refusal no turn boundary explains",
+      "written": { "refused": "agent_conversation_not_found" },
+      "kept": null, "readsKept": false, "queues": false,
+      "outcome": { "refused": "agent_conversation_not_found" }
+    }
+  ]
+}

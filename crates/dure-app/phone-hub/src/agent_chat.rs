@@ -6,10 +6,10 @@
 //!   requests (`agent_conversation.*`). This module asks it exactly what the
 //!   desktop's structured chat asks (`src/lib/ipc/dureAgentConversation.ts`),
 //!   on the backend profile the agent is listed with.
-//! - **The send rule** is the desktop composer's
-//!   (`AgentChatSessionController.steerOrQueue` and `send`): a message starts
-//!   a turn when none runs, steers the running turn, and waits behind it when
-//!   the provider cannot be steered.
+//! - **The send rule** is the one `dure send` and the desktop chat follow
+//!   ([`crate::agent_chat_delivery`]): a message starts a turn when none
+//!   runs, steers the running turn, and waits in the conversation's queue
+//!   when the conversation took neither.
 //! - **This module** routes (this box, the agents its host lists),
 //!   projects the timeline to what may cross to the phone
 //!   (`dure_hub_protocol::agent_chat`), and names the backend ids after the
@@ -21,6 +21,7 @@
 //!   page again with `AgentChatTimelineV1`. No text rides the watch, so the
 //!   projection above stays the only thing that crosses.
 
+use super::agent_chat_delivery::{InputIds, Outcome, PressIds, recorded, settle};
 use super::agent_chat_request::takes_phone_allow;
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
@@ -31,7 +32,7 @@ use dure_app::{
     AgentPendingAnswerStateV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
     AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
     AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, waiting_prompts,
+    waiting_prompts,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatOption, AgentChatPending,
@@ -456,44 +457,56 @@ impl Asked<'_> {
         Ok((bound, page))
     }
 
-    /// What became of a message this press already sent, if anything.
-    fn earlier_send(
-        &self,
-        bound: &Bound,
-        message_id: &str,
-        turn_id: &str,
-    ) -> Result<Option<HubAgentChatActionResult>, Refusal> {
-        let result = self
-            .call(
-                &bound.profile_id,
-                "agent_conversation.inspect_input",
-                json!({
-                    "schemaVersion": 1,
-                    "interactionSessionId": bound.binding.interaction_session_id,
-                    "clientMessageId": message_id,
-                }),
-            )
-            .map_err(read_refusal)?;
-        if result.get("input").is_none_or(Value::is_null) {
-            return Ok(None);
-        }
-        Ok(Some(
-            match field::<AgentInputReceiptV1>(&result, "input").ok_or_else(unreadable)? {
-                AgentInputReceiptV1::Queued { .. } => {
-                    HubAgentChatActionResult::done(Some(AgentChatDelivery::Queued))
-                }
-                AgentInputReceiptV1::Turn { receipt } => {
-                    let delivery = if receipt.intent.turn_id.as_str() == turn_id {
-                        AgentChatDelivery::Started
-                    } else {
-                        AgentChatDelivery::Steered
-                    };
-                    turn_outcome(Some(&receipt), delivery)
-                }
-            },
-        ))
+    /// What the conversation keeps of the message written under `sent`, if
+    /// anything.
+    fn kept(&self, bound: &Bound, sent: &InputIds) -> Result<Option<Outcome>, BackendFailure> {
+        let result = self.call(
+            &bound.profile_id,
+            "agent_conversation.inspect_input",
+            json!({
+                "schemaVersion": 1,
+                "interactionSessionId": bound.binding.interaction_session_id,
+                "clientMessageId": sent.client_message_id,
+            }),
+        )?;
+        Ok(match result.get("input") {
+            None | Some(Value::Null) => None,
+            Some(input) => Some(
+                serde_json::from_value::<AgentInputReceiptV1>(input.clone())
+                    .map_or(Outcome::Uncertain, |input| recorded(&input, sent)),
+            ),
+        })
     }
 
+    /// Writes the message under `sent` as `write`, and what the backend's
+    /// answer says became of it.
+    fn write(
+        &self,
+        bound: &Bound,
+        write: MessageWrite<'_>,
+        sent: &InputIds,
+        input: &str,
+    ) -> Outcome {
+        let intent = json!({
+            "schemaVersion": 1,
+            "interactionSessionId": bound.binding.interaction_session_id,
+            "runtime": bound.binding.runtime,
+            "turnId": write.turn_id(sent),
+            "clientMessageId": sent.client_message_id,
+            "input": input,
+            "requestedAtMs": (self.chats.now_ms)(),
+        });
+        match self.call(&bound.profile_id, write.operation(), intent) {
+            Ok(result) => serde_json::from_value::<AgentInputReceiptV1>(
+                json!({ "kind": write.record_kind(), "receipt": result.get("receipt") }),
+            )
+            .map_or(Outcome::Uncertain, |receipt| recorded(&receipt, sent)),
+            Err(failure) => Outcome::WriteFailed(failure),
+        }
+    }
+
+    /// Sends a message by the turn-boundary rule ([`settle`]). A retried press
+    /// finds what the first one did: its queued copy, or its first write.
     fn send_message(
         &self,
         bound: &Bound,
@@ -501,61 +514,39 @@ impl Asked<'_> {
         action_id: &str,
         input: &str,
     ) -> HubAgentChatActionResult {
-        let turn_id = format!("phone-turn-{action_id}");
-        let message_id = format!("phone-message-{action_id}");
-        match self.earlier_send(bound, &message_id, &turn_id) {
-            Ok(Some(earlier)) => return earlier,
+        let ids = PressIds::of(action_id);
+        // A read that fails before this press writes anything did nothing.
+        let unread = |failure| {
+            let (code, detail) = read_refusal(failure);
+            HubAgentChatActionResult::refused(code, detail)
+        };
+        match self.kept(bound, &ids.queued) {
+            Ok(Some(queued)) => return send_result(queued),
             Ok(None) => {}
-            Err((code, detail)) => return HubAgentChatActionResult::refused(code, detail),
+            Err(failure) => return unread(failure),
         }
-        let intent = |turn_id: &str| {
-            json!({
-                "schemaVersion": 1,
-                "interactionSessionId": bound.binding.interaction_session_id,
-                "runtime": bound.binding.runtime,
-                "turnId": turn_id,
-                "clientMessageId": message_id,
-                "input": input,
-                "requestedAtMs": (self.chats.now_ms)(),
-            })
-        };
-        let write = |operation: &str, turn_id: &str| {
-            self.call(&bound.profile_id, operation, intent(turn_id))
-        };
-        // The conversation's queue starts its input once no turn runs. Input
-        // waiting there also makes the backend relaunch a provider that
-        // ended, so the message is never lost to the exit.
-        let queue = |delivery: AgentChatDelivery| {
-            write("agent_conversation.enqueue_turn", &turn_id).map_or_else(
-                |failure| write_failure(&failure),
-                |_| HubAgentChatActionResult::done(Some(delivery)),
-            )
-        };
-        let (operation, written_turn, delivery) = match &page.active_turn {
-            None => (
-                "agent_conversation.start_turn",
-                turn_id.as_str(),
-                AgentChatDelivery::Started,
-            ),
-            Some(active) => (
-                "agent_conversation.steer_turn",
-                active.turn_id.as_str(),
-                AgentChatDelivery::Steered,
-            ),
-        };
-        match write(operation, written_turn) {
-            Ok(result) => turn_outcome(field(&result, "receipt").as_ref(), delivery),
-            // The provider has no steering channel: wait behind the turn, as
-            // the desktop composer does.
-            Err(failure) if failure.code == "agent_conversation_steer_unsupported" => {
-                queue(AgentChatDelivery::Queued)
+        let written = match self.kept(bound, &ids.direct) {
+            Ok(Some(earlier)) => earlier,
+            Ok(None) => {
+                let first = match &page.active_turn {
+                    None => MessageWrite::Start,
+                    Some(active) => MessageWrite::Steer {
+                        turn_id: active.turn_id.as_str(),
+                    },
+                };
+                self.write(bound, first, &ids.direct, input)
             }
-            // The provider ended. The backend refused before doing anything.
-            Err(failure) if failure.code == "agent_conversation_runtime_unavailable" => {
-                queue(AgentChatDelivery::Relaunching)
-            }
-            Err(failure) => write_failure(&failure),
-        }
+            Err(failure) => return unread(failure),
+        };
+        send_result(settle(
+            written,
+            // After a write, a record that cannot be read leaves it unconfirmed.
+            || {
+                self.kept(bound, &ids.direct)
+                    .unwrap_or(Some(Outcome::Uncertain))
+            },
+            || self.write(bound, MessageWrite::Enqueue, &ids.queued, input),
+        ))
     }
 
     fn interrupt_turn(
@@ -1019,21 +1010,57 @@ fn effect_result(
     }
 }
 
-/// A turn receipt as the phone hears it.
-fn turn_outcome(
-    receipt: Option<&AgentTurnEffectReceiptV1>,
-    delivery: AgentChatDelivery,
-) -> HubAgentChatActionResult {
-    let effect = receipt.map_or(Effect::Unconfirmed, |receipt| match receipt.state {
-        AgentTurnEffectStateV1::Accepted => Effect::Done,
-        AgentTurnEffectStateV1::Failed => Effect::Failed,
-        AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain => Effect::Unconfirmed,
-    });
-    effect_result(
-        effect,
-        receipt.and_then(|receipt| receipt.provider_receipt.as_ref()),
-        Some(delivery),
-    )
+/// One write of a message.
+#[derive(Clone, Copy)]
+enum MessageWrite<'a> {
+    /// A new turn, while none runs.
+    Start,
+    /// Into the running turn, which the provider takes up at its next step.
+    Steer { turn_id: &'a str },
+    /// Into the conversation's queue, which starts it once no turn runs.
+    Enqueue,
+}
+
+impl<'a> MessageWrite<'a> {
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Start => "agent_conversation.start_turn",
+            Self::Steer { .. } => "agent_conversation.steer_turn",
+            Self::Enqueue => "agent_conversation.enqueue_turn",
+        }
+    }
+
+    /// The kind of record its answer carries (`AgentInputReceiptV1`).
+    fn record_kind(self) -> &'static str {
+        match self {
+            Self::Start | Self::Steer { .. } => "turn",
+            Self::Enqueue => "queued",
+        }
+    }
+
+    /// The turn it names: the running one for a steer, the one it starts
+    /// otherwise.
+    fn turn_id<'s>(self, sent: &'s InputIds) -> &'s str
+    where
+        'a: 's,
+    {
+        match self {
+            Self::Steer { turn_id } => turn_id,
+            Self::Start | Self::Enqueue => &sent.turn_id,
+        }
+    }
+}
+
+/// A message's outcome as the phone hears it.
+fn send_result(outcome: Outcome) -> HubAgentChatActionResult {
+    match outcome {
+        Outcome::Delivered(delivery) => effect_result(Effect::Done, None, Some(delivery)),
+        Outcome::Failed {
+            provider_receipt, ..
+        } => effect_result(Effect::Failed, provider_receipt.as_ref(), None),
+        Outcome::Uncertain => effect_result(Effect::Unconfirmed, None, None),
+        Outcome::WriteFailed(failure) => write_failure(&failure),
+    }
 }
 
 /// What the provider said when it failed, as the desktop shows it.
