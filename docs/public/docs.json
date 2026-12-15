@@ -85,6 +85,7 @@
           {
             "group": "Connections",
             "pages": [
+              "en/ways-to-run",
               "en/remote-and-ssh",
               "en/vm-environments",
               "en/plugins"
@@ -145,6 +146,7 @@
           {
             "group": "连接与集成",
             "pages": [
+              "cn/ways-to-run",
               "cn/remote-and-ssh",
               "cn/vm-environments",
               "cn/plugins"
@@ -205,6 +207,7 @@
           {
             "group": "연결과 통합",
             "pages": [
+              "ko/ways-to-run",
               "ko/remote-and-ssh",
               "ko/vm-environments",
               "ko/plugins"
@@ -265,6 +268,7 @@
           {
             "group": "接続と連携",
             "pages": [
+              "jp/ways-to-run",
               "jp/remote-and-ssh",
               "jp/vm-environments",
               "jp/plugins"

@@ -1,6 +1,7 @@
 // What each configured backend answers about its Dure release (#1136,
-// #1751). A backend is updated on its own host and keeps its release's bugs
-// until it is, whatever version the computers that use it run (#1133).
+// #1751). A backend runs the release installed on its host and keeps that
+// release's bugs until the installation there is updated, whatever version the
+// computers that use it run (#1133).
 //
 // A backend's release cannot change before its profile's route revision does:
 // the revision covers the backend's generation, which changes whenever the
