@@ -150,5 +150,6 @@ pub(super) fn request(
         columns: 80,
         terminal_environment: Default::default(),
         terminal_default_colors: None,
+        launch_features: Default::default(),
     }
 }

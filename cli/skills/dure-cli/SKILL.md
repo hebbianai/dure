@@ -284,8 +284,8 @@ dure runs resume worker --confirm-restart --json
 A name selects an Agent in the app's list before earlier Runs of that name. Use
 `project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the
 current existing runtime without launching another provider. `resume` preserves
-the conversation: a confirmed stopped source with a waiting deferred target uses
-backend wake; an existing native source uses the local recovery broker. A Chat
+the conversation: a confirmed stopped source with a waiting deferred target, such
+as a hibernated terminal or Chat Agent, uses backend wake; an existing native source uses the local recovery broker. A Chat
 Agent whose provider process ended relaunches on the same conversation through
 the backend's recover; a running one is left as it is, so the restart is safe to
 repeat. An Agent whose runtime change, such as an account switch, did not start
