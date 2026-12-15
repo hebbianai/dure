@@ -248,6 +248,9 @@ if grep -q 'backend reconcile failed' "$root/app.log"; then
 fi
 geometry=$(xdotool getwindowgeometry "$window" | tr '\n' ' ')
 appdir=$(launcher_appdir)
+case "$app" in
+  *.AppImage) [ -n "$appdir" ] || fail "the AppImage's launcher gave the app no APPDIR" ;;
+esac
 screenshot started
 
 # Run the Dure CLI the app installed against the app, from outside it, and print

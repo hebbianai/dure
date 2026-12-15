@@ -2,7 +2,7 @@
 //! The recorded values belong to the whole process, so this binary holds one
 //! test.
 
-use hebbian_bounded_process::{CommandSpec, launcher_environment, run};
+use hebbian_bounded_process::{CommandSpec, launcher_environment, person_launch, run};
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::time::Duration;
@@ -37,7 +37,7 @@ fn environment_of_restored_command(
 ) -> BTreeMap<String, String> {
     let mut command = Command::new("/usr/bin/env");
     configure(&mut command);
-    launcher_environment::restore(&mut command);
+    person_launch::restore(&mut command);
     variables(&command.output().unwrap().stdout)
 }
 
@@ -97,13 +97,19 @@ fn launches_for_the_person_get_the_recorded_values_and_the_process_keeps_its_own
     assert_eq!(value(&restored, CHOSEN), Some("chosen"));
     assert_eq!(value(&restored, SEARCH_PATH), None);
 
-    // A command with its own environment inherits nothing to give back.
+    // A command with an environment of its own clears it after the restore,
+    // so it gets nothing back.
+    let own_environment = BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
     let cleared = environment_of_bounded_command(|command| {
         command.clear_env().env("PATH", "/usr/bin:/bin");
     });
+    assert_eq!(cleared, own_environment);
+    let mut command = Command::new("/usr/bin/env");
+    person_launch::restore(&mut command);
+    command.env_clear().env("PATH", "/usr/bin:/bin");
     assert_eq!(
-        cleared,
-        BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())])
+        variables(&command.output().unwrap().stdout),
+        own_environment
     );
 
     // The process itself keeps the launcher's values.

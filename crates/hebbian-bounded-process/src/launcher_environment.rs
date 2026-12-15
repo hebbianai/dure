@@ -25,9 +25,8 @@ pub fn record(person_values: Vec<PersonValue>) {
 
 /// Gives `command` the person's value of every recorded variable it does not
 /// set or remove itself. A program that recorded nothing launches its programs
-/// unchanged. Call it only for a command that inherits this process's
-/// environment.
-pub fn restore(command: &mut Command) {
+/// unchanged. Launches take it through [`crate::person_launch::restore`].
+pub(crate) fn restore(command: &mut Command) {
     let Some(person_values) = PERSON_VALUES.get() else {
         return;
     };

@@ -17,7 +17,7 @@ use dure_app::{
 use hmux_client::ProviderStateEnvironment;
 
 use crate::owned_process_group::OwnedProcessGroup;
-use hebbian_bounded_process::launch_umask;
+use hebbian_bounded_process::person_launch;
 
 // Within the CLI's request deadline, which an account listing waits on.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -121,7 +121,7 @@ async fn run(
     crate::provider_executable::apply_provider_environment(&mut command, environment);
     apply_account_invocation(&mut command, provider_id.as_str(), environment);
     command.args(arguments);
-    launch_umask::restore(command.as_std_mut());
+    person_launch::restore(command.as_std_mut());
     let mut child = command.spawn().ok()?;
     // Dropping the group stops anything the provider left behind.
     let _group = OwnedProcessGroup::of(&child);

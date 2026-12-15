@@ -74,8 +74,16 @@ fn person_values(
         .collect()
 }
 
+/// An entry of the run the launcher puts in front of a list.
+enum RunEntry<'a> {
+    /// A folder inside the image, by its path there.
+    Inside(&'a Path),
+    /// The launcher's own entry for the list.
+    Own(&'a OsStr),
+}
+
 /// The person's value of `name`, or `None` when the launcher left it alone.
-/// What remains of a list without the image's entries is the person's; no
+/// What remains of a list without the launcher's entries is the person's; no
 /// value is left when the person had none.
 fn person_value(name: &OsStr, value: &OsStr, image: &[PathBuf]) -> Option<PersonValue> {
     let named = |names: &[&str]| names.iter().any(|candidate| name == *candidate);
@@ -83,20 +91,19 @@ fn person_value(name: &OsStr, value: &OsStr, image: &[PathBuf]) -> Option<Person
         return Some((name.to_owned(), None));
     }
     let entries = std::env::split_paths(value).collect::<Vec<_>>();
-    let mut list = entries
+    let run = launcher_run(name, &entries, image);
+    // An update relaunches the app from its own environment, so the run the
+    // launcher made for the earlier image follows, inside that image's folder.
+    let mut rest = &entries[run.len()..];
+    while !run.is_empty() && repeats(&run, rest, image) {
+        rest = &rest[run.len()..];
+    }
+    let mut list = rest
         .iter()
         .filter(|entry| !image.iter().any(|folder| entry.starts_with(folder)))
         .collect::<Vec<_>>();
     if list.len() == entries.len() {
         return None;
-    }
-    if let Some((_, entry)) = LAUNCHER_ENTRIES.iter().find(|(list, _)| name == *list) {
-        if list
-            .first()
-            .is_some_and(|first| first.as_os_str() == *entry)
-        {
-            list.remove(0);
-        }
     }
     if named(SEARCH_LISTS) {
         list.retain(|entry| !entry.as_os_str().is_empty());
@@ -107,6 +114,61 @@ fn person_value(name: &OsStr, value: &OsStr, image: &[PathBuf]) -> Option<Person
         std::env::join_paths(list).ok()
     };
     Some((name.to_owned(), person_value))
+}
+
+/// The run of the image's folders and the launcher's own entry at the front
+/// of `entries`; empty when it holds no folder of the image.
+fn launcher_run<'a>(name: &OsStr, entries: &'a [PathBuf], image: &[PathBuf]) -> Vec<RunEntry<'a>> {
+    let own = LAUNCHER_ENTRIES
+        .iter()
+        .find(|(list, _)| name == *list)
+        .map(|(_, entry)| OsStr::new(entry));
+    let run = entries
+        .iter()
+        .map_while(|entry| {
+            let inside = image
+                .iter()
+                .find_map(|folder| entry.strip_prefix(folder).ok());
+            match inside {
+                Some(path) => Some(RunEntry::Inside(path)),
+                None => {
+                    (Some(entry.as_os_str()) == own).then_some(RunEntry::Own(entry.as_os_str()))
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    if run.iter().any(|entry| matches!(entry, RunEntry::Inside(_))) {
+        run
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether `entries` begin with `run` again, inside one other folder beside
+/// the image's: the AppImage runtime makes each image's folder in the same
+/// temporary folder.
+fn repeats(run: &[RunEntry], entries: &[PathBuf], image: &[PathBuf]) -> bool {
+    let beside_image = |folder: &Path| {
+        folder
+            .parent()
+            .is_some_and(|parent| image.iter().any(|own| own.parent() == Some(parent)))
+    };
+    let mut folder = None;
+    run.len() <= entries.len()
+        && run
+            .iter()
+            .zip(entries)
+            .all(|(expected, entry)| match expected {
+                RunEntry::Own(own) => entry.as_os_str() == *own,
+                RunEntry::Inside(path) => {
+                    let Some(candidate) = entry.ancestors().nth(path.components().count()) else {
+                        return false;
+                    };
+                    entry.ends_with(path)
+                        && beside_image(candidate)
+                        && *folder.get_or_insert(candidate) == candidate
+                }
+            })
 }
 
 /// Records the person's values for the programs the app starts for the
@@ -140,6 +202,8 @@ mod tests {
     use super::*;
 
     const IMAGE: &str = "/tmp/appimage_extracted_f0e51818";
+    /// The image an update replaced.
+    const EARLIER: &str = "/tmp/.mount_Dure_0Kx81b";
 
     /// What the released AppImage's launcher made of [`PERSON`] for the app.
     const APP: &[(&str, &str)] = &[
@@ -203,7 +267,12 @@ mod tests {
     fn environment(entries: &[(&str, &str)], image: &str) -> BTreeMap<OsString, OsString> {
         entries
             .iter()
-            .map(|(name, value)| (name.into(), value.replace("{image}", image).into()))
+            .map(|(name, value)| {
+                let value = value
+                    .replace("{image}", image)
+                    .replace("{earlier}", EARLIER);
+                (name.into(), value.into())
+            })
             .collect()
     }
 
@@ -300,6 +369,59 @@ mod tests {
                     ("FUTURE_PLUGIN_PATH", "/opt/person/future"),
                     ("PROXY", "http://proxy.example:8080"),
                     ("THEME", "Adwaita:dark"),
+                ],
+                IMAGE
+            )
+        );
+    }
+
+    #[test]
+    fn an_update_s_relaunch_leaves_no_entry_of_the_earlier_image() {
+        // The updated app starts from the earlier app's environment, so each
+        // list holds the launcher's run for this image, then for the earlier.
+        let app = [
+            (
+                "PATH",
+                "{image}/usr/bin/:{image}/sbin/:{earlier}/usr/bin/:{earlier}/sbin/:/usr/bin",
+            ),
+            (
+                "LD_LIBRARY_PATH",
+                "{image}/usr/lib/:{image}/lib64/:{earlier}/usr/lib/:{earlier}//lib64:/opt/person/lib",
+            ),
+            (
+                "XDG_DATA_DIRS",
+                "{image}/usr/share/:{image}/usr/share:/usr/share:{earlier}/usr/share/:{earlier}/usr/share:/usr/share:/usr/share/person",
+            ),
+            (
+                "GST_PLUGIN_SYSTEM_PATH",
+                "{image}/usr/lib/gstreamer:{earlier}/usr/lib/gstreamer:",
+            ),
+            // Two updates in a row.
+            (
+                "PERLLIB",
+                "{image}/usr/share/perl5/:{earlier}/usr/share/perl5/:/tmp/.mount_older/usr/share/perl5/:/opt/person/perl",
+            ),
+            // The same folders elsewhere than beside the image are the
+            // person's.
+            (
+                "PYTHONPATH",
+                "{image}/usr/share/pyshared/:/opt/other/usr/share/pyshared/:/opt/person/py",
+            ),
+            ("GST_PLUGIN_PATH", "{image}/usr/lib/gst:/usr/lib/gst:/opt/person/gst"),
+        ];
+        assert_eq!(
+            given_back(environment(&app, IMAGE), &image_at(IMAGE)),
+            environment(
+                &[
+                    ("LD_LIBRARY_PATH", "/opt/person/lib"),
+                    ("PATH", "/usr/bin"),
+                    ("PERLLIB", "/opt/person/perl"),
+                    ("GST_PLUGIN_PATH", "/usr/lib/gst:/opt/person/gst"),
+                    (
+                        "PYTHONPATH",
+                        "/opt/other/usr/share/pyshared/:/opt/person/py"
+                    ),
+                    ("XDG_DATA_DIRS", "/usr/share/person"),
                 ],
                 IMAGE
             )

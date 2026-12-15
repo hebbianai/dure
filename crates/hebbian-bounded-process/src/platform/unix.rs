@@ -137,16 +137,14 @@ fn spawn_unix_bound_command(
             Stdio::null()
         })
         .process_group(0);
+    crate::person_launch::restore(&mut command);
     if specification.clears_environment() {
         command.env_clear();
-    } else {
-        crate::launcher_environment::restore(&mut command);
     }
     command.envs(specification.environment().iter().cloned());
     if let Some(directory) = specification.current_directory() {
         command.current_dir(directory);
     }
-    crate::launch_umask::restore(&mut command);
     let directory_anchors = directory_anchors
         .iter()
         .map(PreparedUnixDirectoryAnchor::from)

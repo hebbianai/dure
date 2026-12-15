@@ -9,6 +9,7 @@ mod input;
 #[cfg(unix)]
 pub mod launch_umask;
 pub mod launcher_environment;
+pub mod person_launch;
 mod platform;
 mod supervisor;
 
