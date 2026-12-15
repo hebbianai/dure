@@ -37,6 +37,7 @@ mod hub_transport;
 pub mod hub_watch;
 pub mod identity_store;
 pub mod install_source;
+mod key_slot;
 pub mod layout_store;
 mod networks;
 mod offline_pairing;
@@ -3333,6 +3334,11 @@ pub fn run() {
                 }
                 if let Err(error) = identity_store::move_keys(&identities_dir(&root)) {
                     eprintln!("SSH keys stay in their files for now: {error}");
+                }
+            }
+            if let Ok(push) = push_root(app.handle()) {
+                if let Err(error) = push_key::move_key(&push) {
+                    eprintln!("This phone's alert key stays in its file for now: {error}");
                 }
             }
             Ok(())

@@ -1,16 +1,17 @@
 //! Where this phone keeps its credentials: the token each paired computer
-//! knows it by ([`crate::hub_store`]) and the SSH private keys it signs in
-//! with ([`crate::identity_store`]).
+//! knows it by ([`crate::hub_store`]), the SSH private keys it signs in with
+//! ([`crate::identity_store`]) and the key it signs alert grants with
+//! ([`crate::push_key`]).
 //!
 //! On iOS they are Keychain items (generic passwords) kept to this device:
 //! `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never synchronized, so
 //! a backup cannot carry them to another device. Computer tokens are in the
 //! App Group's access group, because the notification service extension asks
 //! the computer about an alert with one ([`crate::alert_content`]); SSH keys
-//! stay in the app's own group. A fresh install clears what an earlier
-//! install of the app left in the Keychain ([`start_clear`]), since the
-//! Keychain outlives deleting the app; a reset clears it the same way
-//! ([`forget_all`]).
+//! and the push key stay in the app's own group. A fresh install clears what
+//! an earlier install of the app left in the Keychain ([`start_clear`]),
+//! since the Keychain outlives deleting the app; a reset clears it the same
+//! way ([`forget_all`]).
 //!
 //! On Android each one is a file in the configuration folder, sealed with
 //! AES-GCM under a key that cannot leave this device's Keystore and goes
@@ -55,18 +56,28 @@ pub enum CredentialKind {
     ComputerToken,
     /// An SSH private key, by its file name in the identities folder.
     SshKey,
+    /// This install's push key, by its file name in the push key folder.
+    PushKey,
 }
 
 impl CredentialKind {
-    pub const ALL: [Self; 2] = [Self::ComputerToken, Self::SshKey];
+    pub const ALL: [Self; 3] = [Self::ComputerToken, Self::SshKey, Self::PushKey];
 
-    /// The name its clear marker carries.
+    /// The name its clear marker, its sealed files' folder and its Keychain
+    /// service carry. Phones hold it: never renamed.
     const fn name(self) -> &'static str {
         match self {
             Self::ComputerToken => "computer-token",
             Self::SshKey => "ssh-key",
+            Self::PushKey => "push-key",
         }
     }
+}
+
+/// The Keychain service `kind`'s items are under.
+#[cfg(any(test, target_os = "ios"))]
+fn keychain_service(kind: CredentialKind) -> String {
+    format!("dev.hebbian.ide.mobile.{}", kind.name())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -447,7 +458,7 @@ impl CredentialStore for Closed {
 
 #[cfg(target_os = "ios")]
 mod keychain {
-    use super::{CredentialError, CredentialKind, CredentialStore};
+    use super::{keychain_service, CredentialError, CredentialKind, CredentialStore};
     use core_foundation::array::CFArray;
     use core_foundation::base::{CFType, CFTypeRef, OSStatus, TCFType};
     use core_foundation::boolean::CFBoolean;
@@ -520,13 +531,9 @@ mod keychain {
                 key(kSecAttrSynchronizable),
             )
         };
-        let service_name = match kind {
-            CredentialKind::ComputerToken => "dev.hebbian.ide.mobile.computer-token",
-            CredentialKind::SshKey => "dev.hebbian.ide.mobile.ssh-key",
-        };
         let mut pairs = vec![
             (class, generic.as_CFType()),
-            (service, CFString::new(service_name).as_CFType()),
+            (service, CFString::new(&keychain_service(kind)).as_CFType()),
             (synchronizable, CFBoolean::false_value().as_CFType()),
         ];
         if kind == CredentialKind::ComputerToken {
@@ -873,16 +880,15 @@ mod tests {
         Box::leak(Box::default())
     }
 
-    fn holding_both(store: &MemoryStore) {
-        keep(store, CredentialKind::ComputerToken, "a", b"token").unwrap();
-        keep(
-            store,
-            CredentialKind::SshKey,
-            "pairing-identity.key",
-            b"key",
-        )
-        .unwrap();
+    /// One credential of every kind.
+    fn holding_every_kind(store: &MemoryStore) {
+        for kind in CredentialKind::ALL {
+            keep(store, kind, kind.name(), b"credential").unwrap();
+        }
     }
+
+    /// A mark for every kind.
+    const EVERY_KIND: usize = CredentialKind::ALL.len();
 
     fn held(store: &MemoryStore) -> usize {
         store.items.lock().unwrap().len()
@@ -905,7 +911,7 @@ mod tests {
     fn forgetting_removes_every_kind_and_leaves_no_mark() {
         let folder = tempfile::tempdir().unwrap();
         let credentials = store();
-        holding_both(credentials);
+        holding_every_kind(credentials);
         let _store = testing::use_store(credentials);
         forget_all(folder.path()).unwrap();
         assert_eq!(held(credentials), 0);
@@ -916,7 +922,7 @@ mod tests {
     fn a_forget_not_done_keeps_the_store_closed_until_it_is() {
         let folder = tempfile::tempdir().unwrap();
         let credentials = store();
-        holding_both(credentials);
+        holding_every_kind(credentials);
         let _store = testing::use_store(credentials);
         *credentials.refuse_listing.lock().unwrap() = true;
         assert!(forget_all(folder.path()).is_err());
@@ -927,8 +933,8 @@ mod tests {
             closed.read(CredentialKind::SshKey, "pairing-identity.key"),
             Err(CredentialError::ClearPending)
         );
-        assert_eq!(held(credentials), 2);
-        assert_eq!(marks(folder.path()).len(), 2);
+        assert_eq!(held(credentials), EVERY_KIND);
+        assert_eq!(marks(folder.path()).len(), EVERY_KIND);
 
         // The next ask finishes it first.
         *credentials.refuse_removes.lock().unwrap() = false;
@@ -939,7 +945,10 @@ mod tests {
         );
         assert_eq!(
             marks(folder.path()),
-            [format!("{CLEAR_PENDING_PREFIX}computer-token")]
+            [
+                format!("{CLEAR_PENDING_PREFIX}computer-token"),
+                format!("{CLEAR_PENDING_PREFIX}push-key")
+            ]
         );
     }
 
@@ -966,13 +975,13 @@ mod tests {
     fn a_reset_waits_for_a_store_this_app_cannot_use() {
         let folder = tempfile::tempdir().unwrap();
         let credentials = store();
-        holding_both(credentials);
+        holding_every_kind(credentials);
         *credentials.unavailable.lock().unwrap() = true;
         let _store = testing::use_store(credentials);
         // A reset can remove nothing there now, and marks it instead.
         assert_eq!(forget_all(folder.path()), Ok(()));
-        assert_eq!(marks(folder.path()).len(), 2);
-        assert_eq!(held(credentials), 2);
+        assert_eq!(marks(folder.path()).len(), EVERY_KIND);
+        assert_eq!(held(credentials), EVERY_KIND);
         // Usable again: still closed to a write until the clear is done.
         *credentials.unavailable.lock().unwrap() = false;
         *credentials.refuse_removes.lock().unwrap() = true;
@@ -996,13 +1005,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let config = folder.path().join("config");
         let credentials = store();
-        holding_both(credentials);
+        holding_every_kind(credentials);
         let _store = testing::use_store(credentials);
 
         // Locked at the first start: the clear waits, and so does every ask.
         *credentials.locked.lock().unwrap() = true;
         assert!(start_clear(&config, true).is_err());
-        assert_eq!(marks(&config).len(), 2);
+        assert_eq!(marks(&config).len(), EVERY_KIND);
         *credentials.locked.lock().unwrap() = false;
         *credentials.refuse_removes.lock().unwrap() = true;
         let waiting = platform(CredentialKind::SshKey).unwrap();
@@ -1030,11 +1039,11 @@ mod tests {
     fn a_fresh_start_marks_the_clear_though_the_store_is_not_available_yet() {
         let folder = tempfile::tempdir().unwrap();
         let credentials = store();
-        holding_both(credentials);
+        holding_every_kind(credentials);
         *credentials.unavailable.lock().unwrap() = true;
         let _store = testing::use_store(credentials);
         assert_eq!(start_clear(folder.path(), true), Ok(()));
-        assert_eq!(marks(folder.path()).len(), 2);
+        assert_eq!(marks(folder.path()).len(), EVERY_KIND);
 
         drop(_store);
         *credentials.unavailable.lock().unwrap() = false;
@@ -1047,11 +1056,11 @@ mod tests {
     fn an_upgrade_never_clears() {
         let folder = tempfile::tempdir().unwrap();
         let credentials = store();
-        holding_both(credentials);
+        holding_every_kind(credentials);
         let _store = testing::use_store(credentials);
         assert_eq!(start_clear(folder.path(), false), Ok(()));
         assert_eq!(marks(folder.path()), Vec::<String>::new());
-        assert_eq!(held(credentials), 2);
+        assert_eq!(held(credentials), EVERY_KIND);
     }
 
     #[test]
@@ -1114,6 +1123,21 @@ mod tests {
         let lost = NotKept(CredentialError::KeyMissing).to_string();
         assert_eq!(lost.matches(RESET_ADVICE).count(), 1, "{lost}");
         assert!(lost.ends_with(RESET_ADVICE), "{lost}");
+    }
+
+    /// Phones hold items under these services: a renamed one would leave
+    /// every credential of its kind behind.
+    #[test]
+    fn each_kind_keeps_its_keychain_service() {
+        let services = CredentialKind::ALL.map(keychain_service);
+        assert_eq!(
+            services,
+            [
+                "dev.hebbian.ide.mobile.computer-token",
+                "dev.hebbian.ide.mobile.ssh-key",
+                "dev.hebbian.ide.mobile.push-key",
+            ]
+        );
     }
 
     /// Android's store before start opened it: a phone still keeps nothing

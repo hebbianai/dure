@@ -43,9 +43,10 @@
 //! own line. When no list key is stored the attach key is reused, which is now
 //! the normal path rather than a fallback with a caveat.
 
-use crate::credential_store::{self, CredentialError, CredentialKind, Holder};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use crate::credential_store::CredentialKind;
+use crate::key_slot::{self, KeyKind, KeySlot, KeySlotError};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Which of a server's two possible keys is wanted.
@@ -168,7 +169,7 @@ pub fn store(
     if role == KeyRole::Attach {
         drop_list_copy_of(root, server_id, &path)?;
     }
-    write_slot(&path, private_key_pem.trim_end().as_bytes())
+    Ok(slot(&path).write(private_key_pem.trim_end().as_bytes())?)
 }
 
 /// Removes the list key when it is byte-for-byte the attach key at `attach_path`.
@@ -184,117 +185,8 @@ fn drop_list_copy_of(
     if list != attach {
         return Ok(());
     }
-    remove_slot(&list_path)
+    Ok(slot(&list_path).remove()?)
 }
-
-/// Where a key is staged before it replaces the live one.
-fn staging_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".new");
-    path.with_file_name(name)
-}
-
-/// Writes key material to `path` without ever leaving it readable. The SSH
-/// keys here and the push key ([`crate::push_key`]) both go through it, so
-/// private key material has one way onto disk.
-///
-/// # Why not `fs::write` and then `set_permissions`
-///
-/// `fs::write` creates with `0666 & !umask`, so on a machine whose umask is
-/// `022` the private key exists at `0644` for the whole of the write and until
-/// the `chmod` lands. That window is short and it is real: on a desktop dev run
-/// the config directory is an ordinary home directory, and any process on the
-/// box wins the race by simply reading the file. The mode therefore comes from
-/// `OpenOptions::mode` at *creation*, which the kernel applies before the file
-/// descriptor exists — there is no moment at which the file is both present and
-/// wide.
-///
-/// # Why a staging file and a rename
-///
-/// Two properties, neither of which writing in place has:
-///
-/// - **Replacing a key is atomic.** A crash mid-write leaves the previous key
-///   whole rather than a truncated one, which the SSH handshake would reject
-///   with a message about the key material.
-/// - **It is on disk before anything counts on it.** The file is flushed
-///   before the rename and its folder after it, so a caller that deletes
-///   another copy once this one is written (the move into a credential store)
-///   never loses both to a power loss.
-/// - **A symlink planted at the key path cannot carry the key out of the
-///   directory.** `fs::write` follows a symlink and writes *through* it;
-///   `fs::rename` replaces the link itself. The staging file is created with
-///   `create_new`, which refuses to follow anything already at that name, and
-///   the stale-staging removal before it is `remove_file`, which unlinks a
-///   symlink rather than its target. If something re-plants between the two,
-///   `create_new` fails and the write is refused — the one outcome that is
-///   never "the key was written somewhere else".
-pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), IdentityStoreError> {
-    let staging = staging_path(path);
-    match fs::remove_file(&staging) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(IdentityStoreError::Io {
-                operation: "clear the staged private key",
-                source,
-            });
-        }
-    }
-
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    restrict_new_file(&mut options);
-    let mut file = options
-        .open(&staging)
-        .map_err(|source| IdentityStoreError::Io {
-            operation: "create the private key file",
-            source,
-        })?;
-    file.write_all(contents)
-        .and_then(|()| file.sync_all())
-        .map_err(|source| IdentityStoreError::Io {
-            operation: "write the private key",
-            source,
-        })?;
-    drop(file);
-
-    fs::rename(&staging, path)
-        .and_then(|()| sync_folder(path))
-        .map_err(|source| IdentityStoreError::Io {
-            operation: "commit the private key",
-            source,
-        })
-}
-
-/// The folder holding `path`, on disk: its new name survives a power loss,
-/// so a caller that deletes another copy once this one is written never
-/// loses both.
-#[cfg(unix)]
-fn sync_folder(path: &Path) -> io::Result<()> {
-    match path.parent() {
-        Some(folder) => fs::File::open(folder)?.sync_all(),
-        None => Ok(()),
-    }
-}
-
-/// Windows cannot open a folder to flush it; its renames are journaled.
-#[cfg(not(unix))]
-fn sync_folder(_path: &Path) -> io::Result<()> {
-    Ok(())
-}
-
-/// Asks the kernel for `0600` at creation time, where the platform has modes.
-#[cfg(unix)]
-fn restrict_new_file(options: &mut OpenOptions) {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(0o600);
-}
-
-/// Windows has no mode bits to set here; the per-app container is the boundary.
-/// Present so the caller is not `cfg`-shaped, and so this file compiles on the
-/// desktop targets `cargo test` runs on.
-#[cfg(not(unix))]
-fn restrict_new_file(_options: &mut OpenOptions) {}
 
 /// Reads the key for `role`, falling back to the attach key for a list request.
 ///
@@ -320,119 +212,44 @@ pub fn load(root: &Path, server_id: &str, role: KeyRole) -> Result<String, Ident
     }
 }
 
-fn read_key(path: &Path) -> Result<Option<String>, IdentityStoreError> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(IdentityStoreError::Io {
-            operation: "read the SSH key",
-            source,
-        }),
-    }
-}
-
 // # Key slots
 //
-// A key is kept under its file's name: where the platform has a credential
-// store ([`crate::credential_store`]), as a credential there and nowhere
-// else; where it has none, in the file at `path`. A file beside a store is
-// what an older build left, and wins over the store until the move at start
-// takes it in ([`move_keys`]) or a write replaces it. Every error the store
-// answers is an error, so a key is "not there" only when the store says so,
-// and only then is a pairing identity minted.
+// Each key is kept under its file's name ([`KeySlot`]): where the platform
+// has a credential store, there and nowhere else; where it has none, in the
+// file. A file beside a store is what an older build left, until the move at
+// start takes it in ([`move_keys`]).
 
-/// The credential name for the key at `path`: its file name.
-fn slot_name(path: &Path) -> Option<&str> {
-    path.file_name()?.to_str()
+/// SSH keys, as their slots name them in errors.
+static SSH_KEY: KeyKind = KeyKind {
+    credential: CredentialKind::SshKey,
+    read: "read the SSH key",
+    keep: "keep the SSH key",
+    delete: "delete the SSH key",
+};
+
+fn slot(path: &Path) -> KeySlot<'_> {
+    KeySlot::new(&SSH_KEY, path)
 }
 
-fn store_error(operation: &'static str, error: impl std::fmt::Display) -> IdentityStoreError {
-    IdentityStoreError::Io {
-        operation,
-        source: io::Error::other(error.to_string()),
-    }
-}
-
-/// The store SSH keys are kept in, where this app has one.
-fn key_store() -> Option<&'static dyn credential_store::CredentialStore> {
-    credential_store::platform(CredentialKind::SshKey)
-}
-
-fn read_slot(path: &Path) -> Result<Option<String>, IdentityStoreError> {
-    if let Some(key) = read_key(path)? {
-        return Ok(Some(key));
-    }
-    let (Some(store), Some(name)) = (key_store(), slot_name(path)) else {
-        return Ok(None);
-    };
-    let Some(bytes) = store
-        .read(CredentialKind::SshKey, name)
-        .map_err(|error| store_error("read the SSH key", error))?
-    else {
-        return Ok(None);
-    };
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| store_error("read the SSH key", CredentialError::NotReadBack))
-}
-
-/// Keep `contents` as the key at `path`: in the store where there is one,
-/// and nowhere else, so a key the store does not keep is the store's error
-/// with what to do, and no file holds it; a file an older build left goes
-/// once the store gives the key back the same. Without a store, the file
-/// holds it.
-fn write_slot(path: &Path, contents: &[u8]) -> Result<(), IdentityStoreError> {
-    let name = slot_name(path).ok_or_else(|| IdentityStoreError::Io {
-        operation: "keep the SSH key",
-        source: io::Error::from(io::ErrorKind::InvalidInput),
-    })?;
-    match credential_store::store_credential(key_store(), CredentialKind::SshKey, name, contents) {
-        Ok(Holder::Store) => remove_files(path),
-        Ok(Holder::Caller) => write_private_file(path, contents),
-        Err(error) => Err(store_error("keep the SSH key", error)),
-    }
-}
-
-fn remove_slot(path: &Path) -> Result<(), IdentityStoreError> {
-    remove_files(path)?;
-    let (Some(store), Some(name)) = (key_store(), slot_name(path)) else {
-        return Ok(());
-    };
-    store
-        .remove(CredentialKind::SshKey, name)
-        .map_err(|error| store_error("delete the SSH key", error))
-}
-
-/// Whether a key is kept at `path`, without reading the key material.
-fn slot_exists(path: &Path) -> bool {
-    if path.exists() {
-        return true;
-    }
-    match (key_store(), slot_name(path)) {
-        (Some(store), Some(name)) => store
-            .names(CredentialKind::SshKey)
-            .is_ok_and(|names| names.iter().any(|kept| kept == name)),
-        _ => false,
-    }
-}
-
-/// Remove the key file at `path` and its staging file: a crash between
-/// create and rename leaves a complete private key at that name, and a copy
-/// that outlives the slot naming it is a file nobody will think to delete.
-fn remove_files(path: &Path) -> Result<(), IdentityStoreError> {
-    for target in [staging_path(path), path.to_path_buf()] {
-        match fs::remove_file(target) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(IdentityStoreError::Io {
-                    operation: "delete the SSH key",
-                    source,
-                });
-            }
+impl From<KeySlotError> for IdentityStoreError {
+    fn from(error: KeySlotError) -> Self {
+        Self::Io {
+            operation: error.operation,
+            source: error.source,
         }
     }
-    Ok(())
+}
+
+/// The key at `path`, as text.
+fn read_slot(path: &Path) -> Result<Option<String>, IdentityStoreError> {
+    slot(path).read()?.map(key_text).transpose()
+}
+
+fn key_text(bytes: Vec<u8>) -> Result<String, IdentityStoreError> {
+    String::from_utf8(bytes).map_err(|error| IdentityStoreError::Io {
+        operation: SSH_KEY.read,
+        source: io::Error::new(io::ErrorKind::InvalidData, error),
+    })
 }
 
 /// At start, move the keys an older build wrote as files into the credential
@@ -442,9 +259,6 @@ fn remove_files(path: &Path) -> Result<(), IdentityStoreError> {
 /// first. Each file is tried; the first failure is returned.
 pub fn move_keys(root: &Path) -> Result<(), IdentityStoreError> {
     let mut outcome = settle_staged(root);
-    let Some(store) = key_store() else {
-        return outcome;
-    };
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return outcome,
@@ -457,22 +271,12 @@ pub fn move_keys(root: &Path) -> Result<(), IdentityStoreError> {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(name) = slot_name(&path) else {
-            continue;
-        };
-        if !name.ends_with(".key") {
-            continue;
-        }
-        let key = match read_key(&path) {
-            Ok(Some(key)) => key,
-            Ok(None) => continue,
-            Err(error) => {
-                outcome = outcome.and(Err(error));
-                continue;
-            }
-        };
-        if credential_store::keep(store, CredentialKind::SshKey, name, key.as_bytes()).is_ok() {
-            outcome = outcome.and(remove_files(&path));
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".key"))
+        {
+            outcome = outcome.and(slot(&path).move_in().map_err(Into::into));
         }
     }
     outcome
@@ -492,8 +296,8 @@ fn whole_private_key(text: &str) -> bool {
 /// stopped between writing a key and putting it in place. Where a key is
 /// kept under that name already (a file, or in the store), the staged copy
 /// goes. Otherwise the staged key is kept under that name, as a key just
-/// written is ([`write_slot`]), and its staging file goes; one that is not a
-/// whole private key goes unkept.
+/// written is ([`KeySlot::write`]), and its staging file goes; one that is
+/// not a whole private key goes unkept.
 fn settle_staged(root: &Path) -> Result<(), IdentityStoreError> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -508,7 +312,9 @@ fn settle_staged(root: &Path) -> Result<(), IdentityStoreError> {
     let mut outcome = Ok(());
     for entry in entries.flatten() {
         let staged = entry.path();
-        let Some(key_name) = slot_name(&staged)
+        let Some(key_name) = staged
+            .file_name()
+            .and_then(|name| name.to_str())
             .and_then(|name| name.strip_suffix(".new"))
             .filter(|name| name.ends_with(".key"))
         else {
@@ -522,8 +328,11 @@ fn settle_staged(root: &Path) -> Result<(), IdentityStoreError> {
 
 fn settle(staged: &Path, key_path: &Path) -> Result<(), IdentityStoreError> {
     if read_slot(key_path)?.is_none() {
-        if let Some(key) = read_key(staged)?.filter(|key| whole_private_key(key)) {
-            return write_slot(key_path, key.trim_end().as_bytes());
+        let staged_key = key_slot::read_file(staged, SSH_KEY.read)?
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|key| whole_private_key(key));
+        if let Some(key) = staged_key {
+            return Ok(slot(key_path).write(key.trim_end().as_bytes())?);
         }
     }
     match fs::remove_file(staged) {
@@ -580,7 +389,7 @@ pub fn pairing_identity(
         operation: "create the SSH key directory",
         source,
     })?;
-    write_slot(&path, minted.trim_end().as_bytes())?;
+    slot(&path).write(minted.trim_end().as_bytes())?;
     Ok(minted)
 }
 
@@ -591,7 +400,7 @@ pub fn pairing_identity(
 /// as a new phone. Missing is success — there is nothing to drop on a phone
 /// that has never paired.
 pub fn forget_pairing_identity(root: &Path) -> Result<(), IdentityStoreError> {
-    remove_slot(&root.join(PAIRING_IDENTITY_FILE))
+    Ok(slot(&root.join(PAIRING_IDENTITY_FILE)).remove()?)
 }
 
 /// Whether a key of this role is stored, without reading the key material.
@@ -601,14 +410,14 @@ pub fn forget_pairing_identity(root: &Path) -> Result<(), IdentityStoreError> {
 /// up somewhere it was never meant to be.
 #[must_use]
 pub fn has_key(root: &Path, server_id: &str, role: KeyRole) -> bool {
-    slot_exists(&key_path(root, server_id, role))
+    slot(&key_path(root, server_id, role)).exists()
 }
 
 /// Deletes both keys for a server. Called when the server entry goes away, so
 /// that removing a server does not leave its key on disk.
 pub fn forget(root: &Path, server_id: &str) -> Result<(), IdentityStoreError> {
     for role in [KeyRole::Attach, KeyRole::List] {
-        remove_slot(&key_path(root, server_id, role))?;
+        slot(&key_path(root, server_id, role)).remove()?;
     }
     Ok(())
 }
@@ -760,35 +569,6 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600, "{mode:o}");
     }
 
-    /// The mode must come from the *create*, not from a `chmod` afterwards.
-    ///
-    /// A permissive umask is what makes the difference observable: a
-    /// `fs::write` creates at `0666 & !umask`, so under umask `000` the file
-    /// sits at `0666` until the `chmod` lands. This test reads the mode of the
-    /// staged file — the one the write actually goes to — while it still
-    /// exists, which is the window the old shape left open.
-    #[cfg(unix)]
-    #[test]
-    fn the_staged_key_is_private_from_the_moment_it_exists() {
-        use std::os::unix::fs::PermissionsExt;
-        let directory = tempfile::tempdir().expect("tempdir");
-        let destination = key_path(directory.path(), "server-a", KeyRole::Attach);
-        fs::create_dir_all(directory.path()).expect("create the key directory");
-
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        restrict_new_file(&mut options);
-        let staging = staging_path(&destination);
-        let file = options.open(&staging).expect("create the staged key");
-
-        let mode = file.metadata().expect("metadata").permissions().mode();
-        assert_eq!(
-            mode & 0o777,
-            0o600,
-            "the staged key was {mode:o} before a single byte was written"
-        );
-    }
-
     /// A symlink at the key path must not become a pipe for the private key to
     /// leave the app's directory. `fs::write` follows it and writes *through*
     /// it; a rename replaces the link.
@@ -829,7 +609,8 @@ mod tests {
         fs::write(&stolen, b"untouched").expect("seed the target");
         let destination = key_path(directory.path(), "server-a", KeyRole::Attach);
         fs::create_dir_all(directory.path()).expect("create the key directory");
-        std::os::unix::fs::symlink(&stolen, staging_path(&destination)).expect("plant the symlink");
+        std::os::unix::fs::symlink(&stolen, key_slot::staging_path(&destination))
+            .expect("plant the symlink");
 
         store(directory.path(), "server-a", KeyRole::Attach, KEY).expect("store");
 
