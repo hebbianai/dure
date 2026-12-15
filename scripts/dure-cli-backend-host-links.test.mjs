@@ -1,11 +1,15 @@
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   backendHostLinksSource,
   parseBackendHostLinks,
+  readBackendHostLinks,
   relinkBackendHost,
 } from "../cli/lib/backend-host-links.mjs";
+import { changeBackendHostLinks } from "../cli/lib/backend-profile-files.mjs";
 
 // The cases the app's reader (crates/dure-app/backend-client host_links.rs) is
 // held to as well.
@@ -25,10 +29,13 @@ describe("the backend Host links", () => {
     expect(hostsOf(parseBackendHostLinks(JSON.stringify(shared.accepted.catalog)))).toEqual(
       shared.accepted.links,
     );
-    for (const { name, catalog } of shared.refused) {
-      expect(() => parseBackendHostLinks(JSON.stringify(catalog)), name).toThrow(
+    for (const { name, catalog, source } of shared.refused) {
+      expect(() => parseBackendHostLinks(source ?? JSON.stringify(catalog)), name).toThrow(
         expect.objectContaining({ code: "backend_transport_reference_unavailable" }),
       );
+    }
+    for (const { name, source, links } of shared.acceptedSources) {
+      expect(hostsOf(parseBackendHostLinks(source)), name).toEqual(links);
     }
   });
 
@@ -58,14 +65,38 @@ describe("the backend Host links", () => {
       ...shared.accepted.catalog.links,
       { profileId: "remote-c", hostId: "ssh-c" },
     ]);
-    // A profile pinned again starts its link afresh.
-    const pinnedAgain = JSON.parse(
-      backendHostLinksSource(relinkBackendHost(links, "remote-b", shared.accepted.links[1][1])),
-    ).links;
-    expect(pinnedAgain.at(-1)).toEqual({
-      profileId: "remote-b",
-      hostId: shared.accepted.links[1][1],
-    });
+    // A profile pinned again for its Host keeps its link as it was: the
+    // change is the same when applied twice.
+    const pinnedAgain = relinkBackendHost(links, "remote-b", shared.accepted.links[1][1]);
+    expect(backendHostLinksSource(pinnedAgain)).toBe(backendHostLinksSource(links));
+  });
+
+  it("starts again from what is there when another CLI wrote the file meanwhile", () => {
+    const root = mkdtempSync(join(tmpdir(), "dure-host-links-"));
+    try {
+      chmodSync(root, 0o700);
+      let calls = 0;
+      // The first time, another writer links remote-x while this one reads.
+      const wrote = changeBackendHostLinks(root, (links) => {
+        calls += 1;
+        if (calls === 1) {
+          writeFileSync(
+            join(root, "backend-hosts.json"),
+            backendHostLinksSource(relinkBackendHost(new Map(), "remote-x", "ssh-x")),
+            { mode: 0o600 },
+          );
+        }
+        return relinkBackendHost(links, "remote-a", "ssh-a");
+      });
+
+      expect(wrote).toBe(true);
+      expect(hostsOf(readBackendHostLinks(root))).toEqual([
+        ["remote-x", "ssh-x"],
+        ["remote-a", "ssh-a"],
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("writes no catalog it or the app would refuse to read", () => {

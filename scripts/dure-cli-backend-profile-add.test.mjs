@@ -19,6 +19,7 @@ import { backendInstallErrorReport } from "../cli/lib/backend-install.mjs";
 import {
   addSshBackendProfile,
   backendProfileAddErrorReport,
+  formatBackendProfileAddReport,
   lookupAppSshHost,
 } from "../cli/lib/backend-profile-add.mjs";
 import {
@@ -259,6 +260,7 @@ describe("dure profiles add", () => {
     expect(report).toMatchObject({
       kind: "dure.backend_profiles.add",
       hostId: HOST.id,
+      hostLinked: true,
       replaced: false,
       profile: expected,
     });
@@ -426,6 +428,30 @@ describe("dure profiles add", () => {
     expect(
       loadBackendProfiles({ environment: { DURE_HOME: root } }).profiles.map((profile) => profile.id),
     ).toEqual(["other", "vm-1", "vm-2"]);
+  });
+
+  it("adds the profile and says so when its Host's link can't be written", async () => {
+    const root = seededHome();
+    // A later release's catalog this CLI can't read.
+    writeFileSync(
+      join(root, "backend-hosts.json"),
+      `${JSON.stringify({ schemaVersion: 2, kind: "dure.backend_hosts", links: [] })}\n`,
+      { mode: 0o600 },
+    );
+
+    const report = await addSshBackendProfile(
+      { profileId: "vm-1", hostId: HOST.id },
+      dependencies(root, remoteHost()),
+    );
+
+    expect(report).toMatchObject({ hostLinked: false, profile: { id: "vm-1" } });
+    expect(formatBackendProfileAddReport(report).split("\n")[1]).toBe(
+      `  not recorded as the backend of SSH host ${HOST.id}: it is found by its address`,
+    );
+    // Removing it finishes too, leaving the link file as it was.
+    const removed = runCli(["profiles", "remove", "vm-1", "--json"], { DURE_HOME: root });
+    expect(removed.status).toBe(0);
+    expect(JSON.parse(removed.stdout).removed).toMatchObject({ profile: true, pinnedKeys: true, hostLink: false });
   });
 
   it("takes no Host's link away when the profile itself can't be written", async () => {

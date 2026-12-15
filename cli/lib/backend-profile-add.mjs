@@ -391,7 +391,7 @@ export async function withRegisteredSshHost(
       run: dials.run,
       pin: async () => {
         const verified = await probeBackendIdentity(draft, dials);
-        const { profile, replaced } = await persistProfile(root, catalogPath, verified, {
+        const { profile, replaced, hostLinked } = await persistProfile(root, catalogPath, verified, {
           knownHosts,
           keyPath,
           alias,
@@ -403,6 +403,7 @@ export async function withRegisteredSshHost(
           apiVersion: API_VERSION,
           kind: "dure.backend_profiles.add",
           hostId,
+          hostLinked,
           replaced,
           profile: projectBackendProfile(profile),
         };
@@ -523,10 +524,19 @@ export function formatBackendProfileRepinReport(report) {
   ].join("\n");
 }
 
+/** The line a report adds when the profile was written but its Host's link
+ * was not. */
+export function hostLinkLines(report) {
+  return report.hostLinked === false
+    ? [`  not recorded as the backend of SSH host ${report.hostId}: it is found by its address`]
+    : [];
+}
+
 export function formatBackendProfileAddReport(report) {
   const { id, expected } = report.profile;
   return [
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id} for SSH host ${report.hostId}`,
+    ...hostLinkLines(report),
     `  backend: ${expected.backendId}@${expected.generation}`,
     `  capabilities: ${expected.capabilities.length}`,
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
