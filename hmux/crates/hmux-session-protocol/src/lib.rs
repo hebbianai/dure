@@ -40,6 +40,7 @@ pub mod transport;
 
 mod frame_codec;
 mod handshake;
+mod implied_capabilities;
 #[doc(hidden)]
 pub mod json_bytes;
 #[doc(hidden)]
@@ -53,6 +54,7 @@ mod wire_frame;
 pub use capability_limits::{MAX_ACCEPTED_CAPABILITIES_V1, MAX_ADVERTISED_CAPABILITIES_V1};
 pub use frame_codec::{DecodedFrame, FrameCodec, FrameCodecError};
 pub use handshake::{AttachMode, AuthorizationPosture, Hello, HelloAck, LifecycleState};
+pub use implied_capabilities::{IMPLIED_CAPABILITIES_V1, lists_capability};
 pub use session_identity::{
     FenceField, FenceMismatch, ProcessProof, ProtocolVersion, ReconnectCursor, RuntimeContext,
     SessionFence, VersionRange,

@@ -1012,9 +1012,7 @@ impl HmuxManager {
         descriptor: &SessionDescriptor,
         conversation_id: &str,
     ) -> Result<(), String> {
-        if !descriptor.capabilities.iter().any(|capability| {
-            capability == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY
-        }) {
+        if !descriptor.lists_capability(PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY) {
             // Existing live Hosts are never restarted just to gain an additive
             // projection capability. The exact inspected identity remains
             // usable in the current WebView compatibility path.

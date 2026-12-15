@@ -4448,7 +4448,7 @@ fn connection_class(
         MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
     ];
     if requested_capabilities.iter().any(|requested| {
-        state.common.capabilities.contains(requested)
+        state.common.lists_capability(requested)
             && PRIORITY_CAPABILITIES.contains(&requested.as_str())
     }) {
         ConnectionClass::Priority
@@ -4578,105 +4578,65 @@ fn serve_client(
     // Granting it on client request alone means a capability the Host chose to
     // withhold cannot actually be withheld -- the gate a relay posture needs.
     let shared = hello.requested_mode == AttachMode::Observer
-        && state
-            .common
-            .capabilities
-            .iter()
-            .any(|value| value == SHARED_TERMINAL_INPUT_CAPABILITY)
+        && state.common.lists_capability(SHARED_TERMINAL_INPUT_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
             .any(|value| value == SHARED_TERMINAL_INPUT_CAPABILITY);
     let managed_provider_stop = hello.requested_mode == AttachMode::Observer
         && state.common.session_class == SessionClass::Managed
-        && state
-            .common
-            .capabilities
-            .iter()
-            .any(|value| value == MANAGED_PROVIDER_STOP_CAPABILITY)
+        && state.common.lists_capability(MANAGED_PROVIDER_STOP_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
             .any(|value| value == MANAGED_PROVIDER_STOP_CAPABILITY);
     let managed_provider_quiescent_stop = managed_provider_stop
-        && state
-            .common
-            .capabilities
-            .iter()
-            .any(|value| value == MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY)
+        && state.common.lists_capability(MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
             .any(|value| value == MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY);
     let managed_provider_conversation_fenced_stop = managed_provider_stop
-        && state.common.capabilities.iter().any(|value| {
-            value == MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY
-        })
+        && state.common.lists_capability(MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY)
         && hello.requested_capabilities.iter().any(|value| {
             value == MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY
         });
     let agent_state_report = hello.requested_mode == AttachMode::Observer
-        && state
-            .common
-            .capabilities
-            .iter()
-            .any(|value| value == AGENT_STATE_REPORT_CAPABILITY)
+        && state.common.lists_capability(AGENT_STATE_REPORT_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
             .any(|value| value == AGENT_STATE_REPORT_CAPABILITY);
     let agent_state_report_observation_fence = agent_state_report
-        && state
-            .common
-            .capabilities
-            .iter()
-            .any(|value| value == AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY)
+        && state.common.lists_capability(AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
             .any(|value| value == AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY);
     let agent_state_report_completion_id = agent_state_report
-        && state
-            .common
-            .capabilities
-            .iter()
-            .any(|value| value == AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY)
+        && state.common.lists_capability(AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
             .any(|value| value == AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY);
     let agent_state_report_causality = agent_state_report
-        && state.common.capabilities.iter().any(|value| {
-            value == hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY
-        })
+        && state.common.lists_capability(hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY)
         && hello.requested_capabilities.iter().any(|value| {
             value == hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY
         });
     let provider_conversation_identity_only_report = agent_state_report
-        && state
-            .common
-            .capabilities
-            .iter()
-            .any(|value| value == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY)
+        && state.common.lists_capability(PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
             .any(|value| value == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY);
     let provider_conversation_continuation = agent_state_report
-        && state
-            .common
-            .capabilities
-            .iter()
-            .any(|value| value == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)
+        && state.common.lists_capability(PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
             .any(|value| value == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
-    let managed_authorization_grant_requested = state
-        .common
-        .capabilities
-        .iter()
-        .any(|value| value == MANAGED_AUTHORIZATION_GRANT_CAPABILITY)
+    let managed_authorization_grant_requested = state.common.lists_capability(MANAGED_AUTHORIZATION_GRANT_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
@@ -4686,11 +4646,7 @@ fn serve_client(
         && managed_authorization_grant_requested;
     let unpresented_creation_abandon_requested = hello.requested_mode == AttachMode::Controller
         && state.common.session_class == SessionClass::Standalone
-        && state
-            .common
-            .capabilities
-            .iter()
-            .any(|value| value == UNPRESENTED_CREATION_ABANDON_CAPABILITY)
+        && state.common.lists_capability(UNPRESENTED_CREATION_ABANDON_CAPABILITY)
         && hello
             .requested_capabilities
             .iter()
@@ -4800,7 +4756,7 @@ fn serve_client(
         .requested_capabilities
         .iter()
         .filter(|requested| {
-            state.common.capabilities.contains(requested)
+            state.common.lists_capability(requested)
                 && (requested.as_str() != MANAGED_AUTHORIZATION_GRANT_CAPABILITY
                     || managed_authorization_grant)
                 && (requested.as_str() != MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY
@@ -6226,6 +6182,22 @@ mod tests {
         OutputDelta, WireFrame,
     };
     use subscriber_delivery::{FrameQueue, OutboundRecord};
+
+    /// Readers before #2037 know no implied capabilities, so a Host keeps
+    /// listing each one beside its parent until those readers are gone.
+    #[test]
+    fn every_unix_host_still_lists_what_its_parents_imply() {
+        for session_class in [SessionClass::Standalone, SessionClass::Managed] {
+            let listed = host_capabilities(session_class);
+            let names = |name: &str| listed.iter().any(|capability| capability == name);
+            for (parent, implied) in hmux_host::local_protocol::IMPLIED_CAPABILITIES_V1 {
+                assert!(names(parent), "a {session_class:?} Host lists {parent}");
+                for name in *implied {
+                    assert!(names(name), "a {session_class:?} Host lists {name}");
+                }
+            }
+        }
+    }
 
     /// The check `publish_starting` makes when a Host creates a session, made
     /// here without starting one: a session lists only what the oldest reader

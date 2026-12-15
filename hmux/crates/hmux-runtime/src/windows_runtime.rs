@@ -2636,7 +2636,7 @@ fn serve_client(
         .requested_capabilities
         .iter()
         .filter(|requested| {
-            state.common.capabilities.contains(requested)
+            state.common.lists_capability(requested)
                 && terminal_capability_permitted_for_agent_prompt(
                     managed_agent_prompt_selection,
                     requested,

@@ -314,11 +314,7 @@ impl ManagedAgentStateReporter {
         session: &SessionDescriptor,
         conversation_id: &str,
     ) -> Result<AgentStateReportOutcome, ClientError> {
-        if !session
-            .capabilities
-            .iter()
-            .any(|capability| capability == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY)
-        {
+        if !session.lists_capability(PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY) {
             return Err(ClientError::MissingCapability {
                 capability: PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
             });
@@ -464,12 +460,11 @@ impl LocalSession {
         }
         // Refuse before connecting when discovery already proves the Host
         // predates the capability. The authoritative check below still runs
-        // because discovery can be stale.
+        // because discovery can be stale. What agent_state_report_v1 implies
+        // (IMPLIED_CAPABILITIES_V1) needs no check of its own here.
         if !self
             .descriptor()
-            .capabilities
-            .iter()
-            .any(|capability| capability == AGENT_STATE_REPORT_CAPABILITY)
+            .lists_capability(AGENT_STATE_REPORT_CAPABILITY)
         {
             return Err(ClientError::MissingCapability {
                 capability: AGENT_STATE_REPORT_CAPABILITY,
@@ -478,20 +473,13 @@ impl LocalSession {
         if report.conversation_identity.is_some()
             && !self
                 .descriptor()
-                .capabilities
-                .iter()
-                .any(|capability| capability == PROVIDER_CONVERSATION_IDENTITY_CAPABILITY)
+                .lists_capability(PROVIDER_CONVERSATION_IDENTITY_CAPABILITY)
         {
             return Err(ClientError::MissingCapability {
                 capability: PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
             });
         }
-        report = report.for_host(|wanted| {
-            self.descriptor()
-                .capabilities
-                .iter()
-                .any(|capability| capability == wanted)
-        });
+        report = report.for_host(|wanted| self.descriptor().lists_capability(wanted));
         let identified_completion = report.turn_completion_id.is_some();
         let causal = report.causality.is_some();
         let continuation = report
@@ -501,70 +489,17 @@ impl LocalSession {
         if continuation
             && !self
                 .descriptor()
-                .capabilities
-                .iter()
-                .any(|capability| capability == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)
+                .lists_capability(PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)
         {
             return Err(ClientError::MissingCapability {
                 capability: PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
-            });
-        }
-        if causal
-            && !self
-                .descriptor()
-                .capabilities
-                .iter()
-                .any(|capability| capability == AGENT_STATE_REPORT_CAUSALITY_CAPABILITY)
-        {
-            return Err(ClientError::MissingCapability {
-                capability: AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
-            });
-        }
-        if identified_completion
-            && !self
-                .descriptor()
-                .capabilities
-                .iter()
-                .any(|capability| capability == AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY)
-        {
-            return Err(ClientError::MissingCapability {
-                capability: AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
-            });
-        }
-        if report.identity_only
-            && !self.descriptor().capabilities.iter().any(|capability| {
-                capability == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY
-            })
-        {
-            return Err(ClientError::MissingCapability {
-                capability: PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
             });
         }
         let fenced_identity = report
             .conversation_identity
             .as_ref()
             .is_some_and(|identity| identity.expected_fence.is_some());
-        if fenced_identity
-            && !self.descriptor().capabilities.iter().any(|capability| {
-                capability == FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY
-            })
-        {
-            return Err(ClientError::MissingCapability {
-                capability: FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY,
-            });
-        }
         let fenced_observation = report.expected_observation.is_some();
-        if fenced_observation
-            && !self
-                .descriptor()
-                .capabilities
-                .iter()
-                .any(|capability| capability == AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY)
-        {
-            return Err(ClientError::MissingCapability {
-                capability: AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
-            });
-        }
         let mut optional_capabilities = if fenced_observation {
             vec![
                 AGENT_STATE_REPORT_CAPABILITY,
@@ -954,114 +889,67 @@ mod tests {
         assert_eq!(plain.clone().without_background_work(), plain);
     }
 
+    /// Every public Host that lists agent_state_report_v1 lists what it
+    /// implies, so discovery alone never refuses those fields: the report
+    /// goes on to the Host, whose hello_ack decides.
     #[test]
-    fn old_hosts_refuse_observation_fences_before_any_connection() {
-        let session = session_with_capabilities(vec![AGENT_STATE_REPORT_CAPABILITY.to_string()]);
-
-        let result = session.report_agent_state(
+    fn a_host_listing_agent_state_reports_is_asked_for_every_field_they_imply() {
+        let session = session_with_capabilities(vec![
+            AGENT_STATE_REPORT_CAPABILITY.to_string(),
+            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY.to_string(),
+        ]);
+        let plain = AgentStateReport {
+            approval_request: None,
+            question_request: None,
+            progress: None,
+            identity_only: false,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: None,
+            expected_observation: None,
+            background_work: false,
+            scheduled_only: false,
+            startup_gate: None,
+            turn_failure: None,
+            resolved_startup_gate: None,
+        };
+        let reports = [
             AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: false,
-                activity: AgentRuntimeActivity::Waiting,
-                attention: AgentRuntimeAttention::Error,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
                 expected_observation: Some(AgentStateReportObservationFence {
                     terminal_epoch: "terminal".into(),
                     runtime_revision: 1,
                     output_sequence: 0,
                 }),
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
+                ..plain.clone()
             },
-            None,
-        );
-
-        assert!(matches!(
-            result,
-            Err(ClientError::MissingCapability {
-                capability: AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
-            })
-        ));
-    }
-
-    #[test]
-    fn old_hosts_refuse_completion_id_before_any_connection() {
-        let session = session_with_capabilities(vec![AGENT_STATE_REPORT_CAPABILITY.to_string()]);
-
-        let result = session.report_agent_state(
             AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: false,
-                activity: AgentRuntimeActivity::Waiting,
-                attention: AgentRuntimeAttention::None,
                 turn_completed: true,
                 turn_completion_id: Some("turn-0199aaaa-bbbb-7ac2".into()),
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
+                ..plain.clone()
             },
-            None,
-        );
-
-        assert!(matches!(
-            result,
-            Err(ClientError::MissingCapability {
-                capability: AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
-            })
-        ));
-    }
-
-    #[test]
-    fn old_hosts_refuse_causal_reports_before_any_connection() {
-        let session = session_with_capabilities(vec![AGENT_STATE_REPORT_CAPABILITY.to_string()]);
-        let result = session.report_agent_state(
             AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: false,
                 activity: AgentRuntimeActivity::Working,
-                attention: AgentRuntimeAttention::None,
-                turn_completed: false,
-                turn_completion_id: None,
                 causality: Some(hmux_session_protocol::AgentStateReportCausality {
                     sequence: 1,
                     work_id: Some("current-work".into()),
                 }),
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
+                ..plain
             },
-            None,
-        );
-        assert!(matches!(
-            result,
-            Err(ClientError::MissingCapability {
-                capability: AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
-            })
-        ));
+            AgentStateReport::identity_only(ProviderConversationIdentity {
+                provider_id: "codex".into(),
+                conversation_id: "conversation-1".into(),
+                previous_conversation_id: None,
+                expected_fence: Some(session.descriptor().fence().unwrap()),
+            }),
+        ];
+        for report in reports {
+            let error = session.report_agent_state(report, None).unwrap_err();
+            assert_eq!(error.code(), "hmux_endpoint_unavailable", "{error}");
+        }
     }
 
     #[test]
@@ -1413,31 +1301,6 @@ mod tests {
     }
 
     #[test]
-    fn old_hosts_refuse_identity_only_reports_before_any_connection() {
-        let session = session_with_capabilities(vec![
-            AGENT_STATE_REPORT_CAPABILITY.to_string(),
-            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY.to_string(),
-        ]);
-
-        let result = session.report_agent_state(
-            AgentStateReport::identity_only(ProviderConversationIdentity {
-                provider_id: "codex".into(),
-                conversation_id: "conversation-1".into(),
-                previous_conversation_id: None,
-                expected_fence: None,
-            }),
-            None,
-        );
-
-        assert!(matches!(
-            result,
-            Err(ClientError::MissingCapability {
-                capability: PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
-            })
-        ));
-    }
-
-    #[test]
     fn a_descriptor_fences_only_its_exact_generation() {
         let descriptor = session_with_capabilities(Vec::new()).descriptor().clone();
         let fence = descriptor.fence().unwrap();
@@ -1456,13 +1319,12 @@ mod tests {
 
     #[cfg(feature = "local-runtime")]
     #[test]
-    fn establishing_identity_on_an_old_host_refuses_before_any_broker_runs() {
-        let descriptor = session_with_capabilities(vec![
-            AGENT_STATE_REPORT_CAPABILITY.to_string(),
-            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY.to_string(),
-        ])
-        .descriptor()
-        .clone();
+    fn establishing_identity_on_a_host_without_agent_state_reports_refuses_before_any_broker_runs()
+    {
+        let descriptor =
+            session_with_capabilities(vec![PROVIDER_CONVERSATION_IDENTITY_CAPABILITY.to_string()])
+                .descriptor()
+                .clone();
         // This runtime would fail any broker run; the refusal comes first.
         let reporter = ManagedAgentStateReporter::new("/usr/bin/false", "/");
 
