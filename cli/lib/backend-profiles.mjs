@@ -84,6 +84,7 @@ const MESSAGES = Object.freeze({
   backend_profiles_add_host_key_changed:
     "the keys Dure trusts for that SSH host changed while the profile was being added, " +
     "and nothing was written",
+  backend_profiles_add_host_invalid: "that is not an SSH host ID the Dure app makes",
   backend_profiles_add_host_key_unknown: "no key is trusted for that SSH host",
   backend_profiles_add_key_unavailable:
     "that SSH host's key file is missing or is not an owner-only regular file",

@@ -19,11 +19,25 @@ fn stages_of(
     command: &CommandSpec,
 ) -> (
     Vec<BackendUpdateStage>,
-    Result<BackendUpdated, BackendUpdateError>,
+    Result<Option<String>, BackendUpdateError>,
+) {
+    stages_of_action(BackendAction::Update, command)
+}
+
+fn stages_of_action(
+    action: BackendAction,
+    command: &CommandSpec,
+) -> (
+    Vec<BackendUpdateStage>,
+    Result<Option<String>, BackendUpdateError>,
 ) {
     let mut stages = Vec::new();
-    let result = update_backend(command, Duration::from_secs(10), |stage| stages.push(stage));
+    let result = run_command(action, command, |stage| stages.push(stage));
     (stages, result)
+}
+
+fn finished(action: BackendAction, command: &CommandSpec) -> Result<(), BackendUpdateError> {
+    run_command(action, command, |_| {}).map(drop)
 }
 
 /// As `dure backend update --json` printed them updating a real host, with
@@ -69,11 +83,39 @@ fn an_update_reports_each_stage_then_the_release_now_running() {
             },
         ]
     );
+    assert_eq!(result.unwrap().as_deref(), Some("0.2.121"));
+}
+
+#[test]
+fn a_setup_reports_each_stage_then_the_release_it_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = r#"{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install","hostId":"ssh-vm","release":{"version":"0.2.131","package":"Dure_0.2.131_amd64.deb","sha256":"00"},"previousRelease":null,"cli":{"buildId":"b"},"readiness":{},"replaced":false,"profile":{}}"#;
+    let (stages, result) =
+        stages_of_action(BackendAction::Setup, &fake_cli(dir.path(), PROGRESS, report, 0));
+    assert_eq!(stages.len(), 4);
+    assert_eq!(result.unwrap().as_deref(), Some("0.2.131"));
+
+    // An update's report is no answer to a set-up, nor the other way round.
+    let updated = report.replace("dure.backend.install\"", "dure.backend.update\"");
+    let (_, result) =
+        stages_of_action(BackendAction::Setup, &fake_cli(dir.path(), "", &updated, 0));
+    assert_eq!(result.unwrap_err().code, "backend_update_failed");
+    let (_, result) = stages_of(&fake_cli(dir.path(), "", report, 0));
+    assert_eq!(result.unwrap_err().code, "backend_update_failed");
+}
+
+#[test]
+fn a_setup_refused_by_the_profile_step_keeps_that_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.error","error":{"code":"backend_profiles_add_host_key_unknown","message":"no key is trusted for that SSH host"}}"#;
+    let (_, result) =
+        stages_of_action(BackendAction::Setup, &fake_cli(dir.path(), "", refused, 2));
     assert_eq!(
-        result.unwrap(),
-        BackendUpdated {
-            version: "0.2.121".into(),
-        }
+        result.unwrap_err(),
+        refusal(
+            "backend_profiles_add_host_key_unknown",
+            "no key is trusted for that SSH host"
+        )
     );
 }
 
@@ -127,53 +169,82 @@ fn one_update_of_a_backend_at_a_time() {
     drop(other);
 }
 
+fn command_of(
+    action: BackendAction,
+    profile_id: &str,
+    host_id: Option<&str>,
+) -> Result<CommandSpec, BackendUpdateError> {
+    backend_command(
+        action,
+        Path::new("/bin/dure"),
+        "beta",
+        Path::new("/app/.dure"),
+        profile_id,
+        host_id,
+    )
+}
+
 #[test]
 fn the_profile_id_is_one_token() {
     for id in ["", "-x", "vm 1", "vm;1", &"v".repeat(129)] {
         assert_eq!(
-            backend_command(
-                BackendAction::Update,
-                Path::new("/bin/dure"),
-                "stable",
-                Path::new("/app/.dure"),
-                id
-            )
-            .err()
-            .unwrap()
-            .code,
+            command_of(BackendAction::Update, id, None)
+                .err()
+                .unwrap()
+                .code,
             "backend_update_profile_invalid",
             "{id}"
         );
     }
-    for (action, subcommand) in [
-        (BackendAction::Update, "update"),
-        (BackendAction::Repin, "repin"),
+    for (action, command) in [
+        (BackendAction::Update, ["backend", "update"]),
+        (BackendAction::Repin, ["backend", "repin"]),
+        (BackendAction::Remove, ["profiles", "remove"]),
     ] {
-        let command = backend_command(
-            action,
-            Path::new("/bin/dure"),
-            "beta",
-            Path::new("/app/.dure"),
-            "vm-1",
-        )
-        .unwrap();
         assert_eq!(
-            command.arguments(),
-            ["backend", subcommand, "vm-1", "--json"]
+            command_of(action, "vm-1", None).unwrap().arguments(),
+            [command[0], command[1], "vm-1", "--json"]
         );
     }
 }
 
 #[test]
+fn only_a_setup_names_its_host_and_it_must_be_a_host_id_the_app_makes() {
+    assert_eq!(
+        command_of(BackendAction::Setup, "vm-1", Some("ssh-V1StGXR8_Z5jdHi6B-myT"))
+            .unwrap()
+            .arguments(),
+        [
+            "backend",
+            "install",
+            "vm-1",
+            "--host",
+            "ssh-V1StGXR8_Z5jdHi6B-myT",
+            "--json"
+        ]
+    );
+    for host in [None, Some(""), Some("--json"), Some("ssh vm"), Some("ssh.vm")] {
+        assert_eq!(
+            command_of(BackendAction::Setup, "vm-1", host)
+                .err()
+                .unwrap()
+                .code,
+            "backend_update_host_invalid",
+            "{host:?}"
+        );
+    }
+    assert_eq!(
+        command_of(BackendAction::Update, "vm-1", Some("ssh-vm"))
+            .err()
+            .unwrap()
+            .code,
+        "backend_update_host_invalid"
+    );
+}
+
+#[test]
 fn the_cli_reads_the_catalog_the_app_shows() {
-    let command = backend_command(
-        BackendAction::Repin,
-        Path::new("/bin/dure"),
-        "beta",
-        Path::new("/app/.dure"),
-        "vm-1",
-    )
-    .unwrap();
+    let command = command_of(BackendAction::Repin, "vm-1", None).unwrap();
 
     assert_eq!(
         crate::dure_cli_install::tests::app_catalog_environment(&command),
@@ -214,7 +285,10 @@ fn a_stage_line_split_across_reads_is_passed_on_once_whole() {
 fn a_repin_answers_once_the_profile_pins_the_backend_running_there() {
     let dir = tempfile::tempdir().unwrap();
     let report = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.repin","destination":"dure@vm:22","previousGeneration":"local-v1-a","profile":{}}"#;
-    assert_eq!(repin_backend(&fake_cli(dir.path(), "", report, 0)), Ok(()));
+    assert_eq!(
+        finished(BackendAction::Repin, &fake_cli(dir.path(), "", report, 0)),
+        Ok(())
+    );
 }
 
 #[test]
@@ -222,7 +296,7 @@ fn a_repin_refusal_keeps_the_cli_code_and_a_mismatched_answer_is_a_failure() {
     let dir = tempfile::tempdir().unwrap();
     let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_repin_other_backend","message":"that host now runs another backend"}}"#;
     assert_eq!(
-        repin_backend(&fake_cli(dir.path(), "", refused, 2)),
+        finished(BackendAction::Repin, &fake_cli(dir.path(), "", refused, 2)),
         Err(refusal(
             "backend_profiles_repin_other_backend",
             "that host now runs another backend"
@@ -235,11 +309,36 @@ fn a_repin_refusal_keeps_the_cli_code_and_a_mismatched_answer_is_a_failure() {
         ("Usage: dure backend repin <ID> [--json]", 1),
     ] {
         assert_eq!(
-            repin_backend(&fake_cli(dir.path(), "", stdout, code))
+            finished(BackendAction::Repin, &fake_cli(dir.path(), "", stdout, code))
                 .unwrap_err()
                 .code,
             "backend_update_failed",
             "{stdout}"
         );
     }
+}
+
+#[test]
+fn a_removal_answers_once_the_profile_is_out_and_keeps_a_refusal_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let removed = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.remove","profileId":"vm-1","removed":{"profile":true,"references":true,"route":false,"hostLink":true,"pinnedKeys":true}}"#;
+    assert_eq!(
+        finished(BackendAction::Remove, &fake_cli(dir.path(), "", removed, 0)),
+        Ok(())
+    );
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_selection_not_found","message":"selected backend profile does not exist"}}"#;
+    assert_eq!(
+        finished(BackendAction::Remove, &fake_cli(dir.path(), "", refused, 2))
+            .unwrap_err()
+            .code,
+        "backend_profiles_selection_not_found"
+    );
+    // A re-pin's report is no answer to a removal.
+    let repinned = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.repin","profile":{}}"#;
+    assert_eq!(
+        finished(BackendAction::Remove, &fake_cli(dir.path(), "", repinned, 0))
+            .unwrap_err()
+            .code,
+        "backend_update_failed"
+    );
 }

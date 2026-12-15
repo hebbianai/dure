@@ -12,6 +12,13 @@ import {
   resolveBackendProfilesPath,
 } from "./backend-profiles.mjs";
 import {
+  BACKEND_HOST_LINKS_FILE,
+  MAX_BACKEND_HOST_LINKS_BYTES,
+  backendHostLinksSource,
+  parseBackendHostLinks,
+  relinkBackendHost,
+} from "./backend-host-links.mjs";
+import {
   BACKEND_SSH_REFERENCES_FILE,
   BACKEND_SSH_REFERENCES_KIND,
   BACKEND_SSH_REFERENCES_SCHEMA_VERSION,
@@ -30,7 +37,8 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 // The files an SSH backend profile is kept in, beside the profile catalog:
 // its entry in backend-profiles.json, its references in
 // backend-ssh-references.json, the alias it follows in
-// backend-ssh-routes.json, and the host keys it pins in
+// backend-ssh-routes.json, the app SSH Host it is the backend of in
+// backend-hosts.json, and the host keys it pins in
 // backend-ssh/<ID>.known_hosts. `dure profiles add` writes them and
 // `dure profiles remove` takes them out. Each file is read as an owner-only
 // file and replaced by a rename only while it still holds what was read. The
@@ -113,6 +121,18 @@ function writeSshRoute(root, profileId, alias) {
   return true;
 }
 
+/** Record that profile `profileId` is the backend of app SSH Host `hostId`,
+ * or of none when that is undefined. Answers whether that changed. */
+function writeHostLink(root, profileId, hostId) {
+  const path = join(root, BACKEND_HOST_LINKS_FILE);
+  const source = readOwnerFile(path, MAX_BACKEND_HOST_LINKS_BYTES);
+  const links = source === null ? new Map() : parseBackendHostLinks(source);
+  const next = backendHostLinksSource(relinkBackendHost(links, profileId, hostId));
+  if (next === backendHostLinksSource(links)) return false;
+  replaceOwnerStateFile(path, next, source);
+  return true;
+}
+
 export function writeProfile(catalogPath, profile) {
   const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) fail("backend_profiles_config_missing");
@@ -133,9 +153,15 @@ export function writeProfile(catalogPath, profile) {
   return { profile: written, replaced: existing !== undefined };
 }
 
-/** Trust material and the route land before the profile, so a reader never
- * finds a profile whose references are missing. */
-export function persistProfile(root, catalogPath, profile, { knownHosts, keyPath, alias }) {
+/** Trust material, the route and the Host link land before the profile, so a
+ * reader never finds a profile whose references are missing. `hostId` is the
+ * app SSH Host the profile was pinned for. */
+export function persistProfile(
+  root,
+  catalogPath,
+  profile,
+  { knownHosts, keyPath, alias, hostId },
+) {
   mkdirSync(join(root, SSH_MATERIAL_DIRECTORY), { recursive: true, mode: 0o700 });
   const knownHostsPath = pinnedKnownHostsPath(root, profile.id);
   replaceOwnerStateFile(
@@ -153,6 +179,7 @@ export function persistProfile(root, catalogPath, profile, { knownHosts, keyPath
     return true;
   });
   writeSshRoute(root, profile.id, alias);
+  writeHostLink(root, profile.id, hostId);
   return writeProfile(catalogPath, profile);
 }
 
@@ -194,7 +221,7 @@ function removePinnedKnownHosts(root, profileId) {
 /**
  * Take the SSH profile `profileId` out of this computer's backend profiles,
  * with everything kept for it beside them: its references, the alias it
- * follows and the host keys it pinned. The profile goes first, so a reader
+ * follows, its link to an app SSH Host and the host keys it pinned. The profile goes first, so a reader
  * never finds a profile whose references are missing, and running it again
  * finishes a removal cut short. Only Dure's own copy of the keys is deleted:
  * a key file or known_hosts a reference names elsewhere stays where it is.
@@ -212,6 +239,7 @@ export function removeSshProfile(profileId, { environment = process.env } = {}) 
         .includes(true),
     ),
     route: writeSshRoute(root, profileId, undefined),
+    hostLink: writeHostLink(root, profileId, undefined),
     pinnedKeys: removePinnedKnownHosts(root, profileId),
   };
   if (!Object.values(removed).includes(true)) fail("backend_profiles_selection_not_found");

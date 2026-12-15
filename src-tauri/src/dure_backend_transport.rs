@@ -490,15 +490,21 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
         })
 }
 
-/// Saved connection names, and what each profile's backend lacks of what this
-/// app asks for; credentials and socket paths stay native.
+/// Saved connection names, the app SSH Host each one is the backend of, and
+/// what each profile's backend lacks of what this app asks for; credentials
+/// and socket paths stay native.
 #[tauri::command]
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     let root = app_root()?;
     let catalog = read_catalog(&root)?;
+    let links = host_links::host_links(&root)?;
     Ok(json!({
         "schemaVersion": 1,
-        "profiles": catalog.profiles.iter().map(ProfileSummary::of).collect::<Vec<_>>(),
+        "profiles": catalog
+            .profiles
+            .iter()
+            .map(|profile| ProfileSummary::of(profile, &links))
+            .collect::<Vec<_>>(),
     }))
 }
 
@@ -508,12 +514,15 @@ struct ProfileSummary<'a> {
     id: &'a str,
     default: bool,
     kind: &'static str,
+    /// The app SSH Host the profile was pinned for (`backend-hosts.json`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_id: Option<&'a str>,
     #[serde(flatten)]
     fit: profile_fit::ProfileFit,
 }
 
 impl<'a> ProfileSummary<'a> {
-    fn of(profile: &'a BackendProfile) -> Self {
+    fn of(profile: &'a BackendProfile, links: &'a [(String, String)]) -> Self {
         Self {
             id: &profile.id,
             default: profile.default,
@@ -521,6 +530,10 @@ impl<'a> ProfileSummary<'a> {
                 ProfileTransport::Local { .. } => "local",
                 ProfileTransport::Ssh { .. } => "ssh",
             },
+            host_id: links
+                .iter()
+                .find(|(linked, _)| *linked == profile.id)
+                .map(|(_, host)| host.as_str()),
             fit: profile_fit::profile_fit(&profile.expected),
         }
     }
@@ -714,7 +727,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 4681,
         });
-        let summary = serde_json::to_value(ProfileSummary::of(&selected.profile)).unwrap();
+        let summary = serde_json::to_value(ProfileSummary::of(&selected.profile, &[])).unwrap();
         assert_eq!(summary["id"], "remote-build");
         assert_eq!(summary["default"], true);
         assert_eq!(summary["kind"], "ssh");
@@ -723,6 +736,24 @@ mod tests {
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
         assert_eq!(summary.as_object().unwrap().len(), 5);
+    }
+
+    /// A profile pinned for an app SSH Host names that Host (#1949); one
+    /// linked to no Host names none.
+    #[test]
+    fn a_profile_summary_names_the_host_it_was_pinned_for() {
+        let selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let links = [
+            ("remote-other".to_string(), "ssh-other".to_string()),
+            ("remote-build".to_string(), "ssh-build".to_string()),
+        ];
+        let summary = serde_json::to_value(ProfileSummary::of(&selected.profile, &links)).unwrap();
+        assert_eq!(summary["hostId"], "ssh-build");
+        let unlinked = serde_json::to_value(ProfileSummary::of(&selected.profile, &links[..1])).unwrap();
+        assert!(unlinked.get("hostId").is_none());
     }
 
     /// `backend.ping` needs nothing beyond the connection itself, so a profile
