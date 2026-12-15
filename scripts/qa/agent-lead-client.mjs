@@ -240,7 +240,12 @@ for (const theme of ["light", "dark"]) {
   if (stage === "before") {
     for (const id of agentIds) assert.ok(listed.includes(id), `before: ${id} is its own top-level row`);
   } else {
-    for (const id of agentIds) assert.ok(!listed.includes(id), `${id} sits under the lead, not beside it`);
+    for (const id of agentIds) {
+      assert.ok(!listed.includes(id), `${id} sits under the lead, not beside it`);
+      for (const row of work.rows.filter((entry) => entry.key === id && entry.section !== work.needsYouHeading)) {
+        assert.ok(row.level >= 1, `${id} stands a level in, under the lead`);
+      }
+    }
     assert.deepEqual([...work.detail.managed].sort(), [...agentIds].sort(), "the lead's detail lists its workers");
   }
   results[`work-${theme}`] = work;

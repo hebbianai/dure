@@ -79,6 +79,16 @@ export interface WorkListFold {
 	/** The level its summary and its rows stand at. */
 	readonly level: number;
 	readonly rows: readonly WorkListRow[];
+	/** On a manager's fold beyond WORK_LIST_MAX_LEVEL, which stands at its
+	 * manager's own level: whose agents it folds, and the manager its rows
+	 * stand under, so its summary names the managers from there down, as a
+	 * capped row's path does. */
+	readonly anchor?: WorkListFoldAnchor;
+}
+
+export interface WorkListFoldAnchor {
+	readonly manager: string;
+	readonly under: string;
 }
 
 /** The fold of today's results, below every group. */
@@ -226,12 +236,17 @@ interface WorkListTreeFacts {
 	readonly restingSince: ReadonlyMap<string, number>;
 }
 
-/** Sibling trees as a branch at `level`, keyed under `branchKey`: the trees
- * `foldOf` leaves open, then its Idle and Ended folds. */
+/** Where a branch stands: the key its folds are kept under, their level, and
+ * beyond WORK_LIST_MAX_LEVEL their anchor. */
+type WorkBranchPlace = Pick<WorkListFold, "level" | "anchor"> & {
+	readonly key: string;
+};
+
+/** Sibling trees as a branch at `place`: the trees `foldOf` leaves open,
+ * then its Idle and Ended folds. */
 type WorkBranchOf = (
 	keys: readonly string[],
-	branchKey: string,
-	level: number,
+	place: WorkBranchPlace,
 	foldOf: WorkTreeFoldOf,
 ) => WorkListBranch;
 
@@ -247,7 +262,7 @@ function workListTrees(
 	// The latest rest in each tree, which orders an Idle fold.
 	const latestRest = new Map<string, number>();
 	const rowOf = (key: string) => rows.get(key) as WorkListRow;
-	const branch: WorkBranchOf = (keys, branchKey, level, foldOf) => {
+	const branch: WorkBranchOf = (keys, place, foldOf) => {
 		const open: string[] = [];
 		const folded: Record<TreeFold, string[]> = { idle: [], ended: [] };
 		for (const key of keys) {
@@ -265,10 +280,11 @@ function workListTrees(
 		return {
 			rows: open.map(rowOf),
 			folds: TREE_FOLDS.map((kind) => ({
-				key: workFoldKey(kind, branchKey),
+				key: workFoldKey(kind, place.key),
 				kind,
-				level,
+				level: place.level,
 				rows: folded[kind].map(rowOf),
+				...(place.anchor ? { anchor: place.anchor } : {}),
 			})),
 		};
 	};
@@ -286,13 +302,18 @@ function workListTrees(
 			}
 		}
 		if (latest !== undefined) latestRest.set(key, latest);
+		// Beyond the last indented level, what it manages stands at its own
+		// level, under the manager it stands under.
+		const anchor =
+			depth + 1 > WORK_LIST_MAX_LEVEL && under !== undefined
+				? { manager: key, under }
+				: undefined;
 		const managed =
 			children.length === 0
 				? undefined
 				: branch(
 						children,
-						workManagedKey(key),
-						levelOf(depth + 1),
+						{ key: workManagedKey(key), level: levelOf(depth + 1), anchor },
 						managedFoldOf,
 					);
 		rows.set(key, {
@@ -360,7 +381,7 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		keys: readonly string[],
 	): WorkListGroup => ({
 		...identity,
-		...branch(keys, identity.key, 0, foldOf),
+		...branch(keys, { key: identity.key, level: 0 }, foldOf),
 	});
 
 	const groups: WorkListGroup[] = [];
@@ -512,6 +533,17 @@ export function workBranchLines(
 		}
 	}
 	return lines;
+}
+
+/** How many rows a fold shows while it is open, which its label counts: its
+ * trees, each with what an open manager among them shows in turn. */
+export function workFoldRowCount(
+	fold: WorkListFold,
+	managers: WorkListOpen["managers"],
+): number {
+	return workBranchLines({ rows: fold.rows, folds: [] }, managers).filter(
+		(line) => line.kind === "row",
+	).length;
 }
 
 /** Every row the list draws, in reading order, a row shown twice (under

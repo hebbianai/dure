@@ -114,10 +114,17 @@ function levelOf(key: string, scope: ParentNode = document): number {
 	).find((candidate) => candidate.dataset.agentRowKey === key);
 	if (!row) throw new Error(`no row ${key}`);
 	const level = workListLevel(row);
-	// The indent the level stands for.
-	expect(row.closest("li")?.style.paddingLeft ?? "").toBe(
-		level === 0 ? "" : `${level * 12}px`,
-	);
+	// The indent the level stands for, counted over every line around the row
+	// (a fold's own line takes none).
+	let indent = 0;
+	for (
+		let line = row.closest("li");
+		line && line.closest('[data-slot="work-list"]');
+		line = line.parentElement?.closest("li") ?? null
+	) {
+		indent += Number.parseInt(line.style.paddingLeft || "0", 10);
+	}
+	expect(indent).toBe(level * 12);
 	return level;
 }
 
@@ -241,12 +248,82 @@ describe("Work list", () => {
 		expect(within(app()).queryByText("Agent helper")).toBeNull();
 		expect(useWorkViewStore.getState().selected).toBe("helper");
 
+		// Arrows from a focused chevron start at its row.
+		const coordinatorToggle = managedToggle("Agent coordinator", 2, true);
+		coordinatorToggle.focus();
+		fireEvent.keyDown(coordinatorToggle, { key: "ArrowDown" });
+		expect(useWorkViewStore.getState().selected).toBe("worker");
 		// Expand all opens every lead again.
 		act(() =>
 			screen.getByRole("radio", { name: t("work.list.expandAll") }).click(),
 		);
 		expect(useWorkViewStore.getState().managerRowsOpen).toEqual({});
 		expect(levelOf("helper", app())).toBe(2);
+	});
+
+	it("turns no lead by Left or Right on its copy under Needs you, or on a fold's summary", () => {
+		// The helper needs a person and manages an agent that ended.
+		useStore.setState({ agents: [...agents, agent("sub", "p-app", "s-helper")] });
+		useAgentAttention.setState({
+			displayStates: {
+				...useAgentAttention.getState().displayStates,
+				sub: "exited",
+			},
+		});
+		render(<WorkPane />);
+		const needsYou = screen.getByRole("region", {
+			name: t("agents.nextUp.needsYou"),
+		});
+		const copy = needsYou.querySelector<HTMLElement>(
+			'[data-agent-row-key="helper"]',
+		) as HTMLElement;
+		fireEvent.keyDown(copy, { key: "ArrowRight" });
+		expect(useWorkViewStore.getState().managerRowsOpen).toEqual({});
+		// The same keys on its row in its tree do turn it.
+		const app = screen.getByRole("region", { name: "app" });
+		const row = app.querySelector<HTMLElement>(
+			'[data-agent-row-key="helper"]',
+		) as HTMLElement;
+		fireEvent.keyDown(row, { key: "ArrowRight" });
+		expect(useWorkViewStore.getState().managerRowsOpen).toEqual({
+			helper: true,
+		});
+		// A fold's summary is no row, though a lead is selected. (The helper
+		// stands at the last indented level, so its fold names it.)
+		act(() => useWorkViewStore.getState().select("helper"));
+		const summary = within(app)
+			.getByText(`· ${t("work.list.ended")} · 1`, { exact: false })
+			.closest("summary") as HTMLElement;
+		fireEvent.keyDown(summary, { key: "ArrowLeft" });
+		expect(useWorkViewStore.getState().managerRowsOpen).toEqual({
+			helper: true,
+		});
+	});
+
+	it("names the manager on a fold that stands beyond the indent cap", () => {
+		// helper stands at the last indented level, so its fold stands there too.
+		useStore.setState({
+			agents: [...agents, agent("deep", "p-app", "s-helper")],
+			sessionActivity: {
+				...useStore.getState().sessionActivity,
+				"s-deep": { text: "Read the logs", at: Date.now() - 2 * IDLE_AFTER_MS },
+			},
+		});
+		useAgentAttention.setState({
+			displayStates: {
+				...useAgentAttention.getState().displayStates,
+				deep: "waiting",
+			},
+		});
+		useWorkViewStore.setState({ managerRowsOpen: { helper: true } });
+		render(<WorkPane />);
+		const app = screen.getByRole("region", { name: "app" });
+		const summary = within(app)
+			.getByText(`· ${t("work.list.idle")} · 1`, { exact: false })
+			.closest("summary") as HTMLElement;
+		expect(summary.textContent).toBe(`Agent helper · ${t("work.list.idle")} · 1`);
+		expect(workListLevel(summary)).toBe(2);
+		expect(levelOf("helper", app)).toBe(2);
 	});
 
 	it("keeps a lead whose agents all rested or ended closed until the person opens it", () => {
@@ -269,7 +346,13 @@ describe("Work list", () => {
 		expect(levelOf("worker")).toBe(1);
 		expect(fold.closest("details")?.open).toBe(false);
 		expect(workListLevel(fold)).toBe(1);
-		expect(fold.closest("li")?.style.paddingLeft).toBe("12px");
+		// The fold's own line indents its summary alone: its rows indent theirs.
+		const line = fold.closest("li") as HTMLElement;
+		expect(line.style.paddingLeft).toBe("");
+		expect(line.style.getPropertyValue("--work-fold-indent")).toBe("12px");
+		act(() => (fold.closest("details") as HTMLDetailsElement).click());
+		fireEvent.click(fold.closest("summary") as HTMLElement);
+		expect(levelOf("worker")).toBe(1);
 	});
 
 	it("expands every subtree under its manager", () => {
@@ -665,7 +748,7 @@ describe("ended and idle agents", () => {
 		// Nothing is removed: the whole tree is listed under its root.
 		act(() => useWorkViewStore.getState().setDepth("all"));
 		const all = within(screen.getByRole("region", { name: "app" }))
-			.getByText(`${t("work.list.ended")} · 1`)
+			.getByText(`${t("work.list.ended")} · 3`)
 			.closest("details") as HTMLDetailsElement;
 		expect(within(all).getByText("Agent worker")).toBeTruthy();
 		expect(within(all).getByText("Agent helper")).toBeTruthy();

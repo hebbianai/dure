@@ -44,8 +44,8 @@ export interface WorkViewStore extends WorkViewState {
 	/** Keep only the picks still on screen (`order`). */
 	keepPicksWithin: (order: readonly string[]) => void;
 	clearPicks: () => void;
-	/** Choose how managers' rows open; every row the person opened or closed
-	 * follows the depth again. */
+	/** Choose how managers' rows open: a different depth puts every row the
+	 * person opened or closed back to its default. */
 	setDepth: (depth: WorkDepth) => void;
 	setGrouping: (grouping: WorkGrouping) => void;
 	/** Open or close the fold with this key (WorkListFold.key); `listFolds`
@@ -103,7 +103,10 @@ export function createWorkViewStore(
 					? current
 					: { picks: { ...current.picks, keys: new Set() } },
 			),
-		setDepth: (depth) => set({ depth, managerRowsOpen: {} }),
+		setDepth: (depth) =>
+			set((current) =>
+				current.depth === depth ? current : { depth, managerRowsOpen: {} },
+			),
 		setGrouping: (grouping) => set({ grouping }),
 		setFoldOpen: (foldKey, open, listFolds) =>
 			set((current) => ({

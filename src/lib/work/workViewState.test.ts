@@ -210,9 +210,11 @@ describe("withManagerRowOpen", () => {
 		store.getState().setDepth("all");
 		expect(store.getState().managerRowsOpen).toEqual({});
 		store.getState().setManagerRowOpen("lead", false, listManagers);
-		// Choosing the depth already chosen opens every row by it again.
+		// Choosing the depth already chosen changes nothing.
+		save.mockClear();
 		store.getState().setDepth("all");
-		expect(store.getState().managerRowsOpen).toEqual({});
+		expect(store.getState().managerRowsOpen).toEqual({ lead: false });
+		expect(save).not.toHaveBeenCalled();
 	});
 });
 

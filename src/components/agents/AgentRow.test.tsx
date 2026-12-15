@@ -175,6 +175,29 @@ describe("AgentRow", () => {
 		expect(toggle.getAttribute("aria-expanded")).toBe("false");
 		// The path, title and meta lines stand above the managed line.
 		expect(toggle.style.top).toBe("3.5rem");
+		// That place is computed from the row's own metrics: 6px above the
+		// lines, lines 16px tall, one line each above the managed one, 2px
+		// between. Change them and the place must change with them.
+		expect(agentRow().className).toContain("py-1.5");
+		const lines = agentRow().lastElementChild as HTMLElement;
+		expect(lines.className).toContain("gap-0.5");
+		const managedLine = Array.from(lines.children).find((line) =>
+			line.textContent?.startsWith(t("agents.row.manages", { n: 4 })),
+		);
+		const above = Array.from(lines.children).slice(
+			0,
+			Array.from(lines.children).indexOf(managedLine as Element),
+		);
+		expect(above).toHaveLength(3);
+		for (const line of [...above, managedLine as Element]) {
+			// One 16px line: a truncated text line, or the title's line, which is
+			// as tall as its title.
+			const text = line.className.includes("truncate")
+				? line
+				: (line.firstElementChild as Element);
+			expect(text.className).toMatch(/\bleading-4\b/);
+			expect(text.className).toMatch(/\btruncate\b/);
+		}
 		fireEvent.click(toggle);
 		expect(onOpenChange).toHaveBeenLastCalledWith(true);
 		fireEvent.keyDown(toggle, { key: "ArrowRight" });

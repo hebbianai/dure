@@ -25,7 +25,7 @@ export interface WorkViewState {
 	readonly openFolds: readonly string[];
 	/** The managers' rows the person opened (true) or closed (false) in the
 	 * list, by key; one they left alone opens by its depth's default
-	 * (WorkListManaged.openByDefault). Choosing a depth clears them. */
+	 * (WorkListManaged.openByDefault). Choosing another depth clears them. */
 	readonly managerRowsOpen: Readonly<Record<string, boolean>>;
 	/** Whether a detail's agents it manages are unfolded: one setting for the
 	 * selection's column and every pinned one. */

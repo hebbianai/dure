@@ -14,6 +14,7 @@ import {
 	type WorkViewListFacts,
 	workBranchLines,
 	workFoldKey,
+	workFoldRowCount,
 	workGroupKey,
 	workListDrawnRows,
 	workListFoldKeys,
@@ -664,6 +665,64 @@ describe("a managing row", () => {
 		]);
 		// An open fold under a closed row stays out of view.
 		expect(workListOrder(list, open([idleFold]))).toEqual(["lead"]);
+	});
+
+	it("anchors a fold beyond the indent cap to its manager, as a capped row's path is", () => {
+		// a › b › c › d: c stands at the last indented level, so what it manages
+		// (d, e) stands at c's level, under b.
+		const group = workViewList(
+			facts(
+				["a", "b", "c", "d", "e", "f"].map((key) => ({ key, projectId: "p-app" })),
+				[
+					edge("b", "a"),
+					edge("c", "b"),
+					edge("f", "b"),
+					edge("d", "c"),
+					edge("e", "c"),
+				],
+				{ idle: idle(["d", 1], ["f", 2]) },
+			),
+		).groups[0];
+		expect(drawn(group)).toEqual([
+			"a ▾",
+			"  b ▾",
+			"    c ▾",
+			"    e",
+			"    [idle · 1]",
+			"    [idle · 1]",
+		]);
+		const b = group.rows[0].managed?.rows[0];
+		const c = b?.managed?.rows[0];
+		// c's fold stands at c's level: it names c below b.
+		expect(c?.managed?.folds.map((fold) => [fold.key, fold.anchor])).toEqual([
+			[workFoldKey("idle", workManagedKey("c")), { manager: "c", under: "b" }],
+			[workFoldKey("ended", workManagedKey("c")), { manager: "c", under: "b" }],
+		]);
+		// b's fold stands a level in from b, as its rows do: no anchor.
+		expect(b?.managed?.folds.map((fold) => fold.anchor)).toEqual([
+			undefined,
+			undefined,
+		]);
+	});
+
+	it("counts the rows a fold shows: its trees, and what an open lead among them shows", () => {
+		// One tree of three ended agents.
+		const tree = (depth: "top" | "all") =>
+			foldOf(
+				workViewList(
+					facts(
+						["lead", "worker", "helper"].map((key) => ({ key, projectId: "p-app" })),
+						[edge("worker", "lead"), edge("helper", "worker")],
+						{ ended: ["lead", "worker", "helper"], depth },
+					),
+				).groups[0],
+				"ended",
+			);
+		expect(workFoldRowCount(tree("top"), {})).toBe(1);
+		// The lead's own Ended fold holds the worker's tree, folded.
+		expect(workFoldRowCount(tree("top"), { lead: true })).toBe(1);
+		expect(workFoldRowCount(tree("all"), {})).toBe(3);
+		expect(workFoldRowCount(tree("all"), { worker: false })).toBe(2);
 	});
 
 	it("lists every fold and managing row, wherever it stands", () => {

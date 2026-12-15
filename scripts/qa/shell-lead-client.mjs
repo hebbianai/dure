@@ -229,7 +229,12 @@ for (const theme of ["light", "dark"]) {
   );
   const listed = grouped.map((entry) => entry.key);
   assert.ok(listed.includes(shellKey), "Work lists the shell in its project");
-  for (const id of agentIds) assert.ok(!listed.includes(id), "at Top level the workers sit under the shell, not beside it");
+  for (const id of agentIds) {
+    assert.ok(!listed.includes(id), "at Top level the workers sit under the shell, not beside it");
+    for (const entry of work.rows.filter((row) => row.key === id && row.section !== work.needsYouHeading)) {
+      assert.ok(entry.level >= 1, `${id} stands a level in, under the shell`);
+    }
+  }
   const row = grouped.find((entry) => entry.key === shellKey);
   assert.ok(row.tone, "the shell's row carries a mark");
   assert.match(row.text, /3/, "the shell's row sums up the three agents it manages");

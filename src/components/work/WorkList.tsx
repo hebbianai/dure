@@ -1,4 +1,5 @@
 import {
+	type CSSProperties,
 	type KeyboardEvent,
 	type MouseEvent,
 	type ReactNode,
@@ -13,10 +14,14 @@ import {
 	AgentRow,
 	type AgentRowManagedFold,
 } from "@/components/agents/AgentRow";
-import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
+import {
+	useAgentManagedSummary,
+	useAgentRelations,
+} from "@/components/agents/useAgentRelations";
 import {
 	useAgentProjectName,
 	useAgentRowFacts,
+	useAgentRowTitles,
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
@@ -48,15 +53,18 @@ import { cn } from "@/lib/utils";
 import {
 	focusWorkListRow,
 	WORK_LIST_LEVEL_ATTRIBUTE,
+	workListManagerRowKey,
 	workListRowKey,
 } from "@/lib/work/workListFocus";
 import {
 	type WorkDepth,
 	type WorkListBranch,
 	type WorkListFold,
+	type WorkListFoldAnchor,
 	type WorkListFoldKind,
 	type WorkListRow,
 	workBranchLines,
+	workFoldRowCount,
 	workListDrawnRows,
 	workListFoldKeys,
 	workListManagers,
@@ -68,14 +76,28 @@ import { useWorkViewStore } from "@/lib/work/workViewStore";
  * fold under the manager that holds it. */
 const LEVEL_INDENT_PX = 12;
 
-/** What a line of the list (a row, or a fold) carries for its level: its
- * indent, and the level itself for whoever reads the list (workListLevel). */
-function levelProps(level: number) {
+/** A row's line: its level, for whoever reads the list (workListLevel), and
+ * its indent. */
+function rowLineProps(level: number) {
 	return {
 		[WORK_LIST_LEVEL_ATTRIBUTE]: level,
 		style: level > 0 ? { paddingLeft: level * LEVEL_INDENT_PX } : undefined,
 	};
 }
+
+/** A fold's line: its level, and its indent for its summary alone
+ * (FOLD_SUMMARY_INDENT). Its rows stand at the same level and indent their
+ * own lines, so the fold's own line takes none. */
+function foldLineProps(level: number) {
+	return {
+		[WORK_LIST_LEVEL_ATTRIBUTE]: level,
+		style: { "--work-fold-indent": `${level * LEVEL_INDENT_PX}px` } as CSSProperties,
+	};
+}
+
+/** A fold summary's start padding: its own 6px, and its line's indent. */
+const FOLD_SUMMARY_INDENT =
+	"ps-[calc(0.375rem_+_var(--work-fold-indent,0px))] pe-1.5";
 
 /** What each fold is called. Idle and finished work stay quiet, at the group
  * heading's tone; today's results read like the rows. */
@@ -162,12 +184,16 @@ export function WorkList({ className }: { className?: string }) {
 			return;
 		}
 		if (order.length === 0) return;
-		// From the focused row, which a closed column hands focus back to with
-		// nothing selected; otherwise from the selection.
-		const from = workListRowKey(event.target) ?? selected;
-		// Right opens a managing row and Left closes it, as a tree's do.
-		const manager = from === null ? undefined : listed.managers.get(from);
-		if (manager && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+		// Right opens a lead's row and Left closes it, as a tree's do: the
+		// focused one where it stands in its tree, or the selected one while
+		// the list itself has focus.
+		if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+			const key =
+				event.target === event.currentTarget
+					? selected
+					: workListManagerRowKey(event.target);
+			const manager = key == null ? undefined : listed.managers.get(key);
+			if (!manager) return;
 			const open = event.key === "ArrowRight";
 			event.preventDefault();
 			if (workRowOpen(manager, managerRowsOpen) !== open) {
@@ -175,6 +201,9 @@ export function WorkList({ className }: { className?: string }) {
 			}
 			return;
 		}
+		// From the focused row, which a closed column hands focus back to with
+		// nothing selected; otherwise from the selection.
+		const from = workListRowKey(event.target) ?? selected;
 		const index = from === null ? -1 : order.indexOf(from);
 		const next =
 			event.key === "ArrowDown"
@@ -320,10 +349,11 @@ function WorkSection({
 	);
 }
 
-/** A folded part of the list, labelled with how many rows it holds, open
+/** A folded part of the list, labelled with how many rows it shows, open
  * while the person keeps it open. Its summary stands as tall as a section
  * heading, its chevron on the rows' dot column and its label on their title
- * column; the rows it reveals line up with the rows above. */
+ * column; the rows it reveals line up with the rows above. Beyond the indent
+ * cap it names its managers first, as a capped row's path does. */
 function WorkFold({
 	fold,
 	listFolds,
@@ -336,21 +366,53 @@ function WorkFold({
 }) {
 	const open = useWorkViewStore((state) => state.openFolds.includes(fold.key));
 	const setFoldOpen = useWorkViewStore((state) => state.setFoldOpen);
+	const managerRowsOpen = useWorkViewStore((state) => state.managerRowsOpen);
 	const look = FOLD_LOOK[fold.kind];
+	const label = `${t(look.labelKey)} · ${workFoldRowCount(fold, managerRowsOpen)}`;
 	return (
 		<Disclosure
 			size="meta"
 			summaryClassName={cn(
-				"h-7 px-1.5",
+				"h-7",
+				FOLD_SUMMARY_INDENT,
 				look.quiet && "text-muted-foreground hover:text-foreground",
 			)}
 			bodyClassName="mt-0 pl-0"
 			open={open}
 			onOpenChange={(next) => setFoldOpen(fold.key, next, listFolds)}
-			label={`${t(look.labelKey)} · ${fold.rows.length}`}
+			label={
+				fold.anchor ? (
+					<AnchoredFoldLabel anchor={fold.anchor} label={label} />
+				) : (
+					label
+				)
+			}
 		>
 			{children}
 		</Disclosure>
+	);
+}
+
+/** A fold's label after the managers it stands under, from its anchor down:
+ * the names may be cut, the label never. */
+function AnchoredFoldLabel({
+	anchor,
+	label,
+}: {
+	anchor: WorkListFoldAnchor;
+	label: string;
+}) {
+	const relations = useAgentRelations();
+	const keys = useMemo(
+		() => [...relations.chain(anchor.manager, anchor.under), anchor.manager],
+		[relations, anchor],
+	);
+	const names = useAgentRowTitles(keys).filter((title) => title !== undefined);
+	return (
+		<span className="flex min-w-0 items-center">
+			<span className="min-w-0 truncate">{names.join(" › ")}</span>
+			<span className="shrink-0 whitespace-pre">{` · ${label}`}</span>
+		</span>
 	);
 }
 
@@ -421,7 +483,7 @@ function WorkLines({
 						}
 					/>
 				) : (
-					<li key={`fold:${line.fold.key}`} {...levelProps(line.fold.level)}>
+					<li key={`fold:${line.fold.key}`} {...foldLineProps(line.fold.level)}>
 						<WorkFold fold={line.fold} listFolds={listed.folds}>
 							<WorkLines
 								branch={{ rows: line.fold.rows, folds: [] }}
@@ -459,7 +521,7 @@ function WorkRow({
 	const onSelect = (_key: string, event: MouseEvent) =>
 		selection.onClick(row, event);
 	return (
-		<li {...levelProps(row.level)}>
+		<li {...rowLineProps(row.level)}>
 			{shell ? (
 				<WorkShellRow
 					shell={shell}

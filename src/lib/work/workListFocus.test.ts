@@ -4,6 +4,7 @@ import {
 	focusWorkListRow,
 	workListIn,
 	workListLevel,
+	workListManagerRowKey,
 	workListRowKey,
 } from "@/lib/work/workListFocus";
 
@@ -84,6 +85,31 @@ describe("workListRowKey", () => {
 		expect(workListRowKey(label)).toBe("shell:ws:s");
 		expect(workListRowKey(document.body)).toBeUndefined();
 		expect(workListRowKey(null)).toBeUndefined();
+	});
+});
+
+describe("workListManagerRowKey", () => {
+	it("names a lead's row, or the row whose chevron an event came from, never a copy without one", () => {
+		document.body.innerHTML = `
+			<div data-slot="work-list">
+				<ul><li><button data-agent-row-key="lead">Needs-you copy</button></li></ul>
+				<ul><li><div>
+					<button data-agent-row-key="lead"><span>Lead</span></button>
+					<button data-slot="agent-row-managed-toggle">›</button>
+				</div></li></ul>
+			</div>`;
+		const [copy, row] = Array.from(
+			document.querySelectorAll('[data-agent-row-key="lead"]'),
+		);
+		const chevron = document.querySelector(
+			'[data-slot="agent-row-managed-toggle"]',
+		);
+		expect(workListManagerRowKey(copy)).toBeUndefined();
+		expect(workListManagerRowKey(row.querySelector("span"))).toBe("lead");
+		expect(workListManagerRowKey(chevron)).toBe("lead");
+		// Arrows from the chevron start at its row.
+		expect(workListRowKey(chevron)).toBe("lead");
+		expect(workListManagerRowKey(document.body)).toBeUndefined();
 	});
 });
 
