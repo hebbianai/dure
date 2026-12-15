@@ -20,6 +20,8 @@ pub(crate) struct ManagedCreateLaunch {
     pub(crate) conversation_id: Option<String>,
     /// Dure moved that conversation to another account.
     pub(crate) account_moved: bool,
+    /// The provider features the launch turns on.
+    pub(crate) launch_features: crate::launch_features::LaunchFeatures,
     pub(crate) permission_mode: PermissionMode,
     pub(crate) credential_id: Option<String>,
     pub(crate) credential_generation: Option<u64>,

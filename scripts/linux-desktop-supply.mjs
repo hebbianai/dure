@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildsGhosttyProof, builtOnlyOnAppleSilicon } from "./ensure-ghostty-vt-proof.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import {
   stageCheckoutHelperArtifact,
@@ -105,8 +106,8 @@ export function supplyLinuxDesktop({
   supplyHelper = supplyCheckoutHelperArtifact,
   verifyStatic = verifyStaticBinary,
 } = {}) {
-  if (platform !== "darwin" || arch !== "arm64") {
-    throw new Error("Linux desktop supply builds on the macOS ARM64 host that owns the Ghostty toolchain");
+  if (!buildsGhosttyProof({ platform, arch })) {
+    throw new Error(builtOnlyOnAppleSilicon({ subject: "the Linux desktop supply", platform, arch }));
   }
   const sourceCommit = cleanCommit(root);
   fs.mkdirSync(output);

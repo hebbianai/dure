@@ -168,6 +168,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     // Settings: what they install and share, and what macOS allows the app.
     "claude_collector_install",
     "dure_backend_update",
+    "dure_backend_repin",
     "telemetry_set_choice",
     "notification_request_authorization",
     "notification_open_settings",

@@ -1,10 +1,10 @@
 // Default-language gate — the product's default display language is English
-// (user decision 2026-08-02, reaffirmed 2026-08-15). Korean is the lookup-key
-// language, so any Korean string OUTSIDE a t() call renders as raw Korean in
-// every non-Korean locale; strings that cannot travel a t() route must be
-// English (user rule 2026-08-15: "언어를 못 바꾸는 곳은 다 영어로"). The
-// i18nCoverage gate only sees literal t("…") keys; this gate closes the
-// remaining hole across ALL of src/ (components, lib, qa — locales excluded):
+// (user decision 2026-08-02, reaffirmed 2026-08-15). Any Korean string OUTSIDE
+// a t() call renders as raw Korean in every non-Korean locale; strings that
+// cannot travel a t() route must be English (user rule 2026-08-15: wherever
+// the language can't change, use English). The i18nCoverage gate only sees
+// literal t("…") keys; this gate closes the remaining hole across ALL of src/
+// (components, lib, qa — locales excluded):
 // Korean string literals / JSX text that never pass through t(). The
 // allowlist is SHRINK-ONLY: fix a file, delete its entry; never add one.
 // Legitimate Korean *data payloads* may keep a scoped allowlist entry; the
@@ -19,6 +19,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { addCommand, DESKTOP_CATALOGS } from "@/test/catalogFiles";
 
 const SRC_ROOT = join(__dirname, "..");
 const CLI_ROOT = join(__dirname, "..", "..", "cli");
@@ -134,13 +135,13 @@ describe("default-English gate", () => {
 		expect(offenders, "CLI help and diagnostics must use English").toEqual([]);
 	});
 
-	it("여러 줄 t() 문자열만 누수 검사에서 제외한다", () => {
+	it("skips only a multiline t() string, not the Korean after it", () => {
 		expect(koreanLeakLines('t(\n  "번역됨",\n);\nconst raw = "누수";')).toEqual(
 			[4],
 		);
 	});
 
-	it("블록 주석 안의 한국어는 화면에 나오지 않으므로 누수가 아니다", () => {
+	it("Korean inside a block comment never renders, so it is no leak", () => {
 		expect(
 			koreanLeakLines(
 				'{/* 라벨 뒤에\n   "숨김 n" 을 붙인다 */}\nconst raw = "누수";',
@@ -165,14 +166,14 @@ describe("default-English gate", () => {
 		}
 		expect(
 			regressions,
-			`t() 밖 한국어는 영어 기본 언어에서 그대로 노출된다. 문자열을 t()로 감싸고 en 카탈로그에 항목을 추가하라:\n${regressions.join("\n")}`,
+			`Korean outside t() shows as-is in English and every other language. Replace each string with t("<id>") and add its English with ${addCommand(DESKTOP_CATALOGS)}:\n${regressions.join("\n")}`,
 		).toEqual([]);
 
 		// Shrink-only bookkeeping: files that no longer leak must leave the list.
 		const stale = Object.keys(ALLOWLIST).filter((file) => !seen.has(file));
 		expect(
 			stale,
-			`다음 파일은 누수가 사라졌다 — koreanLeakAllowlist.json에서 지워라:\n${stale.join("\n")}`,
+			`These files no longer leak Korean. Remove them from src/locales/koreanLeakAllowlist.json:\n${stale.join("\n")}`,
 		).toEqual([]);
 	});
 
@@ -187,7 +188,7 @@ describe("default-English gate", () => {
 		}
 		expect(
 			offenders,
-			`한국어-문장 legacy 키의 신규 유입 — semantic ID로 추가하라 (이관 절차: src/lib/i18n.ts 머리말):\n${offenders.join("\n")}`,
+			`Korean text is no longer a t() key. Use a semantic ID and add its English with ${addCommand(DESKTOP_CATALOGS)} (src/lib/i18n.ts explains the IDs):\n${offenders.join("\n")}`,
 		).toEqual([]);
 	});
 });

@@ -1,8 +1,8 @@
 // Exact pushed paths -> the union of code gates that consume those paths.
 //
-// Keep this module deterministic and side-effect free. Both the local pre-push
-// hook and CI import it, while their respective callers remain responsible for
-// executing Git. Unknown or shared inputs expand to every scope (fail closed);
+// Keep this module deterministic and side-effect free. `pnpm gate:scope` and CI
+// import it, while their respective callers remain responsible for executing
+// Git. Unknown or shared inputs expand to every scope (fail closed);
 // documentation and tracker metadata have no code-gate scope.
 
 import { isHmuxTestOnlyPath } from "./hmux-test-only-path.mjs";
@@ -183,7 +183,6 @@ const DESIGN_DENOMINATOR_PATHS = new Set([
 const SHARED_OR_GATE_PREFIXES = [
   ".cargo/",
   ".github/",
-  ".githooks/",
   "src/contracts/generated/",
 ];
 

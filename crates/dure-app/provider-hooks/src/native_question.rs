@@ -45,6 +45,7 @@ pub fn claude_question_request(event: &Map<String, Value>) -> Option<AgentQuesti
     let dialog = AgentApprovalDialog {
         name: claude_dialog_name(questions.first()?),
         drawing: None,
+        terminal_only: false,
     };
     let request = AgentQuestionRequest {
         questions,

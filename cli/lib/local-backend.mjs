@@ -59,6 +59,12 @@ import { localBackendServiceEnvironment } from "./local-backend-environment.mjs"
 import { LocalBackendError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import {
+  SERVICE_POLL_MS,
+  startedProcess,
+  untilServiceReady,
+  wait,
+} from "./local-backend-service-wait.mjs";
+import {
   LocalBackendReplacementError,
   controlPlaneBuildSequence,
   descriptorRecordsInstallation,
@@ -73,8 +79,6 @@ import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 export const LOCAL_PROFILE_ID = "local";
 const LOCAL_BACKEND_ID = "dure-local";
 const DESCRIPTOR_FILE = "control-plane.json";
-const SERVICE_READY_TIMEOUT_MS = 4_000;
-const SERVICE_POLL_MS = 40;
 const MAX_DESCRIPTOR_BYTES = 16 * 1024;
 const CURRENT_DESCRIPTOR_SCHEMA_VERSION = 5;
 const GENERATION_SOCKET_DESCRIPTOR_SCHEMA_VERSION = 3;
@@ -881,7 +885,7 @@ async function reconcileActivatedReplacement({
       currentRuntime: claudeRuntime,
       root,
     });
-    startService({
+    const started = startService({
       activationSourceGeneration: confirmation.intent.source.generation,
       claudeRuntime: targetClaudeRuntime,
       launchReason: "activation_recovery",
@@ -892,6 +896,7 @@ async function reconcileActivatedReplacement({
       root,
     });
     activeTarget = await waitForCurrentService(
+      started,
       () => readDescriptor(root),
       confirmation.intent.target.generation,
       confirmation.intent.target.controlPlaneIdentity,
@@ -920,6 +925,7 @@ async function reconcileActivatedReplacement({
   return activated;
 }
 
+// Starts a detached service; the result says whether it still runs.
 function startService({
   activationSourceGeneration,
   claudeRuntime,
@@ -969,36 +975,21 @@ function startService({
     stdio: "ignore",
     windowsHide: true,
   });
-  child.on("error", () => {});
   child.unref();
-}
-
-function wait(durationMs) {
-  return new Promise((resolve) => setTimeout(resolve, durationMs));
-}
-
-// What `observe` returns once it returns a service, or null when a service
-// that was just started is still not ready at its deadline.
-async function untilServiceReady(observe) {
-  const deadline = Date.now() + SERVICE_READY_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    await wait(SERVICE_POLL_MS);
-    const service = await observe();
-    if (service) return service;
-  }
-  return null;
+  return startedProcess(child);
 }
 
 // The exact service that `read` describes (at `generation`, when given), once
 // it answers with a descriptor that did not change during its handshake.
 function waitForCurrentService(
+  started,
   read,
   generation,
   controlPlaneIdentity,
   hmuxIdentity,
   expectedBuildId = CONTROL_PLANE_BUILD_ID,
 ) {
-  return untilServiceReady(async () => {
+  return untilServiceReady(started, async () => {
     const descriptor = read();
     if (!descriptor || (generation && descriptor.generation !== generation)) return null;
     const observation = await pingObservation(descriptor);
@@ -1016,7 +1007,7 @@ function waitForCurrentService(
 async function restartRecordedService(descriptor, root, options) {
   const { claudeRuntime, controlPlaneIdentity, environment } = options;
   const recorded = observeRecordedInstallation(descriptor, environment);
-  startService({
+  const started = startService({
     activationSourceGeneration: descriptor.activationSourceGeneration,
     claudeRuntime: claudeRuntimeForControlPlane({
       controlPlaneIdentity: recorded.controlPlaneIdentity,
@@ -1031,7 +1022,7 @@ async function restartRecordedService(descriptor, root, options) {
     launchReason: "restart_unreachable",
     root,
   });
-  const restarted = await untilServiceReady(async () => {
+  const restarted = await untilServiceReady(started, async () => {
     const current = readDescriptor(root);
     if (current?.generation !== descriptor.generation || !(await pingObservation(current))) {
       return null;
@@ -1404,7 +1395,7 @@ async function ensureService(options) {
       hmuxIdentity,
       sourceObservation: observation,
     });
-    startService({
+    const started = startService({
       ...options,
       activationSourceGeneration: existingDescriptor.generation,
       controlPlaneIdentity: replacementIntent.target.controlPlaneIdentity,
@@ -1416,6 +1407,7 @@ async function ensureService(options) {
       staged: true,
     });
     const staged = await waitForCurrentService(
+      started,
       () => readCandidateDescriptor(root, replacementIntent.target.generation),
       replacementIntent.target.generation,
       replacementIntent.target.controlPlaneIdentity,
@@ -1442,7 +1434,7 @@ async function ensureService(options) {
       targetDescriptor: staged,
     });
   }
-  startService({
+  const started = startService({
     ...options,
     claudeRuntime,
     controlPlaneIdentity,
@@ -1451,6 +1443,7 @@ async function ensureService(options) {
     root,
   });
   const descriptor = await waitForCurrentService(
+    started,
     () => readDescriptor(root),
     undefined,
     controlPlaneIdentity,

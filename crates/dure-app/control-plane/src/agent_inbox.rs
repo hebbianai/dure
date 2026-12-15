@@ -48,8 +48,10 @@ impl AgentInbox {
     /// Where the recipient receives Messages now, or `None` once it never can
     /// again. A Session that exited is gone. An Agent is reached on the
     /// runtime it runs on now; while it is stopped or changing runtime it
-    /// can't receive yet. An Agent this backend doesn't manage is reached in
-    /// the Session the Run recorded beside it, as a Session recipient is.
+    /// can't receive yet, except a Chat Agent that hibernated, whose
+    /// conversation takes it and wakes. An Agent this backend doesn't manage
+    /// is reached in the Session the Run recorded beside it, as a Session
+    /// recipient is.
     pub(crate) async fn of(
         state: &ServiceState,
         recipient: &ChildParent,
@@ -86,8 +88,13 @@ impl AgentInbox {
                 None => Ok(None),
             },
             AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => Ok(None),
-            AgentRuntimeObservedV1::Closed { .. }
-            | AgentRuntimeObservedV1::Transitioning { .. } => Err(RECIPIENT_UNAVAILABLE.into()),
+            // A Chat Agent that hibernated takes it in its conversation's
+            // queue, which wakes it (#2071).
+            AgentRuntimeObservedV1::Transitioning { transition, .. } => transition
+                .dormant_conversation()
+                .map(|binding| Some(Self::Conversation(binding.clone())))
+                .ok_or_else(|| RECIPIENT_UNAVAILABLE.into()),
+            AgentRuntimeObservedV1::Closed { .. } => Err(RECIPIENT_UNAVAILABLE.into()),
         }
     }
 
