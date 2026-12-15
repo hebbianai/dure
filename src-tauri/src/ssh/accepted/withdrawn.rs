@@ -1,0 +1,327 @@
+//! Keys Dure stopped trusting, kept so that every backend profile's pinned
+//! copy can be swept of them again (#2232): `<Dure home>/ssh/withdrawn-keys.json`.
+//!
+//! A withdrawal lists its keys before it takes them out of the copies, so a
+//! withdrawal cut short after Dure's own line went still reaches every copy
+//! at the next start. A sweep takes every listed key out of every copy: at
+//! the app's start, in each withdrawal, and before a key leaves the list.
+//! That reaches a copy an older CLI wrote after a withdrawal, or one whose
+//! CLI was stopped before it took the copy away.
+//!
+//! A key leaves the list once Dure trusts it again: a person accepts it, or
+//! a pin finds it trusted. Any copy that holds it then got it while Dure did
+//! not trust it, so the sweep before goes first. A key an older app accepted
+//! again leaves at the start sweep without one: copies an older CLI pinned
+//! since then hold it rightly.
+//!
+//! Changed only under Dure's lock. It can't live in `key-record.json`, which
+//! older apps refuse with a field they don't know; this file's own reader
+//! ignores fields it doesn't know, so it can grow. A list that can't be read
+//! is left as it is and lists nothing: a withdrawal still takes its own keys
+//! out of every copy.
+
+use super::{profile_pins, read_bounded, replace, DureKeys, Locked};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+const FILE: &str = "withdrawn-keys.json";
+const VERSION: u32 = 1;
+/// Keys kept. One more takes the oldest's place.
+const MAX_KEPT: usize = 1024;
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct Listed {
+    version: u32,
+    keys: Vec<Withdrawn>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Withdrawn {
+    fingerprint: String,
+    key_type: String,
+    /// When, as `YYYY-MM-DDTHH:MM:SSZ`.
+    at: String,
+}
+
+impl Listed {
+    fn fingerprints(&self) -> BTreeSet<String> {
+        self.keys
+            .iter()
+            .map(|key| key.fingerprint.clone())
+            .collect()
+    }
+}
+
+/// What a withdrawal listed, and the list as it was before, to put back
+/// where the withdrawal fails.
+pub(super) struct Listing {
+    before: Listed,
+    pub(super) listed: BTreeSet<String>,
+}
+
+impl Locked<'_> {
+    fn withdrawn_path(&self) -> PathBuf {
+        self.keys.dir.join(FILE)
+    }
+
+    /// The list as it is on disk now, empty where there is none. `None`
+    /// where it can't be read, which is logged.
+    fn withdrawn(&self) -> Option<Listed> {
+        let read = read_bounded(&self.withdrawn_path()).and_then(|bytes| match bytes {
+            None => Ok(Listed {
+                version: VERSION,
+                keys: Vec::new(),
+            }),
+            Some(bytes) => serde_json::from_slice::<Listed>(&bytes)
+                .map_err(|error| format!("it is not one Dure wrote: {error}"))
+                .and_then(|listed| match listed.version {
+                    VERSION => Ok(listed),
+                    other => Err(format!(
+                        "it is version {other}, which this app does not read"
+                    )),
+                }),
+        });
+        read.map_err(|failure| {
+            eprintln!("[ssh] Dure's list of withdrawn host keys was not read, so it lists none: {failure}")
+        })
+        .ok()
+    }
+
+    fn write_withdrawn(&self, listed: &Listed) -> Result<(), String> {
+        let json = serde_json::to_vec_pretty(listed).map_err(|error| {
+            format!("Dure's list of withdrawn host keys can't be written: {error}")
+        })?;
+        replace(&self.keys.dir, &self.withdrawn_path(), &json)
+    }
+
+    /// Lists `keys`, each a fingerprint and its key type, as withdrawn now.
+    /// Answers every key listed then, with the list as it was before, or
+    /// `None` where it couldn't be read or written, which is logged.
+    pub(super) fn list_withdrawn<'k>(
+        &self,
+        keys: impl IntoIterator<Item = (&'k str, &'k str)>,
+    ) -> Option<Listing> {
+        let before = self.withdrawn()?;
+        let mut listed = before.clone();
+        let at = super::asks::now();
+        for (fingerprint, key_type) in keys {
+            listed.keys.retain(|key| key.fingerprint != fingerprint);
+            listed.keys.push(Withdrawn {
+                fingerprint: fingerprint.to_string(),
+                key_type: key_type.to_string(),
+                at: at.clone(),
+            });
+        }
+        let over = listed.keys.len().saturating_sub(MAX_KEPT);
+        listed.keys.drain(..over);
+        if let Err(failure) = self.write_withdrawn(&listed) {
+            eprintln!("[ssh] a withdrawn host key was not listed: {failure}");
+            return None;
+        }
+        Some(Listing {
+            listed: listed.fingerprints(),
+            before,
+        })
+    }
+
+    /// Puts the list back as it was before `listing`, for a withdrawal that
+    /// failed and so left Dure trusting its keys.
+    pub(super) fn put_back_withdrawn(&self, listing: Listing) {
+        if let Err(failure) = self.write_withdrawn(&listing.before) {
+            eprintln!("[ssh] a host key Dure still trusts stays listed as withdrawn: {failure}");
+        }
+    }
+
+    /// Dure trusts the keys `fingerprints` again. Each listed one is swept
+    /// out of every copy first, since a copy holding it got it while Dure
+    /// did not trust it, then leaves the list.
+    pub(super) fn trust_again(&self, fingerprints: &BTreeSet<String>) -> Result<(), String> {
+        let Some(root) = self.keys.dir.parent() else {
+            return Ok(());
+        };
+        let Some(mut listed) = self.withdrawn() else {
+            return Ok(());
+        };
+        let again: BTreeSet<String> = listed
+            .fingerprints()
+            .intersection(fingerprints)
+            .cloned()
+            .collect();
+        if again.is_empty() {
+            return Ok(());
+        }
+        profile_pins::take_out(root, &again)?;
+        listed.keys.retain(|key| !again.contains(&key.fingerprint));
+        self.write_withdrawn(&listed)
+    }
+}
+
+impl DureKeys {
+    /// The fingerprints listed as withdrawn now.
+    #[cfg(test)]
+    pub(super) fn withdrawn_fingerprints(&self) -> BTreeSet<String> {
+        self.lock()
+            .unwrap()
+            .withdrawn()
+            .map(|listed| listed.fingerprints())
+            .unwrap_or_default()
+    }
+
+    /// Takes every listed key out of every copy, once the app starts. A key
+    /// Dure's own known_hosts trusts again, which an older app accepted,
+    /// leaves the list instead.
+    pub(crate) fn sweep_withdrawn(&self) -> Result<(), String> {
+        let Some(root) = self.dir.parent() else {
+            return Ok(());
+        };
+        if !self.dir.join(FILE).exists() {
+            return Ok(());
+        }
+        let locked = self.lock()?;
+        let Some(mut listed) = locked.withdrawn() else {
+            return Ok(());
+        };
+        let trusted: BTreeSet<String> = self
+            .accepted_lines()?
+            .into_iter()
+            .map(|key| key.fingerprint)
+            .collect();
+        let before = listed.keys.len();
+        listed
+            .keys
+            .retain(|key| !trusted.contains(&key.fingerprint));
+        if listed.keys.len() != before {
+            locked.write_withdrawn(&listed)?;
+        }
+        profile_pins::take_out(root, &listed.fingerprints()).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::key;
+    use super::*;
+
+    fn write_copy(root: &std::path::Path, profile: &str, text: &str) -> PathBuf {
+        let dir = root.join("backend-ssh");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{profile}.known_hosts"));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn listed(keys: &DureKeys) -> BTreeSet<String> {
+        keys.withdrawn_fingerprints()
+    }
+
+    #[test]
+    fn a_listed_key_is_swept_out_of_a_copy_written_after_its_withdrawal() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let (taken, taken_fingerprint) = key(b"withdrawn-swept");
+        let (other, other_fingerprint) = key(b"withdrawn-kept");
+        keys.lock()
+            .unwrap()
+            .list_withdrawn([(taken_fingerprint.as_str(), "ssh-ed25519")])
+            .unwrap();
+        // An older CLI pins the key after Dure stopped trusting it.
+        let copy = write_copy(
+            root.path(),
+            "vm-1",
+            &format!("vm.example ssh-ed25519 {taken}\nvm.example ssh-ed25519 {other}\n"),
+        );
+
+        keys.sweep_withdrawn().unwrap();
+
+        assert_eq!(
+            profile_pins::pinned(root.path()),
+            vec![("vm-1".to_string(), BTreeSet::from([other_fingerprint]))]
+        );
+        assert!(!std::fs::read_to_string(&copy).unwrap().contains(&taken));
+        assert_eq!(listed(&keys), BTreeSet::from([taken_fingerprint]));
+    }
+
+    #[test]
+    fn a_key_leaves_the_list_once_trusted_again_after_a_sweep() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let (taken, taken_fingerprint) = key(b"withdrawn-again");
+        let locked = keys.lock().unwrap();
+        locked
+            .list_withdrawn([(taken_fingerprint.as_str(), "ssh-ed25519")])
+            .unwrap();
+        // Pinned while Dure did not trust it, under another Host's name.
+        write_copy(
+            root.path(),
+            "db",
+            &format!("db.example ssh-ed25519 {taken}\n"),
+        );
+
+        locked
+            .trust_again(&BTreeSet::from([taken_fingerprint.clone()]))
+            .unwrap();
+
+        assert_eq!(
+            profile_pins::pinned(root.path()),
+            vec![("db".to_string(), BTreeSet::new())]
+        );
+        drop(locked);
+        assert!(listed(&keys).is_empty());
+    }
+
+    #[test]
+    fn the_list_keeps_the_newest_keys_and_puts_back_what_a_failed_withdrawal_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        let locked = keys.lock().unwrap();
+        let fingerprints: Vec<String> = (0..=MAX_KEPT).map(|n| format!("SHA256:{n}")).collect();
+        let listing = locked
+            .list_withdrawn(
+                fingerprints
+                    .iter()
+                    .map(|fingerprint| (fingerprint.as_str(), "ssh-ed25519")),
+            )
+            .unwrap();
+        assert_eq!(listing.listed.len(), MAX_KEPT);
+        assert!(!listing.listed.contains("SHA256:0"));
+        assert!(listing.listed.contains(&format!("SHA256:{MAX_KEPT}")));
+
+        let again = locked
+            .list_withdrawn([("SHA256:new", "ssh-ed25519")])
+            .unwrap();
+        assert!(again.listed.contains("SHA256:new"));
+        locked.put_back_withdrawn(again);
+        assert_eq!(locked.withdrawn().unwrap().fingerprints(), listing.listed);
+    }
+
+    #[test]
+    fn a_list_that_cant_be_read_is_left_as_it_is_and_lists_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(root.path().join("ssh"));
+        std::fs::create_dir_all(root.path().join("ssh")).unwrap();
+        let path = root.path().join("ssh").join(FILE);
+        for unread in [&b"not json"[..], br#"{"version":2,"keys":[]}"#] {
+            std::fs::write(&path, unread).unwrap();
+            let locked = keys.lock().unwrap();
+            assert!(locked.withdrawn().is_none());
+            assert!(locked
+                .list_withdrawn([("SHA256:x", "ssh-ed25519")])
+                .is_none());
+            locked
+                .trust_again(&BTreeSet::from(["SHA256:x".to_string()]))
+                .unwrap();
+            drop(locked);
+            keys.sweep_withdrawn().unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), unread);
+        }
+        // A later field is read past.
+        std::fs::write(
+            &path,
+            br#"{"version":1,"keys":[{"fingerprint":"SHA256:y","keyType":"ssh-ed25519","at":"2026-12-16T00:00:00Z","by":"later"}],"later":true}"#,
+        )
+        .unwrap();
+        assert_eq!(listed(&keys), BTreeSet::from(["SHA256:y".to_string()]));
+    }
+}

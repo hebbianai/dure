@@ -1,17 +1,19 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   AppControlClientError,
   appCapabilityFeature,
+  requestAppProfilePin,
   requestAppSshHost,
 } from "./app-control-client.mjs";
-import { ensureAppRoot } from "./app-control-location.mjs";
+import { appRootDirectory, ensureAppRoot } from "./app-control-location.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import {
   assertDestinationAvailable,
   catalogSource,
   persistProfile,
+  pinKnownHosts,
   writeProfile,
 } from "./backend-profile-files.mjs";
 import {
@@ -27,7 +29,7 @@ import {
   pinBackendSshMaterial,
   selectBackendSshMaterial,
 } from "./backend-ssh-material.mjs";
-import { profileKnownHostsName } from "./backend-ssh-options.mjs";
+import { pinnedCopy, profileKnownHostsName } from "./backend-ssh-options.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import {
   describeSshDestination,
@@ -49,6 +51,7 @@ import { localBackendErrorReport } from "./local-backend-error.mjs";
 const API_VERSION = "dure.backend-profiles/v1";
 const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
 const TRUSTED_KEYS_FEATURE = "trusted_keys_v1";
+const PROFILE_PINS_FEATURE = "profile_pins_v1";
 // What a known_hosts line may carry for a key: no space or line break.
 const KEY_TYPE = /^[a-z0-9][a-z0-9@.-]{0,63}$/;
 const KEY_BLOB = /^[A-Za-z0-9+/]{16,16384}={0,2}$/;
@@ -114,6 +117,20 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
   return { ...payload.host, trust: payload.trust };
 }
 
+/**
+ * Has the app pin a profile's host keys (#2232): `request` names the
+ * registered host, the profile, and the known_hosts name and fingerprints
+ * the backend was verified with. Resolves the keys it pinned, or null from an
+ * app without `profile_pins_v1`, which leaves the pin to this CLI. An app
+ * that has it either pins or refuses; this CLI never writes the copy then.
+ */
+export function pinAppSshHostKeys(request, { descriptor, fetchImpl } = {}) {
+  if (!appCapabilityFeature(descriptor, HOST_LOOKUP_CAPABILITY, PROFILE_PINS_FEATURE)) {
+    return Promise.resolve(null);
+  }
+  return requestAppProfilePin(request, { descriptor, fetchImpl });
+}
+
 /** An app before `followsSshConfig` says nothing of it: its Hosts are
  * dialled at their saved address, and so are their profiles. */
 function validRoute({ followsSshConfig, sshConfigAlias }) {
@@ -157,8 +174,28 @@ function pinnedKnownHosts({ host, port, trust }) {
       { detail: trust.advice },
     );
   }
-  const name = profileKnownHostsName(host, port);
-  return trust.keys.map(({ keyType, blob }) => `${name} ${keyType} ${blob}\n`).join("");
+  return pinnedCopy(profileKnownHostsName(host, port), trust.keys);
+}
+
+/** A path as the file system resolves it, or as given where nothing is there yet. */
+function realPath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** The app takes a key it stops trusting out of the copies in its own Dure
+ * home only, so a profile is pinned only where the app it asks keeps them
+ * (#2232). */
+function assertAppKeepsTheCopies(root, environment, homeDirectory) {
+  const appRoot = appRootDirectory(environment, homeDirectory);
+  if (realPath(root) !== realPath(appRoot)) {
+    fail("backend_profiles_add_home_mismatch", {
+      detail: `this CLI keeps backend profiles in ${root}, and the Dure app it asks keeps its SSH trust in ${appRoot}`,
+    });
+  }
 }
 
 function profileAuth(profileId, host, homeDirectory) {
@@ -334,8 +371,10 @@ async function probeBackendIdentity(draft, { run, request }) {
  * written until the step calls `host.pin()`, which verifies the backend now
  * running there and persists its profile. `host.run(command, input, options)`
  * runs one SSH command with the host's checked trust and credentials. The app
- * is asked for the Host's keys again before every connection and on each side
- * of the pin's write: once they change, nothing more is dialled or written.
+ * is asked for the Host's keys again before every connection: once they
+ * change, nothing more is dialled. `pinHostKeys` has the app pin them as the
+ * profile's copy (`pinAppSshHostKeys`); where it resolves null, an app before
+ * that, this CLI writes the copy and asks again on each side of the write.
  */
 export async function withRegisteredSshHost(
   { profileId, hostId },
@@ -344,11 +383,15 @@ export async function withRegisteredSshHost(
     homeDirectory = homedir(),
     loadCatalog,
     lookupHost,
+    pinHostKeys = async () => null,
     sshExchange = exchangeSshBackendRequest,
   },
   step,
 ) {
   parseProfileId(profileId);
+  const catalogPath = resolveBackendProfilesPath({ environment });
+  const root = dirname(catalogPath);
+  assertAppKeepsTheCopies(root, environment, homeDirectory);
   const host = await lookupHost(hostId);
   const { auth, keyPath } = profileAuth(profileId, host, homeDirectory);
   const draft = sshProfile(
@@ -371,12 +414,31 @@ export async function withRegisteredSshHost(
   // connection uses it.
   const stillTrusted = async () => {
     if (pinnedKnownHosts(await lookupHost(hostId)) !== knownHosts) {
-      fail("backend_profiles_add_host_key_changed");
+      fail("backend_profiles_add_host_key_changed", {
+        detail: "the profile was not added or refreshed",
+      });
+    }
+  };
+  const pinned = {
+    hostId,
+    profileId,
+    name: profileKnownHostsName(host.host, host.port),
+    fingerprints: host.trust.keys.map((key) => key.fingerprint),
+  };
+  // The app pins the keys it trusts now, under its own trust lock; an app
+  // before that leaves it to this CLI, which asks it on both sides.
+  const pin = async (path) => {
+    const pinnedByApp = await pinHostKeys(pinned);
+    if (pinnedByApp === null) return pinKnownHosts(path, knownHosts, stillTrusted);
+    const fingerprints = pinnedByApp.keys.map((key) => key.fingerprint);
+    if (fingerprints.join("\n") !== pinned.fingerprints.join("\n")) {
+      throw new AppControlClientError(
+        "client_response_invalid",
+        "The Dure app pinned other keys than the ones this profile was verified with.",
+      );
     }
   };
 
-  const catalogPath = resolveBackendProfilesPath({ environment });
-  const root = dirname(catalogPath);
   ensureAppRoot(root);
   const probeDirectory = mkdtempSync(join(root, ".backend-ssh-probe-"));
   try {
@@ -392,7 +454,7 @@ export async function withRegisteredSshHost(
           knownHosts,
           keyPath,
           alias,
-          confirm: stillTrusted,
+          pin,
         });
         return {
           schemaVersion: 1,

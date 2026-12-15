@@ -1,28 +1,26 @@
 //! Backend profiles' pinned host keys: `<app root>/backend-ssh/<profile>.known_hosts`.
 //!
-//! `dure profiles add` and `dure backend install` copy the keys the app
-//! trusts for a Host there (`cli/lib/backend-profile-files.mjs`), and a
-//! profile's connections trust only its copy. A key taken back in Dure, by
-//! Stop trusting or with its Host, is taken out of every copy too (#1935).
-//! Each profile pinned to it then stops connecting until `dure profiles add`
-//! pins a key the app trusts again, which after a withdrawal only a person
-//! on the key card can bring back.
+//! `dure profiles add` and `dure backend install` pin the keys the app
+//! trusts for a Host there, and a profile's connections trust only its copy.
+//! The app writes the copy itself, under Dure's lock, from the keys it
+//! trusts at that moment ([`pin`], #2232). A key taken back in Dure, by Stop
+//! trusting or with its Host, is taken out of every copy under the same lock
+//! (#1935), so a pin and a withdrawal never overlap. Each profile pinned to
+//! the key then stops connecting until it is pinned again, which after a
+//! withdrawal only a person on the key card can bring back.
 //!
-//! The CLI replaces a copy without Dure's lock, so a copy is replaced only
-//! while it still holds what was read, as the CLI's own writes are. A taken
-//! key's line becomes a comment naming it: the copy stays a file every
-//! reader opens, and no reader takes a comment for a key. A copy that can't
-//! be read fails the take-out; only one no connection would read either (a
-//! link, anything but a regular file, one too large) pins nothing.
+//! A CLI from before #2232, or one talking to an app before it, writes the
+//! copy itself without Dure's lock (`cli/lib/backend-profile-files.mjs`). So
+//! a copy is replaced only while it still holds what was read, the copies
+//! are gone over on both sides of Dure dropping its own trust in a key
+//! ([`take_out_around`]), and a withdrawn key stays listed and is swept out
+//! of every copy at the next start ([`super::withdrawn`]).
 //!
-//! The copies are gone over on both sides of Dure dropping its own trust in
-//! the key ([`take_out_around`]), and the CLI asks the app again once its
-//! copy is in place (`pinKnownHosts`). Where that answer came before the
-//! drop, the second pass reads the CLI's copy; where it came after, it no
-//! longer trusts the key, and the CLI takes its copy away. Once both have
-//! finished, no copy keeps a key Dure stopped trusting. Until then a copy
-//! written just as the key goes holds it for milliseconds, and one whose CLI
-//! is stopped before it takes the copy away keeps it (#2232).
+//! A taken key's line becomes a comment naming it: the copy stays a file
+//! every reader opens, and every reader refuses a copy that pins no key
+//! (`dure_backend_client::pinned_keys`). A copy that can't be read fails the
+//! take-out; only one no connection would read either (a link, anything but
+//! a regular file, one too large) pins nothing.
 
 use super::listing::fingerprint_of;
 use super::replace_unless;
@@ -63,6 +61,16 @@ fn unreadable(path: &Path, error: &std::io::Error) -> String {
     format!("{} can't be read: {error}", path.display())
 }
 
+/// Whether `profile` names a copy: a profile ID as backend profiles have
+/// them, which is a plain file name.
+fn plain(profile: &str) -> bool {
+    !profile.is_empty()
+        && profile.len() <= 128
+        && profile
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// Every profile's copy under the app root `root`, by profile. A folder that
 /// isn't there holds none; one that can't be listed is an error, never an
 /// empty folder.
@@ -82,12 +90,7 @@ fn copies(root: &Path) -> Result<Vec<Copy>, String> {
         let Some(profile) = file_name.strip_suffix(SUFFIX) else {
             continue;
         };
-        let plain = !profile.is_empty()
-            && profile.len() <= 128
-            && profile
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-        if plain {
+        if plain(profile) {
             copies.push(Copy {
                 profile: profile.to_string(),
                 path: entry.path(),
@@ -151,6 +154,14 @@ fn pinned_key(line: &str) -> Option<(&str, String)> {
     Some((key_type, fingerprint_of(key_type, parts.next()?)?))
 }
 
+/// The fingerprints of the keys a copy's bytes pin.
+fn fingerprints_in(copy: &[u8]) -> BTreeSet<String> {
+    String::from_utf8_lossy(copy)
+        .lines()
+        .filter_map(|line| pinned_key(line).map(|(_, fingerprint)| fingerprint))
+        .collect()
+}
+
 /// Each profile's pinned fingerprints, for the keys accepted in Dure. A
 /// copy that can't be read is left out of the listing.
 pub(super) fn pinned(root: &Path) -> Vec<(String, BTreeSet<String>)> {
@@ -160,13 +171,78 @@ pub(super) fn pinned(root: &Path) -> Vec<(String, BTreeSet<String>)> {
         .take(MAX_LISTED)
         .filter_map(|copy| {
             let bytes = read_copy(&copy.path).ok().flatten()?;
-            let keys = String::from_utf8_lossy(&bytes)
-                .lines()
-                .filter_map(|line| pinned_key(line).map(|(_, fingerprint)| fingerprint))
-                .collect();
-            Some((copy.profile, keys))
+            Some((copy.profile, fingerprints_in(&bytes)))
         })
         .collect()
+}
+
+/// Puts `copy` in place as profile `profile`'s copy under the app root
+/// `root`, unless it holds exactly that already, under Dure's lock. Answers
+/// whether it changed. Where the copy it replaced pinned a key `copy` does
+/// not, the app's links to the profile end, as after a take-out. A copy an
+/// older CLI replaces meanwhile is read again.
+#[cfg(any(test, not(windows)))]
+pub(super) fn pin(root: &Path, profile: &str, copy: &[u8]) -> Result<bool, String> {
+    if !plain(profile) {
+        return Err(format!(
+            "{} can't name a backend profile's pinned keys",
+            profile.escape_default()
+        ));
+    }
+    let dir = root.join(DIRECTORY);
+    super::create_owner_dir(&dir)?;
+    let path = dir.join(format!("{profile}{SUFFIX}"));
+    for _ in 0..ATTEMPTS {
+        let before = read_copy(&path)?;
+        if before.as_deref() == Some(copy) {
+            return Ok(false);
+        }
+        if replace_copy(&path, before.as_deref(), copy)? {
+            let kept = fingerprints_in(copy);
+            let lost = before.is_some_and(|before| !fingerprints_in(&before).is_subset(&kept));
+            if lost {
+                tell(root, &[profile.to_string()]);
+            }
+            return Ok(true);
+        }
+    }
+    Err(format!(
+        "{} kept changing while Dure pinned keys in it",
+        path.display()
+    ))
+}
+
+/// Tells the app the profiles under `root` that lost a key.
+fn tell(root: &Path, profiles: &[String]) {
+    if let (false, Some(tell)) = (profiles.is_empty(), ON_LOST.get()) {
+        tell(root, profiles);
+    }
+}
+
+#[cfg(not(windows))]
+impl super::Locked<'_> {
+    /// Pins `copy`, which holds the keys `fingerprints` that Dure trusts
+    /// now, as profile `profile`'s copy. A listed withdrawn key among them is
+    /// swept out of every copy before it leaves the list. Answers whether the
+    /// copy changed; the windows then read again which profiles pin a key.
+    pub(in crate::ssh) fn pin_profile(
+        &self,
+        profile: &str,
+        copy: &[u8],
+        fingerprints: &BTreeSet<String>,
+    ) -> Result<bool, String> {
+        let root = self
+            .keys
+            .dir
+            .parent()
+            .ok_or("Dure's SSH trust folder has no app root")?;
+        self.trust_again(fingerprints)?;
+        let changed = pin(root, profile, copy)?;
+        if changed {
+            super::listing::changed(&self.keys.dir);
+        }
+        Ok(changed)
+    }
 }
 
 /// Takes the keys `fingerprints` out of every profile's copy under the app
@@ -195,7 +271,13 @@ pub(super) fn take_out_around(
 
 /// Takes the keys `fingerprints` out of every profile's copy under the app
 /// root `root`, and answers the profiles that pinned one.
-fn take_out(root: &Path, fingerprints: &BTreeSet<String>) -> Result<Vec<String>, String> {
+pub(super) fn take_out(
+    root: &Path,
+    fingerprints: &BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    if fingerprints.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut lost = Vec::new();
     let taken = copies(root).and_then(|copies| {
         copies.into_iter().try_for_each(|copy| {
@@ -206,9 +288,7 @@ fn take_out(root: &Path, fingerprints: &BTreeSet<String>) -> Result<Vec<String>,
         })
     });
     // Copies already rewritten when a later one fails have lost the key too.
-    if let (false, Some(tell)) = (lost.is_empty(), ON_LOST.get()) {
-        tell(root, &lost);
-    }
+    tell(root, &lost);
     taken.map(|()| lost)
 }
 
@@ -222,7 +302,7 @@ fn take_out_of(path: &Path, fingerprints: &BTreeSet<String>) -> Result<bool, Str
         let Some(after) = without(&before, fingerprints) else {
             return Ok(false);
         };
-        if replace_copy(path, &before, &after)? {
+        if replace_copy(path, Some(&before), &after)? {
             return Ok(true);
         }
     }
@@ -233,13 +313,13 @@ fn take_out_of(path: &Path, fingerprints: &BTreeSet<String>) -> Result<bool, Str
 }
 
 /// Puts `after` in place of the copy at `path` while it still holds
-/// `before`. Answers whether it did.
-fn replace_copy(path: &Path, before: &[u8], after: &[u8]) -> Result<bool, String> {
+/// `before`, or still holds none a connection reads. Answers whether it did.
+fn replace_copy(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Result<bool, String> {
     let dir = path
         .parent()
         .ok_or("a profile's pinned keys have no folder")?;
     replace_unless(dir, path, after, || {
-        read_copy(path).ok().flatten().as_deref() != Some(before)
+        read_copy(path).ok().flatten().as_deref() != before
     })
 }
 
@@ -284,7 +364,7 @@ mod tests {
     }
 
     /// A profile's copy, owner-only, as `dure profiles add` writes it.
-    fn pin(root: &Path, profile: &str, text: &str) -> PathBuf {
+    fn write_copy(root: &Path, profile: &str, text: &str) -> PathBuf {
         let dir = root.join(DIRECTORY);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{profile}{SUFFIX}"));
@@ -295,6 +375,25 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         path
+    }
+
+    /// The profiles the app was told lost a key under `root`. Other tests
+    /// take keys out of their own roots at the same time: only `root`'s are
+    /// counted.
+    fn told_under(root: &Path) -> Vec<Vec<String>> {
+        static TOLD: std::sync::Mutex<Vec<(PathBuf, Vec<String>)>> =
+            std::sync::Mutex::new(Vec::new());
+        tell_lost_to(|root, profiles| {
+            TOLD.lock()
+                .unwrap()
+                .push((root.to_path_buf(), profiles.to_vec()))
+        });
+        TOLD.lock()
+            .unwrap()
+            .iter()
+            .filter(|(told, _)| told == root)
+            .map(|(_, profiles)| profiles.clone())
+            .collect()
     }
 
     fn set(fingerprints: &[&str]) -> BTreeSet<String> {
@@ -309,17 +408,17 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (taken, taken_fingerprint) = ed25519(1);
         let (other, other_fingerprint) = ed25519(2);
-        let db = pin(
+        let db = write_copy(
             root.path(),
             "db",
             &format!("# kept\ndb.example ssh-ed25519 {taken}\ndb.example ssh-ed25519 {other}"),
         );
-        let web = pin(
+        let web = write_copy(
             root.path(),
             "web",
             &format!("[web.example]:2222 ssh-ed25519 {taken}\n"),
         );
-        let api = pin(
+        let api = write_copy(
             root.path(),
             "api",
             &format!("api.example ssh-ed25519 {other}\n"),
@@ -363,32 +462,16 @@ mod tests {
 
     #[test]
     fn the_app_is_told_each_profile_that_lost_a_key() {
-        // Other tests take keys out of their own roots at the same time:
-        // only this one's are counted.
-        static TOLD: std::sync::Mutex<Vec<(PathBuf, Vec<String>)>> =
-            std::sync::Mutex::new(Vec::new());
-        tell_lost_to(|root, profiles| {
-            TOLD.lock()
-                .unwrap()
-                .push((root.to_path_buf(), profiles.to_vec()))
-        });
         let root = tempfile::tempdir().unwrap();
-        let told = || {
-            TOLD.lock()
-                .unwrap()
-                .iter()
-                .filter(|(told, _)| told == root.path())
-                .map(|(_, profiles)| profiles.clone())
-                .collect::<Vec<_>>()
-        };
+        let told = || told_under(root.path());
         let (taken, taken_fingerprint) = ed25519(9);
         let (other, _) = ed25519(10);
-        pin(
+        write_copy(
             root.path(),
             "db",
             &format!("db.example ssh-ed25519 {taken}\n"),
         );
-        pin(
+        write_copy(
             root.path(),
             "web",
             &format!("web.example ssh-ed25519 {other}\n"),
@@ -401,6 +484,47 @@ mod tests {
         assert_eq!(told().len(), 1);
     }
 
+    #[test]
+    fn a_pin_writes_the_copy_once_and_ends_links_only_where_it_drops_a_key() {
+        let root = tempfile::tempdir().unwrap();
+        let (first, _) = ed25519(21);
+        let (second, second_fingerprint) = ed25519(22);
+        let both = format!("vm.example ssh-ed25519 {first}\nvm.example ssh-ed25519 {second}\n");
+        let one = format!("vm.example ssh-ed25519 {second}\n");
+        let path = root.path().join(DIRECTORY).join(format!("vm-1{SUFFIX}"));
+
+        assert!(pin(root.path(), "vm-1", both.as_bytes()).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), both);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(&root.path().join(DIRECTORY)), 0o700);
+            // The same keys again leave the file as it is, its identity too,
+            // so neither a consent nor an exact route sees a change.
+            let inode = std::fs::metadata(&path).unwrap().ino();
+            assert!(!pin(root.path(), "vm-1", both.as_bytes()).unwrap());
+            assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+        }
+        // A pin that adds a key ends nothing; one that drops a key ends the
+        // profile's links, as a take-out does.
+        assert!(told_under(root.path()).is_empty());
+        assert!(pin(root.path(), "vm-1", one.as_bytes()).unwrap());
+        assert_eq!(told_under(root.path()), vec![vec!["vm-1".to_string()]]);
+        assert_eq!(
+            pinned(root.path()),
+            vec![("vm-1".to_string(), set(&[&second_fingerprint]))]
+        );
+
+        for refused in ["", "../vm-1", "vm/1", &"a".repeat(129)] {
+            assert!(
+                pin(root.path(), refused, one.as_bytes()).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
     /// The rule every profile reader holds a copy to: owner-only, not empty.
     #[cfg(unix)]
     #[test]
@@ -408,7 +532,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().unwrap();
         let (taken, taken_fingerprint) = ed25519(3);
-        let copy = pin(
+        let copy = write_copy(
             root.path(),
             "vm-1",
             &format!("vm.example ssh-ed25519 {taken}\n"),
@@ -429,7 +553,7 @@ mod tests {
     fn a_profiles_connection_refuses_the_server_once_its_key_is_taken() {
         let root = tempfile::tempdir().unwrap();
         let (taken, taken_fingerprint) = ed25519(4);
-        let copy = pin(
+        let copy = write_copy(
             root.path(),
             "vm-1",
             &format!("vm.example ssh-ed25519 {taken}\n"),
@@ -456,7 +580,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (taken, taken_fingerprint) = ed25519(5);
         let (other, _) = ed25519(6);
-        let copy = pin(
+        let copy = write_copy(
             root.path(),
             "vm-1",
             &format!("vm.example ssh-ed25519 {taken}\n"),
@@ -467,7 +591,7 @@ mod tests {
         let repinned = format!("vm.example ssh-ed25519 {other}\n");
         std::fs::write(&copy, &repinned).unwrap();
 
-        assert!(!replace_copy(&copy, &before, &after).unwrap());
+        assert!(!replace_copy(&copy, Some(&before), &after).unwrap());
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), repinned);
         // Read again, it holds no taken key.
         assert!(!take_out_of(&copy, &set(&[&taken_fingerprint])).unwrap());
@@ -481,7 +605,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (taken, taken_fingerprint) = ed25519(11);
         let (other, other_fingerprint) = ed25519(12);
-        let db = pin(
+        let db = write_copy(
             root.path(),
             "db",
             &format!("db.example ssh-ed25519 {taken}\n"),
@@ -494,7 +618,7 @@ mod tests {
             || {
                 // The first pass is done: db lost the key, vm-1 isn't there.
                 assert!(!std::fs::read_to_string(&db).unwrap().contains(&taken));
-                pin(
+                write_copy(
                     root.path(),
                     "vm-1",
                     &format!("vm.example ssh-ed25519 {taken}\nvm.example ssh-ed25519 {other}\n"),
@@ -529,7 +653,7 @@ mod tests {
         }
         let (taken, taken_fingerprint) = ed25519(13);
         let unopened = |root: &Path, profile: &str| {
-            let copy = pin(root, profile, &format!("vm.example ssh-ed25519 {taken}\n"));
+            let copy = write_copy(root, profile, &format!("vm.example ssh-ed25519 {taken}\n"));
             std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o000)).unwrap();
             copy
         };
@@ -600,7 +724,7 @@ mod tests {
         }
         let root = tempfile::tempdir().unwrap();
         let (taken, taken_fingerprint) = ed25519(8);
-        let copy = pin(
+        let copy = write_copy(
             root.path(),
             "vm-1",
             &format!("vm.example ssh-ed25519 {taken}\n"),

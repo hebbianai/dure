@@ -5,6 +5,7 @@ import {
   formatBackendProfileRepinReport,
   lookupAppSshHost,
   parseBackendProfileAddArguments,
+  pinAppSshHostKeys,
   repinSshBackendProfile,
 } from "./backend-profile-add.mjs";
 import { removeSshProfile } from "./backend-profile-files.mjs";
@@ -103,6 +104,8 @@ async function runHostCommand(
               }),
         lookupHost: (hostId) =>
           lookupAppSshHost(hostId, { descriptor: context.loadServer() }),
+        pinHostKeys: (request) =>
+          pinAppSshHostKeys(request, { descriptor: context.loadServer() }),
         packageVersion: context.packageVersion,
         onProgress: progressFor(opts),
       }),

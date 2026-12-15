@@ -9,7 +9,9 @@
 //! and the ones they declined ([`asks`]).
 //!
 //! A key taken back here is also taken out of each backend profile's pinned
-//! copy under `<Dure home>/backend-ssh` ([`profile_pins`]).
+//! copy under `<Dure home>/backend-ssh` ([`profile_pins`]), and stays listed
+//! in `<Dure home>/ssh/withdrawn-keys.json` until Dure trusts it again
+//! ([`withdrawn`]).
 //!
 //! `<Dure home>/ssh/key-record.json` keeps, for each known_hosts name:
 //! - `shown`: the fingerprints Dure printed for it as not trusted;
@@ -47,6 +49,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 pub(crate) mod asks;
 pub(crate) mod listing;
 mod profile_pins;
+mod withdrawn;
 pub(crate) use listing::tell_windows_of_changes;
 #[cfg(not(windows))]
 pub(crate) use profile_pins::tell_lost_to;
@@ -389,7 +392,10 @@ impl Locked<'_> {
 
     /// Adds `line` to Dure's known_hosts, after what the file holds now, and
     /// returns what it held. A line someone removed meanwhile stays removed.
+    /// A withdrawn key trusted again leaves the list of them, once every
+    /// copy that took it meanwhile has lost it.
     pub(super) fn add_line(&self, line: &AcceptedLine) -> Result<Vec<u8>, String> {
+        self.trust_again(&BTreeSet::from([line.fingerprint.clone()]))?;
         let path = self.keys.known_hosts();
         let before = read_bounded(&path)?.unwrap_or_default();
         let mut bytes = before.clone();
@@ -540,6 +546,8 @@ fn registered_hosts(bytes: &[u8]) -> Option<Vec<RegisteredHost>> {
 /// registered now, then seeds Dure's record of SSH host keys from them beside
 /// the start, as the person's own `ssh` names them ([`DureKeys::seed`]). A
 /// failure is logged, and no fingerprint is taken until a later start seeds it.
+/// Then every withdrawn key is swept out of every profile's pinned copy
+/// ([`DureKeys::sweep_withdrawn`]).
 pub(crate) fn make_record_at_start() {
     let Some(keys) = DureKeys::of_user() else {
         return;
@@ -551,6 +559,9 @@ pub(crate) fn make_record_at_start() {
             let openssh = hmux_ssh_transport::OpenSsh::of_user();
             if let Err(failure) = keys.seed(hosts, Some(&openssh)) {
                 eprintln!("[ssh] Dure's SSH key record was not seeded: {failure}");
+            }
+            if let Err(failure) = keys.sweep_withdrawn() {
+                eprintln!("[ssh] withdrawn host keys were not swept out of the backend profiles: {failure}");
             }
         });
     if let Err(failure) = seeding {
@@ -580,6 +591,7 @@ pub(crate) fn keep_rejected_key(accepted_keys: &Path, name: &str, fingerprint: &
 #[derive(Debug, PartialEq)]
 pub(super) struct AcceptedLine {
     text: String,
+    fingerprint: String,
 }
 
 /// How a key came to be accepted.
@@ -649,7 +661,10 @@ impl AcceptedLine {
             engine.encode(&wire),
             via.word()
         );
-        Ok(Self { text })
+        Ok(Self {
+            text,
+            fingerprint: key.fingerprint,
+        })
     }
 }
 
