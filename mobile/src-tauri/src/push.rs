@@ -144,6 +144,11 @@ pub struct AlertActions {
     placeholder: String,
     /// What the phone says when a reply from an alert did not land.
     reply_failed: String,
+    /// The line that names the server a relayed notice came from, with
+    /// `{server}` where its name goes. Empty in a mirror older than it: such
+    /// a notice then keeps the relay's sentence.
+    #[serde(default)]
+    via: String,
 }
 
 impl AlertActions {
@@ -171,6 +176,12 @@ impl AlertActions {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn more(&self) -> &str {
         &self.more
+    }
+
+    /// The line a relayed notice names its server in.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn via(&self) -> &str {
+        &self.via
     }
 
     fn load_for(app: &tauri::AppHandle) -> Option<Self> {
@@ -811,6 +822,7 @@ mod tests {
             send: "Send".into(),
             placeholder: "Message the agent".into(),
             reply_failed: "Dure could not send that reply.".into(),
+            via: "via {server}".into(),
         });
         (context, actions)
     }
@@ -1178,5 +1190,11 @@ mod tests {
         older.as_object_mut().unwrap().remove("more");
         std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
         assert_eq!(AlertActions::load(&path).unwrap().more(), "");
+        // And one written before the "via" line, which a relayed notice then
+        // does without.
+        let mut older = serde_json::to_value(&actions).unwrap();
+        older.as_object_mut().unwrap().remove("via");
+        std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        assert_eq!(AlertActions::load(&path).unwrap().via(), "");
     }
 }
