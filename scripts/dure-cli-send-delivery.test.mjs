@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
-import { recordedSendDelivery, sendTargetDelivery } from "../cli/lib/send-delivery.mjs";
+import { recordedSendDelivery, sendDeliveryUnsupported, sendTargetDelivery } from "../cli/lib/send-delivery.mjs";
 import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport-error.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
@@ -339,5 +339,63 @@ describe("reading a target's send delivery while its backend is busy", () => {
     expect(c.send).toHaveBeenCalledTimes(1);
     expect(c.send.mock.calls[0][2]).toBe("[dure send · unregistered] report ready");
     expect(c.sendTracked).not.toHaveBeenCalled();
+  });
+});
+
+describe("which Runs may take dure send only through their inbox", () => {
+  const profile = (endpoint, kind = "ssh") => ({ id: "host-a", transport: { kind, endpoint } });
+  const unix = { kind: "unix_socket", path: "/home/a/.dure/backend/control.sock" };
+  const pipe = { kind: "windows_named_pipe", name: "\\\\.\\pipe\\dure" };
+  const reported = (version) => vi.fn(async () => ({ state: "reported", version }));
+  const check = (providerId, backend, observeRelease = reported("0.2.131"), extra = {}) => sendDeliveryUnsupported({
+    providerId, sendDelivery: "inbox", backend, platform: "darwin", observeRelease, ...extra,
+  });
+
+  it("takes an inbox for a provider whose integration the person installs, wherever it runs", async () => {
+    const observeRelease = reported("0.1.0");
+    for (const providerId of ["claude", "codex"]) {
+      expect(await check(providerId, { profile: profile(pipe, "local") }, observeRelease)).toBeNull();
+    }
+    expect(observeRelease).not.toHaveBeenCalled();
+    expect(await sendDeliveryUnsupported({ providerId: "gemini", sendDelivery: undefined })).toBeNull();
+  });
+
+  it("refuses a provider without Dure's inbox", async () => {
+    expect(await check("gemini", { profile: profile(unix) })).toMatchObject({
+      code: "run_send_delivery_unsupported",
+      message: expect.stringContaining("gemini has none"),
+    });
+  });
+
+  it("takes agy's from a macOS or Linux backend on the launcher's first release or later", async () => {
+    // A newer backend than the first release, whatever this client's own release.
+    for (const [target, version] of [
+      [{ profile: profile(unix), transportOptions: { fixture: true } }, "0.2.131"],
+      [{ profile: profile(unix, "local") }, "0.2.140"],
+      // An SSH backend forwards to a TCP port on a macOS or Linux host.
+      [{ profile: profile({ kind: "tcp", host: "127.0.0.1", port: 6767 }) }, "1.0.0"],
+    ]) {
+      const observeRelease = reported(version);
+      expect(await check("antigravity", target, observeRelease, { deadlineMs: 900 })).toBeNull();
+      expect(observeRelease).toHaveBeenCalledWith({ profile: target.profile, transportOptions: target.transportOptions, deadlineMs: 900 });
+    }
+    const backend = { profile: profile(unix) };
+    const refusals = [
+      [{ profile: profile(pipe, "local") }, reported("0.2.131"), "Backend host-a runs on Windows."],
+      // A local backend of a Windows computer, whatever its socket.
+      [{ profile: profile(unix, "local") }, reported("0.2.131"), "Backend host-a runs on Windows.", "win32"],
+      [backend, reported("0.2.130"), "Backend host-a runs Dure 0.2.130."],
+      [backend, vi.fn(async () => ({ state: "unreported" })), "Backend host-a runs a release too old to report its version."],
+      [backend, vi.fn(async () => ({ state: "unknown" })), "Dure could not read which release backend host-a runs."],
+    ];
+    for (const [target, observe, reason, platform = "darwin"] of refusals) {
+      const refusal = await check("antigravity", target, observe, { platform });
+      expect(refusal?.code, reason).toBe("run_send_delivery_unsupported");
+      expect(refusal.message).toContain(reason);
+      expect(refusal.message).toMatch(/^--send-delivery inbox with antigravity needs the inbox Dure's antigravity launcher opens/u);
+      expect(refusal.message).toMatch(/Nothing was started\.$/u);
+    }
+    expect((await check("antigravity", backend, reported("0.2.130"))).message)
+      .toContain("which a backend on Dure 0.2.131 or later has.");
   });
 });

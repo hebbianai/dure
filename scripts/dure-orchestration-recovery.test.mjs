@@ -141,7 +141,8 @@ it("explains a destination Session without an inbox instead of a bare generation
     message: expect.stringMatching(new RegExp(
       "^orchestration_generation_conflict: session_dispatch_unassigned \\(terminal\\): " +
       "This managed Session is live, but no Dispatch binds its current generation.*" +
-      "orchestration_context_get_current.*dure runs resume <agent>.*without --track.*cannot succeed")),
+      "orchestration_context_get_current.*Dure's stable CLI on the agent's host: an agy agent opens no inbox " +
+      "on a host without it.*dure runs resume <agent>.*without --track.*cannot succeed")),
     cause: failure,
   });
   expect(request).toHaveBeenCalledTimes(1);

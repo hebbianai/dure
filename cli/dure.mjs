@@ -32,6 +32,7 @@ import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionCl
 import { sessionExitedError } from "./lib/send-target-exited.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
+import { runIntegrationLaunchCommand } from "./lib/orchestration-launch-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
   cliPackageVersion,
@@ -2968,13 +2969,13 @@ const ORCH_HELP = `dure orchestration — durable interaction service client
 
   orchestration events-canary --session-file PATH [--backend ID] [--json]
       Observe existing event delivery state without enrolling or acknowledging.
-  orchestration tool <tool-name> [<arguments-json>] [--provider claude|codex] [--json]
+  orchestration tool <tool-name> [<arguments-json>] [--provider claude|codex|antigravity] [--json]
       Run one dure-orchestration MCP tool from the shell when the provider could not
       connect the MCP server. Arguments are the MCP tool's own (default {}), and the
       same handler runs, so orchestration_context_get_current resolves this Session and
       orchestration_events_read '{"acknowledgement":{"through":N,"idempotencyKey":"K"}}'
-      advances the local cursor checkpoint. The provider defaults to the one this shell
-      runs under (Claude Code) or the only installed integration.
+      advances the local cursor checkpoint. The provider defaults to the one this shell runs
+      under (Claude Code, or an agy session Dure started) or the only installed integration.
   orchestration invoke <method> <body-json> [--backend ID] [--json]
       Call the versioned orchestration API through the selected local/SSH backend.
       DURE_ORCHESTRATION_ENDPOINT selects a hosted HTTPS authority instead.
@@ -3208,10 +3209,9 @@ async function cmdEnvironmentDoctor(opts) {
 
 async function cmdIntegration(sub, opts) {
   const action = sub || "status";
+  if (action === "launch") return runIntegrationLaunchCommand(opts, { cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL, fail });
   if (!new Set(["install", "update", "refresh", "uninstall", "status"]).has(action)) {
-    fail(
-      "Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]",
-    );
+    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity");
   }
   if (opts.rest.length > 1) {
     fail("Too many integration arguments.");
@@ -3900,7 +3900,7 @@ Usage:
                                       Read-only event observation for an existing exact session
   dure orchestration invoke <method> <body-json> [--backend ID] [--json]
                                       Call the same versioned API on local, SSH or hosted backends
-  dure orchestration tool <tool-name> [<arguments-json>] [--provider claude|codex] [--json]
+  dure orchestration tool <tool-name> [<arguments-json>] [--provider claude|codex|antigravity] [--json]
                                       Run a dure-orchestration MCP tool when the MCP server is unavailable
   dure workflow delegate --summary <text> (--file PATH | --stdin | --instructions <text>)
                                       Hand a task to a new worker; wait for its result with dure wait --task

@@ -1286,6 +1286,18 @@ function installRunRemoteFixture(root) {
     `#!/usr/bin/env node
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
 const request = JSON.parse(readFileSync(0, "utf8"));
+if (request.operation === "backend.release" && process.env.DURE_AGENT_SPAWN_FIXTURE_RELEASE) {
+  process.stdout.write(JSON.stringify({
+    schemaVersion: 1, apiVersion: "dure.backend-transport/v1", kind: "dure.backend.response",
+    requestId: request.requestId,
+    backend: { id: request.expected.backendId, generation: request.expected.generation, protocol: { major: 1, minor: 0 },
+      // Listed apart from the plan's own list, which other tests rewrite.
+      capabilities: ["agent_spawn.apply", "agent_spawn.presentation_project.v1", "agent_spawn.preview.v2",
+        "agent_spawn.status", "agent_spawn.send_delivery.v1"], observedAtMs: Date.now() },
+    result: { schemaVersion: 1, version: process.env.DURE_AGENT_SPAWN_FIXTURE_RELEASE },
+  }));
+  process.exit(0);
+}
 const log = process.env.DURE_AGENT_SPAWN_LOG;
 const observations = existsSync(log) ? JSON.parse(readFileSync(log, "utf8")) : [];
 observations.push({ argv: process.argv.slice(2), request });
@@ -2385,6 +2397,54 @@ describe("dure run and spawn CLI", () => {
       expect(refused.stderr).toContain("dure run — backend-owned Run");
     }
     expect(existsSync(remote.log)).toBe(false);
+  });
+
+  it("refuses an inbox-only Run of a provider without Dure's inbox before anything starts", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const run = (provider, environment = {}) => runCli(
+      root,
+      ["run", prompt, "--project", "dure", "--provider", provider, "--send-delivery", "inbox",
+        "--idempotency-key", `run-inbox-${provider}`, "--backend", "remote-a", "--json"],
+      { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`, ...environment },
+    );
+    for (const provider of ["gemini", "opencode"]) {
+      const refused = run(provider);
+      expect(refused.status).toBe(2);
+      const { error } = JSON.parse(refused.stdout);
+      expect(error).toMatchObject({ code: "run_send_delivery_unsupported", disposition: "terminal" });
+      expect(error.message).toBe(
+        "--send-delivery inbox needs a provider with Dure's durable inbox (--provider claude, codex, antigravity). " +
+          `${provider} has none, so dure send could never reach this agent. ` +
+          "Start it without --send-delivery, or with one of those providers. Nothing was started.",
+      );
+    }
+    expect(existsSync(remote.log)).toBe(false);
+    // agy has one only from a backend whose launcher opens it.
+    const older = run("antigravity", { DURE_AGENT_SPAWN_FIXTURE_RELEASE: "0.2.130" });
+    expect(older.status).toBe(2);
+    expect(JSON.parse(older.stdout).error).toMatchObject({
+      code: "run_send_delivery_unsupported",
+      message: expect.stringContaining("Backend remote-a runs Dure 0.2.130."),
+    });
+    expect(existsSync(remote.log)).toBe(false);
+  });
+
+  it("starts an inbox-only agy Run on a backend whose launcher opens the inbox", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    // The fixture plans only Codex, so the Run goes as far as the backend's plan.
+    runCli(
+      root,
+      ["run", prompt, "--project", "dure", "--provider", "antigravity", "--send-delivery", "inbox",
+        "--idempotency-key", "run-inbox-agy", "--backend", "remote-a", "--json"],
+      { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`,
+        DURE_AGENT_SPAWN_FIXTURE_RELEASE: "0.2.131" },
+    );
+    const [preview] = JSON.parse(readFileSync(remote.log, "utf8"));
+    expect(preview.request.operation).toBe("agent_spawn.preview");
+    expect(preview.request.body).toMatchObject({ providerId: "antigravity", sendDelivery: "inbox",
+      interactionPreference: "native_cli" });
   });
 
   it("records a Run's name as given only when the caller gave one", () => {

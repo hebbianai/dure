@@ -162,6 +162,48 @@ describe("dure orchestration tool", () => {
     fs.rmSync(globalCodex);
     expect(resolve(undefined)).toEqual({ provider: "claude", receiptPath: workspaceClaude });
   });
+
+  it("uses the receipt an agy launch Dure made carries, and never looks for an install", async () => {
+    const session = sessionFixture();
+    installReceipt(session.home, "claude");
+    installReceipt(session.home, "codex");
+    const integrationReceipt = {
+      schemaVersion: 1, provider: "antigravity", version: "fixture-v1", digest: "b".repeat(64),
+      channel: "test", capabilities: ["event_cursor_v1"],
+    };
+    const launch = { DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify({ schemaVersion: 1, receipt: integrationReceipt,
+      mcp: { command: "/fixture/node", args: [] }, lifecycle: { command: "/fixture/node", args: [] } }) };
+    const resolve = (provider, environment) => resolveOrchestrationToolReceipt({
+      provider, environment, homeDirectory: session.home, workspaceRoot: session.workspace,
+    });
+    expect(resolve(undefined, launch)).toEqual({ provider: "antigravity", integrationReceipt });
+    expect(resolve("antigravity", launch)).toEqual({ provider: "antigravity", integrationReceipt });
+    // An explicit installed provider, or Claude Code's own shell, still reads its install.
+    expect(resolve("codex", launch).provider).toBe("codex");
+    expect(resolve(undefined, { ...launch, CLAUDECODE: "1" }).provider).toBe("claude");
+    expect(() => resolve("antigravity", {})).toThrow(expect.objectContaining({ code: "orchestration_integration_missing" }));
+    // An older channel's launch inherits the variable but has no inbox.
+    const older = { ...launch, DURE_ANTIGRAVITY_HOOK_PATH: "/older/channel/hook.mjs" };
+    expect(() => resolve("antigravity", older)).toThrow(expect.objectContaining({ code: "orchestration_integration_missing" }));
+    expect(() => resolve(undefined, older)).toThrow(expect.objectContaining({ code: "orchestration_tool_provider_ambiguous" }));
+    expect(() => resolve(undefined, { DURE_ANTIGRAVITY_ORCHESTRATION: "not json" }))
+      .toThrow(expect.objectContaining({ code: "orchestration_tool_provider_ambiguous" }));
+
+    // The MCP handler gets that receipt, so the Session enrolls as an antigravity one.
+    const request = vi.fn(async (_endpoint, operation) => {
+      expect(operation.body.session).toMatchObject({ sessionId: "worker-session", providerId: "antigravity" });
+      return { receipt: session.context };
+    });
+    const handle = vi.fn((message, environment, dependencies) =>
+      handleMcpRequest(message, environment, { ...dependencies, request }));
+    const environment = { ...session.environment, CLAUDECODE: undefined, ...launch };
+    await runOrchestrationToolFromCli({
+      arguments_: ["orchestration_context_get_current"], environment,
+      homeDirectory: session.home, workspaceRoot: session.workspace, output: () => {}, handle,
+    });
+    expect(handle).toHaveBeenLastCalledWith(expect.anything(), environment, { integrationReceipt });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("dure orchestration invoke with an MCP tool name", () => {

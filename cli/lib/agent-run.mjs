@@ -13,6 +13,7 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
+import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
@@ -250,8 +251,10 @@ export async function collectAgentRun({
         agentId: receipt.plan.agentId, pinned: true }),
     },
   ].filter(Boolean);
-  // A fact the backend can't record is refused before anything is planned.
-  const refused = recordBeforeStart.map((fact) => fact.unsupported(backend)).find(Boolean);
+  // A fact the backend can't record is refused before anything is planned,
+  // and so is an inbox the provider has none of.
+  const refused = await sendDeliveryUnsupported({ providerId, sendDelivery, backend, deadlineMs }) ??
+    recordBeforeStart.map((fact) => fact.unsupported(backend)).find(Boolean);
   if (refused) {
     const { code, ...details } = refused;
     return { report: failed("preview", code, { disposition: "terminal", ...details }), presentationProject: null };

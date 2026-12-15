@@ -23,7 +23,9 @@ export async function sendManagedReport(runtime, request) {
   });
 }
 
-export async function reportManagedHook(runtime, normalize, label) {
+/** Reports the hook event on stdin through `normalize`, and hands it to
+ * `observe` too when one is given; neither can change what the hook answers. */
+export async function reportManagedHook(runtime, normalize, label, observe = undefined) {
   try {
     process.stdin.setEncoding("utf8");
     let input = "";
@@ -31,8 +33,13 @@ export async function reportManagedHook(runtime, normalize, label) {
       input += bytes;
       if (Buffer.byteLength(input) > 1024 * 1024) throw new Error("Provider hook input exceeds the report limit");
     }
-    const request = normalize(JSON.parse(input), process.env);
-    if (request) await sendManagedReport(runtime, request);
+    const event = JSON.parse(input);
+    try {
+      const request = normalize(event, process.env);
+      if (request) await sendManagedReport(runtime, request);
+    } finally {
+      if (observe) await observe(event, process.env);
+    }
   } catch (error) {
     process.stderr.write(`Dure ${label} lifecycle: ${error.message}\n`);
   } finally {

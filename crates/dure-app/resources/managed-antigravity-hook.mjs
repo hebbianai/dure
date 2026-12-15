@@ -1,6 +1,8 @@
 import { reportManagedHook } from "./managed-hook-report.mjs";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
@@ -61,6 +63,41 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
   };
 }
 
+/** The orchestration commands Dure's launcher selected for this launch
+ * (`dure integration launch --provider antigravity`); none outside one. */
+export function antigravityOrchestrationLaunch(environment) {
+  const value = environment.DURE_ANTIGRAVITY_ORCHESTRATION;
+  if (typeof value !== "string" || value === "") return undefined;
+  const launch = JSON.parse(value);
+  const command = (entry) => typeof entry?.command === "string" && isAbsolute(entry.command)
+    && Array.isArray(entry.args) && entry.args.every((argument) => typeof argument === "string");
+  if (launch?.schemaVersion !== 1 || !command(launch.mcp) || !command(launch.lifecycle)) {
+    throw new Error("DURE_ANTIGRAVITY_ORCHESTRATION does not name the orchestration commands");
+  }
+  return launch;
+}
+
+function runLifecycle(command, args, environment) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { env: environment, timeout: 25_000, maxBuffer: 1024 * 1024 }, (error, _output, diagnostics) => {
+      // Only the first line: the failure, never the context it carried.
+      if (error) reject(new Error(String(diagnostics).trim().split("\n")[0] || error.message));
+      else resolve();
+    });
+  });
+}
+
+/** At the start of the agent's session, open its durable inbox the way
+ * Claude Code's session-start hook does: the channel's orchestration
+ * lifecycle enrolls the Session with an `antigravity` receipt. A subagent's
+ * session is the agent's own and opens nothing. */
+export async function enrollAntigravitySession(input, environment, run = runLifecycle) {
+  if (input?.hookEventName !== "SessionStart") return;
+  if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
+  const launch = antigravityOrchestrationLaunch(environment);
+  if (launch) await run(launch.lifecycle.command, launch.lifecycle.args, environment);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  await reportManagedHook(runtime, normalizeAntigravityReport, "Antigravity");
+  await reportManagedHook(runtime, normalizeAntigravityReport, "Antigravity", enrollAntigravitySession);
 }
