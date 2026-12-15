@@ -2,11 +2,11 @@ import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
-  ChatInputError, INSPECT_INPUT, READ, READ_CAPABILITY, chatInputIds, conversationRequest, providerFailure,
-  sendChatInput,
+  INSPECT_INPUT, READ, READ_CAPABILITY, chatInputIds, conversationRequest, providerFailure, sendChatInput,
 } from "./chat-input.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
+import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
 import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, writeMessageTracking } from "./tracked-message.mjs";
 
 // `dure send --track` to a Chat agent and `dure wait --message` on its
@@ -43,22 +43,17 @@ export async function sendTrackedChatInput({
   let receiptPath;
   const beforeWrite = ({ interactionSessionId, cursor, activeTurn }) => {
     if (!record(cursor) || typeof cursor.epoch !== "string" || !Number.isSafeInteger(cursor.sequence)) {
-      throw new ChatInputError("chat_conversation_unavailable",
+      throw new SendFailure("chat_conversation_unavailable",
         `The conversation of ${agentId} did not say where it ends, so the message could not be tracked. Nothing was sent.`);
     }
     // A steer joins the turn running now, whose end its provider names by
     // that turn's own prompt.
     const runningTurn = isDureDomainIdV1(activeTurn?.turnId) && isDureDomainIdV1(activeTurn.clientMessageId)
       ? { turnId: activeTurn.turnId, clientMessageId: activeTurn.clientMessageId } : null;
-    try {
-      receiptPath = writeMessageTracking({ environment, name: ids.direct.clientMessageId, value: {
-        apiVersion: CHAT_INPUT_TRACKING, backendId: backend.profile.id, agentId, interactionSessionId,
-        messageIds: { direct: ids.direct.clientMessageId, queued: ids.queued.clientMessageId }, cursor, runningTurn,
-        sentAtMs: now() } });
-    } catch (error) {
-      throw new ChatInputError("chat_input_untracked",
-        `Could not keep the message's tracking file (${error?.code ?? "write_failed"}). Nothing was sent.`);
-    }
+    receiptPath = writeMessageTracking({ environment, name: ids.direct.clientMessageId, value: {
+      apiVersion: CHAT_INPUT_TRACKING, backendId: backend.profile.id, agentId, interactionSessionId,
+      messageIds: { direct: ids.direct.clientMessageId, queued: ids.queued.clientMessageId }, cursor, runningTurn,
+      sentAtMs: now() } });
   };
   const uncertainNext = () =>
     `Read what became of it with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json, and do not resend.`;
@@ -67,7 +62,9 @@ export async function sendTrackedChatInput({
       uncertainNext, expectedInteractionSessionId });
     return { ...input, receipt: { ...input.receipt, receiptPath } };
   } catch (error) {
-    if (receiptPath && error?.code !== "chat_input_uncertain") fs.rmSync(receiptPath, { force: true });
+    // Input whose outcome is unknown keeps its file, which says where to read it.
+    if (receiptPath && error?.deliveryState === OUTCOME_UNKNOWN) throw Object.assign(error, { receiptPath });
+    if (receiptPath) fs.rmSync(receiptPath, { force: true });
     throw error;
   }
 }

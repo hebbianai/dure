@@ -18,6 +18,7 @@ const MAX_INSTALL_METADATA_BYTES: u64 = 16 * 1024;
 const MAX_INSTALL_OUTPUT_BYTES: usize = 64 * 1024;
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKEND_RECONCILE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_LOGGED_FAILURE_CHARS: usize = 512;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,14 +73,25 @@ impl DureCliInstallScope {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DureCliInstallFailureReceipt {
     schema_version: u32,
-    error: DureCliInstallFailure,
+    error: CliFailure,
 }
 
+/// The `error` of a CLI failure receipt.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DureCliInstallFailure {
+struct CliFailure {
     code: String,
     message: String,
+}
+
+/// What `dure backend activate|reconcile --json` writes to stderr when it fails.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BackendReconcileFailureReceipt {
+    schema_version: u32,
+    api_version: String,
+    kind: String,
+    error: CliFailure,
 }
 
 #[derive(Deserialize)]
@@ -223,17 +235,23 @@ pub(crate) fn reconcile_backend_from_current_channel(
     let (app_root, _) = crate::app_home::app_root_resolution()
         .map_err(|message| fail("backend_reconcile_home_unavailable", message))?;
     let command = backend_reconcile_command(&cli, channel, &app_root, profile_id)?;
-    let output = hebbian_bounded_process::run(
-        &command,
-        BACKEND_RECONCILE_TIMEOUT,
-        MAX_INSTALL_OUTPUT_BYTES,
-    )
-    .map_err(|error| {
-        fail(
-            "backend_reconcile_process_failed",
-            format!("run Dure backend reconciliation failed: {}", error.stage()),
-        )
-    })?;
+    run_backend_reconcile(&command, profile_id)
+}
+
+/// Runs a command from `backend_reconcile_command` and reads its receipt.
+fn run_backend_reconcile(
+    command: &CommandSpec,
+    profile_id: Option<&str>,
+) -> Result<ReconciledBackendAuthority, BackendReconcileError> {
+    let fail = |code, message| BackendReconcileError { code, message };
+    let output =
+        hebbian_bounded_process::run(command, BACKEND_RECONCILE_TIMEOUT, MAX_INSTALL_OUTPUT_BYTES)
+            .map_err(|error| {
+                fail(
+                    "backend_reconcile_process_failed",
+                    format!("run Dure backend reconciliation failed: {}", error.stage()),
+                )
+            })?;
     if output.exceeded_limit {
         return Err(fail(
             "backend_reconcile_output_limit",
@@ -243,7 +261,7 @@ pub(crate) fn reconcile_backend_from_current_channel(
     if !output.status.success() {
         return Err(fail(
             "backend_reconcile_failed",
-            format!("Dure backend reconciliation exited with {}", output.status),
+            backend_reconcile_failure(output.status, &output.stderr),
         ));
     }
     let receipt: BackendReconcileReceipt = serde_json::from_slice(&output.stdout)
@@ -266,6 +284,31 @@ pub(crate) fn reconcile_backend_from_current_channel(
     Ok(ReconciledBackendAuthority {
         managed_authority: receipt.profile.managed_authority,
     })
+}
+
+/// Why a reconciliation failed, for the log: its exit status, then the code and
+/// message of the CLI's error receipt when it wrote one (#1976).
+fn backend_reconcile_failure(status: std::process::ExitStatus, stderr: &[u8]) -> String {
+    let exited = format!("Dure backend reconciliation exited with {status}");
+    let Ok(receipt) = serde_json::from_slice::<BackendReconcileFailureReceipt>(stderr) else {
+        return exited;
+    };
+    let message: String = receipt
+        .error
+        .message
+        .replace(char::is_control, " ")
+        .chars()
+        .take(MAX_LOGGED_FAILURE_CHARS)
+        .collect();
+    if receipt.schema_version != 1
+        || receipt.api_version != "dure.backend-reconcile/v1"
+        || receipt.kind != "dure.backend.reconcile_error"
+        || !valid_token(&receipt.error.code)
+        || message.trim().is_empty()
+    {
+        return exited;
+    }
+    format!("{exited}: {}: {}", receipt.error.code, message.trim())
 }
 
 /// The CLI reads its profile catalog from `DURE_ORCHESTRATION_HOME` before
@@ -303,7 +346,7 @@ fn backend_reconcile_command(
         }
         command.args(["--backend", profile_id]);
     }
-    command.arg("--json");
+    command.arg("--json").capture_stderr(true);
     command.env(crate::app_channel::APP_CHANNEL_ENV, channel);
     use_app_catalog(&mut command, app_root);
     Ok(command)
@@ -681,6 +724,76 @@ mod tests {
                 br#"{"schemaVersion":1,"error":{"code":"other","message":"wrong authority"}}"#
             ),
             None
+        );
+    }
+
+    const RECONCILE_EXITED: &str = "Dure backend reconciliation exited with exit status: 2";
+
+    fn reconcile_error_receipt(code: &str, message: &str) -> String {
+        serde_json::json!({
+            "schemaVersion": 1,
+            "apiVersion": "dure.backend-reconcile/v1",
+            "kind": "dure.backend.reconcile_error",
+            "error": { "code": code, "message": message },
+        })
+        .to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_reconcile_logs_the_error_the_cli_wrote() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let cli = root.path().join("dure");
+        let receipt = reconcile_error_receipt(
+            "recovering",
+            "the local backend is switching to a verified generation; retry this operation",
+        );
+        fs::write(
+            &cli,
+            format!("#!/bin/sh\nprintf '%s\\n' '{receipt}' >&2\nexit 2\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let command = backend_reconcile_command(&cli, "stable", root.path(), None).unwrap();
+
+        let error = run_backend_reconcile(&command, None).unwrap_err();
+
+        assert_eq!(error.code, "backend_reconcile_failed");
+        assert_eq!(
+            error.message,
+            format!(
+                "{RECONCILE_EXITED}: recovering: the local backend is switching to a verified \
+                 generation; retry this operation"
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_reconcile_without_a_valid_receipt_logs_only_its_exit() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let status = std::process::ExitStatus::from_raw(2 << 8);
+        for stderr in [
+            String::new(),
+            "node: internal error\n".to_string(),
+            reconcile_error_receipt("not a token", "refused"),
+            reconcile_error_receipt("recovering", " \n "),
+        ] {
+            assert_eq!(
+                backend_reconcile_failure(status, stderr.as_bytes()),
+                RECONCILE_EXITED,
+                "{stderr}"
+            );
+        }
+        assert_eq!(
+            backend_reconcile_failure(
+                status,
+                reconcile_error_receipt("recovering", "one\ntwo").as_bytes()
+            ),
+            format!("{RECONCILE_EXITED}: recovering: one two")
         );
     }
 

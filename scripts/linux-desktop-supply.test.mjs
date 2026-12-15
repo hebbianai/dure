@@ -114,7 +114,7 @@ test("supply builds every Linux binary on the macOS host and records the source 
     ...targets.flatMap((target) => [`sidecars/${target}/hmux`, `sidecars/${target}/hmux-runtime`]).sort(),
   ].sort());
   expect(() => supplyLinuxDesktop({ root, output: path.join(parent, "other"), platform: "linux", arch: "x64" }))
-    .toThrow("macOS ARM64");
+    .toThrow(/^Only a Mac with Apple silicon builds the Linux desktop supply, and this host is Linux x86_64\.\nOn Linux, .*DURE_LINUX_SUPPLY_DIR=/);
 });
 
 test.each([["arm64", "aarch64"], ["x64", "x86_64"]])(

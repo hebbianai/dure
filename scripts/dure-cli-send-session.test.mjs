@@ -201,4 +201,19 @@ describe("exact managed Session send without a client registry", () => {
     expect(result.status).not.toBe(0);
     expect(f.calls().filter((args) => args.includes("command-input"))).toHaveLength(1);
   });
+  it.each([
+    [{ ok: false, error: { code: "hmux_input_draft_pending", message: "the user has a draft", deliveryState: "not_written" } }, 1,
+      "hmux_input_draft_pending", "not_sent"],
+    [{ ok: false, error: { code: "hmux_terminal_input_outcome_unknown", message: "Native receipt deadline elapsed", deliveryState: "unknown" } }, 1,
+      "hmux_terminal_input_outcome_unknown", "outcome_unknown"],
+    [{ receipt: { terminalEpoch: "different" } }, 0, "hmux_command_input_receipt_invalid", "outcome_unknown"],
+  ])("reports as JSON what Hmux says reached the Session: %j", (input, exitCode, code, deliveryState) => {
+    const f = fixture(hmuxSession(), input, { exitCode });
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--json"]);
+    expect(result.status).toBe(1);
+    const report = JSON.parse(result.stdout);
+    expect(report).toMatchObject({ apiVersion: "dure.send/v1", ok: false, error: { code, deliveryState } });
+    expect(result.stderr).toContain(report.error.message);
+    expect(f.calls().filter((args) => args.includes("command-input"))).toHaveLength(1);
+  });
 });

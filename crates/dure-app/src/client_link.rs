@@ -1,7 +1,7 @@
 //! The person's consent that a remote backend may reach this computer's
 //! agents (#1799). The computer's backend keeps one consent per backend
-//! profile. Nothing reads a remote backend's client outbox yet; the link
-//! that will (#1799) reads only while the consent holds.
+//! profile, and links to that backend's client outbox only while it holds.
+//! Nothing delivers what the link reads yet (#1799).
 //!
 //! A consent names what it was given for: the profile, the host, port and
 //! user it points at, and the host key it pins. A profile that now points
@@ -32,6 +32,8 @@ pub const CLIENT_LINK_SCHEMA_VERSION_V1: u16 = 1;
 pub const CLIENT_LINK_CAPABILITY_V1: &str = "client_link.v1";
 
 const MAX_HOST_BYTES: usize = 253;
+const MAX_ENDPOINT_BYTES: usize = 1024;
+const MAX_BACKEND_ID_BYTES: usize = 128;
 /// How long prompts pause after one ends: after a pass, or after one
 /// refusal. Each further refusal in a row doubles it, up to the longest.
 pub const CLIENT_LINK_FIRST_PAUSE_MS: i64 = 30_000;
@@ -60,13 +62,18 @@ pub enum ClientLinkGrantedViaV1 {
     Terminal,
 }
 
-/// Where a profile points.
+/// Where a profile points: the SSH host, port and user the person is shown,
+/// and what the link dials through them, the backend's endpoint there, and
+/// the backend the profile expects to find.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientLinkDestinationV1 {
     pub host: String,
     pub port: u16,
     pub user: String,
+    /// `tcp <host>:<port>` or `unix <path>`, as the profile names it.
+    pub endpoint: String,
+    pub backend_id: String,
 }
 
 /// One consent, as this backend keeps it.
@@ -148,10 +155,18 @@ impl ClientLinkConsentV1 {
 
 impl ClientLinkDestinationV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
-        if !valid_ssh_host(&self.host) || !valid_ssh_user(&self.user) || self.port == 0 {
+        let named = |value: &str, longest: usize| {
+            !value.is_empty() && value.len() <= longest && !value.chars().any(char::is_control)
+        };
+        if !valid_ssh_host(&self.host)
+            || !valid_ssh_user(&self.user)
+            || self.port == 0
+            || !named(&self.endpoint, MAX_ENDPOINT_BYTES)
+            || !named(&self.backend_id, MAX_BACKEND_ID_BYTES)
+        {
             return Err(invalid(
                 "destination",
-                "must name an SSH host, port and user",
+                "must name an SSH host, port and user, an endpoint and a backend",
             ));
         }
         Ok(())
@@ -354,6 +369,8 @@ mod tests {
                 host: "build.example.test".into(),
                 port: 22,
                 user: "runner".into(),
+                endpoint: "tcp 127.0.0.1:4681".into(),
+                backend_id: "backend-1".into(),
             },
             host_key_pin: "a".repeat(64),
             scope: ClientLinkScopeV1::Introduced,
@@ -368,12 +385,14 @@ mod tests {
     #[test]
     fn the_mac_covers_every_field() {
         let sealed = consent().sealed_fields();
-        let changes: [fn(&mut ClientLinkConsentV1); 9] = [
+        let changes: [fn(&mut ClientLinkConsentV1); 11] = [
             |c| c.consent_id = "1".repeat(32),
             |c| c.profile_id = "gpu-box".into(),
             |c| c.destination.host = "other.example.test".into(),
             |c| c.destination.port = 2222,
             |c| c.destination.user = "someone".into(),
+            |c| c.destination.endpoint = "unix /run/other.sock".into(),
+            |c| c.destination.backend_id = "backend-2".into(),
             |c| c.host_key_pin = "b".repeat(64),
             |c| c.scope = ClientLinkScopeV1::Any,
             |c| c.granted_via = ClientLinkGrantedViaV1::Presence,
