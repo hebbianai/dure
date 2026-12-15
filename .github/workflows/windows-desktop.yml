@@ -78,7 +78,7 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Look for changes particular to Windows
+      - name: Look for a label that asks for the installer
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -256,5 +256,7 @@ jobs:
           if [ -n "$issue" ]; then
             gh issue comment "$issue" --body "$body"
           else
-            gh issue create --title "$TITLE" --body "$body" --label bug --label platform:windows
+            # gh opens no issue when a label is missing, so open it without them then.
+            gh issue create --title "$TITLE" --body "$body" --label bug --label platform:windows ||
+              gh issue create --title "$TITLE" --body "$body"
           fi

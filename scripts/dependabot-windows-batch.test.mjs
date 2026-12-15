@@ -195,9 +195,10 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
     it("opens one issue and then comments on it", () => {
       const [step] = report.steps;
       const calls = join(folder, "calls");
-      const run = (open) => {
+      const run = (open, missingLabel = false) => {
         writeFileSync(calls, "");
-        writeFileSync(join(folder, "gh"), `#!/bin/sh\necho "$@" >> "${calls}"\n[ "$1" != api ] || printf '%s' '${open}'\n`, { mode: 0o755 });
+        const refuse = missingLabel ? `case "$*" in "issue create"*--label*) exit 1;; esac\n` : "";
+        writeFileSync(join(folder, "gh"), `#!/bin/sh\necho "$@" >> "${calls}"\n${refuse}[ "$1" != api ] || printf '%s' '${open}'\n`, { mode: 0o755 });
         const result = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], {
           env: { ...process.env, PATH: `${folder}:${process.env.PATH}`, GH_REPO: repository, TITLE: step.env.TITLE, RUN_URL: "https://example.invalid/run/1", GITHUB_SHA: "abc" },
           encoding: "utf8",
@@ -216,6 +217,11 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
       const next = run("12");
       expect(next).toContain("issue comment 12 --body");
       expect(next).not.toContain("issue create");
+      // A missing label doesn't keep the issue from opening.
+      const unlabelled = run("", true).split("\n").filter((line) => line.startsWith("issue create"));
+      expect(unlabelled).toHaveLength(2);
+      expect(unlabelled[0]).toContain("--label bug");
+      expect(unlabelled[1]).not.toContain("--label");
     });
   });
 
