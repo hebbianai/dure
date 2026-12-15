@@ -887,7 +887,7 @@ fn descriptor_hmux_identity(descriptor: &Value) -> Value {
 }
 
 /// Waits for the service to exit, up to 15 s: its stop ends with the store's
-/// last close, whose SQLite file work has taken over a second on a busy disk
+/// last close, whose SQLite file work has taken more than 3 s on a busy disk
 /// (#2048).
 fn wait_owned_service_exit(descriptor: &Descriptor) {
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -973,7 +973,7 @@ fn stop_owned_service(root: &Path, descriptor: &Descriptor) {
         &[],
         shutdown_body(descriptor),
     );
-    assert_eq!(response["result"]["status"], "stopping");
+    assert_eq!(response["result"]["status"], "stopping", "{response}");
     wait_owned_service_exit(descriptor);
 }
 
