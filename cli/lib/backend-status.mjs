@@ -1,4 +1,5 @@
 import { spawnSync } from "./program-launch.mjs";
+import { backendReleaseNotice } from "./backend-release.mjs";
 import { inspectSelectedControlPlane } from "./backend-status-control-plane.mjs";
 
 export const BACKEND_STATUS_SCHEMA_VERSION = 1;
@@ -830,10 +831,14 @@ export function formatBackendStatus(report) {
         isNonnegativeInteger(report.sessionHosts.unprobed)
       ? `${report.sessionHosts.probed}/${report.sessionHosts.active} probed (${report.sessionHosts.unprobed} unprobed)`
       : "unavailable";
+  const release = report.controlPlane.release;
   return [
     `Dure backend: ${report.status}`,
     `  terminal runtime: ${report.terminalRuntime.state}`,
     `  control plane: ${report.controlPlane.state}`,
+    ...(release?.state === "older"
+      ? [`  release: ${backendReleaseNotice(report.target.id, release)}`]
+      : release?.version ? [`  release: Dure ${release.version}`] : []),
     `  sessions: ${sessions}`,
     `  duration: ${report.durationMs}ms`,
     `  reasons: ${report.reasonCodes.join(",") || "none"}`,

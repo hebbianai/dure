@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import {
   BackendProfileError,
   loadBackendProfiles,
@@ -5,10 +6,22 @@ import {
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { testBackendProfile } from "./backend-profile-preflight.mjs";
+import {
+  backendReleaseCurrency,
+  backendReleaseNotice,
+  observeBackendRelease,
+} from "./backend-release.mjs";
+import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
+import { cliPackageVersion } from "./runtime-diagnostics.mjs";
+
+const CLI_SCRIPT_PATH = fileURLToPath(new URL("../dure.mjs", import.meta.url));
 
 const CONTROL_PLANE_NOT_DEPLOYED_REASON =
   "control_plane_not_deployed";
+/** A backend that answers but runs an older Dure release than this CLI: it
+ * keeps that release's bugs, and misses what this CLI's commands need. */
+const OLDER_RELEASE_REASON = "backend_release_older";
 
 const OUTDATED_TRANSPORT_ERRORS = new Set([
   "backend_transport_backend_mismatch",
@@ -73,12 +86,29 @@ function unavailableControlPlane({
       observedAtMs: null,
       ageMs: null,
     },
+    release: null,
     lastTypedError: error,
     observedAtMs,
     sourceAgeMs: 0,
     durationMs,
     target: targetFor(profile),
   };
+}
+
+/** How the release `profile`'s backend runs stands against this CLI's, by the
+ * owner `dure ls` and `dure doctor` read it through; `unknown` when there is
+ * no time left to ask. */
+async function releaseCurrency(profile, { clientVersion, deadlineMs, environment, observe }) {
+  const observation = deadlineMs < 1 ? { state: "unknown" } : await observe({
+    profile,
+    deadlineMs,
+    environment,
+    transportOptions: {
+      resolveSshReferences: (references) =>
+        resolveBackendSshReferencesFromEnvironment(references, environment),
+    },
+  });
+  return backendReleaseCurrency(observation, clientVersion);
 }
 
 function failureObservation(error, profile, observedAtMs, durationMs) {
@@ -138,8 +168,11 @@ export async function inspectSelectedControlPlane({
   now = Date.now,
   selectProfile = selectBackendProfile,
   testProfile = testBackendProfile,
+  observeRelease = observeBackendRelease,
+  clientVersion = cliPackageVersion(CLI_SCRIPT_PATH),
 } = {}) {
   const started = process.hrtime.bigint();
+  const deadlineAt = Date.now() + deadlineMs;
   let profile;
   try {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1) {
@@ -149,11 +182,18 @@ export async function inspectSelectedControlPlane({
     const selection = selectProfile(catalog, { environment });
     profile = selection.profile;
     const report = await testProfile(selection, { deadlineMs, environment });
+    const release = await releaseCurrency(profile, {
+      clientVersion,
+      deadlineMs: deadlineAt - Date.now(),
+      environment,
+      observe: observeRelease,
+    });
+    const older = release.state === "older";
     const observedAtMs = now();
     const endpoint = safeEndpoint(profile);
     return {
-      state: "ready",
-      reasonCode: null,
+      state: older ? "outdated" : "ready",
+      reasonCode: older ? OLDER_RELEASE_REASON : null,
       identity: {
         backendId: report.backend.id,
         generation: report.backend.generation,
@@ -172,7 +212,14 @@ export async function inspectSelectedControlPlane({
         observedAtMs: report.backend.observedAtMs,
         ageMs: report.backend.sourceAgeMs,
       },
-      lastTypedError: null,
+      release,
+      lastTypedError: older
+        ? typedError(
+          OLDER_RELEASE_REASON,
+          backendReleaseNotice(profile.id, release),
+          "control_plane_release",
+        )
+        : null,
       observedAtMs,
       sourceAgeMs: Math.max(0, observedAtMs - report.backend.observedAtMs),
       durationMs: elapsedMs(started),
