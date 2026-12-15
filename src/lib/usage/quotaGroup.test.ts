@@ -43,6 +43,23 @@ describe("exhaustedQuotaGroup", () => {
 		});
 	});
 
+	it("reads a group stopped by its full five hours while its week has room", () => {
+		const read = snapshot([
+			bucket("Gemini Models", "5h", 100, 2_000),
+			bucket("Gemini Models", "weekly", 40, 9_000),
+		]);
+		expect(exhaustedQuotaGroup(read, "gemini-4-neon", 1_000)).toEqual({
+			group: "Gemini Models",
+			resetsAt: 2_000,
+		});
+		// A full window with no reset time: when the group runs again is not known.
+		const unknown = snapshot([
+			bucket("Gemini Models", "5h", 100, 2_000),
+			bucket("Gemini Models", "weekly", 100, null),
+		]);
+		expect(exhaustedQuotaGroup(unknown, "gemini-4-neon", 1_000)).toBeNull();
+	});
+
 	it("reads nothing for a group with room, a full window with no reset, or an unknown model", () => {
 		const room = snapshot([bucket("Gemini Models", "5h", 99, 2_000)]);
 		expect(exhaustedQuotaGroup(room, "gemini-4-neon", 1_000)).toBeNull();

@@ -1,4 +1,5 @@
-import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
+import { useEffect, useState } from "react";
+import { type UsageRecentReport, usageRecent } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import { fmtReset } from "@/lib/usage/usageMeter";
@@ -8,6 +9,10 @@ import {
 	reportsQuotaGroups,
 } from "@/lib/usage/quotaGroup";
 import type { AccountProfile, Provider } from "@/types";
+
+/** How often an open pane reads the shared usage snapshot again, as the
+ * usage view does; the app's account check renews the readings behind it. */
+const QUOTA_NOTE_REFRESH_MS = 2 * 60_000;
 
 /** The launch pills' warning that the chosen model's quota is used up on the
  * Agent's account, and until when (#1925): a hint from the account's latest
@@ -19,11 +24,29 @@ export function useModelQuotaNote(
 	account: AccountProfile | undefined,
 	model: string | null,
 ): string | undefined {
-	const report = useAccountUsageReport(
-		provider,
-		reportsQuotaGroups(provider) && account !== undefined && model !== null,
-	);
-	if (!report || !account) return undefined;
+	const enabled =
+		reportsQuotaGroups(provider) && account !== undefined && model !== null;
+	const [report, setReport] = useState<UsageRecentReport | null>(null);
+	useEffect(() => {
+		setReport(null);
+		if (!enabled) return;
+		let current = true;
+		// Usage is advisory: a failed read leaves the pills as they are.
+		const read = () =>
+			void usageRecent(5).then(
+				(next) => {
+					if (current) setReport(next);
+				},
+				() => {},
+			);
+		read();
+		const timer = setInterval(read, QUOTA_NOTE_REFRESH_MS);
+		return () => {
+			current = false;
+			clearInterval(timer);
+		};
+	}, [enabled]);
+	if (!enabled || !report || !account) return undefined;
 	const nowSec = Date.now() / 1000;
 	const limit = exhaustedQuotaGroup(
 		accountQuotaGroups(provider, report, account.id),

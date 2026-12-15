@@ -1,5 +1,5 @@
 {
-  "description": "Which quota group of a provider's limits a launch model (#1925): the one group whose name holds the model's family word, the first run of two or more letters in the model's ID. No family word, no group naming it, or more than one: no group. Read by the TypeScript and Rust copies of the rule.",
+  "description": "Which quota group of a provider's limits a launch model (#1925): the one group whose name holds the model's family word: the first run of letters in the model's ID, when that run has two or more letters (otherwise the model has none). No family word, no group naming it, or more than one: no group. Read by the TypeScript and Rust copies of the rule.",
   "groups": ["Gemini Models", "Claude and GPT models"],
   "cases": [
     { "model": "gemini-4-neon", "group": "Gemini Models" },
@@ -10,6 +10,7 @@
     { "model": "", "group": null },
     { "model": "4o-mini", "group": null },
     { "model": "o3", "group": null },
+    { "model": "o1-gemini", "group": null },
     { "model": "llama-5", "group": null },
     { "model": "models-x", "group": null },
     { "model": "gemini-4-neon", "groups": ["Gemini Models", "Gemini Flash"], "group": null },

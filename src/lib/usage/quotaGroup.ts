@@ -54,10 +54,10 @@ export function quotaGroupForModel(
 }
 
 /** The quota group of `model` an account's latest reading shows used up,
- * with when its last full window resets: every window of the group at its
- * limit with a reset ahead counts, since the group runs again only once all
- * of them reset. Null for a model with no group, a group with room, or a
- * full window with no reset time (#1925). */
+ * and when it runs again: a group stops while any of its windows reads full,
+ * and runs again once the last full one resets. Null for a model with no
+ * group, a group with room, or a full window with no reset time ahead, since
+ * then when it runs again is not known (#1925). */
 export function exhaustedQuotaGroup(
 	snapshot: AntigravityUsageSnapshot | undefined,
 	model: string | null | undefined,
@@ -67,9 +67,12 @@ export function exhaustedQuotaGroup(
 	const group = quotaGroupForModel(model, [
 		...new Set(snapshot.buckets.map((bucket) => bucket.group)),
 	]);
-	const resets = snapshot.buckets
-		.filter((bucket) => bucket.group === group && bucket.usedPercent >= 100)
-		.map((bucket) => bucket.resetsAt)
-		.filter((resetsAt): resetsAt is number => resetsAt != null && resetsAt > nowSec);
-	return group && resets.length > 0 ? { group, resetsAt: Math.max(...resets) } : null;
+	const full = snapshot.buckets.filter(
+		(bucket) => bucket.group === group && bucket.usedPercent >= 100,
+	);
+	const resets = full.map((bucket) => bucket.resetsAt);
+	if (!group || full.length === 0) return null;
+	if (resets.some((resetsAt) => resetsAt == null)) return null;
+	const ahead = (resets as number[]).filter((resetsAt) => resetsAt > nowSec);
+	return ahead.length > 0 ? { group, resetsAt: Math.max(...ahead) } : null;
 }

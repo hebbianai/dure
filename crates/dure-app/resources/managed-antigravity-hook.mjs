@@ -13,7 +13,8 @@ const knownTerminations = new Set(["NO_TOOL_CALL", "ERROR", "USER_CANCELED", "MA
 /** A `terminationReason` as a diagnostic may name it: agy's identifier, never
  * other text. */
 function terminationName(reason) {
-  return typeof reason === "string" && /^[A-Z][A-Z\d_]{0,63}$/u.test(reason) ? reason : `a ${typeof reason} that is not a name`;
+  if (reason === undefined) return "none";
+  return typeof reason === "string" && /^[A-Z][A-Z\d_]{0,63}$/u.test(reason) ? reason : `not a name (${typeof reason})`;
 }
 
 /** What an agy hook event says about the agent's turn. agy (1.5.30) sends

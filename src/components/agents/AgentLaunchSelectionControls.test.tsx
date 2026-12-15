@@ -24,7 +24,10 @@ vi.mock("@/lib/ipc", async (orig) => ({
 
 
 describe("AgentLaunchSelectionControls", () => {
-	afterEach(cleanup);
+	afterEach(() => {
+		cleanup();
+		usageRecentMock.mockReset();
+	});
 
 	it("marks the model whose quota is used up on the Agent's Antigravity account, and says until when", async () => {
 		const now = Math.floor(Date.now() / 1000);
@@ -56,7 +59,30 @@ describe("AgentLaunchSelectionControls", () => {
 		expect(note.textContent).toMatch(/Gemini Models/);
 		const options = screen.getAllByRole("option");
 		expect(note.compareDocumentPosition(options[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-		usageRecentMock.mockReset();
+	});
+
+	it("reads no usage for the person's own login, a launch back to Auto, or a provider without quota groups", async () => {
+		usageRecentMock.mockResolvedValue({});
+		const account = { id: "acc-work", name: "work", provider: "antigravity" as const, dir: "/fixture/antigravity-work" };
+		const { unmount } = render(
+			<AgentLaunchSelectionControls runtime="terminal" provider="antigravity"
+				launch={launchView({ loaded: true, model: "gemini-4-neon" })} busy={false} />,
+		);
+		unmount();
+		render(
+			<AgentLaunchSelectionControls runtime="terminal" provider="antigravity" account={account}
+				launch={launchView({ loaded: true, model: "gemini-4-neon",
+					pending: { requestId: "r", selection: { model: null, effort: null, permissionMode: "default" } } })}
+				busy={false} />,
+		);
+		cleanup();
+		render(
+			<AgentLaunchSelectionControls runtime="chat" provider="codex"
+				account={{ ...account, provider: "codex" }}
+				launch={launchView({ loaded: true, model: "gpt-5" })} catalog={codexModelCatalog} busy={false} />,
+		);
+		await act(async () => {});
+		expect(usageRecentMock).not.toHaveBeenCalled();
 	});
 	it("exposes the mounted menu choices and calls the same selection handler from external actions", async () => {
 		const receipt = { outcome: "applied" as const, value: { conversationId: "original", selectionRevision: 4 } };

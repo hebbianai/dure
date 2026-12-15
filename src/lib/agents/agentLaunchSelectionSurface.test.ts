@@ -143,7 +143,7 @@ describe("launch selection presentation", () => {
 		expect(presentationOf(launchView())).not.toHaveProperty("modelRuntimeNote");
 	});
 
-	it("sends the model's used-up quota the pane shows, and an older window drops it", () => {
+	it("sends the model's used-up quota the pane shows, and refuses a malformed one", () => {
 		const launch = launchView();
 		const settings = agentRuntimeSettingActions({
 			provider: "codex",

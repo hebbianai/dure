@@ -170,7 +170,8 @@ export function useAgentLaunchSelectionOwner({
 	const modelQuotaNote = useModelQuotaNote(
 		provider,
 		account,
-		launch?.pending?.selection.model ?? launch?.model ?? null,
+		// A pending selection counts whole: one back to Auto reads no group.
+		launch?.pending ? launch.pending.selection.model : (launch?.model ?? null),
 	);
 	const models =
 		discovered.catalog?.models ?? (discovered.error ? [] : (catalog ?? []));

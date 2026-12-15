@@ -94,14 +94,15 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
   }
   assert.deepEqual(notes, []);
   // A reason Dure does not know is noted by its name alone, never other text.
-  for (const terminationReason of ["QUOTA_EXHAUSTED", "out of quota: user@example.com", 7]) {
+  for (const terminationReason of ["QUOTA_EXHAUSTED", "out of quota: user@example.com", 7, undefined]) {
     const { report } = normalizeAntigravityReport(event("Stop", { terminationReason, fullyIdle: true }), fence, note);
     assert.equal(report.attention, "none");
   }
   assert.deepEqual(notes, [
     "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: QUOTA_EXHAUSTED",
-    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: a string that is not a name",
-    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: a number that is not a name",
+    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: not a name (string)",
+    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: not a name (number)",
+    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: none",
   ]);
   // Background work it started still runs: the turn has not ended.
   assert.equal(normalizeAntigravityReport(event("Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: false }), fence), undefined);
