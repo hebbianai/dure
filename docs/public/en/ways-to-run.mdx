@@ -12,7 +12,7 @@ Dure starts agents on this computer unless you choose another machine. It can ru
 | Files and agents | On this computer | On the host | On the host, in projects registered on its backend | In a VM or container that a recipe in your repository creates |
 | The machine | Yours | A Linux computer or Apple silicon Mac you can sign in to over SSH | A Linux computer or Apple silicon Mac you can sign in to over SSH with a key file or an SSH agent | Whatever the recipe creates: a VM on this computer, or resources your provider bills |
 | Installed there | Dure and the agent's CLI, signed in | Hmux, which the app installs in your home; the agent's CLI, signed in | A Dure backend and the agent's CLI, signed in | Hmux and the agent's CLI, as on an SSH host. The recipe's own tools run on this computer |
-| You start agents from | The app, the `dure` CLI, and the phone while Dure is open | The app, and the phone while Dure is open | The `dure` CLI with `--backend <ID>` | The app's **Add agent → Use a VM · Beta** |
+| You start agents from | The app, the `dure` CLI, and the phone while Dure is open | The app, and the phone while Dure is open | The app, in the projects of the backend's SSH host, and the `dure` CLI with `--backend <ID>` | The app's **Add agent → Use a VM · Beta** |
 | While this computer sleeps | Nothing runs | Agents keep running on the host; what the app does for them waits for it | The backend goes on: agents, schedules, pull-request watch and messages for your agents | A VM on this computer sleeps with it; one elsewhere carries on like an SSH host |
 | What the phone reaches | Its agents, also with Dure closed | Through this computer while Dure is open; over its own SSH connection, also with this computer off | Through this computer while Dure is open | Through this computer while Dure is open; directly only if it existed when you paired and the phone can reach its address |
 
@@ -26,7 +26,7 @@ Dure starts agents on this computer unless you choose another machine. It can ru
 
 ## One host can be both
 
-A remote backend starts from an SSH host: you add the computer as an SSH host in the app first, then start a backend there and add its profile on your computer. Both stay. **Add agent** in that host's projects still starts agents through Hmux, as on any SSH host; `dure run --backend <ID>` starts them on the backend. To bring the backend to a newer release, see [Update a backend](/en/cli-and-automation#update-a-backend).
+A remote backend starts from an SSH host: you add the computer as an SSH host in the app first, then start a backend there and add its profile on your computer. Both stay. **Add agent** in that host's projects then starts agents on the backend, as `dure run --backend <ID>` does; [some starts](/en/remote-and-ssh#when-the-server-runs-a-dure-backend) still go through Hmux, as on any SSH host. To bring the backend to a newer release, see [Update a backend](/en/cli-and-automation#update-a-backend).
 
 A VM environment you continue in is an SSH host to the app: Dure registers the SSH address its recipe reports, and you continue in it as in any remote project.
 
