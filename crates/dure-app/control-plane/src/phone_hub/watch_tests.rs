@@ -163,7 +163,7 @@ impl Watched {
 
     /// With no phone, and no record of alerts in the home.
     async fn hosting() -> Self {
-        Self::hosting_through(Some("https://push.invalid/v1/send")).await
+        Self::hosting_through(Some("https://push.invalid/")).await
     }
 
     /// As [`Self::hosting`], with the push service at `endpoint`, or none.

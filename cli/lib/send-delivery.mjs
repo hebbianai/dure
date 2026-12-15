@@ -14,12 +14,13 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
 import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
+import { SendFailure } from "./send-failure.mjs";
 
 /** A selector names few Runs; more pages than this are not one Agent's. */
 const MAX_RUN_PAGES = 4;
 
 function unreadable(message, cause) {
-  return Object.assign(new Error(message), { code: "dure_send_delivery_unreadable", cause });
+  return new SendFailure("dure_send_delivery_unreadable", message, { cause });
 }
 
 /** The delivery any Run of these Agents recorded, or null when none did.

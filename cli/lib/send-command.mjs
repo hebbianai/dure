@@ -1,5 +1,6 @@
 import {
-  INVALID_STRUCTURED_PROJECTION, agentDisplayName, agentsInSession, listedChatConversation, qualifiedAgentName,
+  INVALID_STRUCTURED_PROJECTION, agentDisplayName, agentsInSession, ambiguousAgentsMessage, listedChatConversation,
+  matchingAgents, qualifiedAgentName,
 } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
@@ -7,7 +8,8 @@ import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
-import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
+import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
+import { exitedTargetFailure, isSessionExited } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { callerRunName } from "./run-agent-selection.mjs";
@@ -37,7 +39,7 @@ Options:
   --from NAME            Add a self-chosen label to the dure send header (up to 64 characters)
   --replaces KEY         Let this tracked message replace your older unread one with the same
                          KEY (up to 64 characters), such as a status you keep updating
-  --json                 Print the delivery receipt as JSON, without prompt text
+  --json                 Print the delivery receipt, or the failure, as JSON without prompt text
   --to-client AGENT      Leave the message for AGENT on a computer that uses this backend
   --client ID            The computer, when several take messages from this backend
   --window-label LABEL   Select the app window for input delivery
@@ -163,7 +165,12 @@ wake held, or read, and without --timeout 0 it waits until the agent reads it.
 Structured chat uses the running app and reports sent, steered, queued or drafted.
 A message queued for a Chat agent that hibernated wakes it on a current backend.
 With --no-enter, review the structured chat draft and use Send when ready.
-Errors go to stderr with non-zero exit status; uncertain delivery is not retried.
+Errors go to stderr with non-zero exit status; uncertain delivery is not retried. With
+--json a failure is also one dure.send/v1 report on stdout, with ok false and error.code,
+error.message and error.deliveryState: not_sent when nothing reached the target, so the
+same send may be repeated once its cause is resolved, or outcome_unknown when it may have,
+so read the target before sending again. A backend failure behind it is error.cause; its
+disposition retry_same says the backend expects the same request to succeed later.
 A process watchdog timeout has deliveryState=outcome_unknown. Read and inspect the
 target before retrying; a missing receipt does not prove the message was not sent.
 For app connection failures, use dure diagnostics --json in the same channel.
@@ -275,8 +282,12 @@ function terminalOnlyOptions(opts, guard) {
     ...(guard.flag ? [guard.flag] : [])];
 }
 
+/** A send to an Agent that takes dure send only through its durable inbox,
+ * in a form only terminal input has. */
+const inboxOnly = (message) => new SendFailure("dure_send_inbox_only", message);
+
 function inboxRefusal(reason, flags) {
-  return `${reason}; ${flags.join(", ")} ${flags.length === 1 ? "applies" : "apply"} only to terminal input. Nothing was sent.`;
+  return inboxOnly(`${reason}; ${flags.join(", ")} ${flags.length === 1 ? "applies" : "apply"} only to terminal input. Nothing was sent.`);
 }
 
 const UNGUARDED_CAUSE = {
@@ -338,9 +349,9 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
   const chat = typeof agent !== "string" && agent.chat === true;
   if (chat && replaces) {
-    return { refusal: `${name} is a Chat agent: dure send reaches it through its conversation, which has no ` +
-      `inbox for --replaces. Send without --replaces; dure transcript ${agent.id} shows the conversation. ` +
-      "Nothing was sent." };
+    return { refusal: invalidSendArguments(`${name} is a Chat agent: dure send reaches it through its conversation, ` +
+      `which has no inbox for --replaces. Send without --replaces; dure transcript ${agent.id} shows the ` +
+      "conversation. Nothing was sent.") };
   }
   if (track && !chat) return { inbox: true };
   let delivery;
@@ -349,16 +360,17 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
   } catch (error) {
     // --track to an inbox needs the same backend, so only a readable backend
     // leaves it open; a Chat agent's --track reads the same choice.
-    if (isSendBackendUnavailable(error)) return { refusal: error.message };
-    return { refusal: `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
-      (chat ? "Retry." : "Retry, or send with --track.") };
+    if (isSendBackendUnavailable(error)) return { refusal: error };
+    return { refusal: new SendFailure("dure_send_delivery_unreadable",
+      `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
+      (chat ? "Retry." : "Retry, or send with --track."), { cause: error.cause }) };
   }
   if (delivery !== "inbox") return { inbox: false, chatTracked: chat && track };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
-  if (chat) return { refusal: `${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.` };
+  if (chat) return { refusal: inboxOnly(`${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.`) };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
   if (parseSlashCommandDraft(text)?.name) {
-    return { refusal: `${reason}; a provider command such as /compact runs only as terminal input. Nothing was sent.` };
+    return { refusal: inboxOnly(`${reason}; a provider command such as /compact runs only as terminal input. Nothing was sent.`) };
   }
   process.stderr.write(`${name} takes dure send only through its durable inbox; sending a tracked message.\n`);
   return { inbox: true };
@@ -372,7 +384,7 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
 function listedSendTarget(listed) {
   if (typeof listed === "string" || listed.interactionProfile == null) return { agent: listed };
   return listedChatConversation(listed) ? { agent: { ...listed, chat: true } }
-    : { refusal: `${INVALID_STRUCTURED_PROJECTION} Nothing was sent.` };
+    : { refusal: sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Nothing was sent.`) };
 }
 
 /** After a restart or account switch the app-written registry can still name
@@ -399,6 +411,41 @@ async function successorAfterExit(error, agent, opts, findSuccessor) {
       `${agent.sessionId}. Sending to the current Session.\n`,
   );
   return found;
+}
+
+/** The input `first()` sends, or, when the registered Session refused it as
+ * exited, the input `successor(found)` sends to the Session the backend binds
+ * the Agent to now. Either refusal names the registration it matched. */
+async function followingSuccessor(agent, { first, successor }, { registry, opts, findSuccessor }) {
+  try {
+    return await first();
+  } catch (error) {
+    const found = await successorAfterExit(error, agent, opts, findSuccessor);
+    if (!found) throw exitedTargetFailure(error, registry, agent);
+    try {
+      return await successor(found);
+    } catch (successorError) {
+      throw exitedTargetFailure(successorError, registry, found.sessionId);
+    }
+  }
+}
+
+/** The registered Agent a send names, or the name itself as an exact Session
+ * ID. A name Agents in several projects share means the sending Agent's own;
+ * one that still matches several selects none. */
+function sendTargetAgent(registry, query, environment) {
+  const matches = matchingAgents(registry, query, { callerSessionId: environment.HMUX_SESSION_ID });
+  if (matches.length > 1) throw new SendFailure("dure_send_target_ambiguous", ambiguousAgentsMessage(query, matches));
+  return matches[0] ?? query;
+}
+
+/** The value `read()` returns; what it throws is the caller's input at fault. */
+async function fromInput(read) {
+  try {
+    return await read();
+  } catch (error) {
+    throw invalidSendArguments(error.message);
+  }
 }
 
 /** How long each backend read that names the sender may take. */
@@ -429,39 +476,44 @@ async function senderName({ registry, environment, targetBackend, requestBackend
   return await callerRunName({ environment, backend: bounded, requestBackend }) ?? undefined;
 }
 
-export async function runSendCommand(
-  args,
-  {
-    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, sendTracked,
-    sendDelivery, findSuccessor, sendToClient = sendToClientOutbox, fail,
-    requestBackend = performBackendProfileRequest, environment = process.env,
-  },
-) {
+export async function runSendCommand(args, dependencies) {
   if (args[0] === "--help" || args[0] === "-h") {
     process.stdout.write(SEND_HELP);
     return;
   }
-  let target;
   try {
-    target = extractToClient(args);
+    return await sendCommand(args, dependencies);
   } catch (error) {
-    return fail(error.message);
+    // The option parser says whether JSON was asked for, as it does for a
+    // receipt, also when the send failed before its own options were read.
+    const json = Boolean(dependencies.parseOptions(args).json);
+    return reportSendFailure(error, { json, fail: dependencies.fail });
   }
-  if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient, fail });
-  let sender;
-  let replaceKey;
-  let parsed;
-  let guard;
-  try {
-    const attributed = extractSender(target.remaining);
-    sender = attributed.sender;
-    replaceKey = attributed.replaceKey;
-    parsed = extractSource(attributed.remaining);
-    guard = extractDraftGuard(parsed.remaining);
-  } catch (error) {
-    return fail(error.message);
-  }
-  const { source } = parsed;
+}
+
+/** The text a send takes from `source`: the argv `words`, a --file path or
+ * --stdin (0). */
+function inputText(source, words) {
+  return fromInput(async () => {
+    if (source === 0 && process.stdin.isTTY) {
+      throw new Error("--stdin requires piped or redirected input, terminated by EOF");
+    }
+    return source === undefined ? words.join(" ") : source === 0 ? await readUtf8Stdin() : readUtf8Input(source);
+  });
+}
+
+/** One `dure send`; every way it fails is thrown as a SendFailure. */
+async function sendCommand(args, {
+  parseOptions, loadRegistry, send, sendExactSession, targetBackend, sendTracked,
+  sendDelivery, findSuccessor, sendToClient = sendToClientOutbox,
+  requestBackend = performBackendProfileRequest, environment = process.env,
+  resolveAgent = (registry, query) => sendTargetAgent(registry, query, environment),
+}) {
+  const target = await fromInput(() => extractToClient(args));
+  if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient });
+  const { sender, replaceKey, remaining: unattributed } = await fromInput(() => extractSender(target.remaining));
+  const { source, remaining: unsourced } = await fromInput(() => extractSource(unattributed));
+  const guard = await fromInput(() => extractDraftGuard(unsourced));
   const remaining = guard.remaining;
   const terminator = remaining.indexOf("--");
   const track = remaining.some((arg, index) => arg === "--track" && (terminator < 0 || index < terminator));
@@ -469,52 +521,44 @@ export async function runSendCommand(
   opts.draftGuard = guard.draftGuard;
   const terminalOnly = terminalOnlyOptions(opts, guard);
   if (track && terminalOnly.length) {
-    return fail(`--track sends a message that is always submitted and followed by its tracking file; ` +
+    throw invalidSendArguments(`--track sends a message that is always submitted and followed by its tracking file; ` +
       `${terminalOnly.join(", ")} ${terminalOnly.length === 1 ? "applies" : "apply"} only to untracked input. Nothing was sent.`);
   }
   if (source !== undefined && opts.rest.length > 1) {
-    return fail("Choose exactly one input source: argv text, --file, or --stdin");
+    throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
   }
-  if (remaining.includes("--workspace") && !opts.workspace) return fail("--workspace requires an ID");
-  if (opts.backendSpecified) return fail("send does not support --backend; use a registered remote Agent.");
+  if (remaining.includes("--workspace") && !opts.workspace) throw invalidSendArguments("--workspace requires an ID");
+  if (opts.backendSpecified) throw invalidSendArguments("send does not support --backend; use a registered remote Agent.");
+  if (!opts.rest[0]) throw invalidSendArguments("An Agent name or Hmux session identity is required.");
   const registry = loadRegistry();
   const listed = resolveAgent(registry, opts.rest[0]);
-  let text;
-  try {
-    if (source === 0 && process.stdin.isTTY) {
-      throw new Error("--stdin requires piped or redirected input, terminated by EOF");
-    }
-    text = source === undefined ? opts.rest.slice(1).join(" ")
-      : source === 0 ? await readUtf8Stdin() : readUtf8Input(source);
-  } catch (error) {
-    return fail(error.message);
-  }
-  if (!text) return fail("Input text must not be empty");
+  let text = await inputText(source, opts.rest.slice(1));
+  if (!text) throw invalidSendArguments("Input text must not be empty");
   // A target the app's list does not name is looked up on its backend.
   const found = typeof listed === "string"
     ? await findUnlistedTarget(listed, opts, { backend: await targetBackend(listed), requestBackend, environment })
     : null;
   const selected = found ?? listedSendTarget(listed);
-  if (selected.refusal) return fail(selected.refusal);
+  if (selected.refusal) throw selected.refusal;
   const { agent } = selected;
   // A Chat agent its backend found was looked up with --workspace, if given;
   // any other Agent must run its Session there.
   if (typeof agent !== "string" && !found?.agent.chat && opts.workspace &&
       opts.workspace !== agent.runtimeBinding?.workspaceId) {
-    return fail("--workspace does not match the selected Agent session");
+    throw invalidSendArguments("--workspace does not match the selected Agent session");
   }
   const route = await deliveryRoute({
     track, replaces: replaceKey !== undefined, agent, text, terminalOnly, sendDelivery,
   });
-  if (route.refusal) return fail(route.refusal);
+  if (route.refusal) throw route.refusal;
   const { inbox, chatTracked = false } = route;
   if (replaceKey !== undefined && !inbox) {
-    return fail("--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
+    throw invalidSendArguments("--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
   }
   // A provider command must start the input, as the chat composer reads it.
   const command = !inbox && Boolean(parseSlashCommandDraft(text)?.name);
   if (command && sender !== undefined) {
-    return fail("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
+    throw invalidSendArguments("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
   // An inbox message carries the header as its title and keeps its body
   // exact; a provider command goes without one.
@@ -528,20 +572,13 @@ export async function runSendCommand(
   opts.messageSender = { session: callerSession(environment), label: sender, replaceKey };
   // Terminal input with an inbox form: no terminal-only option, no provider command.
   opts.trackable = !terminalOnly.length && !command;
+  const following = { registry, opts, findSuccessor };
   if (inbox) {
-    let input;
-    try {
-      input = await sendTracked(agent, text, opts);
-    } catch (error) {
-      const successor = await successorAfterExit(error, agent, opts, findSuccessor);
-      if (!successor) return fail(sendFailureMessage(error, registry, agent));
+    const input = await followingSuccessor(agent, {
+      first: () => sendTracked(agent, text, opts),
       // A tracked message stays a durable message with its tracking file.
-      try {
-        input = await sendTracked(successor.sessionId, text, { ...opts, workspace: successor.workspaceId });
-      } catch (successorError) {
-        return fail(sendFailureMessage(successorError, registry, successor.sessionId));
-      }
-    }
+      successor: (current) => sendTracked(current.sessionId, text, { ...opts, workspace: current.workspaceId }),
+    }, following);
     printDelivery(typeof agent === "string" ? { name: agent } : agent, input, opts);
     return;
   }
@@ -549,7 +586,7 @@ export async function runSendCommand(
   // counts toward the bound a Host enforces on one paste.
   if (!command) text = `${header} ${text}`;
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
-    return fail("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
+    throw invalidSendArguments("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
   // A target its backend found takes the text there, and so does a tracked
   // message to any Chat agent; the app carries the rest.
@@ -557,33 +594,18 @@ export async function runSendCommand(
     const sent = await sendThroughBackend(agent, text, { ...opts, track: chatTracked }, {
       backend: await targetBackend(agent), requestBackend, sendExactSession, environment,
     });
-    if (sent.refusal) return fail(sent.refusal);
+    if (sent.refusal) throw sent.refusal;
     printDelivery(sent.agent, sent.input, opts);
     return;
   }
-  let input;
-  try {
-    input = await send(
-      registry,
-      agent,
-      text,
-      opts.enter,
-      opts.windowLabel,
-      opts.idempotencyKey,
-      opts.draftGuard,
-    );
-  } catch (error) {
-    const successor = await successorAfterExit(error, agent, opts, findSuccessor);
-    if (!successor) {
-      if (isSessionExited(error)) return fail(sendFailureMessage(error, registry, agent));
-      throw error;
-    }
+  const input = await followingSuccessor(agent, {
+    first: () => send(registry, agent, text, opts.enter, opts.windowLabel, opts.idempotencyKey, opts.draftGuard),
     // The exact-Session path derives the input fence from the successor
     // itself. Direct input never used the app window label.
-    input = await sendExactSession(successor.sessionId, text, {
-      ...opts, workspace: successor.workspaceId, windowLabel: undefined,
-    });
-  }
+    successor: (current) => sendExactSession(current.sessionId, text, {
+      ...opts, workspace: current.workspaceId, windowLabel: undefined,
+    }),
+  }, following);
   printDelivery(agent, input, opts);
 }
 
@@ -593,42 +615,23 @@ const NOT_FOR_CLIENT = ["--track", "--from", "--replaces", "--workspace", "--bac
   "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key"];
 
 /** `dure send --to-client AGENT [--client ID] <text...>`. */
-async function runSendToClient({ toClient, clientId, remaining }, { parseOptions, targetBackend, sendToClient, fail }) {
-  let parsed;
-  try {
-    parsed = extractSource(remaining);
-  } catch (error) {
-    return fail(error.message);
-  }
+async function runSendToClient({ toClient, clientId, remaining }, { parseOptions, targetBackend, sendToClient }) {
+  const parsed = await fromInput(() => extractSource(remaining));
   const terminator = parsed.remaining.indexOf("--");
   const flags = parsed.remaining.slice(0, terminator < 0 ? undefined : terminator);
   const unsupported = NOT_FOR_CLIENT.filter((flag) => flags.includes(flag));
   if (unsupported.length) {
-    return fail(`--to-client takes no ${unsupported.join(", ")}: the message is always kept for the computer, from the agent this runs in. Nothing was sent.`);
+    throw invalidSendArguments(`--to-client takes no ${unsupported.join(", ")}: the message is always kept for the computer, from the agent this runs in. Nothing was sent.`);
   }
   const opts = parseOptions(parsed.remaining);
   if (parsed.source !== undefined && opts.rest.length > 0) {
-    return fail("Choose exactly one input source: argv text, --file, or --stdin");
+    throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
   }
-  let text;
-  try {
-    if (parsed.source === 0 && process.stdin.isTTY) {
-      throw new Error("--stdin requires piped or redirected input, terminated by EOF");
-    }
-    text = parsed.source === undefined ? opts.rest.join(" ")
-      : parsed.source === 0 ? await readUtf8Stdin() : readUtf8Input(parsed.source);
-  } catch (error) {
-    return fail(error.message);
-  }
-  if (!text) return fail("Input text must not be empty");
-  let receipt;
-  try {
-    // The outbox is this host's own backend's, where a target with no runtime
-    // binding is, whichever profile is selected.
-    receipt = await sendToClient({ agent: toClient, text, clientId, backend: await targetBackend() });
-  } catch (error) {
-    return fail(error.message);
-  }
+  const text = await inputText(parsed.source, opts.rest);
+  if (!text) throw invalidSendArguments("Input text must not be empty");
+  // The outbox is this host's own backend's, where a target with no runtime
+  // binding is, whichever profile is selected.
+  const receipt = await sendToClient({ agent: toClient, text, clientId, backend: await targetBackend() });
   process.stdout.write(formatToClient(toClient, receipt, { json: opts.json }));
 }
 
@@ -654,8 +657,8 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, resolv
   try {
     input = await send(registry, agent, "", true, opts.windowLabel, opts.idempotencyKey, guard.draftGuard);
   } catch (error) {
-    if (isSessionExited(error)) return fail(sendFailureMessage(error, registry, agent));
-    throw error;
+    if (!(error instanceof SendFailure)) throw error;
+    return fail(exitedTargetFailure(error, registry, agent).message);
   }
   warnUnguarded("dure enter", agent, input, guard.draftGuard);
   process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${qualifiedAgentName(agent)}\n`);

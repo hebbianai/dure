@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { ChatInputError, sendChatInput } from "../cli/lib/chat-input.mjs";
+import { sendChatInput } from "../cli/lib/chat-input.mjs";
+import { SendFailure } from "../cli/lib/send-failure.mjs";
 import { STEER_REFUSED, binding, recordedRefusal, refusal, sendBackend } from "./fixtures/send-backend.mjs";
 
 afterEach(() => vi.restoreAllMocks());
@@ -97,8 +98,9 @@ describe("chat input through the backend's conversation", () => {
       ({ receipt: { intent: { ...request.body, clientMessageId: "other" }, state: "accepted" } }) }],
   ])("never reports %s as sent", async (_case, answers) => {
     const error = await send(chatBackend(answers)).catch((caught) => caught);
-    expect(error).toBeInstanceOf(ChatInputError);
+    expect(error).toBeInstanceOf(SendFailure);
     expect(error.code).toBe("chat_input_uncertain");
+    expect(error.deliveryState).toBe("outcome_unknown");
     expect(error.message).toContain("delivery is uncertain and was not retried");
     expect(error.message).toContain("--idempotency-key key-1");
   });

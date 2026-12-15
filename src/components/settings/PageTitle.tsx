@@ -6,11 +6,23 @@
  * 그 페이지를 가져오면 순환이 된다.
  */
 
-export function PageTitle({ title, desc }: { title: string; desc?: string }) {
+import type { ReactNode } from "react";
+
+/** `children`: a line about the page as a whole, under the description. */
+export function PageTitle({
+  title,
+  desc,
+  children,
+}: {
+  title: string;
+  desc?: string;
+  children?: ReactNode;
+}) {
   return (
     <div className="flex flex-col gap-2">
       <h2 className="text-xl leading-none font-medium text-foreground">{title}</h2>
       {desc && <p className="text-sm text-muted-foreground">{desc}</p>}
+      {children}
     </div>
   );
 }
