@@ -5868,19 +5868,23 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
     // 드러난다 — 이번에 main을 빨갛게 만든 것이 정확히 그 침묵이었다. 한 번은 남긴다.
     let mut announced_sampler_failure = false;
     let mut load_meter = process_load::ProcessLoadMeter::default();
-    // The wait before each inspection (`inspection_pace`), and the provider
-    // tree's CPU share in the latest load reading.
-    let mut interval = inspection_pace::INTERVALS[0];
-    let mut cpu_percent = None;
+    // The provider tree's CPU share in the latest load reading, and until
+    // when that reading is current.
+    let mut cpu_reading: Option<(u32, Instant)> = None;
     loop {
-        if !state.inspection_pace.wait(interval) {
+        let wait = state.inspection_pace.next_wait(Instant::now());
+        if !state.inspection_pace.wait(wait) {
             return;
         }
         if state.stopped.lock().is_ok_and(|stopped| *stopped) {
             return;
         }
-        let next_at_most = state.inspection_pace.longest_next();
-        if sampler.is_none() {
+        // The sampler is asked only when the inspection is due
+        // (`inspection_pace`); the Host's own time-based steps below run on
+        // every tick.
+        let inspecting = state.inspection_pace.is_due(Instant::now());
+        let interval = state.inspection_pace.current_interval();
+        if inspecting && sampler.is_none() {
             match SharedProcessSampler::host_default() {
                 Ok(ready) => {
                     announced_sampler_failure = false;
@@ -5897,14 +5901,15 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
         }
         let identity = sampler
             .as_ref()
+            .filter(|_| inspecting)
             .and_then(|sampler| runtime_identity::inspect(provider_pid, sampler));
-        let process_load = sampler.as_ref().and_then(|sampler| {
-            load_meter.measure(provider_pid, sampler, Instant::now(), next_at_most)
+        let process_load = sampler.as_ref().filter(|_| inspecting).and_then(|sampler| {
+            load_meter.measure(provider_pid, sampler, Instant::now(), interval)
         });
         if let Some(observation) = &process_load {
-            cpu_percent = Some(observation.load.cpu_percent);
+            cpu_reading = Some((observation.load.cpu_percent, observation.current_until));
         }
-        let inspected = identity.is_some();
+        let inspection_failed = inspecting && identity.is_none();
         let changed = {
             let Ok(mut host) = state.host.lock() else {
                 return;
@@ -5928,7 +5933,7 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                         runtime_identity::identity_observation(
                             identity.agent,
                             Instant::now(),
-                            next_at_most,
+                            interval,
                         ),
                     )
                     .unwrap_or(false);
@@ -5972,7 +5977,7 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                     runtime_state = process_state;
                 }
             }
-            let changed = !inspected || metadata_changed || runtime_state.is_some();
+            let changed = inspection_failed || metadata_changed || runtime_state.is_some();
             let mut broadcasts = Vec::with_capacity(2);
             #[cfg(feature = "terminal-state-stream")]
             let agent_prompt_readiness_changed = runtime_state.is_some() || agent_changed;
@@ -6005,13 +6010,21 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             }
             changed
         };
-        interval = state.inspection_pace.after(
-            inspection_pace::Inspection {
-                changed,
-                cpu_percent,
-            },
-            Instant::now(),
-        );
+        if inspecting {
+            let now = Instant::now();
+            let cpu_percent = cpu_reading
+                .filter(|(_, current_until)| now < *current_until)
+                .map(|(percent, _)| percent);
+            state.inspection_pace.after(
+                inspection_pace::Inspection {
+                    changed,
+                    cpu_percent,
+                },
+                now,
+            );
+        } else if changed {
+            state.inspection_pace.saw_change();
+        }
     }
 }
 

@@ -20,8 +20,9 @@ pub struct ProcessLoadMeter {
 
 impl ProcessLoadMeter {
     /// Samples the tree under `root_pid` once a window has passed and returns
-    /// the reading for the window that ended now. The next inspection is due
-    /// `interval` later.
+    /// the reading for the window that ended now. `interval` is the wait of
+    /// the inspection's current step; the next one comes at most twice that
+    /// later.
     pub fn measure(
         &mut self,
         root_pid: u32,
@@ -71,8 +72,8 @@ impl ProcessLoadMeter {
 }
 
 /// A reading stays current through one missed window, then reads as unknown.
-/// A window lasts `LOAD_WINDOW`, or until the next inspection when that is
-/// later.
+/// A window lasts `LOAD_WINDOW`, or one inspection's wait when that is
+/// longer; the wait after a step of `interval` is at most twice it.
 fn reading_lifetime(interval: Duration) -> Duration {
     LOAD_WINDOW
         .max(interval)

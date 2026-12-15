@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 const MAX_CWD_BYTES: usize = 4096;
 
-/// The Host's identity observation for what inspection found at `now`, the
-/// next inspection due `interval` later. A finding of no agent stays current
-/// for two inspections plus the age of the cached process table it read. A
-/// finding read from an older table only makes a starting agent keep less of
-/// its program status.
+/// The Host's identity observation for what inspection found at `now`, at a
+/// step whose wait is `interval`. A finding of no agent stays current for two
+/// such waits, longer than the wait after it, plus the age of the cached
+/// process table it read. A finding read from an older table only makes a
+/// starting agent keep less of its program status.
 pub fn identity_observation(
     agent: Option<AgentProvider>,
     now: Instant,
