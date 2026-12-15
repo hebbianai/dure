@@ -263,6 +263,84 @@ struct Segment<'a> {
     tool: Option<(dure_app::AgentTimelineToolStateV1, &'a str, &'a str)>,
 }
 
+/// A store holding an active goal whose first continuation, the turn
+/// `segment`, is running.
+async fn goal_segment_running(file: &std::path::Path) -> SqliteDomainStore {
+    let store = provision(file).await;
+    store.put_agent_goal(&goal_request(), 110).await.unwrap();
+    store
+        .prepare_agent_goal_turn(&continuation(&store, 1, "segment").await)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+}
+
+/// The provider asks a person about a tool call in the turn `segment` (its
+/// event `sequence`), and Dure delivers the person's `decision`.
+async fn answer_in_segment(
+    store: &SqliteDomainStore,
+    sequence: i64,
+    kind: AgentPendingRequestKindV1,
+    decision: &str,
+) {
+    let client_message_id = AgentClientMessageIdV1::new("input-segment").unwrap();
+    let request = AgentPendingRequestDraftV1 {
+        kind,
+        turn_id: Some(AgentTurnIdV1::new("segment").unwrap()),
+        client_message_id: client_message_id.clone(),
+        payload: json!({ "toolName": "Bash", "input": {"command": "touch qa-file"} }),
+        ..pending_request()
+    };
+    store
+        .apply_agent_provider_event(&provider_event(
+            sequence,
+            vec![AgentTimelineMutationV1::PutPending { request }],
+        ))
+        .await
+        .unwrap();
+    let intent = AgentPendingAnswerIntentV1 {
+        client_message_id,
+        answer: json!({ "decision": decision }),
+        ..pending_answer_intent("permission-1", "person-answer", 130)
+    };
+    store.prepare_agent_pending_answer(&intent).await.unwrap();
+    store
+        .complete_agent_pending_answer(&AgentCompletePendingAnswerV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            idempotency_key: intent.idempotency_key,
+            state: AgentPendingAnswerStateV1::Succeeded,
+            provider_receipt: Some(json!({ "delivered": true })),
+            updated_at_ms: 131,
+        })
+        .await
+        .unwrap();
+}
+
+/// The result of the tool call in the turn `segment`.
+fn segment_tool(
+    state: dure_app::AgentTimelineToolStateV1,
+    name: &str,
+    output: &str,
+) -> AgentTimelineMutationV1 {
+    AgentTimelineMutationV1::Append {
+        item: AgentTimelineItemDraftV1 {
+            item_id: AgentTimelineItemIdV1::new("segment-tool").unwrap(),
+            turn_id: Some(AgentTurnIdV1::new("segment").unwrap()),
+            client_message_id: Some(AgentClientMessageIdV1::new("input-segment").unwrap()),
+            provider_message_id: None,
+            body: AgentTimelineItemBodyV1::Tool {
+                tool_call_id: "segment-call".into(),
+                name: name.into(),
+                state,
+                input: Some(json!({"command": "touch qa-file"})),
+                output: Some(json!(output)),
+            },
+            created_at_ms: 125,
+        },
+    }
+}
+
 /// Runs one goal segment that completes after `segment`'s rows, reopens the
 /// store and asks for the next continuation. Returns the reopened store and
 /// whether that continuation started.
@@ -271,47 +349,11 @@ async fn after_completed_segment(
     segment: Segment<'_>,
 ) -> (SqliteDomainStore, bool) {
     let file = root.path().join("store.sqlite");
-    let store = provision(&file).await;
-    store.put_agent_goal(&goal_request(), 110).await.unwrap();
-    store
-        .prepare_agent_goal_turn(&continuation(&store, 1, "segment").await)
-        .await
-        .unwrap()
-        .unwrap();
+    let store = goal_segment_running(&file).await;
     let mut sequence = 1;
     if let Some((kind, decision)) = segment.answered {
-        let client_message_id = AgentClientMessageIdV1::new("input-segment").unwrap();
-        let request = AgentPendingRequestDraftV1 {
-            kind,
-            turn_id: Some(AgentTurnIdV1::new("segment").unwrap()),
-            client_message_id: client_message_id.clone(),
-            payload: json!({ "toolName": "Bash", "input": {"command": "touch qa-file"} }),
-            ..pending_request()
-        };
-        store
-            .apply_agent_provider_event(&provider_event(
-                sequence,
-                vec![AgentTimelineMutationV1::PutPending { request }],
-            ))
-            .await
-            .unwrap();
+        answer_in_segment(&store, sequence, kind, decision).await;
         sequence += 1;
-        let intent = AgentPendingAnswerIntentV1 {
-            client_message_id,
-            answer: json!({ "decision": decision }),
-            ..pending_answer_intent("permission-1", "person-answer", 130)
-        };
-        store.prepare_agent_pending_answer(&intent).await.unwrap();
-        store
-            .complete_agent_pending_answer(&AgentCompletePendingAnswerV1 {
-                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                idempotency_key: intent.idempotency_key,
-                state: AgentPendingAnswerStateV1::Succeeded,
-                provider_receipt: Some(json!({ "delivered": true })),
-                updated_at_ms: 131,
-            })
-            .await
-            .unwrap();
     }
     let mut event = finish(
         "segment",
@@ -319,23 +361,7 @@ async fn after_completed_segment(
         AgentTimelineLifecycleStateV1::TurnCompleted,
     );
     if let Some((state, name, output)) = segment.tool {
-        let AgentTimelineMutationV1::Append { item } = &event.mutations[0] else {
-            panic!("lifecycle fixture")
-        };
-        let tool = AgentTimelineItemDraftV1 {
-            item_id: AgentTimelineItemIdV1::new("segment-tool").unwrap(),
-            body: AgentTimelineItemBodyV1::Tool {
-                tool_call_id: "segment-call".into(),
-                name: name.into(),
-                state,
-                input: Some(json!({"command": "touch qa-file"})),
-                output: Some(json!(output)),
-            },
-            ..item.clone()
-        };
-        event
-            .mutations
-            .insert(0, AgentTimelineMutationV1::Append { item: tool });
+        event.mutations.insert(0, segment_tool(state, name, output));
     }
     store.apply_agent_provider_event(&event).await.unwrap();
     store.close().await;
@@ -346,6 +372,66 @@ async fn after_completed_segment(
         .unwrap()
         .is_some();
     (store, started)
+}
+
+#[tokio::test]
+async fn a_deny_is_found_after_the_failed_tool_result_lands_in_the_same_turn() {
+    // The order a provider reports a denied call in: the person's answer,
+    // then the call's failed result, and, after the model replies to it, the
+    // end of the turn. A goal step can read between any of them.
+    let root = TempDir::new().unwrap();
+    let store = goal_segment_running(&root.path().join("store.sqlite")).await;
+    answer_in_segment(&store, 1, AgentPendingRequestKindV1::Permission, "deny").await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            2,
+            vec![segment_tool(
+                dure_app::AgentTimelineToolStateV1::Failed,
+                "Bash",
+                "Error: Denied by user",
+            )],
+        ))
+        .await
+        .unwrap();
+    let order: Vec<_> = tail(&store)
+        .await
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::PendingAnswer { .. } => Some("answer"),
+            AgentTimelineItemBodyV1::Tool { .. } => Some("tool"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        ["answer", "tool"],
+        "the failed result is the newer row"
+    );
+    let original = goal_request();
+    for (turn, completed) in [("while-running", false), ("after-end", true)] {
+        if completed {
+            store
+                .apply_agent_provider_event(&finish(
+                    "segment",
+                    3,
+                    AgentTimelineLifecycleStateV1::TurnCompleted,
+                ))
+                .await
+                .unwrap();
+        }
+        assert!(
+            store
+                .prepare_agent_goal_turn(&continuation(&store, 1, turn).await)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let goal = store.agent_goal(&original.agent_id).await.unwrap().unwrap();
+        assert_eq!(goal.status, AgentGoalStatusV1::Paused, "{turn}");
+        assert_eq!(goal.detail.as_deref(), Some("permission_declined"));
+        assert_eq!(goal.revision, 2, "the goal stops once");
+    }
 }
 
 #[tokio::test]
@@ -420,6 +506,19 @@ async fn a_canceled_tool_or_a_declined_request_pauses_the_goal_until_resumed() {
                 )),
             },
             "permission_declined",
+        ),
+        // Codex's order: the person's deny, then the command it reports
+        // declined. The newest stopping row, the tool, names the stop.
+        (
+            Segment {
+                answered: Some((AgentPendingRequestKindV1::Permission, "deny")),
+                tool: Some((
+                    dure_app::AgentTimelineToolStateV1::Canceled,
+                    "commandExecution",
+                    "declined",
+                )),
+            },
+            "tool_canceled: commandExecution",
         ),
         // A prompt tied to no tool call, or a question the person declined.
         (
